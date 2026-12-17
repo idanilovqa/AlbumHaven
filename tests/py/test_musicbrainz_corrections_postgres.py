@@ -333,6 +333,48 @@ def test_refresh_stores_each_difference_with_its_kind_and_mode(monkeypatch):
     assert repository.refresh(observed_at=NOW) == 0, "nothing changed: nothing is compared again"
 
 
+def test_every_album_with_a_change_waiting_for_approval_is_labelled_data_correction_needed_and_no_other(monkeypatch):
+    # The matcher's notification counts the albums with a change waiting for approval and opens Problematic Files
+    # filtered to "Data Correction Needed": each of those albums carries the label in the persisted index, and an
+    # album whose changes were all applied automatically carries none.
+    from music_app.services import musicbrainz_problem_labels as labels
+
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
+            (GROUP, NOW))
+        # Only a case difference: applied automatically, nothing waits.
+        connection.execute("update library.local_tracks set title = 'don''t wander' where track_key = 'rel-cedar-1'")
+        _store_release(connection, RELEASE, "Amber Cedar", _credit("Amberline"),
+                       [_medium(1, ("Don’t Wander", "Amberline"), ("Song 2", "Amberline"))])
+        _decide(connection, "rel-cedar")
+        # The box set's album title waits for approval beside its automatic disc numbers.
+        _store_release(connection, BOX, "Harbor Field Box", _credit("Amberline"),
+                       [_medium(1, ("Wrong", "Amberline")), _medium(2, ("Song 1", "Amberline"), ("Song 2", "Amberline"))])
+        _decide(connection, "rel-harbor", release=BOX, disc_position=2)
+        _decide(connection, "rel-else", state="release_group")
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    repository.refresh(observed_at=NOW)
+
+    keys = ("rel-cedar", "rel-harbor", "rel-else")
+    rows = {key: repository.album_rows(album_key=key) for key in keys}
+    waiting = {key for key, found in rows.items() if any((row["mode"], row["state"]) == ("review", "pending") for row in found)}
+    automatic = {key for key, found in rows.items() if found} - waiting
+    assert (waiting, automatic) == ({"rel-harbor"}, {"rel-cedar"})
+    with isolatedPostgres._connect(setup_url) as connection:
+        # Each album's labels as the Problematic Files index reads them; an album with none has no row.
+        found = labels.labels_by_album(connection.execute(
+            "select albums.album_key, " + labels.album_labels_column(library_id="albums.library_id", album_id="albums.id")
+            + " as musicbrainz_labels from library.local_albums albums where albums.album_key = any(%(keys)s)",
+            {"keys": list(keys), **labels.LABEL_PARAMETERS}).fetchall())
+    labelled = {album["album_key"] for album in found.values()
+                if labels.DATA_CORRECTION_LABEL in labels.label_item({"problem_reasons": []}, album)["problem_reasons"]}
+    assert labelled == waiting
+    assert repository.list_summaries()["total"] == len(waiting), "the filter's count is the albums waiting"
+
+
 def test_undo_is_remembered_and_a_refresh_never_reapplies_it(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)

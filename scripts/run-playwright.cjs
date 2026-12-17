@@ -1819,6 +1819,8 @@ function watcherCleanupFailureKind(result) {
     spawnError: result.error?.code ? String(result.error.code) : null,
     error: /^\w{1,64}$/u.test(String(reported?.error || '')) ? reported.error : null,
     sqlstate: /^\w{5}$/u.test(String(reported?.sqlstate || '')) ? reported.sqlstate : null,
+    check: /^[a-z][a-z-]{0,39}$/u.test(String(reported?.check || '')) ? reported.check : null,
+    observed: Number.isInteger(reported?.observed) ? reported.observed : null,
   };
 }
 

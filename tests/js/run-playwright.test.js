@@ -4487,11 +4487,19 @@ test('managed watcher cleanup derives its only path from runner media ownership'
       await assert.rejects(_private.cleanupManagedWatcherFixture(environment, { runCommandFn() {
         return { status: 1, stderr: 'Traceback C:\\private\\path\n{"error": "ForeignKeyViolation", "sqlstate": "23503"}\n' };
       } }), /evidence retained/u);
+      await assert.rejects(_private.cleanupManagedWatcherFixture(environment, { runCommandFn() {
+        return { status: 1, stderr: '{"error": "WatcherCleanupRefused", "sqlstate": null, "check": "album-removal", "observed": 0}\n' };
+      } }), /evidence retained/u);
+      await assert.rejects(_private.cleanupManagedWatcherFixture(environment, { runCommandFn() {
+        return { status: 1, stderr: '{"error": "WatcherCleanupRefused", "check": "C:\\\\private", "observed": "C:\\\\private"}\n' };
+      } }), /evidence retained/u);
     } finally { console.error = consoleError; }
-    // Only the failure's kind is logged, never the module's messages.
+    // Only the failure's kind, the refusing check's name and its observed count are logged, never the module's messages.
     assert.deepEqual(logged, [
-      '[watcher-inventory-cleanup] {"status":1,"signal":null,"spawnError":null,"error":null,"sqlstate":null}',
-      '[watcher-inventory-cleanup] {"status":1,"signal":null,"spawnError":null,"error":"ForeignKeyViolation","sqlstate":"23503"}',
+      '[watcher-inventory-cleanup] {"status":1,"signal":null,"spawnError":null,"error":null,"sqlstate":null,"check":null,"observed":null}',
+      '[watcher-inventory-cleanup] {"status":1,"signal":null,"spawnError":null,"error":"ForeignKeyViolation","sqlstate":"23503","check":null,"observed":null}',
+      '[watcher-inventory-cleanup] {"status":1,"signal":null,"spawnError":null,"error":"WatcherCleanupRefused","sqlstate":null,"check":"album-removal","observed":0}',
+      '[watcher-inventory-cleanup] {"status":1,"signal":null,"spawnError":null,"error":"WatcherCleanupRefused","sqlstate":null,"check":null,"observed":null}',
     ]);
   } finally { fs.rmSync(ownedRoot, { recursive: true, force: true }); }
 });

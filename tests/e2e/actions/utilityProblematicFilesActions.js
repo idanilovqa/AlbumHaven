@@ -801,6 +801,17 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await this.utilityProblematicFilesTab.listItemByTitle(artistName).waitFor({ state: 'detached', timeout: 60000 });
   }
 
+  async readMusicBrainzIdentityChoiceChecked(name) {
+    return this.utilityProblematicFilesTab.musicBrainzIdentityChoice(name).isChecked();
+  }
+
+  async assignMusicBrainzAlbumArtist(albumTitle) {
+    await expect(this.utilityProblematicFilesTab.musicBrainzAssignAlbumArtistButton).toBeEnabled();
+    await this.utilityProblematicFilesTab.musicBrainzAssignAlbumArtistButton.click();
+    await expect(this.utilityProblematicFilesTab.musicBrainzAlbumArtistAssignedToast).toBeVisible({ timeout: 60000 });
+    await this.utilityProblematicFilesTab.listItemByTitle(albumTitle).waitFor({ state: 'detached', timeout: 60000 });
+  }
+
   async keepCurrentMusicBrainzIdentity(artistName) {
     await this.utilityProblematicFilesTab.musicBrainzKeepCurrentButton.click();
     await expect(this.utilityProblematicFilesTab.musicBrainzKeptToast).toBeVisible({ timeout: 60000 });

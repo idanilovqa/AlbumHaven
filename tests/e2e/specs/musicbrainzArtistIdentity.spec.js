@@ -36,7 +36,12 @@ const MBID = {
   zeroVote: '0e2e0001-0000-4000-8000-000000000016',
   conflictAssign: '0e2e0001-0000-4000-8000-000000000018',
   renamedMain: 'd6b3e0a2-7c1d-4f7c-90bc-73c8bd2ac431',
+  undecidedUk: '0e2e0001-0000-4000-8000-000000000019',
+  undecidedThird: '0e2e0001-0000-4000-8000-000000000021',
 };
+// Its own renamed artist and album (FTC-MBID-004), seeded as a split name's undecided album.
+const UNDECIDED = 'Harbourline';
+const UNDECIDED_ALBUM = 'Harbourline Tides';
 
 async function openArtist({ galleryActions, searchToolbarActions }, artist, expectedTitle = artist) {
   await galleryActions.goto('/?surface=albums');
@@ -533,5 +538,44 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
           { timeout: 60000 },
         ).toEqual(before[index]);
       }
+    });
+});
+
+test('FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it', { tag: '@area:problematic-files' }, async ({
+  galleryActions,
+  searchToolbarActions,
+  settingsModalAppBarActions,
+  stepLogger,
+  trackModalActions,
+  utilityProblematicFilesActions,
+  utilityTabBarActions,
+}) => {
+    await stepLogger.step('U8: the third band is Suggested, with its disambiguation, and pre-selected', async () => {
+      const detail = await openMusicBrainzProblem({
+        galleryActions, settingsModalAppBarActions, utilityProblematicFilesActions, utilityTabBarActions,
+      }, 'MusicBrainz: artist undecided', UNDECIDED_ALBUM);
+      expect(detail.title).toBe(UNDECIDED_ALBUM);
+      expect(await utilityProblematicFilesActions.readMusicBrainzIdentityTable()).toEqual({
+        frame: 'outline',
+        headers: ['Candidate artist / MBID', 'Local evidence', 'Actions'],
+        rows: [
+          expect.stringMatching(new RegExp(`^Suggested: ${UNDECIDED}.*Swedish trio.*${MBID.undecidedThird}.*2 of 3 sampled recordings`, 's')),
+          expect.stringMatching(new RegExp(`^${UNDECIDED}.*UK band.*${MBID.undecidedUk}.*No sampled recordings`, 's')),
+        ],
+      });
+      expect(await utilityProblematicFilesActions.readMusicBrainzIdentityChoiceChecked(`Select Suggested: ${UNDECIDED}`)).toBe(true);
+      expect(await utilityProblematicFilesActions.readMusicBrainzIdentityChoiceChecked(`Select ${UNDECIDED}`)).toBe(false);
+    });
+
+    await stepLogger.step('U8: Assign artist removes the entry, and Album Details names the third band', async () => {
+      await utilityProblematicFilesActions.assignMusicBrainzAlbumArtist(UNDECIDED_ALBUM);
+      // A fresh page: nothing here depends on the gallery's own refresh after the assignment.
+      await openArtist({ galleryActions, searchToolbarActions }, UNDECIDED);
+      await galleryActions.clickAlbumDetailsByArtistAndAlbum(UNDECIDED, UNDECIDED_ALBUM);
+      await trackModalActions.waitForInteractiveSummary();
+      const { title } = await trackModalActions.readSummary();
+      expect(title).toContain(`${UNDECIDED} (Swedish trio)`);
+      expect(title).toContain(UNDECIDED_ALBUM);
+      await trackModalActions.closeIfOpen();
     });
 });

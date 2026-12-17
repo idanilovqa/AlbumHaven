@@ -217,6 +217,22 @@ export async function createMusicBrainzIdentityFixture() {
         if (Number(count) !== owner.albums.length) throw new Error(`Expected ${owner.albums.length} albums for ${owner.name}, got ${count}`);
       }
     },
+    /**
+     * "MusicBrainz: artist undecided" (row 12): a split name whose album the recordings left
+     * undecided, with stored suggestions (0259); ``suggestions`` are {mbid, found, favoured}.
+     */
+    async undecidedAlbum(sourceArtist, name, album, owners, suggestions) {
+      const artist = await renameArtistAlbum(sourceArtist, name, album);
+      for (const owner of owners) await upsertMusicBrainzArtist(owner);
+      await writeMatch(artist, { state: 'per_album' });
+      await sql(`insert into library.local_album_artist_suggestions (library_id, album_key, artist_mbid, found_count,
+          sampled_count, folder_album, favoured, matcher_version, observed_at)
+        select al.library_id, al.album_key, s.mbid::uuid, s.found, 3, null, s.favoured, ${PINNED_MATCHER_VERSION}, now()
+        from library.local_albums al
+        cross join (values ${suggestions.map((item) => `('${item.mbid}', ${Number(item.found)}, ${item.favoured ? 'true' : 'false'})`).join(', ')})
+          as s(mbid, found, favoured)
+        where al.artist_id = ${artist.artist} and al.title = ${literal(album)}`);
+    },
     /** An Unconfirmed match: one suggested artist and an active Problematic Files problem. */
     async unconfirmedArtist(name, suggestion) {
       const artist = await localArtist(name);
@@ -308,6 +324,18 @@ const CASES = {
     });
     await fixture.ratingMismatch('東京事変', 'Arcade Fire', 'Reflektor', 6, 7);
     await fixture.ratingMismatch('Борис', 'Orphaned Land', 'Mabool: the Story of the Three Sons of Seven', 10, 5);
+  },
+  'FTC-MBID-004': async (fixture) => {
+    // U8: a third band of the name that no local album has is the suggested artist.
+    await fixture.undecidedAlbum('Solo Voice', 'Harbourline', 'Harbourline Tides', [
+      { mbid: '0e2e0001-0000-4000-8000-000000000019', name: 'Harbourline', disambiguation: 'UK band' },
+      { mbid: '0e2e0001-0000-4000-8000-000000000020', name: 'Harbourline', disambiguation: 'Australian duo' },
+      { mbid: '0e2e0001-0000-4000-8000-000000000021', name: 'Harbourline', disambiguation: 'Swedish trio',
+        country: { code: 'SE', name: 'Sweden' } },
+    ], [
+      { mbid: '0e2e0001-0000-4000-8000-000000000021', found: 2, favoured: true },
+      { mbid: '0e2e0001-0000-4000-8000-000000000019', found: 0, favoured: false },
+    ]);
   },
 };
 

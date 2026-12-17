@@ -78609,6 +78609,29 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
+    "case": "FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:artist-undecided-third-band"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-artist-undecided-suggested-third-band",
+      "mbid-album-artist-assignment",
+      "mbid-album-details-identity"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-artist-undecided"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
     "case": "FTC-MBID-002 a split name lists each MusicBrainz artist; a person and their band are separate artists",
     "profile": "functional-core",
     "setupScope": "isolated",

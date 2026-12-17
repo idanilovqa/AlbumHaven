@@ -218,6 +218,7 @@
     "playwright.config.js | functional | musicbrainzArtistIdentity.spec.js | FTC-MBID-001 a matched artist shows its MusicBrainz name, country, genres and links": 47.5,
     "playwright.config.js | functional | musicbrainzArtistIdentity.spec.js | FTC-MBID-002 a split name lists each MusicBrainz artist; a person and their band are separate artists": 6,
     "playwright.config.js | functional | musicbrainzArtistIdentity.spec.js | FTC-MBID-003 an Unconfirmed match and its filter are in the first Problematic Files page": 70.2,
+    "playwright.config.js | functional | musicbrainzArtistIdentity.spec.js | FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it": 12,
     "playwright.config.js | functional | nonAlbumRarity.spec.js | FTC-NON-ALBUM-010 / FTC-NON-ALBUM-009 / FTC-NON-ALBUM-008 / FTC-NON-ALBUM-007 / FTC-NON-ALBUM-006 / FTC-TAGS-007 / FTC-NON-ALBUM-005 keeps rarity modal transitions and sibling album state canonical": 22.3,
     "playwright.config.js | functional | nonAlbumRarity.spec.js | FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problematic Files": 18.4,
     "playwright.config.js | functional | nonAlbumRarity.spec.js | FTC-NON-ALBUM-012 renders exception groups as the approved compact track table": 18.1,

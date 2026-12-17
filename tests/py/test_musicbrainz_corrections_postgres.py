@@ -408,12 +408,12 @@ def test_undoing_a_waiting_change_is_remembered_and_a_refresh_keeps_it(monkeypat
 
 def _queue(service, section, kind):
     return {(row["field"], row["track_number"], row["track_title"]): row["state"]
-            for album in service.edits_queue_page(section=section, kind=kind, after=None, limit=50)
+            for album in service.edits_queue_page(section=section, kind=kind, after=None, limit=50)["albums"]
             for row in album["rows"]}
 
 
 def test_an_approved_row_waits_solid_until_written_counts_toward_write_and_approval_can_be_cleared(monkeypatch):
-    # Round 4: Approve keeps the row under "Waiting for approval", marked approved, and Write to files counts it
+    # Approve keeps the row under "Waiting for approval", marked approved, and Write to files counts it
     # with the automatic rows ("Write in tags"); clicking Approve again clears the approval; Undo all of a section
     # undoes its rows.
     setup_url, repository, _ids = _corrections(monkeypatch)

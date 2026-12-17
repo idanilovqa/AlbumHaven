@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.12.152 - 2026-12-17
+## 0.12.154 - 2026-12-17
 
 - Stopping the app now waits, for up to 5 seconds, for a library watcher reconciliation that is already saving, before it closes the shared background pools. Before, such a reconciliation could save its changes after the pools closed, lose its follow-up work (projection invalidation and the Problematic Files maintenance pass), and record a false `reconciliation_failed` watcher problem. That false problem blocked removing missing albums on that library folder until a full rescan. A reconciliation that outlasts the bound is logged, and the stop goes on as before.
+
+## 0.12.153 - 2026-12-17
+
+- A dismissed "Some library changes may have been missed" warning now stays dismissed while the same problem continues. A library folder that stays unavailable was recorded again on every failed catch-up as a new warning, so the warning came back moments after you dismissed it. The same problem recorded again now keeps its identity; the warning comes back only when the problem changes, or when the folder recovers and then fails again.
 
 ## 0.12.147 - 2026-12-16
 

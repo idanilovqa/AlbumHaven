@@ -1266,6 +1266,11 @@ def test_write_to_files_reads_each_albums_applied_and_approved_rows_with_their_f
     from music_app.services.musicbrainz_corrections_write import album_updates
 
     setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        # Each track's current file: the rows are written into these.
+        connection.execute("insert into library.local_track_files (track_id, private_path, metadata)"
+                           " select id, 'C:/Music/' || track_key || '.flac', '{\"scan_cache\": {\"stale\": false}}'::jsonb"
+                           " from library.local_tracks")
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
     browsing = MusicBrainzCorrectionsPostgresRepository(

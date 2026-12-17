@@ -241,6 +241,31 @@ def test_tree_revision_moves_once_when_the_headers_fall_behind_and_once_when_the
     assert caught_up == published, "nothing was edited, so the published generation is unchanged"
 
 
+def test_tree_revision_moves_when_headers_are_published_again_at_the_same_generation(watcher_repair_inventory):
+    # PR Gates 50033046739, FTC phone 'gallery counts retain the family-name column': the page showed the tree
+    # published at start-up; the relation rebuild then published the headers again at the same generation, and the
+    # tree revision (the generation alone) stayed, so the page kept the first list.
+    from music_app.services import library_browse_postgres as browse
+    fixture = watcher_repair_inventory
+    fixture.seed(fixture.entry("Owner/First/one.flac", album="First"),
+                 fixture.entry("Other/Second/two.flac", album="Second", artist="Other"),
+                 startup_baseline=False)
+    prepare(fixture)
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    def generation():
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            return connection.execute("select generation from library.gallery_projection_state").fetchone()["generation"]
+    first, first_generation = repository.artist_tree_status(), generation()
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("delete from library.gallery_membership_headers")
+    prepare(fixture)
+    again = repository.artist_tree_status()
+    assert generation() == first_generation, "the rebuild moved the generation"
+    assert again["gallery_publication_revision"] != first["gallery_publication_revision"]
+    assert again["artist_tree_revision"] != first["artist_tree_revision"], "a publication kept the tree revision"
+    assert repository.artist_tree_status()["artist_tree_revision"] == again["artist_tree_revision"]
+
+
 def test_root_sidebar_answers_pending_until_its_scope_is_published(watcher_repair_inventory, monkeypatch):
     from music_app.services import library_browse_postgres as browse
     fixture = watcher_repair_inventory

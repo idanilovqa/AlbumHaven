@@ -65,17 +65,21 @@ function syncGlobalPlayerMetadataMotion(els, mobile) {
   rows.forEach(row => globalPlayerMetadataMotion.update(row));
 }
 
-// The artist the player names, as the card does: the track's applied correction, else the album's
-// display_artist in place of its tag. Display only: the track, scrobbles and identities keep the tag.
-function playerShownArtist(track) {
+// The artist a queued track of `album` is named by, as the card does: the track's applied correction,
+// else the album's display_artist in place of its tag. Display only: the track, scrobbles and
+// identities keep the tag. The player and Android's notification (android-bridge-client.js) use it.
+function albumTrackShownArtist(track, album) {
   const artist = track?.artist || '';
-  const album = typeof state === 'undefined' ? null : state.player?.playbackQueue?.albumSnapshot;
   const albumTrack = Array.isArray(album?.tracks)
     ? album.tracks.find((item) => item?.path === track?.path)
     : null;
   if (!albumTrack) return artist;
   return albumTrack.display_artist
     || (album.display_artist && artist === album.album_artist ? album.display_artist : artist);
+}
+
+function playerShownArtist(track) {
+  return albumTrackShownArtist(track, typeof state === 'undefined' ? null : state.player?.playbackQueue?.albumSnapshot);
 }
 
 function renderGlobalPlayerMetadata(els, track) {

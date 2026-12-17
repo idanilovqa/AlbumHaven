@@ -796,11 +796,19 @@
               "case": "FTC-COVERS-074 Cancel on a cover search that has already finished shows how it ended",
               "area": "cover-providers",
               "suite": "cover-providers"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js",
+              "case": "FTC-GALLERY-PUBLICATION-001 an artist opened before its gallery is published shows the tree once it is, asking once",
+              "area": "gallery-search",
+              "suite": "gallery-search-visual"
             }
           ]
         }
       ],
-      "predictedSeconds": 2091.8
+      "predictedSeconds": 2129
     },
     {
       "name": "functional-3",
@@ -3751,6 +3759,14 @@
               "case": "FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-family search narrow, alphabetical, and selected through full-tree restoration",
               "area": "gallery-search",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js",
+              "case": "FTC-GALLERY-PUBLICATION-002 the Artists tree shows its last published list at once and updates in place once the rebuild publishes",
+              "area": "gallery-search",
+              "suite": "gallery-search-visual"
             }
           ]
         },
@@ -3770,7 +3786,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2102.6
+      "predictedSeconds": 2139.8
     }
   ]
 }

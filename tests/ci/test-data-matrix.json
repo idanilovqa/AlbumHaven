@@ -46785,6 +46785,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/artistTreeAllArtistsRow.spec.js",
+    "case": "All artists stays mounted while the artist rows under it are replaced",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-all-artists-row-stays-mounted"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/searchInput.spec.js",
     "case": "Search: typing owns the field cue; keyboard action focus owns only its button",
     "profile": null,
@@ -80853,6 +80868,56 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:gallery-restore-catch-up"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js",
+    "case": "FTC-GALLERY-PUBLICATION-001 an artist opened before its gallery is published shows the tree once it is, asking once",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "gallery:whole-library-scope-unpublished"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "selected-artist-gallery-never-waits-for-its-tree",
+      "pending-tree-asks-nothing-per-poll",
+      "tree-shown-once-after-publication-without-reload"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:gallery-sidebar-publication-wait"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js",
+    "case": "FTC-GALLERY-PUBLICATION-002 the Artists tree shows its last published list at once and updates in place once the rebuild publishes",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "gallery:projection-rewound-to-an-older-database"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "tree-shows-last-published-list-at-once",
+      "tree-not-read-per-catch-up-batch",
+      "tree-updates-in-place-after-rebuild-without-reload"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:gallery-sidebar-catch-up"
     },
     "ownerApproval": "approved"
   },

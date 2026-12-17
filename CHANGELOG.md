@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.159 - 2026-12-17
+
+- The Artists tree no longer recounts the whole library when it loads while the library is being updated. After an edit or scan, and while the artist relations rebuild after start-up, the tree used to count every file's albums again for each request (about 2 seconds on a library of about 15,000 albums, longer on larger ones), which slowed the gallery opened at the same time. It now shows its last published list at once, the same one the gallery shows, and updates in place once the rebuild has published the rest, without a reload and without reading the tree again while the rebuild runs. A library whose gallery has never been published shows the tree once it is published, asking for it once rather than on every status check. The All artists row at the top of the tree now stays in place while the artists below it change, so a click on it is never lost while the tree fills in or scrolls (migration 0416).
+
 ## 0.12.157 - 2026-12-17
 
 - Stopping the app now waits, for up to 5 seconds, for a library watcher reconciliation that is already saving, before it closes the shared background pools. Before, such a reconciliation could save its changes after the pools closed, lose its follow-up work (projection invalidation and the Problematic Files maintenance pass), and record a false `reconciliation_failed` watcher problem. That false problem blocked removing missing albums on that library folder until a full rescan. A reconciliation that outlasts the bound is logged, and the stop goes on as before.

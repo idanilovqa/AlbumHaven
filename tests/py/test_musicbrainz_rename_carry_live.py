@@ -193,3 +193,42 @@ def test_live_a_save_without_an_answer_changes_no_exception(watcher_repair_inven
         connection.commit()
 
     assert _match_by_album(fixture) == {"Northern Rooms": ("automatic", RELEASE, 1)}
+
+
+DESTINATION_GROUP = "e8f9a0b1-2c3d-4e4f-8a5b-0123456789cd"
+DESTINATION_RELEASE = "f9a0b1c2-3d4e-4f5a-8b6c-0123456789cd"
+
+
+@pytest.mark.parametrize("choice", ["continue", "unlink"])
+def test_live_a_merge_into_an_album_with_its_own_match_leaves_that_match_alone(watcher_repair_inventory, monkeypatch,
+                                                                              choice):
+    """The answer is about the edited album's match. When the save merges it into an album that already held its
+    own match, that match is the destination's: neither answer changes it or adds an exception to it."""
+    fixture = watcher_repair_inventory
+    entries, _old_key = _seed_matched_album(fixture, "automatic")
+    for number, title in enumerate(("Harbour Lights", "Low Tide"), start=1):
+        entry = fixture.entry(f"Brackenfold Choir/2005 - Northern Rooms/{number:02d}. {title}.flac",
+                              artist="Brackenfold Choir", album="Northern Rooms")
+        entry.update(album_artist="Brackenfold Choir", title=title, track_number=number + 10)
+        entries[entry["path"]] = entry
+    fixture.seed(*entries.values())
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        destination = connection.execute(
+            "select library_id, album_key from library.local_albums where title = 'Northern Rooms'").fetchone()
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Northern Rooms', now())", (DESTINATION_GROUP,))
+        connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, refreshed_at)"
+                           " values (%s, %s, 'Northern Rooms', now())", (DESTINATION_RELEASE, DESTINATION_GROUP))
+        connection.execute(
+            "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+            " release_mbid, decision_source, matcher_version, observed_at)"
+            " values (%s, %s, 'release', %s, %s, 'manual', 1, now())",
+            (destination["library_id"], destination["album_key"], DESTINATION_GROUP, DESTINATION_RELEASE))
+        connection.commit()
+    paths = sorted(path for path in entries if "Signal Atlas" in path)
+    intent_id = _prepared_intent(fixture, entries, paths, choice, album="Northern Rooms")
+
+    _save_album_edit(fixture, entries, paths, "Northern Rooms")
+    _complete(fixture, intent_id)
+
+    assert _match_by_album(fixture)["Northern Rooms"] == ("manual", DESTINATION_RELEASE, 0)

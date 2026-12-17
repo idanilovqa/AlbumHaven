@@ -3,7 +3,8 @@
 The answer is stored beside the save's intent (ops.tag_edit_match_choices, 0271) when the intent is prepared,
 and applied in the transaction that completes the intent, so a save finished by crash recovery applies the
 same answer. It acts on the album the edited files belong to after the save: an Edit Tags rename of a whole
-album renames its row in place, so the match is already there.
+album renames its row in place, so the match is already there. A save that merges the album into one that
+already held tracks leaves that album's match alone: it is the destination's own.
 - continue: each album and album artist change the dialog asked about is kept as a confirmed exception;
 - unlink: the album's match is removed (musicbrainz_album_unlink).
 The server asks the same question again (asks_first) and records only what it would have asked about.
@@ -42,11 +43,19 @@ _CHOICE_SQL = """
                      join integration.musicbrainz_release_groups release_group
                        on release_group.mbid = decision.release_group_mbid
                      left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
-                     where files.private_path in (select change ->> 'path'
-                                                  from jsonb_array_elements(intent.changes) change)
-                       and files.scan_cache_stale is false), '[]'::jsonb) as albums
+                     where files.private_path = any(edited.paths) and files.scan_cache_stale is false
+                       -- An album still holding a live file this save did not edit held tracks before it: the
+                       -- save merged into it, and its match is its own, not the one the answer is about.
+                       and not exists (
+                         select 1 from library.local_tracks held
+                         join library.local_track_files held_files
+                           on held_files.track_id = held.id and held_files.scan_cache_stale is false
+                         where held.album_id = albums.id and held_files.private_path <> all(edited.paths))),
+                    '[]'::jsonb) as albums
     from ops.tag_edit_match_choices choice
     join library.tag_edit_intents intent on intent.id = choice.intent_id
+    cross join lateral (select array_agg(change ->> 'path') as paths
+                        from jsonb_array_elements(intent.changes) change) edited
     where choice.intent_id = %(intent_id)s::uuid
 """
 

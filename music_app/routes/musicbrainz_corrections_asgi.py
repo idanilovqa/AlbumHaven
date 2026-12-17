@@ -73,18 +73,21 @@ async def list_correction_albums(request: Request, offset: int = 0, limit: int =
 
 
 @router.get("/edits")
-async def get_edits_queue(request: Request, section: str = "applied"):
-    """The Edits Queue's Data Correction tab: each kind with its album and row counts."""
+async def get_edits_queue(request: Request, section: str = "applied", collapsed: str = ""):
+    """The Edits Queue's Data Correction tab in one read: each kind with its album and row counts, and the
+    first page of each kind not ``collapsed`` (comma-separated kinds; those load when opened)."""
     await _require_current_library_owner(request)
-    if section not in SECTIONS:
+    hidden = frozenset(kind for kind in collapsed.split(",") if kind) if len(collapsed) <= 1024 else None
+    if section not in SECTIONS or hidden is None:
         raise HTTPException(400, "Invalid Edits Queue section.")
-    result = await _call(request, "edits_queue", section=section)
+    result = await _call(request, "edits_queue", section=section, collapsed=hidden)
     settings = result.get("settings") or {}
     return {"section": section,
             "kinds": [{field: row.get(field) for field in ("kind", "albums", "rows")} for row in result.get("kinds") or ()],
             "write_count": int(result.get("write_count") or 0),
             "settings": {"auto_submit_bulks": settings.get("auto_submit_bulks") is True,
                          "next_run_at": settings.get("next_run_at")},
+            "pages": {kind: _queue_page(page) for kind, page in (result.get("pages") or {}).items()},
             **_write_state(request)}
 
 
@@ -137,18 +140,24 @@ async def dismiss_write_run(run_id: str, request: Request):
 @router.get("/edits/{kind}")
 async def get_edits_queue_page(kind: str, request: Request, section: str = "applied", after: str = "",
                                limit: int = 50):
-    """A page of albums of one kind, each with its rows; ``after`` is the previous page's ``next_after``."""
+    """A page of albums of one kind (at most ``limit``, ending at about 50 rows), each with its rows; ``after`` is
+    the previous page's ``next_after``."""
     await _require_current_library_owner(request)
     cursor = _page_cursor(after) if after else None
     if section not in SECTIONS or not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None):
         raise HTTPException(400, "Invalid page.")
-    albums = await _call(request, "edits_queue_page", section=section, kind=kind, after=cursor, limit=limit + 1)
+    return _queue_page(await _call(request, "edits_queue_page", section=section, kind=kind, after=cursor, limit=limit))
+
+
+def _queue_page(page: Mapping[str, object]) -> dict[str, object]:
+    """A kind's page: its albums, each with its rows, and the cursor of the next page (None at the end)."""
+    albums = list(page.get("albums") or ())
     return {"albums": [{**{field: album.get(field) for field in ("album_key", "album_title", "artist_name", "year",
                                                                   "cover_path", "source", "release_mbid",
                                                                   "discogs_release_id", "track_count")},
-                        "rows": _rows(album.get("rows"), _QUEUE_ROW_FIELDS)} for album in albums[:limit]],
-            "next_after": json.dumps([albums[limit - 1]["sort_title"], albums[limit - 1]["album_key"]],
-                                     ensure_ascii=False) if len(albums) > limit else None}
+                        "rows": _rows(album.get("rows"), _QUEUE_ROW_FIELDS)} for album in albums],
+            "next_after": json.dumps([albums[-1]["sort_title"], albums[-1]["album_key"]], ensure_ascii=False)
+            if page.get("more") and albums else None}
 
 
 def _page_cursor(after: str) -> tuple[str, str] | None:

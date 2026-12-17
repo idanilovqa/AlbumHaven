@@ -836,14 +836,14 @@ def test_a_page_of_track_orders_holds_each_album_s_every_move_and_one_move_decid
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
 
-    first = repository.kind_page(section="review", kind="track_order", after=None, limit=1)
-    second = repository.kind_page(section="review", kind="track_order",
-                                  after=(first[0]["sort_title"], first[0]["album_key"]), limit=1)
+    first = _kind_page(repository, section="review", kind="track_order", after=None, limit=1)
+    second = _kind_page(repository, section="review", kind="track_order",
+                        after=(first[0]["sort_title"], first[0]["album_key"]), limit=1)
     moves = {page[0]["album_key"]: [(row["track_number"], row["proposed_value"]) for row in page[0]["rows"]]
              for page in (first, second)}
     assert moves == {"rel-cedar": [(1, "2"), (2, "3"), (3, "1")], "rel-harbor": [(1, "2"), (2, "1")]}
-    assert repository.kind_page(section="review", kind="track_order", after=(second[0]["sort_title"],
-                                second[0]["album_key"]), limit=1) == []
+    assert _kind_page(repository, section="review", kind="track_order",
+                      after=(second[0]["sort_title"], second[0]["album_key"]), limit=1) == []
 
     last = {key: first[0]["rows"][-1][key] for key in ("field", "disc_number", "track_number", "current_value",
                                                         "proposed_value")}
@@ -856,6 +856,11 @@ def test_a_page_of_track_orders_holds_each_album_s_every_move_and_one_move_decid
 
 
 
+def _kind_page(repository, *, section, kind, after, limit):
+    """One kind's albums of one page, not capped by rows."""
+    return repository.kind_pages(section=section, kinds=[kind], after=after, limit=limit, rows=10_000)[kind]["albums"]
+
+
 def test_an_extra_track_s_move_reads_as_extra_in_the_album_s_order_row(monkeypatch):
     # Owner, 2026-12-16: the album's own tracks the edition lacks show as extras in the proposed order.
     setup_url, repository, _ids = _corrections(monkeypatch)
@@ -866,7 +871,7 @@ def test_an_extra_track_s_move_reads_as_extra_in_the_album_s_order_row(monkeypat
                            " where album_key = 'rel-cedar' and track_number = 2")
     repository.refresh(observed_at=NOW)
 
-    (page,) = repository.kind_page(section="review", kind="track_order", after=None, limit=5)
+    (page,) = _kind_page(repository, section="review", kind="track_order", after=None, limit=5)
     assert [(row["track_number"], row["extra"]) for row in page["rows"]] == [(1, False), (2, True)]
     assert {row["track_number"]: row["extra"] for row in repository.album_rows(album_key="rel-cedar")
             if row["kind"] == "track_order"} == {1: False, 2: True}

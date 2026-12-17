@@ -6467,46 +6467,6 @@
       }
     },
     {
-      "id": "js:runtime/musicbrainz-corrections.js#observeEditsQueueMore",
-      "action": "IntersectionObserver observers installed by observeEditsQueueMore",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-corrections.js#observeEditsQueueMore:observer:IntersectionObserver"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/musicbrainz-corrections.js"
-      ],
-      "rules": [
-        "BI-09"
-      ],
-      "workClass": "page",
-      "proof": "contract",
-      "requestOwnership": {
-        "allowed": [
-          "/api/musicbrainz/corrections/edits/*"
-        ],
-        "forbidden": [
-          "/view-data",
-          "/home-data",
-          "/album-details"
-        ]
-      },
-      "cardinalities": {
-        "small": 51,
-        "production": 500
-      },
-      "growth": {
-        "metric": "requests",
-        "largeMinusSmallMax": 0
-      },
-      "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-corrections.test.js",
-      "performanceTargets": [],
-      "budgets": {
-        "requests": 1
-      },
-      "testIdentity": "request capture: the end of a kind scrolling into view reads only its next page, once",
-      "rollback": "Reverting the observer returns the Edits Queue to its Show more button."
-    },
-    {
       "id": "js:runtime/musicbrainz-corrections.js#pollEditsQueueWriteRun",
       "action": "fetch requests installed by pollEditsQueueWriteRun",
       "entrypoints": [
@@ -6568,7 +6528,7 @@
       "budgets": {
         "requests": 3
       },
-      "testIdentity": "request capture: the Edits Queue reads only its queue endpoints, one first page per kind",
+      "testIdentity": "request capture: the Edits Queue opens in one read of its queue endpoint, with the first page of each open kind",
       "rollback": "Test-only request-capture contract; the Edits Queue is unchanged. Reverting returns this entry to an unresolved dynamic target, which the guard rejects."
     },
     {
@@ -6592,6 +6552,21 @@
         ],
         "forbidden": []
       }
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#renderUtilityEditsQueue",
+      "action": "Opening or collapsing an Edits Queue kind: an opened kind not yet read reads its first page, once",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#renderUtilityEditsQueue:event:toggle"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#scheduleEditsQueueWritePoll",
@@ -15798,7 +15773,7 @@
     },
     {
       "id": "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue",
-      "action": "Serve GET /edits",
+      "action": "Serve GET /edits: the kinds' stored totals and each open kind's first page (at most 50 albums, about 50 rows) in one read",
       "entrypoints": [
         "py:music_app/routes/musicbrainz_corrections_asgi.py#get_edits_queue:route:GET /edits"
       ],
@@ -15816,9 +15791,9 @@
         "production": 15000
       },
       "budgets": {
-        "pool_leases": 2,
-        "sql_statements": 4,
-        "candidate_rows": 0
+        "pool_leases": 3,
+        "sql_statements": 6,
+        "candidate_rows": 600
       },
       "growth": {
         "metric": "candidate_rows",

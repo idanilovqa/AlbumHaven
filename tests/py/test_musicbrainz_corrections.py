@@ -43,6 +43,10 @@ class Repository:
     def kinds(self, *, section):
         return [{"kind": "case", "albums": 1, "rows": 2}], 9
 
+    def kind_pages(self, **kwargs):
+        self.pages = kwargs
+        return {kind: {"albums": [{"album_key": "lumor", "rows": []}], "more": False} for kind in kwargs["kinds"]}
+
     def decide(self, **kwargs):
         self.decisions.append(kwargs)
         return 1
@@ -88,9 +92,14 @@ def test_automatic_rows_are_only_undone_and_there_is_no_other_action(action, sec
 def test_the_edits_queue_names_its_next_run_and_what_write_to_files_writes():
     service = MusicBrainzCorrectionService(Repository(), now=lambda: NOW)
 
+    repository = service._repository
     assert service.edits_queue(section="applied") == {"section": "applied", "kinds": [
         {"kind": "case", "albums": 1, "rows": 2}], "write_count": 9,
-        "settings": {"auto_submit_bulks": True, "next_run_at": NOW + timedelta(minutes=30)}}
+        "settings": {"auto_submit_bulks": True, "next_run_at": NOW + timedelta(minutes=30)},
+        "pages": {"case": {"albums": [{"album_key": "lumor", "rows": []}], "more": False}}}
+    assert repository.pages == {"section": "applied", "kinds": ["case"], "after": None, "limit": 50, "rows": 50}, \
+        "a first page ends at about 50 rows"
+    assert service.edits_queue(section="applied", collapsed=frozenset({"case"}))["pages"] == {}
     with pytest.raises(ValueError):
         service.edits_queue(section="everything")
     assert service.submit_due_bulk_corrections() == 0

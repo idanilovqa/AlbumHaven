@@ -490,16 +490,26 @@ _AUTO_SUBMIT_SQL = _active_library_cte() + """
     join library.libraries on libraries.id = active_library.library_id
     left join ops.musicbrainz_correction_settings settings on settings.library_id = active_library.library_id;
 """
-# A page is two reads: its albums from the page index, after the previous page's last, then only
-# those albums' rows (by the album index).
+# A page is two reads: each kind's albums from the page index, after the previous page's last, then only
+# those albums' rows (by the album index). A page ends at about %(rows)s rows: an album is kept while the
+# rows before it number fewer (so the first album always is), with its stored row count.
 _KIND_PAGE_ALBUMS_SQL = _active_library_cte() + """
-    select groups.album_key, groups.sort_title
-    from library.local_album_musicbrainz_correction_groups groups
-    where groups.library_id = (select library_id from active_library)
-      and groups.section = %(section)s and groups.grouping = %(kind)s
-      and (groups.sort_title, groups.album_key) > (%(after_title)s, %(after_key)s)
-    order by groups.sort_title, groups.album_key
-    limit %(limit)s;
+    select page.kind, page.album_key, page.sort_title, page.running - page.row_count < %(rows)s as kept
+    from unnest(%(kinds)s::text[]) as kinds(kind)
+    cross join lateral (
+      select kinds.kind, groups.album_key, groups.sort_title, groups.row_count,
+             sum(groups.row_count) over (order by groups.sort_title, groups.album_key) as running
+      from (
+        select groups.album_key, groups.sort_title, groups.row_count
+        from library.local_album_musicbrainz_correction_groups groups
+        where groups.library_id = (select library_id from active_library)
+          and groups.section = %(section)s and groups.grouping = kinds.kind
+          and (groups.sort_title, groups.album_key) > (%(after_title)s, %(after_key)s)
+        order by groups.sort_title, groups.album_key
+        limit %(limit)s
+      ) groups
+    ) page
+    order by page.kind, page.sort_title, page.album_key;
 """
 # Each track row names its track by its tag title; an untagged track is disc 1, or disc 0 beside a tagged
 # disc (as _SYNC_SQL places it). Only the page's albums' tracks are read.
@@ -514,7 +524,8 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
       join library.local_tracks tracks on tracks.album_id = local.id
       where local.album_key = any(%(album_keys)s::text[]) and {COMPARED_TRACK_SQL}
     )
-    select listed.album_key, local.title as album_title, artists.name as artist_name, local.release_year as year,
+    select listed.grouping as kind, listed.album_key, local.title as album_title, artists.name as artist_name,
+           local.release_year as year,
            local.cover_path, stored.source, stored.release_mbid::text as release_mbid, stored.discogs_release_id,
            (select count(*)::integer from page_tracks where page_tracks.album_id = local.id) as track_count,
            json_agg(json_build_object('field', listed.field, 'disc_number', listed.disc_number,
@@ -532,8 +543,8 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
       where listed.track_number > 0 and page_tracks.album_id = local.id
         and page_tracks.disc_number = listed.disc_number and page_tracks.track_number = listed.track_number
     ) track on true
-    where listed.section = %(section)s and listed.grouping = %(kind)s
-    group by listed.album_key, local.id, local.title, artists.name, local.release_year, local.cover_path, stored.source,
+    where listed.section = %(section)s and listed.grouping = any(%(kinds)s::text[])
+    group by listed.grouping, listed.album_key, local.id, local.title, artists.name, local.release_year, local.cover_path, stored.source,
              stored.release_mbid, stored.discogs_release_id;
 """
 
@@ -816,20 +827,30 @@ class MusicBrainzCorrectionsPostgresRepository:
                  if row["section"] == section],
                 sum(int(row["rows"]) for row in counted if row["section"] == WRITE_SECTION))
 
-    def kind_page(self, *, section: str, kind: str, after: tuple[str, str] | None,
-                  limit: int) -> list[dict[str, object]]:
-        """The next albums of one group in title order, after the (sort_title, album_key) of the
-        previous page's last album."""
+    def kind_pages(self, *, section: str, kinds: list[str], after: tuple[str, str] | None, limit: int,
+                   rows: int) -> dict[str, dict[str, object]]:
+        """Each group's next page in title order, after ``after`` (sort_title, album_key): at most ``limit``
+        albums, ending at about ``rows`` rows; ``more`` when albums follow. Read together, in two statements."""
         after_title, after_key = after or ("", "")
-        params = {"section": section, "kind": kind, "after_title": after_title, "after_key": after_key,
-                  "limit": max(1, int(limit))}
+        limit = max(1, int(limit))
+        params = {"section": section, "kinds": list(kinds), "after_title": after_title, "after_key": after_key,
+                  "limit": limit + 1, "rows": max(1, int(rows))}
         with self._connect(self._database_url) as connection:
-            page = [_row_mapping(row) for row in connection.execute(_KIND_PAGE_ALBUMS_SQL, params).fetchall()]
-            albums = {row["album_key"]: row for row in map(_row_mapping, connection.execute(_KIND_PAGE_SQL, {
-                "section": section, "kind": kind, "album_keys": [entry["album_key"] for entry in page],
-            }).fetchall())} if page else {}
-        return [{**albums[key], "rows": _json(albums[key]["rows"]), "sort_title": entry["sort_title"]}
-                for entry in page if (key := entry["album_key"]) in albums]
+            listed = [_row_mapping(row) for row in connection.execute(_KIND_PAGE_ALBUMS_SQL, params).fetchall()]
+            kept = [entry for entry in listed if entry["kept"]]
+            albums = {(row["kind"], row["album_key"]): row for row in map(_row_mapping, connection.execute(
+                _KIND_PAGE_SQL, {"section": section, "kinds": list(kinds),
+                                 "album_keys": sorted({entry["album_key"] for entry in kept})}).fetchall())} if kept else {}
+        pages = {kind: {"albums": [], "more": False} for kind in kinds}
+        for entry in listed:
+            page = pages[entry["kind"]]
+            if not entry["kept"] or len(page["albums"]) == limit:
+                page["more"] = True
+                continue
+            album = albums.get((entry["kind"], entry["album_key"]))
+            if album is not None:
+                page["albums"].append({**album, "rows": _json(album["rows"]), "sort_title": entry["sort_title"]})
+        return pages
 
     def write_albums(self, *, after: tuple[str, str] | None, limit: int) -> list[dict[str, object]]:
         """The next albums with rows Write to files writes, in title order, after ``after`` (sort_title, key)."""

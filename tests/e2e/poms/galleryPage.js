@@ -1691,6 +1691,40 @@ export class GalleryPage extends BasePage {
     ), { timeout: options.timeout || 30000 }, Number(revision));
   }
 
+  // Every animation frame from now on, whether the gallery scroll surface is on screen and where it is
+  // scrolled; only changes are kept. stop() returns them, the first being the state when sampling started.
+  async startScrollSurfaceFrames() {
+    // parity-check: allow-read-only-measurement-evaluate -- sample the gallery scroll surface per animation frame
+    const observation = await this.page.evaluateHandle((selector) => {
+      const startedAt = performance.now();
+      const frames = [];
+      let running = true;
+      const read = () => {
+        const scroll = document.querySelector(selector);
+        const box = scroll instanceof HTMLElement ? scroll.getBoundingClientRect() : null;
+        return {
+          shown: Boolean(box && !scroll.hidden && box.width > 0 && box.height > 0),
+          top: scroll instanceof HTMLElement ? Math.round(scroll.scrollTop) : null,
+        };
+      };
+      const sample = () => {
+        if (!running) return;
+        const frame = read();
+        const last = frames.at(-1);
+        if (!last || last.shown !== frame.shown || last.top !== frame.top) {
+          frames.push({ at: Math.round(performance.now() - startedAt), ...frame });
+        }
+        requestAnimationFrame(sample);
+      };
+      sample();
+      return { finish() { running = false; return frames; } };
+    }, this.galleryScrollSelector);
+    return {
+      // parity-check: allow-read-only-measurement-evaluate -- stop the sampler and read its frames
+      stop: () => observation.evaluate((sampler) => sampler.finish()),
+    };
+  }
+
   async waitForFirstDecodedVisibleCover(options = {}) {
     await this.waitForPageCondition(hasFirstDecodedVisibleGalleryCover, {
       timeout: options.timeout || 10000,

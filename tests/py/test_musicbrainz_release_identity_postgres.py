@@ -193,13 +193,19 @@ def test_a_version_scoped_to_uncertain_decisions_re_checks_only_them_unless_forc
                 (library_id, loose, f"rel-loose-{number}", number))
         # Every decision is current for 7: Amberline's and the loose album's are releases whose tracks
         # pair in order; Other's pairs them out of order.
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Amber Cedar', %s) on conflict do nothing", (GROUP, NOW))
         connection.execute(
-            "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, signals,"
-            " decision_source, matcher_version, observed_at, match_quality)"
-            " select library_id, album_key, 'release', '{track_list}', 'automatic', 7, %s,"
-            " case when album_key = 'rel-else' then 'reordered' else 'order_exact' end"
+            "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, media,"
+            " refreshed_at) values (%s, %s, 'Amber Cedar', '[]'::jsonb, '[]'::jsonb, %s) on conflict do nothing",
+            (RELEASE, GROUP, NOW))
+        connection.execute(
+            "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+            " release_mbid, signals, decision_source, matcher_version, observed_at, match_quality, track_order_differs)"
+            " select library_id, album_key, 'release', %s, %s, '{track_list}', 'automatic', 7, %s,"
+            " case when album_key = 'rel-else' then 'reordered' else 'order_exact' end, album_key = 'rel-else'"
             " from library.local_albums where album_key in ('rel-cedar', 'rel-harbor', 'rel-else', 'rel-loose')",
-            (NOW,))
+            (GROUP, RELEASE, NOW))
 
     def queued():
         with isolatedPostgres._connect(setup_url) as connection:

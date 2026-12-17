@@ -59,11 +59,17 @@ _TWO_SONGS_SQL = """(select count(*) from library.local_tracks tracks
 # An artist whose albums are compared: an accepted match, per-album identities or credits.
 # A track the matcher compares (``tracks``). Not one whose files are all gone (rows kept, marked stale): an
 # album with no such track is left out, and its stored decision stays for when the files return. Not a
-# whole-album image an active CUE sheet splits: its CUE tracks are compared instead, as browse shows them.
+# whole-album image an active CUE sheet splits: its CUE tracks are compared instead, as browse shows them. Not a
+# CUE track no active sheet plays: a replaced revision's, or the losing sheet's of a doubly played image.
 COMPARED_TRACK_SQL = """(
                   not exists (select 1 from library.local_track_files files where files.track_id = tracks.id)
                   or exists (select 1 from library.local_track_files files
                              where files.track_id = tracks.id and files.scan_cache_stale is false))
+                and (tracks.evidence_source is distinct from 'cue_program'
+                     or exists (select 1 from library.cue_track_segments segments
+                                join library.cue_programs programs
+                                  on programs.id = segments.program_id and programs.is_active and programs.is_valid
+                                where segments.track_id = tracks.id))
                 and not exists (
                   select 1
                   from library.local_track_files files

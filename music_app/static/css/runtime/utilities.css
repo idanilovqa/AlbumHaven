@@ -2021,6 +2021,8 @@
   position: sticky; top: calc(-1 * var(--utility-detail-inset-top, 0px)); z-index: 3; margin-top: 0; padding-block: 8px;
   background: var(--appearance-panel-background, var(--panel));
 }
+/* Content after the bar scrolls into view (keyboard focus, find) below it, never under it. */
+.utility-detected-actions--sticky ~ * * { scroll-margin-top: 72px; }
 .utility-problem-suggestion { user-select: none; touch-action: pan-y; }
 #utility-modal .utility-detail-header { grid-template-columns: 88px minmax(0, 1fr) auto; }
 .utility-detail-summary { min-width: 0; overflow-wrap: anywhere; }

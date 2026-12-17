@@ -18,6 +18,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     MUSICBRAINZ_HAS_NO_INFO_LABEL,
     MusicBrainzEnrichmentPostgresRepository,
 )
+from music_app.services.musicbrainz_lookup_queue_postgres import MusicBrainzLookupQueuePostgresRepository
 
 
 router = APIRouter(prefix="/api/musicbrainz/artists")
@@ -416,16 +417,31 @@ async def _request_object(request: Request) -> dict[str, object] | None:
     return body if isinstance(body, dict) else None
 
 
+# The Look Up tab's reads, answered from the stored queue when the enrichment service is not running (its
+# lookups never start then, so the tab shows what is stored: usually nothing waiting).
+_STORED_LOOKUP_READS = {"list_lookups": "list_lookups", "get_lookup_batch": "get_batch",
+                        "lookup_target": "target_status"}
+
+
+def _stored_lookup_read(request: Request, method_name: str):
+    name = _STORED_LOOKUP_READS.get(method_name)
+    return name and getattr(MusicBrainzLookupQueuePostgresRepository(request.app.state.config), name)
+
+
 async def _call_service(request: Request, method_name: str, **kwargs):
+    logger = getattr(request.app.state, "logger", logging.getLogger(__name__))
     service = getattr(request.app.state, "musicbrainz_enrichment_api_service", None)
-    method = getattr(service, method_name, None)
-    if not callable(method):
-        raise _unavailable()
     try:
+        method = getattr(service, method_name, None) if service is not None else _stored_lookup_read(
+            request, method_name)
+        if not callable(method):
+            logger.warning("MusicBrainz enrichment request is unavailable: the service is not running.")
+            raise _unavailable()
         return await run_in_threadpool(method, **kwargs)
-    except Exception:
-        logger = getattr(request.app.state, "logger", logging.getLogger(__name__))
-        logger.warning("MusicBrainz enrichment request failed safely.")
+    except HTTPException:
+        raise
+    except Exception as error:
+        logger.warning("MusicBrainz enrichment request failed safely (%s).", type(error).__name__)
         raise _unavailable() from None
 
 

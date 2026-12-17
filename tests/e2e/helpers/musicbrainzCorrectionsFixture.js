@@ -105,3 +105,32 @@ export async function seedMusicBrainzCorrections({ listedAlbums = 300, synthetic
   );
   return JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
 }
+
+// One waiting MusicBrainz look up for the first synthetic correction album (the Look Up tab's populated state).
+// Idempotent: a waiting look up for that album is kept.
+const QUEUE_LOOKUP = String.raw`
+import json, sys
+import psycopg
+from psycopg.rows import dict_row
+
+with psycopg.connect(sys.argv[1], row_factory=dict_row) as connection:
+    album = connection.execute(
+        "select library_id, artist_id, album_key, title from library.local_albums"
+        " where album_key like 's4-correction::%' order by album_key limit 1").fetchone()
+    connection.execute(
+        "insert into ops.musicbrainz_lookup_requests (library_id, target_kind, local_artist_id, album_key, mode,"
+        " state, requested_at)"
+        " select %(library_id)s, 'album', %(artist_id)s, %(album_key)s, 'queue', 'queued', now()"
+        " where not exists (select 1 from ops.musicbrainz_lookup_requests where library_id = %(library_id)s"
+        "  and album_key = %(album_key)s and state = 'queued')", album)
+print(json.dumps({"albumTitle": album["title"]}))
+`;
+
+/** Queue one MusicBrainz look up in the isolated database; returns its album's title. */
+export async function queueMusicBrainzLookup() {
+  const databaseUrl = String(process.env.DATABASE_MIGRATOR_URL || '').trim();
+  resolveIsolatedE2ESetupConnection(databaseUrl);
+  const { stdout } = await execFileAsync(resolvePlaywrightPython(process.env), ['-c', QUEUE_LOOKUP, databaseUrl],
+    { cwd: repoRoot, encoding: 'utf8', windowsHide: true, maxBuffer: 1024 * 1024 });
+  return JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
+}

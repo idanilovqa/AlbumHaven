@@ -33,7 +33,7 @@ from music_app.services.cover_mutation import (
     CoverMutationEffect, CoverMutationFinalizationError, CoverMutationCommitUncertainError,
     cover_source_keys, assert_ordered_sources_untouched, PreparedCoverTarget,
 )
-from music_app.services.cue_program import CueProgram
+from music_app.services.cue_program import CueProgram, index_one_frame
 from music_app.services.artist_family_postgres import (
     replace_artist_family_projection_in_transaction,
 )
@@ -229,7 +229,8 @@ def _cue_track_rows(program: CueProgram) -> list[dict[str, object]]:
                 _cue_identity_text(program.album_title),
                 _cue_identity_text(track.performer or program.performer),
                 _cue_identity_text(track.title),
-                track.end_frame - track.start_frame,
+                # From the sheet's INDEX 01, so track 1 keeps its identity when a short pregap folds into it.
+                track.end_frame - index_one_frame(track),
             )
             duplicate_ordinal = duplicate_counts.get(evidence, 0)
             duplicate_counts[evidence] = duplicate_ordinal + 1

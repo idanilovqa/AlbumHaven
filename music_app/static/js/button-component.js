@@ -140,6 +140,8 @@
   // Text Switch (owner 2026-11-18): one On/Off setting shown as text, On solid green.
   // - full: both choices side by side; each button carries `attribute` with its value (`on`/`off` by default);
   //   `on` (true or false) renders the state, else neither choice is pressed until syncTextSwitch.
+  //   `choice: true` makes it a pair of peer options (Grouped/Flat), the selected one solid green whichever it is;
+  //   an On/Off setting keeps its neutral Off.
   // - compact: one button naming the current state; it carries `attribute` with `value` and toggles on click.
   // Pages set the state with syncTextSwitch and never restyle the switch.
   function renderTextSwitch(options = {}) {
@@ -156,7 +158,7 @@
       { state: 'on', value: options.onValue ?? 'on', text: onLabel },
       { state: 'off', value: options.offValue ?? 'off', text: offLabel },
     ];
-    return `<div class="ui-text-switch ui-text-switch--full" role="group" aria-label="${escape(label)}">${choices.map(choice => (
+    return `<div class="ui-text-switch ui-text-switch--full${options.choice ? ' ui-text-switch--choice' : ''}" role="group" aria-label="${escape(label)}">${choices.map(choice => (
       `<button type="button" class="ui-text-switch__option ui-text-switch__option--${choice.state}" ${attribute}="${escape(choice.value)}" aria-pressed="${String(options.on !== undefined && (choice.state === 'on') === Boolean(options.on))}">${escape(choice.text)}</button>`
     )).join('')}</div>`;
   }

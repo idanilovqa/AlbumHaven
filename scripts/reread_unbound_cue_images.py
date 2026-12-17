@@ -1,10 +1,12 @@
-"""One-time: re-read the image albums whose CUE sheet never bound to the image, or that show two track sets.
+"""One-time: re-read the image albums whose CUE sheet never bound to the image, that show two track sets, or that
+show a short pregap as its own hidden track.
 
 A CUE sheet always wins: an image with a sheet shows that sheet's tracks, one set. Listed: a sheet whose FILE line
 names a file its folder lacks (it now plays the folder's one audio file), a WavPack disc image stored without a
 duration beside its sheet, and an image both its folder's sheet and the cuesheet in its own tags played (the
-folder's sheet now wins). This re-reads exactly those sheets and images, one folder at a time, through the
-watcher's targeted reconciliation, so each image becomes one sheet's tracks.
+folder's sheet now wins), and an image whose sheet's pregap under ten seconds is still its own "Hidden Track One
+Audio" track (it now plays as the start of track 1). This re-reads exactly those sheets and images, one folder at a
+time, through the watcher's targeted reconciliation, so each image becomes one sheet's tracks.
 
 Order: stop the app (every writer), apply the migrations, run this, then start the app. Use the same
 environment as the app's launcher. Dry run by default: it prints the count and the album ids.
@@ -12,7 +14,8 @@ environment as the app's launcher. Dry run by default: it prints the count and t
     python scripts/reread_unbound_cue_images.py           list the albums; change nothing
     python scripts/reread_unbound_cue_images.py --apply   re-read them, with progress
 
-A rerun lists only the images still unbound or doubled, so a stopped run continues where it ended.
+A rerun lists only the images still unbound, doubled or with a short hidden track, so a stopped run continues where
+it ended.
 """
 from __future__ import annotations
 
@@ -41,7 +44,8 @@ def main(argv: Sequence[str] | None = None, *, config: dict[str, object] | None 
     connect = connect or (lambda: pooled_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")))
     with connect() as connection:
         found = unbound_cue_reread.candidates(connection)
-    print(f"Image albums whose CUE sheet never bound to the image or bound twice: {len(found)}", flush=True)
+    print("Image albums whose CUE sheet never bound to the image, bound twice or keeps a short hidden track:"
+          f" {len(found)}", flush=True)
     for row in found:
         print(f"album {row['album_id']}", flush=True)
     if not arguments.apply:

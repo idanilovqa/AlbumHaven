@@ -32,7 +32,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _row_mapping,
     _transaction,
 )
-from music_app.services.musicbrainz_release_identity_postgres import parse_track_pairing
+from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, parse_track_pairing
 from music_app.services.musicbrainz_tag_exceptions import KEPT_SQL, excepted_fields
 
 # The stored group of every album needing a correction, for Problematic Files.
@@ -130,7 +130,7 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
                                 order by tracks.disc_number, tracks.track_number, tracks.id)
               from library.local_tracks tracks
               left join library.local_artists track_artists on track_artists.id = tracks.artist_id
-              where tracks.album_id = albums.id),
+              where tracks.album_id = albums.id and {COMPARED_TRACK_SQL}),
              (select string_agg(concat_ws(E'\\x1e', exception.origin, exception.field, exception.local_track_id,
                                           exception.user_value, exception.musicbrainz_value), E'\\x1d'
                                 order by exception.id)
@@ -177,7 +177,7 @@ _COMPARE_SQL = f"""
                        order by tracks.disc_number, tracks.track_number, tracks.id)
                      from library.local_tracks tracks
                      left join library.local_artists track_artists on track_artists.id = tracks.artist_id
-                     where tracks.album_id = albums.id), '[]'::json) as tracks,
+                     where tracks.album_id = albums.id and {COMPARED_TRACK_SQL}), '[]'::json) as tracks,
            coalesce((select json_agg(json_build_object(
                        'field', proposal.field, 'disc_number', proposal.disc_number,
                        'track_number', proposal.track_number, 'current_value', proposal.current_value,
@@ -342,7 +342,7 @@ _ALBUM_ROWS_SQL = _active_library_cte() + f"""
       from library.local_albums local
       join active_library on active_library.library_id = local.library_id
       join library.local_tracks tracks on tracks.album_id = local.id
-      where local.album_key = %(album_key)s
+      where local.album_key = %(album_key)s and {COMPARED_TRACK_SQL}
     )
     select correction.field, correction.disc_number, correction.track_number, correction.current_value,
            correction.proposed_value, correction.kind, correction.mode, correction.extra, {_STATE_SQL} as state,
@@ -460,7 +460,7 @@ _KIND_PAGE_ALBUMS_SQL = _active_library_cte() + """
 """
 # Each track row names its track by its tag title; an untagged track is disc 1, or disc 0 beside a tagged
 # disc (as _SYNC_SQL places it). Only the page's albums' tracks are read.
-_KIND_PAGE_SQL = _LISTED_SQL + """
+_KIND_PAGE_SQL = _LISTED_SQL + f"""
     , page_tracks as (
       select tracks.album_id, tracks.track_number, tracks.title,
              case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
@@ -469,7 +469,7 @@ _KIND_PAGE_SQL = _LISTED_SQL + """
       from library.local_albums local
       join active_library on active_library.library_id = local.library_id
       join library.local_tracks tracks on tracks.album_id = local.id
-      where local.album_key = any(%(album_keys)s::text[])
+      where local.album_key = any(%(album_keys)s::text[]) and {COMPARED_TRACK_SQL}
     )
     select listed.album_key, local.title as album_title, artists.name as artist_name, local.release_year as year,
            local.cover_path, stored.source, stored.release_mbid::text as release_mbid, stored.discogs_release_id,

@@ -33,7 +33,7 @@ class _Connection:
             return _Rows([] if album is None else [album])
         if sql is unbound_cue_reread._UNTIMED_IMAGES_SQL:
             return _Rows(self._untimed)
-        assert sql is unbound_cue_reread._DOUBLED_IMAGES_SQL
+        assert sql in (unbound_cue_reread._DOUBLED_IMAGES_SQL, unbound_cue_reread._SHORT_PREGAP_IMAGES_SQL)
         return _Rows([])
 
 

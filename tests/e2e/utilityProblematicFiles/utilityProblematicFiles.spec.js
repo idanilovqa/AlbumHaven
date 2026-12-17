@@ -1,5 +1,5 @@
 import { assertCompactProblematicSummary } from '../helpers/problematicPayloadEvidence.js';
-import { seedMusicBrainzCorrections } from '../helpers/musicbrainzCorrectionsFixture.js';
+import { queueMusicBrainzLookup, seedMusicBrainzCorrections } from '../helpers/musicbrainzCorrectionsFixture.js';
 import { expect, test } from '../support/performanceFixtures.js';
 import { setProblematicCompleteListHeld } from '../helpers/coverLookupProviderHelpers.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
@@ -852,6 +852,26 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     await stepLogger.step('Scroll the Edits Queue: its controls stay at the top, usable, with no row under them', async () => (
       utilityEditsQueueActions.expectControlsPinnedWhileScrolling()
     ));
+    // The Look Up tab showed only an error while no look up was stored (every read answered 503).
+    await stepLogger.step('Open the MusicBrainz Look Up tab with nothing queued: its empty state, no error', async () => (
+      utilityEditsQueueActions.expectNoLookUpsWaiting()
+    ));
+    const queued = await stepLogger.step('Queue one MusicBrainz look up in the isolated database', async () => (
+      queueMusicBrainzLookup()
+    ));
+    await stepLogger.step('On a phone the Edits Queue page keeps its controls at the top the same way', async () => {
+      const desktop = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 844 });
+      try {
+        await galleryActions.goto('/?mobile_page=utilities&utility_tab=edits-queue');
+        await utilityEditsQueueActions.openKindFirstPage('case');
+        await utilityEditsQueueActions.expectControlsPinnedWhileScrolling();
+        // Loaded again, the Look Up tab lists the look up just queued.
+        await utilityEditsQueueActions.expectLookUpWaiting(queued.albumTitle);
+      } finally {
+        await page.setViewportSize(desktop);
+      }
+    });
 
     const metrics = {
       correctionAlbums: seeded.albums,

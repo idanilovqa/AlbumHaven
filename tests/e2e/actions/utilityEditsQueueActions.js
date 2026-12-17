@@ -16,6 +16,33 @@ export class UtilityEditsQueueActions {
       .waitFor({ state: 'visible', timeout: options.timeout || 60000 });
   }
 
+  // The MusicBrainz Look Up tab shows its list or its empty state, never the "unavailable" alert.
+  async openLookUpTab() {
+    const { tab, body } = this.utilityEditsQueueTab;
+    await tab('MusicBrainz Look Up').click();
+    await expect(tab('MusicBrainz Look Up')).toHaveAttribute('aria-selected', 'true');
+    await expect(body).not.toContainText('Loading the Edits Queue', { timeout: 60000 });
+    await expect(body.locator('.on-page-alert, [role="alert"]')).toHaveCount(0);
+    await expect(body).not.toContainText('Edits Queue unavailable');
+  }
+
+  async expectNoLookUpsWaiting() {
+    await this.openLookUpTab();
+    await expect(this.utilityEditsQueueTab.body).toContainText('No MusicBrainz look ups are waiting.');
+    await expect(this.utilityEditsQueueTab.lookups).toHaveCount(0);
+  }
+
+  async expectLookUpWaiting(albumTitle) {
+    await this.openLookUpTab();
+    const { body, lookups } = this.utilityEditsQueueTab;
+    await expect(body).toContainText('Queued look ups start together an hour after the oldest was added.');
+    await expect(lookups).toHaveCount(1);
+    await expect(lookups.first()).toBeVisible();
+    await expect(lookups.first()).toContainText(albumTitle);
+    await expect(lookups.first()).toContainText(/Release .* — queued /);
+    await expect(body.getByRole('button', { name: `Remove ${albumTitle} from the queue` })).toBeEnabled();
+  }
+
   // The controls line (Grouped/Flat, selection, bulk actions, Write) stays at the top of the scroll area while a
   // long list scrolls under it: flush with the area's top, usable, and no row hidden beneath it.
   async expectControlsPinnedWhileScrolling() {
@@ -45,6 +72,9 @@ export class UtilityEditsQueueActions {
         return { underBar: Boolean(probe?.closest('.edits-queue-controls')), inRow: Boolean(probe && row.contains(probe)) };
       });
       expect(covered, 'the first row below the controls is not under them').toEqual({ underBar: false, inRow: true });
+      // Nor do they sit on the player bar.
+      const player = await controls.page().locator('.global-player').boundingBox();
+      if (player) expect(bar.y + bar.height, 'the controls end above the player bar').toBeLessThanOrEqual(player.y);
     };
     await assertPinned();
     await expect(rows.last()).toBeInViewport();

@@ -392,5 +392,40 @@ for (const phone of [false, true]) {
       await expect(controls.getByRole('button', { name, exact: true })).toHaveAttribute('aria-pressed', 'true');
     }
     await pinned();
+    // A row's control reached by keyboard from below scrolls into view below the bar, not under it.
+    const target = detail.locator('[data-edits-queue-row-action]').nth(10);
+    await target.focus();
+    const [focused, bar] = await Promise.all([target.boundingBox(), controls.boundingBox()]);
+    expect(focused.y).toBeGreaterThanOrEqual(bar.y + bar.height);
   });
 }
+
+// Grouped and Flat are peer options: whichever is selected is solid green, as the main action button. An On/Off
+// Text Switch keeps its neutral Off.
+test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; an On/Off switch keeps a neutral Off', async ({ page }) => {
+  await mount(page);
+  await showQueue(page, 'data-correction');
+  const controls = page.locator('#utility-problematic-detail .edits-queue-controls');
+  const colours = (selector) => page.evaluate((target) => {
+    const probe = document.createElement('button');
+    probe.className = 'ui-button ui-button--primary';
+    document.body.append(probe);
+    const primary = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return { primary, selected: getComputedStyle(document.querySelector(target)).backgroundColor };
+  }, selector);
+  for (const name of ['Flat', 'Grouped']) {
+    await controls.getByRole('button', { name, exact: true }).click();
+    await expect(controls.getByRole('button', { name, exact: true })).toHaveAttribute('aria-pressed', 'true');
+    const { primary, selected } = await colours('.edits-queue-controls .ui-text-switch__option[aria-pressed="true"]');
+    expect(selected, `${name} selected`).toBe(primary);
+  }
+  await page.evaluate(() => {
+    const host = document.createElement('div');
+    host.id = 'on-off-switch';
+    host.innerHTML = ButtonComponent.renderTextSwitch({ label: 'Setting', attribute: 'data-setting', on: false });
+    document.querySelector('#utility-problematic-detail').append(host);
+  });
+  const { primary, selected } = await colours('#on-off-switch .ui-text-switch__option--off[aria-pressed="true"]');
+  expect(selected, 'an On/Off switch shows Off neutral').not.toBe(primary);
+});

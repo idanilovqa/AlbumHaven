@@ -6425,12 +6425,15 @@ function buildMetadataPillListHtml(values, { side = 'above', className = '' } = 
 
 // Fits each newly rendered list once: every width is read before any pill is hidden, so a rendered window costs
 // one layout. A list keeps the largest run of whole pills that fits with its "…"; a lone first pill ellipsizes.
+// The narrowest ellipsized pill worth drawing: below it a line drops its pills.
+const METADATA_PILL_MIN_WIDTH = 28;
 function fitMetadataPillLists(root) {
   if (!root?.querySelectorAll) return;
   const plans = Array.from(root.querySelectorAll('[data-metadata-pill-list]:not([data-metadata-pill-shown])')).map((list) => {
     // Fractional widths: a list sized to its own pills must still fit them all.
+    // A list not laid out yet is fitted later; one laid out in a line with no room left drops everything.
     const width = list.getBoundingClientRect().width;
-    if (!width) return null;
+    if (!width && !list.getClientRects().length) return null;
     const pills = Array.from(list.children).filter((child) => child.classList.contains('ui-metadata-pill') && !child.hasAttribute('data-metadata-pill-more'));
     const more = list.querySelector(':scope > [data-metadata-pill-more]');
     const total = JSON.parse(list.dataset.metadataPillValues || '[]').length;
@@ -6448,11 +6451,14 @@ function fitMetadataPillLists(root) {
       if (used + restWidth > width + 0.5) break;
       shown = index + 1;
     }
-    // A lone first pill wider than the line beside its "…" is ellipsized; "…" then lists its full name too.
+    // A lone first pill wider than the line beside its "…" is ellipsized; "…" then lists its full name too. A line
+    // too narrow for a readable piece of it drops the pills (only "…" stays, when it fits): the list never draws
+    // past its line.
     const truncated = shown === 1 && (widths[0] || 0) + (total > 1 ? gap + moreWidth : 0) > width + 0.5;
+    if (truncated && width - gap - moreWidth < METADATA_PILL_MIN_WIDTH) shown = 0;
     pills.forEach((pill, index) => { pill.hidden = index >= shown; });
-    if (more) more.hidden = shown >= total && !truncated;
-    if (truncated) list.dataset.metadataPillTruncated = '';
+    if (more) more.hidden = (shown >= total && !truncated) || (shown === 0 && moreWidth > width + 0.5);
+    if (truncated && shown) list.dataset.metadataPillTruncated = '';
     list.dataset.metadataPillShown = String(shown);
   });
 }

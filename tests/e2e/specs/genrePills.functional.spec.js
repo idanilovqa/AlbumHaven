@@ -5,8 +5,8 @@
 //   genres is as tall as one without.
 // - Genres are the release group's genres, then its tags that a stored, reviewed class calls a genre. Moods and tags
 //   never classified are not shown.
-// - On a phone, cards keep their genre rows at the same height, a little below the line above. The Album Details
-//   header has no genre pill: the genres show only under the cover.
+// - On a phone grid the genres sit on the card's bottom line, left of the length, at one level across cards, and a
+//   card keeps its no-genre height. The Album Details header has no genre pill: the genres show only under the cover.
 import { expect, test } from '../support/baseFixtures.js';
 import { GenrePills } from '../poms/genrePills.js';
 import {
@@ -79,7 +79,7 @@ test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
           const withGenres = await pills.readCardLayout(manyCard);
           const plain = await pills.readCardLayout(pills.cards.filter({ hasNot: page.locator('[data-metadata-pill-list]') }).first());
           expect(plain.genre).toBeNull();
-          expect(Math.abs(withGenres.info.height - plain.info.height), 'the card keeps its old height').toBeLessThanOrEqual(1);
+          expect(Math.abs(withGenres.info.height - plain.info.height), 'the card keeps its old height').toBeLessThanOrEqual(0.5);
           const { tracks, length, pill } = withGenres;
           expect(Math.abs((pill.top + pill.bottom) / 2 - (tracks.top + tracks.bottom) / 2), 'on the tracks line').toBeLessThanOrEqual(1);
           expect(pill.left).toBeGreaterThan(tracks.right);
@@ -115,7 +115,7 @@ test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
 test.describe('FTC-GENRE-PILLS-002 phone genre pills', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 
-  test('FTC-GENRE-PILLS-002 on a phone genre rows line up a little below the line above, and Album Details shows genres only under the cover', tag,
+  test('FTC-GENRE-PILLS-002 on a phone cards keep their height with genres on the bottom line, and Album Details shows genres only under the cover', tag,
     async ({ galleryActions, page, stepLogger, trackModalActions }) => {
       test.setTimeout(300000);
       const pills = new GenrePills(page);
@@ -132,17 +132,21 @@ test.describe('FTC-GENRE-PILLS-002 phone genre pills', () => {
           await galleryActions.waitForAlbumVisible(one, { timeout: 60000 });
         });
 
-        await stepLogger.step('Each card\'s genre row sits at the same height in the card, a little below the line above', async () => {
+        await stepLogger.step('Cards keep their no-genre height, with the genres on the bottom line at one level', async () => {
+          const plain = await pills.readCardLayout(pills.cards.first());
+          expect(plain.genre).toBeNull();
           const rows = [await pills.readCardLayout(manyCard), await pills.readCardLayout(oneCard)];
           for (const row of rows) {
-            const gap = row.pill.top - Math.max(row.tracks.bottom, row.length.bottom);
-            expect(gap, 'a little gap above the genre row').toBeGreaterThanOrEqual(2);
-            expect(gap).toBeLessThanOrEqual(10);
+            expect(Math.abs(row.card.height - plain.card.height), 'the card keeps its old height').toBeLessThanOrEqual(0.5);
+            expect(Math.abs(row.genre.bottom - row.length.bottom), 'on the length\'s line').toBeLessThanOrEqual(1);
+            expect(row.genre.right).toBeLessThanOrEqual(row.length.left + 0.5);
           }
-          expect(Math.abs(rows[0].card.height - rows[1].card.height)).toBeLessThanOrEqual(1);
-          expect(Math.abs((rows[0].pill.top - rows[0].card.top) - (rows[1].pill.top - rows[1].card.top)),
-            'the genre rows sit at the same height').toBeLessThanOrEqual(1);
-          expectCompactList(await pills.readList(manyCard), EVERY_GENRE);
+          expect(Math.abs((rows[0].genre.bottom - rows[0].card.top) - (rows[1].genre.bottom - rows[1].card.top)),
+            'the genre rows sit at the same level').toBeLessThanOrEqual(1);
+          // The bottom line keeps the length and the track count whole; what it cannot hold opens from "…".
+          const list = await pills.readList(manyCard);
+          expect(list.more).toBe('…');
+          expect(list.pills).toEqual(EVERY_GENRE.slice(0, list.pills.length));
         });
 
         await stepLogger.step('Album Details: no genre pill in the header, every genre under the cover', async () => {

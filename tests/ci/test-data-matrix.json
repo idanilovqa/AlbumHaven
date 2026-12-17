@@ -14964,7 +14964,7 @@
     "expectedContracts": [
       "track-credit-names-link-to-artist-galleries"
     ],
-    "ownerApproval": "pending",
+    "ownerApproval": "approved",
     "preparationAudit": {
       "auditId": "P9-CI-011",
       "auditedOn": "2026-12-17",
@@ -108968,7 +108968,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/genrePills.functional.spec.js",
-    "case": "FTC-GENRE-PILLS-002 on a phone genre rows line up a little below the line above, and Album Details shows genres only under the cover",
+    "case": "FTC-GENRE-PILLS-002 on a phone cards keep their height with genres on the bottom line, and Album Details shows genres only under the cover",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -108982,6 +108982,7 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "genre-pills-phone-rows-aligned",
+      "genre-row-keeps-card-height",
       "album-details-genres-under-cover-only"
     ],
     "mutationOwnership": {

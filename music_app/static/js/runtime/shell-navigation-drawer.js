@@ -949,6 +949,9 @@ function toggleArtistTreeFold({ instant = false } = {}) {
     artistTreeFolded: state.ui.artistTreeFolded,
   };
   if (typeof persistShellLayoutPreferences === 'function') persistShellLayoutPreferences();
+  // The collapsed rail marks the page on screen: a tree only browsed, with no item picked, is put back.
+  const mainPanelMode = libraryNavigationModeForMainPanel();
+  if (nextFolded && normalizeLibraryNavigationMode(state.ui.libraryNavigationMode) !== mainPanelMode) void setLibraryNavigationMode(mainPanelMode);
   if (instant) root?.setAttribute?.('data-shell-motion', 'instant');
   const isFolded = syncArtistTreeFoldVisibility({ transitioning: !instant });
   const { compactNavigation, expandedTree } = getArtistTreeFoldElements();

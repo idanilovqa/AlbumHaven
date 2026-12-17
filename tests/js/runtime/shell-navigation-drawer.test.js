@@ -1161,6 +1161,32 @@ for (const pendingArtist of ['', 'Latest Artist']) {
   assert.equal(documentElement.getAttribute('data-shell-motion'), null);
 }
 
+test('collapsing the side bar shows the tree of the page on screen, not one only browsed', () => {
+  // A tree the user opened without picking an item must not stay highlighted in the collapsed rail.
+  const cases = [
+    { name: 'Series browsed over an artist gallery', browsing: 'series', view: { selected_artist: 'Artist A' }, expected: ['artists'] },
+    { name: 'Custom Collections browsed over the gallery', browsing: 'custom-collections', view: { all_artists_active: true }, expected: ['artists'] },
+    { name: 'a series on screen keeps its tree', browsing: 'series', view: { series: 'series-1', selected_series: 'series-1' }, expected: [] },
+  ];
+  for (const { name, browsing, view, expected } of cases) {
+    const { context } = loadHelper({ isMobile: false });
+    context.scheduleBrowserAnimationFrame = (callback) => callback();
+    const modes = [];
+    context.setLibraryNavigationMode = async (mode) => { modes.push(mode); };
+    context.state.view = { ...context.state.view, ...view };
+    context.state.ui.libraryNavigationMode = browsing;
+    context.state.ui.artistTreeFolded = false;
+    context.syncArtistTreeFoldVisibility();
+
+    assert.equal(context.toggleArtistTreeFold({ instant: true }), true, name);
+    assert.deepEqual(modes, expected, name);
+
+    modes.length = 0;
+    context.toggleArtistTreeFold({ instant: true });
+    assert.deepEqual(modes, [], `${name}: expanding keeps the tree as it is`);
+  }
+});
+
 test('desktop Collapse button shares the "Artists" heading centre line', () => {
   // Owner 2026-11-16: "the back fold button in navigation tree is not aligned with Artists".
   const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'app-chrome.css'), 'utf8');

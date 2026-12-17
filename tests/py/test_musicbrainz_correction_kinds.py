@@ -850,6 +850,24 @@ def test_a_disc_already_numbered_as_the_release_numbers_it_proposes_no_disc_numb
     assert _rows(album) == []
 
 
+def test_a_lone_disc_of_a_one_disc_release_cleans_its_disc_total():
+    # Owner, 2026-12-14 ("Change that tag also, clean it up"): "disc 1 of 2" on the one-disc edition.
+    album = _album(["Overture", "March"], ["Overture", "March"], pairing=ORDER_EXACT)
+    for track in album["tracks"]:
+        track["total_discs"] = 2
+    assert _rows(album) == [("disc_total", 1, "1", "disc_split", "auto"), ("disc_total", 2, "1", "disc_split", "auto")]
+    # Negatives: a total of one or none, and one disc of a larger release, keep the tag.
+    for total in (1, None):
+        for track in album["tracks"]:
+            track["total_discs"] = total
+        assert _rows(album) == []
+    two_discs = {**_album(["Overture"], [], pairing=ORDER_EXACT, disc_position=1),
+                 "media": [{"position": 1, "tracks": [{"position": 1, "title": "Overture", "artist_credit": [{"name": "Band"}]}]},
+                           {"position": 2, "tracks": [{"position": 1, "title": "Coda", "artist_credit": [{"name": "Band"}]}]}]}
+    two_discs["tracks"][0]["total_discs"] = 2
+    assert [row for row in _rows(two_discs) if row[0] == "disc_total"] == []
+
+
 def test_a_suites_parts_numbered_bare_are_proposed_as_named_parts_waiting_for_approval():
     # Owner, 2026-12-15 ("Let's do recommended"): "Titania (1)" becomes "Titania: Part 1", whatever MusicBrainz numbers.
     suite = ["Titania (1)", "Titania (2)", "Oberon"]
@@ -977,3 +995,21 @@ def test_a_title_and_its_credit_are_separate_changes_and_the_credit_comes_from_m
     assert before == {("title", "Song"), ("artist", "Band feat. Guest Singer")}
     after = {(row[0], row[2]) for row in _rows(album("Song"))}
     assert after == {("artist", "Band feat. Guest Singer")}, "the title written alone: the credit row is unchanged"
+
+
+def test_a_lone_disc_tagged_disc_1_of_2_keeps_the_one_disc_edition_it_equals():
+    """G-ROW-23 with the owner's 2026-12-14 answer: the one-disc edition is the album, and its disc
+    total is then cleaned (above)."""
+    from music_app.services.musicbrainz_release_identity import preferred_release
+
+    songs = [(f"Harbour Song {number}", 180 + number) for number in range(1, 10)]
+    tracks = [{"title": title, "duration_seconds": seconds, "disc_number": 1, "track_number": number, "total_discs": 2}
+              for number, (title, seconds) in enumerate(songs, start=1)]
+    medium = lambda position, items: {"position": position, "tracks": [
+        {"position": number, "title": title, "length": seconds * 1000} for number, (title, seconds) in enumerate(items, start=1)]}
+    one_disc = {"id": "one", "title": "Harbour Lights", "date": "2001", "media": [medium(1, songs)]}
+    two_discs = {"id": "two", "title": "Harbour Lights", "date": "2000",
+                 "media": [medium(1, songs), medium(2, [(f"Evening {number}", 200) for number in range(1, 9)])]}
+    album = {"title": "Harbour Lights", "year": 2001, "tracks": tracks}
+    assert preferred_release(album, two_discs, [two_discs, one_disc], ("Example Band",)) == one_disc
+    assert preferred_release(album, one_disc, [two_discs, one_disc], ("Example Band",)) is None

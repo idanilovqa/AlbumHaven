@@ -591,6 +591,11 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             add("disc_number", disc, number, local.get("disc_number") or "", medium, "disc_split")
             if ("track_number", disc, number) not in proposed_places:
                 add("track_number", disc, number, str(number), position, "disc_track_number")
+    elif len(album.get("media") or ()) == 1:
+        # A lone disc of a one-disc release keeps no "disc 1 of 2" (owner, 2026-12-14): its disc total is cleaned.
+        for disc, number, local, _remote in pairs:
+            if str(local.get("total_discs") or "").strip() not in {"", "0", "1"}:
+                add("disc_total", disc, number, str(local["total_discs"]), "1", "disc_split")
     for proposal, kind in proposals:
         add(proposal["field"], int(proposal.get("disc_number") or 0), int(proposal.get("track_number") or 0),
             proposal.get("current_value"), proposal.get("proposed_value"), kind, extra=bool(proposal.get("extra")))

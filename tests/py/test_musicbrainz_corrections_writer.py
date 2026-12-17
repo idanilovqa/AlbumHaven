@@ -57,6 +57,15 @@ def test_an_albums_rows_become_one_edit_tags_update_per_file():
     }
 
 
+def test_a_disc_of_a_split_album_writes_its_disc_number_to_each_track_it_names():
+    # MBID Info's disc_split rows name each track by its local place (disc 1) and propose the release's disc.
+    album = {**ALBUM, "rows": [_row("disc_number", "2", 1, 1, "1"), _row("disc_number", "2", 1, 2, "1")],
+             "tracks": [*ALBUM["tracks"], _track("/fixture/a/2-01.flac", 2, 1)]}
+
+    assert album_updates(album) == ({"/fixture/a/01.flac": {"disc_number": "2"},
+                                     "/fixture/a/02.flac": {"disc_number": "2"}}, 2)
+
+
 def test_picked_rows_alone_are_written():
     updates, count = album_updates(ALBUM, [{**ALBUM["rows"][1], "album_key": "lumor"}])
 

@@ -3282,6 +3282,14 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/albumTrackCredits.spec.js",
+              "case": "FTC-ALBUM-TRACK-CREDITS-003 opens a credited artist's gallery from its name under the track title",
+              "area": "album-details",
+              "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/albumTrackCredits.spec.js",
               "case": "FTC-ALBUM-DETAILS-005 ignores a sole bonus-labeled group",
               "area": "album-details",
               "suite": "gallery-search-visual"

@@ -358,6 +358,58 @@ test('FTC-ALBUM-TRACK-CREDITS-002 shows each normalized album-header artist once
   });
 });
 
+// Owner, 2026-12-14 (mock6, approved 2026-12-15): each name on a track's credit line that has a gallery in the
+// library opens it; a name not in the library is plain text with a tooltip. The names look like the line's text.
+test('FTC-ALBUM-TRACK-CREDITS-003 opens a credited artist\'s gallery from its name under the track title', { tag: '@area:album-details' }, async ({
+  galleryActions,
+  page,
+  searchToolbarActions,
+  stepLogger,
+  trackModalActions,
+}) => {
+  const [first] = EXPECTED_TRACK_CREDITS;
+  const credit = trackModalActions.trackModal.secondaryArtistAt(0);
+  const linked = credit.getByRole('button', { name: first.rawArtist, exact: true });
+
+  await stepLogger.step('Open the Various Artists album whose first track credits a library artist and a guest', async () => {
+    await galleryActions.goto('/?surface=albums');
+    await galleryActions.waitForGalleryReady();
+    await searchToolbarActions.search(ALBUM, { submitWithEnter: true });
+    await searchToolbarActions.waitForQuery(ALBUM);
+    await galleryActions.waitForAlbumVisible(ALBUM);
+    await galleryActions.clickAlbumDetailsByAlbumName(ALBUM);
+    await trackModalActions.waitForLoadedSummary();
+    expect(await trackModalActions.readTrackCreditAt(0)).toEqual({ title: first.title, secondaryArtist: first.secondaryArtist });
+  });
+
+  await stepLogger.step('Show the artist in the library as a plain-text link and the guest as text with a tooltip', async () => {
+    await expect(linked).toBeVisible();
+    await expect(linked).toHaveClass(/ui-text-link/);
+    const guest = credit.locator('span[title="Not in your library"]', { hasText: 'Featured Voice' });
+    await expect(guest).toBeVisible();
+    await expect(credit.getByRole('button', { name: 'Featured Voice' })).toHaveCount(0);
+    // parity-check: allow-read-only-measurement-evaluate -- read the link's and the line's rendered colour and underline
+    const rest = await linked.evaluate((link) => ({
+      color: getComputedStyle(link).color,
+      line: getComputedStyle(link.closest('.album-track-table__secondary')).color,
+      underline: getComputedStyle(link).textDecorationLine,
+    }));
+    expect(rest.color).toBe(rest.line);
+    expect(rest.underline).toBe('none');
+    await linked.hover();
+    // parity-check: allow-read-only-measurement-evaluate -- read the hovered link's underline
+    await expect.poll(() => linked.evaluate((link) => getComputedStyle(link).textDecorationLine)).toBe('underline');
+  });
+
+  await stepLogger.step('Open that artist\'s gallery from the name, closing Album Details', async () => {
+    await linked.click();
+    await trackModalActions.waitForClosed();
+    await galleryActions.waitForSelectedArtistGallery(first.rawArtist, { requireExclusiveView: true });
+    expect(await galleryActions.readArtistHeadings()).toEqual([first.rawArtist]);
+    expect(new URL(page.url()).searchParams.get('artist')).toBe(first.rawArtist);
+  });
+});
+
 test('FTC-ALBUM-DETAILS-017 orders missing track numbers by natural filename', { tag: '@area:album-details' }, async ({
   galleryActions,
   searchToolbarActions,

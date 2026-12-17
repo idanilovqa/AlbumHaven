@@ -6824,16 +6824,22 @@ function buildGalleryRatingHtml(config = {}) {
   return `<div class="${escapeHtml(className)}" data-rating-value="${value}" data-rating-maximum="${maximum}"><div class="stars" role="${ratingRole}" aria-label="${escapeHtml(config.label || `Rated ${value} out of ${maximum}`)}">${points}</div>${value ? `<div class="rating-text">${value}/${maximum}</div>` : ''}</div>`;
 }
 
-// A credit naming several artists (owner, 2026-12-15): each artist in the library is a text link to its
-// gallery, the joins text. Cards on phones pass links: false (a tap opens the album; Album Details has the links).
-// A card's links are no Tab stop (its artbox trigger is the card's only one, like its title button).
+// Credited names (owner, 2026-12-14/15): each one with a gallery in the library is a text link to it, a name not in
+// the library is text with a tooltip; the text around them ("feat. ", the joins) stays text. tabStop: false keeps
+// the links out of the Tab order (a card's artbox trigger is its only stop, like its title button).
+function buildCreditPartsHtml(parts, { tabStop = true } = {}) {
+  return parts.map((part) => `${escapeHtml(part.lead || '')}${part.artist
+    ? ButtonComponent.renderButton({ label: part.name, className: 'ui-text-link', title: `Show ${part.artist}`,
+      attributes: { 'data-open-artist': part.artist, ...(tabStop ? {} : { tabindex: '-1' }) } })
+    : `<span title="Not in your library">${escapeHtml(part.name)}</span>`}${escapeHtml(part.join || '')}`).join('');
+}
+
+// A credit naming several artists links each one. Cards on phones pass links: false (a tap opens the album;
+// Album Details has the links).
 function buildArtistCreditHtml(artist, credit, { links = true, tabStop = true } = {}) {
   const parts = Array.isArray(credit) ? credit.filter((part) => part?.name) : [];
   if (parts.length < 2 || !links || typeof ButtonComponent === 'undefined') return escapeHtml(artist);
-  return parts.map((part) => `${part.artist
-    ? ButtonComponent.renderButton({ label: part.name, className: 'ui-text-link', title: `Show ${part.artist}`,
-      attributes: { 'data-open-artist': part.artist, ...(tabStop ? {} : { tabindex: '-1' }) } })
-    : escapeHtml(part.name)}${escapeHtml(part.join || '')}`).join('');
+  return buildCreditPartsHtml(parts, { tabStop });
 }
 
 function buildGalleryCardInfoHtml(config = {}) {
@@ -33571,8 +33577,13 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}"${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
-function buildAlbumTrackCreditHtml(credit) {
-  return credit ? `<span class="album-track-table__secondary" title="${escapeHtml(credit)}"><span>${escapeHtml(credit)}</span></span>` : '';
+// A track's credit line under its title. With its parts (Album Details), each credited name in the library links to
+// its gallery (owner, 2026-12-14); the line stays one text line, so it pans like plain text when it overflows.
+function buildAlbumTrackCreditHtml(credit, parts = null) {
+  if (!credit) return '';
+  const named = Array.isArray(parts) ? parts.filter((part) => part?.name) : [];
+  const linked = named.length > 0 && typeof buildCreditPartsHtml === 'function' && typeof ButtonComponent !== 'undefined';
+  return `<span class="album-track-table__secondary"${linked ? '' : ` title="${escapeHtml(credit)}"`}><span>${linked ? buildCreditPartsHtml(named) : escapeHtml(credit)}</span></span>`;
 }
 
 // Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
@@ -33590,7 +33601,7 @@ function applyAlbumTrackRows(root, trackRows) {
     if (displayTitle && title.firstChild?.nodeType === 3) title.firstChild.nodeValue = displayTitle;
     const credit = String(trackRow.secondary_artist || '').trim();
     if (!credit) continue;
-    title.insertAdjacentHTML('beforeend', buildAlbumTrackCreditHtml(credit));
+    title.insertAdjacentHTML('beforeend', buildAlbumTrackCreditHtml(credit, trackRow.secondary_credit));
     row.classList.add('album-track-table__row--secondary');
     credited = true;
   }
@@ -33630,7 +33641,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     : '';
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${latinHtml}${buildAlbumTrackCreditHtml(secondary)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${latinHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.
@@ -60820,6 +60831,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         originalDuration: duration,
         trackNumber: trackValue,
         secondaryArtist,
+        // The line's names, each linked to its gallery, while the line is the server's (not a corrected artist).
+        secondaryCredit: trackRow && secondaryArtist === String(trackRow.secondary_artist || '').trim() ? trackRow.secondary_credit || null : null,
         // The tag title's Latin form (S7); none beside a corrected title it was not made for.
         titleTransliteration: displayTitle === String(trackRow?.title || '').trim()
           ? String(trackRow?.title_transliteration || '').trim() : '',

@@ -489,16 +489,22 @@ function buildGalleryRatingHtml(config = {}) {
   return `<div class="${escapeHtml(className)}" data-rating-value="${value}" data-rating-maximum="${maximum}"><div class="stars" role="${ratingRole}" aria-label="${escapeHtml(config.label || `Rated ${value} out of ${maximum}`)}">${points}</div>${value ? `<div class="rating-text">${value}/${maximum}</div>` : ''}</div>`;
 }
 
-// A credit naming several artists (owner, 2026-12-15): each artist in the library is a text link to its
-// gallery, the joins text. Cards on phones pass links: false (a tap opens the album; Album Details has the links).
-// A card's links are no Tab stop (its artbox trigger is the card's only one, like its title button).
+// Credited names (owner, 2026-12-14/15): each one with a gallery in the library is a text link to it, a name not in
+// the library is text with a tooltip; the text around them ("feat. ", the joins) stays text. tabStop: false keeps
+// the links out of the Tab order (a card's artbox trigger is its only stop, like its title button).
+function buildCreditPartsHtml(parts, { tabStop = true } = {}) {
+  return parts.map((part) => `${escapeHtml(part.lead || '')}${part.artist
+    ? ButtonComponent.renderButton({ label: part.name, className: 'ui-text-link', title: `Show ${part.artist}`,
+      attributes: { 'data-open-artist': part.artist, ...(tabStop ? {} : { tabindex: '-1' }) } })
+    : `<span title="Not in your library">${escapeHtml(part.name)}</span>`}${escapeHtml(part.join || '')}`).join('');
+}
+
+// A credit naming several artists links each one. Cards on phones pass links: false (a tap opens the album;
+// Album Details has the links).
 function buildArtistCreditHtml(artist, credit, { links = true, tabStop = true } = {}) {
   const parts = Array.isArray(credit) ? credit.filter((part) => part?.name) : [];
   if (parts.length < 2 || !links || typeof ButtonComponent === 'undefined') return escapeHtml(artist);
-  return parts.map((part) => `${part.artist
-    ? ButtonComponent.renderButton({ label: part.name, className: 'ui-text-link', title: `Show ${part.artist}`,
-      attributes: { 'data-open-artist': part.artist, ...(tabStop ? {} : { tabindex: '-1' }) } })
-    : escapeHtml(part.name)}${escapeHtml(part.join || '')}`).join('');
+  return buildCreditPartsHtml(parts, { tabStop });
 }
 
 function buildGalleryCardInfoHtml(config = {}) {

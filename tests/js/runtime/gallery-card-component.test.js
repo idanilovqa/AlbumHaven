@@ -446,8 +446,8 @@ test('GalleryCardInfo links each credited artist on desktop and shows plain text
   context.usesMobilePageLayout = () => false;
   const desktop = context.buildGalleryCardInfoHtml({ title: 'Album', artist: 'Ada North & Ben Sol with Nobody Listed', artistCredit: CREDIT, year: '2001' });
   const text = desktop.replace(/<span class="ui-button__content">([^<]*)<\/span>/g, '$1');
-  assert.match(text, /<button[^>]*class="[^"]*ui-text-link[^"]*"[^>]*data-open-artist="Ada North"[^>]*>Ada North<\/button> &amp; <button[^>]*data-open-artist="Ben Sol"[^>]*>Ben Sol<\/button> with Nobody Listed/);
-  assert.equal((desktop.match(/data-open-artist=/g) || []).length, 2, 'an artist not in the library is text');
+  assert.match(text, /<button[^>]*class="[^"]*ui-text-link[^"]*"[^>]*data-open-artist="Ada North"[^>]*>Ada North<\/button> &amp; <button[^>]*data-open-artist="Ben Sol"[^>]*>Ben Sol<\/button> with <span title="Not in your library">Nobody Listed<\/span>/);
+  assert.equal((desktop.match(/data-open-artist=/g) || []).length, 2, 'an artist not in the library is text, with a tooltip');
   assert.equal((desktop.match(/data-open-artist="[^"]*" tabindex="-1"/g) || []).length, 2, 'the artbox stays the card\'s only Tab stop');
 
   context.usesMobilePageLayout = () => true;

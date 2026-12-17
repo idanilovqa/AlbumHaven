@@ -3010,13 +3010,13 @@ class PostgresLibraryBrowseRepository:
         from music_app.services.album_details import _attach_album_detail_track_rows
         from music_app.services.track_transliteration import apply_track_transliterations
 
-        detail_album = _apply_disc_names(_apply_track_sections(_apply_musicbrainz_track_artists(
+        detail_album = _apply_disc_names(_apply_track_sections(_link_track_credits(connection, _apply_musicbrainz_track_artists(
             _attach_album_detail_track_rows(
                 detail_album,
                 client_surface_class=client_surface_class,
                 config=None,
                 viewer_opinion_preferences={},
-            )), track_sections), **release_discs)
+            )), first_row_payload.get("album_id")), track_sections), **release_discs)
         return apply_track_transliterations(connection, detail_album, album_id=first_row_payload.get("album_id"))
 
     def build_non_album_detail_payload(
@@ -12102,7 +12102,7 @@ def _apply_musicbrainz_track_artists(album: dict[str, object] | None) -> dict[st
     nothing when it is the album artist, the credit otherwise. Track rows only, so the
     tag editor still sees the tags as they are."""
     release = (album or {}).get("musicbrainz_release") or {}
-    credits = {(int(item.get("disc_number") or 0), int(item.get("track_number") or 0)): str(item["artist"])
+    credits = {(int(item.get("disc_number") or 0), int(item.get("track_number") or 0)): item
                for item in release.get("track_artists") or []}
     if not credits:
         return album
@@ -12110,10 +12110,38 @@ def _apply_musicbrainz_track_artists(album: dict[str, object] | None) -> dict[st
     rows = album.get("track_rows") or []
     untagged = untagged_disc(row.get("disc_number") for row in rows)
     for row in rows:
-        credit = credits.get((local_disc_number(row.get("disc_number"), untagged),
-                              _positive_number(row.get("track_number")) or 0))
-        if credit is not None:
-            row["secondary_artist"] = None if credit.strip().casefold() == album_artist else credit
+        item = credits.get((local_disc_number(row.get("disc_number"), untagged),
+                            _positive_number(row.get("track_number")) or 0))
+        if item is None:
+            continue
+        credit = str(item["artist"])
+        shown = credit.strip().casefold() != album_artist
+        row["secondary_artist"] = credit if shown else None
+        # A credit of one artist is one name to link; a joined credit stays text.
+        row["secondary_credit"] = [{"name": credit, "join": ""}] if shown and len(item.get("artist_mbids") or []) == 1 else None
+    return album
+
+
+_TRACK_CREDIT_ARTISTS_SQL = """
+    select artists.artist_key, artists.name
+    from library.local_artists artists
+    where artists.library_id = (select library_id from library.local_albums where id = %(album_id)s)
+      and artists.artist_key = any(%(keys)s)
+      and exists (select 1 from library.local_albums albums where albums.artist_id = artists.id)
+"""
+
+
+def _link_track_credits(connection: Any, album: dict[str, object] | None, album_id: object) -> dict[str, object] | None:
+    """Each name on a track's credit line that has a gallery in the library opens it (owner, 2026-12-14): one keyed
+    read of the album's credited names, only when a track credits any."""
+    parts = [part for row in (album or {}).get("track_rows") or [] for part in row.get("secondary_credit") or []]
+    keys = sorted({local_inventory_identity_key(part["name"]) for part in parts} - {""})
+    if not keys or album_id is None:
+        return album
+    galleries = {row["artist_key"]: row["name"] for row in (
+        _row_mapping(row) for row in connection.execute(_TRACK_CREDIT_ARTISTS_SQL, {"album_id": album_id, "keys": keys}))}
+    for part in parts:
+        part["artist"] = galleries.get(local_inventory_identity_key(part["name"]))
     return album
 
 

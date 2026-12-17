@@ -14950,6 +14950,131 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/albumTrackCredits.spec.js",
+    "case": "FTC-ALBUM-TRACK-CREDITS-003 opens a credited artist's gallery from its name under the track title",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "album:featured-signal-collection-track-credits",
+      "artist:solo-voice-gallery"
+    ],
+    "filesystemScenarios": [
+      "media:featured-signal-collection"
+    ],
+    "expectedContracts": [
+      "track-credit-names-link-to-artist-galleries"
+    ],
+    "ownerApproval": "pending",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-17",
+      "job": "gallery-search-visual-1",
+      "currentBoundary": "shared compatible invocation after one whole-database and whole-media restore and one app cold start",
+      "writes": {
+        "database": [
+          "none by the case: album search and gallery GETs, GET /album-details, the artist gallery GETs its credit link opens (music_app/routes/api_read_asgi_routes.py:1215-1330), GET /cover/{reference} (music_app/routes/web_asgi.py:1644-1657); no client preference write: gallery view/source writes only on user change (music_app/static/js/runtime/gallery-main-interactions.js:1280-1286; music_app/static/js/client-device-preferences.js:87-90)",
+          "derived: library.cover_references insert of any cover path first named by a gallery/Album Details payload on an in-process cache miss (music_app/services/cover_references.py:50-57,111-121); idempotent registry shared by every case",
+          "derived: app.generated_preview_inventory upsert when GET /cover/{reference}?size&v publishes a display variant not already cached (music_app/routes/web_asgi.py:1561-1576; music_app/services/covers.py:544-561; music_app/__init__.py:664-671; music_app/services/generated_preview_storage.py:174-192); normally pre-empted by the startup CoverPreviewBackfill (music_app/services/cover_preview_backfill.py:20-31; music_app/__init__.py:725)"
+        ],
+        "filesystem": [
+          "derived, conditional: display-cover-cache/cover_variants/** under the app data dir for a cover variant not yet generated (music_app/services/covers.py:418-429,446-468; music_app/routes/web_asgi.py:1561-1576); content-addressed, identical bytes for any case; not covered by the media restore"
+        ],
+        "settings": [
+          "none: no settings or preference control is used; layoutPreferenceIsolation/appearancePreferenceIsolation are not auto and not requested (tests/e2e/support/baseFixtures.js:364-375)"
+        ],
+        "sessions": [
+          "app.account_sessions last_seen_at/idle_expires_at throttled activity update of the shared worker session by any authenticated request (music_app/services/auth_sessions_postgres.py:314-325); no login: the default page uses the worker storageState (tests/e2e/support/baseFixtures.js:389-395)",
+          "playbackClaimRelease auto fixture (tests/e2e/support/baseFixtures.js:550-553) is a no-op: no playback, returns at tests/e2e/actions/globalPlayerActions.js:400-401"
+        ],
+        "providers": [],
+        "background": [
+          "none started by the case (startup CoverPreviewBackfill and relation/problematic maintenance are app-start work, not case work)"
+        ]
+      },
+      "ownedResources": [],
+      "cleanup": {
+        "owner": "none needed",
+        "mechanism": "no server-side state to undo; Album Details/tag editor state is client-only",
+        "provesConsistency": true,
+        "evidence": "only idempotent first-use registries/caches (cover_references naming, display preview variants) can be written; they are content-addressed and identical for any later case; in-process caches (cover reference LRU, browse caches) only warm"
+      },
+      "integrity": "Album Details header and first-row credit assertions (albumTrackCredits.spec.js:352-360)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "shared-read-only",
+        "reason": "every traced action is a read or client-only; the only server writes are idempotent first-use cover registry/preview cache entries that any case (and the startup backfill) produces identically"
+      },
+      "evidence": [
+        "tests/e2e/specs/albumTrackCredits.spec.js:335-362",
+        "tests/e2e/support/baseFixtures.js:364-375",
+        "tests/e2e/support/baseFixtures.js:550-553",
+        "music_app/services/auth_sessions_postgres.py:314-325",
+        "music_app/services/cover_references.py:111-121",
+        "music_app/routes/web_asgi.py:1561-1576",
+        "music_app/services/cover_preview_backfill.py:20-31"
+      ],
+      "classification": "verified",
+      "unverifiedReason": null,
+      "matchesCurrentMatrix": true,
+      "proposedChange": null,
+      "owns": {
+        "tables": [
+          {
+            "table": "library.cover_references",
+            "key": null,
+            "keyNote": "first-use naming of cover paths not yet registered (cover_references.py:111-121); idempotent",
+            "ops": [
+              "insert"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "app.generated_preview_inventory",
+            "key": null,
+            "keyNote": "managed_relative_path of a display variant first generated by this request (generated_preview_storage_postgres.py:478-484); usually already produced by the startup backfill",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          }
+        ],
+        "reads": {
+          "tables": [
+            {
+              "table": "app.playback_claims",
+              "key": {
+                "account_id": "worker"
+              },
+              "keyNote": "page load GET /playback/state reads the shared worker claim; a gone claim left by an earlier case is moved to app.playback_last_played (music_app/services/playback_claims_postgres.py:205-233)",
+              "shared": true
+            }
+          ]
+        },
+        "files": [
+          {
+            "root": "data",
+            "path": "display-cover-cache/cover_variants/**",
+            "ops": [
+              "write"
+            ],
+            "derived": true,
+            "shared": true
+          }
+        ],
+        "users": [],
+        "settings": [],
+        "providers": [],
+        "process": "shared"
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumTrackCredits.spec.js",
     "case": "FTC-ALBUM-DETAILS-017 orders missing track numbers by natural filename",
     "profile": "functional-core",
     "setupScope": "suite",

@@ -354,6 +354,27 @@ def gallery_projection_context(connection):
     """))
 
 
+def gallery_tree_revision(connection, context):
+    """The revision of what the published artist trees list: the gallery generation, marked as behind while a
+    header of the current builder lags it or the background catch-up still has albums to publish (its first batch
+    already moves the headers). It moves when an edit is published, once when an edit leaves the published headers
+    behind (the tree then serves the last published list), and once when the catch-up or the full relation
+    publication brings the last of them up to date, never per catch-up batch (owner, 2026-12-08 and 2026-12-17).
+    Keyed reads: the library's headers, one row per published scope, and its catch-up cursor (0344)."""
+    if not context.get("incremental_membership"):
+        return str(context["generation"])
+    row = _first(connection.execute("""
+        select exists (
+          select 1 from library.gallery_membership_headers
+          where library_id = %(library_id)s and builder_version = %(builder_version)s
+            and source_generation < %(generation)s
+        ) or exists (
+          select 1 from library.gallery_membership_catch_up where library_id = %(library_id)s
+        ) as behind
+    """, {**context, "builder_version": BUILDER_VERSION})) or {}
+    return f"{context['generation']}-behind" if row.get("behind") else str(context["generation"])
+
+
 def _ready_header(connection, context, view_state, *, include_sidebar=True):
     if context.get("incremental_membership"):
         return _membership_header(connection, context, view_state, include_sidebar=include_sidebar)

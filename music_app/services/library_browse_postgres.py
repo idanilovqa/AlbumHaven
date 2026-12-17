@@ -1034,23 +1034,26 @@ class PostgresLibraryBrowseRepository:
     def artist_tree_status(self) -> dict[str, str | None]:
         """For /status, from one keyed read:
 
-        - ``artist_tree_revision``, the gallery's source generation. It moves only when what the tree lists can
-          change (albums, artists, roots, relations), never for album-only work such as a cover lookup or a gallery
-          catch-up batch, so an open tree reads again only when it may differ (owner, 2026-12-08: the whole tree,
-          531 KB, was read on every inventory advance).
+        - ``artist_tree_revision``, what the published trees list (``gallery_tree_revision``): the gallery's
+          source generation, marked while a published header lags it. It moves only when what the tree lists can
+          change (albums, artists, roots, relations) and once more when the last lagging header catches up, never
+          for album-only work such as a cover lookup or a gallery catch-up batch, so an open tree reads again only
+          when it may differ (owner, 2026-12-08: the whole tree, 531 KB, was read on every inventory advance;
+          2026-12-17: the last published list updates in place once the rebuild finishes).
         - ``gallery_publication_revision``, the count of gallery publications (0416). Only a tree whose scope was
           not yet published watches it, and asks again when it moves (owner, 2026-12-16)."""
-        from music_app.services.gallery_projection_postgres import gallery_projection_context
+        from music_app.services.gallery_projection_postgres import gallery_projection_context, gallery_tree_revision
 
         try:
             with self._browse_connection_context() as connection:
                 gallery = gallery_projection_context(connection)
+                tree_revision = gallery_tree_revision(connection, gallery) if gallery else None
         except Exception:
             # Status stays observational: without the revision the page falls back to the inventory revision.
             logging.getLogger(__name__).warning("The artist tree revision could not be read.", exc_info=True)
-            gallery = None
+            gallery = tree_revision = None
         return {
-            "artist_tree_revision": str(gallery["generation"]) if gallery else None,
+            "artist_tree_revision": tree_revision,
             "gallery_publication_revision": str(gallery["publication_revision"]) if gallery else None,
         }
 

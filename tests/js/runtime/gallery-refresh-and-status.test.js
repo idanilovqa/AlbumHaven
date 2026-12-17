@@ -9212,3 +9212,34 @@ test('pollStatus asks for the artist tree only when the tree revision moved, not
     ['/view-data?artist=&payload_tier=sidebar'], 'a moved tree revision reads the tree once');
   assert.equal(context.state.ui.appliedArtistTreeRevision, '5');
 });
+
+// Owner 2026-12-17 ("all recs"): after an edit the tree shows its last published list at once and updates in place
+// when the rebuild finishes. The catch-up's end moves the tree revision (it was behind) without a later inventory
+// revision; the tree reads again once, then stays.
+test('pollStatus reads the artist tree once when the published headers catch up, with no inventory advance', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  context.scheduleBrowserTimeout = () => {};
+  context.buildApiUrl = (view, options = {}) => `/view-data?artist=${view.selected_artist || ''}&payload_tier=${options.payloadTier || ''}`;
+  context.state.view = { ...context.state.view, selected_artist: 'Ben', artists_sidebar: [{ artist: 'Ben' }] };
+  context.state.ui.appliedViewInventoryMutationRevision = 1000;
+  context.state.ui.appliedArtistTreeInventoryMutationRevision = 21;
+  context.state.ui.appliedArtistTreeRevision = '5-behind';
+  context.state.status = { ...artistTreeStatus(21), artist_tree_revision: '5-behind' };
+
+  const caughtUp = context.pollStatus();
+  pendingRequests[pendingRequests.length - 1].resolveWith({ ...artistTreeStatus(21), artist_tree_revision: '5' });
+  const polls = pendingRequests.length;
+  for (let attempt = 0; attempt < 10 && pendingRequests.length === polls; attempt += 1) await flushMicrotasks();
+  assert.equal(pendingRequests.length, polls + 1, `requests: ${calls.fetchRequests.map((request) => request.url)}`);
+  pendingRequests[pendingRequests.length - 1].resolveWith({ artists_sidebar: [{ artist: 'Ben' }, { artist: 'Beny' }] });
+  await caughtUp;
+  assert.deepEqual(context.state.view.artists_sidebar.map((item) => item.artist), ['Ben', 'Beny']);
+  assert.equal(context.state.ui.appliedArtistTreeRevision, '5');
+
+  const settled = context.pollStatus();
+  pendingRequests[pendingRequests.length - 1].resolveWith({ ...artistTreeStatus(21), artist_tree_revision: '5' });
+  await settled;
+  for (let attempt = 0; attempt < 5; attempt += 1) await flushMicrotasks();
+  assert.deepEqual(calls.fetchRequests.map((request) => request.url).filter((url) => url !== '/status'),
+    ['/view-data?artist=&payload_tier=sidebar'], 'the caught-up tree reads once');
+});

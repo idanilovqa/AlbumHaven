@@ -24,7 +24,7 @@ const {
 } = require('../../scripts/ci/pack-functional-shards.cjs');
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 163],
+  ['gallery-search-visual', 164],
   ['cover-providers', 72],
   ['metadata-mutations', 64],
   ['playback-utilities', 121],
@@ -175,7 +175,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract is the measured packer assignment of all 420 cases', () => {
+test('functional shard contract is the measured packer assignment of all 421 cases', () => {
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const weights = readJson(path.join(repoRoot, 'tests', 'ci', 'functional-shard-weights.json'));
@@ -203,7 +203,7 @@ test('functional shard contract is the measured packer assignment of all 420 cas
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 420);
+  assert.equal(cases.length, 421);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }

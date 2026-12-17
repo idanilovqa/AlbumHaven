@@ -1,5 +1,7 @@
 import { expect, test } from '../support/baseFixtures.js';
-import { removeWholeLibraryGalleryScope } from '../helpers/postgresProjectionFixture.js';
+import {
+  removeWholeLibraryGalleryScope, rewindArtistOutOfGalleryProjection,
+} from '../helpers/postgresProjectionFixture.js';
 
 // FTC-GALLERY-PUBLICATION-001 (owner, 2026-12-16, PR #456): an artist opened while the library's gallery scope is
 // not yet published shows its albums at once; the Artists tree waits for that scope's publication without asking
@@ -11,6 +13,9 @@ const ALBUM = 'Two Track Rarity Fixture';
 const ARTIST_URL = `/?surface=albums&artist=${encodeURIComponent(ARTIST)}`;
 const WAITING_POLLS = 3;
 const PUBLICATION_BOUND_MS = 180_000;
+// The status poll schedules the catch-up check at most every 10 s; the paced catch-up then publishes an album every
+// 400 ms (as FTC-GALLERY-RESTORE-001).
+const CATCH_UP_BOUND_MS = 240_000;
 
 // The artist's heading and album card on screen. Startup-completion helpers cannot answer while the tree
 // waits: the page's startup ends with the tree's answer.
@@ -90,4 +95,77 @@ test('FTC-GALLERY-PUBLICATION-001 an artist opened before its gallery is publish
     expect(firstAfter.body?.artists_sidebar?.map((item) => item.artist)).toContain(ARTIST);
   });
   await appBarActions.waitForIncrementalScanComplete();
+});
+
+// FTC-GALLERY-PUBLICATION-002 (owner, 2026-12-17, PR #456, "all recs"): while the published gallery lags the
+// library, the Artists tree shows its last published list straight away, with no whole-library recount on the
+// request path, and updates in place once the background rebuild has published the rest: without a reload and
+// without reading the tree again for every catch-up batch. The case owns its isolated database and restarts the
+// app for the paced catch-up, then restarts it as configured.
+test('FTC-GALLERY-PUBLICATION-002 the Artists tree shows its last published list at once and updates in place once the rebuild publishes', {
+  tag: '@area:gallery-search',
+}, async ({ page, galleryActions, managedAppLifecycle, navigationPanelActions, stepLogger }) => {
+  test.setTimeout(420_000);
+  // Every tree read and every status answer, in the order the page received them, after the restored gallery opens.
+  const events = [];
+  const reloads = [];
+  let recording = false;
+  page.on('response', (response) => {
+    if (!recording) return;
+    const url = response.url();
+    const pathname = new URL(url).pathname;
+    if (pathname !== '/status' && !isTreeRead(url)) return;
+    const event = { kind: pathname === '/status' ? 'status' : 'tree', status: response.status(), body: null };
+    events.push(event);
+    event.read = response.json().then((body) => { event.body = body; }, () => {});
+  });
+  const catchUpRunning = (event) => event.kind === 'status' && event.body?.relations_source === 'gallery'
+    && event.body?.relations_in_progress === true;
+
+  try {
+    await stepLogger.step('Run the app with the catch-up paced so the lag can be watched', async () => {
+      await managedAppLifecycle.restartWithObservableGalleryCatchUp();
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForStatusResult((status) => {
+        if (status?.startup_warmup_complete !== true) {
+          throw new Error('the restarted app never finished its start-up preparation');
+        }
+        return true;
+      }, { timeout: CATCH_UP_BOUND_MS });
+    });
+
+    let published = [];
+    await stepLogger.step('A database restored from before the artist: the tree lists the last published artists at once', async () => {
+      await rewindArtistOutOfGalleryProjection(ARTIST);
+      recording = true;
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      published = await navigationPanelActions.readSidebarArtistNames();
+      expect(published.length, 'The tree listed the last published artists.').toBeGreaterThan(1);
+      expect(published, 'The last published list predates the artist.').not.toContain(ARTIST);
+      expect(events.filter((event) => event.kind === 'tree' && event.status !== 200),
+        'No tree read waited or failed while the gallery lagged.').toEqual([]);
+      page.on('request', (request) => {
+        if (request.resourceType() === 'document' && request.frame() === page.mainFrame()) reloads.push(request.url());
+      });
+    });
+
+    await stepLogger.step('Once the rebuild has published it, the tree lists the artist in place', async () => {
+      await expect.poll(async () => navigationPanelActions.readSidebarArtistNames(), {
+        timeout: CATCH_UP_BOUND_MS, message: 'Expected the tree to list the artist once the catch-up published it',
+      }).toContain(ARTIST);
+      const updated = await navigationPanelActions.readSidebarArtistNames();
+      expect(updated).toEqual(expect.arrayContaining(published));
+      expect(reloads, 'The page reloaded to show the updated tree.').toEqual([]);
+      await galleryActions.waitForAlbumVisibleUnderHeading(ARTIST, ALBUM, { timeout: CATCH_UP_BOUND_MS });
+      await Promise.all(events.map((event) => event.read));
+      const first = events.findIndex(catchUpRunning);
+      const last = events.findLastIndex(catchUpRunning);
+      expect(first, 'The status reported the background catch-up.').toBeGreaterThanOrEqual(0);
+      expect(events.slice(first, last + 1).filter((event) => event.kind === 'tree'),
+        'The tree was read again during the catch-up.').toEqual([]);
+    });
+  } finally {
+    await managedAppLifecycle.restart();
+  }
 });

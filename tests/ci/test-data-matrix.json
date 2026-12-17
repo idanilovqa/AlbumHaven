@@ -80826,6 +80826,31 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js",
+    "case": "FTC-GALLERY-PUBLICATION-002 the Artists tree shows its last published list at once and updates in place once the rebuild publishes",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "gallery:projection-rewound-to-an-older-database"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "tree-shows-last-published-list-at-once",
+      "tree-not-read-per-catch-up-batch",
+      "tree-updates-in-place-after-rebuild-without-reload"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:gallery-sidebar-catch-up"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/settingsUnderBackgroundChurn.functional.spec.js",
     "case": "FTC-UTIL-PROBLEMS-024 an open Problematic Files detail stays put and list items open within budget while a stale gallery header is present",
     "profile": "functional-core",

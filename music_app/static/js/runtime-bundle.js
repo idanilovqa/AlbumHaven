@@ -30040,8 +30040,10 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
     state.ui.pendingArtistTreeRefresh = false;
     return;
   }
+  // The tree's own revision, when the server reports one, decides alone: the catch-up that brings the published
+  // list up to date moves it without a later inventory revision (owner, 2026-12-17).
   const treeRevision = Number(state.ui.appliedArtistTreeInventoryMutationRevision);
-  if (Number.isSafeInteger(treeRevision) && treeRevision >= revision) {
+  if (!statusTreeRevision && Number.isSafeInteger(treeRevision) && treeRevision >= revision) {
     state.ui.pendingArtistTreeRefresh = false;
     return;
   }

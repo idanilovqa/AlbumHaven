@@ -203,6 +203,44 @@ def test_root_sidebar_serves_its_stale_projected_scope_without_recounting_the_li
     assert (tree["album_count"], tree["artist_count"]) == (2, 2)
 
 
+def test_tree_revision_moves_once_when_the_headers_fall_behind_and_once_when_they_catch_up(
+        watcher_repair_inventory, monkeypatch):
+    # Owner 2026-12-17 ("all recs"): after an edit the Artists tree shows its last published list at once and
+    # updates in place when the rebuild finishes. The status's tree revision tells an open tree to read again: it
+    # was the generation, which the catch-up never moves, so an open tree kept the last published list.
+    from music_app.services import gallery_membership_catch_up as catch_up
+    from music_app.services import library_browse_postgres as browse
+    fixture = watcher_repair_inventory
+    fixture.seed(fixture.entry("Owner/First/one.flac", album="First"),
+                 fixture.entry("Other/Second/two.flac", album="Second", artist="Other"),
+                 startup_baseline=False)
+    prepare(fixture)
+    monkeypatch.setattr(browse, "_queue_display_cover_variants_for_groups", lambda *args: None)
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    published = repository.artist_tree_status()["artist_tree_revision"]
+
+    # Every header behind the generation, with a gap the change log no longer covers (as a restore leaves it).
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.gallery_membership_headers set source_generation = 0")
+        connection.execute("""update library.gallery_membership_change_log_state state
+            set covered_from_generation = projection.generation from library.gallery_projection_state projection
+            where projection.library_id = state.library_id""")
+        connection.execute("delete from library.gallery_membership_change_log")
+    behind = repository.artist_tree_status()["artist_tree_revision"]
+    assert behind != published, "published headers behind the generation kept the tree revision"
+    assert repository.artist_tree_status()["artist_tree_revision"] == behind, "a status poll alone moved it"
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert catch_up.catch_up_lagging_headers(connection, fixture.config)["queued"]
+        connection.commit()
+    while catch_up.run_catch_up_batch(fixture.config, repository._connect_to_database, batch_albums=1):
+        assert repository.artist_tree_status()["artist_tree_revision"] == behind, "a catch-up batch moved it"
+    caught_up = repository.artist_tree_status()["artist_tree_revision"]
+    # A tree that applied the lagging revision reads once more: the published list is complete again.
+    assert caught_up != behind, "the headers caught up and the tree revision stayed"
+    assert caught_up == published, "nothing was edited, so the published generation is unchanged"
+
+
 def test_root_sidebar_answers_pending_until_its_scope_is_published(watcher_repair_inventory, monkeypatch):
     from music_app.services import library_browse_postgres as browse
     fixture = watcher_repair_inventory

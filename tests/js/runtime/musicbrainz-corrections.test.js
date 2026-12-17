@@ -400,6 +400,59 @@ test('Write to files sends the unsaved Edit Tags saves again with the stored row
   assert.equal(requests.length, before, 'no stored row was picked: nothing else is written');
 });
 
+test('with writing turned off on the server, Write to files still sends the unsaved Edit Tags saves again, and only them', async () => {
+  const { context, detail, requests } = queueContext();
+  const sent = withUnsavedSaves(context, [UNSAVED]);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  assert.match(detail.innerHTML, /<span data-edits-queue-write-slot><button[^>]*data-edits-queue-write="1">/, 'usable');
+
+  const before = requests.length;
+  await context.startEditsQueueWrite();
+  assert.deepEqual(sent, [['save-1']]);
+  assert.equal(requests.length, before, 'no stored row is written while writing is off');
+});
+
+test('an unsaved Edit Tags save made since the queue was read is listed when it is shown again, with no read', async () => {
+  const { context, detail, requests } = queueContext();
+  const saves = [];
+  withUnsavedSaves(context, saves);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  saves.push(UNSAVED);
+  const before = requests.length;
+  await context.loadUtilityEditsQueue();
+  assert.match(text(detail.innerHTML), /Edit Tags: not saved yet 1 album, 3 changes/);
+  assert.equal(requests.length, before);
+});
+
+test('with the server out of reach, Waiting for approval still lists the unsaved Edit Tags saves under the alert, and the next open reads again', async () => {
+  const { context, detail, requests } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 503, body: { detail: 'Unavailable' } } });
+  const sent = withUnsavedSaves(context, [UNSAVED]);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  assert.match(text(detail.innerHTML), /Edits Queue unavailable/);
+  assert.match(text(detail.innerHTML), /Edit Tags: not saved yet 1 album, 3 changes/);
+  assert.doesNotMatch(text(detail.innerHTML), /Whole albums to review/, 'no stored kind is shown without its read');
+  assert.match(text(detail.innerHTML), /Write to files \(3\)/);
+  await context.startEditsQueueWrite();
+  assert.deepEqual(sent, [['save-1']]);
+
+  const before = requests.length;
+  await context.loadUtilityEditsQueue();
+  assert.equal(requests.length, before + 1, 'a failed read is not kept as the queue');
+});
+
+test('Applied automatically lists no unsaved Edit Tags saves under its alert', async () => {
+  const { context, detail } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=applied': { status: 503, body: { detail: 'Unavailable' } } });
+  withUnsavedSaves(context, [UNSAVED]);
+  await context.loadUtilityEditsQueue(true);
+  assert.match(text(detail.innerHTML), /Edits Queue unavailable/);
+  assert.doesNotMatch(text(detail.innerHTML), /not saved yet|Write to files/);
+});
+
 test('a decision on a selection of unsaved Edit Tags saves alone sends nothing', async () => {
   const { context, requests } = queueContext();
   withUnsavedSaves(context, [UNSAVED]);

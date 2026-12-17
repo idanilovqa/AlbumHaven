@@ -490,6 +490,8 @@ function buildEditsQueueHtml() {
   let body;
   if (corrections ? editsQueue.failed : editsQueue.lookupsFailed) {
     body = buildOnPageAlertHtml({ severity: 'error', title: 'Edits Queue unavailable', message: 'Unable to load the Edits Queue. Try again shortly.' });
+    // The device's unsaved Edit Tags saves need no server: Waiting for approval still lists them.
+    if (corrections && editsQueue.kinds?.length) body += buildEditsQueueCorrectionsHtml();
   } else if (!(corrections ? editsQueue.kinds : editsQueue.lookups)) {
     body = '<div class="utility-empty-state">Loading the Edits Queue…</div>';
   } else {
@@ -633,7 +635,8 @@ async function loadUtilityEditsQueue(force = false) {
   if (editsQueue.loading) return editsQueue.loading;
   watchEditsQueueUnsavedSaves();
   const corrections = editsQueue.tab === 'data-correction';
-  if (!force && (corrections ? editsQueue.kinds : editsQueue.lookups)) {
+  if (!force && !(corrections ? editsQueue.failed : editsQueue.lookupsFailed) && (corrections ? editsQueue.kinds : editsQueue.lookups)) {
+    if (corrections) applyEditsQueueUnsavedKind();
     renderUtilityEditsQueue();
     return null;
   }
@@ -653,8 +656,11 @@ async function loadUtilityEditsQueue(force = false) {
       }
     })
     .catch(() => {
-      if (corrections) editsQueue.failed = true;
-      else editsQueue.lookupsFailed = true;
+      if (corrections) {
+        // Nothing stored is shown without its read; only the device's own unsaved saves.
+        Object.assign(editsQueue, { failed: true, kinds: [], pages: {}, writeCount: 0 });
+        applyEditsQueueUnsavedKind();
+      } else editsQueue.lookupsFailed = true;
     })
     .finally(() => {
       editsQueue.loading = null;
@@ -784,9 +790,11 @@ async function pollEditsQueueWriteRun() {
 function buildEditsQueueWriteButtonHtml(reviewer) {
   const run = editsQueueWrite.run;
   const writing = run?.running === true;
-  const count = editsQueue.writeCount + editsQueueUnsavedRows(editsQueueUnsavedSaves()).length;
+  // Unsaved Edit Tags saves go again through Edit Tags, which this server's MusicBrainz writing does not gate.
+  const unsaved = editsQueueUnsavedRows(editsQueueUnsavedSaves()).length;
+  const count = editsQueue.writeCount + unsaved;
   const label = writing ? `Writing… ${run.written} of ${run.rows}` : `Write to files (${count})`;
-  const reason = !editsQueueWrite.enabled ? 'Writing to files is turned off on this server.'
+  const reason = !editsQueueWrite.enabled && !unsaved ? 'Writing to files is turned off on this server.'
     : writing ? 'Files are being written.' : !count ? 'Nothing is waiting to be written.' : '';
   const button = ButtonComponent.renderButton({ label, variant: 'primary',
     disabled: Boolean(reason) || editsQueue.busy || !reviewer, attributes: { 'data-edits-queue-write': '1' } });
@@ -802,7 +810,7 @@ async function startEditsQueueWrite() {
   const saveIds = [...new Set(unsaved.map((row) => row.save_id))];
   if (saveIds.length) window.AlbumHavenPendingTagEdits?.resend?.(saveIds);
   const stored = chosen.filter((row) => row.kind !== EDITS_QUEUE_UNSAVED_KIND);
-  if (chosen.length ? !stored.length && saveIds.length : !editsQueue.writeCount && saveIds.length) {
+  if (saveIds.length && (!editsQueueWrite.enabled || (chosen.length ? !stored.length : !editsQueue.writeCount))) {
     renderUtilityEditsQueue();
     return;
   }

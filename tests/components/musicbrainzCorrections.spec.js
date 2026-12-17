@@ -429,7 +429,9 @@ for (const phone of [false, true]) {
         if (kind) window.pageReads.push(url);
         const offset = 50 * (window.pageReads.filter((read) => read.includes(`/${kind}?`)).length - (url.includes('after=') ? 0 : 1));
         const collapsed = decodeURIComponent(url.match(/collapsed=([^&]*)/)?.[1] || '').split(',');
-        const body = kind ? { albums: Array.from({ length: 50 }, (_, index) => album(kind, offset + index)), next_after: '["x","y"]' }
+        // Each kind holds the 900 albums its count says, so its pages end.
+        const body = kind ? { albums: Array.from({ length: 50 }, (_, index) => album(kind, offset + index)),
+          next_after: offset + 50 < 900 ? '["x","y"]' : null }
           : { kinds: kinds.map((name) => ({ kind: name, albums: 900, rows: 900 })), write_count: 0, settings: {},
             pages: Object.fromEntries(kinds.filter((name) => !collapsed.includes(name)).map((name) => [name, first(name)])) };
         return { ok: true, status: 200, json: async () => body };

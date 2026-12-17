@@ -24,6 +24,7 @@ from music_app.services.library_roots import library_category_slug, root_definit
 from music_app.services.storage_devices import physical_disk_key
 from music_app.services.metadata import (
     entry_awaits_cue_album_tags,
+    external_sheet_playing,
     file_metadata_schema_is_current,
     read_metadata_for_file,
     schema_upgrade_requires_file_read,
@@ -146,7 +147,9 @@ def discover_cue_sources(
             sources.append(("external", relative_path.as_posix(), source_bytes, oversized))
         entry = metadata.get(str(path)) or metadata.get(str(resolved_path)) or {}
         embedded = entry.get("embedded_cue") if isinstance(entry, Mapping) else None
-        if isinstance(embedded, str) and embedded.strip():
+        # One image, one track set: an external sheet that plays the image wins over the cuesheet in its tags
+        # (``external_sheet_playing``), whichever paths this pass reads.
+        if isinstance(embedded, str) and embedded.strip() and external_sheet_playing(resolved_path) is None:
             source_bytes = embedded.encode("utf-8")
             sources.append((
                 "embedded", f"{relative_path.as_posix()}#embedded-cue", source_bytes,

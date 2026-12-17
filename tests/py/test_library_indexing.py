@@ -2090,6 +2090,48 @@ def test_discover_cue_sources_reads_embedded_text_from_existing_metadata(tmp_pat
     assert candidate.media_paths == (audio.resolve(),)
 
 
+_EMBEDDED_SHEET = (
+    'TITLE "Tagged Album"\nFILE "Concert.iso.wv" WAVE\n'
+    '  TRACK 01 AUDIO\n    TITLE "Tagged First"\n    INDEX 01 00:01:00\n'
+    '  TRACK 02 AUDIO\n    TITLE "Tagged Second"\n    INDEX 01 00:10:00\n'
+)
+
+
+@pytest.mark.parametrize("passed", ["sheet and image", "image only"])
+def test_an_external_sheet_wins_over_the_images_embedded_sheet(tmp_path, passed):
+    # One image, two sheets: its folder's .cue and a cuesheet in its own tags. The album shows one track set,
+    # the external sheet's; the embedded one is never a candidate, whichever paths the pass reads.
+    from music_app.services.library_indexing import discover_cue_sources
+
+    image = tmp_path / "Concert.iso.wv"
+    image.write_bytes(b"synthetic audio")
+    sheet = tmp_path / "Concert.cue"
+    sheet.write_text(_RENAMED_SHEET.format(name="Concert.iso.wv"), encoding="utf-8")
+    metadata = {str(image): {"duration_seconds": 20, "embedded_cue": _EMBEDDED_SHEET}}
+
+    found = discover_cue_sources(tmp_path, [sheet, image] if passed == "sheet and image" else [image],
+                                 metadata_by_path=metadata, supported_extensions={".wv"})
+
+    assert [(item.source_kind, item.source_identity) for item in found] == (
+        [("external", "Concert.cue")] if passed == "sheet and image" else [])
+
+
+def test_an_embedded_sheet_plays_its_image_when_no_external_sheet_does(tmp_path):
+    from music_app.services.library_indexing import discover_cue_sources
+
+    image = tmp_path / "Concert.iso.wv"
+    image.write_bytes(b"synthetic audio")
+    (tmp_path / "Other.cue").write_text(_RENAMED_SHEET.format(name="Other.flac"), encoding="utf-8")
+    (tmp_path / "Other.flac").write_bytes(b"synthetic audio")
+
+    [candidate] = discover_cue_sources(
+        tmp_path, [image], metadata_by_path={str(image): {"duration_seconds": 20, "embedded_cue": _EMBEDDED_SHEET}},
+        supported_extensions={".wv", ".flac"})
+
+    assert (candidate.source_kind, [track.title for track in candidate.program.tracks]) == (
+        "embedded", ["Hidden Track One Audio", "Tagged First", "Tagged Second"])
+
+
 def test_discover_cue_sources_reports_non_audio_program_without_media_projection(tmp_path):
     from music_app.services.library_indexing import discover_cue_sources
 

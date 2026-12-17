@@ -852,6 +852,17 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     await stepLogger.step('Scroll the Edits Queue: its controls stay at the top, usable, with no row under them', async () => (
       utilityEditsQueueActions.expectControlsPinnedWhileScrolling()
     ));
+    await stepLogger.step('On a phone the Edits Queue page keeps its controls at the top the same way', async () => {
+      const desktop = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 844 });
+      try {
+        await galleryActions.goto('/?mobile_page=utilities&utility_tab=edits-queue');
+        await utilityEditsQueueActions.openKindFirstPage('case');
+        await utilityEditsQueueActions.expectControlsPinnedWhileScrolling();
+      } finally {
+        await page.setViewportSize(desktop);
+      }
+    });
 
     const metrics = {
       correctionAlbums: seeded.albums,

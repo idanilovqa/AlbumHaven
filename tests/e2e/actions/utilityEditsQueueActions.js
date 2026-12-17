@@ -45,6 +45,9 @@ export class UtilityEditsQueueActions {
         return { underBar: Boolean(probe?.closest('.edits-queue-controls')), inRow: Boolean(probe && row.contains(probe)) };
       });
       expect(covered, 'the first row below the controls is not under them').toEqual({ underBar: false, inRow: true });
+      // Nor do they sit on the player bar.
+      const player = await controls.page().locator('.global-player').boundingBox();
+      if (player) expect(bar.y + bar.height, 'the controls end above the player bar').toBeLessThanOrEqual(player.y);
     };
     await assertPinned();
     await expect(rows.last()).toBeInViewport();

@@ -527,6 +527,28 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
     const { primary, selected } = await colours('.edits-queue-controls .ui-text-switch__option[aria-pressed="true"]');
     expect(selected, `${name} selected`).toBe(primary);
   }
+  // Auto submit bulks: its switch sits right after its text, and the pair sits at the right of the controls,
+  // just before Write to files.
+  const auto = await page.evaluate(() => {
+    const button = document.getElementById('edits-queue-auto-submit');
+    const text = button.querySelector('span:not([class])').getBoundingClientRect();
+    const track = button.querySelector('.gallery-switch__track').getBoundingClientRect();
+    const box = button.getBoundingClientRect();
+    const controls = document.querySelector('.edits-queue-controls').getBoundingClientRect();
+    const write = [...document.querySelectorAll('.edits-queue-controls button')]
+      .find((node) => /^Write to files/.test(node.textContent.trim())).getBoundingClientRect();
+    const top = document.querySelector('[data-edits-queue-top]').getBoundingClientRect();
+    return { gap: track.left - text.right, slack: box.width - (track.right - text.left), sameLine: Math.abs((text.top + text.bottom) - (track.top + track.bottom)) / 2,
+      toWrite: write.left - box.right, writeEnd: controls.right - write.right, afterTop: box.left - top.right };
+  });
+  expect(auto.gap, 'the switch follows its text closely').toBeGreaterThanOrEqual(4);
+  expect(auto.gap, 'the switch follows its text closely').toBeLessThanOrEqual(12);
+  expect(auto.slack, 'no stretch inside the switch').toBeLessThanOrEqual(20);
+  expect(auto.sameLine, 'text and switch share a line').toBeLessThanOrEqual(2);
+  expect(auto.toWrite, 'the pair sits just before Write to files').toBeGreaterThanOrEqual(0);
+  expect(auto.toWrite, 'the pair sits just before Write to files').toBeLessThanOrEqual(24);
+  expect(Math.abs(auto.writeEnd), 'Write to files ends the controls on the right').toBeLessThanOrEqual(1);
+  expect(auto.afterTop, 'the selection actions stay on the left').toBeGreaterThan(20);
   await page.evaluate(() => {
     const host = document.createElement('div');
     host.id = 'on-off-switch';

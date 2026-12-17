@@ -8025,6 +8025,7 @@ const state = {
     activeViewRequestUrl: '',
     activeViewRequestPush: false,
     activeViewRequestStartupRefresh: false,
+    activeViewRequestBackgroundRefresh: false,
     activeViewRequestStartupHydrationTier: '',
     viewStateRevision: 0,
     pendingViewRequest: null,
@@ -10016,6 +10017,18 @@ function syncGalleryMainStateFromView(previousView = {}, nextView = {}) {
   state.gallery.mainState = mainState;
 }
 
+// An address naming no source shows the Sources selection the account saved. A page opened from the app's copy
+// applies it again once the saved preferences are read anew (bootstrap-init.js). True when the selection changed.
+function applySavedGallerySources(url = new URL(window.location.href)) {
+  const saved = window.AlbumHavenDevicePreferences?.read('gallerySources', null);
+  if (!saved || url.searchParams.getAll('category').length) return false;
+  const mainState = ensureGalleryMainState();
+  const sources = { main_library: true, new_arrivals: true, hoard: true, ...saved };
+  if (['main_library', 'new_arrivals', 'hoard'].every(source => mainState.sources?.[source] === sources[source])) return false;
+  mainState.sources = sources;
+  return true;
+}
+
 function syncGalleryMainStateFromLocation(viewUrl) {
   const url = new URL(viewUrl || window.location.href, window.location.href);
   const categories = url.searchParams.getAll('category');
@@ -10024,8 +10037,7 @@ function syncGalleryMainStateFromLocation(viewUrl) {
   mainState.sources = { main_library: visible.has('main_library'), new_arrivals: visible.has('new_arrivals'), hoard: visible.has('hoard') };
   mainState.view = normalizeGalleryView(url.searchParams.get('gallery_display')
     || (viewUrl ? 'cards' : state.gallery.displayPreferences?.defaultGalleryDisplayMode) || 'cards');
-  const savedSources = window.AlbumHavenDevicePreferences?.read('gallerySources', null);
-  if (!categories.length && savedSources) mainState.sources = { ...mainState.sources, ...savedSources };
+  if (!categories.length) applySavedGallerySources(url);
   syncGalleryFamilySelection(mainState, {
     selected_artist: url.searchParams.get('artist'),
     related_filter_artists: url.searchParams.getAll('related_artist'),
@@ -29675,7 +29687,16 @@ async function performPendingCoverCompletionViewRefresh() {
   return true;
 }
 
-async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
+// A view request the page sent itself, its start-up hydration or a background refresh, and no click waiting behind it.
+function pageOwnsViewRequestInFlight() {
+  return Boolean(state.ui.activeViewRequestStartupRefresh || state.ui.activeViewRequestBackgroundRefresh)
+    && !state.ui.pendingViewRequest && !hasPendingSidebarNavigation();
+}
+
+// replaceInFlight: the page's own request in flight asks for a view that no longer applies (a page from the app's
+// copy whose saved Sources changed after reconnecting had already started a refresh), so this refresh replaces it.
+// A request the user started is never replaced.
+async function refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight = false, ...options } = {}) {
   for (
     let attempt = 0;
     attempt <= BACKGROUND_COMPLETION_VIEW_OWNERSHIP_RETRY_LIMIT;
@@ -29685,7 +29706,8 @@ async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
       typeof hasPendingTagEditViewMutations === 'function'
       && hasPendingTagEditViewMutations()
     );
-    if (state.busy || hasPendingSidebarNavigation() || tagEditOwnsGalleryResources) {
+    if ((state.busy && !(replaceInFlight && pageOwnsViewRequestInFlight()))
+      || hasPendingSidebarNavigation() || tagEditOwnsGalleryResources) {
       return false;
     }
     const originatingRevision = readViewStateRevision();
@@ -29693,6 +29715,7 @@ async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
       preserveGalleryOptionsMenu: true,
       ...options,
       preserveMountedGalleryChildren: true,
+      backgroundRefresh: true,
     });
     if (refreshApplied) return true;
     if (
@@ -30406,6 +30429,7 @@ async function fetchAndRender(url, push = true, options = {}) {
   state.ui.activeViewRequestUrl = apiUrl;
   state.ui.activeViewRequestPush = Boolean(push);
   state.ui.activeViewRequestStartupRefresh = Boolean(requestOptions.startupRefresh);
+  state.ui.activeViewRequestBackgroundRefresh = Boolean(requestOptions.backgroundRefresh);
   state.ui.activeViewRequestStartupHydrationTier = state.ui.activeViewRequestStartupRefresh
     ? String(requestOptions.startupHydrationTier || 'full')
     : '';
@@ -30854,6 +30878,7 @@ async function fetchAndRender(url, push = true, options = {}) {
       state.ui.activeViewRequestUrl = '';
       state.ui.activeViewRequestPush = false;
       state.ui.activeViewRequestStartupRefresh = false;
+      state.ui.activeViewRequestBackgroundRefresh = false;
       state.ui.activeViewRequestStartupHydrationTier = '';
       state.busy = false;
       state.ui.activeViewPayloadReady = false;
@@ -76214,9 +76239,13 @@ if (shouldStartImmediateHydration) {
 }
 
 // A page shown from the Android app's copy brings its view up to date in place once the server
-// answers, keeping its scroll position and open album (app-copy.js).
-window.AlbumHavenAppCopy?.onServerAnswer(() => {
-  void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
+// answers, keeping its scroll position and open album (app-copy.js). It first reads the account's
+// saved preferences again: the kept page holds those of when it was kept, so its Sources could show
+// New Arrivals alone after all three were chosen (owner, 2026-12-15). New Sources replace a request
+// still in flight for the kept ones, which would otherwise keep the refresh from running.
+window.AlbumHavenAppCopy?.onServerAnswer(async () => {
+  const sourcesChanged = Boolean(await window.AlbumHavenDevicePreferences?.refresh?.() && applySavedGallerySources());
+  void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true, replaceInFlight: sourcesChanged });
 });
 // A view whose page was never kept may still have its data on the device (an artist opened
 // online, app-copy-worker.js): asked for once, it replaces the Offline message when the worker

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.146 - 2026-12-16
+
+- The Android app no longer opens the Gallery with the Sources of an older visit. When the app starts, it shows the page it kept from your last visit at once, and that page held the Sources chosen when it was kept, such as New Arrivals alone, even after you had turned all three back on. Once the server answers, the app now reads your saved choices again and shows the Sources you saved, unless the address names its own. The gallery then loads those Sources at once, even when reconnecting has already started a refresh for the kept ones.
+
 ## 0.12.144 - 2026-12-16
 
 - Tests only, no change to the app: the test client's event-loop watchdog no longer charges its own stack sampling to a request. Its sampler used to read source lines for every stack it caught, competing with the request for the interpreter on every pass while the loop was overdue; it now records frames only and reads lines just for a stall it reports. Its garbage-collection self-test now ends the request's own block once the sampler has collected, so a loaded runner no longer stretches it past the limit. The 250 ms limit and every assertion are unchanged.

@@ -70,10 +70,12 @@ test('FTC-GALLERY-PUBLICATION-001 an artist opened before its gallery is publish
 
   await stepLogger.step('Full Rescan publishes the scope: the tree is asked for once and shows the artist selected', async () => {
     await appBarActions.triggerFullRescan();
-    await navigationPanelActions.waitForSidebarSelection(ARTIST, { timeout: PUBLICATION_BOUND_MS });
-    const names = await navigationPanelActions.readSidebarArtistNames();
-    expect(names).toContain(ARTIST);
-    expect(names.length).toBeGreaterThan(1);
+    // The waiting page already lists its artist selected, so the published tree is the one listing more than it.
+    await expect.poll(async () => (await navigationPanelActions.readSidebarArtistNames()).length, {
+      timeout: PUBLICATION_BOUND_MS, message: 'Expected the published tree to replace the single-artist list',
+    }).toBeGreaterThan(1);
+    expect(await navigationPanelActions.readSidebarArtistNames()).toContain(ARTIST);
+    await navigationPanelActions.waitForSidebarSelection(ARTIST);
     await galleryActions.waitForAlbumVisibleUnderHeading(ARTIST, ALBUM);
 
     const published = events.findIndex((event) => event.kind === 'status'

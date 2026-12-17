@@ -2824,6 +2824,70 @@ test('run-final preserves the tests-complete ownership snapshot when the exiting
   assert.deepEqual(reclaimOptions[0].allowedOwners, [owner]);
 });
 
+test('a slow completion snapshot neither stops the output relay nor reaches cleanup before it settles', async () => {
+  // Windows Contract job 153540725266: a synchronous PowerShell snapshot at tests-complete held the
+  // wrapper's event loop past its own run timeout, so run-final was never relayed.
+  const child = createFakeChildProcess();
+  const timerHarness = createTimerHarness();
+  const owner = { pid: child.pid, creationIdentity: 'captured-owner', depth: 0 };
+  const pendingSnapshots = [];
+  const reclaimOptions = [];
+  const relayed = [];
+  const runPromise = _private.runPlaywrightProcess(
+    ['test', '-c', 'playwright.performance.config.cjs'], {}, 1000, {
+      spawnFn: () => child,
+      readProcessTreeIdentitiesFn() {
+        return new Promise((resolve) => pendingSnapshots.push(resolve));
+      },
+      reclaimPortFn(_port, options) {
+        reclaimOptions.push(options);
+        return [];
+      },
+      setTimeoutFn: timerHarness.setTimeoutFn,
+      clearTimeoutFn: timerHarness.clearTimeoutFn,
+      stdout: { write(text) { relayed.push(String(text)); } }, stderr: { write() {} },
+    },
+  );
+  const testsComplete = `[album-haven-playwright-result] {"version":1,"phase":"tests-complete","nonce":"${TEST_RESULT_NONCE}","status":"passed","total":1,"completed":1,"failed":0,"skipped":0,"errors":0}\n`;
+  child.stdout.emit('data', Buffer.from(testsComplete));
+  child.stdout.emit('data', Buffer.from(`${PASS_FINAL_RESULT}\n`));
+  assert.equal(pendingSnapshots.length, 2, 'each completion phase starts its snapshot at once');
+  assert.match(relayed.join(''), /"phase":"run-final"/);
+  child.emit('exit', 0);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reclaimOptions.length, 0, 'port cleanup waits for the pending snapshots');
+  pendingSnapshots[0]([owner]);
+  pendingSnapshots[1]([]);
+  assert.equal((await runPromise).exitCode, 0);
+  assert.ok(reclaimOptions.length > 0);
+  assert.ok(reclaimOptions.every((options) => options.allowedOwners.length === 1
+    && options.allowedOwners[0] === owner));
+});
+
+test('readProcessTreeIdentitiesAsync reads the snapshot without blocking and keeps its bound', async () => {
+  const calls = [];
+  const owners = await _private.readProcessTreeIdentitiesAsync(4242, {
+    runCommandFn: async (command, args, options) => {
+      calls.push({ command, options });
+      return { status: 0, stdout: JSON.stringify([{ pid: 4242, parentPid: 0, processName: 'node', creationIdentity: '1', depth: 0 }]) };
+    },
+  });
+  assert.deepEqual(owners.map(({ pid }) => pid), [4242]);
+  assert.match(calls[0].command, /powershell\.exe$/i);
+  assert.equal(calls[0].options.timeout, 15000);
+  await assert.rejects(
+    _private.readProcessTreeIdentitiesAsync(4242, { runCommandFn: async () => ({ status: 1, stderr: 'denied' }) }),
+    /Failed to snapshot process tree 4242: denied/,
+  );
+
+  const started = Date.now();
+  const timedOut = await _private.runCommandAsync(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { timeout: 200 });
+  assert.equal(timedOut.error?.code, 'ETIMEDOUT');
+  assert.ok(Date.now() - started < 10000);
+  const completed = await _private.runCommandAsync(process.execPath, ['-e', 'process.stdout.write("ok"); process.exit(3)']);
+  assert.deepEqual([completed.status, completed.stdout, completed.error], [3, 'ok', null]);
+});
+
 test('resolvePlaywrightCompletionExitCode accepts an authoritative final pass after retry and setup output', () => {
   assert.equal(
     _private.resolvePlaywrightCompletionExitCode(`

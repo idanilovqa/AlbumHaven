@@ -180,6 +180,14 @@ test('FTC-TAGS-043 a save that finishes while a scan holds the library shows its
       // comes back, in either tab.
       const reloadedTabSampling = sampleOldNameCards(galleryActions);
       const secondTabSampling = sampleOldNameCards(secondTab.galleryActions);
+      // Owner (2026-12-17): when the save settles, each tab updates its gallery in place. The scroll surface
+      // stays on screen at the same position, every frame from the release until the settle's refresh
+      // has been applied (FTC-TAGS-043 once lost it behind the library loader).
+      const surfaces = [
+        { name: 'reloaded tab', actions: galleryActions, frames: await galleryActions.galleryPage.startScrollSurfaceFrames() },
+        { name: 'second tab', actions: secondTab.galleryActions, frames: await secondTab.galleryActions.galleryPage.startScrollSurfaceFrames() },
+      ];
+      const settleLoads = surfaces.map(({ actions }) => actions.trackViewLoadsAfterResponse(() => true));
       await gate.release();
       // The reloaded tab, then the second tab: the server's full view names the renamed album.
       await galleryActions.waitForAlbumVisibleUnderHeading(FIXTURE_ARTIST, FINISHING_RENAMED_ALBUM);
@@ -194,6 +202,18 @@ test('FTC-TAGS-043 a save that finishes while a scan holds the library shows its
       }
       // The library holds the save: the kept edit is dropped, so Album Details reads the library's own values.
       await expect.poll(() => pendingTagEditIds(page), { timeout: 120000 }).toEqual([]);
+      // The settle's refresh starts in the same task that drops the edit; wait until each tab has applied it.
+      try {
+        for (const [index, { actions }] of surfaces.entries()) await actions.waitForTrackedViewLoadsApplied(settleLoads[index]);
+      } finally {
+        for (const loads of settleLoads) loads.stop();
+      }
+      for (const { name, actions, frames } of surfaces) {
+        const seen = await frames.stop();
+        expect(seen.length, `${name}: the scroll surface was sampled`).toBeGreaterThan(0);
+        expect(seen, `${name}: the scroll surface stayed on screen at the same position`).toEqual([{ ...seen[0], shown: true }]);
+        await actions.waitForAlbumCardShownUnderHeading(FIXTURE_ARTIST, FINISHING_RENAMED_ALBUM, { year: FINISHING_YEAR });
+      }
       await galleryActions.selectAlbumDetailsByIdentity({ artist: FIXTURE_ARTIST, album: FINISHING_RENAMED_ALBUM, year: FINISHING_YEAR });
       const summary = await trackModalActions.waitForInteractiveSummary();
       await trackModalActions.waitForTitle(albumDetailsTitle(FINISHING_RENAMED_ALBUM));

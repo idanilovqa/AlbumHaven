@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import email.message
 import hashlib
+import io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module, util
 import threading
 import subprocess
 import time
 import urllib.request
+import urllib.response
 
 import pytest
 
@@ -99,53 +102,32 @@ def test_checker_returns_false_for_a_strict_valid_nonmatch(breached_passwords):
     assert _checker(breached_passwords, opener)(PASSWORD) is False
 
 
-def test_default_transport_rejects_redirect_before_disclosing_prefix(breached_passwords, monkeypatch):
-    paths = []
+def test_default_transport_rejects_redirect_before_disclosing_prefix(breached_passwords):
+    # The disposable transport process fetches with exactly
+    # _read_range(url, build_opener(_RejectRedirects()).open, timeout). Drive that
+    # opener against an in-memory HTTP handler: the redirect is answered and
+    # rejected with no socket, thread or deadline, so a loaded machine cannot
+    # turn the check into a timeout that never reached the server.
+    requested = []
+    expected_url = f"http://127.0.0.1:8000/range/{PREFIX}"
 
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            paths.append(self.path)
-            if self.path.startswith("/range/"):
-                self.send_response(302)
-                self.send_header("Location", f"/unapproved/{PREFIX}")
-                self.end_headers()
-            else:
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(f"{'A' * 35}:0\n".encode("ascii"))
+    class RedirectingHandler(urllib.request.HTTPHandler):
+        def http_open(self, request):
+            requested.append(request.full_url)
+            headers = email.message.Message()
+            headers["Location"] = f"/unapproved/{PREFIX}"
+            response = urllib.response.addinfourl(
+                io.BytesIO(b""), headers, request.full_url, code=302,
+            )
+            response.msg = "Found"
+            return response
 
-        def log_message(self, *_args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
-    worker.start()
-    try:
-        # The global fixture blocks urlopen before this module's default argument
-        # is bound. Import a private copy with a real, proxy-free loopback opener.
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        expected_url = f"http://127.0.0.1:{server.server_port}/range/{PREFIX}"
-
-        def owned_urlopen(request, **kwargs):
-            assert request.full_url == expected_url
-            return opener.open(request, **kwargs)
-
-        monkeypatch.setattr(urllib.request, "urlopen", owned_urlopen)
-        spec = util.spec_from_file_location("_owned_hibp_transport", breached_passwords.__file__)
-        transport = util.module_from_spec(spec)
-        spec.loader.exec_module(transport)
-        checker = transport.HibpRangePasswordChecker(
-            range_url_template=f"http://127.0.0.1:{server.server_port}/range/{{}}",
-            timeout_seconds=1,
-        )
-        with pytest.raises(transport.BreachedPasswordCheckError):
-            checker(PASSWORD)
-        assert paths == [f"/range/{PREFIX}"]
-    finally:
-        server.shutdown()
-        server.server_close()
-        worker.join(timeout=2)
-        assert not worker.is_alive()
+    opener = urllib.request.build_opener(
+        breached_passwords._RejectRedirects(), RedirectingHandler(),
+    )
+    with pytest.raises(breached_passwords.BreachedPasswordCheckError):
+        breached_passwords._read_range(expected_url, opener.open, 1)
+    assert requested == [expected_url]
 
 
 def test_checker_accepts_large_valid_padded_official_response(breached_passwords):

@@ -35,7 +35,9 @@ const managedBrowserProjectUse = {
     ...(browserProjectUse.launchOptions || {}),
     args: [
       '--disable-gpu',
-      '--enable-features=PerformanceMeasureMemory',
+      // Chrome keeps only the last --enable-features switch, so this one must repeat Playwright's own
+      // CDPScreenshotNewSurface; without it every screenshot took Chrome's old capture path.
+      '--enable-features=PerformanceMeasureMemory,CDPScreenshotNewSurface',
     ],
   },
 };

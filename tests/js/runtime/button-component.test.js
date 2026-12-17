@@ -354,3 +354,10 @@ test('a full text switch renders the state it is given', () => {
   assert.match(html, /data-view="flat" aria-pressed="true">Flat/);
   assert.match(button.renderTextSwitch({ label: 'View', attribute: 'data-view' }), /data-view="on" aria-pressed="false"/);
 });
+
+test('only a choice text switch is marked as a pair of peer options', () => {
+  const button = require(componentPath);
+  assert.match(button.renderTextSwitch({ label: 'View', attribute: 'data-view', choice: true }),
+    /class="ui-text-switch ui-text-switch--full ui-text-switch--choice"/);
+  assert.doesNotMatch(button.renderTextSwitch({ label: 'View', attribute: 'data-view' }), /--choice/);
+});

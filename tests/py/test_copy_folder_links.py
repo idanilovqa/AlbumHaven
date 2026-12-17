@@ -18,6 +18,6 @@ def test_the_relink_reads_the_classes_counted_in_the_same_statement():
     from music_app.services import copy_folder_links
 
     relink = copy_folder_links.COPY_LINK_CTES.split("in_containers as materialized", 1)[1]
-    # The statement's own class write is not visible to it: the counted classes come first, the stored ones after.
-    assert relink.index("from counted") < relink.index("library.local_folder_copy_classes")
+    # The statement's own class write is not visible to it: a counted class wins over the stored one.
+    assert "coalesce(counted.is_copy_container, classes.is_copy_container, false)" in relink
     assert "copy_linked as (" in copy_folder_links.COPY_LINK_CTES

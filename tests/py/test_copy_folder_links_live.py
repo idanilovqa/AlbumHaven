@@ -171,3 +171,40 @@ def test_live_a_container_whose_sources_leave_stops_being_one_and_drops_its_link
 
     assert folders["mixed"]["is_copy_container"] is False
     assert albums["Suites Only"]["copy_of"] is None
+
+
+def _plan_rows(node):
+    """Rows every node of a plan produced, over all its loops: the work a statement did, independent of time."""
+    own = node.get("Actual Rows", 0) * node.get("Actual Loops", 1)
+    return own + sum(_plan_rows(child) for child in node.get("Plans", ()))
+
+
+@pytest.mark.parametrize("holders", [40, 320])
+def test_live_a_song_held_by_many_albums_relinks_them_in_work_linear_in_its_holders(
+        watcher_repair_inventory, holders):
+    """One song in many one-track albums, each in a folder of its own, plus a fuller album holding it: relinking
+    all of them in one pass looks the song's copies up once, and pairs a copy only with an album that has more
+    tracks, so the work grows with the holders, never with holders times holders."""
+    from music_app.services.copy_folder_links import COPY_LINK_CTES
+
+    fixture = watcher_repair_inventory
+    song = (("Common Song", 200),)
+    fixture.seed(
+        *_album(fixture, "Fuller", "Fuller Set", songs=song + SONGS[:3]),
+        *[entry for index in range(holders) for entry in _album(
+            fixture, f"Holder {index:03}", f"Holder {index:03}", artist=f"Holder Artist {index:03}", songs=song)],
+    )
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        library_id = connection.execute("select id from library.libraries order by id limit 1").fetchone()["id"]
+        album_ids = [row["id"] for row in connection.execute(
+            "select id from library.local_albums where library_id = %s order by id", (library_id,)).fetchall()]
+        plan = connection.execute(
+            f"explain (analyze, format json) with {COPY_LINK_CTES} select count(*) from copy_linked",
+            {"library_id": library_id, "copy_album_ids": album_ids}).fetchone()
+        connection.rollback()
+
+    work = _plan_rows(next(iter(plan.values()))[0]["Plan"])
+    print(f"{holders} holders: {work:.0f} plan rows")
+    assert len(album_ids) == holders + 1
+    assert work <= 100 * holders, f"The copy-link step did {work:.0f} rows of work for {holders} holders."

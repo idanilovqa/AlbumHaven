@@ -50,6 +50,19 @@ _COPY_OF = """
                 and other.library_id = %(library_id)s
 """
 
+
+# The tracks holding the distinct songs of ``tracks`` (a CTE with title_identity, track_number, disc and
+# duration_seconds), those tracks among them: a song held by many albums is looked up once, so the rows grow with
+# its holders, never with holders times holders. Rows: the holding track's id and album, and the song.
+def _copies_of(tracks: str) -> str:
+    return f"""
+      select distinct other.id, other.album_id, song.title_identity, song.track_number, song.disc,
+        song.duration_seconds
+      from (select distinct title_identity, track_number, disc, duration_seconds from {tracks}
+            where track_number is not null and title_identity <> '') song
+      join library.local_tracks other on {_COPY_OF.format(mine='song')}"""
+
+
 # The folders whose class a change to the given albums can move: those of their files (stale ones too: a
 # file that left its folder changes that folder's counts) and those of their songs' copies elsewhere. Reads the
 # given albums' tracks as ``mine``.
@@ -60,9 +73,7 @@ _AFFECTED_FOLDERS = f"""
     where tracks.album_id = any(%(album_ids)s::bigint[])
     union
     select other_files.library_root_id, {_OTHER_FOLDER}
-    from mine
-    join library.local_tracks other on other.id <> mine.id and mine.track_number is not null
-      and mine.title_identity <> '' and {_COPY_OF.format(mine='mine')}
+    from ({_copies_of('mine')}) other
     join library.local_track_files other_files
       on other_files.track_id = other.id and other_files.scan_cache_stale is false
 """
@@ -133,17 +144,13 @@ _CLASSIFY_SQL = "with " + _classify_ctes(
     "select * from unnest(%(root_ids)s::bigint[], %(folder_keys)s::text[]) as given(library_root_id, folder_key)"
 ) + "\n    select count(*) from counted"
 
-# A live file's folder is a container of loose copies, as stored.
-_STORED_CONTAINER = f"""exists (
-          select 1 from library.local_folder_copy_classes classes
-          where classes.library_id = %(library_id)s and classes.library_root_id = files.library_root_id
-            and classes.folder_key = {_FOLDER} and classes.is_copy_container)"""
-
-
-# Each candidate (the albums ``album_ids_sql`` names) gets its desired link, written where it changed; a live
-# file's folder is a container where ``container_sql`` holds. Returns the albums whose link changed with the
-# albums they linked to before and after, whose duplicates changed too.
-def _links_ctes(album_ids_sql: str, container_sql: str) -> str:
+# Each candidate (the albums ``album_ids_sql`` names) gets its desired link, written where it changed. A folder's
+# class is the stored one, or with ``counted`` the one this statement counted where it counted one. Returns the
+# albums whose link changed with the albums they linked to before and after, whose duplicates changed too.
+def _links_ctes(album_ids_sql: str, *, counted: bool) -> str:
+    counted_join = ("""left join counted on counted.library_root_id = copy_files.library_root_id
+        and counted.folder_key = copy_files.folder_key""" if counted else "")
+    counted_class = "counted.is_copy_container, " if counted else ""
     return f"""
     candidates as materialized (
       select albums.id, albums.album_key, albums.release_year,
@@ -160,42 +167,60 @@ def _links_ctes(album_ids_sql: str, container_sql: str) -> str:
       select album_id, count(*) as track_count, bool_and(track_number is not null and title_identity <> ''
                                                          and duration_seconds > 0) as all_placed
       from copy_tracks group by album_id
+    ), copy_files as materialized (
+      -- The live files of candidates of 1 or 2 tracks, each with its folder, worked out once.
+      select copy_tracks.album_id, files.library_root_id, {_FOLDER} as folder_key
+      from copy_sizes
+      join copy_tracks on copy_tracks.album_id = copy_sizes.album_id
+      join library.local_track_files files on files.track_id = copy_tracks.id and files.scan_cache_stale is false
+      where copy_sizes.track_count <= 2
     ), in_containers as materialized (
       -- A candidate of 1 or 2 tracks whose every live file sits in a container of loose copies.
-      select copy_sizes.album_id from copy_sizes
-      where copy_sizes.track_count <= 2 and not exists (
-        select 1 from copy_tracks
-        join library.local_track_files files on files.track_id = copy_tracks.id and files.scan_cache_stale is false
-        where copy_tracks.album_id = copy_sizes.album_id and not {container_sql})
+      select album_id from copy_sizes where track_count <= 2
+      except
+      select copy_files.album_id from copy_files
+      left join library.local_folder_copy_classes classes on classes.library_id = %(library_id)s
+        and classes.library_root_id = copy_files.library_root_id and classes.folder_key = copy_files.folder_key
+      {counted_join}
+      where not coalesce({counted_class}classes.is_copy_container, false)
+    ), copy_songs as materialized (
+      -- The live tracks holding the candidates' songs (theirs too: ``matched`` skips a candidate's own album).
+      select copies.* from ({_copies_of('copy_tracks')}) copies
+      where copies.album_id is not null and exists (
+        select 1 from library.local_track_files other_files
+        where other_files.track_id = copies.id and other_files.scan_cache_stale is false)
+    ), source_sizes as materialized (
+      -- The live track count of each album holding them, kept where it is more than the smallest candidate's:
+      -- only a fuller album can be a source, so equal copies of one song never pair up.
+      select sources.album_id, count(*) as track_count
+      from (select distinct album_id from copy_songs) sources
+      join library.local_tracks tracks on tracks.album_id = sources.album_id
+      where exists (select 1 from library.local_track_files files
+                    where files.track_id = tracks.id and files.scan_cache_stale is false)
+      group by sources.album_id
+      having count(*) > (select min(track_count) from copy_sizes)
     ), matched as materialized (
       -- Per candidate and fuller album, how many of the candidate's songs it holds at their place.
-      select copy_tracks.album_id as copy_id, other.album_id as source_id, count(distinct copy_tracks.id) as songs
-      from copy_tracks
-      join library.local_tracks other on other.album_id <> copy_tracks.album_id
-        and copy_tracks.track_number is not null and copy_tracks.title_identity <> ''
-        and {_COPY_OF.format(mine='copy_tracks')}
-      where other.album_id is not null and exists (
-        select 1 from library.local_track_files other_files
-        where other_files.track_id = other.id and other_files.scan_cache_stale is false)
-      group by copy_tracks.album_id, other.album_id
+      select copy_tracks.album_id as copy_id, copy_songs.album_id as source_id, source_sizes.track_count,
+        count(distinct copy_tracks.id) as songs
+      from source_sizes
+      join copy_songs on copy_songs.album_id = source_sizes.album_id
+      join copy_tracks on copy_tracks.album_id <> copy_songs.album_id
+        and (copy_tracks.title_identity, copy_tracks.track_number, copy_tracks.disc, copy_tracks.duration_seconds)
+          = (copy_songs.title_identity, copy_songs.track_number, copy_songs.disc, copy_songs.duration_seconds)
+      join copy_sizes on copy_sizes.album_id = copy_tracks.album_id and source_sizes.track_count > copy_sizes.track_count
+      group by copy_tracks.album_id, copy_songs.album_id, source_sizes.track_count
     ), qualified as materialized (
       select candidates.id as copy_id, sources.id as source_id, sources.album_key as source_key,
-        source_sizes.track_count, library.duplicate_identity_text(sources.title) = candidates.title_identity
+        matched.track_count, library.duplicate_identity_text(sources.title) = candidates.title_identity
           as same_title
       from candidates
       join copy_sizes on copy_sizes.album_id = candidates.id and copy_sizes.all_placed
       join matched on matched.copy_id = candidates.id and matched.songs = copy_sizes.track_count
       join library.local_albums sources on sources.id = matched.source_id
       left join library.local_artists source_artists on source_artists.id = sources.artist_id
-      cross join lateral (
-        select count(*) as track_count from library.local_tracks source_tracks
-        where source_tracks.album_id = sources.id and exists (
-          select 1 from library.local_track_files source_files
-          where source_files.track_id = source_tracks.id and source_files.scan_cache_stale is false)
-      ) source_sizes
       where not candidates.folded
         and not (sources.metadata ? 'stray_duplicate_of')
-        and source_sizes.track_count > copy_sizes.track_count
         and (sources.release_year is null or candidates.release_year is null
              or sources.release_year = candidates.release_year)
         and (
@@ -239,7 +264,7 @@ _LINKED = """
     union select owner_id from changed where owner_id is not null
     union select previous_owner_id from changed where previous_owner_id is not null"""
 
-_LINKS_SQL = "with " + _links_ctes("%(album_ids)s::bigint[]", _STORED_CONTAINER) + _LINKED
+_LINKS_SQL = "with " + _links_ctes("%(album_ids)s::bigint[]", counted=False) + _LINKED
 
 # The relation pass's step, as common table expressions the pass puts in a statement of its own (it adds no
 # statement): the folders of the albums ``%(copy_album_ids)s`` names and of their songs' copies are counted and
@@ -268,18 +293,13 @@ COPY_LINK_CTES = (f"""
       -- songs, and so does the fuller album of a copy), and the copies linked to them.
       select album_id from relinked
       union
-      select other.album_id from relinked_tracks
-      join library.local_tracks other on other.id <> relinked_tracks.id and relinked_tracks.track_number is not null
-        and relinked_tracks.title_identity <> '' and {_COPY_OF.format(mine='relinked_tracks')}
+      select other.album_id from ({_copies_of('relinked_tracks')}) other
       where other.album_id is not null
       union
       select linked.id from library.local_albums linked
       where linked.library_id = %(library_id)s
         and linked.metadata #>> '{{incomplete_copy_of,album_id}}' = any(array(select album_id::text from relinked))
-    ), {_links_ctes("array(select album_id from link_candidates)", f'''coalesce((
-          select counted.is_copy_container from counted
-          where counted.library_root_id = files.library_root_id and counted.folder_key = {_FOLDER}),
-          {_STORED_CONTAINER})''')},
+    ), {_links_ctes("array(select album_id from link_candidates)", counted=True)},
     copy_linked as ({_LINKED}
     )""").replace("%(album_ids)s", "%(copy_album_ids)s")
 

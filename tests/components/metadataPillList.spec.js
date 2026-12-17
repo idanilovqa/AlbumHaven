@@ -221,6 +221,8 @@ test('on a phone card taller than its card, "…" keeps the rest inside the card
   const popover = debut.locator('.ui-metadata-pill-popover');
   await expect(popover).toBeVisible();
   const [card, open] = [await box(debut), await box(popover)];
+  // As wide as the card's text block, though the line left the list only its "…".
+  expect(open.w).toBeGreaterThanOrEqual(card.w - 2);
   expect(open.y).toBeGreaterThanOrEqual(card.y);
   expect(open.bottom).toBeLessThanOrEqual(card.bottom);
   // Every genre not on the line is in the popover, and the last one can be scrolled into view inside the card.

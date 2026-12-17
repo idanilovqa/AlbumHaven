@@ -409,6 +409,9 @@ border-radius: 10px;
 background: var(--panel, #11161d);
 box-shadow: 0 10px 24px rgb(0 0 0 / .45);
 }
+/* A list whose rest opens above (a card's) shares its line with other text, so it is not the popover's anchor: the
+   rest spans the block the line belongs to (the card's text block) and rises over what is above it. */
+.ui-metadata-pill-list[data-metadata-pill-side="above"] { position: static; }
 .ui-metadata-pill-popover[data-side="above"] { bottom: calc(100% + 4px); right: 0; width: auto; max-width: none; }
 .ui-metadata-pill-popover[data-side="below"] { top: calc(100% + 4px); }
 

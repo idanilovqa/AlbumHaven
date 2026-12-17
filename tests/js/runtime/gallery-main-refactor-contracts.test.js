@@ -840,6 +840,20 @@ test('reusable GalleryBar, switch, panel, divider, and artist heading render acc
   const artistHeading = buildFamilyArtistHeaderHtml({ artist: 'Flying Colors', albumCount: 4 });
   assert.match(artistHeading, /class="artist-name"[^>]*>Flying Colors</);
   assert.match(artistHeading, /Flying Colors[\s\S]*4 albums/);
+  // An artist matched under another name reads its MusicBrainz name on its section header, as on the Gallery bar;
+  // the header still scrolls to and opens information for the tagged artist.
+  const matched = buildFamilyArtistHeaderHtml({ artist: 'Flyng Colors', infoArtist: 'Flyng Colors', albumCount: 4,
+    artistMusicBrainz: { credited_as: 'Flyng Colors', canonical_name: 'Flying Colors' } });
+  assert.match(matched, /<h2 class="artist-name">Flying Colors<\/h2>/);
+  assert.match(matched, /data-scroll-artist="Flyng Colors"/);
+  assert.match(matched, /data-artist="Flyng Colors"/);
+});
+
+test('virtual gallery section headers pass each group\'s MusicBrainz match to the header', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'virtual-artist-grid.js'), 'utf8');
+  const calls = source.match(/buildFamilyArtistHeaderHtml\(\{[^}]*\}/gu) || [];
+  assert.ok(calls.length >= 2);
+  for (const call of calls) assert.match(call, /artistMusicBrainz: \w+\.artist_musicbrainz/u);
 });
 
 test('current GalleryBar owner keeps desktop and mobile metadata to two lines without running under the controls', () => {

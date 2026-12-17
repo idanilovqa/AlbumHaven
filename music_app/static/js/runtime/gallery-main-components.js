@@ -550,7 +550,9 @@ function gallerySeriesHasInfo(series) {
 }
 
 function buildFamilyArtistHeaderHtml(config = {}) {
-  const display = galleryArtistDisplayParts(config.artist || '');
+  // An artist matched under another name reads its MusicBrainz name, as on the Gallery bar; it still scrolls to and
+  // opens information for the tagged artist.
+  const display = galleryArtistDisplayParts(galleryArtistDisplayName(config.artist || '', config.artistMusicBrainz));
   const romanized = display.secondary;
   const status = buildGalleryArtistStatusHtml(config);
   const info = config.series && !gallerySeriesHasInfo(config.series) ? '' : `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(config.infoArtist || config.artist || '')}" aria-label="Information about ${escapeHtml(config.infoArtist || config.artist || '')}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>`;

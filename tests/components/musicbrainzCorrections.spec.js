@@ -335,3 +335,62 @@ test('P2: on a phone the Edits Queue MusicBrainz Look Up list keeps open/remove 
     expect(name.width).toBeGreaterThan(80);
   }
 });
+
+// The Grouped/Flat, selection, bulk and Write line stays at the top of the Edits Queue while a
+// long list scrolls, on desktop and phone; no row hides under it.
+for (const phone of [false, true]) {
+  test(`R5: the Edits Queue controls stay at the top of a long list${phone ? ' on a phone' : ''}`, async ({ page }) => {
+    await mount(page, phone ? { width: 390, height: 844, phone: true } : { width: 1440, height: 900 });
+    await page.evaluate((onPhone) => {
+      // As in the app: a phone's page scrolls in the page outlet; a desktop dialog in its detail pane.
+      const modal = document.getElementById('utility-modal');
+      if (onPhone) {
+        const outlet = Object.assign(document.createElement('div'), { className: 'mobile-page-outlet' });
+        outlet.style.height = '780px';
+        modal.before(outlet);
+        outlet.append(modal);
+      } else {
+        document.querySelector('.utility-modal-dialog').style.height = '800px';
+        document.querySelector('.utility-modal-body').style.height = '100%';
+      }
+      const rows = Array.from({ length: 80 }, (_, index) => {
+        const row = { album_key: `album ${index}`, album_title: `Album ${index}`, artist_name: 'Glass Orchard', field: 'title',
+          disc_number: 1, track_number: 1, track_title: `song ${index}`, current_value: `song ${index}`,
+          proposed_value: `Song ${index}`, kind: 'case', state: 'applied' };
+        return { ...row, id: editsQueueRowId(row) };
+      });
+      Object.assign(editsQueue, { tab: 'data-correction', section: 'applied', selected: new Set(), lookups: [],
+        settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 80,
+        kinds: [{ kind: 'case', albums: 80, rows: 80 }], pages: { 'applied:case': { rows, nextAfter: null } } });
+      renderUtilityEditsQueue();
+    }, phone);
+    const detail = page.locator('#utility-problematic-detail');
+    const controls = detail.locator('.edits-queue-controls');
+    const scrollToEnd = () => controls.evaluate((node) => {
+      let parent = node.parentElement;
+      while (!/(auto|scroll)/.test(getComputedStyle(parent).overflowY)) parent = parent.parentElement;
+      parent.scrollTop = parent.scrollHeight;
+      return { scrolled: parent.scrollTop, top: parent.getBoundingClientRect().top };
+    });
+    const pinned = async () => {
+      const { scrolled, top } = await scrollToEnd();
+      expect(scrolled).toBeGreaterThan(0);
+      const bar = await controls.boundingBox();
+      expect(Math.abs(bar.y - top), 'the controls sit at the top of the scroll area').toBeLessThanOrEqual(1);
+      // The first row below them is not under them: the point just below the bar is that row's.
+      expect(await controls.evaluate((node) => {
+        const bottom = node.getBoundingClientRect().bottom;
+        const row = [...document.querySelectorAll('[data-edits-queue-row]')].find((item) => item.getBoundingClientRect().bottom > bottom + 4);
+        const probe = document.elementFromPoint(row.getBoundingClientRect().left + 8, Math.max(row.getBoundingClientRect().top, bottom) + 2);
+        return Boolean(probe && row.contains(probe));
+      })).toBe(true);
+    };
+    await pinned();
+    // While pinned the controls still answer.
+    for (const name of ['Flat', 'Grouped']) {
+      await controls.getByRole('button', { name, exact: true }).click();
+      await expect(controls.getByRole('button', { name, exact: true })).toHaveAttribute('aria-pressed', 'true');
+    }
+    await pinned();
+  });
+}

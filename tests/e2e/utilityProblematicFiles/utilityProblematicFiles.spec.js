@@ -848,6 +848,10 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     const editsQueueOutcome = evaluateTimingBudget(editsQueueMs, READY_BUDGET);
     expect(pageRequests.map((url) => new URL(url).searchParams.get('offset')), 'page 1 only').toEqual(['0']);
     expect(await utilityProblematicFilesActions.readErrorToastCount()).toBe(0);
+    // The controls line stays at the top of the long list as it scrolls (after the timings).
+    await stepLogger.step('Scroll the Edits Queue: its controls stay at the top, usable, with no row under them', async () => (
+      utilityEditsQueueActions.expectControlsPinnedWhileScrolling()
+    ));
 
     const metrics = {
       correctionAlbums: seeded.albums,

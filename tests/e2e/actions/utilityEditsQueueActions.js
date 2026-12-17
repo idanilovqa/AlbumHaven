@@ -1,16 +1,60 @@
-// Settings → Edits Queue (MusicBrainz Delivery 2, S4): the Data Correction kinds and their pages.
+import { expect } from '@playwright/test';
+
+// Settings → Edits Queue (MusicBrainz Delivery 2): the Data Correction kinds and their tables.
 export class UtilityEditsQueueActions {
   constructor(utilityEditsQueueTab) {
     this.utilityEditsQueueTab = utilityEditsQueueTab;
   }
 
   async waitForKind(kind, options = {}) {
-    await this.utilityEditsQueueTab.kindButton(kind).waitFor({ state: 'visible', timeout: options.timeout || 60000 });
+    await this.utilityEditsQueueTab.kindGroup(kind).waitFor({ state: 'visible', timeout: options.timeout || 60000 });
   }
 
-  // Opens a kind and waits until its first page of albums is visible.
+  // Waits until a kind's first page of changes is visible.
   async openKindFirstPage(kind, options = {}) {
-    await this.utilityEditsQueueTab.kindButton(kind).click();
-    await this.utilityEditsQueueTab.albumRows.first().waitFor({ state: 'visible', timeout: options.timeout || 60000 });
+    await this.utilityEditsQueueTab.kindGroup(kind).locator('[data-edits-queue-row]').first()
+      .waitFor({ state: 'visible', timeout: options.timeout || 60000 });
+  }
+
+  // The controls line (Grouped/Flat, selection, bulk actions, Write) stays at the top of the scroll area while a
+  // long list scrolls under it: flush with the area's top, usable, and no row hidden beneath it.
+  async expectControlsPinnedWhileScrolling() {
+    const { controls, rows } = this.utilityEditsQueueTab;
+    const scrollArea = async () => controls.evaluate((node) => {
+      for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+        if (/(auto|scroll)/.test(getComputedStyle(parent).overflowY) && parent.scrollHeight > parent.clientHeight) {
+          parent.setAttribute('data-e2e-edits-queue-scroll', '');
+          return true;
+        }
+      }
+      return false;
+    });
+    expect(await scrollArea(), 'the Edits Queue list is long enough to scroll').toBe(true);
+    const area = controls.page().locator('[data-e2e-edits-queue-scroll]');
+    const scrolled = await area.evaluate((node) => { node.scrollTop = node.scrollHeight; return node.scrollTop; });
+    expect(scrolled).toBeGreaterThan(0);
+    const assertPinned = async () => {
+      const [bar, box] = await Promise.all([controls.boundingBox(), area.boundingBox()]);
+      expect(Math.abs(bar.y - box.y), 'the controls sit at the top of the scroll area').toBeLessThanOrEqual(1);
+      const covered = await controls.evaluate((bar) => {
+        const bottom = bar.getBoundingClientRect().bottom;
+        const row = [...document.querySelectorAll('[data-edits-queue-row]')]
+          .find((candidate) => candidate.getBoundingClientRect().bottom > bottom + 4);
+        const rect = row.getBoundingClientRect();
+        const probe = document.elementFromPoint(rect.left + 8, Math.max(rect.top, bottom) + 2);
+        return { underBar: Boolean(probe?.closest('.edits-queue-controls')), inRow: Boolean(probe && row.contains(probe)) };
+      });
+      expect(covered, 'the first row below the controls is not under them').toEqual({ underBar: false, inRow: true });
+    };
+    await assertPinned();
+    await expect(rows.last()).toBeInViewport();
+    // While pinned the controls still answer: Flat, then Grouped again.
+    for (const name of ['Flat', 'Grouped']) {
+      await this.utilityEditsQueueTab.viewButton(name).click();
+      await expect(this.utilityEditsQueueTab.viewButton(name)).toHaveAttribute('aria-pressed', 'true');
+      await expect(controls).toBeInViewport();
+    }
+    await area.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+    await assertPinned();
   }
 }

@@ -861,6 +861,10 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     await stepLogger.step('Scroll the Edits Queue: its controls stay at the top, usable, with no row under them', async () => (
       utilityEditsQueueActions.expectControlsPinnedWhileScrolling()
     ));
+    // Loading a kind's next page or opening a kind below never moves the row the user is looking at.
+    await stepLogger.step('Scroll into the first kind: its next page and a kind below opening never move the row on screen', async () => (
+      utilityEditsQueueActions.expectPlaceKeptWhileLoadingAndExpanding('case')
+    ));
     // The Look Up tab showed only an error while no look up was stored (every read answered 503).
     await stepLogger.step('Open the MusicBrainz Look Up tab with nothing queued: its empty state, no error', async () => (
       utilityEditsQueueActions.expectNoLookUpsWaiting()

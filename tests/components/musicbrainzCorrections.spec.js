@@ -504,6 +504,20 @@ for (const phone of [false, true]) {
       .toEqual(['/api/musicbrainz/corrections/edits/spacing?section=applied&limit=50']);
     const opened = await strideOf('spacing');
     expect(Math.abs(opened.spacer - opened.stride)).toBeLessThan(0.5);
+
+    // Back in the first kind, closing and opening the kind below never moves the row at the top of the screen.
+    await handle.evaluate((node, by) => { node.scrollTop = by; }, scrolled);
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const place = await page.evaluate((y) => {
+      const row = [...document.querySelectorAll('[data-edits-queue-row]')].find((item) => item.getBoundingClientRect().bottom > y);
+      return { id: row.getAttribute('data-edits-queue-row'), y: row.getBoundingClientRect().top };
+    }, top);
+    for (const step of ['closed', 'opened']) {
+      await spacing.evaluate((node) => node.click());
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const now = await page.evaluate((id) => document.querySelector(`[data-edits-queue-row="${CSS.escape(id)}"]`)?.getBoundingClientRect().top, place.id);
+      expect(now, `the kind below ${step}, the row stays`).toBeCloseTo(place.y, 0);
+    }
   });
 }
 

@@ -126,4 +126,57 @@ export class UtilityEditsQueueActions {
     await area.evaluate((node) => { node.scrollTop = node.scrollHeight; });
     await assertPinned();
   }
+  // The user's place holds: scrolled into the first kind, the row at the top of the list stays exactly where it
+  // is while that kind's next page arrives and mounts, and while a kind below it is closed and opened again.
+  async expectPlaceKeptWhileLoadingAndExpanding(kind = 'case') {
+    const { page, controls } = this.utilityEditsQueueTab;
+    const area = page.locator('[data-e2e-edits-queue-scroll]');
+    await expect(area, 'the scroll area found by the pinned-controls step').toHaveCount(1);
+    await this.utilityEditsQueueTab.viewButton('Grouped').click();
+    await area.evaluate((node) => { node.scrollTop = 0; });
+    // Scroll until the kind's last mounted row comes on screen: its next page is read and mounted.
+    const nextPage = page.waitForResponse((response) => new URL(response.url()).pathname
+      === `/api/musicbrainz/corrections/edits/${kind}` && new URL(response.url()).searchParams.has('after'), { timeout: 30000 });
+    await area.evaluate((node, name) => {
+      const rows = node.querySelectorAll(`[data-edits-queue-kind-group="${name}"] [data-edits-queue-row]`);
+      node.scrollTop += rows[rows.length - 1].getBoundingClientRect().bottom - node.getBoundingClientRect().bottom + 8;
+    }, kind);
+    const anchorOf = () => controls.evaluate((bar) => {
+      const below = bar.getBoundingClientRect().bottom + 4;
+      const row = [...document.querySelectorAll('[data-edits-queue-row]')].find((item) => item.getBoundingClientRect().top >= below);
+      return { id: row.getAttribute('data-edits-queue-row'), top: row.getBoundingClientRect().top };
+    });
+    const anchor = await anchorOf();
+    // Every frame until the page has arrived and settled, the anchor row's top is read.
+    const watch = (ms) => page.evaluate(({ id, ms: duration }) => new Promise((resolve) => {
+      const tops = [];
+      const startedAt = performance.now();
+      const sample = () => {
+        const row = document.querySelector(`[data-edits-queue-row="${CSS.escape(id)}"]`);
+        tops.push(row ? row.getBoundingClientRect().top : null);
+        if (performance.now() - startedAt < duration) requestAnimationFrame(sample);
+        else resolve(tops);
+      };
+      requestAnimationFrame(sample);
+    }), { id: anchor.id, ms });
+    const whileLoading = watch(4000);
+    await nextPage;
+    const loadingTops = await whileLoading;
+    expect(loadingTops.filter((top) => top === null), 'the row stays mounted while the page arrives').toEqual([]);
+    expect(Math.max(...loadingTops.map((top) => Math.abs(top - anchor.top))), 'loading a page never moves the row').toBeLessThanOrEqual(1);
+    // A kind below the row, closed and opened again, moves nothing above it.
+    const below = await page.evaluate((top) => [...document.querySelectorAll('[data-edits-queue-kind-group]')]
+      .map((group) => group.getAttribute('data-edits-queue-kind-group'))
+      .find((name) => document.querySelector(`[data-edits-queue-kind-group="${name}"] > summary`).getBoundingClientRect().top > top), anchor.top);
+    expect(below, 'a kind below the row').toBeTruthy();
+    const summary = page.locator(`[data-edits-queue-kind-group="${below}"] > summary`);
+    for (const step of ['close', 'open']) {
+      const expanding = watch(1500);
+      await summary.evaluate((node) => node.click());
+      const tops = await expanding;
+      expect(Math.max(...tops.map((top) => Math.abs(top - anchor.top))), `${step} a kind below never moves the row`).toBeLessThanOrEqual(1);
+    }
+    expect((await anchorOf()).id, 'the same row is still first on screen').toBe(anchor.id);
+    return { anchor: anchor.id, frames: loadingTops.length, kindBelow: below };
+  }
 }

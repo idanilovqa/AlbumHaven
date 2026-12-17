@@ -910,7 +910,10 @@ async function handleUtilityBootstrapClick(event) {
   if (toggleCoverLookupDrawerButton) {
     event.preventDefault();
     toggleCoverLookupDrawer({ fromKeyboard: event.detail === 0 });
-    if (state.coverLookup.drawerOpen) void refreshMusicBrainzLookupNotifications({ force: true });
+    // Hosts without the MusicBrainz look ups (the drawer alone) open it with only their own cards.
+    if (state.coverLookup.drawerOpen && typeof refreshMusicBrainzLookupNotifications === 'function') {
+      void refreshMusicBrainzLookupNotifications({ force: true });
+    }
     return;
   }
 

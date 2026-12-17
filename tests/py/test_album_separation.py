@@ -91,3 +91,41 @@ def test_the_decision_reads_only_the_given_tracks_once():
     tracks = Counting(_tracks("Band/a", [f"A{n}" for n in range(1, 400)]) + _tracks("Band/b", [f"B{n}" for n in range(1, 400)]))
     assert folder_separation_parts(tracks) == [["Band/a"], ["Band/b"]]
     assert Counting.iterations == 1
+
+
+# MusicBrainz separation: tracks matched to different releases are separate albums; tracks of one release are
+# one album wherever their folders are. A folder with no release decision follows the folder rule.
+from music_app.services.album_separation import release_separation_parts  # noqa: E402
+
+
+def test_folders_matched_to_different_releases_separate_even_when_the_folder_rule_joins_them():
+    odd = [{"folder": "Band/a", "disc_number": None, "track_number": n, "title": f"S{n}"} for n in (1, 3)]
+    even = [{"folder": "Band/b", "disc_number": None, "track_number": n, "title": f"S{n}"} for n in (2, 4)]
+    parts = release_separation_parts(odd + even, {"Band/a": "release-1", "Band/b": "release-2"})
+    assert parts == [["Band/a"], ["Band/b"]]
+
+
+def test_folders_of_one_release_join_wherever_they_are_even_when_the_folder_rule_separates_them():
+    tampa = _tracks("Band/Millenium (Tampa)", ["T1", "T2"])
+    polish = _tracks("Other root/Millenium (Polish)", ["P1", "P2"])
+    parts = release_separation_parts(tampa + polish, {"Band/Millenium (Tampa)": "release-1", "Other root/Millenium (Polish)": "release-1"})
+    assert parts == [["Band/Millenium (Tampa)", "Other root/Millenium (Polish)"]]
+
+
+def test_a_folder_without_a_release_decision_follows_the_folder_rule():
+    tampa = _tracks("Band/Tampa", ["T1", "T2"])
+    polish = _tracks("Band/Polish", ["P1", "P2"])
+    extra = [{"folder": "Band/Polish more", "disc_number": None, "track_number": 3, "title": "P3"}]
+    # No decisions at all: the folder rule alone.
+    assert release_separation_parts(tampa + polish + extra, {}) == folder_separation_parts(tampa + polish + extra)
+    # Tampa's release is known; the undecided folders keep their folder-rule parts and never join a decided release.
+    parts = release_separation_parts(tampa + polish + extra, {"Band/Tampa": "release-1"})
+    assert parts == [["Band/Polish", "Band/Polish more"], ["Band/Tampa"]]
+
+
+def test_two_releases_in_one_folder_rule_part_and_an_undecided_folder_with_them():
+    a = _tracks("Band/a", ["A1"])
+    b = [{"folder": "Band/b", "disc_number": None, "track_number": 2, "title": "B2"}]
+    c = [{"folder": "Band/c", "disc_number": None, "track_number": 3, "title": "C3"}]
+    parts = release_separation_parts(a + b + c, {"Band/a": "release-1", "Band/b": "release-2"})
+    assert parts == [["Band/a"], ["Band/b"], ["Band/c"]]

@@ -56507,7 +56507,8 @@ function handleMusicBrainzLookupEvent(event) {
 // MusicBrainz data corrections and Settings → Edits Queue (Delivery 2, S4).
 // Problematic Files shows an album's "Data Correction Needed" label and
 // its changes. Trivial ones apply to the display automatically ("Applied automatically", Undo); the rest wait
-// for approval. Display only: nothing here writes tags (Bulk Correction needs PR 65).
+// for approval. The library's Data Corrections setting decides what Write to files writes: Display only the
+// approved changes alone; Write in tags the automatic ones too.
 const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 const EDITS_QUEUE_TABS = { 'data-correction': 'Data Correction', 'musicbrainz-lookup': 'MusicBrainz Look Up' };
 const editsQueue = { tab: 'data-correction', section: 'applied', view: 'grouped', kinds: null, pages: {}, writeCount: 0,
@@ -56635,7 +56636,9 @@ function describeMusicBrainzCorrection(correction, source = 'MusicBrainz') {
     return `Many titles differ from ${source}, so nothing was applied automatically: review the whole album in Settings → Edits Queue.`;
   }
   return [
-    auto ? `${auto} change${auto === 1 ? ' was' : 's were'} applied automatically (display only; your files are unchanged).` : '',
+    auto ? `${auto} change${auto === 1 ? ' was' : 's were'} applied automatically ${correction.writes_automatic
+      ? `and wait${auto === 1 ? 's' : ''} to be written to your files (Write in tags).`
+      : '(display only; your files are unchanged).'}` : '',
     review ? `${review} change${review === 1 ? ' waits' : 's wait'} for your approval in Settings → Edits Queue.` : '',
   ].filter(Boolean).join(' ');
 }

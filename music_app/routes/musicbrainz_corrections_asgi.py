@@ -22,6 +22,7 @@ from music_app.routes.musicbrainz_enrichment_asgi import (
     _request_object,
     _require_current_library_owner,
 )
+from music_app.routes.library_data_corrections_asgi import library_writes_tags
 from music_app.routes.musicbrainz_corrections_writer_asgi import WRITES_OFF, corrections_writer, file_writes_enabled
 from music_app.services.musicbrainz_corrections import (
     DATA_CORRECTION_LABEL,
@@ -269,7 +270,7 @@ def _correction_payload(album: Mapping[str, object]) -> dict[str, object]:
     """The correction a row carries: its counts always, its rows once the album is opened."""
     payload = {"album_key": str(album["album_key"]),
                **{field: album.get(field) for field in ("correction_count", "auto_count", "review_count",
-                                                        "review_whole") if field in album}}
+                                                        "review_whole", "writes_automatic") if field in album}}
     if "corrections" in album:
         payload["corrections"] = _rows(album.get("corrections"))
         payload["correction_count"] = len(payload["corrections"])
@@ -298,7 +299,10 @@ def _rows(value: object, fields: tuple[str, ...] = _ROW_FIELDS) -> list[dict[str
 
 def _service(request: Request):
     service = getattr(request.app.state, "musicbrainz_correction_service", None)
-    return service if service is not None else build_musicbrainz_correction_service(request.app.state.config)
+    if service is not None:
+        return service
+    config = request.app.state.config
+    return build_musicbrainz_correction_service(config, writes_automatic=lambda: library_writes_tags(config))
 
 
 async def _call(request: Request, method_name: str, **kwargs):

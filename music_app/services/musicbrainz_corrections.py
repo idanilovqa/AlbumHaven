@@ -60,9 +60,13 @@ def next_auto_submit_at(settings: Mapping[str, object], now: datetime) -> dateti
 class MusicBrainzCorrectionService:
     """Owner operations behind ``/api/musicbrainz/corrections``; routes own authorization."""
 
-    def __init__(self, repository, *, now: Callable[[], datetime] | None = None) -> None:
+    def __init__(self, repository, *, now: Callable[[], datetime] | None = None,
+                 writes_automatic: Callable[[], bool] = lambda: False) -> None:
         self._repository = repository
         self._now = now or (lambda: datetime.now(timezone.utc))
+        # The library's Data Corrections setting: "Write in tags" (True) writes the automatic changes too;
+        # Display only lists them and writes only what the user approves.
+        self._writes_automatic = writes_automatic
 
     def list_correction_summaries(self, *, album_keys=None, offset: int = 0,
                                   limit: int | None = None) -> dict[str, object]:
@@ -73,13 +77,18 @@ class MusicBrainzCorrectionService:
     def get_correction(self, *, album_key: str) -> dict[str, object] | None:
         """One album's stored rows with their kind, mode and state (album detail)."""
         rows = self._repository.album_rows(album_key=album_key)
-        return {"album_key": album_key, "corrections": label_rows(rows)} if rows else None
+        if not rows:
+            return None
+        album = {"album_key": album_key, "corrections": label_rows(rows)}
+        if any(row.get("mode") == "auto" for row in rows):
+            album["writes_automatic"] = bool(self._writes_automatic())
+        return album
 
     def edits_queue(self, *, section: str, collapsed: frozenset[str] = frozenset()) -> dict[str, object]:
         """The "Applied automatically" history or the rows waiting for approval, by kind, how many rows
         Write to files writes, and the first page of each kind not ``collapsed``, read together."""
         _section(section)
-        kinds, write_count = self._repository.kinds(section=section)
+        kinds, write_count = self._repository.kinds(section=section, automatic=bool(self._writes_automatic()))
         shown = [group["kind"] for group in kinds if group["kind"] not in collapsed]
         return {"section": section, "kinds": kinds, "write_count": write_count,
                 "settings": self._settings_payload(self._repository.settings()),
@@ -87,8 +96,8 @@ class MusicBrainzCorrectionService:
                 if shown else {}}
 
     def write_count(self) -> int:
-        """How many rows Write to files writes: applied automatically, or approved."""
-        return self._repository.kinds(section="applied")[1]
+        """How many rows Write to files writes: approved, and with "Write in tags" applied automatically."""
+        return self._repository.kinds(section="applied", automatic=bool(self._writes_automatic()))[1]
 
     def edits_queue_page(self, *, section: str, kind: str, after: tuple[str, str] | None,
                          limit: int) -> dict[str, object]:
@@ -135,10 +144,12 @@ class MusicBrainzCorrectionService:
                 "next_run_at": next_auto_submit_at(settings, self._now())}
 
 
-def build_musicbrainz_correction_service(config: Mapping[str, object]) -> MusicBrainzCorrectionService:
+def build_musicbrainz_correction_service(config: Mapping[str, object], *,
+                                        writes_automatic: Callable[[], bool]) -> MusicBrainzCorrectionService:
     from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 
-    return MusicBrainzCorrectionService(MusicBrainzCorrectionsPostgresRepository(config))
+    return MusicBrainzCorrectionService(MusicBrainzCorrectionsPostgresRepository(config),
+                                        writes_automatic=writes_automatic)
 
 
 def _section(section: str) -> None:

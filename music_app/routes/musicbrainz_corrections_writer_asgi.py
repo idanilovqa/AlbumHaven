@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
+from music_app.routes.library_data_corrections_asgi import library_writes_tags
 from music_app.services.musicbrainz_corrections import next_auto_submit_at
 from music_app.services.musicbrainz_corrections_write import AlbumNotWritable, album_updates, row_identity
 
@@ -134,7 +135,8 @@ class MusicBrainzCorrectionsWriter:
             return
         repository, after = _repository(self._config), None
         while True:
-            page = await run_in_threadpool(repository.write_albums, after=after, limit=_PAGE)
+            page = await run_in_threadpool(repository.write_albums, after=after, limit=_PAGE,
+                                           automatic=await self._writes_automatic())
             for album in page:
                 yield str(album["album_key"]), None
             if len(page) < _PAGE:
@@ -147,7 +149,9 @@ class MusicBrainzCorrectionsWriter:
         from music_app.services.log_history import HistoryScope
 
         repository = _repository(self._config)
-        album = await run_in_threadpool(repository.album_write, album_key=album_key)
+        # Picked rows are the user's own choice; otherwise the setting, read again now, says what is written.
+        album = await run_in_threadpool(repository.album_write, album_key=album_key,
+                                        automatic=picked is not None or await self._writes_automatic())
         attempt = tuple(sorted(row_identity(row) for row in album["rows"]))
         if not album["rows"]:
             return 0  # Written or undone since the run listed it.
@@ -193,6 +197,11 @@ class MusicBrainzCorrectionsWriter:
             waited += _SAVE_POLL_SECONDS
         return False
 
+    async def _writes_automatic(self) -> bool:
+        """The library's Data Corrections setting: "Write in tags" writes the automatic changes too; Display only
+        writes the approved ones alone."""
+        return await run_in_threadpool(library_writes_tags, self._config)
+
     def _scan_in_progress(self) -> bool:
         return bool(self._app.state.library_state.get("scan_in_progress"))
 
@@ -235,7 +244,8 @@ class MusicBrainzCorrectionsWriter:
             _LOGGER.info("The hourly MusicBrainz corrections run did nothing: whoever switched it on no longer "
                          "owns the library.")
             return None
-        _kinds, total = await run_in_threadpool(repository.kinds, section="applied")  # Rows to write.
+        _kinds, total = await run_in_threadpool(repository.kinds, section="applied",  # Rows to write.
+                                                automatic=await self._writes_automatic())
         if not total:
             return None
         return self.start_run(actor_account_id=int(settings["changed_by_account_id"]), total_rows=total,

@@ -86,6 +86,16 @@ test('a correction shows its label, what was applied and what waits, with no Add
   assert.doesNotMatch(html, /Add to queue|Apply changes|data-queue-musicbrainz-correction/);
 });
 
+test('with Write in tags, the automatic changes say they wait to be written to the files', () => {
+  const { context } = loadContext();
+  const item = correctionItem();
+  item.musicbrainz_correction.writes_automatic = true;
+  const html = context.buildMusicBrainzCorrectionProblemDetail(item);
+
+  assert.match(text(html), /1 change was applied automatically and waits to be written to your files \(Write in tags\)\. 1 change waits for your approval/);
+  assert.doesNotMatch(text(html), /display only/i);
+});
+
 test('an album compared with Discogs names Discogs as the source of its proposals', () => {
   const { context } = loadContext();
   const discogs = (row) => ({ ...row, source: 'discogs' });

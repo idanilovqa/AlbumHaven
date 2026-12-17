@@ -40,8 +40,13 @@ class Repository:
     def settings(self):
         return {"auto_submit_bulks": True, "changed_at": NOW - timedelta(minutes=30)}
 
-    def kinds(self, *, section):
-        return [{"kind": "case", "albums": 1, "rows": 2}], 9
+    def kinds(self, *, section, automatic):
+        # Write to files counts approved rows, and with "Write in tags" the automatic ones too.
+        return [{"kind": "case", "albums": 1, "rows": 2}], 9 if automatic else 4
+
+    def album_rows(self, *, album_key):
+        return [{**ROW, "album_key": album_key, "kind": "case", "mode": mode, "state": "applied"}
+                for mode in (("auto",) if album_key == "auto" else ("review",))]
 
     def kind_pages(self, **kwargs):
         self.pages = kwargs
@@ -94,7 +99,7 @@ def test_the_edits_queue_names_its_next_run_and_what_write_to_files_writes():
 
     repository = service._repository
     assert service.edits_queue(section="applied") == {"section": "applied", "kinds": [
-        {"kind": "case", "albums": 1, "rows": 2}], "write_count": 9,
+        {"kind": "case", "albums": 1, "rows": 2}], "write_count": 4,
         "settings": {"auto_submit_bulks": True, "next_run_at": NOW + timedelta(minutes=30)},
         "pages": {"case": {"albums": [{"album_key": "lumor", "rows": []}], "more": False}}}
     assert repository.pages == {"section": "applied", "kinds": ["case"], "after": None, "limit": 50, "rows": 50}, \
@@ -103,6 +108,18 @@ def test_the_edits_queue_names_its_next_run_and_what_write_to_files_writes():
     with pytest.raises(ValueError):
         service.edits_queue(section="everything")
     assert service.submit_due_bulk_corrections() == 0
+
+
+@pytest.mark.parametrize("write_in_tags", [False, True])
+def test_the_library_setting_decides_whether_automatic_changes_are_written(write_in_tags):
+    # Display only lists automatic changes; Write in tags queues them for Write to files and the hourly run.
+    service = MusicBrainzCorrectionService(Repository(), now=lambda: NOW, writes_automatic=lambda: write_in_tags)
+
+    write_count = service.edits_queue(section="applied")["write_count"]
+    assert write_count == (9 if write_in_tags else 4) == service.write_count()
+    assert service.get_correction(album_key="auto")["writes_automatic"] is write_in_tags
+    assert "writes_automatic" not in service.get_correction(album_key="waiting"), \
+        "an album with no automatic change does not read the setting"
 
 
 def test_tag_edits_refresh_stored_corrections_in_the_background(monkeypatch):

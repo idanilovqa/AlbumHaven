@@ -99,7 +99,9 @@ from music_app.services.tracklist_sections import (
 # with fewer, from three files in order, as a partial copy; every edition of the group is compared
 # for either, the closest count first. Every same-titled group of the artist is compared, the one
 # of the album's year first; and an artist whose name the local one holds whole decides as the
-# reverse (a name holding the local one) does, on every kind of track evidence.
+# reverse (a name holding the local one) does, on every kind of track evidence. An album titled as
+# the group whose every length agrees in place with a release of its count, from three tracks, is
+# that release (lengths proven) unless another release of the group fits them under other titles.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
 # "uncertain" every one except a release whose tracks pair in the release's order. A decision of
@@ -115,7 +117,7 @@ _CERTAIN_SIGNALS = frozenset({"track_list", "track_count"})
 # An edition whose tracks pair in order with the files, of another count: certain all the same.
 EDITION_IN_ORDER_SIGNALS = frozenset({"incomplete", "bonus_extras"})
 # The evidence classes short of certain that a decision keeps as its marker (0417), by tier.
-_CAUTIOUS_EVIDENCE = frozenset({"incomplete", "partial_copy", "bonus_extras"})
+_CAUTIOUS_EVIDENCE = frozenset({"incomplete", "partial_copy", "bonus_extras", "lengths_proven"})
 _OWNER_CHECK_EVIDENCE = frozenset({"artist_differs"})
 
 
@@ -404,6 +406,9 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
     asked: dict[tuple[str, str], object] = {}
     for album, result in zip(albums, results):
         release = releases.get(result.get("release_mbid") or "")
+        if release and "lengths_proven" in result["signals"] and _rival_by_lengths(album, result, release, mirror, asked):
+            result.update(state="release_group", release_mbid=None)
+            continue
         if not release:
             continue
         group = release_groups.get(result.get("release_group_mbid")) or {}
@@ -431,6 +436,30 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
                       if method == "release_group_editions" and found.get("classification") == "complete"}
     return {"classification": "complete", "albums": results, "release_groups": release_groups, "releases": releases,
             "group_editions": group_editions}
+
+
+def _rival_by_lengths(album: dict[str, object], result: dict[str, object], release: dict[str, object],
+                      mirror: _Mirror, asked: dict[tuple[str, str], object]) -> bool:
+    """Whether a release decided by its lengths alone is not the only one: another release of its
+    group (one browse, shared) fits every length in place under other track titles. An unanswered
+    browse proves nothing, so it counts as a rival."""
+    listing = _ask_once(asked, mirror, "release_group_editions", result["release_group_mbid"])
+    if listing is None:
+        return True
+    tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
+
+    def listed(candidate: dict[str, object]) -> list[dict[str, object]]:
+        return [track for part in candidate.get("media") or [] for track in part.get("tracks") or []]
+
+    own = [track.get("title") for track in listed(release)]
+    for edition in listing.get("releases") or []:
+        remote = listed(edition)
+        other_titles = len(remote) != len(own) or not all(
+            same_track_title(title, track.get("title")) for title, track in zip(own, remote))
+        if edition["id"] != release["id"] and other_titles \
+                and "lengths_proven" in album_signals({"tracks": tracks}, {"tracks": remote}):
+            return True
+    return False
 
 
 def _title_fits(album_title: object, edition_title: object) -> bool:
@@ -916,8 +945,10 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
         return _unresolved(album, "title_only")
     # An incomplete album (a few files of a longer release, each in its place) or an edition with
     # bonus files after or beside its own is certain without the release's track count.
-    certain = level == "strong" and (_CERTAIN_SIGNALS <= signals or signals & EDITION_IN_ORDER_SIGNALS) \
-        and evidence.get("release_id")
+    # Every length in place beside the album's own title is the release, its titles corrected (owner).
+    lengths_proven = not near and evidence.get("title") == "exact" and {"lengths_proven", "track_count"} <= signals
+    certain = level == "strong" and (_CERTAIN_SIGNALS <= signals or signals & EDITION_IN_ORDER_SIGNALS
+                                     or lengths_proven) and evidence.get("release_id")
     if album.get("derived") or any(track.get("derived") for track in album.get("tracks") or []):
         # Read through placeholder tags filled from file names: this album's own release, never
         # evidence of who its local artist is.

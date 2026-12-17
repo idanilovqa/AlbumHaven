@@ -771,6 +771,10 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
                 # Names that cannot be compared (placeholders, another script) leave the
                 # lengths to decide: every one in place, from four tracks.
                 signals |= {"track_list", "lengths_only"}
+            elif len(local_tracks) >= _LENGTH_PROVEN_TRACKS:
+                # Every length in place, the titles otherwise: the release once the album's title
+                # agrees (owner); its titles are then ordinary title corrections. Not evidence here.
+                signals.add("lengths_proven")
         if not signals & {"track_list", "durations"}:
             signals.add("tracks_differ")
     return signals
@@ -797,6 +801,8 @@ _MOST_OF_AN_EDITION = 0.8
 _EDITION_SHARE_OF_EXTRAS = 0.5
 # Lengths alone decide (titles unusable) from this many tracks.
 _LENGTHS_ONLY_TRACKS = 4
+# Every length in place proves a release whose album title agrees from this many tracks.
+_LENGTH_PROVEN_TRACKS = 3
 _PLACEHOLDER_TRACK_TITLE = re.compile(
     r"^\s*(?:(?:track|piste|titel|trac|audio\s*track)\s*\d*|untitled|unknown|\d+)?\s*$", re.IGNORECASE)
 # A guest named in a title ("Song (feat. Guest)").

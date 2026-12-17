@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
+from music_app.services.musicbrainz_client import artist_url
 from music_app.services.musicbrainz_corrections import DATA_CORRECTION_LABEL
 from music_app.services.musicbrainz_corrections_postgres import NEEDED_SECTION
 from music_app.services.musicbrainz_enrichment_postgres import MUSICBRAINZ_HAS_NO_INFO_LABEL
@@ -200,6 +201,19 @@ def album_item(album: Mapping[str, object]) -> dict[str, object]:
         "cover_path": album.get("cover_path") or None,
         "problem_reasons": list(album.get("labels") or [MUSICBRAINZ_HAS_NO_INFO_LABEL]),
         "detail_loaded": False,
+        **({"musicbrainz_artist_undecided": artist_undecided(album_key, album)} if album.get("artist_undecided") else {}),
+    }
+
+
+def artist_undecided(album_key: str, album: Mapping[str, object]) -> dict[str, object]:
+    """"MusicBrainz: artist undecided": the album's candidate artists, the favoured one first."""
+    evidence = album["artist_undecided"]
+    return {
+        "album_key": album_key,
+        "artist_name": str(album.get("artist_name") or "").strip() or "Unknown Artist",
+        "track_count": evidence.get("track_count"),
+        "candidates": [{**candidate, "musicbrainz_url": artist_url(candidate.get("artist_mbid"))}
+                       for candidate in evidence.get("candidates") or []],
     }
 
 

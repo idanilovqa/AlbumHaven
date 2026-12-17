@@ -119,6 +119,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/api/musicbrainz/corrections/rows/{action}"): "library.metadata_matches.review",
     ("PUT", "/api/musicbrainz/corrections/settings"): "library.metadata_matches.review",
     ("PUT", "/api/musicbrainz/series/{mbid}/kind"): "library.metadata_matches.review",
+    ("PUT", "/api/musicbrainz/albums/artist"): "library.metadata_matches.review",
     ("GET", "/utilities/rules"): "library.rules.read",
     ("GET", "/utilities/log-history"): "library.logs.read",
     ("POST", "/utilities/log-history/export"): "library.logs.export",

@@ -75,9 +75,9 @@ def test_only_a_separating_album_gets_rows_and_the_refresh_is_keyed_and_idempote
         changed = refresh_album_separation_parts(counting, library_id, [millenium["id"], interleaved["id"]])
         assert counting.statements == 3  # tracks, drop, upsert: however many albums the library holds
         assert changed == (millenium["album_key"],)
-        # Parts in path order: "(Polish)" sorts before "(Tampa)".
+        # Parts in path order: "(Polish)" sorts before "(Tampa)"; a POSIX-style folder key keeps its case.
         assert _rows(connection, library_id, millenium["album_key"]) == [
-            ("millenium (polish)", 0, 2, "folder_rule"), ("millenium (tampa)", 1, 2, "folder_rule")]
+            ("Millenium (Polish)", 0, 2, "folder_rule"), ("Millenium (Tampa)", 1, 2, "folder_rule")]
         assert _rows(connection, library_id, interleaved["album_key"]) == []
         assert refresh_album_separation_parts(connection, library_id, [millenium["id"], interleaved["id"]]) == ()
         assert connection.execute("select count(*) as n from library.album_separation_parts where library_id = %s",

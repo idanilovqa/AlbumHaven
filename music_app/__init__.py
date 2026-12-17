@@ -290,6 +290,12 @@ def _start_library_change_broker(runtime):
     return repository, broker
 
 
+# A reconciliation stops at its next cancellation point once the reconciler is
+# stopped; one already publishing gets this long to commit and queue its
+# follow-up work before the later "runtime" stage closes the shared pools.
+TARGETED_RECONCILIATION_SHUTDOWN_SECONDS = 5.0
+
+
 def _stop_library_watch_runtime(
     *,
     watch_service,
@@ -310,7 +316,21 @@ def _stop_library_watch_runtime(
                     targeted_reconciler.stop()
             finally:
                 if targeted_executor is not None:
-                    targeted_executor.shutdown(wait=False, cancel_futures=True)
+                    _stop_targeted_reconciliation(targeted_executor)
+
+
+def _stop_targeted_reconciliation(targeted_executor) -> None:
+    from music_app.services.targeted_reconciliation_scheduler import TargetedReconciliationScheduler
+
+    if not isinstance(targeted_executor, TargetedReconciliationScheduler):
+        targeted_executor.shutdown(wait=False, cancel_futures=True)
+        return
+    bound = TARGETED_RECONCILIATION_SHUTDOWN_SECONDS
+    if not targeted_executor.shutdown(wait=True, timeout=bound, cancel_futures=True):
+        logging.getLogger("music_app").warning(
+            "Library shutdown did not wait for the running targeted reconciliation: it outlasted %s s.",
+            bound,
+        )
 
 
 def _start_library_watch_supervisor(

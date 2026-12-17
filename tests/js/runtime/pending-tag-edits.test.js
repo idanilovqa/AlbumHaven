@@ -19,7 +19,7 @@ function loadPendingTagEdits({ answers, stored = null }) {
   const storage = new Map(stored ? [['albumHaven.pendingTagEdits', JSON.stringify(stored)]] : []);
   const timers = [];
   const requests = [];
-  const calls = { refreshes: 0, toasts: [], alerts: [], events: [] };
+  const calls = { refreshes: 0, refreshOptions: [], toasts: [], alerts: [], events: [] };
   const context = {
     console,
     JSON,
@@ -33,7 +33,7 @@ function loadPendingTagEdits({ answers, stored = null }) {
     clearTimeout() {},
     showToast: (message, variant) => calls.toasts.push([message, variant]),
     showRepairAlert: (message, variant, duration, options) => calls.alerts.push([message, variant, duration, options]),
-    refreshCurrentViewAfterBackgroundCompletion: async () => { calls.refreshes += 1; },
+    refreshCurrentViewAfterBackgroundCompletion: async (options) => { calls.refreshes += 1; calls.refreshOptions.push(options); },
     fetch: async (url, options = {}) => {
       requests.push([options.method || 'GET', String(url), options.body ? JSON.parse(options.body) : null]);
       const answer = typeof answers === 'function' ? answers(JSON.parse(options.body)) : answers.shift();
@@ -188,7 +188,7 @@ function loadWithOverlay({ answers = [], stored = null, scope = 'scope-a', now =
   const timers = [];
   const requests = [];
   const listeners = {};
-  const calls = { refreshes: 0, overlays: [], nonAlbum: [], renders: 0, warnings: [] };
+  const calls = { refreshes: 0, refreshOptions: [], overlays: [], nonAlbum: [], renders: 0, warnings: [] };
   const context = {
     console: { ...console, warn: (...args) => calls.warnings.push(args.join(' ')) },
     JSON,
@@ -205,7 +205,7 @@ function loadWithOverlay({ answers = [], stored = null, scope = 'scope-a', now =
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimeout() {},
     showToast() {},
-    refreshCurrentViewAfterBackgroundCompletion: async () => { calls.refreshes += 1; },
+    refreshCurrentViewAfterBackgroundCompletion: async (options) => { calls.refreshes += 1; calls.refreshOptions.push(options); },
     buildOptimisticUpdatedAlbumsFromEdits: (album, updates) => [{ ...album, edited: updates }],
     applyUpdatedAlbumsToCurrentView: (albums, options) => { calls.overlays.push([albums, options]); return albums; },
     applyTagEditsToNonAlbumView: (album, updates) => calls.nonAlbum.push([album, updates]),
@@ -245,6 +245,16 @@ test('a finishing save is only checked, never resent, and leaves storage once th
   assert.deepEqual(requests, [['POST', STATUS_URL]], 'a finishing save is never resent');
   assert.equal(api.list().length, 0);
   assert.equal(calls.refreshes, 1, 'the view re-reads what the library now holds');
+  // FTC-TAGS-043: in place; a plain refresh swaps the shown gallery for the library loader while it loads.
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.refreshOptions)), [{ preserveScroll: true }]);
+});
+
+test('a discarded save re-reads the view in place, keeping the gallery shown (FTC-TAGS-043)', () => {
+  const { api, calls } = loadWithOverlay();
+  api.addFinishing({ id: SAVE_ID, payload: finishingPayload, album: finishingAlbum });
+  api.discard(SAVE_ID);
+  assert.deepEqual(api.list(), []);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.refreshOptions)), [{ preserveScroll: true }]);
 });
 
 test('a finishing save the library has not caught up with is checked less and less often, up to a minute', async () => {

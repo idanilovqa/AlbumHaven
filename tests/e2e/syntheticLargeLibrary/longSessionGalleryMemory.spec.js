@@ -18,6 +18,8 @@ import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 const FIRST_VISIBLE_DECODED_BUDGET = performanceTimingBudget(
   'gallery-artwork-diversity.firstVisibleDecodedMs',
 );
+// How long the test waits for that frame at all; the budget judges the frame's own time.
+const FIRST_VISIBLE_DECODED_WAIT_MS = 30000;
 const WINDOW_RECOVERY_BUDGET = performanceTimingBudget(
   'gallery-artwork-diversity.windowRecoveryMs',
 );
@@ -317,18 +319,28 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
     await galleryActions.goto('/?surface=albums');
     origin = new URL(page.url()).origin;
     try {
-      await galleryActions.galleryPage.waitForFirstDecodedVisibleCover({
-        timeout: FIRST_VISIBLE_DECODED_BUDGET.hardCeiling,
-      });
+      await galleryActions.galleryPage.waitForFirstDecodedVisibleCover({ timeout: FIRST_VISIBLE_DECODED_WAIT_MS });
     } catch (error) {
       firstVisibleDecodedError = error;
     }
-    firstVisibleDecodedTiming = evaluateTimingBudget(
-      performance.now() - firstVisibleDecodedStartedAt,
-      FIRST_VISIBLE_DECODED_BUDGET,
-    );
+    const firstVisibleDecodedNoticedMs = performance.now() - firstVisibleDecodedStartedAt;
     // Read before the phases below, so its page time stays as close as possible to the measured first decode.
     const decodedVisibleCovers = await galleryActions.galleryPage.readDecodedVisibleCovers();
+    // The time judged is the browser's own: when it painted the first of those covers, in ms after navigation start.
+    // The wait above only says that one is shown; on a busy runner it noticed the cover hundreds of milliseconds
+    // after the paint (run 49831260117: painted at 912 ms, noticed at 1629 ms).
+    const firstVisibleCoverPaint = firstVisibleDecodedError
+      ? null
+      : await galleryActions.galleryPage.readFirstGalleryCoverPaint(decodedVisibleCovers.sources);
+    if (!firstVisibleDecodedError && !firstVisibleCoverPaint) {
+      firstVisibleDecodedError = new Error('The browser recorded no paint of a visible decoded gallery cover.');
+    }
+    firstVisibleDecodedTiming = evaluateTimingBudget(
+      firstVisibleCoverPaint?.renderTime ?? firstVisibleDecodedNoticedMs,
+      FIRST_VISIBLE_DECODED_BUDGET,
+    );
+    console.log(`First visible decoded artwork: painted ${JSON.stringify(firstVisibleCoverPaint)}, noticed at ${
+      Math.round(firstVisibleDecodedNoticedMs)} ms`);
     await stopFirstVisibleDiagnostics();
     // parity-check: allow-read-only-measurement-evaluate -- reads the browser's own navigation and resource timings
     firstVisibleDecodedPhases = await page.evaluate(async ({ readAt, sources }) => {

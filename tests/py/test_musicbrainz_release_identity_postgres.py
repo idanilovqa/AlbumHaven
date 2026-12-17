@@ -800,8 +800,8 @@ def test_an_album_image_split_by_its_cue_sheet_is_compared_as_the_tracks_its_she
         _add_file(connection, root_id, "rel-cedar-2", "/music-root/Cedar/image.flac")
         connection.execute(
             "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
-            " track_number, duration_seconds, metadata)"
-            " values (%s, %s, %s, 'rel-cedar-3', 'Song 3', 1, 3, 200, '{}'::jsonb)",
+            " track_number, duration_seconds, evidence_source, metadata)"
+            " values (%s, %s, %s, 'rel-cedar-3', 'Song 3', 1, 3, 200, 'cue_program', '{}'::jsonb)",
             (library_id, albums["cedar"], ids["amber"]))
         program_id = connection.execute(
             "insert into library.cue_programs (library_id, library_root_id, source_kind, source_identity,"
@@ -820,8 +820,9 @@ def test_an_album_image_split_by_its_cue_sheet_is_compared_as_the_tracks_its_she
         # retired sheet's (its program inactive). Their rows stay for a sheet that brings them back.
         connection.execute(
             "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
-            " track_number, duration_seconds, metadata)"
-            " select %s, %s, %s, 'rel-cedar-' || n, 'Song ' || n, 1, n, 200, '{}'::jsonb from generate_series(4, 5) n",
+            " track_number, duration_seconds, evidence_source, metadata)"
+            " select %s, %s, %s, 'rel-cedar-' || n, 'Song ' || n, 1, n, 200, 'cue_program', '{}'::jsonb"
+            " from generate_series(4, 5) n",
             (library_id, albums["cedar"], ids["amber"]))
         retired_program = connection.execute(
             "insert into library.cue_programs (library_id, library_root_id, source_kind, source_identity,"

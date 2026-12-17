@@ -4615,7 +4615,13 @@ def test_app_fixture_shutdown_answers_then_asks_this_process_to_terminate(monkey
     """The runner's clean stop: the answer is sent first, then SIGTERM, which uvicorn (or, before it serves,
     install_shutdown_handlers) turns into a graceful exit with main's cleanup, each step timed from the request."""
     raised = []
-    monkeypatch.setattr(isolatedLibraryApp.signal, "raise_signal", raised.append)
+    signal_raised = threading.Event()
+
+    def record_signal(signum):
+        raised.append(signum)
+        signal_raised.set()
+
+    monkeypatch.setattr(isolatedLibraryApp.signal, "raise_signal", record_signal)
     monkeypatch.setattr(isolatedLibraryApp, "_shutdown_requested_at", None)
     cover_path = tmp_path / "fixture.jpg"
     cover_path.write_bytes(b"fixture-image")
@@ -4649,6 +4655,8 @@ def test_app_fixture_shutdown_answers_then_asks_this_process_to_terminate(monkey
         assert "[isolated-app-shutdown]" not in capsys.readouterr().err
         status, body = post({"action": "shutdown"})
         assert (status, json.loads(body)) == (200, {"shutdown": "requested"})
+        # The handler thread raises the signal after the answer has been sent, so the client can read it first.
+        assert signal_raised.wait(timeout=5)
         assert raised == [isolatedLibraryApp.signal.SIGTERM]
     finally:
         service.stop()

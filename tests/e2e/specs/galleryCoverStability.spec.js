@@ -313,6 +313,7 @@ test('FTC-COVERS-030 keeps a usable preview and exposes Retry when local full-si
       await expect.poll(() => fullSizeRetryUrls().length).toBe(2);
       const manualRetryUrl = fullSizeRetryUrls().at(-1);
       await coverTraffic.waitForResponse(manualRetryUrl);
+      await trackModalActions.waitForCoverLightboxSource(manualRetryUrl);
       const recoveredCheckpoint = await readDecodedImageCheckpoint(trackModalActions.trackModal.lightboxImage);
       const recoveredUrl = new URL(recoveredCheckpoint.src, page.url());
       expect(recoveredUrl.pathname).toBe(expectedFullUrl.pathname);

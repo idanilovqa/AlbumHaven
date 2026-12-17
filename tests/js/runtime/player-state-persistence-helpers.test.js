@@ -1150,6 +1150,42 @@ test('paused restore requests waveform peaks after the restored streaming role i
   assert.equal(updatePlayerUiCalls, 2);
 });
 
+// The engine knows a restored song's place only once its stream opens; until then the restore keeps it, so a
+// Play before that starts the song there (hosted FTC-PLAYER-038 started at 0.06 s, not its saved 2.8 s).
+test('a paused restore keeps its saved place until its stream opens', async () => {
+  const restoredTrack = {
+    src: '/track?path=restored.flac', path: 'C:/Music/restored.flac', title: 'Restored Song',
+    artist: 'Artist', album: 'Album', coverRef: '', durationSeconds: 181,
+  };
+  let openStream = null;
+  const context = loadHelper({
+    state: {
+      player: {
+        current: null, playbackQueue: null, restoredFromStorage: false, lastKnownWasPlaying: false,
+        lastPersistedSnapshot: '', restoredPlace: null,
+      },
+    },
+    getLocalStorageItem: () => JSON.stringify({
+      track: restoredTrack, playbackQueue: null, currentTime: 33, paused: true,
+      loop: { active: false, start: 0, end: 181 },
+    }),
+    startStreamingTrack: () => new Promise((resolve) => { openStream = resolve; }),
+    setCurrentPlayerTrack: (track) => { context.state.player.current = track; },
+    handleStreamingPlaybackWaveformReady: () => Promise.resolve(),
+    updatePlayerUi: () => {},
+    resolveAlbumForPlayerTrack: () => null,
+    setLocalStorageItem: () => true,
+  });
+
+  context.restorePlayerState();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual({ ...context.state.player.restoredPlace }, { path: restoredTrack.path, seconds: 33 });
+
+  openStream({ generation: 8, streamId: 81 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(context.state.player.restoredPlace, null);
+});
+
 test('blocked active restore reconciles waveform and persists the retained paused role', async () => {
   const waveformCalls = [];
   const persistedStates = [];

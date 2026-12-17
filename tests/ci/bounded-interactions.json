@@ -19381,6 +19381,40 @@
       "rollback": "Revert to the full rescan after a root change."
     },
     {
+      "id": "py:services/runtime_asset_versions.py#RuntimeAssetVersionCache._rebuild",
+      "action": "Re-hash the static asset tree once, off the request path, after change notifications were lost (overflow, failed poll, replaced root)",
+      "entrypoints": [
+        "py:music_app/services/runtime_asset_versions.py#RuntimeAssetVersionCache._rebuild:background:thread"
+      ],
+      "owners": [
+        "music_app/services/runtime_asset_versions.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 400
+      },
+      "budgets": {
+        "open_calls": 400,
+        "filesystem_enumerations": 1,
+        "stat_calls": 0,
+        "path_resolves": 0,
+        "media_parses": 0
+      },
+      "growth": {
+        "metric": "open_calls",
+        "largeMinusSmallMax": 390
+      },
+      "command": "python -m pytest tests/py/test_runtime_asset_versions_bounded_contracts.py::test_a_lost_notification_rebuild_reads_each_asset_once_off_the_request_path",
+      "testIdentity": "test_a_lost_notification_rebuild_reads_each_asset_once_off_the_request_path",
+      "rollback": "Reading an asset more than once, or walking more than the static root, breaks the budgets. Production cardinality is the app's own static asset count (about 180 tracked files), not the music library."
+    },
+    {
       "id": "py:services/save_tasks.py#finalize_save_task",
       "action": "Finalize a save task for the edited tracks",
       "entrypoints": [
@@ -20709,6 +20743,76 @@
         "BI-08"
       ],
       "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_scan_job.py#run_scan_job",
+      "action": "Run a library scan in the worker (job library.scan): the same scan on the worker's own library state, its fields announced to web once a second",
+      "entrypoints": [
+        "py:music_app/services/library_scan_job.py#run_scan_job:worker:job:job library.scan"
+      ],
+      "owners": [
+        "music_app/services/library_scan_job.py",
+        "music_app/services/state.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "filesystem_enumerations": 2,
+        "stat_calls": 8,
+        "open_calls": 0,
+        "media_parses": 1
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_refresh_worker_contract_converges_without_rescanning_a_fresh_library_at_production_size",
+      "testIdentity": "test_refresh_worker_contract_converges_without_rescanning_a_fresh_library_at_production_size",
+      "performanceTargets": [
+        "utility-problematic-files",
+        "problematic-files-focused"
+      ],
+      "rollback": "Set ALBUM_HAVEN_BACKGROUND_MODE=inprocess (the default): web runs scans in its own thread again and queues no scan job."
+    },
+    {
+      "id": "py:services/library_scan_job.py#run_scan_job.<locals>.sync_or_log",
+      "action": "Announce the worker scan's fields to web once a second and stop the scan when web cancels its job: one job-state read and at most one NOTIFY per second on one connection held for the scan",
+      "entrypoints": [
+        "py:music_app/services/library_scan_job.py#run_scan_job.<locals>.sync_or_log:background:thread"
+      ],
+      "owners": [
+        "music_app/services/library_scan_job.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_scan_job.py#_MusicBrainzAnnouncer.schedule",
+      "action": "Tell web to schedule MusicBrainz enrichment after a worker scan (one NOTIFY)",
+      "entrypoints": [
+        "py:music_app/services/library_scan_job.py#_MusicBrainzAnnouncer.schedule:scheduler:name"
+      ],
+      "owners": [
+        "music_app/services/library_scan_job.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
       "proof": "static"
     }
   ]

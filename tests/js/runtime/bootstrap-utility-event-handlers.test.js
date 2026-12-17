@@ -54,6 +54,13 @@ test('cancel refresh retains the task until its terminal state is persisted', ()
   );
 });
 
+test('a cancel that reached a finished search shows how it ended and says it had already finished', () => {
+  assert.match(
+    helperSource,
+    /answer\?\.code !== 'cover_lookup_task_finished'[\s\S]*?\{ \.\.\.task, \.\.\.answer\.task \}[\s\S]*?renderCoverLookupDrawer\(\);\s*showToast\('This search had already finished\.', 'info', 2800\);/,
+  );
+});
+
 test('dismissing an interrupted cover lookup notice clears and rerenders it', () => {
   assert.match(
     helperSource,

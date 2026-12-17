@@ -1852,6 +1852,9 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
         def gate_cover_lookup_gallery(self):
             events.append("provider.gate-cover-lookup-gallery")
 
+        def gate_cover_lookup_cancel(self):
+            events.append("provider.gate-cover-lookup-cancel")
+
         def defer_library_loose_tracks_answers(self):
             events.append("provider.defer-library-loose-tracks-answers")
 
@@ -1982,6 +1985,7 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
             "app.prepare-to-serve",
             "provider.gate-problematic-complete-list",
             "provider.gate-cover-lookup-gallery",
+            "provider.gate-cover-lookup-cancel",
             "provider.defer-library-loose-tracks-answers",
             "server.run",
             "provider.stop",
@@ -2086,6 +2090,9 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
 
         def gate_cover_lookup_gallery(self):
             events.append("provider.gate-cover-lookup-gallery")
+
+        def gate_cover_lookup_cancel(self):
+            events.append("provider.gate-cover-lookup-cancel")
 
         def defer_library_loose_tracks_answers(self):
             events.append("provider.defer-library-loose-tracks-answers")
@@ -2237,6 +2244,7 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
             "app.prepare-to-serve",
             "provider.gate-problematic-complete-list",
             "provider.gate-cover-lookup-gallery",
+            "provider.gate-cover-lookup-cancel",
             "provider.defer-library-loose-tracks-answers",
             "server.run",
             "provider.stop",
@@ -2260,6 +2268,7 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
             "app.prepare-to-serve",
             "provider.gate-problematic-complete-list",
             "provider.gate-cover-lookup-gallery",
+            "provider.gate-cover-lookup-cancel",
             "provider.defer-library-loose-tracks-answers",
             "server.run",
             "provider.stop",

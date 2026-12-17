@@ -384,7 +384,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2874.6
+      "predictedSeconds": 2249.7
     },
     {
       "name": "functional-2",
@@ -788,11 +788,19 @@
               "case": "FTC-ARTIST-TREE-001 folding reflows the virtual gallery without losing browse or player state",
               "area": "gallery-search",
               "suite": "playback-utilities"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/coverLookup.spec.js",
+              "case": "FTC-COVERS-074 Cancel on a cover search that has already finished shows how it ended",
+              "area": "cover-providers",
+              "suite": "cover-providers"
             }
           ]
         }
       ],
-      "predictedSeconds": 2871.9
+      "predictedSeconds": 2091.8
     },
     {
       "name": "functional-3",
@@ -1270,6 +1278,14 @@
               "case": "FTC-ARTIST-FAMILY-016 reuses complete virtualized family data for no-query member navigation",
               "area": "gallery-search",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
+              "case": "FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place",
+              "area": "playback",
+              "suite": "playback-utilities"
             }
           ]
         },
@@ -1292,7 +1308,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2870.7
+      "predictedSeconds": 2102.9
     },
     {
       "name": "functional-4",
@@ -1677,7 +1693,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2868.8
+      "predictedSeconds": 2232.2
     },
     {
       "name": "functional-5",
@@ -2055,7 +2071,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2860.1
+      "predictedSeconds": 2090.2
     },
     {
       "name": "functional-6",
@@ -2459,7 +2475,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2856.4
+      "predictedSeconds": 2113.3
     },
     {
       "name": "functional-7",
@@ -2868,7 +2884,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2855.1
+      "predictedSeconds": 2185.7
     },
     {
       "name": "functional-8",
@@ -3398,7 +3414,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2854.9
+      "predictedSeconds": 2180.9
     },
     {
       "name": "functional-9",
@@ -3746,7 +3762,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2835.4
+      "predictedSeconds": 2102.6
     }
   ]
 }

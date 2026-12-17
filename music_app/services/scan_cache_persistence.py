@@ -964,16 +964,29 @@ class PostgresScanCacheAdapter:
                 ]}),
             })
 
+        # One image, one track set: another active program that plays this program's media (the image's embedded
+        # sheet once its external sheet wins) is retired with its segments, in the same statement.
         retired_rows = connection.execute("""
             /* cue_retired_tracks */
-            with retired as (
+            with superseded as (
+              select distinct segment.program_id
+              from library.cue_track_segments segment
+              join library.cue_programs program on program.id = segment.program_id and program.is_active is true
+              where segment.media_source_id = any(%(media_source_ids)s::bigint[])
+                and segment.program_id not in (%(program_id)s, %(previous_program_id)s)
+            ), superseded_programs as (
+              update library.cue_programs set is_active = false, updated_at = now()
+              where id in (select program_id from superseded)
+            ), retired as (
               delete from library.cue_track_segments
-              where program_id = %(previous_program_id)s
-                and track_id <> all(%(active_track_ids)s::bigint[])
+              where (program_id = %(previous_program_id)s and track_id <> all(%(active_track_ids)s::bigint[]))
+                 or program_id in (select program_id from superseded)
               returning track_id
             ) select track_id from retired order by track_id;
         """, {
             "previous_program_id": previous.get("id") or program_id,
+            "program_id": program_id,
+            "media_source_ids": list(media_ids.values()),
             "active_track_ids": persisted_ids,
         }).fetchall()
         retired_ids = tuple(int(_row_mapping(row)["track_id"]) for row in retired_rows)

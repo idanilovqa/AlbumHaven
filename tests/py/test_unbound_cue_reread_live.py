@@ -5,7 +5,8 @@ A CUE sheet always wins: an image shows the sheet's tracks, never the image and 
 before it bound to its folder's one renamed image, and a WavPack image (a stream inside a disc image) stored
 without a duration beside the sheet naming it, which could not be stored. Each re-read goes through the watcher's
 targeted reconciliation and stores the sheet's tracks. A sheet beside two images is never listed: which one it
-plays is unknown.
+plays is unknown. An image both its folder's sheet and the cuesheet in its own tags played (two track sets) is
+listed; its re-read leaves the folder's sheet's set only.
 """
 from __future__ import annotations
 
@@ -71,7 +72,7 @@ def test_live_an_unbound_sheet_beside_one_image_is_reread_into_its_tracks_and_ne
 
     script = _script()
     assert script.main([], config=fixture.config, connect=lambda: isolatedPostgres._connect(fixture.runtime_url)) == 0
-    assert "never bound to the image: 2\n" in capsys.readouterr().out
+    assert "never bound to the image or bound twice: 2\n" in capsys.readouterr().out
 
     from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
 
@@ -101,6 +102,83 @@ def test_live_an_unbound_sheet_beside_one_image_is_reread_into_its_tracks_and_ne
                  for row in found]
         assert unbound_cue_reread.candidates(connection) == []
     assert [row["cue_tracks"] for row in media] == [2, 2]
+
+
+EMBEDDED = """TITLE "Tagged Album"
+FILE "Symphony.iso.wv" WAVE
+  TRACK 01 AUDIO
+    TITLE "Tagged First"
+    INDEX 01 00:01:00
+  TRACK 02 AUDIO
+    TITLE "Tagged Second"
+    INDEX 01 00:10:00
+"""
+
+
+def test_live_an_image_its_folders_sheet_and_its_tagged_sheet_both_played_keeps_the_folders_set(
+        watcher_repair_inventory, monkeypatch):
+    # An ".iso.wv" image carries a cuesheet in its own tags besides its folder's sheet. Once its stream was read,
+    # both programs were active: the album listed two track sets. The folder's sheet wins.
+    from music_app.services import library_indexing, unbound_cue_reread
+
+    fixture = watcher_repair_inventory
+    root = Path(fixture.roots[0]["path"])
+    fixture.config["SUPPORTED_EXTENSIONS"] = {".flac", ".wv"}
+    image = _image(fixture, "Symphony", "Symphony.iso", ".wv")
+    image["embedded_cue"] = EMBEDDED
+    sheet = root / "Owner" / "Symphony" / "Symphony.cue"
+    sheet.write_text(SHEET.format(album="Symphony", file="Symphony.iso.wv"), encoding="utf-8")
+    fixture.seed(image)
+    files = {image["path"]: image}
+
+    def discover(paths):
+        return library_indexing.discover_cue_sources(root, paths, metadata_by_path=files,
+                                                     supported_extensions={".flac", ".wv"},
+                                                     root_id=fixture.roots[0]["id"])
+
+    # The state the fix met: each sheet stored as before it, both active.
+    _publish_walked_scan(fixture, files, discover([sheet]), monkeypatch)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("""create table public.kept_external_segments as select segment.*
+            from library.cue_track_segments segment
+            join library.cue_programs program on program.id = segment.program_id and program.source_kind = 'external'""")
+        connection.commit()
+    with monkeypatch.context() as before:
+        before.setattr(library_indexing, "external_sheet_playing", lambda _path: None)
+        _publish_walked_scan(fixture, files, discover([Path(image["path"])]), monkeypatch)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.cue_programs set is_active = true where source_kind = 'external'")
+        connection.execute("insert into library.cue_track_segments select * from public.kept_external_segments")
+        connection.execute("drop table public.kept_external_segments")
+        connection.commit()
+    _programs, tracks, _albums = _cue_state(fixture)
+    assert [title for _sheet, title, _album in tracks] == [
+        "First", "Second", "Hidden Track One Audio", "Tagged First", "Tagged Second"]
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        found = unbound_cue_reread.candidates(connection)
+    assert [(Path(row["sheet_path"]).name, Path(row["image_path"]).name) for row in found] == [
+        ("Symphony.cue", "Symphony.iso.wv")]
+
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    reconciler = TargetedLibraryReconciler(
+        fixture.config, repository=fixture.adapter, root_definitions=fixture.roots,
+        metadata_reader=lambda path: {**image, "mtime": path.stat().st_mtime, "size": path.stat().st_size})
+    totals = unbound_cue_reread.reread(
+        found, reconcile=lambda request: reconciler.reconcile(request, require_stable_writes=False),
+        connect=lambda: isolatedPostgres._connect(fixture.runtime_url), report=print)
+
+    assert totals == {"split": 1, "missing": 0, "not_split": 0}
+    programs, tracks, _albums = _cue_state(fixture)
+    assert (programs["Owner/Symphony/Symphony.cue"]["is_active"],
+            programs["Owner/Symphony/Symphony.iso.wv#embedded-cue"]["is_active"]) == (True, False)
+    assert tracks == [("Owner/Symphony/Symphony.cue", "First", "Symphony"),
+                      ("Owner/Symphony/Symphony.cue", "Second", "Symphony")]
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        outcome = connection.execute(unbound_cue_reread._OUTCOME_SQL, {"path": found[0]["image_path"]}).fetchone()
+        assert unbound_cue_reread.candidates(connection) == []
+    assert (outcome["cue_tracks"], outcome["programs"]) == (2, 1)
 
 
 def _script():

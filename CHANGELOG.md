@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.156 - 2026-12-17
+
+- After a tag edit that moves an album to another artist, the Artist Tree no longer counts that album twice for a moment. The tree kept adding the save's change to every tree the server sent until the save flow ended, including trees that already held the saved album. The change now stops once the server confirms the save, and a tree read after the save was stored no longer gets it again.
+
 ## 0.12.153 - 2026-12-17
 
 - A dismissed "Some library changes may have been missed" warning now stays dismissed while the same problem continues. A library folder that stays unavailable was recorded again on every failed catch-up as a new warning, so the warning came back moments after you dismissed it. The same problem recorded again now keeps its identity; the warning comes back only when the problem changes, or when the folder recovers and then fails again.

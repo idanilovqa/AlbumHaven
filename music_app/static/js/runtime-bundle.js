@@ -55402,13 +55402,23 @@ function withPendingArtistTreeEdits(sidebar) {
   return next;
 }
 
-// When the save ends. A failed save takes its changes back out; a saved one stays until the library's
-// own tree replaces it.
-function settleArtistTreeEdit(id, { failed = false } = {}) {
+// When the server holds the save (FTC-TAGS-052), or the save fails. A failed save takes its changes back
+// out; a saved one stays until the library's own tree replaces it. A tree already read at or after the
+// save's commit (``committedRevision``, its inventory revision) counts it, so the changes come back out.
+function settleArtistTreeEdit(id, { failed = false, committedRevision = null } = {}) {
   const changes = pendingArtistTreeEdits.get(id);
   if (!changes) return;
   pendingArtistTreeEdits.delete(id);
-  if (failed) changeArtistTreeLists(changes, -1);
+  const treeRevision = Number(state.ui?.appliedArtistTreeInventoryMutationRevision);
+  const treeHoldsSave = Number.isSafeInteger(committedRevision) && committedRevision > 0
+    && Number.isSafeInteger(treeRevision) && treeRevision >= committedRevision;
+  if (failed) {
+    changeArtistTreeLists(changes, -1);
+  } else if (treeHoldsSave) {
+    changeArtistTreeLists(changes, -1);
+    // Drawn now: the save's next redraw may wait on its canonical refresh.
+    if (typeof renderSidebar === 'function') renderSidebar();
+  }
 }
 
 // END js/runtime/optimistic-artist-tree.js
@@ -56690,6 +56700,10 @@ async function confirmManualTagEdit() {
     }
     // Before anything is awaited: a page left during the refresh must not leave the save as pending.
     if (responseIsTerminal && saveFolds?.finish(data.folds)) renderView(renderOptions);
+    // The server holds the save: a tree it sends from now on counts it (FTC-TAGS-052).
+    if (responseIsTerminal && typeof settleArtistTreeEdit === 'function') {
+      settleArtistTreeEdit(artistTreeEdit, { committedRevision: Number(data.inventory_mutation_revision) });
+    }
     const savedOptimisticAlbums = unsavedTracks.length
       ? buildOptimisticUpdatedAlbumsFromEdits(album, savedUpdates)
       : null;

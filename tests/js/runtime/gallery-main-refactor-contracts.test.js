@@ -967,9 +967,9 @@ test('a series header puts its album count on the sub-line on every width', () =
 
 test('a hidden header action stays hidden on a phone (the Artist Family button on a series page)', () => {
   const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'mobile-layout.css'), 'utf8');
-  const rule = css.match(/\.gallery-bar :is\(\.action-button, \.gallery-action-button, \.gallery-info-button\)[^{]*\{[^}]*display: inline-grid/u)?.[0] || '';
-  assert.ok(rule, 'the phone header button rule exists');
-  assert.match(rule, /:not\(\[hidden\]\)/u, 'its display must not override [hidden]');
+  const phone = css.slice(css.indexOf('.gallery-bar :is(.action-button, .gallery-action-button, .gallery-info-button) { display: inline-grid'));
+  assert.match(phone.slice(0, 400), /\.gallery-bar \.gallery-action-button\[hidden\] \{ display: none; \}/u,
+    'the phone button rule\'s display must not draw a hidden action');
 });
 
 test('a hidden artist GalleryBar keeps its fitted rows for the frame it is shown again', () => {

@@ -463,7 +463,9 @@
 }
 @media (max-width: 900px) {
   :is(button, a, [role="button"], .album-track-table__row) { -webkit-tap-highlight-color: transparent; }
-  .gallery-bar :is(.action-button, .gallery-action-button, .gallery-info-button):not([hidden]) { display: inline-grid; place-items: center; box-sizing: border-box; margin-block: 0; padding: 0; line-height: 0; flex-shrink: 0; }
+  .gallery-bar :is(.action-button, .gallery-action-button, .gallery-info-button) { display: inline-grid; place-items: center; box-sizing: border-box; margin-block: 0; padding: 0; line-height: 0; flex-shrink: 0; }
+  /* A header action the view leaves out (Artist Family outside an artist gallery) is not drawn. */
+  .gallery-bar .gallery-action-button[hidden] { display: none; }
   .gallery-bar .gallery-info-button { width: 40px; height: 40px; }
   .gallery-bar { align-items: flex-start; }
   .gallery-bar__title { min-height: 40px; margin: 0; align-items: center; }

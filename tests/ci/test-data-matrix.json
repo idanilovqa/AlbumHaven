@@ -16588,6 +16588,34 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/coverLookup.spec.js",
+    "case": "FTC-COVERS-074 Cancel on a cover search that has already finished shows how it ended",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "cover-lookup:fake-album-search-ends-before-cancel"
+    ],
+    "filesystemScenarios": [
+      "covers:approved-existing-pool",
+      "media-copy:fake-album-cover-search"
+    ],
+    "expectedContracts": [
+      "cancel-after-search-ended-answers-finished",
+      "finished-search-row-shows-how-it-ended",
+      "search-already-finished-alert",
+      "clear"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:fake-album-search-ends-before-cancel",
+      "filesystemCopy": "media/cases/fake-album-cover-search"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/coverLookup.spec.js",
     "case": "FTC-COVERS-007 lookup-start alert does not reposition the cover modal",
     "profile": "functional-core",
     "setupScope": "isolated",
@@ -50688,6 +50716,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/galleryCardStacking.spec.js",
+    "case": "an overlapping gallery card covers every piece of the card behind it, its alert included",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an overlapping gallery card covers every piece of the card behind it, its alert included"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryCardStacking.spec.js",
+    "case": "the album card context menu draws over the cards it opens across",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the album card context menu draws over the cards it opens across"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/galleryPlayerBoundary.spec.js",
     "case": "gallery scroller ends at the player top edge without an empty gutter",
     "profile": null,
@@ -74577,6 +74635,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "IAR-007: a copy older than seven days is not shown"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-008: after a deploy, a copy of the build before is shown once, then the new build replaces it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-008: after a deploy, a copy of the build before is shown once, then the new build replaces it"
     ],
     "ownerApproval": "approved"
   },
@@ -100661,6 +100734,171 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/instantReturnBrowser.spec.js",
+    "case": "FTC-IAR-W17 a library page kept with New Arrivals alone shows the three Sources saved since, once the server answers",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "browser-copy-kept-sources-replaced-by-saved-sources"
+    ],
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-15",
+      "job": "gallery-search-visual",
+      "currentBoundary": "shared compatible invocation after one whole-database and whole-media restore and one app cold start; the worker-account reset puts the worker layout-preference rows back as the case found them",
+      "writes": {
+        "database": [
+          "app.user_client_layout_preferences web_desktop gallerySources for the worker account via PUT /account/layout-preferences (music_app/static/js/runtime/gallery-main-interactions.js:1313 -> music_app/static/js/client-device-preferences.js:87-135 -> music_app/routes/client_layout_asgi.py:47-70 -> music_app/services/client_layout_preferences.py:173-179); four Sources toggles through the UI (Main Library and Hoard off, then on); final saved value {main_library:true,new_arrivals:true,hoard:true}, the default all-sources selection; restored exactly by workerAccountReset after the pages close (tests/e2e/helpers/workerAccountReset.js, tests/e2e/support/worker_account_reset.py)",
+          "page load GET /playback/state moves a gone claim left by an earlier case into app.playback_last_played (music_app/services/playback_claims_postgres.py:205-233); no-op otherwise",
+          "a cover-preview cache miss on GET /cover/{reference}?size&v writes DATA_DIR/display-cover-cache/cover_variants/* and upserts app.generated_preview_inventory (music_app/routes/web_asgi.py:1562-1576; music_app/__init__.py:663-678; music_app/services/generated_preview_storage_postgres.py:104-129); a cached variant returns without any write (web_asgi.py:1444-1480); DATA_DIR is per app run (tests/e2e/support/isolatedLibraryApp.py:2650-2661)"
+        ],
+        "filesystem": [
+          "derived preview files under DATA_DIR/display-cover-cache on a cache miss only (see database)"
+        ],
+        "settings": [
+          "gallerySources layout preference (account: worker, web_desktop): New Arrivals alone, then all three; the row is restored to its captured state by workerAccountReset"
+        ],
+        "sessions": [
+          "every authenticated request may update app.account_sessions last_seen_at/idle_expires_at of the shared worker session, throttled by the activity interval (music_app/services/auth_sessions_postgres.py:314-326); worker UI login is worker-scoped, not per case",
+          "playbackClaimRelease auto fixture (tests/e2e/support/baseFixtures.js:550-553) pauses only when the player shows Pause (tests/e2e/actions/globalPlayerActions.js:398-407); no playback here, no-op"
+        ],
+        "providers": [],
+        "background": []
+      },
+      "ownedResources": [],
+      "cleanup": {
+        "owner": "workerAccountReset auto fixture (tests/e2e/support/baseFixtures.js:366-374 -> tests/e2e/helpers/workerAccountReset.js)",
+        "mechanism": "captures the worker account rows of app.user_client_layout_preferences before the case and, after its pages close, deletes, inserts or updates them back to the capture by primary key; the saved value already ends at the default all-sources selection",
+        "provesConsistency": true,
+        "evidence": "the reset restores the worker rows byte for byte (worker_account_reset.py docstring); the app reads layout preferences from Postgres per request, with no in-process cache to go stale; service worker and Cache Storage live in the per-test browser context"
+      },
+      "integrity": "asserts the kept copy shows New Arrivals alone offline, then the saved three Sources and every source's albums once the server answers, with no navigation",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "shared-read-only",
+        "reason": "the only server-side write is the worker account's web_desktop gallerySources preference, which ends at the default selection and is restored exactly by workerAccountReset before the next case; functional runs one worker, so no other case observes the intermediate value; everything else is GET loads and browser-context state"
+      },
+      "evidence": [
+        "tests/e2e/specs/instantReturnBrowser.spec.js:315-363",
+        "tests/e2e/poms/gallerySourceSwitch.js:34-60",
+        "tests/e2e/helpers/instantReturnHelpers.js:18-30,86-93",
+        "music_app/static/js/runtime/gallery-main-interactions.js:545-548,1313",
+        "music_app/static/js/client-device-preferences.js:87-135",
+        "music_app/routes/client_layout_asgi.py:47-70",
+        "music_app/services/client_layout_preferences.py:173-179",
+        "tests/e2e/helpers/workerAccountReset.js",
+        "tests/e2e/support/worker_account_reset.py",
+        "music_app/static/js/app-copy-worker.js:1037-1048,1126-1127",
+        "music_app/services/auth_sessions_postgres.py:314-326",
+        "music_app/services/playback_claims_postgres.py:205-233",
+        "music_app/routes/web_asgi.py:1562-1576"
+      ],
+      "classification": "verified",
+      "unverifiedReason": null,
+      "matchesCurrentMatrix": true,
+      "proposedChange": null,
+      "owns": {
+        "tables": [
+          {
+            "table": "app.user_client_layout_preferences",
+            "key": {
+              "account_id": "account:worker (rendref)",
+              "client_profile": "web_desktop"
+            },
+            "keyNote": "gallerySources: New Arrivals alone, then all three (the default); restored by workerAccountReset",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true
+          },
+          {
+            "table": "app.playback_claims",
+            "key": {
+              "account_id": "account:worker (rendref)"
+            },
+            "keyNote": "only when an earlier case left a gone claim",
+            "ops": [
+              "delete"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "app.playback_last_played",
+            "key": {
+              "account_id": "account:worker (rendref)"
+            },
+            "keyNote": "only when an earlier case left a gone claim",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "app.generated_preview_inventory",
+            "key": null,
+            "keyNote": "managed_relative_path of a preview generated on a cache miss; idempotent derived cache",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          }
+        ],
+        "reads": {
+          "tables": [
+            {
+              "table": "app.playback_claims",
+              "key": {
+                "account_id": "account:worker (rendref)"
+              },
+              "keyNote": "GET /playback/state on page load",
+              "shared": true
+            },
+            {
+              "table": "app.user_client_layout_preferences",
+              "key": {
+                "account_id": "account:worker (rendref)"
+              },
+              "keyNote": "bootstrap reads saved gallerySources, display mode and tree fold; a saved gallerySources applies when the URL has no category (gallery-main-interactions.js:547-548)",
+              "shared": true
+            }
+          ]
+        },
+        "files": [
+          {
+            "root": "data",
+            "path": "display-cover-cache/cover_variants/**",
+            "ops": [
+              "write"
+            ],
+            "derived": true,
+            "shared": true
+          }
+        ],
+        "users": [],
+        "settings": [],
+        "providers": [],
+        "process": "shared"
+      }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.playback_last_played"
+    ]
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
     "case": "FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started again, the head never goes back, the button stays Pause, Playback unavailable never shows, and the song plays on by itself within 3 s of the server answering",
     "profile": "functional-core",
@@ -106872,6 +107110,34 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:cue-image-boundary-continuity",
+      "filesystemCopy": "media/cases/cue-structure-boundary"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
+    "case": "FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "cue:four-track-image-boundary"
+    ],
+    "filesystemScenarios": [
+      "media-copy:cue-structure-boundary"
+    ],
+    "expectedContracts": [
+      "restored-cue-track-heard-before-it-opened",
+      "restored-cue-track-plays-from-saved-place",
+      "restored-cue-track-time-moves"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:restored-cue-track-play",
       "filesystemCopy": "media/cases/cue-structure-boundary"
     },
     "ownerApproval": "approved"

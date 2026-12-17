@@ -7,6 +7,7 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Callable
 
 import pytest
 
@@ -236,7 +237,8 @@ def test_a_long_garbage_collection_on_another_thread_is_not_request_work(slow_co
     46829023508 (396 ms) and on #171 (458 ms), failed test_many_waiting_media_edits_do_not_starve_disjoint_edit
     with "0 ms of garbage collection on the loop thread not counted", its loop thread caught where a thread
     hands the GIL over. Here the sampler starts the collection as it catches the loop thread, during a block of
-    the request's own that is under the limit."""
+    the request's own that is under the limit. The block ends once the sampler has collected: a block measured in
+    CPU time alone would stretch on a loaded runner (#464 run 49863163363, Python Tests 2/8: 349 ms charged)."""
     from tests.py import asgi_testing
 
     collected = []
@@ -251,7 +253,7 @@ def test_a_long_garbage_collection_on_another_thread_is_not_request_work(slow_co
     monkeypatch.setattr(asgi_testing.sys, "_current_frames", frames_then_a_collection)
 
     async def briefly_blocking_app(_scope, _receive, send):
-        _burn_holding_the_gil(0.18)
+        _burn_holding_the_gil(0.18, until=lambda: bool(collected))
         while not collected:
             await asyncio.sleep(0.005)
         await _respond(send)
@@ -262,9 +264,9 @@ def test_a_long_garbage_collection_on_another_thread_is_not_request_work(slow_co
     assert status == 204
 
 
-def _burn_holding_the_gil(seconds: float) -> None:
+def _burn_holding_the_gil(seconds: float, until: Callable[[], bool] = lambda: False) -> None:
     deadline = time.thread_time() + seconds
-    while time.thread_time() < deadline:
+    while time.thread_time() < deadline and not until():
         pass
 
 

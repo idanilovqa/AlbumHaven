@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 import hashlib
-from itertools import combinations
+from itertools import accumulate, combinations
 from collections import defaultdict
 import json
 import logging
@@ -577,8 +577,19 @@ def _read_membership_page(connection, context, view_state, params, header, *, st
     elif anchor_offset is not None:
         offset, artist_id = group_start(anchor_artist_id, anchor_offset, offset)
         start_key = (artist_id, None)
+    previous_end = browse._root_gallery_previous_end(params, offset, count)
     end = min(count, offset + size)
-    if group_bounded and end > offset:
+    if previous_end is not None:
+        # A previous page ends where the page that issued its cursor starts, an artist's first entry, and
+        # starts at the artist holding the entry one page length above that end, so it spans at most ``size``
+        # artists; any other cursor is refused.
+        ends = list(accumulate((int(artist["occurrence_count"]) for artist in _membership_artists_from(
+            connection, base, start_key and start_key[0], before=False, limit=size,
+        )), initial=offset))
+        if previous_end not in ends or not offset <= max(0, previous_end - size) < ends[1]:
+            raise ValueError("Invalid gallery cursor.")
+        end = previous_end
+    elif group_bounded and end > offset:
         # The page ends with the last artist it reaches, and reaches the anchor, by the artists' counts.
         required = min(count, max(end, (anchor_offset + 1) if anchor_offset is not None else 0))
         end = offset
@@ -606,7 +617,8 @@ def _read_membership_page(connection, context, view_state, params, header, *, st
         previous_cursor = None
         if offset > 0:
             previous_offset, previous_artist = group_start(start_key[0], offset, max(0, offset - size))
-            previous_cursor = browse._root_gallery_cursor(header["revision"], previous_offset, (previous_artist, None))
+            previous_cursor = browse._root_gallery_cursor(
+                header["revision"], previous_offset, (previous_artist, None), end=offset)
         metadata.update(previous_cursor=previous_cursor, has_previous=previous_cursor is not None)
     metadata.update(browse._root_gallery_anchor_metadata(page, anchor, anchor_offset, requested_artist=requested))
     if stale:
@@ -643,7 +655,7 @@ def load_gallery_projection_page(connection, view_state, params, *, context=None
     read (the page's sidebar is None): the stored snapshot holds its sidebar, so it is returned either way."""
     from music_app.services.library_browse_postgres import (
         _root_gallery_anchor_metadata, _root_gallery_cursor, _root_gallery_page_bounds,
-        _root_gallery_page_metadata,
+        _root_gallery_page_metadata, _root_gallery_previous_end,
         load_keyed_alias_maps, _root_alias_view, _canonical_artist_name,
     )
     from music_app.services.search_alias_maps import include_alias_names
@@ -707,7 +719,15 @@ def load_gallery_projection_page(connection, view_state, params, *, context=None
         return int(boundary["first_ordinal"]), int(boundary["end_ordinal"])
 
     group_bounded = bool(anchor_artist or params.get("gallery_page_direction") == "previous")
-    if count and group_bounded:
+    previous_end = _root_gallery_previous_end(params, nominal_offset, count)
+    if previous_end is not None:
+        # A previous page ends where the page that issued its cursor starts, an artist's first entry, and
+        # starts at the artist holding the entry one page length above it; any other cursor is refused.
+        if artist_bounds(max(0, previous_end - size))[0] != nominal_offset or (
+                previous_end < count and artist_bounds(previous_end)[0] != previous_end):
+            raise ValueError("Invalid gallery cursor.")
+        offset, end = nominal_offset, previous_end
+    elif count and group_bounded:
         offset, _ = artist_bounds(nominal_offset)
         required_end = max(offset + size, (anchor_offset + 1) if anchor_offset is not None else 0)
         _, end = artist_bounds(min(count - 1, required_end - 1))
@@ -733,7 +753,7 @@ def load_gallery_projection_page(connection, view_state, params, *, context=None
         if offset > 0:
             previous_offset, _ = artist_bounds(max(0, offset - size))
             if previous_offset < offset:
-                previous_cursor = _root_gallery_cursor(header["revision"], previous_offset)
+                previous_cursor = _root_gallery_cursor(header["revision"], previous_offset, end=offset)
         metadata.update({"previous_cursor": previous_cursor, "has_previous": previous_cursor is not None})
     metadata.update(_root_gallery_anchor_metadata(page, anchor_artist, anchor_offset, requested_artist=requested_artist))
     if stale:

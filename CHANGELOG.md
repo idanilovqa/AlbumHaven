@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.152 - 2026-12-17
+
+- Stopping the app now waits, for up to 5 seconds, for a library watcher reconciliation that is already saving, before it closes the shared background pools. Before, such a reconciliation could save its changes after the pools closed, lose its follow-up work (projection invalidation and the Problematic Files maintenance pass), and record a false `reconciliation_failed` watcher problem. That false problem blocked removing missing albums on that library folder until a full rescan. A reconciliation that outlasts the bound is logged, and the stop goes on as before.
+
 ## 0.12.147 - 2026-12-16
 
 - The sign-in page's stylesheets, scripts and logo now carry the current asset version (`?v=`), so browsers keep them until the next deploy instead of downloading them on every visit. The logo in the app bar carries it too. The logo is now part of the asset version, so replacing it changes the version; an interim or missing version is never cached.

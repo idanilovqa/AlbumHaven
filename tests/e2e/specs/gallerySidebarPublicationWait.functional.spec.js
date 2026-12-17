@@ -1,4 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
+import { NavigationPanelActions } from '../actions/index.js';
+import { NavigationPanel } from '../poms/index.js';
 import {
   removeWholeLibraryGalleryScope, rewindArtistOutOfGalleryProjection,
 } from '../helpers/postgresProjectionFixture.js';
@@ -104,7 +106,9 @@ test('FTC-GALLERY-PUBLICATION-001 an artist opened before its gallery is publish
 // app for the paced catch-up, then restarts it as configured.
 test('FTC-GALLERY-PUBLICATION-002 the Artists tree shows its last published list at once and updates in place once the rebuild publishes', {
   tag: '@area:gallery-search',
-}, async ({ page, galleryActions, managedAppLifecycle, navigationPanelActions, stepLogger }) => {
+}, async ({
+  freshBrowserSession, page, galleryActions, managedAppLifecycle, navigationPanelActions, stepLogger,
+}, testInfo) => {
   test.setTimeout(420_000);
   // Every tree read and every status answer, in the order the page received them, after the restored gallery opens.
   const events = [];
@@ -154,8 +158,6 @@ test('FTC-GALLERY-PUBLICATION-002 the Artists tree shows its last published list
       await expect.poll(async () => navigationPanelActions.readSidebarArtistNames(), {
         timeout: CATCH_UP_BOUND_MS, message: 'Expected the tree to list the artist once the catch-up published it',
       }).toContain(ARTIST);
-      const updated = await navigationPanelActions.readSidebarArtistNames();
-      expect(updated).toEqual(expect.arrayContaining(published));
       expect(reloads, 'The page reloaded to show the updated tree.').toEqual([]);
       await galleryActions.waitForAlbumVisibleUnderHeading(ARTIST, ALBUM, { timeout: CATCH_UP_BOUND_MS });
       await Promise.all(events.map((event) => event.read));
@@ -164,6 +166,23 @@ test('FTC-GALLERY-PUBLICATION-002 the Artists tree shows its last published list
       expect(first, 'The status reported the background catch-up.').toBeGreaterThanOrEqual(0);
       expect(events.slice(first, last + 1).filter((event) => event.kind === 'tree'),
         'The tree was read again during the catch-up.').toEqual([]);
+    });
+
+    await stepLogger.step('The tree updated in place is the one a fresh page shows', async () => {
+      // The start-up publication may precede the relation rebuild (ungrouped credits); the rebuild then publishes
+      // the current grouping, so the updated tree is compared with a fresh load of the same library, not with the
+      // last published list.
+      await expect.poll(async () => (await page.request.get('/status').then((response) => response.json()))
+        .relations_source, { timeout: CATCH_UP_BOUND_MS, message: 'the catch-up never finished' }).not.toBe('gallery');
+      const updated = await navigationPanelActions.readSidebarArtistNames();
+      const fresh = await freshBrowserSession.create();
+      await fresh.galleryActions.goto('/?surface=albums');
+      await fresh.galleryActions.waitForGalleryReady();
+      const freshNames = await new NavigationPanelActions(new NavigationPanel(fresh.page, testInfo))
+        .readSidebarArtistNames();
+      expect(freshNames).toContain(ARTIST);
+      expect(updated, 'The tree updated in place differs from a fresh page of the same library.').toEqual(freshNames);
+      expect(reloads, 'The page reloaded to show the updated tree.').toEqual([]);
     });
   } finally {
     await managedAppLifecycle.restart();

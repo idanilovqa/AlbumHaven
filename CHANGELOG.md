@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.147 - 2026-12-16
+
+- The sign-in page's stylesheets, scripts and logo now carry the current asset version (`?v=`), so browsers keep them until the next deploy instead of downloading them on every visit. The logo in the app bar carries it too. The logo is now part of the asset version, so replacing it changes the version; an interim or missing version is never cached.
+
 ## 0.12.146 - 2026-12-16
 
 - The Android app no longer opens the Gallery with the Sources of an older visit. When the app starts, it shows the page it kept from your last visit at once, and that page held the Sources chosen when it was kept, such as New Arrivals alone, even after you had turned all three back on. Once the server answers, the app now reads your saved choices again and shows the Sources you saved, unless the address names its own. The gallery then loads those Sources at once, even when reconnecting has already started a refresh for the kept ones.

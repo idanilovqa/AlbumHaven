@@ -18,7 +18,7 @@ from starlette.staticfiles import NotModifiedResponse, StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from music_app.services.http_compression import accepts_gzip
-from music_app.services.runtime_asset_versions import INTERIM_VERSION_PREFIX
+from music_app.services.runtime_asset_versions import INTERIM_VERSION_PREFIX, NAMED_IMAGES
 
 _COMPRESSIBLE_MEDIA_TYPES = (
     "text/",
@@ -142,6 +142,8 @@ _IMMUTABLE_NESTED_JAVASCRIPT_PATHS = frozenset({
 def _is_versioned_live_asset(path: str) -> bool:
     if path == "/static/app.js" or path.startswith("/static/css/"):
         return True
+    if path.removeprefix("/static/") in NAMED_IMAGES:
+        return True
     if path in _IMMUTABLE_NESTED_JAVASCRIPT_PATHS:
         return True
     if not path.startswith("/static/js/"):
@@ -152,12 +154,16 @@ def _is_versioned_live_asset(path: str) -> bool:
 def runtime_asset_cache_control(
     path: str, status_code: int, query_string: bytes, runtime_asset_version: str
 ) -> str | None:
-    """The Cache-Control of a runtime script or stylesheet; None leaves other assets alone.
+    """The Cache-Control of a runtime script, stylesheet or named image; None leaves other assets alone.
 
     Only the exact current ``?v=`` of a live asset is immutable; every other runtime
     asset response must be revalidated so a page never runs a stale script.
     """
-    if not (path == "/static/app.js" or path.startswith(("/static/js/", "/static/css/"))):
+    if not (
+        path == "/static/app.js"
+        or path.startswith(("/static/js/", "/static/css/"))
+        or path.removeprefix("/static/") in NAMED_IMAGES
+    ):
         return None
     if (
         status_code == 200

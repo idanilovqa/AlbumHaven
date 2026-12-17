@@ -106,8 +106,8 @@ def _sheet_playing(image: Path) -> Path | None:
 
 def candidates(connection: Any) -> list[dict[str, object]]:
     """The images a re-read now splits into their sheets' tracks, each with its album: a stored sheet whose FILE
-    line names no file and that now binds its folder's one image, and a WavPack image without a duration beside a
-    sheet that plays it."""
+    line names no file and that now binds its folder's one image with an album, and a WavPack image without a
+    duration beside a sheet that plays it."""
     found: dict[str, dict[str, object]] = {}
     for row in connection.execute(_UNBOUND_SHEETS_SQL).fetchall():
         if not set(row["problems"] or ()) & set(_FILE_REFERENCE_PROBLEMS):
@@ -117,7 +117,10 @@ def candidates(connection: Any) -> list[dict[str, object]]:
                             set(LIBRARY_AUDIO_EXTENSIONS))
         album = image and connection.execute(
             _IMAGE_ALBUM_SQL, {"path": str(image), "library_id": row["library_id"]}).fetchone()
-        if album:
+        # An image whose track has no album (untagged, a non-album exception, withheld) is skipped: a CUE track
+        # belongs to its image's album, so a re-read would store the sheet again with CUE_AUDIO_WITHOUT_ALBUM.
+        # The pass that gives the image an album stores the sheet's tracks.
+        if album and album["album_id"] is not None:
             found[str(image)] = {"album_id": album["album_id"], "sheet_path": str(sheet), "image_path": str(image),
                                  "root_id": row["root_id"] or album["root_id"] or ""}
     for row in connection.execute(_UNTIMED_IMAGES_SQL).fetchall():

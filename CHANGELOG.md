@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.153 - 2026-12-17
+
+- A dismissed "Some library changes may have been missed" warning now stays dismissed while the same problem continues. A library folder that stays unavailable was recorded again on every failed catch-up as a new warning, so the warning came back moments after you dismissed it. The same problem recorded again now keeps its identity; the warning comes back only when the problem changes, or when the folder recovers and then fails again.
+
 ## 0.12.147 - 2026-12-16
 
 - The sign-in page's stylesheets, scripts and logo now carry the current asset version (`?v=`), so browsers keep them until the next deploy instead of downloading them on every visit. The logo in the app bar carries it too. The logo is now part of the asset version, so replacing it changes the version; an interim or missing version is never cached.

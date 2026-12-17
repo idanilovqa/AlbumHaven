@@ -227,6 +227,58 @@ test('Applied automatically shows a table per kind, each row with its album, tra
     'the first page comes with the queue; only the next one is its own read');
 });
 
+const MATCHER_NOTICE = { raised_at: new Date(Date.now() - 2 * 60000).toISOString(), albums: 37 };
+const click = (selector, value = '1') => ({ type: 'click', preventDefault() {}, stopPropagation() {},
+  target: { closest: (wanted) => (wanted === `[${selector}]` ? { getAttribute: () => value } : null) } });
+
+test('the matcher notification: one card for a reviewer, counting the albums Data Correction Needed lists', () => {
+  const { context, renders } = loadContext();
+  assert.equal(context.getMusicBrainzMatcherNotices().length, 0);
+  context.applyMatcherNotice(MATCHER_NOTICE);
+  assert.equal(renders.at(-1), 'drawer');
+
+  const card = JSON.parse(context.getMusicBrainzMatcherNotices().map(context.buildMusicBrainzMatcherNoticeCardHtml)[0]);
+  assert.deepEqual([card.kind, card.byline, card.statusLabel, card.openLabel],
+    ['matcher_tags', '37 albums differ from MusicBrainz', 'Data Correction Needed',
+      'Open Problematic Files: Data Correction Needed']);
+  assert.match(card.elapsedHtml, />2 min ago</);
+  assert.match(card.actionsHtml, /data-dismiss-musicbrainz-matcher-notice="1"/);
+  assert.equal(JSON.parse(context.buildMusicBrainzMatcherNoticeCardHtml({ ...MATCHER_NOTICE, albums: 1 })).byline,
+    '1 album differs from MusicBrainz');
+
+  context.applyMatcherNotice(null);
+  assert.equal(context.getMusicBrainzMatcherNotices().length, 0);
+  const reader = loadContext({ owner: false }).context;
+  reader.applyMatcherNotice(MATCHER_NOTICE);
+  assert.equal(reader.getMusicBrainzMatcherNotices().length, 0, 'someone who cannot review gets none');
+});
+
+test('opening the matcher notification shows Problematic Files filtered to Data Correction Needed', () => {
+  const { context, opened } = loadContext();
+  context.state.coverLookup = { drawerOpen: true };
+  context.state.utility.selectedProblemFilters = ['Missing cover'];
+  context.setUtilityActiveTab = (tab) => opened.push(['tab', tab]);
+  context.openUtilityModal = (options) => { context.state.utility.selectedProblemFilters = []; opened.push(['modal', options]); };
+  context.applyMatcherNotice(MATCHER_NOTICE);
+
+  assert.equal(context.handleMusicBrainzMatcherNoticeEvent(click('data-open-musicbrainz-matcher-notice')), true);
+  assert.equal(context.state.coverLookup.drawerOpen, false);
+  assert.equal(JSON.stringify(opened), JSON.stringify([['tab', 'problematic-files'], ['modal', { resetSearch: true, resetSelection: true, forceLoad: true }]]));
+  assert.deepEqual([...context.state.utility.selectedProblemFilters], ['Data Correction Needed'], 'that filter alone');
+});
+
+test('deleting the matcher notification dismisses it on the server, and a failure brings it back', async () => {
+  const { context, requests, toasts } = loadContext({ responses: {
+    'POST /api/musicbrainz/corrections/notice/dismiss': { status: 503, body: { detail: 'unavailable' } } } });
+  context.applyMatcherNotice(MATCHER_NOTICE);
+  assert.equal(context.handleMusicBrainzMatcherNoticeEvent(click('data-dismiss-musicbrainz-matcher-notice')), true);
+  assert.equal(context.getMusicBrainzMatcherNotices().length, 0, 'gone at once');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests.at(-1), ['POST', '/api/musicbrainz/corrections/notice/dismiss', {}]);
+  assert.equal(context.getMusicBrainzMatcherNotices().length, 1);
+  assert.equal(toasts.at(-1)[0], 'error');
+});
+
 test('Write to files writes all as a background run: the button counts it, its card shows it, a toast ends it', async () => {
   const running = { id: 'r1', rows: 7, written: 0, albums: 0, failed: 0, running: true, started_at: '2026-12-16T12:00:00Z',
     finished_at: null, origin: 'request' };

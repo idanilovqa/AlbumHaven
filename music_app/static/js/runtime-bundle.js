@@ -50977,6 +50977,8 @@ function renderCoverLookupDrawer({
   const musicBrainzBatches = typeof getMusicBrainzLookupBatches === 'function' ? getMusicBrainzLookupBatches() : [];
   // Edits Queue Write to files runs share the MusicBrainz cards' place.
   const musicBrainzWrites = typeof getMusicBrainzWriteRuns === 'function' ? getMusicBrainzWriteRuns() : [];
+  // So does the matcher's notification for changes waiting for approval, first.
+  const matcherNotices = typeof getMusicBrainzMatcherNotices === 'function' ? getMusicBrainzMatcherNotices() : [];
   if (state.coverLookup.drawerOpen && typeof activateTriggerSurface === 'function' && !drawer.classList.contains('is-open')) {
     activateTriggerSurface(drawer, () => {
       state.coverLookup.drawerOpen = false;
@@ -51007,12 +51009,13 @@ function renderCoverLookupDrawer({
     : loadedActiveCount) + musicBrainzActiveCount;
   const terminalCount = (hasAuthoritativeCounts
     ? Math.max(Number(counts.finished_count || 0), loadedTerminalCount)
-    : loadedTerminalCount) + musicBrainzBatches.length + musicBrainzWrites.length - musicBrainzActiveCount;
+    : loadedTerminalCount) + musicBrainzBatches.length + musicBrainzWrites.length + matcherNotices.length
+    - musicBrainzActiveCount;
   // A preview move that needs the server owner counts as one more notification (owner, 11-10).
   const attentionCount = typeof getPreviewMoveAttentionCount === 'function' ? getPreviewMoveAttentionCount() : 0;
   const badgeCount = (hasAuthoritativeCounts
     ? Math.max(Number(counts.total_count || 0), tasks.length)
-    : tasks.length) + attentionCount + musicBrainzBatches.length + musicBrainzWrites.length;
+    : tasks.length) + attentionCount + musicBrainzBatches.length + musicBrainzWrites.length + matcherNotices.length;
   const musicBrainzCards = document.getElementById('musicbrainz-lookup-cards');
   if (summary) {
     summary.textContent = [
@@ -51036,9 +51039,11 @@ function renderCoverLookupDrawer({
     body.inert = clearInProgress;
   }
   if (musicBrainzCards) {
-    musicBrainzCards.hidden = !state.coverLookup.drawerOpen || !(musicBrainzBatches.length + musicBrainzWrites.length);
+    musicBrainzCards.hidden = !state.coverLookup.drawerOpen
+      || !(musicBrainzBatches.length + musicBrainzWrites.length + matcherNotices.length);
     // Repainted only when a card changed, so a pressed or focused card survives cover polling.
-    const markup = musicBrainzCards.hidden ? '' : musicBrainzWrites.map(buildMusicBrainzWriteCardHtml).join('')
+    const markup = musicBrainzCards.hidden ? '' : matcherNotices.map(buildMusicBrainzMatcherNoticeCardHtml).join('')
+      + musicBrainzWrites.map(buildMusicBrainzWriteCardHtml).join('')
       + musicBrainzBatches.map(buildMusicBrainzLookupCardHtml).join('');
     if (renderedMusicBrainzCardMarkup !== markup) {
       musicBrainzCards.innerHTML = markup;
@@ -51283,7 +51288,10 @@ function renderCoverLookupDrawerScrollWindow(capturedAnchor) {
 
 // One notification card for every kind: its kind is its title, and the
 // second line names what it is about (the album) before the rest of its byline.
-const NOTIFICATION_CARD_TITLES = { cover: 'Cover lookups', musicbrainz: 'MusicBrainz lookup', musicbrainz_write: 'Write to files' };
+const NOTIFICATION_CARD_TITLES = {
+  cover: 'Cover lookups', musicbrainz: 'MusicBrainz lookup', musicbrainz_write: 'Write to files',
+  matcher_tags: 'Matcher found inconsistent tags',
+};
 
 function buildNotificationTaskCardHtml({
   kind, stateClass, openAttributes, openLabel, coverHtml, subject = '', byline = '', statusLabel, elapsedHtml,
@@ -56250,6 +56258,7 @@ function refreshMusicBrainzLookupNotifications({ force = false } = {}) {
       const batches = Array.isArray(payload.batches) ? payload.batches : [];
       musicBrainzLookups.queuedCount = Array.isArray(payload.queued) ? payload.queued.length : 0;
       if (typeof applyEditsQueueWriteState === 'function') applyEditsQueueWriteState({ write_run: payload.write_run ?? null });
+      if (typeof applyMatcherNotice === 'function') applyMatcherNotice(payload.matcher_notice ?? null);
       const signature = JSON.stringify(batches);
       if (signature === musicBrainzLookups.signature) return false;
       musicBrainzLookups.signature = signature;
@@ -57409,6 +57418,85 @@ async function dismissMusicBrainzWriteRun(runId) {
     if (!response.ok) throw new Error('Failed to delete notification.');
   } catch (error) {
     editsQueueWrite.run = previous;
+    renderCoverLookupDrawer({ preserveInteraction: false });
+    showToast(error.message, 'error', 2800);
+  }
+}
+
+// The matcher's notification: albums with a change waiting for approval, brought to a reviewer by the drawer's
+// lookups read. Opening it shows Problematic Files filtered to Data Correction Needed; delete dismisses it until a
+// refresh finds a new change waiting.
+const matcherNotice = { notice: null };
+
+function applyMatcherNotice(notice) {
+  const next = notice && Number(notice.albums) > 0 && canReviewMusicBrainzCorrections() ? notice : null;
+  if (JSON.stringify(next) === JSON.stringify(matcherNotice.notice)) return;
+  matcherNotice.notice = next;
+  if (typeof renderCoverLookupDrawer === 'function') renderCoverLookupDrawer();
+}
+
+function getMusicBrainzMatcherNotices() {
+  return matcherNotice.notice ? [matcherNotice.notice] : [];
+}
+
+function formatMatcherNoticeAge(raisedAt, nowMs = Date.now()) {
+  const minutes = Math.floor(Math.max(0, nowMs - Date.parse(raisedAt)) / 60000);
+  if (!Number.isFinite(minutes)) return '';
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  return minutes < 1440 ? `${Math.floor(minutes / 60)} h ago` : `${Math.floor(minutes / 1440)} d ago`;
+}
+
+function buildMusicBrainzMatcherNoticeCardHtml(notice) {
+  const albums = Number(notice.albums) || 0;
+  const age = formatMatcherNoticeAge(notice.raised_at);
+  return buildNotificationTaskCardHtml({
+    kind: 'matcher_tags', stateClass: 'is-completed',
+    openAttributes: 'data-open-musicbrainz-matcher-notice="1"',
+    openLabel: `Open Problematic Files: ${MUSICBRAINZ_DATA_CORRECTION_LABEL}`,
+    coverHtml: '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>',
+    byline: `${albums} album${albums === 1 ? ' differs' : 's differ'} from MusicBrainz`,
+    statusLabel: MUSICBRAINZ_DATA_CORRECTION_LABEL,
+    elapsedHtml: age ? `<span class="cover-lookup-task-elapsed is-completed">${escapeHtml(age)}</span>` : '',
+    actionsHtml: ButtonComponent.renderActionButton({
+      icon: 'delete', semantic: 'destructive', ariaLabel: 'Delete notification', title: 'Delete notification',
+      className: 'cover-lookup-task-clear', attributes: { 'data-dismiss-musicbrainz-matcher-notice': '1' },
+    }),
+    progress: 100,
+  });
+}
+
+function handleMusicBrainzMatcherNoticeEvent(event) {
+  const target = event.target;
+  if (target?.closest?.('[data-dismiss-musicbrainz-matcher-notice]') && event.type === 'click') {
+    event.preventDefault();
+    event.stopPropagation();
+    void dismissMusicBrainzMatcherNotice();
+    return true;
+  }
+  if (!target?.closest?.('[data-open-musicbrainz-matcher-notice]')) return false;
+  if (event.type !== 'click' && !(event.type === 'keydown' && (event.key === 'Enter' || event.key === ' '))) return false;
+  event.preventDefault();
+  state.coverLookup.drawerOpen = false;
+  renderCoverLookupDrawer();
+  setUtilityActiveTab('problematic-files');
+  openUtilityModal({ resetSearch: true, resetSelection: true, forceLoad: true });
+  // After the reset, before the load it schedules: the albums waiting for approval alone.
+  state.utility.selectedProblemFilters = [normalizeProblemFilterReason(MUSICBRAINZ_DATA_CORRECTION_LABEL)];
+  return true;
+}
+
+async function dismissMusicBrainzMatcherNotice() {
+  const previous = matcherNotice.notice;
+  matcherNotice.notice = null;
+  renderCoverLookupDrawer({ preserveInteraction: false });
+  try {
+    const response = await fetch('/api/musicbrainz/corrections/notice/dismiss', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: '{}',
+    });
+    if (!response.ok) throw new Error('Failed to delete notification.');
+  } catch (error) {
+    matcherNotice.notice = previous;
     renderCoverLookupDrawer({ preserveInteraction: false });
     showToast(error.message, 'error', 2800);
   }
@@ -71531,6 +71619,7 @@ async function handleUtilityBootstrapClick(event) {
   if (typeof handleMusicBrainzArtistProblemEvent === 'function' && handleMusicBrainzArtistProblemEvent(event)) return;
   if (typeof handleMusicBrainzLookupEvent === 'function' && handleMusicBrainzLookupEvent(event)) return;
   if (typeof handleMusicBrainzWriteCardEvent === 'function' && handleMusicBrainzWriteCardEvent(event)) return;
+  if (typeof handleMusicBrainzMatcherNoticeEvent === 'function' && handleMusicBrainzMatcherNoticeEvent(event)) return;
   if (typeof handleMusicBrainzCorrectionEvent === 'function' && handleMusicBrainzCorrectionEvent(event)) return;
   const folderLoadButton = event.target.closest('[data-load-tag-editor-folder="1"]');
   if (folderLoadButton) {
@@ -72973,6 +73062,7 @@ function handleUtilityBootstrapKeyDown(event) {
   // The MusicBrainz results popup closes on Escape before the drawer it opened from.
   if (typeof handleMusicBrainzLookupEvent === 'function' && handleMusicBrainzLookupEvent(event)) return true;
   if (typeof handleMusicBrainzWriteCardEvent === 'function' && handleMusicBrainzWriteCardEvent(event)) return true;
+  if (typeof handleMusicBrainzMatcherNoticeEvent === 'function' && handleMusicBrainzMatcherNoticeEvent(event)) return true;
   if (typeof handleCoverLookupDrawerKeyDown === 'function' && handleCoverLookupDrawerKeyDown(event)) return true;
   const exceptionInput = event.target?.closest?.('#tag-editor-form [data-tag-field="exception_type"]');
   const exceptionOption = event.target?.closest?.('[data-tag-editor-exception-option]');

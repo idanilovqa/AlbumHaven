@@ -29,6 +29,7 @@ from music_app.services.musicbrainz_corrections import (
     SECTIONS,
     build_musicbrainz_correction_service,
 )
+from music_app.services.policy_asgi import allowed_actions_for_request
 
 router = APIRouter(prefix="/api/musicbrainz/corrections")
 
@@ -42,6 +43,7 @@ _QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "track_title")
 _PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
 _PICKED_NUMBERS = ("disc_number", "track_number")
 _PICKED_LIMIT = 500
+_REVIEW = "library.metadata_matches.review"
 
 
 @router.get("")
@@ -135,6 +137,26 @@ async def dismiss_write_run(run_id: str, request: Request):
     if writer is None or not writer.dismiss(run_id):
         raise HTTPException(404, "This run was not found or is still writing.")
     return {"dismissed": True}
+
+
+@router.post("/notice/dismiss")
+async def dismiss_matcher_notice(request: Request):
+    """The matcher's notification card's delete button: it stays away until a refresh finds a new change waiting."""
+    await _require_current_library_owner(request)
+    return {"dismissed": bool(await _call(request, "dismiss_matcher_notice"))}
+
+
+async def matcher_notice(request: Request) -> dict[str, object] | None:
+    """The matcher's notification for the Notifications drawer, to someone who reviews corrections. None when
+    there is none or it cannot be read: the drawer's other cards still load."""
+    if not allowed_actions_for_request(request, (_REVIEW,)).allows(_REVIEW):
+        return None
+    try:
+        notice = await run_in_threadpool(_service(request).matcher_notice)
+    except Exception:
+        _logger(request).warning("The MusicBrainz corrections notification could not be read.")
+        return None
+    return {"raised_at": notice["raised_at"].isoformat(), "albums": int(notice["albums"])} if notice else None
 
 
 @router.get("/edits/{kind}")

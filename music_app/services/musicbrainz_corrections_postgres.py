@@ -340,6 +340,41 @@ _SUMMARY_COUNT_SQL = _active_library_cte() + f"""
     where counts.section = '{NEEDED_SECTION}';
 """
 
+# The matcher's notification: a refresh raises it when an album of its batch newly has a change waiting for
+# approval (it is not yet in the needed section, which its groups store next). A raise clears a dismissal.
+_RAISE_NOTICE_SQL = _active_library_cte() + f"""
+    insert into ops.musicbrainz_correction_notices as notice (library_id, raised_at)
+    select stored.library_id, %(now)s
+    from library.local_album_musicbrainz_corrections stored
+    join active_library on active_library.library_id = stored.library_id
+    where stored.album_key = any(%(album_keys)s::text[]) and (stored.review_count > 0 or stored.review_whole)
+      and not exists (select 1 from library.local_album_musicbrainz_correction_groups groups
+                      where groups.library_id = stored.library_id and groups.album_key = stored.album_key
+                        and groups.section = '{NEEDED_SECTION}')
+    group by stored.library_id
+    on conflict (library_id) do update set raised_at = excluded.raised_at, dismissed_at = null;
+"""
+# The notification while it is not dismissed and an album still needs a correction, with how many do.
+_NOTICE_SQL = _active_library_cte() + f"""
+    select notice.raised_at, counts.albums
+    from active_library
+    join ops.musicbrainz_correction_notices notice
+      on notice.library_id = active_library.library_id and notice.dismissed_at is null
+    cross join lateral (
+      select coalesce(sum(counts.album_count), 0)::integer as albums
+      from library.musicbrainz_correction_group_counts counts
+      where counts.library_id = active_library.library_id and counts.section = '{NEEDED_SECTION}'
+    ) counts
+    where counts.albums > 0;
+"""
+_DISMISS_NOTICE_SQL = _active_library_cte() + """
+    update ops.musicbrainz_correction_notices notice
+    set dismissed_at = %(now)s
+    from active_library
+    where notice.library_id = active_library.library_id and notice.dismissed_at is null
+    returning notice.library_id;
+"""
+
 # One album's rows with their state, in album then track order.
 _ALBUM_ROWS_SQL = _active_library_cte() + f"""
     , album_tracks as (
@@ -831,6 +866,17 @@ class MusicBrainzCorrectionsPostgresRepository:
             total = int(_row_mapping(connection.execute(_SUMMARY_COUNT_SQL).fetchone()).get("total") or 0)
         return {"items": [found[key] for key in keys if key in found], "total": total}
 
+    def matcher_notice(self) -> dict[str, object] | None:
+        """The notification for changes waiting for approval: when it was raised and how many albums need a
+        correction, or None once dismissed or when none does."""
+        with self._connect(self._database_url) as connection:
+            return _row_mapping(connection.execute(_NOTICE_SQL).fetchone()) or None
+
+    def dismiss_matcher_notice(self, *, observed_at: datetime) -> bool:
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                return connection.execute(_DISMISS_NOTICE_SQL, {"now": _aware_utc(observed_at)}).fetchone() is not None
+
     def album_rows(self, *, album_key: str) -> list[dict[str, object]]:
         with self._connect(self._database_url) as connection:
             return [_row_mapping(row) for row in connection.execute(
@@ -1031,6 +1077,8 @@ class MusicBrainzCorrectionsPostgresRepository:
                 "album_keys": [album["album_key"] for album in albums]})
         if rows:
             connection.execute(_STORE_ROWS_SQL, {"rows": json.dumps(rows)})
+        if albums:  # Before the groups are stored: they tell which albums already waited.
+            connection.execute(_RAISE_NOTICE_SQL, {"now": now, "album_keys": [album["album_key"] for album in albums]})
         # Every given album, also one whose signature held: it may have lost its match or been renamed.
         return len(changed), self._store_derived(connection, keys)
 

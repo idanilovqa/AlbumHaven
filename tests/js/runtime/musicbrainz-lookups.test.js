@@ -302,5 +302,5 @@ test('the notification panel is headed Notifications whatever cards it holds; ea
   const drawer = read('music_app/static/js/runtime/cover-lookup-modal-and-drawer.js');
   assert.match(markup, /<h3 class="cover-lookup-drawer-title">Notifications<\/h3>/);
   assert.doesNotMatch(drawer, /cover-lookup-drawer-title/, 'nothing renames the panel by its cards');
-  assert.match(drawer, /const NOTIFICATION_CARD_TITLES = \{ cover: 'Cover lookups', musicbrainz: 'MusicBrainz lookup', musicbrainz_write: 'Write to files' \};/);
+  assert.match(drawer, /const NOTIFICATION_CARD_TITLES = \{\s*cover: 'Cover lookups', musicbrainz: 'MusicBrainz lookup', musicbrainz_write: 'Write to files',\s*matcher_tags: 'Matcher found inconsistent tags',\s*\};/);
 });

@@ -892,6 +892,85 @@ async function dismissMusicBrainzWriteRun(runId) {
   }
 }
 
+// The matcher's notification: albums with a change waiting for approval, brought to a reviewer by the drawer's
+// lookups read. Opening it shows Problematic Files filtered to Data Correction Needed; delete dismisses it until a
+// refresh finds a new change waiting.
+const matcherNotice = { notice: null };
+
+function applyMatcherNotice(notice) {
+  const next = notice && Number(notice.albums) > 0 && canReviewMusicBrainzCorrections() ? notice : null;
+  if (JSON.stringify(next) === JSON.stringify(matcherNotice.notice)) return;
+  matcherNotice.notice = next;
+  if (typeof renderCoverLookupDrawer === 'function') renderCoverLookupDrawer();
+}
+
+function getMusicBrainzMatcherNotices() {
+  return matcherNotice.notice ? [matcherNotice.notice] : [];
+}
+
+function formatMatcherNoticeAge(raisedAt, nowMs = Date.now()) {
+  const minutes = Math.floor(Math.max(0, nowMs - Date.parse(raisedAt)) / 60000);
+  if (!Number.isFinite(minutes)) return '';
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  return minutes < 1440 ? `${Math.floor(minutes / 60)} h ago` : `${Math.floor(minutes / 1440)} d ago`;
+}
+
+function buildMusicBrainzMatcherNoticeCardHtml(notice) {
+  const albums = Number(notice.albums) || 0;
+  const age = formatMatcherNoticeAge(notice.raised_at);
+  return buildNotificationTaskCardHtml({
+    kind: 'matcher_tags', stateClass: 'is-completed',
+    openAttributes: 'data-open-musicbrainz-matcher-notice="1"',
+    openLabel: `Open Problematic Files: ${MUSICBRAINZ_DATA_CORRECTION_LABEL}`,
+    coverHtml: '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>',
+    byline: `${albums} album${albums === 1 ? ' differs' : 's differ'} from MusicBrainz`,
+    statusLabel: MUSICBRAINZ_DATA_CORRECTION_LABEL,
+    elapsedHtml: age ? `<span class="cover-lookup-task-elapsed is-completed">${escapeHtml(age)}</span>` : '',
+    actionsHtml: ButtonComponent.renderActionButton({
+      icon: 'delete', semantic: 'destructive', ariaLabel: 'Delete notification', title: 'Delete notification',
+      className: 'cover-lookup-task-clear', attributes: { 'data-dismiss-musicbrainz-matcher-notice': '1' },
+    }),
+    progress: 100,
+  });
+}
+
+function handleMusicBrainzMatcherNoticeEvent(event) {
+  const target = event.target;
+  if (target?.closest?.('[data-dismiss-musicbrainz-matcher-notice]') && event.type === 'click') {
+    event.preventDefault();
+    event.stopPropagation();
+    void dismissMusicBrainzMatcherNotice();
+    return true;
+  }
+  if (!target?.closest?.('[data-open-musicbrainz-matcher-notice]')) return false;
+  if (event.type !== 'click' && !(event.type === 'keydown' && (event.key === 'Enter' || event.key === ' '))) return false;
+  event.preventDefault();
+  state.coverLookup.drawerOpen = false;
+  renderCoverLookupDrawer();
+  setUtilityActiveTab('problematic-files');
+  openUtilityModal({ resetSearch: true, resetSelection: true, forceLoad: true });
+  // After the reset, before the load it schedules: the albums waiting for approval alone.
+  state.utility.selectedProblemFilters = [normalizeProblemFilterReason(MUSICBRAINZ_DATA_CORRECTION_LABEL)];
+  return true;
+}
+
+async function dismissMusicBrainzMatcherNotice() {
+  const previous = matcherNotice.notice;
+  matcherNotice.notice = null;
+  renderCoverLookupDrawer({ preserveInteraction: false });
+  try {
+    const response = await fetch('/api/musicbrainz/corrections/notice/dismiss', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: '{}',
+    });
+    if (!response.ok) throw new Error('Failed to delete notification.');
+  } catch (error) {
+    matcherNotice.notice = previous;
+    renderCoverLookupDrawer({ preserveInteraction: false });
+    showToast(error.message, 'error', 2800);
+  }
+}
+
 const EDITS_QUEUE_PAGE_SIZE = 50;
 
 function loadEditsQueueKindPage(kind, { more = false } = {}) {

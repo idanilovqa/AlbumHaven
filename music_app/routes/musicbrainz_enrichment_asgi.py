@@ -554,7 +554,15 @@ async def list_lookups(request: Request):
         "queue_available": result.get("queue_available") is not False,
         # The Edits Queue's Write to files run shares the MusicBrainz notification cards.
         "write_run": _write_run(request),
+        # So does the matcher's notification for changes waiting for approval.
+        "matcher_notice": await _matcher_notice(request),
     }
+
+
+async def _matcher_notice(request: Request):
+    from music_app.routes.musicbrainz_corrections_asgi import matcher_notice
+
+    return await matcher_notice(request)
 
 
 def _write_run(request: Request):

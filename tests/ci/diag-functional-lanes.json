@@ -1,0 +1,5 @@
+{
+  "purpose": "P9-CI-041 diagnosis only (never merged): run one functional shard as 1, 2 and 3 side-by-side lanes on one runner and measure setup, contention, CPU and memory.",
+  "shard": "functional-1",
+  "laneCounts": [1, 2, 3]
+}

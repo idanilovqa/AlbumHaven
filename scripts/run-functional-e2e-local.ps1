@@ -14,7 +14,9 @@ param(
         elseif ($env:GITHUB_ACTIONS -ceq 'true') { 5432 } else { 0 }
     ),
     [ValidateSet('17', '18')][string]$PostgresMajor = '18',
-    [string]$Pgbin = 'C:\PostgreSQL\18\bin'
+    [string]$Pgbin = 'C:\PostgreSQL\18\bin',
+    # P9-CI-041 diagnosis only: the data directory of a lane's own base-backup server on -PostgresPort.
+    [string]$PostgresDataDirectory = ''
 )
 
 Set-StrictMode -Version Latest
@@ -274,6 +276,7 @@ function Invoke-PostgresBootstrap(
         '-Port', [string]$PostgresPort,
         '-SkipFixtureLoad'
     )
+    if ($PostgresDataDirectory) { $bootstrapArguments += @('-ExpectedDataDirectory', $PostgresDataDirectory) }
     $previousErrorActionPreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'Continue'

@@ -295,6 +295,13 @@ function Invoke-MeasuredTargets([string]$TargetList, [string]$FixtureProfile, [s
     } "Measured targets $TargetList"
 }
 
+if ($Gate -eq 'focused' -and (Test-Path -LiteralPath (Join-Path $repositoryRoot 'tests\ci\diag-functional-lanes.json') -PathType Leaf)) {
+    # P9-CI-041 diagnosis branch only (never merged): the selection only fetches functional-core; the
+    # lane measurement in tests/ci/diag-functional-lanes.json runs instead.
+    Invoke-Checked { & (Join-Path $PSScriptRoot 'ci\diag-functional-lanes.ps1') @functionalCommon } 'Functional lane measurement'
+    Complete-Gate
+}
+
 if ($Gate -eq 'focused') {
     # Each case runs in the shard that owns it, with that shard's isolated setup, exactly as in a full gate.
     $contract = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $repositoryRoot 'tests\ci\functional-shards.json') | ConvertFrom-Json

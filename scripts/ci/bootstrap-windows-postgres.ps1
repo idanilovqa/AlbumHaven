@@ -16,7 +16,9 @@ param(
     [ValidateSet('Direct', 'Inherited')][string]$AppPrivilegeMode = 'Direct',
     [switch]$SkipFixtureLoad,
     # Another database this job provisioned with the same script; copied instead of migrated (see Invoke-Provision).
-    [string]$TemplateDatabaseSuffix
+    [string]$TemplateDatabaseSuffix,
+    # P9-CI-041 diagnosis only: a lane's own base-backup server instead of the service's data directory.
+    [string]$ExpectedDataDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -351,7 +353,7 @@ function Assert-ProvisionPreflight([object]$Contract) {
         throw 'PostgreSQL server executable could not be verified.'
     }
     $actualExecutable = [IO.Path]::GetFullPath((Join-Path $serverBinDirectory 'postgres.exe'))
-    $expectedDataDirectory = [IO.Path]::GetFullPath($serviceDataDirectory)
+    $expectedDataDirectory = [IO.Path]::GetFullPath($(if ($ExpectedDataDirectory) { $ExpectedDataDirectory } else { $serviceDataDirectory }))
     $actualDataDirectory = [IO.Path]::GetFullPath($identityParts[1])
     if (-not $actualExecutable.Equals($expectedExecutable, [StringComparison]::OrdinalIgnoreCase) -or
         -not $actualDataDirectory.Equals($expectedDataDirectory, [StringComparison]::OrdinalIgnoreCase)) {

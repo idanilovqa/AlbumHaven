@@ -1,6 +1,6 @@
 """The persisted Series tree projection (migration 0398) on real isolated PostgreSQL.
 
-Owner 2026-12-14 ("Series kinda opens slightly slower than it should"): the tree reads stored
+The tree reads stored
 counts per library, kept current album by album through journal marks, after a one-time keyed
 backfill with visible progress. Each test owns a freshly migrated isolated database.
 """

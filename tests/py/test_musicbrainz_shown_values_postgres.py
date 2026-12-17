@@ -36,7 +36,7 @@ def test_cards_and_album_details_show_the_second_year_beside_the_original_year(m
 
 
 def test_cards_and_album_details_link_each_credited_artist_to_its_library_gallery(monkeypatch):
-    # Owner, 2026-12-15 (mock6): a credit of several artists, each matched artist linked to its gallery.
+    # A credit of several artists, each matched artist linked to its gallery.
     import json
     import uuid
     setup_url, _repository, _ids = _corrections(monkeypatch)

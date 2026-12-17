@@ -1301,6 +1301,8 @@ test('handleGalleryBootstrapClick restores the cached root browse view before re
   assert.deepEqual(JSON.parse(JSON.stringify(calls.pushBrowserViewState)), [{
     query: '',
     selected_artist: '',
+    selected_series: '',
+    series: null,
     all_artists_active: true,
     gallery_scope: 'all',
     visible_library_categories: ['main_library', 'hoard', 'new_arrivals'],
@@ -1384,6 +1386,22 @@ test('handleGalleryBootstrapClick falls back to the server round-trip when no ca
     restoreFocus: false,
   }]);
   assert.equal(calls.suspendSelectedArtistCoverLoadsForUserAction, 1);
+});
+
+test('All artists from a series gallery leaves the series: it asks for the All artists gallery, not the series again', () => {
+  const { context, calls } = createContext({ useProductionBuildApiUrl: true });
+  context.state.view.selected_series = 'series-mbid-1';
+  context.state.view.series = { mbid: 'series-mbid-1', name: 'Fixture Series' };
+  const { event, wasPrevented } = createAllArtistsEvent();
+
+  context.handleGalleryBootstrapClick(event);
+
+  assert.equal(wasPrevented(), true);
+  assert.equal(calls.fetchAndRender.length, 1);
+  const url = new URL(calls.fetchAndRender[0].url, 'http://local.test');
+  assert.equal(url.searchParams.has('series'), false, calls.fetchAndRender[0].url);
+  assert.equal(context.state.ui.pendingSidebarAllArtistsActive, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.closeArtistsDrawer)), [{ restoreFocus: false }]);
 });
 
 test('handleGalleryBootstrapClick ignores the retired Home sidebar target', () => {

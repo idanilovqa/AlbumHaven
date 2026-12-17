@@ -1,5 +1,5 @@
 -- depends on: 0396_create_musicbrainz_track_order_backfill.sql
--- MusicBrainz Delivery 2 (owner, 2026-12-14): an artist matched from its albums' release credits
+-- MusicBrainz Delivery 2: an artist matched from its albums' release credits
 -- under its own name (the matcher's name keys, aliases included) is matched without review, its
 -- album-credit row recorded as 'auto' (kept, with the match as it was, for Undo history). A match
 -- credited under another name stays 'unconfirmed' for review, as before.

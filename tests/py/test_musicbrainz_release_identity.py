@@ -198,7 +198,9 @@ def _client(*, remote_tracks=TRACKS, group_genres=(("power metal", 2),), titles=
                     "genres": [{"name": name, "count": count} for name, count in group_genres]}, OK
         if parsed.path.endswith("/release") and "release-group" in query:
             return {"releases": [{"id": RELEASE_ID, "date": "2000", "status": "Official",
-                                  "media": [{"track-count": len(remote_tracks)}]}]}, OK
+                                  "media": [{"track-count": len(remote_tracks), "tracks": [
+                                      {"title": name, "length": seconds * 1000}
+                                      for name, seconds in remote_tracks]}]}]}, OK
         if "/release/" in parsed.path:
             return {"id": RELEASE_ID, "title": titles[0], "date": "2000", "barcode": "731452340221",
                     "release-group": {"id": group_id(ARTIST, titles[0])},

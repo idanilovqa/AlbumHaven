@@ -1,6 +1,14 @@
 function handleGalleryBootstrapClick(event) {
   if (typeof handleGalleryMainClick === 'function' && handleGalleryMainClick(event)) return;
   if (typeof handleLibraryNavigationClick === 'function' && handleLibraryNavigationClick(event)) return;
+  // A genre list's "…" opens the rest over the card or header; neither it nor the open list opens the album.
+  const morePills = event.target.closest('[data-metadata-pill-more]');
+  if (morePills) {
+    event.preventDefault();
+    toggleMetadataPillPopover(morePills);
+    return;
+  }
+  if (event.target.closest('.ui-metadata-pill-popover')) return;
   const artistTreeAction = event.target.closest('[data-artist-tree-action="scroll-to-artist"]');
   if (artistTreeAction) {
     event.preventDefault();
@@ -396,6 +404,7 @@ function handleGalleryBootstrapClick(event) {
       && resolveViewSurface(state.view || {}) === 'albums'
       && !String(state.view?.query || '').trim()
       && !String(state.view?.selected_artist || '').trim()
+      && !String(state.view?.selected_series || '').trim()
       && !(Array.isArray(state.view?.related_filter_artists) && state.view.related_filter_artists.length)
       && !Boolean(state.view?.primary_filter_active)
       && !Boolean(state.view?.gallery_page?.has_previous)
@@ -460,6 +469,9 @@ function handleGalleryBootstrapClick(event) {
       } : {}),
       query: activeSearchQuery,
       selected_artist: '',
+      // A series gallery is left too: a view that keeps its series resolves to that series again.
+      selected_series: '',
+      series: null,
       all_artists_active: !opensMobileHome,
       related_filter_artists: [],
       primary_filter_active: false,

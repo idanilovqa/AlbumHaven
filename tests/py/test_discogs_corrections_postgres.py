@@ -1,4 +1,4 @@
-"""Discogs-only albums in the Edits Queue on real isolated PostgreSQL (owner, 2026-12-14): an album
+"""Discogs-only albums in the Edits Queue on real isolated PostgreSQL: an album
 MusicBrainz has no release for, matched to a Discogs release, proposes tag fixes from it on the same
 path as a MusicBrainz release, labelled Discogs. MusicBrainz wins wherever it has a release.
 """
@@ -78,7 +78,7 @@ def test_an_album_discogs_found_for_it_alone_is_compared_the_same_way(monkeypatc
 
 
 def test_musicbrainz_wins_where_both_have_a_release(monkeypatch):
-    # Orchestrator, 2026-12-14: Discogs is read only where MusicBrainz has no release.
+    # Discogs is read only where MusicBrainz has no release.
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         _store_discogs(connection, DISCOGS, "A Discogs Title", "Someone Else", ["Other 1", "Other 2"])
@@ -114,7 +114,7 @@ def test_a_changed_discogs_release_is_compared_again(monkeypatch):
 
 
 def test_discogs_wins_where_mbid_info_found_the_musicbrainz_tracklist_malformed(monkeypatch):
-    # Owner, 2026-12-15: a MusicBrainz release whose tracklist is malformed (a heading as track 1, every position
+    # A MusicBrainz release whose tracklist is malformed (a heading as track 1, every position
     # 1, no lengths) proposes nothing; where MBID Info matched a Discogs release, that release's fixes are proposed.
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:

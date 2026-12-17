@@ -71128,36 +71128,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "E1: Applied automatically lists kinds and pages albums with Undo; Auto submit bulks off; Bulk Correction visibly disabled",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "musicbrainz-edits-queue-data-correction"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "E3: Waiting for approval offers Approve kind, while artist kinds and whole albums are approved per album only",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "musicbrainz-edits-queue-review-approval"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "E2: the MusicBrainz Look Up tab lists queued look ups with when they start, in the same list",
     "profile": null,
     "setupScope": "suite",
@@ -71188,21 +71158,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "P1: on a phone the applied changes keep the switch, Bulk Correction and Undo within the screen",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "musicbrainz-edits-queue-phone-data-correction"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "P2: on a phone the Edits Queue MusicBrainz Look Up list keeps open/remove within the screen",
     "profile": null,
     "setupScope": "suite",
@@ -71211,6 +71166,141 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-edits-queue-phone-lookups"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: Waiting for approval is a table per kind with full album context, the old → new change and one top pair",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-waiting-tables"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: holding a row selects it, a click adds another, the top pair relabels in place and × resets it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-row-selection"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: Applied automatically offers Undo only; an undone row stays listed without actions",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-applied-undo"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: on a phone each row is one multi-line cell beside its stacked Approve and Undo, within the screen",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-phone-rows"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R5: the Edits Queue controls stay at the top of a long list",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-sticky-controls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R5: the Edits Queue controls stay at the top of a long list on a phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-sticky-controls-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R6: the Edits Queue view switch shows Grouped and Flat selected in green; an On/Off switch keeps a neutral Off",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-view-switch"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R27: long kinds mount only rows near the screen and keep their place as pages arrive",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-virtual-rows"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R27: long kinds mount only rows near the screen and keep their place as pages arrive on a phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-virtual-rows-phone"
     ],
     "ownerApproval": "approved"
   },
@@ -94724,6 +94814,118 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/selectableText.functional.spec.js",
+    "case": "FTC-TEXT-SELECT-001 gallery cards, Album Details and Loose Tracks rows highlight and copy their text while clicks, holds and row drags still work",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "loose-tracks:seeded-owner-defects"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-card-title-artist-and-track-count-text-selectable",
+      "gallery-text-drag-opens-no-album",
+      "gallery-title-click-opens-album-details",
+      "album-details-header-and-track-cells-text-selectable",
+      "album-details-ctrl-c-copies-selected-cell-text",
+      "loose-tracks-row-text-selectable-without-selecting-or-clicking-row",
+      "loose-tracks-hold-click-and-off-text-drag-still-select-rows"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:text-select-001",
+      "filesystemCopy": "media/cases/text-select-001"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "TEXT-SELECT-001",
+      "auditedOn": "2026-12-16",
+      "job": "gallery-search-visual-2",
+      "currentBoundary": "own invocation (owned-mutation): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [],
+        "filesystem": [],
+        "settings": [
+          "app.user_client_layout_preferences (worker account, client_profile web_desktop) shellLayoutPreferences.artistTreeFolded jsonb merge via PUT /account/layout-preferences: folded=true by openLibraryWideNonAlbumTracks (tests/e2e/actions/artistPageSettingsActions.js); ends folded"
+        ],
+        "sessions": [
+          "worker storageState session reused (tests/e2e/support/baseFixtures.js:381-398); no login/logout by the case; authenticated requests may bump the worker session row app.account_sessions last_seen_at/idle_expires_at (music_app/services/auth_sessions_postgres.py:313-324), worker-scoped, not case data",
+          "no playback started: the case never double-clicks a row; playbackClaimRelease returns early because the page shows no Pause button"
+        ],
+        "providers": [],
+        "background": []
+      },
+      "ownedResources": [],
+      "cleanup": {
+        "owner": "harness whole restore only",
+        "mechanism": "nothing unfolds the tree after the case",
+        "provesConsistency": false,
+        "evidence": "artistTreeFolded=true is left on the shared worker account, as FTC-LOOSE-OWNER-002 leaves it; text and row selections are client-only and end with the page."
+      },
+      "integrity": "Real mouse drags assert the exact selected text of the gallery card title, artist and track count, the Album Details header, title and length, and Loose Tracks titles (one row and across rows) with no row selected; Ctrl+C copies the length; a title click opens Album Details; a hold, a click and an off-text drag select the asserted rows and highlight no text.",
+      "processGroup": "own-app: needs the looseTracks fixture scenario seeded before app start (scripts/ci/validate-functional-shards.cjs:544-552)",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "Toggles and leaves the shared worker account artistTreeFolded=true; no scoped restore."
+      },
+      "evidence": [
+        "tests/e2e/specs/selectableText.functional.spec.js",
+        "tests/e2e/actions/artistPageSettingsActions.js:64-88",
+        "music_app/services/client_layout_preferences.py:170-180",
+        "music_app/routes/api_read_asgi_routes.py (GET /album-details read)"
+      ],
+      "classification": "verified",
+      "unverifiedReason": null,
+      "matchesCurrentMatrix": true,
+      "proposedChange": null,
+      "owns": {
+        "tables": [
+          {
+            "table": "app.user_client_layout_preferences",
+            "key": {
+              "account_id": "worker (rendref)",
+              "client_profile": "web_desktop"
+            },
+            "keyNote": "shellLayoutPreferences.artistTreeFolded true",
+            "ops": [
+              "update"
+            ],
+            "shared": true,
+            "derived": false
+          }
+        ],
+        "reads": {
+          "tables": [
+            {
+              "table": "library.exception_overrides",
+              "key": null,
+              "keyNote": "looseTracks scenario rows (19 trackRefs: rarity-two-track-track-01 + rarity-outtakes-track-01..18) inserted by scripts/ci/load-fixture-profile.py:1696 --scenario=looseTracks before app start (scripts/ci/validate-functional-shards.cjs:544-552); other cases can edit exception overrides",
+              "shared": true
+            }
+          ]
+        },
+        "files": [],
+        "users": [],
+        "settings": [
+          {
+            "key": "shellLayoutPreferences.artistTreeFolded",
+            "table": "app.user_client_layout_preferences",
+            "scope": "account:worker",
+            "ops": [
+              "update"
+            ]
+          }
+        ],
+        "providers": [],
+        "process": "shared"
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
     "case": "FTC-LOOSE-OWNER-003 a loose-only search opens Loose Tracks on its highlighted row during a scan and never shows Nothing found",
     "profile": "functional-core",
@@ -106497,6 +106699,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/galleryGenrePill.spec.js",
+    "case": "a card's genre pill sits on its bottom line and leaves artist and year whole",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-card-genre-pill-bottom-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/sameNameSplit.spec.js",
     "case": "same-name split: an identity shows its full country name where known, else its MusicBrainz area, dimmed; one with neither shows its type; a code with no English name shows as the code",
     "profile": null,
@@ -107814,6 +108031,66 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/selectableText.spec.js",
+    "case": "Album Details header and track cells highlight with the mouse and copy their text",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-header-and-track-cells-highlight-with-the-mouse-and-copy-their-text"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/selectableText.spec.js",
+    "case": "a selectable-row table highlights cell text without selecting or clicking the row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-selectable-row-table-highlights-cell-text-without-selecting-or-clicking-the-row"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/selectableText.spec.js",
+    "case": "a selectable-row table still clicks, holds and drags rows from off the text",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-selectable-row-table-still-clicks-holds-and-drags-rows-from-off-the-text"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/selectableText.spec.js",
+    "case": "a gallery card title and metadata highlight, and only a click opens the album",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-gallery-card-title-and-metadata-highlight-and-only-a-click-opens-the-album"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/smallAlertOverlay.spec.js",
     "case": "Cover Look Up LOCAL heading: a 1-line SmallAlert overlays the page and opens straight to its final size",
     "profile": null,
@@ -108182,6 +108459,758 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "tonal-button-half-hollow"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+    "case": "FTC-SERIES-NAV-002 on a phone each tree tap opens its view, closes the tree and marks only that entry",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "series-all-artists-phone",
+    "databaseScenarios": [
+      "series:owned-two-series-of-five"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-all-artists-leaves-series-gallery",
+      "phone-tree-closes-after-selecting-tap",
+      "tree-marks-only-view-on-screen",
+      "phone-series-all-artists-round-trip"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:series-all-artists-phone"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-15",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group series-all-artists-phone): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 10 decided albums, 10 release groups and 2 series of five (tests/e2e/helpers/seriesTreeFixture.js seedSeriesTreeSeries), removed in finally (removeSeriesTreeSeries)",
+          "derived: the Series tree projection (migration 0398) evaluates the marked albums on GET /series-tree"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none: the phone gallery view and source filters are not changed"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": [
+          "the Series tree projection pass queued by GET /series-tree"
+        ]
+      },
+      "ownedResources": [
+        "Series Tree Performance release groups, series, links and decisions"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeSeriesTreeSeries deletes every seeded row and checks none is left",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/seriesTreeFixture.js removeSeriesTreeSeries"
+      },
+      "integrity": "each tree tap shows its view with its chrome and cards, closes the phone tree, and leaves only that entry marked; another tree over it marks nothing (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds MusicBrainz decisions and series that the Series tree projection derives from"
+      },
+      "evidence": [
+        "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+        "tests/e2e/helpers/seriesTreeFixture.js",
+        "music_app/static/js/runtime/bootstrap-gallery-event-handlers.js"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the projection rows the Series tree pass writes are not traced statement by statement here",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Series Tree Performance <n>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_series",
+            "key": {
+              "name": "Series Tree Performance Series <nnn>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_group_series",
+            "key": {
+              "release_group_mbid": "<seeded release groups>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "album_key": "<first 10 undecided albums>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+    "case": "FTC-SERIES-NAV-003 on a desktop a tree marks only the entry for the view on screen",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "series-trees-desktop",
+    "databaseScenarios": [
+      "series:owned-two-series-of-five"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "all-artists-leaves-series-gallery",
+      "tree-marks-only-view-on-screen",
+      "series-all-artists-round-trip"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:series-trees-desktop"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-15",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group series-trees-desktop): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 10 decided albums, 10 release groups and 2 series of five (tests/e2e/helpers/seriesTreeFixture.js seedSeriesTreeSeries), removed in finally (removeSeriesTreeSeries)",
+          "derived: the Series tree projection (migration 0398) evaluates the marked albums on GET /series-tree"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none: the phone gallery view and source filters are not changed"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": [
+          "the Series tree projection pass queued by GET /series-tree"
+        ]
+      },
+      "ownedResources": [
+        "Series Tree Performance release groups, series, links and decisions"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeSeriesTreeSeries deletes every seeded row and checks none is left",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/seriesTreeFixture.js removeSeriesTreeSeries"
+      },
+      "integrity": "each tree click shows its view and leaves only that entry marked; another tree over it marks nothing (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds MusicBrainz decisions and series that the Series tree projection derives from"
+      },
+      "evidence": [
+        "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+        "tests/e2e/helpers/seriesTreeFixture.js",
+        "music_app/static/js/runtime/bootstrap-gallery-event-handlers.js"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the projection rows the Series tree pass writes are not traced statement by statement here",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Series Tree Performance <n>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_series",
+            "key": {
+              "name": "Series Tree Performance Series <nnn>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_group_series",
+            "key": {
+              "release_group_mbid": "<seeded release groups>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "album_key": "<first 10 undecided albums>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+    "case": "FTC-SERIES-NAV-004 on a desktop the collapsed side bar marks the tree of the page on screen, not a tree only opened",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "series-rail-desktop",
+    "databaseScenarios": [
+      "series:owned-two-series-of-five"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "collapsed-rail-marks-page-on-screen",
+      "tree-marks-only-view-on-screen"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:series-rail-desktop"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-15",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group series-trees-desktop): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 10 decided albums, 10 release groups and 2 series of five (tests/e2e/helpers/seriesTreeFixture.js seedSeriesTreeSeries), removed in finally (removeSeriesTreeSeries)",
+          "derived: the Series tree projection (migration 0398) evaluates the marked albums on GET /series-tree"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none: the phone gallery view and source filters are not changed"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": [
+          "the Series tree projection pass queued by GET /series-tree"
+        ]
+      },
+      "ownedResources": [
+        "Series Tree Performance release groups, series, links and decisions"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeSeriesTreeSeries deletes every seeded row and checks none is left",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/seriesTreeFixture.js removeSeriesTreeSeries"
+      },
+      "integrity": "each tree click shows its view and leaves only that entry marked; another tree over it marks nothing (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds MusicBrainz decisions and series that the Series tree projection derives from"
+      },
+      "evidence": [
+        "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+        "tests/e2e/helpers/seriesTreeFixture.js",
+        "music_app/static/js/runtime/bootstrap-gallery-event-handlers.js"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the projection rows the Series tree pass writes are not traced statement by statement here",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Series Tree Performance <n>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_series",
+            "key": {
+              "name": "Series Tree Performance Series <nnn>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_group_series",
+            "key": {
+              "release_group_mbid": "<seeded release groups>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "album_key": "<first 10 undecided albums>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/galleryHeaderLayout.functional.spec.js",
+    "case": "FTC-GALLERY-HDR-001 on a desktop artist and series headers keep one name line, the count under it and no Family button on a series",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "gallery-header-desktop",
+    "databaseScenarios": [
+      "series:owned-two-series-of-five-one-long-name"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-header-one-name-line",
+      "gallery-header-sub-line-under-name",
+      "gallery-header-actions-beside-sub-line",
+      "series-header-no-artist-family"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:gallery-header-desktop"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-15",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group series-trees-desktop): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 10 decided albums, 10 release groups and 2 series of five, the second with a long name (tests/e2e/helpers/seriesTreeFixture.js seedSeriesTreeSeries), removed in finally (removeSeriesTreeSeries)",
+          "derived: the Series tree projection (migration 0398) evaluates the marked albums on GET /series-tree"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none: the phone gallery view and source filters are not changed"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": [
+          "the Series tree projection pass queued by GET /series-tree"
+        ]
+      },
+      "ownedResources": [
+        "Series Tree Performance release groups, series, links and decisions"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeSeriesTreeSeries deletes every seeded row and checks none is left",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/seriesTreeFixture.js removeSeriesTreeSeries"
+      },
+      "integrity": "each tree click shows its view and leaves only that entry marked; another tree over it marks nothing (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds MusicBrainz decisions and series that the Series tree projection derives from"
+      },
+      "evidence": [
+        "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+        "tests/e2e/helpers/seriesTreeFixture.js",
+        "music_app/static/js/runtime/bootstrap-gallery-event-handlers.js"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the projection rows the Series tree pass writes are not traced statement by statement here",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Series Tree Performance <n>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_series",
+            "key": {
+              "name": "Series Tree Performance Series <nnn>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_group_series",
+            "key": {
+              "release_group_mbid": "<seeded release groups>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "album_key": "<first 10 undecided albums>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/galleryHeaderLayout.functional.spec.js",
+    "case": "FTC-GALLERY-HDR-002 on a phone artist and series headers keep one name line, move the actions beside the count when long and show no Family button on a series",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "gallery-header-phone",
+    "databaseScenarios": [
+      "series:owned-two-series-of-five-one-long-name"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-header-one-name-line",
+      "gallery-header-sub-line-under-name",
+      "gallery-header-actions-beside-sub-line",
+      "series-header-no-artist-family"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:gallery-header-phone"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-15",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group series-trees-desktop): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 10 decided albums, 10 release groups and 2 series of five, the second with a long name (tests/e2e/helpers/seriesTreeFixture.js seedSeriesTreeSeries), removed in finally (removeSeriesTreeSeries)",
+          "derived: the Series tree projection (migration 0398) evaluates the marked albums on GET /series-tree"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none: the phone gallery view and source filters are not changed"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": [
+          "the Series tree projection pass queued by GET /series-tree"
+        ]
+      },
+      "ownedResources": [
+        "Series Tree Performance release groups, series, links and decisions"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeSeriesTreeSeries deletes every seeded row and checks none is left",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/seriesTreeFixture.js removeSeriesTreeSeries"
+      },
+      "integrity": "each tree click shows its view and leaves only that entry marked; another tree over it marks nothing (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds MusicBrainz decisions and series that the Series tree projection derives from"
+      },
+      "evidence": [
+        "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+        "tests/e2e/helpers/seriesTreeFixture.js",
+        "music_app/static/js/runtime/bootstrap-gallery-event-handlers.js"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the projection rows the Series tree pass writes are not traced statement by statement here",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Series Tree Performance <n>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_series",
+            "key": {
+              "name": "Series Tree Performance Series <nnn>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_group_series",
+            "key": {
+              "release_group_mbid": "<seeded release groups>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "album_key": "<first 10 undecided albums>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/alertLabelChange.spec.js",
+    "case": "AlertLabel change: old value, arrow and new-value pill share one center line (desktop)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "alert-label-change-one-center-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/alertLabelChange.spec.js",
+    "case": "AlertLabel change: old value, arrow and new-value pill share one center line (mobile)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "alert-label-change-one-center-line-mobile"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/alertLabelChange.spec.js",
+    "case": "AlertLabel change escapes both values",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "alert-label-change-escapes-values"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/alertLabelChange.spec.js",
+    "case": "AlertLabel change: a long new value stays within two lines and clear of the actions (desktop)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "alert-label-change-long-value-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/alertLabelChange.spec.js",
+    "case": "AlertLabel change: a long new value stays within two lines and clear of the actions (mobile)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "alert-label-change-long-value-two-lines-mobile"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryCardCreditLinks.spec.js",
+    "case": "desktop card credits are text links: plain at rest, underline and pointer on hover",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-card-credit-text-links"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryCardCreditLinks.spec.js",
+    "case": "phone card credits are plain text",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-card-credit-plain-text-phone"
     ],
     "ownerApproval": "approved"
   }

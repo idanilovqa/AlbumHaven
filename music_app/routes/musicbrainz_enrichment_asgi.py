@@ -552,7 +552,16 @@ async def list_lookups(request: Request):
         "batches": [_fields(row, _BATCH_FIELDS) for row in result.get("batches") or ()],
         # False while no lookup can be queued (the enrichment service is not running): the menus offer none.
         "queue_available": result.get("queue_available") is not False,
+        # The Edits Queue's Write to files run shares the MusicBrainz notification cards.
+        "write_run": _write_run(request),
     }
+
+
+def _write_run(request: Request):
+    from music_app.routes.musicbrainz_corrections_writer_asgi import corrections_writer
+
+    writer = corrections_writer(request.app)
+    return writer.progress() if writer is not None else None
 
 
 @lookup_router.get("/target")

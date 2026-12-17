@@ -1,4 +1,4 @@
-"""The contribution flags' reason check (0410, 0413, 0415): every reason keeps its own row (owner, 2026-12-15).
+"""The contribution flags' reason check (0410, 0413, 0415): every reason keeps its own row.
 
 Migrations may apply in any order, so each one that sets the check sets the same ten reasons, and whichever
 applies last leaves all ten accepted."""

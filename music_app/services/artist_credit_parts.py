@@ -1,4 +1,4 @@
-"""An artist credit's parts as every credit reader takes them (owner, 2026-12-15).
+"""An artist credit's parts as every credit reader takes them.
 
 A credit naming the same artist twice ("Fixture Duo > Fixture Duo", one MusicBrainz artist or one
 Discogs artist on both parts) is malformed source data. Readers take it collapsed: the repeat goes,

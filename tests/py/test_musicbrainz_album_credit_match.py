@@ -128,7 +128,7 @@ def _processor(repository, client):
     ("Amberline & Cedar Quay", {"canonical_name": "Amberline & Cedar Quay"}, True),
     # A name inside the other: the album stage already proved each release is this artist's.
     ("Amberline", {"canonical_name": "Amberline Ensemble"}, True),
-    # Owner, 2026-12-14: a credit unrelated to the local name never makes an artist's match.
+    # A credit unrelated to the local name never makes an artist's match.
     ("Amberline", {"canonical_name": "Ambreline Ensemble"}, False),
 ])
 def test_a_local_collaboration_is_never_matched_to_one_participant(local_name, artist, promoted):
@@ -243,7 +243,7 @@ def test_a_failed_album_job_matches_nothing():
 
 
 @pytest.mark.parametrize(("artist", "status"), [
-    # Owner, 2026-12-14: credited under the local artist's own name, the match is the matcher's alone.
+    # Credited under the local artist's own name, the match is the matcher's alone.
     ({"canonical_name": "Amberline"}, "auto"),
     ({"canonical_name": "AMBERLINE!"}, "auto"),
     ({"canonical_name": "Amberlijn", "aliases": [{"name": "Amberline"}]}, "auto"),
@@ -287,7 +287,7 @@ def test_an_unconfirmed_match_credited_under_the_artists_own_name_leaves_review(
 @pytest.mark.parametrize("local_name", ["Soundtrack", "OST", "Original Soundtrack", "Various", "VA",
                                         "Unknown", "Саундтрек", "Сборник"])
 def test_a_generic_artist_name_is_corrected_album_by_album_and_never_matched_as_an_artist(local_name):
-    """Owner, 2026-12-14: a generic tag stands for many artists; each album keeps its own release's
+    """A generic tag stands for many artists; each album keeps its own release's
     credit (Edits Queue, per album) and the tag's artist is never matched library-wide."""
     repository = Repository((None, [_album(1, AMBERLINE), _album(2, AMBERLINE)]), local_name=local_name)
     client = Client({"classification": "matched", "artist": {"mbid": AMBER, "canonical_name": local_name}})
@@ -302,7 +302,7 @@ def test_a_band_whose_name_holds_a_generic_word_is_an_artist(local_name):
 
 
 @pytest.mark.parametrize(("albums", "promoted"), [
-    # Owner, 2026-12-14: one song (one title, one length) proves no artist.
+    # One song (one title, one length) proves no artist.
     ([_album(1, AMBERLINE, songs=1)], False),
     ([_album(1, AMBERLINE, songs=1), _album(2, AMBERLINE, songs=1)], False),
     ([_album(1, AMBERLINE, songs=0)], False),
@@ -325,7 +325,7 @@ QUAY = (OTHER, "Cedar Quay")
                                         "Amberline, Cedar Quay", "Amberline feat. Cedar Quay", "Amberline with Cedar Quay",
                                         "Amberline vs. Cedar Quay", "Amberline; Cedar Quay", "Cedar Quay & AMBERLINE"])
 def test_a_collaboration_its_albums_credit_part_by_part_is_settled_as_that_credit(local_name):
-    """Owner, 2026-12-14: every credited artist is a part of the local name and every part is credited."""
+    """Every credited artist is a part of the local name and every part is credited."""
     from music_app.services.musicbrainz_album_credit_match import collaboration_credit
 
     settled = collaboration_credit(local_name, None, [_album(1, AMBERLINE, QUAY), _album(2, QUAY, AMBERLINE)])
@@ -402,7 +402,7 @@ ADA, BEN = "00000000-0000-4000-8000-0000000000b1", "00000000-0000-4000-8000-0000
 
 
 @pytest.mark.parametrize(("local_name", "parts"), [
-    # Owner, 2026-12-14: a part may be a credited artist's surname...
+    # A part may be a credited artist's surname...
     ("North & South", [(ADA, "Ada North"), (BEN, "Ben South")]),
     ("North and Ben South", [(ADA, "Ada North"), (BEN, "Ben South")]),
     # ...the surname of its sort name...
@@ -445,7 +445,7 @@ def test_two_parts_with_one_name_settle_two_credited_artists_of_that_name():
 
 @pytest.mark.parametrize(("seconds", "reason"), [(599, "one_song"), (601, None)])
 def test_a_long_single_track_album_is_more_than_one_song(seconds, reason):
-    """Orchestrator, 2026-12-14: one track over ten minutes is an album, not a single song."""
+    """One track over ten minutes is an album, not a single song."""
     from music_app.services.musicbrainz_album_credit_match import collaboration_credit
 
     album = {**_album(1, AMBERLINE, QUAY, songs=1), "longest_track_seconds": seconds}

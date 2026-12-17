@@ -41,7 +41,16 @@ class Repository:
         return {"auto_submit_bulks": True, "changed_at": NOW - timedelta(minutes=30)}
 
     def kinds(self, *, section):
-        return [{"kind": "case", "albums": 1, "rows": 2}], 9
+        return [{"kind": "case", "albums": 1, "rows": 2}], 4
+
+    def album_rows(self, *, album_key):
+        # Each row carries the library's Data Corrections setting, read in the same statement.
+        return [{**ROW, "album_key": album_key, "kind": "case", "mode": "auto" if "auto" in album_key else "review",
+                 "state": "applied", "writes_automatic": album_key.endswith("tags")}]
+
+    def kind_pages(self, **kwargs):
+        self.pages = kwargs
+        return {kind: {"albums": [{"album_key": "lumor", "rows": []}], "more": False} for kind in kwargs["kinds"]}
 
     def decide(self, **kwargs):
         self.decisions.append(kwargs)
@@ -88,12 +97,27 @@ def test_automatic_rows_are_only_undone_and_there_is_no_other_action(action, sec
 def test_the_edits_queue_names_its_next_run_and_what_write_to_files_writes():
     service = MusicBrainzCorrectionService(Repository(), now=lambda: NOW)
 
+    repository = service._repository
     assert service.edits_queue(section="applied") == {"section": "applied", "kinds": [
-        {"kind": "case", "albums": 1, "rows": 2}], "write_count": 9,
-        "settings": {"auto_submit_bulks": True, "next_run_at": NOW + timedelta(minutes=30)}}
+        {"kind": "case", "albums": 1, "rows": 2}], "write_count": 4,
+        "settings": {"auto_submit_bulks": True, "next_run_at": NOW + timedelta(minutes=30)},
+        "pages": {"case": {"albums": [{"album_key": "lumor", "rows": []}], "more": False}}}
+    assert repository.pages == {"section": "applied", "kinds": ["case"], "after": None, "limit": 50, "rows": 50}, \
+        "a first page ends at about 50 rows"
+    assert service.edits_queue(section="applied", collapsed=frozenset({"case"}))["pages"] == {}
     with pytest.raises(ValueError):
         service.edits_queue(section="everything")
     assert service.submit_due_bulk_corrections() == 0
+
+
+def test_an_albums_automatic_changes_say_whether_the_library_writes_them():
+    # Display only lists automatic changes; Write in tags queues them for Write to files and the hourly run.
+    service = MusicBrainzCorrectionService(Repository(), now=lambda: NOW)
+
+    assert service.get_correction(album_key="auto-display")["writes_automatic"] is False
+    assert service.get_correction(album_key="auto-tags")["writes_automatic"] is True
+    assert "writes_automatic" not in service.get_correction(album_key="waiting"), \
+        "an album with no automatic change names no setting"
 
 
 def test_tag_edits_refresh_stored_corrections_in_the_background(monkeypatch):
@@ -350,7 +374,7 @@ def test_a_correctly_credited_album_is_never_offered_the_artists_main_name(credi
 
 
 def test_an_album_tagged_with_the_main_name_shows_the_credited_one_without_a_tag_change():
-    # Owner, 2026-12-14: the credited form is shown on the album; the tag keeps the main name, so
+    # The credited form is shown on the album; the tag keeps the main name, so
     # the artist's albums stay together in the gallery.
     assert _album_artist_rows("Fixture Folk Band", ("Fixture Duo", "Fixture Folk Band", "")) == []
 
@@ -426,7 +450,7 @@ def test_a_year_row_is_labelled_as_the_album_year():
 
 
 def test_a_track_order_row_is_named_by_its_song_title_alone():
-    # Owner T1: the numbers have their own columns, so the Tag cell names the song only.
+    # The numbers have their own columns, so the Tag cell names the song only.
     from music_app.services.musicbrainz_corrections import label_rows
 
     rows = label_rows([

@@ -67,9 +67,9 @@ def _client(*, part_tracks=SECOND, included=True, searchable=False, calls=None):
             group = query["release-group"][0]
             if group == PART_GROUP:
                 return {"releases": [{"id": PART, "date": "2015", "status": "Official",
-                                      "media": [{"track-count": len(part_tracks)}]}]}, OK
+                                      "media": [_medium(1, None, part_tracks)]}]}, OK
             return {"releases": [{"id": DOUBLE, "date": "2014", "status": "Official",
-                                  "media": [{"track-count": 3}, {"track-count": 4}]}]}, OK
+                                  "media": [_medium(1, "Sky Path", FIRST), _medium(2, "Dark Rooms", SECOND)]}]}, OK
         if parsed.path.endswith(f"/release/{PART}"):
             return {"id": PART, "title": "Vela Project: Dark Rooms", "date": "2015",
                     "release-group": {"id": PART_GROUP}, "artist-credit": _credit(PROJECT),

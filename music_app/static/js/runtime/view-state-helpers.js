@@ -113,6 +113,13 @@ function resolveViewSeries(view = {}) {
   return view.query || view.selected_artist ? '' : String(view.selected_series || '').trim();
 }
 
+// Whether the gallery shown is All artists: the albums surface with no search, artist or series of its own. The
+// Artists tree marks its All artists row only then, never as a default for another tree's view.
+function isAllArtistsViewShown(view = {}) {
+  return resolveViewSurface(view) === 'albums' && !resolveViewSeries(view)
+    && Boolean(view.all_artists_active || (!String(view.query || '').trim() && !String(view.selected_artist || '').trim()));
+}
+
 function buildUrl(view) {
   const params = new URLSearchParams();
   const resolvedSurface = resolveViewSurface(view);

@@ -840,6 +840,20 @@ test('reusable GalleryBar, switch, panel, divider, and artist heading render acc
   const artistHeading = buildFamilyArtistHeaderHtml({ artist: 'Flying Colors', albumCount: 4 });
   assert.match(artistHeading, /class="artist-name"[^>]*>Flying Colors</);
   assert.match(artistHeading, /Flying Colors[\s\S]*4 albums/);
+  // An artist matched under another name reads its MusicBrainz name on its section header, as on the Gallery bar;
+  // the header still scrolls to and opens information for the tagged artist.
+  const matched = buildFamilyArtistHeaderHtml({ artist: 'Flyng Colors', infoArtist: 'Flyng Colors', albumCount: 4,
+    artistMusicBrainz: { credited_as: 'Flyng Colors', canonical_name: 'Flying Colors' } });
+  assert.match(matched, /<h2 class="artist-name">Flying Colors<\/h2>/);
+  assert.match(matched, /data-scroll-artist="Flyng Colors"/);
+  assert.match(matched, /data-artist="Flyng Colors"/);
+});
+
+test('virtual gallery section headers pass each group\'s MusicBrainz match to the header', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'virtual-artist-grid.js'), 'utf8');
+  const calls = source.match(/buildFamilyArtistHeaderHtml\(\{[^}]*\}/gu) || [];
+  assert.ok(calls.length >= 2);
+  for (const call of calls) assert.match(call, /artistMusicBrainz: \w+\.artist_musicbrainz/u);
 });
 
 test('current GalleryBar owner keeps desktop and mobile metadata to two lines without running under the controls', () => {
@@ -934,6 +948,42 @@ test('artist GalleryBar moves controls down before allowing the name to ellipsiz
   context.syncGalleryBarNameFit(bar, { textContent: 'A very long artist name', scrollWidth: 260, clientWidth: 100 });
   assert.equal(classes.has('is-controls-below'), true);
   assert.equal(classes.has('is-name-wrapping'), false, 'artist names never create a third metadata row');
+});
+
+test('a series header fits like an artist header: one name line, controls below when it is long', () => {
+  for (const innerWidth of [390, 1440]) {
+    const classes = new Set();
+    const context = loadRuntime({ window: { innerWidth } });
+    const bar = {
+      dataset: { galleryContextKind: 'series' },
+      classList: { add: value => classes.add(value), remove: value => classes.delete(value) },
+      querySelector: selector => ({ '[data-gallery-context-summary]': { textContent: '2 albums' } }[selector] || null),
+    };
+    const name = { textContent: 'Synthetic Series Of A Thousand Albums You Should Hear', scrollWidth: 420, clientWidth: 200 };
+    context.syncGalleryBarNameFit(bar, name);
+    assert.equal(classes.has('is-controls-below'), true, `${innerWidth}: a long series name moves the controls below`);
+    assert.equal(classes.has('is-name-wrapping'), false, `${innerWidth}: a series name never wraps`);
+    name.textContent = 'Short';
+    name.scrollWidth = 60;
+    context.syncGalleryBarNameFit(bar, name);
+    assert.equal(classes.has('is-controls-below'), false, `${innerWidth}: a short series name keeps the controls on its line`);
+  }
+});
+
+test('a series header puts its album count on the sub-line on every width', () => {
+  const context = loadRuntime({ window: { innerWidth: 390 } });
+  for (const mobile of [true, false]) {
+    const content = context.resolveSeriesGalleryBarContent({ series: { name: 'Synthetic Series', type_label: 'List' }, albumCount: 2, mobile });
+    assert.equal(content.inlineTotal, '', `${mobile ? 'phone' : 'desktop'}: no total on the name line`);
+    assert.match(content.metadataHtml || content.summary, /2 albums/u, `${mobile ? 'phone' : 'desktop'}: the count is the sub-line`);
+  }
+});
+
+test('a hidden header action stays hidden on a phone (the Artist Family button on a series page)', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'mobile-layout.css'), 'utf8');
+  const phone = css.slice(css.indexOf('.gallery-bar :is(.action-button, .gallery-action-button, .gallery-info-button) { display: inline-grid'));
+  assert.match(phone.slice(0, 400), /\.gallery-bar \.gallery-action-button\[hidden\] \{ display: none; \}/u,
+    'the phone button rule\'s display must not draw a hidden action');
 });
 
 test('a hidden artist GalleryBar keeps its fitted rows for the frame it is shown again', () => {

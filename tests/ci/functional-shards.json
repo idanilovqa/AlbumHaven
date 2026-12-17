@@ -539,6 +539,46 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+              "case": "FTC-SERIES-NAV-002 on a phone each tree tap opens its view, closes the tree and marks only that entry",
+              "area": "series",
+              "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+              "case": "FTC-SERIES-NAV-003 on a desktop a tree marks only the entry for the view on screen",
+              "area": "series",
+              "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+              "case": "FTC-SERIES-NAV-004 on a desktop the collapsed side bar marks the tree of the page on screen, not a tree only opened",
+              "area": "series",
+              "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/galleryHeaderLayout.functional.spec.js",
+              "case": "FTC-GALLERY-HDR-001 on a desktop artist and series headers keep one name line, the count under it and no Family button on a series",
+              "area": "series",
+              "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/galleryHeaderLayout.functional.spec.js",
+              "case": "FTC-GALLERY-HDR-002 on a phone artist and series headers keep one name line, move the actions beside the count when long and show no Family button on a series",
+              "area": "series",
+              "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/instantReturnCopyOff.spec.js",
               "case": "FTC-IAR-W28 with ALBUM_HAVEN_APP_COPY=off the next visit still loads the library, deletes the copy on the device and its worker, and a new tab offline shows the browser's connection error, never the library",
               "area": "gallery-search",
@@ -2476,6 +2516,14 @@
               "project": "functional",
               "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
               "case": "FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-family search narrow, alphabetical, and selected through full-tree restoration",
+              "area": "gallery-search",
+              "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/selectableText.functional.spec.js",
+              "case": "FTC-TEXT-SELECT-001 gallery cards, Album Details and Loose Tracks rows highlight and copy their text while clicks, holds and row drags still work",
               "area": "gallery-search",
               "suite": "gallery-search-visual"
             }

@@ -397,12 +397,12 @@ align-items: center;
 gap: 8px;
 margin-top: 0;
 }
-/* The card's genre line, last in the card: the pill keeps its own width and never pushes the text above it. */
+/* The card's genre line, last in the card and pinned to its bottom: its pill list fits itself and never pushes the
+   text above it; the card's row gap is the only space above it. */
 .gallery-card__genre {
 display: flex;
 min-width: 0;
-overflow: hidden;
-margin-top: 6px;
+margin-top: auto;
 }
 .album-footer-line {
 margin-top: 6px;

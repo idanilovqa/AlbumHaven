@@ -1,0 +1,224 @@
+// Genre pill lists (cards, Album Details): compact whole pills on one line, at most four, then a "…" pill that
+// opens the rest over the surface without moving or growing anything; phone cards line their genres up.
+const path = require('node:path');
+const { test, expect } = require('@playwright/test');
+
+const staticRoot = path.join(path.resolve(__dirname, '../..'), 'music_app/static');
+const GENRES = ['electronic', 'art pop', 'house', 'dance-pop', 'experimental', 'pop', 'alternative dance', 'diva house',
+  'downtempo', 'electro', 'leftfield', 'tribal house', 'deep house', 'idm', 'rock', 'synth-pop', 'trip hop'];
+
+async function mount(page, { width, height = 900, phone = false }) {
+  await page.setViewportSize({ width, height });
+  const url = 'http://metadata-pill-list.test/';
+  await page.route(url, (route) => route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+    <html data-appearance-mode="dark" data-appearance-palette="solid-black" data-library-source-icons="true">
+    <body style="margin:20px;--panel:#141414;--text:#eee;--muted:#999;--border:#333;background:#000"><main id="host"></main></body></html>` }));
+  await page.goto(url);
+  const css = ['runtime/alert-components.css', 'runtime/non-album-and-player.css', 'runtime/album-artbox-and-gallery-card.css',
+    'gallery-main.css', 'button-component.css', 'appearance-backgrounds.css', 'runtime/album-details-components.css'];
+  if (phone) css.push('mobile-layout.css');
+  for (const file of css) await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
+  await page.addScriptTag({ content: `window.escapeHtml = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"}[c]));
+    window.usesMobilePageLayout = () => ${phone};` });
+  for (const file of ['alert-components.js', 'album-artbox.js', 'gallery-main-components.js', 'gallery-card-component.js']) {
+    await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
+  }
+  // The app's document click handler owns this delegation (bootstrap-gallery-event-handlers.js).
+  await page.evaluate(() => document.addEventListener('click', (event) => {
+    const more = event.target.closest('[data-metadata-pill-more]');
+    if (more) toggleMetadataPillPopover(more);
+  }));
+}
+
+async function mountCards(page, cards, { columns, cardWidth, align = 'stretch' }) {
+  await page.evaluate(({ cards, columns, cardWidth, align }) => {
+    const cardHtml = (config) => buildGalleryCardHtml({ trackCount: 11, lengthDisplay: '46m 10s',
+      artboxHtml: '<span class="album-artbox album-artbox--ready" style="display:block;aspect-ratio:1"></span>', ...config });
+    host.style.cssText = `display:grid;grid-template-columns:repeat(${columns}, ${cardWidth}px);gap:12px;align-items:${align}`;
+    host.innerHTML = cards.map(({ rating, ...config }) => cardHtml({ ...config, ratingHtml: rating ? buildGalleryRatingHtml({ value: rating }) : '' })).join('');
+    // Natural heights, as the virtual grid measures a card before giving its row one height.
+    if (align === 'start') host.querySelectorAll('section.album-card').forEach((card) => { card.style.height = 'auto'; });
+    fitMetadataPillLists(host);
+  }, { cards, columns, cardWidth, align });
+}
+
+const box = (locator) => locator.evaluate((node) => { const r = node.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom }; });
+
+test('a card shows whole compact genre pills on one line, at most four, then "…", with no extra gap above them', async ({ page }) => {
+  await mount(page, { width: 1440 });
+  await mountCards(page, [
+    { title: 'Debut', artist: 'Avlen', year: '1993', genres: GENRES },
+    { title: 'Utopia', artist: 'Avlen', year: '2017', genres: ['art pop', 'electronic'] },
+    { title: 'Vespertine', artist: 'Avlen', year: '2001' },
+  ], { columns: 3, cardWidth: 252, align: 'start' });
+  const [debut, utopia, plain] = [0, 1, 2].map((index) => page.locator('section.album-card').nth(index));
+  const shown = debut.locator('.ui-metadata-pill--genre:visible');
+  const count = await shown.count();
+  expect(count).toBeGreaterThanOrEqual(3);
+  expect(count).toBeLessThanOrEqual(4);
+  const more = debut.getByRole('button', { name: 'Show all 17 genres' });
+  await expect(more).toBeVisible();
+  const list = await box(debut.locator('.ui-metadata-pill-list'));
+  for (const pill of [...await shown.all(), more]) {
+    const b = await box(pill);
+    expect(Math.abs(b.y + b.h / 2 - (list.y + list.h / 2))).toBeLessThanOrEqual(1);
+    expect(b.right).toBeLessThanOrEqual(list.right + 0.5);
+    expect(await pill.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    expect(b.h).toBeLessThanOrEqual(15);
+  }
+  await expect(utopia.locator('.ui-metadata-pill--genre:visible')).toHaveText(['art pop', 'electronic']);
+  await expect(utopia.locator('[data-metadata-pill-more]')).toBeHidden();
+  // At its own height, only the card's row gap stands above the genre line, which is one compact pill high: the
+  // genres add that line and nothing more.
+  const chips = await box(debut.locator('.chip-row'));
+  const line = await box(debut.locator('.gallery-card__genre'));
+  const rowGap = await debut.locator('.gallery-card-info').evaluate((node) => parseFloat(getComputedStyle(node).rowGap));
+  expect(Math.abs(line.y - chips.bottom - rowGap)).toBeLessThanOrEqual(0.5);
+  expect(line.h).toBeLessThanOrEqual(15);
+  const infoHeight = async (card) => (await box(card.locator('.gallery-card-info'))).h;
+  expect(Math.abs(await infoHeight(debut) - await infoHeight(plain) - (rowGap + line.h))).toBeLessThanOrEqual(0.5);
+});
+
+test('cards in a row line their genre lines up at the bottom, a taller card beside them or not', async ({ page }) => {
+  await mount(page, { width: 1440 });
+  await mountCards(page, [
+    { title: 'Debut', artist: 'Avlen', year: '1993', genres: GENRES, rating: 4 },
+    { title: 'Post', artist: 'Avlen', year: '1995', genres: GENRES.slice(0, 3), sourceCategories: ['hoard'] },
+  ], { columns: 2, cardWidth: 252 });
+  const lines = page.locator('.gallery-card__genre');
+  const [first, second] = [await box(lines.nth(0)), await box(lines.nth(1))];
+  expect(Math.abs(first.y - second.y)).toBeLessThanOrEqual(0.5);
+});
+
+test('"…" opens the rest over the card in its own colour, and no card moves or grows', async ({ page }) => {
+  await mount(page, { width: 1440 });
+  await mountCards(page, [
+    { title: 'Debut', artist: 'Avlen', year: '1993', genres: GENRES },
+    { title: 'Post', artist: 'Avlen', year: '1995', genres: GENRES.slice(0, 6) },
+  ], { columns: 2, cardWidth: 252 });
+  const cards = page.locator('section.album-card');
+  const before = await Promise.all([0, 1].map((index) => box(cards.nth(index))));
+  const debut = cards.nth(0);
+  const shownCount = await debut.locator('.ui-metadata-pill-list > .ui-metadata-pill--genre:visible').count();
+  const more = debut.getByRole('button', { name: 'Show all 17 genres' });
+  await more.click();
+  const popover = debut.locator('.ui-metadata-pill-popover');
+  await expect(popover).toBeVisible();
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+  await expect(popover.locator('.ui-metadata-pill--genre')).toHaveText(GENRES.slice(shownCount));
+  expect(await Promise.all([0, 1].map((index) => box(cards.nth(index))))).toEqual(before);
+  const [cardBox, popoverBox] = [await box(debut), await box(popover)];
+  expect(popoverBox.x).toBeGreaterThanOrEqual(cardBox.x);
+  expect(popoverBox.right).toBeLessThanOrEqual(cardBox.right);
+  expect(popoverBox.y).toBeGreaterThanOrEqual(cardBox.y);
+  expect(popoverBox.bottom).toBeLessThanOrEqual((await box(more)).y);
+  expect(await popover.evaluate((node) => getComputedStyle(node).backgroundColor))
+    .toBe(await debut.evaluate((node) => getComputedStyle(node).backgroundColor));
+  await more.click();
+  await expect(popover).toHaveCount(0);
+  await expect(more).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('the Album Details header keeps its genres on one line; "…" opens the rest below without moving it', async ({ page }) => {
+  await mount(page, { width: 1440 });
+  await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime/album-details-components.js') });
+  await page.evaluate((genres) => {
+    host.style.cssText = 'width:820px;background:var(--panel)';
+    host.innerHTML = `${buildAlbumDetailsHeaderHtml({ layout: 'classic_bar', artist: 'Avlen', album: 'Medulla', year: '2004', releaseType: 'Album', genres })}<p id="below">Tracks</p>`;
+    fitMetadataPillLists(host);
+  }, GENRES.slice(0, 11));
+  const header = page.locator('.album-details-header');
+  const list = page.locator('.album-details-header__genres');
+  const middles = await list.locator('> .ui-metadata-pill:visible').evaluateAll((pills) => pills.map((pill) => {
+    const r = pill.getBoundingClientRect(); return r.top + r.height / 2; }));
+  expect(middles.length).toBeGreaterThanOrEqual(4);
+  expect(Math.max(...middles) - Math.min(...middles)).toBeLessThanOrEqual(1);
+  expect(await list.locator('.ui-metadata-pill--genre:visible').count()).toBe(4);
+  const [headerBefore, belowBefore] = [await box(header), await box(page.locator('#below'))];
+  await page.getByRole('button', { name: 'Show all 11 genres' }).click();
+  const popover = list.locator('.ui-metadata-pill-popover');
+  await expect(popover.locator('.ui-metadata-pill--genre')).toHaveCount(7);
+  expect((await box(popover)).y).toBeGreaterThan((await box(list)).bottom);
+  expect(await box(header)).toEqual(headerBefore);
+  expect(await box(page.locator('#below'))).toEqual(belowBefore);
+});
+
+test('the "…" pill keeps its own colours on hover in a palette', async ({ page }) => {
+  await mount(page, { width: 1440 });
+  await page.evaluate((genres) => {
+    host.innerHTML = `<div style="width:400px">${buildMetadataPillListHtml(genres, { side: 'below' })}</div>`;
+    fitMetadataPillLists(host);
+  }, GENRES.slice(0, 8));
+  const more = page.locator('[data-metadata-pill-more]');
+  const rest = await more.evaluate((node) => getComputedStyle(node).backgroundColor);
+  await more.hover();
+  await expect.poll(() => more.evaluate((node) => getComputedStyle(node).backgroundColor)).toBe(rest);
+});
+
+test('phone cards line their genre rows up whether or not a card has a source icon, a little below the icon', async ({ page }) => {
+  await mount(page, { width: 390, height: 844, phone: true });
+  await mountCards(page, [
+    { title: 'Debut', artist: 'Avlen', year: '1993', genres: GENRES, rating: 4 },
+    { title: 'Post', artist: 'Avlen', year: '1995', genres: GENRES.slice(0, 14), sourceCategories: ['hoard'] },
+    { title: 'Homogenic', artist: 'Avlen', year: '1997', genres: ['electronic'], sourceCategories: ['hoard'] },
+  ], { columns: 3, cardWidth: 112 });
+  const cards = page.locator('section.album-card');
+  const tops = await Promise.all([0, 1, 2].map(async (index) => (await box(cards.nth(index).locator('.gallery-card__genre'))).y));
+  expect(new Set(tops).size).toBe(1);
+  const source = await box(cards.nth(1).locator('.gallery-card__source-actions--details'));
+  expect(tops[1] - source.bottom).toBeGreaterThanOrEqual(8);
+  // Whole pills only: none is cut, and each list ends inside its card.
+  for (const pill of await page.locator('.ui-metadata-pill-list > .ui-metadata-pill:visible').all()) {
+    expect(await pill.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  }
+  await expect(cards.nth(0).getByRole('button', { name: 'Show all 17 genres' })).toBeVisible();
+  await page.screenshot({ path: 'test-results/metadata-pill-list-phone-cards.png' });
+});
+
+test('on a phone card taller than its card, "…" keeps the rest inside the card and lets it scroll to the last genre', async ({ page }) => {
+  await mount(page, { width: 390, height: 844, phone: true });
+  await mountCards(page, [
+    { title: 'Debut', artist: 'Avlen', year: '1993', genres: GENRES, rating: 4 },
+    { title: 'Post', artist: 'Avlen', year: '1995', genres: GENRES.slice(0, 3), sourceCategories: ['hoard'] },
+  ], { columns: 3, cardWidth: 112 });
+  const debut = page.locator('section.album-card').nth(0);
+  await debut.getByRole('button', { name: 'Show all 17 genres' }).click();
+  const popover = debut.locator('.ui-metadata-pill-popover');
+  await expect(popover).toBeVisible();
+  const [card, open] = [await box(debut), await box(popover)];
+  expect(open.y).toBeGreaterThanOrEqual(card.y);
+  expect(open.bottom).toBeLessThanOrEqual(card.bottom);
+  // Every genre not on the line is in the popover, and the last one can be scrolled into view inside the card.
+  const shown = Number(await debut.locator('[data-metadata-pill-list]').getAttribute('data-metadata-pill-shown'));
+  await expect(popover.locator('.ui-metadata-pill')).toHaveCount(GENRES.length - shown);
+  const last = popover.locator('.ui-metadata-pill').last();
+  await last.scrollIntoViewIfNeeded();
+  const lastBox = await box(last);
+  expect(lastBox.y).toBeGreaterThanOrEqual(card.y);
+  expect(lastBox.bottom).toBeLessThanOrEqual(card.bottom);
+});
+
+test('a genre wider than its card ellipsizes inside its pill, and "…" lists its full name', async ({ page }) => {
+  const LONG = 'atmospheric black metal and post-black metal';
+  await mount(page, { width: 390, height: 844, phone: true });
+  await mountCards(page, [
+    { title: 'Only One', artist: 'Avlen', year: '2010', genres: [LONG] },
+    { title: 'Long First', artist: 'Avlen', year: '2012', genres: [LONG, 'black metal', 'folk'] },
+  ], { columns: 2, cardWidth: 170, align: 'start' });
+  for (const [index, rest] of [[0, [LONG]], [1, [LONG, 'black metal', 'folk']]]) {
+    const card = page.locator('section.album-card').nth(index);
+    const list = card.locator('.ui-metadata-pill-list');
+    const first = list.locator('> .ui-metadata-pill--genre').first();
+    const more = list.locator('[data-metadata-pill-more]');
+    await expect(first).toBeVisible();
+    await expect(more).toBeVisible();
+    const [listBox, firstBox, moreBox] = [await box(list), await box(first), await box(more)];
+    // Whole pill borders inside the line: the name is cut by an ellipsis, never by the card's edge.
+    expect(firstBox.right).toBeLessThanOrEqual(moreBox.x);
+    expect(moreBox.right).toBeLessThanOrEqual(listBox.right + 0.5);
+    expect(await first.evaluate((node) => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis')).toBe(true);
+    await more.click();
+    await expect(list.locator('.ui-metadata-pill-popover .ui-metadata-pill--genre')).toHaveText(rest);
+    await more.click();
+  }
+});

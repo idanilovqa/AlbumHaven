@@ -6356,6 +6356,28 @@
       }
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#dismissMusicBrainzWriteRun",
+      "action": "fetch requests installed by dismissMusicBrainzWriteRun",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#dismissMusicBrainzWriteRun:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/write/*/dismiss"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#loadEditsQueueKindPage",
       "action": "readEditsQueueJson requests installed by loadEditsQueueKindPage",
       "entrypoints": [
@@ -6445,44 +6467,26 @@
       }
     },
     {
-      "id": "js:runtime/musicbrainz-corrections.js#observeEditsQueueMore",
-      "action": "IntersectionObserver observers installed by observeEditsQueueMore",
+      "id": "js:runtime/musicbrainz-corrections.js#pollEditsQueueWriteRun",
+      "action": "fetch requests installed by pollEditsQueueWriteRun",
       "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-corrections.js#observeEditsQueueMore:observer:IntersectionObserver"
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#pollEditsQueueWriteRun:request:fetch"
       ],
       "owners": [
         "music_app/static/js/runtime/musicbrainz-corrections.js"
       ],
       "rules": [
-        "BI-09"
+        "BI-03",
+        "BI-13"
       ],
-      "workClass": "page",
-      "proof": "contract",
+      "workClass": "constant",
+      "proof": "static",
       "requestOwnership": {
         "allowed": [
-          "/api/musicbrainz/corrections/edits/*"
+          "/api/musicbrainz/corrections/write"
         ],
-        "forbidden": [
-          "/view-data",
-          "/home-data",
-          "/album-details"
-        ]
-      },
-      "cardinalities": {
-        "small": 51,
-        "production": 500
-      },
-      "growth": {
-        "metric": "requests",
-        "largeMinusSmallMax": 0
-      },
-      "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-corrections.test.js",
-      "performanceTargets": [],
-      "budgets": {
-        "requests": 1
-      },
-      "testIdentity": "request capture: the end of a kind scrolling into view reads only its next page, once",
-      "rollback": "Reverting the observer returns the Edits Queue to its Show more button."
+        "forbidden": []
+      }
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#readEditsQueueJson",
@@ -6524,7 +6528,7 @@
       "budgets": {
         "requests": 3
       },
-      "testIdentity": "request capture: the Edits Queue reads only its queue endpoints, one first page per kind",
+      "testIdentity": "request capture: the Edits Queue opens in one read of its queue endpoint, with the first page of each open kind",
       "rollback": "Test-only request-capture contract; the Edits Queue is unchanged. Reverting returns this entry to an unresolved dynamic target, which the guard rejects."
     },
     {
@@ -6548,6 +6552,56 @@
         ],
         "forbidden": []
       }
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#renderUtilityEditsQueue",
+      "action": "Opening or collapsing an Edits Queue kind: an opened kind not yet read reads its first page, once",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#renderUtilityEditsQueue:event:toggle"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#scheduleEditsQueueWritePoll",
+      "action": "While Write to files runs, poll its progress every 2 s: one read, one timer, the button repainted",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#scheduleEditsQueueWritePoll:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 500
+      },
+      "budgets": {
+        "requests": 1,
+        "timers": 1,
+        "renderCommits": 1,
+        "domMutations": 1,
+        "domQueries": 1,
+        "markupBytes": 600
+      },
+      "growth": {
+        "metric": "markupBytes",
+        "largeMinusSmallMax": 8
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-corrections.test.js",
+      "testIdentity": "bounded interaction: a poll while files are written reads the run once, keeps one timer and repaints only the button, however many rows are listed",
+      "performanceTargets": [],
+      "rollback": "Remove the progress poll (scheduleEditsQueueWritePoll and pollEditsQueueWriteRun) and this entry; the button and card then update when the Edits Queue or the notification panel reloads. No server data change."
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#sendEditsQueueChange",
@@ -6610,6 +6664,28 @@
       "requestOwnership": {
         "allowed": [
           "/api/musicbrainz/corrections/settings"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#startEditsQueueWrite",
+      "action": "sendEditsQueueChange requests installed by startEditsQueueWrite",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#startEditsQueueWrite:request:sendEditsQueueChange"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/write"
         ],
         "forbidden": []
       }
@@ -14792,7 +14868,7 @@
       },
       "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_album_at_production_library_size",
       "testIdentity": "test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_album_at_production_library_size",
-      "rollback": "Revert fix(covers) newest accepted cover save wins (0322) and fix(covers) shared-folder user choice, with their contract. Budgets sql_statements 21 and returned_rows 11: owner 2026-12-08: one keyed same-picture check per save."
+      "rollback": "Revert fix(covers) newest accepted cover save wins (0322) and fix(covers) shared-folder user choice, with their contract. Budgets sql_statements 21 and returned_rows 11: one keyed same-picture check per save."
     },
     {
       "id": "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_additional_artwork_remove",
@@ -15664,6 +15740,22 @@
       "rollback": "Revert the bounded data-correction commits together with migration 0392."
     },
     {
+      "id": "py:routes/musicbrainz_corrections_asgi.py#dismiss_write_run",
+      "action": "Serve POST /write/{run_id}/dismiss",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_corrections_asgi.py#dismiss_write_run:route:POST /write/{run_id}/dismiss"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_corrections_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/musicbrainz_corrections_asgi.py#get_album_correction",
       "action": "Serve GET ",
       "entrypoints": [
@@ -15681,7 +15773,7 @@
     },
     {
       "id": "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue",
-      "action": "Serve GET /edits",
+      "action": "Serve GET /edits: the kinds' stored totals and each open kind's first page (at most 50 albums, about 50 rows) in one read",
       "entrypoints": [
         "py:music_app/routes/musicbrainz_corrections_asgi.py#get_edits_queue:route:GET /edits"
       ],
@@ -15699,9 +15791,9 @@
         "production": 15000
       },
       "budgets": {
-        "pool_leases": 2,
-        "sql_statements": 4,
-        "candidate_rows": 0
+        "pool_leases": 3,
+        "sql_statements": 6,
+        "candidate_rows": 600
       },
       "growth": {
         "metric": "candidate_rows",
@@ -15744,6 +15836,22 @@
       "rollback": "Revert the bounded data-correction commits together with migration 0260's readers."
     },
     {
+      "id": "py:routes/musicbrainz_corrections_asgi.py#get_write_run",
+      "action": "Serve GET /write",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_corrections_asgi.py#get_write_run:route:GET /write"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_corrections_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/musicbrainz_corrections_asgi.py#list_correction_albums",
       "action": "Serve GET /albums",
       "entrypoints": [
@@ -15780,6 +15888,22 @@
       "action": "Serve PUT /settings",
       "entrypoints": [
         "py:music_app/routes/musicbrainz_corrections_asgi.py#save_correction_settings:route:PUT /settings"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_corrections_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/musicbrainz_corrections_asgi.py#write_to_files",
+      "action": "Serve POST /write",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_corrections_asgi.py#write_to_files:route:POST /write"
       ],
       "owners": [
         "music_app/routes/musicbrainz_corrections_asgi.py"

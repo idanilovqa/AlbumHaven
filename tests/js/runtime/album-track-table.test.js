@@ -908,7 +908,7 @@ function velmoraTracks() {
   }));
 }
 
-// Owner 2026-12-13: a sub-section inside a disc is a shaded heading row in the one continuous
+// A sub-section inside a disc is a shaded heading row in the one continuous
 // table, like a named section, never a break that looks like another CD, and it has no length line.
 test('a sub-section is a shaded heading row inside the one continuous table, with no length line of its own', () => {
   const context = loadTrackTable();

@@ -24,7 +24,7 @@ const {
 } = require('../../scripts/ci/pack-functional-shards.cjs');
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 162],
+  ['gallery-search-visual', 163],
   ['cover-providers', 72],
   ['metadata-mutations', 65],
   ['playback-utilities', 121],

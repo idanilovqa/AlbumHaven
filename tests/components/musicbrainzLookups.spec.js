@@ -1,4 +1,4 @@
-// The owner's manual MusicBrainz lookups (Delivery 2, S5): approved mockups F1, G2, H1, H2.
+// The owner's manual MusicBrainz lookups (Delivery 2, S5).
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');

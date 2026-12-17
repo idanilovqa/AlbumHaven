@@ -28,6 +28,9 @@ ROUTES = [
     ("/api/musicbrainz/corrections/edits/{kind}", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/rows/{action}", "POST", "library.metadata_matches.review"),
     ("/api/musicbrainz/corrections/settings", "PUT", "library.metadata_matches.review"),
+    ("/api/musicbrainz/corrections/write", "POST", "library.files.edit_tags"),
+    ("/api/musicbrainz/corrections/write", "GET", "library.problems.read"),
+    ("/api/musicbrainz/corrections/write/{run_id}/dismiss", "POST", "library.files.edit_tags"),
     ("/api/musicbrainz/lookups/{request_id}", "DELETE", "catalogue.enrichment.request"),
 ]
 CORRECTION = {"field": "album_artist", "label": "Album artist", "disc_number": 0, "track_number": 0,
@@ -59,17 +62,24 @@ class Corrections:
             raise RuntimeError("database unavailable")
         return next((album for album in self.albums if album["album_key"] == album_key), None)
 
-    def edits_queue(self, *, section):
-        self.calls.append(("edits_queue", {"section": section}))
-        return {"kinds": [{"kind": "case", "albums": 1, "rows": 2, "private": "x"}], "write_count": 9,
-                "settings": {"auto_submit_bulks": True, "next_run_at": NOW.isoformat(), "changed_by": 7}}
+    def edits_queue(self, *, section, collapsed=frozenset()):
+        self.calls.append(("edits_queue", {"section": section, "collapsed": collapsed}))
+        kinds = [{"kind": "case", "albums": 1, "rows": 2, "private": "x"}, {"kind": "spacing", "albums": 3, "rows": 3}]
+        return {"kinds": kinds, "write_count": 9,
+                "settings": {"auto_submit_bulks": True, "next_run_at": NOW.isoformat(), "changed_by": 7},
+                "pages": {group["kind"]: self._page(None, 2) for group in kinds if group["kind"] not in collapsed}}
 
     def edits_queue_page(self, *, section, kind, after, limit):
         self.calls.append(("edits_queue_page", {"section": section, "kind": kind, "after": after, "limit": limit}))
+        return self._page(after, limit)
+
+    @staticmethod
+    def _page(after, limit):
         albums = [{**ALBUM, "album_key": f"album-{number}", "sort_title": "lumor ïvel", "track_count": 12,
                    "release_mbid": "00000000-0000-4000-8000-0000000000c2", "discogs_release_id": None,
                    "rows": [{**CORRECTION, "private": "x"}]} for number in range(3)]
-        return [album for album in albums if after is None or (album["sort_title"], album["album_key"]) > after][:limit]
+        following = [album for album in albums if after is None or (album["sort_title"], album["album_key"]) > after]
+        return {"albums": following[:limit], "more": len(following) > limit}
 
     def decide_rows(self, **kwargs):
         self.calls.append(("decide_rows", kwargs))
@@ -114,6 +124,9 @@ def test_routes_are_registered_with_the_musicbrainz_owner_capabilities():
     ("POST", "/api/musicbrainz/corrections/rows/undo", {"section": "applied", "all": True}),
     ("PUT", "/api/musicbrainz/corrections/settings", {"auto_submit_bulks": True}),
     ("DELETE", "/api/musicbrainz/lookups/9", None),
+    ("POST", "/api/musicbrainz/corrections/write", {"all": True}),
+    ("GET", "/api/musicbrainz/corrections/write", None),
+    ("POST", "/api/musicbrainz/corrections/write/r1/dismiss", None),
 ])
 def test_a_member_who_is_not_the_library_owner_is_refused_and_nothing_runs(method, path, body):
     corrections, lookups = Corrections(), Lookups()
@@ -198,18 +211,36 @@ def test_the_edits_queue_lists_kinds_and_pages_albums_without_private_fields():
                             f"/api/musicbrainz/corrections/edits/case?section=applied&after={after}&limit=1")
 
     assert status == 200
-    assert kinds["kinds"] == [{"kind": "case", "albums": 1, "rows": 2}] and kinds["write_count"] == 9
+    assert kinds["kinds"] == [{"kind": "case", "albums": 1, "rows": 2}, {"kind": "spacing", "albums": 3, "rows": 3}]
+    assert kinds["write_count"] == 9
     assert kinds["settings"] == {"auto_submit_bulks": True, "next_run_at": NOW.isoformat()}
     assert [album["album_key"] for album in page["albums"]] == ["album-1"]
     assert json.loads(page["next_after"]) == ["lumor ïvel", "album-1"]
     assert "sort_title" not in page["albums"][0]
-    # The Source column links the release; "all 12 tracks" needs the album's track count (owner, 2026-12-14).
+    # The Source column links the release; "all 12 tracks" needs the album's track count.
     assert {field: page["albums"][0][field] for field in ("release_mbid", "discogs_release_id", "track_count")} == {
         "release_mbid": "00000000-0000-4000-8000-0000000000c2", "discogs_release_id": None, "track_count": 12}
     for bad in ("nonsense", '["only one"]', '[1, 2]', '["a", "\\u0000"]'):
         assert request(app(), "GET", f"/api/musicbrainz/corrections/edits/case?after={quote(bad)}")[0] == 400
     assert "private" not in page["albums"][0]["rows"][0] and "track_title" in page["albums"][0]["rows"][0]
     assert request(app(), "GET", "/api/musicbrainz/corrections/edits?section=all")[0] == 400
+
+
+def test_one_read_opens_the_edits_queue_with_each_open_kinds_first_page_and_a_collapsed_kind_waits():
+    corrections = Corrections()
+
+    _status, queue = request(app(corrections=corrections), "GET",
+                             "/api/musicbrainz/corrections/edits?section=applied&collapsed=spacing")
+
+    assert corrections.calls == [("edits_queue", {"section": "applied", "collapsed": frozenset({"spacing"})})]
+    assert list(queue["pages"]) == ["case"], "a collapsed kind's page is read when it is opened"
+    page = queue["pages"]["case"]
+    assert [album["album_key"] for album in page["albums"]] == ["album-0", "album-1"]
+    assert json.loads(page["next_after"]) == ["lumor ïvel", "album-1"]
+    assert "private" not in page["albums"][0]["rows"][0] and "sort_title" not in page["albums"][0]
+    _status, every = request(app(corrections=Corrections()), "GET", "/api/musicbrainz/corrections/edits?section=applied")
+    assert list(every["pages"]) == ["case", "spacing"]
+    assert request(app(), "GET", f"/api/musicbrainz/corrections/edits?collapsed={'x' * 1025}")[0] == 400
 
 
 @pytest.mark.parametrize("body", [{}, {"auto_submit_bulks": "true"}, {"auto_submit_bulks": 1},

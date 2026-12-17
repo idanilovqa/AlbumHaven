@@ -1386,7 +1386,7 @@ function buildGalleryArtistExternalLinksHtml(artistMusicBrainz, artist) {
 
 // A local name whose albums belong to several MusicBrainz artists (Amarok) lists each
 // with its albums and its own MusicBrainz link.
-// A settled collaboration (owner 2026-12-14) lists each credited member, in credit order with
+// A settled collaboration lists each credited member, in credit order with
 // its join phrase, with its own MusicBrainz link.
 function buildGalleryArtistCollaborationHtml(members) {
   const items = members.map((member) => {
@@ -1562,7 +1562,7 @@ function openSeriesGallery(mbid) {
   openLinkedGallery({ tree: 'series', shown: (view) => resolveViewSeries(view) === mbid, request: { selected_series: mbid } });
 }
 
-// A credited artist's name (owner, 2026-12-15) opens that artist's gallery, in the Artists tree.
+// A credited artist's name opens that artist's gallery, in the Artists tree.
 function openArtistGallery(artist) {
   openLinkedGallery({ tree: 'artists',
     shown: (view) => !view.query && String(view.selected_artist || '') === artist,
@@ -1890,6 +1890,11 @@ function syncGalleryBarNameFit(bar, name) {
   bar.dataset.galleryNameFitKey = key;
   bar.classList.remove('is-name-wrapping');
   bar.classList.remove('is-controls-below');
+  // A series header is fitted as an artist header is: one name line, and the controls move below before it is cut.
+  if (contextKind === 'series') {
+    if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('is-controls-below');
+    return;
+  }
   if (contextKind === 'artist' || contextKind === 'single-artist') {
     if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('is-controls-below');
     const fittedLabels = '.gallery-bar__summary .gallery-bar__artist-genre, '

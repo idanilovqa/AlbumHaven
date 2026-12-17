@@ -1,5 +1,5 @@
-// MusicBrainz data corrections and the Edits Queue (Delivery 2, S4): approved mockups D1, D2, E2 and I1, and the
-// Edits Queue tables of round 4 (owner, 2026-12-13: desktop and phone, waiting and with a selection).
+// MusicBrainz data corrections and the Edits Queue (Delivery 2, S4), and the
+// Edits Queue tables (desktop and phone, waiting and with a selection).
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
@@ -56,6 +56,7 @@ async function mount(page, { width = 1440, height = 900, phone = false } = {}) {
     'music_app/static/js/runtime/player-track-source.js',
     'music_app/static/js/runtime/album-track-table.js',
     'music_app/static/js/runtime/utility-list-builders.js',
+    'music_app/static/js/runtime/problematic-files-virtual-list.js',
     'music_app/static/js/runtime/gallery-main-components.js',
     'music_app/static/js/runtime/album-details-components.js',
     'music_app/static/js/runtime/musicbrainz-corrections.js',
@@ -397,6 +398,112 @@ for (const phone of [false, true]) {
     await target.focus();
     const [focused, bar] = await Promise.all([target.boundingBox(), controls.boundingBox()]);
     expect(focused.y).toBeGreaterThanOrEqual(bar.y + bar.height);
+  });
+}
+
+// A long queue mounts only the rows near the screen, each kind in the shared virtualized list. A kind's next page
+// arrives into that kind alone: the rows on screen keep their place, and the rows it adds are filled in.
+for (const phone of [false, true]) {
+  test(`R27: long kinds mount only rows near the screen and keep their place as pages arrive${phone ? ' on a phone' : ''}`, async ({ page }) => {
+    await mount(page, phone ? { width: 390, height: 844, phone: true } : { width: 1440, height: 900 });
+    await page.evaluate((onPhone) => {
+      const modal = document.getElementById('utility-modal');
+      if (onPhone) {
+        const outlet = Object.assign(document.createElement('div'), { className: 'mobile-page-outlet' });
+        outlet.style.height = '780px';
+        modal.before(outlet);
+        outlet.append(modal);
+        window.usesMobilePageLayout = () => true;
+      } else {
+        document.querySelector('.utility-modal-dialog').style.height = '800px';
+        document.querySelector('.utility-modal-body').style.height = '100%';
+      }
+      const album = (kind, index) => ({ album_key: `${kind} ${index}`, album_title: `${kind} album ${index}`,
+        artist_name: 'Glass Orchard', rows: [{ field: 'title', disc_number: 1, track_number: 1, track_title: `song ${index}`,
+          current_value: `song ${index}`, proposed_value: `Song ${index}`, kind, state: 'applied' }] });
+      const first = (kind) => ({ albums: Array.from({ length: 50 }, (_, index) => album(kind, index)), next_after: '["x","49"]' });
+      const kinds = ['case', 'accents', 'spacing'];
+      window.pageReads = [];
+      window.fetch = async (url) => {
+        const kind = url.match(/edits\/(\w+)\?/)?.[1];
+        if (kind) window.pageReads.push(url);
+        const offset = 50 * (window.pageReads.filter((read) => read.includes(`/${kind}?`)).length - (url.includes('after=') ? 0 : 1));
+        const collapsed = decodeURIComponent(url.match(/collapsed=([^&]*)/)?.[1] || '').split(',');
+        // Each kind holds the 900 albums its count says, so its pages end.
+        const body = kind ? { albums: Array.from({ length: 50 }, (_, index) => album(kind, offset + index)),
+          next_after: offset + 50 < 900 ? '["x","y"]' : null }
+          : { kinds: kinds.map((name) => ({ kind: name, albums: 900, rows: 900 })), write_count: 0, settings: {},
+            pages: Object.fromEntries(kinds.filter((name) => !collapsed.includes(name)).map((name) => [name, first(name)])) };
+        return { ok: true, status: 200, json: async () => body };
+      };
+      // Spacing was collapsed before: its rows wait until it opens.
+      Object.assign(editsQueue, { tab: 'data-correction', section: 'applied', selected: new Set(),
+        collapsed: new Set(['applied:spacing']) });
+    }, phone);
+    await page.evaluate(() => loadUtilityEditsQueue(true));
+    const detail = page.locator('#utility-problematic-detail');
+    const mounted = () => detail.locator('[data-edits-queue-row]').count();
+    const scroller = () => detail.locator('.edits-queue-controls').evaluateHandle((node) => {
+      let parent = node.parentElement;
+      while (!/(auto|scroll)/.test(getComputedStyle(parent).overflowY)) parent = parent.parentElement;
+      return parent;
+    });
+
+    // The list's spacers hold each unmounted row's place at the mounted rows' height.
+    const strideOf = (kind) => page.evaluate((name) => {
+      const body = document.querySelector(`#edits-queue-applied-${name} .compact-data-table-body`);
+      const rows = [...body.querySelectorAll('[data-edits-queue-row]')];
+      const after = body.querySelector('[data-problematic-virtual-spacer="after"]').getBoundingClientRect().height;
+      const count = editsQueue.pages[`applied:${name}`].rows.length - Number(body.dataset.problematicVirtualEnd);
+      return { stride: rows[0].getBoundingClientRect().height, spacer: after / count };
+    }, kind);
+    const { stride, spacer } = await strideOf('case');
+    expect(Math.abs(spacer - stride)).toBeLessThan(0.5);
+    // At most a screen and its overscan per kind, however many rows each holds.
+    expect(await mounted(), 'only the rows near the screen').toBeLessThan(phone ? 45 : 70);
+    const reads = await page.evaluate(() => window.pageReads);
+    expect(reads.filter((url) => !url.includes('/case?')), 'the kinds below the screen or collapsed read nothing yet').toEqual([]);
+    expect(reads.length, 'the kind on screen reads a few screens ahead, not to its end').toBeLessThanOrEqual(3);
+
+    // Scroll into the first kind: the row at the top of the screen stays there while its next pages arrive.
+    const handle = await scroller();
+    const scrolled = await handle.evaluate((node, by) => { node.scrollTop += by; return node.scrollTop; }, stride * 60);
+    await expect.poll(() => page.evaluate(() => window.pageReads.length)).toBeGreaterThan(reads.length);
+    const top = await handle.evaluate((node) => node.getBoundingClientRect().top + 120);
+    const anchor = await page.evaluate((y) => {
+      const row = [...document.querySelectorAll('[data-edits-queue-row]')].find((item) => item.getBoundingClientRect().bottom > y);
+      return { id: row.getAttribute('data-edits-queue-row'), y: row.getBoundingClientRect().top };
+    }, top);
+    await page.evaluate(() => loadEditsQueueKindPage('case', { more: true }));
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const after = await page.evaluate((id) => document.querySelector(`[data-edits-queue-row="${CSS.escape(id)}"]`)?.getBoundingClientRect().top, anchor.id);
+    expect(after).toBeCloseTo(anchor.y, 0);
+
+    // Scrolling to the first kind's end mounts its last rows, filled in; the rows mounted stay bounded.
+    // Rows mounting as pages arrive never move the scroll, so a page read once does not lead to the next.
+    await page.waitForTimeout(300);
+    expect(await handle.evaluate((node) => node.scrollTop)).toBe(scrolled);
+    const settled = await page.evaluate(() => window.pageReads.length);
+    await handle.evaluate((node) => {
+      const table = document.getElementById('edits-queue-applied-case');
+      node.scrollTop += table.getBoundingClientRect().bottom - node.getBoundingClientRect().bottom;
+    });
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => window.pageReads.length) - settled, 'the end reads its next pages, a few').toBeLessThanOrEqual(4);
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const shown = page.locator('#edits-queue-applied-case [data-edits-queue-row]').last();
+    await expect(shown).toContainText(/case album \d+.*Song \d+/s);
+    expect(await mounted()).toBeLessThan(phone ? 45 : 90);
+
+    // The collapsed kind, opened, reads its first page once and mounts its rows at their own height.
+    const spacing = page.locator('[data-edits-queue-kind-group="spacing"] > summary');
+    await spacing.scrollIntoViewIfNeeded();
+    await spacing.click();
+    await expect(page.locator('#edits-queue-applied-spacing [data-edits-queue-row]').first()).toContainText(/spacing album 0.*Song 0/s);
+    expect((await page.evaluate(() => window.pageReads)).filter((url) => url.includes('/spacing?')))
+      .toEqual(['/api/musicbrainz/corrections/edits/spacing?section=applied&limit=50']);
+    const opened = await strideOf('spacing');
+    expect(Math.abs(opened.spacer - opened.stride)).toBeLessThan(0.5);
   });
 }
 

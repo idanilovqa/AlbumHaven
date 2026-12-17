@@ -34,6 +34,8 @@ const CASE_ID = 'FTC-UTIL-PROBLEMS-010';
 const READY_BUDGET = Object.freeze(performanceTimingBudget('problematic-files-focused.readyMs'));
 const READY_TARGET_MS = READY_BUDGET.targetMaximum;
 const READY_GRACE_MS = READY_BUDGET.graceMs;
+// The Edits Queue is usable (its kinds and their first changes on screen) within its own target, cold and warm.
+const EDITS_QUEUE_BUDGET = Object.freeze(performanceTimingBudget('problematic-files-focused.editsQueueUsableMs'));
 const SUMMARY_PATHNAME = '/utilities/problematic-files';
 const DETAIL_PATHNAME = '/utilities/problematic-files/detail';
 const PROBLEMATIC_PATHS = Object.freeze({ summaryPathname: SUMMARY_PATHNAME, detailPathname: DETAIL_PATHNAME });
@@ -827,7 +829,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     });
     const filterOutcome = evaluateTimingBudget(filterMs, READY_BUDGET);
 
-    // Settings → Edits Queue → Data Correction: the kinds, then page 1 of the largest kind.
+    // Settings → Edits Queue → Data Correction: one read brings the kinds with each open kind's first page.
     // Each MusicBrainz request's server time is kept as evidence for where the time goes.
     const editsQueueRequests = [];
     page.on('requestfinished', (request) => {
@@ -836,16 +838,23 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       const timing = request.timing();
       editsQueueRequests.push(`${pathname}${search} ${Math.round(timing.responseEnd - timing.requestStart)} ms`);
     });
-    let kindsVisibleMs = null;
-    const editsQueueMs = await stepLogger.step('Open Edits Queue until its first page of applied changes is visible', async () => {
+    const openEditsQueue = async (label) => stepLogger.step(label, async () => {
       const startedAt = Date.now();
       await utilityTabBarActions.openTab('edits-queue');
-      await utilityEditsQueueActions.waitForKind('case');
-      kindsVisibleMs = Date.now() - startedAt;
-      await utilityEditsQueueActions.openKindFirstPage('case');
+      await utilityEditsQueueActions.waitForUsable('case');
       return Date.now() - startedAt;
     });
-    const editsQueueOutcome = evaluateTimingBudget(editsQueueMs, READY_BUDGET);
+    const editsQueueMs = await openEditsQueue('Open the Edits Queue cold until its kinds and first changes are on screen');
+    const editsQueueOutcome = evaluateTimingBudget(editsQueueMs, EDITS_QUEUE_BUDGET);
+    const editsQueueReads = editsQueueRequests.filter((line) => line.startsWith('/api/musicbrainz/corrections/edits?'));
+    expect(editsQueueReads, 'the queue opens in one read').toHaveLength(1);
+    const filled = await stepLogger.step('Every open kind lists its first changes filled in, only near the screen mounted', async () => (
+      utilityEditsQueueActions.expectOpenKindsFilledIn({ maxMounted: 200 })
+    ));
+    await utilityTabBarActions.openTab('problematic-files');
+    const editsQueueWarmMs = await openEditsQueue('Open the Edits Queue again, warm, until its first changes are on screen');
+    const editsQueueWarmOutcome = evaluateTimingBudget(editsQueueWarmMs, EDITS_QUEUE_BUDGET);
+    await utilityEditsQueueActions.expectOpenKindsFilledIn({ maxMounted: 200 });
     expect(pageRequests.map((url) => new URL(url).searchParams.get('offset')), 'page 1 only').toEqual(['0']);
     expect(await utilityProblematicFilesActions.readErrorToastCount()).toBe(0);
     // The controls line stays at the top of the long list as it scrolls (after the timings).
@@ -879,9 +888,13 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       coldReadyMs: cold.readyMs,
       warmReadyMs: warm.readyMs,
       filterPageOneVisibleMs: filterMs,
-      editsQueueFirstPageMs: editsQueueMs,
-      editsQueueKindsVisibleMs: kindsVisibleMs,
+      editsQueueUsableColdMs: editsQueueMs,
+      editsQueueUsableWarmMs: editsQueueWarmMs,
+      editsQueueOpenKinds: filled.kinds,
+      editsQueueMountedRows: filled.mounted,
       editsQueueRequests,
+      editsQueueTargetMs: EDITS_QUEUE_BUDGET.targetMaximum,
+      editsQueueHardCeilingMs: EDITS_QUEUE_BUDGET.hardCeiling,
       storedCorrectionRows: seeded.rows,
       completeResponseBytes: completeBytes,
       completeResponseItems: complete.items.length,
@@ -894,13 +907,14 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       ['problematic-files-corrections-cold', 'Problematic Files ready, cold, with 10,800 corrections', cold.readyMs],
       ['problematic-files-corrections-warm', 'Problematic Files ready, warm, with 10,800 corrections', warm.readyMs],
       ['problematic-files-corrections-filter', 'Data Correction Needed page 1 visible', filterMs],
-      ['edits-queue-corrections-first-page', 'Edits Queue applied changes page 1 visible', editsQueueMs],
+      ['edits-queue-corrections-usable-cold', 'Edits Queue usable, cold: kinds and first changes on screen', editsQueueMs],
+      ['edits-queue-corrections-usable-warm', 'Edits Queue usable, warm: kinds and first changes on screen', editsQueueWarmMs],
     ]) {
       await problematicFilesFocusedLocalReport.recordTimingCheckpoint({ key, label, timingMs, details: metrics });
     }
     problematicFilesFocusedLocalReport.recordTextCheckpoint({
       key: 'edits-queue-corrections-requests',
-      label: `Edits Queue kinds visible in ${kindsVisibleMs} ms; MusicBrainz requests`,
+      label: `Edits Queue: ${filled.mounted} rows mounted across ${filled.kinds} open kinds; MusicBrainz requests`,
       valueText: editsQueueRequests.join('; '),
     });
     problematicFilesFocusedLocalReport.recordTextCheckpoint({
@@ -914,18 +928,20 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         selectedContract: READY_BUDGET.contractName,
         functionalChecksComplete: true,
         nonTimingChecksComplete: true,
-        expectedMetricIds: [READY_BUDGET.metricId],
-        results: [{
-          key: 'readyMs', metricId: READY_BUDGET.metricId, contractName: READY_BUDGET.contractName, units: 'ms',
-          actual: cold.readyMs, targetMaximum: READY_BUDGET.targetMaximum, graceMs: READY_BUDGET.graceMs,
-          hardCeiling: READY_BUDGET.hardCeiling, allowedMaximum: READY_BUDGET.hardCeiling,
-          performanceStatus: coldOutcome.status, passed: coldOutcome.passed,
-        }],
+        expectedMetricIds: [READY_BUDGET.metricId, EDITS_QUEUE_BUDGET.metricId],
+        results: [[READY_BUDGET, 'readyMs', cold.readyMs, coldOutcome], [EDITS_QUEUE_BUDGET, 'editsQueueUsableMs', editsQueueMs, editsQueueOutcome]]
+          .map(([budget, key, actual, outcome]) => ({
+            key, metricId: budget.metricId, contractName: budget.contractName, units: 'ms',
+            actual, targetMaximum: budget.targetMaximum, graceMs: budget.graceMs,
+            hardCeiling: budget.hardCeiling, allowedMaximum: budget.hardCeiling,
+            performanceStatus: outcome.status, passed: outcome.passed,
+          })),
       },
     });
     expectTimingBudgetOutcome(expect, coldOutcome, 'Problematic Files readiness, cold, with corrections');
     expectTimingBudgetOutcome(expect, warmOutcome, 'Problematic Files readiness, warm, with corrections');
     expectTimingBudgetOutcome(expect, filterOutcome, 'Data Correction Needed page 1 visible');
-    expectTimingBudgetOutcome(expect, editsQueueOutcome, 'Edits Queue applied changes page 1 visible');
+    expectTimingBudgetOutcome(expect, editsQueueOutcome, 'Edits Queue usable, cold');
+    expectTimingBudgetOutcome(expect, editsQueueWarmOutcome, 'Edits Queue usable, warm');
   });
 });

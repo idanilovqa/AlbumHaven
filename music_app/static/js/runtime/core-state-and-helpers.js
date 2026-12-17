@@ -586,7 +586,7 @@ function holdSearchPendingRail(searching) {
   }
 }
 
-// The Series mode's tree (approved mockup 2: the tree switches, the gallery stays).
+// The Series mode's tree (the tree switches, the gallery stays).
 function renderSeriesSidebar(el, view) {
   const html = buildSeriesSidebarHtml(view);
   if (el.dataset.sidebarStructureSignature !== html) {
@@ -646,20 +646,12 @@ function renderSidebar() {
     ? {
       ...v,
       selected_artist: pendingSidebarSelectedArtist,
+      // The pending tap leaves any series gallery, so the tree marks what was tapped at once.
+      selected_series: '',
       all_artists_active: Boolean(state.ui.pendingSidebarAllArtistsActive),
     }
     : v;
-  const effectiveSurface = typeof resolveViewSurface === 'function'
-    ? resolveViewSurface(effectiveView)
-    : String(effectiveView?.surface?.active || '').trim().toLowerCase();
-  const effectiveAllArtistsActive = Boolean(
-    !selectionSuppressed
-    && effectiveSurface === 'albums'
-    && (
-      effectiveView.all_artists_active
-      || (!String(effectiveView.query || '').trim() && !String(effectiveView.selected_artist || '').trim())
-    )
-  );
+  const effectiveAllArtistsActive = !selectionSuppressed && isAllArtistsViewShown(effectiveView);
   const scrollContainer = resolveSidebarScrollContainer(el);
   if (!el.albumHavenSidebarVirtualWindow && !effectiveAllArtistsActive) {
     // Keep the initial selection pending when startup has only a sidebar subset.

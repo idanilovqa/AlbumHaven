@@ -287,7 +287,7 @@ def test_a_series_view_lists_its_albums_chronologically_with_the_number_breaking
 
 
 def test_a_series_view_reads_only_its_own_series_by_key(monkeypatch):
-    """Owner 2026-12-14 ("Series albums in the gallery load longer"): one series' gallery reads that series'
+    """One series' gallery reads that series'
     memberships through the series indexes, never every series' albums and tracks to keep one."""
     from music_app.services import library_browse_postgres as browse_module
 

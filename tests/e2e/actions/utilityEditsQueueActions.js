@@ -16,6 +16,36 @@ export class UtilityEditsQueueActions {
       .waitFor({ state: 'visible', timeout: options.timeout || 60000 });
   }
 
+  // The queue is usable: its kinds are listed and the given kind shows its first change, filled in.
+  async waitForUsable(kind, options = {}) {
+    await expect(this.utilityEditsQueueTab.kindGroup(kind).locator('[data-edits-queue-row]').first())
+      .toContainText('→', { timeout: options.timeout || 60000 });
+  }
+
+  // Every open kind lists its rows filled in (artist, album, field and change), none still loading, and only the
+  // rows near the screen are mounted however many are listed.
+  async expectOpenKindsFilledIn({ maxMounted }) {
+    const kinds = await this.utilityEditsQueueTab.page.evaluate(() => (
+      [...document.querySelectorAll('[data-edits-queue-kind-group][open]')].map((group) => {
+        const rows = [...group.querySelectorAll('[data-edits-queue-row]')];
+        const cell = (row, column) => row.querySelector(`[data-cdt-column="${column}"]`)?.textContent.trim() || '';
+        return {
+          kind: group.getAttribute('data-edits-queue-kind-group'),
+          loading: /Loading…/.test(group.textContent),
+          mounted: rows.length,
+          empty: rows.filter((row) => !['artist', 'album', 'field', 'change'].every((column) => cell(row, column))).length,
+        };
+      })));
+    expect(kinds.length, 'the open kinds').toBeGreaterThan(0);
+    for (const { kind, loading, mounted, empty } of kinds) {
+      expect({ kind, loading, empty }, `${kind} rows are filled in`).toEqual({ kind, loading: false, empty: 0 });
+      expect(mounted, `${kind} mounts its first rows`).toBeGreaterThan(0);
+    }
+    const total = kinds.reduce((sum, { mounted }) => sum + mounted, 0);
+    expect(total, 'only the rows near the screen are mounted').toBeLessThanOrEqual(maxMounted);
+    return { kinds: kinds.length, mounted: total };
+  }
+
   // The MusicBrainz Look Up tab shows its list or its empty state, never the "unavailable" alert.
   async openLookUpTab() {
     const { tab, body } = this.utilityEditsQueueTab;

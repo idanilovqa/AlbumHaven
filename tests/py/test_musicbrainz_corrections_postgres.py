@@ -1296,3 +1296,30 @@ def test_write_to_files_reads_each_albums_applied_and_approved_rows_with_their_f
     assert (settings["auto_submit_bulks"], settings["changed_by_account_id"], settings["changed_by_owner"]) == (
         True, owner_id, True)
     assert settings["changed_at"] <= NOW + timedelta(seconds=1)
+
+
+def test_0421_marks_only_albums_with_an_approved_decision_once(monkeypatch):
+    # The approved rows' write group is stored by the background refresh: 0421 marks the albums holding an
+    # approval, never one with only an undone row or automatic rows, and a second run marks nothing more.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+    artist = {"album_key": "rel-cedar", "field": "artist", "disc_number": 1, "track_number": 2,
+              "current_value": "Amberline", "proposed_value": "Amberline & Guest Singer"}
+    service.decide_rows(action="approve", section="review", rows=[artist], actor_account_id=None)
+    harbor = [row for row in repository.album_rows(album_key="rel-harbor") if row["mode"] == "auto"][:1]
+    assert harbor, "rel-harbor holds an automatic row"
+    service.decide_rows(action="undo", section="applied", rows=[{field: harbor[0][field] for field in (
+        "album_key", "field", "disc_number", "track_number", "current_value", "proposed_value")}],
+        actor_account_id=None)
+
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0421_store_approved_musicbrainz_corrections_to_write.sql").read_text(encoding="utf-8")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(sql)
+        connection.execute(sql)
+        marked = [row["album_key"] for row in connection.execute(
+            "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+            " join library.local_albums albums on albums.id = marks.album_id")]
+    assert marked == ["rel-cedar"]

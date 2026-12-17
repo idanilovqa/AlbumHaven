@@ -14950,7 +14950,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/albumTrackCredits.spec.js",
-    "case": "FTC-ALBUM-TRACK-CREDITS-003 opens a credited artist's gallery from its name under the track title",
+    "case": "FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist's gallery from its name under the track title",
     "profile": "functional-core",
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -108840,6 +108840,234 @@
             "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
             "ops": [
               "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/genrePills.functional.spec.js",
+    "case": "FTC-GENRE-PILLS-001 on a desktop cards and Album Details show four compact genre pills, then \"…\" opening the rest over the page",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "genre-pills-desktop",
+    "databaseScenarios": [
+      "musicbrainz:owned-genre-pills-two-albums"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-compact-four-then-more",
+      "genre-pills-overlay-moves-nothing",
+      "genre-row-keeps-card-height",
+      "classed-tags-only-as-genres"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:genre-pills-desktop"
+    },
+    "ownerApproval": "pending",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-17",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group genre-pills-desktop): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 2 release groups, 2 album decisions and 2 reviewed tag classes (tests/e2e/helpers/genrePillsFixture.js seedGenrePillsFixture), removed in finally (removeGenrePillsFixture)"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none: no gallery view, source or appearance control is changed"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": []
+      },
+      "ownedResources": [
+        "Genre Pills Fixture release groups and decisions, and the genre pills fixture tag classes"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeGenrePillsFixture deletes every seeded row",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/genrePillsFixture.js removeGenrePillsFixture"
+      },
+      "integrity": "the cards and Album Details show the seeded genres as specified; nothing else is written (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds MusicBrainz release groups, decisions and tag classes the card genres derive from"
+      },
+      "evidence": [
+        "tests/e2e/specs/genrePills.functional.spec.js",
+        "tests/e2e/helpers/genrePillsFixture.js",
+        "music_app/services/library_browse_postgres.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the genre read is traced to _album_genre_sql only; the in-process gallery caches are not traced statement by statement",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Genre Pills Fixture <n>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/genrePillsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_group_mbid": "<seeded release groups>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/genrePillsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_tag_classes",
+            "key": {
+              "tag_normalized": "genre pills fixture <tag>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/genrePillsFixture.js; the release-group trigger may classify the third tag",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/genrePills.functional.spec.js",
+    "case": "FTC-GENRE-PILLS-002 on a phone genre rows line up a little below the line above, and Album Details shows genres only under the cover",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "genre-pills-phone",
+    "databaseScenarios": [
+      "musicbrainz:owned-genre-pills-two-albums"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-phone-rows-aligned",
+      "album-details-genres-under-cover-only"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:genre-pills-phone"
+    },
+    "ownerApproval": "pending",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-17",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group genre-pills-phone): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 2 release groups, 2 album decisions and 2 reviewed tag classes (tests/e2e/helpers/genrePillsFixture.js seedGenrePillsFixture), removed in finally (removeGenrePillsFixture)"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none: no gallery view, source or appearance control is changed"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": []
+      },
+      "ownedResources": [
+        "Genre Pills Fixture release groups and decisions, and the genre pills fixture tag classes"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeGenrePillsFixture deletes every seeded row",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/genrePillsFixture.js removeGenrePillsFixture"
+      },
+      "integrity": "the cards and Album Details show the seeded genres as specified; nothing else is written (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds MusicBrainz release groups, decisions and tag classes the card genres derive from"
+      },
+      "evidence": [
+        "tests/e2e/specs/genrePills.functional.spec.js",
+        "tests/e2e/helpers/genrePillsFixture.js",
+        "music_app/services/library_browse_postgres.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the genre read is traced to _album_genre_sql only; the in-process gallery caches are not traced statement by statement",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Genre Pills Fixture <n>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/genrePillsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_group_mbid": "<seeded release groups>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/genrePillsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_tag_classes",
+            "key": {
+              "tag_normalized": "genre pills fixture <tag>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/genrePillsFixture.js; the release-group trigger may classify the third tag",
+            "ops": [
+              "insert",
+              "update",
               "delete"
             ],
             "shared": false,

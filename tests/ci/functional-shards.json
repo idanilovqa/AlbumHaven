@@ -563,6 +563,22 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/genrePills.functional.spec.js",
+              "case": "FTC-GENRE-PILLS-001 on a desktop cards and Album Details show four compact genre pills, then \"…\" opening the rest over the page",
+              "area": "gallery",
+              "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/genrePills.functional.spec.js",
+              "case": "FTC-GENRE-PILLS-002 on a phone genre rows line up a little below the line above, and Album Details shows genres only under the cover",
+              "area": "gallery",
+              "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/galleryHeaderLayout.functional.spec.js",
               "case": "FTC-GALLERY-HDR-001 on a desktop artist and series headers keep one name line, the count under it and no Family button on a series",
               "area": "series",
@@ -3330,7 +3346,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/albumTrackCredits.spec.js",
-              "case": "FTC-ALBUM-TRACK-CREDITS-003 opens a credited artist's gallery from its name under the track title",
+              "case": "FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist's gallery from its name under the track title",
               "area": "album-details",
               "suite": "gallery-search-visual"
             },

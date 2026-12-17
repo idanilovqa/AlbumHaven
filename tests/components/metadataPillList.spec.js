@@ -44,7 +44,7 @@ async function mountCards(page, cards, { columns, cardWidth, align = 'stretch' }
 
 const box = (locator) => locator.evaluate((node) => { const r = node.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom }; });
 
-test('a card shows whole compact genre pills on one line, at most four, then "…", with no extra gap above them', async ({ page }) => {
+test('a card shows whole compact genre pills on its tracks line, at most four, then "…", keeping its height', async ({ page }) => {
   await mount(page, { width: 1440 });
   await mountCards(page, [
     { title: 'Debut', artist: 'Avlen', year: '1993', genres: GENRES },
@@ -54,7 +54,8 @@ test('a card shows whole compact genre pills on one line, at most four, then "�
   const [debut, utopia, plain] = [0, 1, 2].map((index) => page.locator('section.album-card').nth(index));
   const shown = debut.locator('.ui-metadata-pill--genre:visible');
   const count = await shown.count();
-  expect(count).toBeGreaterThanOrEqual(3);
+  // The tracks line leaves room for one or two whole pills beside the count and the length.
+  expect(count).toBeGreaterThanOrEqual(1);
   expect(count).toBeLessThanOrEqual(4);
   const more = debut.getByRole('button', { name: 'Show all 17 genres' });
   await expect(more).toBeVisible();
@@ -68,15 +69,16 @@ test('a card shows whole compact genre pills on one line, at most four, then "�
   }
   await expect(utopia.locator('.ui-metadata-pill--genre:visible')).toHaveText(['art pop', 'electronic']);
   await expect(utopia.locator('[data-metadata-pill-more]')).toBeHidden();
-  // At its own height, only the card's row gap stands above the genre line, which is one compact pill high: the
-  // genres add that line and nothing more.
-  const chips = await box(debut.locator('.chip-row'));
-  const line = await box(debut.locator('.gallery-card__genre'));
-  const rowGap = await debut.locator('.gallery-card-info').evaluate((node) => parseFloat(getComputedStyle(node).rowGap));
-  expect(Math.abs(line.y - chips.bottom - rowGap)).toBeLessThanOrEqual(0.5);
+  // U17: the genres sit on the tracks line, between the track count and the length, so the card keeps the height
+  // of a card without genres and nothing stands above them.
+  const [count_, length, line] = await Promise.all(['.track-count', '.album-length', '.gallery-card__genre']
+    .map((selector) => box(debut.locator(selector))));
+  expect(Math.abs(line.y + line.h / 2 - (count_.y + count_.h / 2))).toBeLessThanOrEqual(1);
+  expect(line.x).toBeGreaterThan(count_.right);
+  expect(line.right).toBeLessThan(length.x);
   expect(line.h).toBeLessThanOrEqual(15);
   const infoHeight = async (card) => (await box(card.locator('.gallery-card-info'))).h;
-  expect(Math.abs(await infoHeight(debut) - await infoHeight(plain) - (rowGap + line.h))).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(await infoHeight(debut) - await infoHeight(plain))).toBeLessThanOrEqual(0.5);
 });
 
 test('cards in a row line their genre lines up at the bottom, a taller card beside them or not', async ({ page }) => {
@@ -217,6 +219,8 @@ test('a genre wider than its card ellipsizes inside its pill, and "…" lists it
     expect(firstBox.right).toBeLessThanOrEqual(moreBox.x);
     expect(moreBox.right).toBeLessThanOrEqual(listBox.right + 0.5);
     expect(await first.evaluate((node) => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis')).toBe(true);
+    // An ellipsis draws only in a block container: a flex pill clips its name at the border with no "…".
+    expect(await first.evaluate((node) => getComputedStyle(node).display)).toBe('block');
     await more.click();
     await expect(list.locator('.ui-metadata-pill-popover .ui-metadata-pill--genre')).toHaveText(rest);
     await more.click();

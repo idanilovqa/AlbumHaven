@@ -384,6 +384,8 @@ color: var(--ui-metadata-pill-gold-ink);
 .ui-metadata-pill-list > .ui-metadata-pill { flex: none; }
 /* Shrinks only once fitted, so the fit reads every pill's own width. */
 .ui-metadata-pill-list[data-metadata-pill-shown] > .ui-metadata-pill:first-child { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* An ellipsis draws only in a block container; a flex pill would clip the name at its border with no "…". */
+.ui-metadata-pill-list[data-metadata-pill-truncated] > .ui-metadata-pill:first-child { display: block; }
 .ui-metadata-pill-list > .ui-metadata-pill[hidden] { display: none; }
 button.ui-metadata-pill--more { margin: 0; font-family: inherit; letter-spacing: .06em; cursor: pointer; }
 button.ui-metadata-pill--more:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }

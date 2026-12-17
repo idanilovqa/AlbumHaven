@@ -360,7 +360,7 @@ test('FTC-ALBUM-TRACK-CREDITS-002 shows each normalized album-header artist once
 
 // Owner, 2026-12-14 (mock6, approved 2026-12-15): each name on a track's credit line that has a gallery in the
 // library opens it; a name not in the library is plain text with a tooltip. The names look like the line's text.
-test('FTC-ALBUM-TRACK-CREDITS-003 opens a credited artist\'s gallery from its name under the track title', { tag: '@area:album-details' }, async ({
+test('FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist\'s gallery from its name under the track title', { tag: '@area:album-details' }, async ({
   galleryActions,
   page,
   searchToolbarActions,

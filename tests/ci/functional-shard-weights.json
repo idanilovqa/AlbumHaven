@@ -47,7 +47,7 @@
     "playwright.config.js | functional | albumTrackCredits.spec.js | FTC-ALBUM-DETAILS-017 orders missing track numbers by natural filename": 2.9,
     "playwright.config.js | functional | albumTrackCredits.spec.js | FTC-ALBUM-TRACK-CREDITS-001 shows clean titles and per-track credits on a Various Artists release": 4.3,
     "playwright.config.js | functional | albumTrackCredits.spec.js | FTC-ALBUM-TRACK-CREDITS-002 shows each normalized album-header artist once": 2.8,
-    "playwright.config.js | functional | albumTrackCredits.spec.js | FTC-ALBUM-TRACK-CREDITS-003 opens a credited artist's gallery from its name under the track title": 3.5,
+    "playwright.config.js | functional | albumTrackCredits.spec.js | FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist's gallery from its name under the track title": 3.5,
     "playwright.config.js | functional | albumTrackCredits.spec.js | FTC-PLAYER-012 reopens a Various Artists album from player artwork after playing a credited track": 4.4,
     "playwright.config.js | functional | anchoredDropdowns.functional.spec.js | FTC-ANCHOR-JOIN-001 every desktop dropdown joins its trigger in one square outline at 1440 px and DPR 1": 14.2,
     "playwright.config.js | functional | anchoredDropdowns.functional.spec.js | FTC-ANCHOR-JOIN-001 every desktop dropdown joins its trigger in one square outline at 1440 px and DPR 1.25": 18.1,

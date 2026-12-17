@@ -283,6 +283,24 @@ def test_freeze_takes_the_settled_ready_clone_as_the_started_image():
     assert 'alter database "album_haven_ci_f_1_img_started" with allow_connections false' in texts
 
 
+@pytest.mark.parametrize("variant", ["missing", "ready", "started"])
+def test_an_image_is_vacuumed_and_analyzed_before_it_is_cloned(variant):
+    # A TEMPLATE clone copies the source's dead rows but starts with empty statistics counters, so autovacuum
+    # never visits it: an image frozen right after the Full Rescan rewrote every row ran its cases' database
+    # work two to three times slower (P9-CI-033, run 49982287889).
+    server = _FakeServer(live={"library.local_albums": 2, "library.local_track_files": 3})
+    image.freeze_variant(
+        database_url=MIGRATOR_URL, cloner_url=CLONER_URL, key=KEY, variant=variant, guard_root=None,
+        connect=server.connect,
+    )
+    vacuum = next(i for i, (_, text) in enumerate(server.statements) if text.startswith("vacuum"))
+    clone = next(i for i, (_, text) in enumerate(server.statements) if f"_img_{variant}\" template" in text)
+    assert vacuum < clone
+    assert server.statements[vacuum] == (
+        MIGRATOR_URL, 'vacuum (analyze) "library"."local_albums", "library"."local_track_files"',
+    )
+
+
 def test_a_frozen_image_names_the_journal_rows_it_holds(capsys):
     class Connection:
         def execute(self, statement, *_args):

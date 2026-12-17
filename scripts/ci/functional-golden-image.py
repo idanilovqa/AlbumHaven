@@ -483,6 +483,12 @@ def freeze_variant(
         record_identity(connection, key=key, variant=variant)
         report_pending_journal(connection, variant)
         refuse_cold_image_caches(connection, variant)
+        # A TEMPLATE clone copies the dead rows but not the statistics counters autovacuum reads, so a clone is
+        # never vacuumed: freeze each image compact and analyzed (the started one follows a Full Rescan that
+        # rewrote every row; P9-CI-033).
+        connection.execute(sql.SQL("vacuum (analyze) {}").format(
+            sql.SQL(", ").join(sql.Identifier(*table) for table in application_tables(connection))
+        ))
         if guard_root is not None:
             # The settled start's probe explains, column by column, what a start changes in these two.
             fingerprint = write_guard.fingerprint(

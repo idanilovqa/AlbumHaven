@@ -2,7 +2,7 @@
 
 ## 0.12.149 - 2026-12-17
 
-- CI and tests only, no change to the app: the functional E2E golden image is now frozen after one Full Rescan through the app's own route, so a case that scans rewrites only what it changes on disk instead of re-identifying the whole seeded library first. The playback-cache preparation reads a file's folder from its private path, as the app's own readers do. No assertion, budget or timeout changed.
+- CI and tests only, no change to the app: the functional E2E golden image is now frozen after one Full Rescan through the app's own route, so a case that scans rewrites only what it changes on disk instead of re-identifying the whole seeded library first. The playback-cache preparation reads a file's folder from its private path, as the app's own readers do. Each image is vacuumed and analyzed before it is cloned: a clone copies the dead rows but not the counters autovacuum reads, so cases on an image frozen right after the Full Rescan ran their database work two to three times slower. No assertion, budget or timeout changed.
 
 ## 0.12.144 - 2026-12-16
 

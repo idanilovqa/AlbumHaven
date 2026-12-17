@@ -1,0 +1,67 @@
+"""Stored release decisions name the matcher version that made them, and the idle sweep queues
+the automatic decisions an older version made that the versions since can change. A change to
+the matcher's rules that leaves the version alone leaves those decisions stale. This test pins
+the rules' fingerprint to the version: when it fails, bump the version by adding it to
+``RELEASE_MATCHER_SCOPES`` with its scope (and say what changed in its comment), then record the
+new version and fingerprint here. Record a new fingerprint under the same version only for a
+change that cannot alter any decision, such as a rename."""
+from __future__ import annotations
+
+import ast
+import hashlib
+from pathlib import Path
+
+from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOPES, RELEASE_MATCHER_VERSION
+
+PINNED_VERSION = 8
+PINNED_FINGERPRINT = "40e5ee4cca5c3ba9c0c37ba6e411d037b5b388010e2a88aaaf3d31c10726acf7"
+
+# The modules whose rules decide a release; their docstrings and comments do not count.
+_MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",
+                    "musicbrainz_track_order", "musicbrainz_album_credit_match", "musicbrainz_leftovers",
+                    "tracklist_sections")
+_SERVICES = Path(__file__).resolve().parents[2] / "music_app" / "services"
+
+
+def _shape(node: object) -> object:
+    """An AST as nested tuples, docstrings and empty fields left out, so that one Python version's
+    new empty fields (type parameters) change nothing."""
+    if isinstance(node, list):
+        return tuple(_shape(item) for item in node
+                     if not (isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant)
+                             and isinstance(item.value.value, str)))
+    if not isinstance(node, ast.AST):
+        return node
+    fields = ((name, _shape(getattr(node, name, None))) for name in node._fields)
+    return (type(node).__name__, *((name, value) for name, value in fields if value not in (None, ())))
+
+
+def matcher_fingerprint() -> str:
+    digest = hashlib.sha256()
+    for module in _MATCHER_MODULES:
+        source = (_SERVICES / f"{module}.py").read_text(encoding="utf-8")
+        digest.update(repr(_shape(ast.parse(source))).encode("utf-8"))
+    return digest.hexdigest()
+
+
+def test_a_change_to_the_matcher_rules_bumps_its_version():
+    assert (RELEASE_MATCHER_VERSION, matcher_fingerprint()) == (PINNED_VERSION, PINNED_FINGERPRINT), (
+        "The release matcher's rules changed: add a version to RELEASE_MATCHER_SCOPES so the sweep makes its "
+        "decisions again, then record the version and fingerprint in this test.")
+
+
+def test_the_fingerprint_ignores_docstrings_and_comments():
+    plain = _shape(ast.parse("def rule(x):\n    return x + 1\n"))
+    documented = _shape(ast.parse('def rule(x):\n    """Adds one."""\n    # one more\n    return x + 1\n'))
+    changed = _shape(ast.parse("def rule(x):\n    return x + 2\n"))
+    assert plain == documented != changed
+
+
+def test_every_matcher_version_declares_what_its_sweep_re_checks():
+    """A bump without a scope would leave the sweep guessing: each version from the first declared
+    one names "all" or "uncertain" (everything but releases whose tracks pair in order)."""
+    first = min(RELEASE_MATCHER_SCOPES)
+    assert RELEASE_MATCHER_VERSION == max(RELEASE_MATCHER_SCOPES)
+    assert sorted(RELEASE_MATCHER_SCOPES) == list(range(first, RELEASE_MATCHER_VERSION + 1))
+    assert set(RELEASE_MATCHER_SCOPES.values()) <= {"all", "uncertain"}
+    assert RELEASE_MATCHER_SCOPES[first] == "all"

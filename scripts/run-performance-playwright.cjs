@@ -676,7 +676,7 @@ PERFORMANCE_TARGETS['notification-history'] = {
   },
 };
 
-// Owner 2026-12-14 ("Series speed"): the Series tree and a series gallery on the production-calibration library,
+// The Series tree and a series gallery on the production-calibration library,
 // with series the spec seeds into its own isolated copy and removes afterwards.
 PERFORMANCE_TARGETS['series-tree-navigation'] = {
   kind: 'synthetic',

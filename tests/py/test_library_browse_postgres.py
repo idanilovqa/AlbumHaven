@@ -21560,9 +21560,9 @@ def test_album_musicbrainz_artist_carries_known_discogs_artist_page() -> None:
 
         def execute(self, sql, params):
             self.sql = sql
-            return Rows([{"mbid": "0d2b2d0a-0000-4000-8000-000000000001", "canonical_name": "Dreamscape",
-                          "disambiguation": None, "discogs_artist_id": self.discogs_id,
-                          "tag_differs": False, "split": False}])
+            return Rows([{"artist": {"mbid": "0d2b2d0a-0000-4000-8000-000000000001", "canonical_name": "Dreamscape",
+                                     "disambiguation": None, "discogs_artist_id": self.discogs_id,
+                                     "tag_differs": False, "split": False}}])
 
     connection = Connection(12345)
     known = browse._album_musicbrainz_artist(connection, 7)

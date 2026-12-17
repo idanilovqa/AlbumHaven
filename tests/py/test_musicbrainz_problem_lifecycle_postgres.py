@@ -969,7 +969,7 @@ def _identities(connection, library_id):
 def test_a_split_artists_identities_store_their_country_and_a_recheck_without_one_keeps_it(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """Orchestrator 2026-11-17: the Polish Amarok had no country although MusicBrainz gives
+    """The Polish Amarok had no country although MusicBrainz gives
     PL, because the split path dropped the identities' country codes ("Amarok (Poland)")."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
     _library_id, artist_id = _seed_present_artist(setup_url, "amarok")

@@ -1,0 +1,55 @@
+"""Discogs-only albums: a Discogs release is compared on the same path as a
+MusicBrainz one, and every proposal names Discogs as its source."""
+from __future__ import annotations
+
+from music_app.services.discogs_correction_source import discogs_remote
+from music_app.services.musicbrainz_correction_kinds import compare_album
+
+RELEASE = {
+    "id": 4401, "title": "Fixture Harbour", "release_year": "1999",
+    "artists": [{"id": 11, "name": "Robin Example (2)", "anv": None, "join": "&"},
+                {"id": 12, "name": "Fixture Strings", "anv": "The Strings", "join": ""}],
+    "tracks": [
+        {"position": "1-1", "disc": 1, "title": "Sail Out", "length": 200000, "artists": [], "section": None},
+        {"position": "1-2", "disc": 1, "title": "Low Tide", "length": 180000,
+         "artists": [{"id": 13, "name": "Casey Sample", "anv": None, "join": ""}], "section": None},
+        {"position": "2-1", "disc": 2, "title": "Harbour Lights", "length": 240000, "artists": [], "section": None},
+    ],
+}
+
+
+def test_a_discogs_release_takes_the_comparers_own_shape():
+    remote = discogs_remote(RELEASE)
+
+    assert remote["source"] == "discogs"
+    assert remote["release_title"] == "Fixture Harbour"
+    # Discogs's "(2)" is no part of a name; its join phrases gain their spaces; a name variation is the credit.
+    assert remote["release_credit_parts"] == [
+        {"name": "Robin Example", "artist_name": "Robin Example", "join_phrase": " & ", "discogs_artist_id": 11},
+        {"name": "The Strings", "artist_name": "Fixture Strings", "join_phrase": "", "discogs_artist_id": 12}]
+    assert remote["release_credit"] == "Robin Example & The Strings"
+    assert [(medium["position"], [(track["position"], track["title"]) for track in medium["tracks"]])
+            for medium in remote["media"]] == [(1, [(1, "Sail Out"), (2, "Low Tide")]), (2, [(1, "Harbour Lights")])]
+    # A track credits its own artists, else the release's.
+    assert [part["name"] for part in remote["media"][0]["tracks"][1]["artist_credit"]] == ["Casey Sample"]
+    assert [part["name"] for part in remote["media"][0]["tracks"][0]["artist_credit"]] == ["Robin Example", "The Strings"]
+
+
+def test_a_discogs_comparison_proposes_like_musicbrainz_and_names_its_source():
+    album = {**discogs_remote(RELEASE), "title": "Fixture harbour", "artist_name": "Robin Example & The Strings",
+             "tracks": [{"disc_number": 1, "track_number": 1, "title": "sail out", "artist": "Robin Example & The Strings"},
+                        {"disc_number": 1, "track_number": 2, "title": "Low Tide", "artist": "Casey Sample"},
+                        {"disc_number": 2, "track_number": 1, "title": "Harbour Lights",
+                         "artist": "Robin Example & The Strings"}]}
+
+    result = compare_album(album)
+
+    assert [(row["field"], row["proposed_value"], row["mode"], row["source"]) for row in result["rows"]] == [
+        ("album", "Fixture Harbour", "auto", "discogs"), ("title", "Sail Out", "auto", "discogs")]
+
+
+def test_a_musicbrainz_comparison_names_musicbrainz():
+    album = {"title": "Album", "artist_name": "Band", "release_title": "ALBUM", "release_credit": "Band",
+             "media": [], "tracks": []}
+
+    assert {row["source"] for row in compare_album(album)["rows"]} == {"musicbrainz"}

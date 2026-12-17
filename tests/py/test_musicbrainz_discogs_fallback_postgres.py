@@ -176,7 +176,7 @@ def test_a_fallback_albums_sub_sections_are_stored_and_shown_after_the_musicbrai
     from music_app.services.library_browse_postgres import _album_release_pages
 
     setup_url, repository, ids, albums = _seed(monkeypatch)
-    sections = [{"disc_number": 1, "track_number": 1, "section": "Where Dead Angels Lie"}]
+    sections = [{"disc_number": 1, "track_number": 1, "section": "Where Pale Lanterns Sleep"}]
 
     def outcome(context):
         found = _found(context, hints=[])
@@ -199,3 +199,116 @@ def test_album_details_link_the_discogs_page_of_a_fallback_release(monkeypatch):
         assert _album_release_pages(connection, albums["crows"])[1] == [
             {"provider": "discogs", "url": "https://www.discogs.com/release/601"}]
         assert _album_release_pages(connection, albums["found"])[1] == []
+
+
+_PAIRED = {"disc_position": 2, "signals": ["track_count", "track_list"], "match_quality": "order_exact",
+           "track_pairing": [{"disc_number": 1, "track_number": 1, "release_disc": 2, "release_position": 1,
+                              "position": "2-1"}],
+           "extraartists": [{"id": 77, "name": "Ann Writer", "anv": None, "role": "Written-By", "tracks": None}],
+           "labels": [{"id": 31, "name": "Quiet Label", "catno": "QL 001"}], "released": "2010-03"}
+
+
+def _found_paired(context):
+    outcome = _found(context, hints=[])
+    outcome["albums"][0].update(_PAIRED)
+    return outcome
+
+
+def _stored(setup_url):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return connection.execute(
+            "select stored.disc_position, stored.signals, stored.match_quality, stored.track_pairing,"
+            " releases.details_version, releases.labels from library.local_album_discogs_releases stored"
+            " join integration.discogs_releases releases on releases.id = stored.discogs_release_id").fetchone()
+
+
+def test_a_fallback_album_keeps_its_whole_release_and_how_its_tracks_pair(monkeypatch):
+    setup_url, repository, _ids, _albums = _seed(monkeypatch)
+    _run(monkeypatch, repository, _found_paired).process_next(worker_id="w")
+    stored = _stored(setup_url)
+    assert (stored["disc_position"], stored["signals"], stored["match_quality"]) == (
+        2, ["track_count", "track_list"], "order_exact")
+    assert stored["track_pairing"] == _PAIRED["track_pairing"]
+    assert (stored["details_version"], stored["labels"]) == (1, _PAIRED["labels"])
+
+
+def _release_payload():
+    return {"title": "Kingdom", "year": 2010, "master_id": 501, "identifiers": [], "country": "Germany",
+            "artists": [{"id": 101, "name": "3 Crows", "anv": "", "join": ""}],
+            "labels": [{"id": 31, "name": "Quiet Label", "catno": "QL 001"}],
+            "tracklist": [{"position": "1", "type_": "track", "title": "Opening", "duration": "3:20"}]}
+
+
+def _before_details(setup_url):
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update integration.discogs_releases set details_version = 0")
+        connection.execute("update library.local_album_discogs_releases set disc_position = null,"
+                           " match_quality = null, track_pairing = '[]'")
+        connection.commit()
+
+
+def _mark(setup_url, artist_id):
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into ops.metadata_enrichment_jobs (library_id, local_artist_id, target_kind, job_kind, reason,"
+            " state, next_attempt_at, created_at, updated_at) select library_id, id, 'artist', 'discogs_fallback',"
+            " 'discogs_release_details', 'queued', %s, %s, %s from library.local_artists where id = %s",
+            (NOW, NOW, NOW, artist_id))
+        connection.commit()
+
+
+def test_a_fallback_release_found_before_its_details_is_fetched_again_by_its_id_alone(monkeypatch):
+    from music_app.services.discogs_metadata import DiscogsMetadataClient
+
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _run(monkeypatch, repository, _found_paired).process_next(worker_id="w")
+    _before_details(setup_url)
+    _mark(setup_url, ids["crows"])
+    calls = []
+    discogs = DiscogsMetadataClient(lambda path, params: calls.append(path) or _release_payload())
+
+    def never(*_args, **_options):
+        raise AssertionError("a current artist answer is not searched again")
+
+    processor = _run(monkeypatch, repository, never)
+    processor._discogs = discogs
+    assert processor.process_next(worker_id="w")["state"] == "succeeded"
+    assert calls == ["/releases/601"]
+    stored = _stored(setup_url)
+    assert (stored["details_version"], stored["match_quality"], stored["disc_position"]) == (1, "order_exact", None)
+    assert [pair["position"] for pair in stored["track_pairing"]] == ["1"]
+
+
+def test_releases_the_fallback_found_before_their_details_are_marked_once(monkeypatch):
+    from pathlib import Path
+
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _run(monkeypatch, repository, _found_paired).process_next(worker_id="w")
+    _before_details(setup_url)
+    [migration] = Path(__file__).resolve().parents[2].glob("migrations/postgres/0405_*.sql")
+    with isolatedPostgres._connect(setup_url) as connection:
+        for _run_twice in range(2):
+            connection.execute(migration.read_text(encoding="utf-8"))
+            connection.commit()
+        marked = connection.execute(
+            "select local_artist_id from ops.metadata_enrichment_jobs"
+            " where job_kind = 'discogs_fallback' and reason = 'discogs_release_details'").fetchall()
+    assert [row["local_artist_id"] for row in marked] == [ids["crows"]]
+
+
+def test_one_reader_gives_either_tables_discogs_match_in_one_shape(monkeypatch):
+    from music_app.services.discogs_album_matches_postgres import load_discogs_album_matches
+
+    setup_url, repository, _ids, _albums = _seed(monkeypatch)
+    _run(monkeypatch, repository, _found_paired).process_next(worker_id="w")
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
+        matches = load_discogs_album_matches(connection, library_id=library_id,
+                                             album_keys=["dg-crows-album", "dg-found-album"])
+    assert list(matches) == ["dg-crows-album"]
+    match = matches["dg-crows-album"]
+    assert (match["source"], match["discogs_release_id"], match["disc_position"], match["match_quality"]) == (
+        "fallback", 601, 2, "order_exact")
+    assert match["track_pairing"] == _PAIRED["track_pairing"]
+    assert (match["release"]["id"], match["release"]["title"], match["release"]["labels"]) == (
+        601, "Kingdom", _PAIRED["labels"])

@@ -1054,6 +1054,40 @@ def test_untagged_cue_image_takes_artist_album_date_and_genre_from_its_cue_sheet
     assert metadata["genre"] == "Rock"
 
 
+def test_a_wavpack_stream_wrapped_in_a_disc_image_has_its_duration(tmp_path):
+    # An ".iso.wv" rip: the WavPack stream starts at byte 51200 of a disc image, where mutagen finds no
+    # stream; without a duration its CUE sheet cannot end the last track.
+    from music_app.services.metadata import read_metadata_for_file
+    from tests.py.lossless_formats_testing import wrap_in_iso_image, write_tagged_track
+
+    stream = write_tagged_track(tmp_path / "stream.wv", seconds=3, tags={})
+    image = wrap_in_iso_image(stream, tmp_path / "Concert.iso.wv")
+
+    metadata = read_metadata_for_file(image)
+
+    assert metadata["duration_seconds"] == 3
+    assert metadata["codec"] == "WavPack"
+
+
+@pytest.mark.parametrize("sheet_name", ["album.cue", "image.wav.cue"])
+def test_an_image_renamed_after_its_sheet_still_takes_the_sheets_album(tmp_path, sheet_name):
+    # A CUE sheet always wins: its FILE line names the image's old name, and the folder holds only that image.
+    from music_app.services.metadata import cue_album_tags
+
+    image = tmp_path / "image.wav"
+    _silent_wav(image)
+    (tmp_path / sheet_name).write_text(
+        'PERFORMER "Cue Artist"\nTITLE "Cue Album"\nFILE "image.by.uploader.wav" WAVE\n'
+        '  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n', encoding="utf-8")
+    (tmp_path / "rip.log").write_text("log", encoding="utf-8")
+
+    assert cue_album_tags(image) == {"album": ["Cue Album"], "albumartist": ["Cue Artist"], "artist": ["Cue Artist"]}
+
+    other = tmp_path / "other.wav"
+    _silent_wav(other)
+    assert cue_album_tags(image) == {}, "with two images the sheet's file is unknown"
+
+
 def test_cue_sheet_never_overrides_tags_written_in_the_audio_file_or_another_files_sheet(tmp_path, monkeypatch):
     from music_app.services import metadata as metadata_module
 

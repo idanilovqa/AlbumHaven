@@ -2,14 +2,13 @@
 
 A sub-section is a named part of one disc, such as "Bonus EP" for tracks 9-13 of
 a one-disc "Album / Bonus EP".
-It is not a CD: a name that starts a local disc names that disc, never a section, and a name
+It is not a CD: one name over a whole local disc names that disc, never a section, and a name
 like "CD 2" never becomes one (two discs are no sections).
 
-Sources, in order, never tags:
-1. MusicBrainz medium titles, when several media of the release make up one local disc.
-2. Discogs tracklist headings, from the release the MusicBrainz release links to or the
-   Discogs fallback release. An album titled with " / " (two albums on one disc) is always
-   checked on Discogs unless MusicBrainz names its media.
+The source is Discogs tracklist headings, never tags: from the release the MusicBrainz
+release links to or the Discogs fallback release. An album titled with " / " (two albums on
+one disc) is always checked on Discogs unless MusicBrainz names its media. A MusicBrainz medium
+title is that CD's name (``musicbrainz_disc_names``), never a section.
 
 The result is display data: ``[{"disc_number", "track_number", "section"}]`` for each local
 track under a heading, in disc and track order. Tags never change.
@@ -52,6 +51,49 @@ def _tag(disc_number: object) -> int:
         return 0
 
 
+# A pregap hidden track ("Hidden Track One Audio", number 0) this short is no song.
+_PREGAP_SECONDS = 2
+
+
+def matchable_tracks(tracks: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The album's songs as a release lists them. A whole-disc image (``image``: a CUE sheet's
+    source or a ".iso" rip) beside its own split tracks, and a pregap hidden track, are left out;
+    when they were, untagged tracks whose numbers start again, in file order (``id``), are
+    numbered by disc (one folder of several CUE discs), keeping their tag (``tag_disc_number``)."""
+    songs = [track for track in tracks
+             if not (int(track.get("track_number") or 0) == 0
+                     and 0 < float(track.get("duration_seconds") or 0) < _PREGAP_SECONDS)]
+    split = [track for track in songs if not track.get("image")]
+    if split and len(split) < len(songs):
+        songs = split
+    numbers = [track.get("track_number") for track in songs]
+    if len(songs) == len(tracks) or any(track.get("disc_number") for track in songs) \
+            or not all(numbers) or len(set(numbers)) == len(numbers) \
+            or any(track.get("id") is None for track in songs):
+        return songs
+    numbered, disc, last = [], 0, None
+    for track in sorted(songs, key=lambda track: int(track["id"])):
+        disc += last is None or int(track["track_number"]) <= last
+        last = int(track["track_number"])
+        numbered.append({**track, "disc_number": disc, "tag_disc_number": track.get("disc_number")})
+    return sorted(numbered, key=lambda track: (track["disc_number"], int(track["track_number"])))
+
+
+def tag_places(tracks: list[dict[str, object]], decision: dict[str, object]) -> None:
+    """A decision made over discs ``matchable_tracks`` numbered names each file by its own tag
+    place again (its pairing and track artists), as everything reading it does: files that
+    share a place propose no move."""
+    renumbered = {(track["disc_number"], int(track["track_number"])) for track in tracks if "tag_disc_number" in track}
+    if not renumbered:
+        return
+    untagged = untagged_disc(track.get("tag_disc_number") for track in tracks)
+    edition = decision.get("edition") or {}
+    for entry in [*(edition.get("track_pairing") or []), *(edition.get("unpaired_release_positions") or []),
+                  *(decision.get("track_artists") or [])]:
+        if (entry.get("disc_number"), int(entry.get("track_number") or 0)) in renumbered:
+            entry["disc_number"] = untagged
+
+
 def local_discs(tracks: list[dict[str, object]]) -> list[list[dict[str, object]]]:
     """The album's tracks grouped by disc address (``local_disc_number``), tagged discs in
     order and the untagged disc 0 after them, each in track order."""
@@ -65,18 +107,17 @@ def local_discs(tracks: list[dict[str, object]]) -> list[list[dict[str, object]]
 
 def _sections(discs: list[list[dict[str, object]]], remote: list[list[str | None]]) -> list[dict[str, object]]:
     """Each local disc beside the remote disc it is, as one heading (or None) per remote track.
-    A disc whose track count differs proves nothing, so nothing is shown. The heading a disc
-    starts with names that disc and is dropped until the next heading."""
+    A disc whose track count differs proves nothing, so nothing is shown. One heading over the
+    whole disc names that disc; otherwise every heading is a section, the first included."""
     if len(discs) != len(remote) or any(len(local) != len(names) for local, names in zip(discs, remote)):
         return []
     found = []
     untagged = untagged_disc(track.get("disc_number") for local in discs for track in local)
     for local, names in zip(discs, remote):
-        opening = names[0] if names else None
+        if len(set(names)) < 2:
+            continue
         for track, name in zip(local, names):
-            if name != opening:
-                opening = None
-            if name and opening is None and not _DISC_NAME.match(name):
+            if name and not _DISC_NAME.match(name):
                 found.append({"disc_number": local_disc_number(track.get("disc_number"), untagged),
                               "track_number": int(track.get("track_number") or 0), "section": name})
     return found
@@ -94,23 +135,15 @@ def repeats_track_number(disc: list[dict[str, object]]) -> bool:
     return len({track.get("track_number") for track in disc}) < len(disc)
 
 
-def musicbrainz_sections(discs: list[list[dict[str, object]]],
-                         release: dict[str, object] | None) -> list[dict[str, object]]:
-    """Titles of media that, in order, add up to one local disc. A medium that is a local disc
-    by itself is a CD ("CD 2 • Name"), never a section. A local disc that repeats a track number
-    is two discs, one of them untagged: its media are CDs, never sections."""
-    if any(repeats_track_number(local) for local in discs):
-        return []
+def musicbrainz_disc_names(release: dict[str, object] | None) -> list[dict[str, object]]:
+    """Each titled medium of a release on several media, by position, the first included: a CD's
+    name ("Verse", "Chorus"), never a sub-section. A bare "CD 2" names nothing."""
     media = [medium for medium in (release or {}).get("media") or [] if isinstance(medium, dict)]
-    remote, index = [], 0
-    for local in discs:
-        names: list[str | None] = []
-        while index < len(media) and len(names) < len(local):
-            medium = media[index]
-            names += [str(medium.get("title") or "").strip() or None] * int(medium.get("track_count") or 0)
-            index += 1
-        remote.append(names)
-    return _sections(discs, remote) if index == len(media) else []
+    if len(media) < 2:
+        return []
+    return [{"position": int(medium.get("position") or index), "name": name}
+            for index, medium in enumerate(media, start=1)
+            for name in [str(medium.get("title") or "").strip()] if name and not _DISC_NAME.match(name)]
 
 
 def wants_discogs_sections(title: object, release: dict[str, object] | None) -> bool:

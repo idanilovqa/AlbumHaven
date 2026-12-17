@@ -601,3 +601,35 @@ test('utility delegation consumes duplicate Delete without toggling its disclosu
   assert.match(source, /deleteDuplicateCopyButton[\s\S]*?preventDefault\(\)[\s\S]*?stopPropagation\(\)/);
   assert.match(source, /performDuplicateCopyRemoval\(album, copy\)/);
 });
+
+test('each copy names its album, and a Duplicate files row names its song in the other copies as text links', () => {
+  const c = load();
+  const input = { duplicate_copy_review: [
+    { copy_number: 1, album_title: 'Full <Album>', folder_name: 'Full', track_count: 2, tracks: [
+      { title: 'Morning Bell', file_name: '01.flac', path: '/m/Full/01.flac', track_number: 1 },
+      { title: 'Harbor Lights', file_name: '02.flac', path: '/m/Full/02.flac', track_number: 2 }] },
+    { copy_number: 2, album_title: 'Part Copy', folder_name: 'Part', track_count: 1, tracks: [
+      { title: 'Harbor Lights', file_name: '02.flac', path: '/m/Part/02.flac', track_number: 2 }] },
+    { copy_number: 3, folder_name: 'Elsewhere', track_count: 1, tracks: [
+      { title: 'Harbor Lights', file_name: '05.flac', path: '/m/Elsewhere/05.flac', track_number: 5 }] },
+  ] };
+
+  const review = c.buildDuplicateCopyReviewHtml(input);
+  assert.match(review, /<strong>Copy 1<\/strong> · Full &lt;Album&gt; · 2 tracks/);
+  assert.match(review, /<strong>Copy 2<\/strong> · Part Copy · 1 track/);
+
+  const links = c.buildDuplicateOtherCopiesHtml(input, { path: '/m/Part/02.flac', filename: '02.flac' });
+  assert.match(links, /^<span class="duplicate-copy-links" data-duplicate-other-copies>Same song in /);
+  assert.match(links, /<button class="ui-text-link" type="button" data-open-duplicate-copy="problematic-duplicate-review-1">Copy 1<\/button><span class="utility-detail-meta">Full &lt;Album&gt; · 2\. Harbor Lights<\/span>/);
+  // The same song at another track number is not the same song.
+  assert.doesNotMatch(links, /Copy 3|Copy 2/);
+  assert.equal(c.buildDuplicateOtherCopiesHtml(input, { path: '/m/Elsewhere/05.flac', filename: '05.flac' }), '');
+  assert.equal(c.buildDuplicateOtherCopiesHtml(input, { path: '/m/Unknown.flac', filename: 'Unknown.flac' }), '');
+});
+
+test('an open entry shows its Duplicate copies before its Detected problems', () => {
+  const source = fs.readFileSync(path.join(runtime, 'utility-list-builders.js'), 'utf8');
+  const copies = source.indexOf('${buildDuplicateCopyReviewHtml(album)}');
+  const problems = source.indexOf('${buildDetectedProblemsHtml(album,');
+  assert.ok(copies > 0 && problems > copies, 'Duplicate copies must come before Detected problems');
+});

@@ -281,7 +281,7 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
       { key: 'duration', label: 'Length', action: true },
     ],
     // A provider sub-section ("Bonus EP", S8) is a shaded full-span row where its tracks start, inside
-    // the disc's one table (owner 2026-12-13); only a real disc starts another table.
+    // the disc's one table; only a real disc starts another table.
     rows: group?.loadingRows ? Array.from({ length: Number(group.loadingRows) }, (_, index) => buildAlbumTrackTableSkeletonRow(index)) : tracks.flatMap((track, index) => {
       const row = buildAlbumTrackTableRow(track, rowOffset + index, rowConfig);
       const section = String(track?.section || '').trim();
@@ -318,21 +318,22 @@ function buildAlbumTrackTableSectionRowsHtml(config, groupIndex, group) {
 
 // A collapsible section: its super-header (title and muted count) over its own table. Album Details and the Edits
 // Queue (one section per kind, each a table of its own) draw the same section.
-function buildAlbumTrackCollapsibleSectionHtml({ headingHtml = '', bodyHtml = '', attributes = '' } = {}) {
-  return `<details class="album-track-table__disc album-track-table__disc--collapsible"${attributes} open><summary class="album-track-table__disc-heading" aria-expanded="true">${headingHtml}</summary>${bodyHtml}</details>`;
+function buildAlbumTrackCollapsibleSectionHtml({ headingHtml = '', bodyHtml = '', attributes = '', open = true } = {}) {
+  return `<details class="album-track-table__disc album-track-table__disc--collapsible"${attributes}${open ? ' open' : ''}><summary class="album-track-table__disc-heading" aria-expanded="${open}">${headingHtml}</summary>${bodyHtml}</details>`;
 }
 
 function buildAlbumTrackSectionHeadingHtml(title, count = '') {
   return `<span class="album-track-table__disc-title">${escapeHtml(title)}</span>${count ? `<span class="album-track-table__disc-count">${escapeHtml(count)}</span>` : ''}`;
 }
 
-// Sections that each bring their own table, in the track table's frame: { title, count, bodyHtml, attributes }.
+// Sections that each bring their own table, in the track table's frame: { title, count, bodyHtml, attributes, open }
+// (open unless open is false).
 function buildAlbumTrackSectionsHtml(sections = []) {
   const attributes = (values = {}) => Object.entries(values).map(([name, value]) => (
     /^data-[a-z0-9-]+$/.test(name) ? ` ${name}="${escapeHtml(value)}"` : '')).join('');
   return `<div class="album-track-table" data-density="compact"><div class="album-track-table__frame">${sections.map((section) => (
     buildAlbumTrackCollapsibleSectionHtml({ headingHtml: buildAlbumTrackSectionHeadingHtml(section.title, section.count),
-      bodyHtml: section.bodyHtml, attributes: attributes(section.attributes) }))).join('')}</div></div>`;
+      bodyHtml: section.bodyHtml, attributes: attributes(section.attributes), open: section.open !== false }))).join('')}</div></div>`;
 }
 
 function buildAlbumTrackTableHtml(config = {}) {
@@ -561,6 +562,25 @@ function revealAlbumTrackTableDisc(disc) {
   }
 }
 
+// Whether (x, y) is on a glyph of selectable text inside `container`: one hit test and one text node's boxes.
+function isPointOnSelectableText(container, x, y) {
+  const doc = container?.ownerDocument;
+  const caret = doc?.caretPositionFromPoint?.(x, y);
+  const node = caret ? caret.offsetNode : doc?.caretRangeFromPoint?.(x, y)?.startContainer;
+  if (node?.nodeType !== 3 || !node.data.trim() || !container.contains(node)) return false;
+  if (node.parentElement?.closest?.('button, a, input, textarea, select')) return false;
+  if (doc.defaultView?.getComputedStyle?.(node.parentElement).userSelect === 'none') return false;
+  const range = doc.createRange();
+  range.selectNodeContents(node);
+  return Array.from(range.getClientRects()).some(box => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom);
+}
+
+function hasTextSelectionIn(container) {
+  const selection = container?.ownerDocument?.getSelection?.();
+  return Boolean(selection && !selection.isCollapsed && String(selection).trim()
+    && (container.contains(selection.anchorNode) || container.contains(selection.focusNode)));
+}
+
 var TrackSelectionController = class {
   // options.rowKey names the rows' dataset key (default trackRowPath: data-track-row-path); the Edits Queue
   // selects its change rows (editsQueueRow) the same way.
@@ -717,11 +737,15 @@ var TrackSelectionController = class {
     const row = this.rowFromEvent(event);
     const path = this.pathForRow(row);
     if (!path) return;
-    if (String(event.pointerType || 'mouse') !== 'touch') event.preventDefault?.();
+    const additive = Boolean(event.ctrlKey || event.metaKey);
+    const mouse = String(event.pointerType || 'mouse') !== 'touch';
+    // A plain mouse press on a row's text starts a text selection (owner 2026-12-14: text in the app highlights
+    // and copies); a press off the text, or with a modifier, keeps the row gestures and never paints a selection.
+    const onText = mouse && !additive && !event.shiftKey && isPointOnSelectableText(row, event.clientX, event.clientY);
+    if (mouse && !onText) event.preventDefault?.();
     this.suppressClick = false;
     this.clearHold();
     const startSelected = this.selectedPaths.has(path);
-    const additive = Boolean(event.ctrlKey || event.metaKey);
     this.gesture = {
       pointerId: event.pointerId,
       pointerType: String(event.pointerType || 'mouse'),
@@ -739,6 +763,7 @@ var TrackSelectionController = class {
       dragging: false,
       held: false,
       cancelled: false,
+      onText,
     };
     // Holding a row selects it, with a mouse too and without moving (owner 2026-11-21); touch always could.
     if (!this.gesture.selectionWasActive && !additive && !this.gesture.shift) {
@@ -773,6 +798,14 @@ var TrackSelectionController = class {
       event.preventDefault?.();
       return;
     }
+    if (gesture.onText) {
+      // Moving the press selects text, not the row a hold would select.
+      if (!gesture.held && Math.hypot(Number(event.clientX || 0) - gesture.startX, Number(event.clientY || 0) - gesture.startY) > 4) {
+        gesture.cancelled = true;
+        this.clearHold();
+      }
+      return;
+    }
     const path = this.pathForRow(this.rowFromEvent(event));
     if (!path || path === gesture.path) return;
     // A drag selects its range instead; a hold that already fired stays part of it.
@@ -791,6 +824,11 @@ var TrackSelectionController = class {
     this.gesture = null;
     if (gesture.dragging) {
       this.onChange(this.getSelectedPaths());
+      return;
+    }
+    if (gesture.onText && hasTextSelectionIn(this.root)) {
+      // The release of a text selection is not a click on its row.
+      this.suppressClick = true;
       return;
     }
     if (gesture.cancelled || gesture.held) return;
@@ -889,7 +927,7 @@ function triggerAlbumTrackPlayActivation(button) {
 
 const albumTrackRowTaps = new WeakMap();
 function handleAlbumTrackRowClick(event) {
-  if (event.defaultPrevented) return;
+  if (event.defaultPrevented || hasTextSelectionIn(event.currentTarget)) return;
   if (typeof usesMobilePageLayout !== 'function' || !usesMobilePageLayout()) return;
   if (event.target.closest?.('button, a, input, textarea, select, [contenteditable=true]')) return;
   const now = Date.now(), last = albumTrackRowTaps.get(event.currentTarget);

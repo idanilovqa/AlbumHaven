@@ -16,7 +16,7 @@ from music_app.services.musicbrainz_corrections_postgres import compare_stored_a
 
 
 def _credit(name, main, join=""):
-    return {"name": name, "artist_mbid": "m", "artist_name": main, "join_phrase": join}
+    return {"name": name, "artist_mbid": f"m-{main}", "artist_name": main, "join_phrase": join}
 
 
 CREDITED_DUO = [_credit("Quillmere Duo", "Brackenfold Choir")]
@@ -63,13 +63,14 @@ def test_a_joint_credit_is_compared_as_written():
 
 # Album Details ----------------------------------------------------------------------------
 
-def _details(tag, main, credit, *, applied=(), group=None):
+def _details(tag, main, credit, *, applied=(), group=None, credit_artists=None):
     artist = {"canonical_name": main, "tag_differs": tag != main, **({"group_label": group} if group else {})}
     album = {"album_artist": tag, "name": "Album", "tracks": [], "musicbrainz_artist": artist}
     if credit is not None:
-        album["musicbrainz_release"] = _album_musicbrainz_release(_connection([{
+        album["musicbrainz_release"] = _album_musicbrainz_release(_connection([{"release": {
             "state": "release", "release_group_mbid": "g", "release_mbid": "r", "artist_credit": credit,
-        }]), 7, [])
+            "credit_artists": credit_artists,
+        }}]), 7, [])
     apply_correction_display(_connection(list(applied)), album, album_id=7)
     return album
 
@@ -162,3 +163,44 @@ def test_album_details_keep_untagged_tracks_of_an_album_without_disc_tags_on_dis
     shown = [{"field": "title", "disc_number": 1, "track_number": 1, "proposed_value": "Sail Out"}]
     apply_correction_display(_connection(shown), album, album_id=7)
     assert tracks[0]["display_title"] == "Sail Out"
+
+
+def test_a_card_credited_to_several_artists_links_each_one_in_the_library_from_the_same_one_read():
+    # Each credited artist is its own link to that artist's gallery; the join
+    # phrases are text, an artist not in the library is plain text, and a repeated artist is shown once.
+    shared = [_credit("Ada North", "Ada North", " & "), _credit("Ben South", "Ben South", " & "),
+              _credit("Ada North", "Ada North", " with "), _credit("Cal West", "Cal West")]
+    rows = [
+        {"album_key": "joint", "artist_credit": JOINT, "credit_artists": {"m-Ada North": "Ada North", "m-Ben South": "Ben South"}},
+        {"album_key": "repeat", "artist_credit": shared, "credit_artists": {"m-Ada North": "Ada North"}},
+        {"album_key": "corrected", "artist_credit": JOINT, "corrected_album_artist": "Someone Else", "credit_artists": {}},
+        {"album_key": "duo", "artist_credit": CREDITED_DUO, "credit_artists": {"m-Brackenfold Choir": "Brackenfold Choir"}},
+    ]
+    albums = [
+        {"key": "joint", "name": "Album", "album_artist": "Ada North & Ben South"},
+        {"key": "repeat", "name": "Album", "album_artist": "Ada North"},
+        {"key": "corrected", "name": "Album", "album_artist": "Ada North"},
+        {"key": "duo", "name": "Album", "album_artist": "Brackenfold Choir"},
+    ]
+    queries = []
+    project_correction_display({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://x"}, {"albums": albums},
+                               connect=lambda _url: nullcontext(_connection(rows, queries)))
+
+    assert albums[0]["artist_credit_links"] == [{"name": "Ada North", "join": " & ", "artist": "Ada North"},
+                                                {"name": "Ben South", "join": "", "artist": "Ben South"}]
+    assert albums[1]["artist_credit_links"] == [{"name": "Ada North", "join": " & ", "artist": "Ada North"},
+                                                {"name": "Ben South", "join": " with ", "artist": None},
+                                                {"name": "Cal West", "join": "", "artist": None}]
+    assert "artist_credit_links" not in albums[2], "a corrected artist is not the credit: no links"
+    assert "artist_credit_links" not in albums[3], "one credited artist: the card's own artist, no links"
+    assert len(queries) == 1 and "credit_artists" in queries[0], "the links come from the cards' one read"
+
+
+def test_album_details_link_each_credited_artist_while_the_album_shows_its_credit():
+    linked = {"m-Ada North": "Ada North"}
+    album = _details("Ada North & Ben South", "Ada North", JOINT, credit_artists=linked)
+    assert album["artist_credit_links"] == [{"name": "Ada North", "join": " & ", "artist": "Ada North"},
+                                            {"name": "Ben South", "join": "", "artist": None}]
+    applied = [{"field": "album_artist", "disc_number": 0, "track_number": 0, "proposed_value": "Corrected"}]
+    assert "artist_credit_links" not in _details("Ada North", "Ada North", JOINT, applied=applied, credit_artists=linked)
+    assert "artist_credit_links" not in _details("Quillmere Duo", "Brackenfold Choir", CREDITED_DUO)

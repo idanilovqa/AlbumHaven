@@ -1353,6 +1353,7 @@ def test_live_builder_bump_keeps_duplicate_results_readable_and_evaluates_their_
     assert owner_id not in {
         row[0] for row in sql(problematic_index._SCOPE_SQL, {
             "library_id": library_id, "album_ids": [other_id], "old_identities": [],
+            **problematic_index.musicbrainz_problem_labels.LABEL_PARAMETERS,
         })
     }, "Only linked_album_ids can reach the former twin."
     monkeypatch.setattr(problematic_index, "BUILDER_VERSION", "next")

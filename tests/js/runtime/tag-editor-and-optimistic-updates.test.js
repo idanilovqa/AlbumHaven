@@ -545,6 +545,18 @@ test("buildPlayerTrackPayload carries the server's track reference into trackId,
   assert.equal('trackId' in context.buildPlayerTrackPayload({ path: 'C:/Music/One.flac' }), false);
 });
 
+test('a track with its own artist on a Various Artists album plays under its own artist', () => {
+  // "Various Artists" is shown on the album, never scrobbled for a track that has an artist.
+  const context = loadHelper([]);
+  const album = { name: 'Fixture Sampler', album_artist: 'Various Artists' };
+
+  const own = context.buildPlayerTrackPayload({ path: 'C:/Music/One.flac', title: 'One', artist: 'Fixture Band',
+    album_artist: 'Various Artists' }, album);
+
+  assert.equal(own.artist, 'Fixture Band');
+  assert.equal(own.albumArtist, 'Various Artists');
+});
+
 test('buildPlayerTrackPayload carries numeric duration_seconds into durationSeconds', () => {
   const context = loadHelper([]);
 
@@ -629,13 +641,13 @@ test('track modal hands each track row provider sub-section to the track table, 
   context.buildTrackListHtml(tracks, {
     track_rows: [
       { path: tracks[0].path, track_number: 8 },
-      { path: tracks[1].path, track_number: 9, section: 'Where Dead Angels Lie' },
+      { path: tracks[1].path, track_number: 9, section: 'Where Pale Lanterns Sleep' },
     ],
-    // The album-level list no server sends is not read (owner 2026-12-13: one sub-section look).
+    // The album-level list no server sends is not read (one sub-section look).
     track_sections: [{ first_track_path: tracks[0].path, title: 'Not a heading' }],
   });
 
-  assert.deepEqual([...tableConfig.groups[0].tracks].map((track) => track.section), ['', 'Where Dead Angels Lie']);
+  assert.deepEqual([...tableConfig.groups[0].tracks].map((track) => track.section), ['', 'Where Pale Lanterns Sleep']);
   assert.ok([...tableConfig.groups[0].tracks].every((track) => !('sectionTitle' in track)));
 });
 
@@ -685,6 +697,48 @@ test('Album Details shows a set found on another edition as that disc, in disc o
   const shown = [...tableConfig.groups].map((group) => [group.discLabel, [...group.tracks].map((item) => item.title)]);
   assert.deepEqual(shown, [['', ['own 1', 'own 2']], ['CD 2 • Live at the Harbour', ['live 1', 'live 2', 'odd 1']]]);
   assert.equal(tableConfig.multiDisc, true);
+});
+
+test('Album Details names each CD of the matched release, the first included, and splits a flat folder by it', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const track = (number, disc = null) => ({ path: `C:/Music/vela/${disc || 0}-${number}.flac`, title: `song ${number}`,
+    track_number: number, disc_number: disc, duration_seconds: 180 });
+  const named = (item, releaseDisc, name) => ({ path: item.path, release_disc: releaseDisc, disc_name: name });
+  // One untagged folder: songs 1-3 are the release's CD "Verse", 4-5 its CD "Chorus".
+  const flat = [1, 2, 3, 4, 5].map((number) => track(number));
+  context.buildTrackListHtml(flat, { track_rows: flat.map((item, index) => (
+    index < 3 ? named(item, 1, 'Verse') : named(item, 2, 'Chorus'))) });
+  let shown = [...tableConfig.groups].map((group) => [group.discLabel, group.tracks.length]);
+  assert.deepEqual(shown, [['CD 1 • Verse', 3], ['CD 2 • Chorus', 2]]);
+  assert.equal(tableConfig.multiDisc, true);
+
+  // Tagged CDs keep their own tracks and take the release's names.
+  const tagged = [track(1, 1), track(2, 1), track(1, 2)];
+  context.buildTrackListHtml(tagged, { track_rows: [named(tagged[0], 1, 'Verse'), named(tagged[1], 1, 'Verse'),
+    named(tagged[2], 2, 'Chorus')] });
+  shown = [...tableConfig.groups].map((group) => [group.discLabel, group.tracks.length]);
+  assert.deepEqual(shown, [['CD 1 • Verse', 2], ['CD 2 • Chorus', 1]]);
+
+  // A song set placed apart still closes the last CD under LOCAL EXTRAS.
+  const extra = track(6);
+  context.buildTrackListHtml([...flat, extra], { track_rows: [...flat.map((item, index) => (
+    index < 3 ? named(item, 1, 'Verse') : named(item, 2, 'Chorus'))),
+  { path: extra.path, section: 'LOCAL EXTRAS', local_extra: true }] });
+  shown = [...tableConfig.groups].map((group) => [group.discLabel, group.tracks.length]);
+  assert.deepEqual(shown, [['CD 1 • Verse', 3], ['CD 2 • Chorus', 3]]);
+
+  // The negative: rows without CD names keep the plain table.
+  context.buildTrackListHtml(flat, { track_rows: [] });
+  assert.deepEqual([...tableConfig.groups].map((group) => group.discLabel), ['']);
 });
 
 test('Album Details lists each set of another release under its own heading, then LOCAL EXTRAS, after the album', () => {

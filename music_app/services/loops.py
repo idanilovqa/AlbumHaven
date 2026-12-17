@@ -15,6 +15,7 @@ from music_app.services.ffmpeg_runtime import (
     hidden_subprocess_creation_flags,
     resolve_ffmpeg_executable as _resolve_ffmpeg_executable,
 )
+from music_app.services.playback_own_lossless import ffmpeg_input
 from music_app.services.persistence_selection import select_runtime_persistence_adapter
 from music_app.services.saved_loops_postgres import SavedLoopsPostgresAdapter, LoopOrderError
 
@@ -217,7 +218,7 @@ def create_loop_file(config, source_path: Path, start_seconds: float, end_second
             "-ss",
             _format_timestamp(start),
             "-i",
-            str(temp_source),
+            ffmpeg_input(temp_source),
             "-t",
             _format_timestamp(end - start),
             "-vn",

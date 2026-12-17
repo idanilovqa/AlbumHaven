@@ -10,6 +10,7 @@ import subprocess
 from typing import TYPE_CHECKING, Literal
 
 from music_app.services.mp3_stream_map import mp3_stream_start
+from music_app.services.playback_own_lossless import ffmpeg_input, wavpack_length_seconds
 from music_app.services.ffmpeg_runtime import (
     hidden_subprocess_creation_flags,
     resolve_ffmpeg_executable,
@@ -136,7 +137,10 @@ def _header_length_seconds(path: str) -> float | None:
 
         length = MutagenFile(path).info.length
     except Exception:  # mutagen raises its own errors, and returns None, for files it cannot read
-        return None
+        length = None
+    if not length and path.casefold().endswith(".wv"):
+        # A WavPack stream inside a disc image: mutagen finds no stream there (playback_own_lossless does).
+        length = wavpack_length_seconds(Path(path))
     return length if isinstance(length, (int, float)) and math.isfinite(length) and length > 0 else None
 
 
@@ -144,7 +148,7 @@ def _header_length_seconds(path: str) -> float | None:
 def _probe_audio_stream(path: str, _size: int, _mtime_ns: int, executable: str) -> tuple[str, int, float | None]:
     # FFmpeg always exits nonzero without an output; its stream report is the answer.
     report = subprocess.run(
-        [executable, "-hide_banner", "-nostdin", "-i", path],
+        [executable, "-hide_banner", "-nostdin", "-i", ffmpeg_input(Path(path))],
         capture_output=True,
         creationflags=hidden_subprocess_creation_flags(),
         check=False,

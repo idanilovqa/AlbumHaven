@@ -51,7 +51,6 @@
 .album-track-table__disc-count { color: var(--appearance-muted, var(--muted)); font-size: .78rem; }
 .album-track-table__disc--collapsible:not([open]) > summary { border-bottom: 1px solid color-mix(in srgb, var(--appearance-line, var(--border)) 80%, transparent); }
 .album-track-table__title[data-title-prefix]::before { content: attr(data-title-prefix); }
-.album-track-table [data-track-row-path] { user-select: none; }
 /* Loading skeleton rows sized like real rows. */
 @keyframes album-track-table-skeleton { to { background-position: -200% 0; } }
 .album-track-table__skeleton { display: block; height: 10px; border-radius: 999px; background: linear-gradient(90deg, color-mix(in srgb, var(--appearance-ink, var(--text)) 8%, transparent) 25%, color-mix(in srgb, var(--appearance-ink, var(--text)) 16%, transparent) 50%, color-mix(in srgb, var(--appearance-ink, var(--text)) 8%, transparent) 75%); background-size: 200% 100%; animation: album-track-table-skeleton 1.2s ease-in-out infinite; }
@@ -332,7 +331,6 @@
   .album-track-table__row:hover .album-track-table__number { visibility: hidden; }
   .album-track-table__row:hover .album-track-table__play { opacity: 1; }
 }
-.album-track-table__title, .album-track-table__path { user-select: text; }
 .album-track-table__row, .album-track-table__title, .album-track-table__path { cursor: pointer; }
 
 @media (max-width: 720px) {

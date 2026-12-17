@@ -42,3 +42,46 @@ def test_only_the_owner_sees_the_labels_and_the_opened_detail_keeps_its_rows():
     detail = labels.carry_labels(item, {"key": "key-1", "problem_reasons": ["Missing cover art"], "tracks": []})
     assert detail["problem_reasons"] == ["Missing cover art", NO_INFO, CORRECTION]
     assert detail["musicbrainz_correction"]["review_count"] == 2 and detail["tracks"] == []
+
+
+def test_missing_track_lengths_list_the_album_with_its_rows_for_the_owner_only():
+    remote = labels.REMOTE_INFO_LABEL
+    rows = [{"disc_number": 1, "track_number": 2, "title_here": "Two", "length_here": 120, "title_musicbrainz": "II"}]
+    album = {**_album(5, remote), "remote_length_rows": rows, "remote_length_total": 3}
+
+    [(_id, item)] = labels.labelled_items([], {5: album})
+
+    assert item["problem_reasons"] == [remote]
+    assert item["musicbrainz_remote_lengths"] == {"field": "track length", "missing": 1, "total": 3, "rows": rows}
+    assert labels.owner_view(item, False)["problem_reasons"] == []
+    assert "musicbrainz_remote_lengths" not in labels.owner_view(item, False)
+    detail = labels.carry_labels(item, {"key": item["key"], "problem_reasons": []})
+    assert detail["musicbrainz_remote_lengths"]["rows"] == rows
+
+
+def test_an_album_without_a_matching_edition_is_listed_with_its_label_for_the_owner_only():
+    edition = labels.NO_MATCHING_EDITION_LABEL
+    [(_id, item)] = labels.labelled_items([], {6: _album(6, edition)})
+
+    assert item["problem_reasons"] == [edition]
+    assert labels.owner_view(item, False)["problem_reasons"] == []
+
+
+def test_a_partial_album_is_listed_with_its_label_in_the_summary_and_its_detail_for_the_owner_only():
+    partial = labels.PARTIAL_ALBUM_LABEL
+    assert partial == "MBID: Local album holds fewer tracks than every MusicBrainz edition"
+    [(_id, item)] = labels.labelled_items([], {7: _album(7, partial)})
+
+    assert item["problem_reasons"] == [partial]
+    assert labels.owner_view(item, False)["problem_reasons"] == []
+    detail = labels.carry_labels(item, {"key": item["key"], "problem_reasons": []})
+    assert detail["problem_reasons"] == [partial]
+
+
+def test_only_the_release_matcher_writes_the_partial_album_reason():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "music_app"
+    writers = sorted(str(path.relative_to(root)).replace("\\", "/") for path in root.rglob("*.py")
+                     if "'musicbrainz_incomplete'" in path.read_text(encoding="utf-8"))
+    assert writers == ["services/musicbrainz_problem_labels.py", "services/musicbrainz_release_identity_postgres.py"]

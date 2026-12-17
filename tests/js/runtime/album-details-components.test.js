@@ -709,6 +709,22 @@ test('a split artist\'s panel lists each MusicBrainz artist with its albums and 
   ] }), '');
 });
 
+test('a collaboration\'s panel links each credited member, in credit order with its join phrase', () => {
+  const context = loadComponents();
+  context.document = { querySelector: () => null, getElementById: () => null, addEventListener() {} };
+  vm.runInContext(
+    fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'gallery-main-interactions.js'), 'utf8'),
+    context,
+  );
+  const html = context.buildGalleryArtistIdentitiesHtml({ collaboration: [
+    { name: 'Ada North', join_phrase: ' & ', musicbrainz_url: 'https://musicbrainz.org/artist/00000000-0000-4000-8000-0000000000b1' },
+    { name: 'Ben South', join_phrase: '', musicbrainz_url: 'https://musicbrainz.org/artist/00000000-0000-4000-8000-0000000000b2' },
+  ] });
+
+  assert.match(html, /MusicBrainz credits this name as:/);
+  assert.match(html, /Ada North &amp;<.*href="https:\/\/musicbrainz\.org\/artist\/00000000-0000-4000-8000-0000000000b1".*Ben South<.*href="https:\/\/musicbrainz\.org\/artist\/00000000-0000-4000-8000-0000000000b2"/s);
+});
+
 test('Editorial Album Details wraps long titles without covering header actions', () => {
   const css = fs.readFileSync(
     path.join(repoRoot, 'music_app/static/css/runtime/album-details-components.css'),
@@ -947,4 +963,20 @@ test('cover arrows never flash a ring when the cursor leaves them', () => {
   assert.match(rule, /outline: none !important;/);
   assert.match(rule, /outline-color: transparent !important;/);
   assert.match(rule, /transition: none;/);
+});
+
+// Album Details links each credited artist on every layout, phones included.
+test('Album Details names each credited artist as a link to its gallery, on desktop and in the phone identity', () => {
+  const context = loadComponents();
+  context.ButtonComponent = context.window.ButtonComponent || context.ButtonComponent;
+  context.usesMobilePageLayout = () => true;
+  const credit = [{ name: 'Harbor Lights', join: ' & ', artist: 'Harbor Lights' }, { name: 'Quay Choir', join: '', artist: null }];
+  const strip = (html) => html.replace(/<span class="ui-button__content">([^<]*)<\/span>/g, '$1');
+  for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
+    const html = strip(context.buildAlbumDetailsHeaderHtml({ layout, artist: 'Harbor Lights & Quay Choir', artistCredit: credit, album: 'Night', year: '2001' }));
+    assert.match(html, /<button[^>]*ui-text-link[^>]*data-open-artist="Harbor Lights"[^>]*>Harbor Lights<\/button> &amp; Quay Choir/, layout);
+  }
+  const phone = strip(context.buildAlbumDetailsHeaderHtml({ variant: 'copy', title: 'Night', eyebrow: 'Harbor Lights & Quay Choir • 2001',
+    artist: 'Harbor Lights & Quay Choir', artistCredit: credit }));
+  assert.match(phone, /album-details-header__eyebrow"><button[^>]*data-open-artist="Harbor Lights"[^>]*>Harbor Lights<\/button> &amp; Quay Choir • 2001</);
 });

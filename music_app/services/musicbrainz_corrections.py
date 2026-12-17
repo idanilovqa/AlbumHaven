@@ -17,6 +17,9 @@ from datetime import datetime, timedelta, timezone
 DATA_CORRECTION_LABEL = "Data Correction Needed"
 AUTO_SUBMIT_INTERVAL = timedelta(hours=1)
 SECTIONS = frozenset({"applied", "review"})
+# An Edits Queue page: at most 50 albums, ending at about 50 rows (an album with more rows is a page of its own).
+EDITS_QUEUE_PAGE_ALBUMS = 50
+EDITS_QUEUE_PAGE_ROWS = 50
 # What each Edits Queue action records (None clears an approval) and the states it decides, by section.
 ROW_ACTIONS = {
     "approve": ("approved", {"review": ("pending",)}),
@@ -25,12 +28,12 @@ ROW_ACTIONS = {
 }
 _FIELD_LABELS = {"album": "Album title", "album_artist": "Album artist", "title": "title", "artist": "artist",
                  "disc_number": "disc number", "disc_total": "disc total", "track_number": "track number",
-                 "year": "Year"}
+                 "year": "Year", "disc_subtitle": "disc name"}
 
 
 def label_rows(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
     """Each row with its label: "Album title", "Track 3 title", "Disc 2, track 1 artist"; a row of the
-    track order names its song alone ("Low Tide"), whose numbers are in their own columns (owner T1)."""
+    track order names its song alone ("Low Tide"), whose numbers are in their own columns."""
     rows = [dict(row) for row in rows]
     several_discs = len({row["disc_number"] for row in rows if row.get("track_number")}) > 1
     for row in rows:
@@ -70,21 +73,41 @@ class MusicBrainzCorrectionService:
     def get_correction(self, *, album_key: str) -> dict[str, object] | None:
         """One album's stored rows with their kind, mode and state (album detail)."""
         rows = self._repository.album_rows(album_key=album_key)
-        return {"album_key": album_key, "corrections": label_rows(rows)} if rows else None
+        if not rows:
+            return None
+        album = {"album_key": album_key, "corrections": label_rows(rows)}
+        if any(row.get("mode") == "auto" for row in rows):
+            # The library's Data Corrections setting, read with the rows: whether these are written.
+            album["writes_automatic"] = rows[0].get("writes_automatic") is True
+        return album
 
-    def edits_queue(self, *, section: str) -> dict[str, object]:
-        """The "Applied automatically" history or the rows waiting for approval, by kind, and how many
-        rows Write to files writes."""
+    def edits_queue(self, *, section: str, collapsed: frozenset[str] = frozenset()) -> dict[str, object]:
+        """The "Applied automatically" history or the rows waiting for approval, by kind, how many rows
+        Write to files writes, and the first page of each kind not ``collapsed``, read together."""
         _section(section)
         kinds, write_count = self._repository.kinds(section=section)
+        shown = [group["kind"] for group in kinds if group["kind"] not in collapsed]
         return {"section": section, "kinds": kinds, "write_count": write_count,
-                "settings": self._settings_payload(self._repository.settings())}
+                "settings": self._settings_payload(self._repository.settings()),
+                "pages": self._pages(section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS)
+                if shown else {}}
+
+    def write_count(self) -> int:
+        """How many rows Write to files writes: approved, and with "Write in tags" applied automatically."""
+        return self._repository.kinds(section="applied")[1]
 
     def edits_queue_page(self, *, section: str, kind: str, after: tuple[str, str] | None,
-                         limit: int) -> list[dict[str, object]]:
+                         limit: int) -> dict[str, object]:
+        """One kind's next page: at most ``limit`` albums, ending at about EDITS_QUEUE_PAGE_ROWS rows."""
         _section(section)
-        albums = self._repository.kind_page(section=section, kind=kind, after=after, limit=limit)
-        return [{**album, "rows": label_rows(album["rows"])} for album in albums]
+        return self._pages(section=section, kinds=[kind], after=after, limit=limit)[kind]
+
+    def _pages(self, *, section: str, kinds: list[str], after: tuple[str, str] | None,
+               limit: int) -> dict[str, dict[str, object]]:
+        pages = self._repository.kind_pages(section=section, kinds=kinds, after=after, limit=limit,
+                                            rows=EDITS_QUEUE_PAGE_ROWS)
+        return {kind: {"albums": [{**album, "rows": label_rows(album["rows"])} for album in page["albums"]],
+                       "more": page["more"]} for kind, page in pages.items()}
 
     def decide_rows(self, *, action: str, section: str, rows: list[Mapping[str, object]] | None,
                     actor_account_id: int | None) -> int:

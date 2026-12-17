@@ -112,6 +112,7 @@ async function handleUtilityBootstrapClick(event) {
   }
   if (typeof handleMusicBrainzArtistProblemEvent === 'function' && handleMusicBrainzArtistProblemEvent(event)) return;
   if (typeof handleMusicBrainzLookupEvent === 'function' && handleMusicBrainzLookupEvent(event)) return;
+  if (typeof handleMusicBrainzWriteCardEvent === 'function' && handleMusicBrainzWriteCardEvent(event)) return;
   if (typeof handleMusicBrainzCorrectionEvent === 'function' && handleMusicBrainzCorrectionEvent(event)) return;
   const folderLoadButton = event.target.closest('[data-load-tag-editor-folder="1"]');
   if (folderLoadButton) {
@@ -674,6 +675,20 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  // A Duplicate files row's copy link opens that copy in the Duplicate copies table and brings it into view.
+  const openDuplicateCopyLink = event.target.closest('[data-open-duplicate-copy]');
+  if (openDuplicateCopyLink) {
+    event.preventDefault();
+    const summary = document.getElementById(openDuplicateCopyLink.getAttribute('data-open-duplicate-copy') || '');
+    const copy = summary?.closest('details');
+    if (copy) {
+      copy.open = true;
+      summary.scrollIntoView({ block: 'nearest' });
+      summary.focus({ preventScroll: true });
+    }
+    return;
+  }
+
   const deleteDuplicateCopyButton = event.target.closest('[data-delete-duplicate-copy]');
   if (deleteDuplicateCopyButton) {
     event.preventDefault();
@@ -895,7 +910,10 @@ async function handleUtilityBootstrapClick(event) {
   if (toggleCoverLookupDrawerButton) {
     event.preventDefault();
     toggleCoverLookupDrawer({ fromKeyboard: event.detail === 0 });
-    if (state.coverLookup.drawerOpen) void refreshMusicBrainzLookupNotifications({ force: true });
+    // Hosts without the MusicBrainz look ups (the drawer alone) open it with only their own cards.
+    if (state.coverLookup.drawerOpen && typeof refreshMusicBrainzLookupNotifications === 'function') {
+      void refreshMusicBrainzLookupNotifications({ force: true });
+    }
     return;
   }
 
@@ -1536,6 +1554,7 @@ function handleUtilityBootstrapKeyDown(event) {
   }
   // The MusicBrainz results popup closes on Escape before the drawer it opened from.
   if (typeof handleMusicBrainzLookupEvent === 'function' && handleMusicBrainzLookupEvent(event)) return true;
+  if (typeof handleMusicBrainzWriteCardEvent === 'function' && handleMusicBrainzWriteCardEvent(event)) return true;
   if (typeof handleCoverLookupDrawerKeyDown === 'function' && handleCoverLookupDrawerKeyDown(event)) return true;
   const exceptionInput = event.target?.closest?.('#tag-editor-form [data-tag-field="exception_type"]');
   const exceptionOption = event.target?.closest?.('[data-tag-editor-exception-option]');

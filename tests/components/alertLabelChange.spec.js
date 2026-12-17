@@ -37,3 +37,30 @@ test('AlertLabel change escapes both values', async ({ page }) => {
   expect(html).toContain('&lt;b&gt;a&lt;/b&gt;');
   expect(html).toContain('x &amp; y');
 });
+
+// Elements never overlap: a long new value wraps to at most two lines inside its
+// cell, the full value in its tooltip, and never runs under the row's actions.
+for (const { name, width } of [{ name: 'desktop', width: 1280 }, { name: 'mobile', width: 390 }]) {
+  test(`AlertLabel change: a long new value stays within two lines and clear of the actions (${name})`, async ({ page }) => {
+    const long = 'Fixture Jukebox feat. Aubrey Example, Sara Sample, Ariana Fixture & Sarah Example';
+    await page.setViewportSize({ width, height: 400 });
+    await page.setContent(`<!doctype html><html><body style="margin:0;background:#111;color:#ddd;font:14px system-ui">
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:12px;width:${Math.min(width, 560)}px;padding:12px">
+        <div id="cell" style="min-width:0"></div><div id="actions"><button>Approve</button> <button>Undo</button></div>
+      </div></body></html>`);
+    await page.addStyleTag({ path: path.join(staticRoot, 'css', 'runtime/alert-components.css') });
+    await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', 'alert-components.js') });
+    await page.evaluate((to) => {
+      document.getElementById('cell').innerHTML = window.AlertComponent.buildAlertLabelChangeHtml({ from: 'Ice Sample', to });
+    }, long);
+
+    const pill = page.locator('#cell .alert-label');
+    await expect(pill).toHaveAttribute('title', long);
+    const [pillBox, cellBox, actionsBox] = await Promise.all(['#cell .alert-label', '#cell', '#actions']
+      .map((selector) => page.locator(selector).boundingBox()));
+    expect(pillBox.x + pillBox.width).toBeLessThanOrEqual(cellBox.x + cellBox.width + 0.5);
+    expect(pillBox.x + pillBox.width).toBeLessThanOrEqual(actionsBox.x);
+    const lineHeight = await pill.evaluate((node) => parseFloat(getComputedStyle(node).lineHeight));
+    expect(pillBox.height).toBeLessThanOrEqual(2 * lineHeight + 8);
+  });
+}

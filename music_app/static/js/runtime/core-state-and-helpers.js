@@ -586,7 +586,7 @@ function holdSearchPendingRail(searching) {
   }
 }
 
-// The Series mode's tree (approved mockup 2: the tree switches, the gallery stays).
+// The Series mode's tree (the tree switches, the gallery stays).
 function renderSeriesSidebar(el, view) {
   const html = buildSeriesSidebarHtml(view);
   if (el.dataset.sidebarStructureSignature !== html) {

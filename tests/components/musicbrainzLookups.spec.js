@@ -1,4 +1,4 @@
-// The owner's manual MusicBrainz lookups (Delivery 2, S5): approved mockups F1, G2, H1, H2.
+// The owner's manual MusicBrainz lookups (Delivery 2, S5).
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
@@ -58,6 +58,8 @@ async function mount(page, body, { width = 1440, height = 900 } = {}) {
     await page.addScriptTag({ path: path.join(root, file) });
   }
   await page.addScriptTag({ content: cardBuilder });
+  // The server's lookup list said a lookup can run (queue_available).
+  await page.addScriptTag({ content: 'musicBrainzLookups.queueAvailable = true;' });
 }
 
 test('F1: the album menu ends after its longest item, every item on its own row, in full MusicBrainz wording', async ({ page }) => {

@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID, credited_artist
+from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID, credited_artist, is_generic_artist
 from music_app.services.musicbrainz_enrichment import MusicBrainzArtistEnrichmentProcessor
 from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
 
@@ -14,9 +14,9 @@ AMBER = "00000000-0000-4000-8000-0000000000a1"
 OTHER = "00000000-0000-4000-8000-0000000000a2"
 
 
-def _album(album_id, *credits, release=None):
-    """``credits``: (MBID, credited name) pairs, in credit order."""
-    return {"local_album_id": album_id, "local_title": f"Album {album_id}",
+def _album(album_id, *credits, release=None, songs=2):
+    """``credits``: (MBID, credited name) pairs, in credit order; ``songs``: its distinct track titles."""
+    return {"local_album_id": album_id, "local_title": f"Album {album_id}", "songs": songs,
             "release_group_mbid": f"00000000-0000-4000-8000-00000000{album_id:04d}",
             "release_mbid": release or f"00000000-0000-4000-8000-0000000{album_id:05d}",
             "credits": [{"artist_mbid": mbid, "name": name, "artist_name": name,
@@ -73,16 +73,22 @@ def test_a_collaboration_whose_albums_all_credit_one_member_matches_that_member(
 
 
 class Repository:
-    def __init__(self, evidence, undone_mbid=None, local_name="Amberline"):
+    def __init__(self, evidence, undone_mbid=None, local_name="Amberline", unconfirmed_mbid=None):
         self.evidence, self.undone_mbid, self.local_name, self.recorded = evidence, undone_mbid, local_name, []
+        self.unconfirmed_mbid, self.settled = unconfirmed_mbid, []
 
     def load_album_credit_evidence(self, *, local_artist_id):
         match, albums = self.evidence
-        return {"match": match, "albums": albums, "undone_mbid": self.undone_mbid, "local_name": self.local_name}
+        return {"match": match, "albums": albums, "undone_mbid": self.undone_mbid, "local_name": self.local_name,
+                "unconfirmed_mbid": self.unconfirmed_mbid}
 
     def record_automatic_outcome(self, **kwargs):
         self.recorded.append(kwargs)
         return {"protected": False}
+
+    def settle_album_credit_match(self, **kwargs):
+        self.settled.append(kwargs)
+        return True
 
 
 class Client:
@@ -120,8 +126,10 @@ def _processor(repository, client):
     ("Lol Creme & Kevin Godley", {"canonical_name": "Godley & Smith"}, False),
     # A credited duo named as the local artist is that artist.
     ("Amberline & Cedar Quay", {"canonical_name": "Amberline & Cedar Quay"}, True),
-    # A different plain name: the album stage already proved each release is this artist's.
-    ("Amberline", {"canonical_name": "Ambreline Ensemble"}, True),
+    # A name inside the other: the album stage already proved each release is this artist's.
+    ("Amberline", {"canonical_name": "Amberline Ensemble"}, True),
+    # A credit unrelated to the local name never makes an artist's match.
+    ("Amberline", {"canonical_name": "Ambreline Ensemble"}, False),
 ])
 def test_a_local_collaboration_is_never_matched_to_one_participant(local_name, artist, promoted):
     repository = Repository((None, [_album(1, AMBERLINE), _album(2, AMBERLINE)]), local_name=local_name)
@@ -232,3 +240,216 @@ def test_a_failed_album_job_matches_nothing():
     chain.process_next(worker_id="w")
 
     assert calls == ["artist", "album"]
+
+
+@pytest.mark.parametrize(("artist", "status"), [
+    # Credited under the local artist's own name, the match is the matcher's alone.
+    ({"canonical_name": "Amberline"}, "auto"),
+    ({"canonical_name": "AMBERLINE!"}, "auto"),
+    ({"canonical_name": "Amberlijn", "aliases": [{"name": "Amberline"}]}, "auto"),
+    # Another name stays to confirm in Problematic Files.
+    ({"canonical_name": "Amberline Ensemble"}, "unconfirmed"),
+    ({"canonical_name": "Amberlien"}, "unconfirmed"),
+])
+def test_a_credited_artist_named_as_the_local_artist_is_matched_without_review(artist, status):
+    repository = Repository((_automatic("manual_review"), [_album(1, AMBERLINE), _album(2, AMBERLINE)]))
+    client = Client({"classification": "matched", "artist": {"mbid": AMBER, **artist}})
+
+    assert _processor(repository, client).match_from_album_credits(local_artist_id=7) is True
+
+    [recorded] = repository.recorded
+    assert recorded["album_credit_status"] == status
+    assert ("under this name" in recorded["evidence_summary"]) is (status == "auto")
+
+
+def test_a_duo_credit_is_never_the_same_name_as_one_of_its_members():
+    repository = Repository((None, [_album(1, AMBERLINE)]), local_name="Amberline & Cedar Quay")
+    client = Client({"classification": "matched", "artist": {"mbid": AMBER, "canonical_name": "Amberline"}})
+
+    assert _processor(repository, client).match_from_album_credits(local_artist_id=7) is False
+    assert repository.recorded == []
+
+
+@pytest.mark.parametrize(("canonical_name", "settled"), [("Amberline", True), ("Ambreline Ensemble", False)])
+def test_an_unconfirmed_match_credited_under_the_artists_own_name_leaves_review(canonical_name, settled):
+    """A match the album credits made before the same-name rule: kept, and no longer to confirm
+    when its artist carries the local name; nothing is compared again (the match is unchanged)."""
+    repository = Repository((_automatic("matched"), [_album(1, AMBERLINE)]), unconfirmed_mbid=AMBER)
+    client = Client({"classification": "matched", "artist": {"mbid": AMBER, "canonical_name": canonical_name}})
+
+    assert _processor(repository, client).match_from_album_credits(local_artist_id=7) is False
+
+    assert repository.recorded == [] and client.lookups == [AMBER]
+    assert [(item["local_artist_id"], item["artist_mbid"]) for item in repository.settled] == (
+        [(7, AMBER)] if settled else [])
+
+
+@pytest.mark.parametrize("local_name", ["Soundtrack", "OST", "Original Soundtrack", "Various", "VA",
+                                        "Unknown", "Саундтрек", "Сборник"])
+def test_a_generic_artist_name_is_corrected_album_by_album_and_never_matched_as_an_artist(local_name):
+    """A generic tag stands for many artists; each album keeps its own release's
+    credit (Edits Queue, per album) and the tag's artist is never matched library-wide."""
+    repository = Repository((None, [_album(1, AMBERLINE), _album(2, AMBERLINE)]), local_name=local_name)
+    client = Client({"classification": "matched", "artist": {"mbid": AMBER, "canonical_name": local_name}})
+
+    assert _processor(repository, client).match_from_album_credits(local_artist_id=7) is False
+    assert client.lookups == [] and repository.recorded == []
+
+
+@pytest.mark.parametrize("local_name", ["Cast", "Score", "The Soundtrack of Our Lives", "Various Cruelties"])
+def test_a_band_whose_name_holds_a_generic_word_is_an_artist(local_name):
+    assert is_generic_artist(local_name) is False
+
+
+@pytest.mark.parametrize(("albums", "promoted"), [
+    # One song (one title, one length) proves no artist.
+    ([_album(1, AMBERLINE, songs=1)], False),
+    ([_album(1, AMBERLINE, songs=1), _album(2, AMBERLINE, songs=1)], False),
+    ([_album(1, AMBERLINE, songs=0)], False),
+    # One album with two songs or more is evidence; its singles agree with it.
+    ([_album(1, AMBERLINE, songs=1), _album(2, AMBERLINE, songs=2)], True),
+])
+def test_one_song_evidence_never_matches_an_artist(albums, promoted):
+    repository = Repository((None, albums))
+    client = Client({"classification": "matched", "artist": {"mbid": AMBER, "canonical_name": "Amberline"}})
+
+    assert _processor(repository, client).match_from_album_credits(local_artist_id=7) is promoted
+    assert bool(repository.recorded) is promoted
+
+
+CEDAR = "00000000-0000-4000-8000-0000000000a3"
+QUAY = (OTHER, "Cedar Quay")
+
+
+@pytest.mark.parametrize("local_name", ["Amberline & Cedar Quay", "Amberline and Cedar Quay", "Amberline/Cedar Quay",
+                                        "Amberline, Cedar Quay", "Amberline feat. Cedar Quay", "Amberline with Cedar Quay",
+                                        "Amberline vs. Cedar Quay", "Amberline; Cedar Quay", "Cedar Quay & AMBERLINE"])
+def test_a_collaboration_its_albums_credit_part_by_part_is_settled_as_that_credit(local_name):
+    """Every credited artist is a part of the local name and every part is credited."""
+    from music_app.services.musicbrainz_album_credit_match import collaboration_credit
+
+    settled = collaboration_credit(local_name, None, [_album(1, AMBERLINE, QUAY), _album(2, QUAY, AMBERLINE)])
+
+    assert [part["artist_mbid"] for part in settled["credit"]] == [AMBER, OTHER]
+    assert [part["name"] for part in settled["credit"]] == ["Amberline", "Cedar Quay"]
+    assert [album["local_album_id"] for album in settled["album_evidence"]] == [1, 2]
+
+
+@pytest.mark.parametrize(("local_name", "albums", "reason"), [
+    # A part of the name nobody is credited as, or a credited artist the name lacks: to review.
+    ("Amberline & Cedar Quay & Friends", [_album(1, AMBERLINE, QUAY)], "names_differ"),
+    ("Amberline & Cedar Quay", [_album(1, AMBERLINE, QUAY, (CEDAR, "Guest"))], "names_differ"),
+    ("Amberline & Robin Example", [_album(1, AMBERLINE, QUAY)], "names_differ"),
+    # The albums credit different sets of artists.
+    ("Amberline & Cedar Quay", [_album(1, AMBERLINE, QUAY), _album(2, AMBERLINE)], "credits_differ"),
+    # One song proves no one; one artist is H's rule, not a collaboration.
+    ("Amberline & Cedar Quay", [_album(1, AMBERLINE, QUAY, songs=1)], "one_song"),
+    ("Amberline & Cedar Quay", [_album(1, AMBERLINE)], "one_artist"),
+    ("Amberline", [_album(1, AMBERLINE, QUAY)], "not_a_collaboration"),
+    ("Amberline & Cedar Quay", [_album(1, (VARIOUS_ARTISTS_MBID, "Various Artists"), QUAY)], "credits_differ"),
+    ("Amberline & Cedar Quay", [_album(1)], "no_evidence"),
+])
+def test_a_collaboration_whose_credit_does_not_name_it_part_by_part_is_left_for_review(local_name, albums, reason):
+    from music_app.services.musicbrainz_album_credit_match import collaboration_credit
+
+    assert collaboration_credit(local_name, None, albums) == {"reason": reason}
+
+
+def test_an_owners_or_confident_match_leaves_a_collaboration_alone():
+    from music_app.services.musicbrainz_album_credit_match import collaboration_credit
+
+    for match in (_automatic("matched"), {"state": "manual_review", "decision_source": "manual"}):
+        assert collaboration_credit("Amberline & Cedar Quay", match, [_album(1, AMBERLINE, QUAY)]) == {
+            "reason": "not_open"}
+
+
+def test_a_collaboration_its_albums_credit_part_by_part_is_stored_as_that_credit_without_review():
+    repository = Repository((_automatic("ambiguous"), [_album(1, AMBERLINE, QUAY), _album(2, AMBERLINE, QUAY)]),
+                            local_name="Amberline & Cedar Quay")
+    client = Client({"classification": "matched", "artist": {"mbid": AMBER, "canonical_name": "Amberline"}})
+
+    # Nothing about the albums changes, so they are not compared again.
+    assert _processor(repository, client).match_from_album_credits(local_artist_id=7) is False
+
+    [recorded] = repository.recorded
+    assert client.lookups == [] and recorded["state"] == "collaboration" and recorded["artist"] is None
+    assert [part["artist_mbid"] for part in recorded["collaboration"]] == [AMBER, OTHER]
+    assert [album["local_album_id"] for album in recorded["album_evidence"]] == [1, 2]
+    assert "album_credit_status" not in recorded
+
+
+@pytest.mark.parametrize(("local_name", "albums"), [
+    ("Amberline & Cedar Quay & Friends", [_album(1, AMBERLINE, QUAY)]),
+    ("Amberline & Cedar Quay", [_album(1, AMBERLINE, QUAY, songs=1)]),
+])
+def test_a_collaboration_not_named_part_by_part_is_left_for_review(local_name, albums):
+    repository = Repository((_automatic("ambiguous"), albums), local_name=local_name)
+
+    assert _processor(repository, Client({})).match_from_album_credits(local_artist_id=7) is False
+    assert repository.recorded == []
+
+
+def _people(*parts):
+    """Credited artists: (MBID, credited name) or (MBID, credited name, sort name, aliases)."""
+    album = _album(1, *[(part[0], part[1]) for part in parts])
+    for credit, part in zip(album["credits"], parts):
+        if len(part) > 2:
+            credit["sort_name"], credit["aliases"] = part[2], list(part[3])
+    return album
+
+
+ADA, BEN = "00000000-0000-4000-8000-0000000000b1", "00000000-0000-4000-8000-0000000000b2"
+
+
+@pytest.mark.parametrize(("local_name", "parts"), [
+    # A part may be a credited artist's surname...
+    ("North & South", [(ADA, "Ada North"), (BEN, "Ben South")]),
+    ("North and Ben South", [(ADA, "Ada North"), (BEN, "Ben South")]),
+    # ...the surname of its sort name...
+    ("Nordh & South", [(ADA, "Ada N.", "Nordh, Ada", []), (BEN, "Ben South")]),
+    # ...one of its MusicBrainz aliases...
+    ("Ada of the North & Ben South", [(ADA, "Ada North", "North, Ada", ["Ada of the North"]), (BEN, "Ben South")]),
+    # ...or its name written without spaces.
+    ("AdaNorth & Ben South", [(ADA, "Ada North"), (BEN, "Ben South")]),
+    # Two surnames without a join between them name the two credited artists.
+    ("North South", [(ADA, "Ada North"), (BEN, "Ben South")]),
+])
+def test_a_collaboration_named_by_surnames_aliases_or_fused_names_is_settled(local_name, parts):
+    from music_app.services.musicbrainz_album_credit_match import collaboration_credit
+
+    settled = collaboration_credit(local_name, None, [_people(*parts)])
+
+    assert [part["artist_mbid"] for part in settled["credit"]] == [ADA, BEN]
+
+
+@pytest.mark.parametrize(("local_name", "reason"), [
+    ("North & South & Friends", "names_differ"),  # a part nobody is credited as
+    ("North & West", "names_differ"),
+    ("Ada South", "names_differ"),  # a first name is not a surname
+    ("North", "not_a_collaboration"),
+])
+def test_a_surname_or_word_that_names_no_credited_artist_stays_for_review(local_name, reason):
+    from music_app.services.musicbrainz_album_credit_match import collaboration_credit
+
+    assert collaboration_credit(local_name, None, [_people((ADA, "Ada North"), (BEN, "Ben South"))]) == {
+        "reason": reason}
+
+
+def test_two_parts_with_one_name_settle_two_credited_artists_of_that_name():
+    from music_app.services.musicbrainz_album_credit_match import collaboration_credit
+
+    settled = collaboration_credit("North with North", None, [_people((ADA, "North"), (BEN, "North"))])
+
+    assert [part["artist_mbid"] for part in settled["credit"]] == [ADA, BEN]
+
+
+@pytest.mark.parametrize(("seconds", "reason"), [(599, "one_song"), (601, None)])
+def test_a_long_single_track_album_is_more_than_one_song(seconds, reason):
+    """One track over ten minutes is an album, not a single song."""
+    from music_app.services.musicbrainz_album_credit_match import collaboration_credit
+
+    album = {**_album(1, AMBERLINE, QUAY, songs=1), "longest_track_seconds": seconds}
+    settled = collaboration_credit("Amberline & Cedar Quay", None, [album])
+
+    assert settled.get("reason") == reason
+    assert (credited_artist(None, [{**_album(1, AMBERLINE, songs=1), "longest_track_seconds": seconds}]) is None) is bool(reason)

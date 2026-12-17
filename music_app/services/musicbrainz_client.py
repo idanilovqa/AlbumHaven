@@ -264,7 +264,10 @@ _VIDEO_FORMATS = frozenset({"dvd", "dvd-video", "blu-ray", "hd-dvd", "vhs", "vcd
 
 
 def _is_audio_medium(medium: JsonDict) -> bool:
-    return _text(medium.get("format")).casefold() not in _VIDEO_FORMATS and _integer(medium.get("track-count")) > 0
+    # The video side of a hybrid disc ("DVDplus (DVD-Video side)") is video too.
+    media_format = _text(medium.get("format")).casefold()
+    return media_format not in _VIDEO_FORMATS and "video side" not in media_format \
+        and _integer(medium.get("track-count")) > 0
 
 
 def _audio_tracks(medium: JsonDict) -> list[JsonDict]:
@@ -277,6 +280,26 @@ def _audio_tracks(medium: JsonDict) -> list[JsonDict]:
                     and _valid_mbid(credit["artist"].get("id")) == _DATA_ARTIST_MBID
                     for credit in track.get("artist-credit") or [])
     ]
+
+
+# The most releases of one group a decision compares and keeps (MusicBrainz's page size).
+MAX_GROUP_RELEASES = 100
+_GROUP_RELEASE_PAGES = 4
+
+
+def _group_release(release: JsonDict) -> JsonDict:
+    """One release of a group browse: positions count audio tracks only, as a local rip numbers them."""
+    media = [medium for medium in release.get("media") or [] if isinstance(medium, dict) and _is_audio_medium(medium)]
+    return {"id": _valid_mbid(release.get("id")), "date": _text(release.get("date")) or None,
+            "track_count": sum(_integer(medium.get("track-count")) for medium in media),
+            "title": _text(release.get("title")),
+            "artist_credit": [{key: part[key] for key in ("name", "artist_mbid", "join_phrase")}
+                              for part in _artist_credit(release.get("artist-credit"))],
+            "media": [{"position": _integer(medium.get("position")), "tracks": [
+                {"position": index, "title": _text(track.get("title")), "length": _integer(track.get("length")) or None,
+                 "recording_id": _valid_mbid((track.get("recording") or {}).get("id"))
+                 if isinstance(track.get("recording"), dict) else None}
+                for index, track in enumerate(_audio_tracks(medium), start=1)]} for medium in media]}
 
 
 def _artist_credit(value: object) -> list[JsonDict]:
@@ -474,13 +497,15 @@ class MusicBrainzClient:
         return {"classification": "complete", "titles": titles, "groups": release_groups}
 
     def search_releases(self, title: object, *, credit_name: object = None, phrase: bool = True,
-                        limit: int = 25) -> JsonDict:
+                        limit: int = 25, as_credited: bool = False, fuzzy: bool = False) -> JsonDict:
         """Releases titled like a local album, with their artist credits.
 
-        With ``credit_name`` the search also requires that credited name, which
-        reaches an artist known under another name ("3 Crows" on Chris Buck).
-        ``phrase=False`` searches the escaped words instead: the index reads
-        "It's" as "its", so a phrase can miss a title the words still find.
+        With ``credit_name`` the search also requires that name: by default as a credited
+        artist's own name (``artistname``), which reaches an artist known under another name
+        ("3 Crows" on Chris Buck); ``as_credited``, as the credit prints it (``artist``), which
+        reaches an artist whose own name is written otherwise. ``fuzzy`` asks for the name's
+        words with typos allowed. ``phrase=False`` searches the escaped words instead: the
+        index reads "It's" as "its", so a phrase can miss a title the words still find.
         """
         query_title = _text(title)
         if not query_title:
@@ -491,7 +516,9 @@ class MusicBrainzClient:
 
         query_text = field("release", query_title)
         if _text(credit_name):
-            query_text += " AND " + field("artistname", _text(credit_name))
+            name_field = "artist" if as_credited else "artistname"
+            typo_words = " ".join(f"{word}~" for word in _plain_artist_query(_text(credit_name)).split())
+            query_text += " AND " + (f"{name_field}:({typo_words})" if fuzzy else field(name_field, _text(credit_name)))
         query = urllib.parse.urlencode({"query": query_text, "fmt": "json", "limit": max(1, min(int(limit), 100))})
         payload, transport = self.get_json(f"{self.base_url}/release/?{query}", self.user_agent)
         if not isinstance(payload, dict):
@@ -516,16 +543,26 @@ class MusicBrainzClient:
             })
         return {"classification": "complete" if releases else "not_found", "releases": releases}
 
-    def search_recordings(self, title: object, artist_mbids: list[object], *, limit: int = 25) -> JsonDict:
-        """Recordings titled like a local track and credited to one of ``artist_mbids``, with
-        each one's credited artists and the releases it is on (for a split name's
-        undecided album)."""
+    def search_recordings(self, title: object, artist_mbids: list[object], *, limit: int = 25,
+                          track_count: int | None = None, credit_name: object = None,
+                          credit_within: tuple[str, ...] = ()) -> JsonDict:
+        """Recordings titled like a local track and credited to one of ``artist_mbids`` (or,
+        without them, to an artist named like ``credit_name``, or with ``credit_within`` by one of
+        those names, each a phrase), with each one's credited artists and their names and the releases it is on (for
+        a split name's undecided album); with ``track_count``, only on a medium of that many tracks
+        and naming only its releases of that many tracks."""
         query_title = _text(title)
         artists = [mbid for mbid in (_valid_mbid(value) for value in artist_mbids) if mbid]
-        if not query_title or not artists:
+        name = _text(credit_name)
+        if not query_title or not (artists or name):
             return {"classification": "invalid_request", "recordings": []}
-        query_text = (f'recording:"{_escape_phrase(query_title)}" AND ('
-                      + " OR ".join(f"arid:{mbid}" for mbid in artists) + ")")
+        query_text = (f'recording:"{_escape_phrase(query_title)}" AND '
+                      + ("(" + " OR ".join(f"arid:{mbid}" for mbid in artists) + ")" if artists
+                         else "artist:(" + " OR ".join(f'"{_escape_phrase(held)}"' for held in credit_within) + ")"
+                         if credit_within
+                         else f'artist:"{_escape_phrase(name)}"'))
+        if track_count:
+            query_text += f" AND tracks:{int(track_count)}"
         query = urllib.parse.urlencode({"query": query_text, "fmt": "json", "limit": max(1, min(int(limit), 100))})
         payload, transport = self.get_json(f"{self.base_url}/recording/?{query}", self.user_agent)
         if not isinstance(payload, dict):
@@ -539,9 +576,13 @@ class MusicBrainzClient:
                 "artist_mbids": [mbid for mbid in (
                     _valid_mbid((credit.get("artist") or {}).get("id"))
                     for credit in raw.get("artist-credit") or [] if isinstance(credit, dict)) if mbid],
+                "artist_names": [name for name in (
+                    _text((credit.get("artist") or {}).get("name"))
+                    for credit in raw.get("artist-credit") or [] if isinstance(credit, dict)) if name],
                 "release_mbids": [mbid for mbid in (
                     _valid_mbid(release.get("id")) for release in raw.get("releases") or []
-                    if isinstance(release, dict)) if mbid],
+                    if isinstance(release, dict)
+                    and (not track_count or _integer(release.get("track-count")) == int(track_count))) if mbid],
             })
         return {"classification": "complete" if recordings else "not_found", "recordings": recordings}
 
@@ -569,21 +610,20 @@ class MusicBrainzClient:
         """The tracks of the release in a release group closest to ``track_count``: an
         original before its pseudo-release (a transliteration), and for an album titled in a
         non-Latin script (``non_latin``) a release in its script before a Latin edition.
+        Read from the group's browse with its tracks, the one the edition choice reads.
 
         ``exclude`` skips releases already compared."""
-        group = _valid_mbid(release_group_id)
-        if not group:
-            return {"classification": "invalid_request", "tracks": []}
-        query = urllib.parse.urlencode({"release-group": group, "inc": "media", "fmt": "json", "limit": 100})
-        payload, transport = self.get_json(f"{self.base_url}/release?{query}", self.user_agent)
-        if not isinstance(payload, dict):
-            return {"classification": _transport_classification(transport), "tracks": [], "transport": transport}
-        releases = [release for release in payload.get("releases") or [] if isinstance(release, dict)]
+        listing = self._group_releases(release_group_id)
+        if listing["classification"] != "complete":
+            return {**listing, "tracks": []}
+        releases = listing["releases"][:MAX_GROUP_RELEASES]
         if not releases:
             return {"classification": "not_found", "tracks": []}
 
         def count(release: JsonDict) -> int:
-            return sum(_integer(medium.get("track-count")) for medium in release.get("media") or [] if isinstance(medium, dict))
+            # Audio media only: a DVD-Video's tracks are never the album's.
+            return sum(_integer(medium.get("track-count")) for medium in release.get("media") or []
+                       if isinstance(medium, dict) and _is_audio_medium(medium))
 
         remaining = [release for release in releases if _valid_mbid(release.get("id")) not in exclude]
         if not remaining:
@@ -599,34 +639,45 @@ class MusicBrainzClient:
         release_id = _valid_mbid(best.get("id"))
         if not release_id:
             return {"classification": "invalid_response", "tracks": []}
-        query = urllib.parse.urlencode({"inc": "recordings", "fmt": "json"})
-        payload, transport = self.get_json(f"{self.base_url}/release/{release_id}?{query}", self.user_agent)
-        if not isinstance(payload, dict):
-            return {"classification": _transport_classification(transport), "tracks": [], "transport": transport}
         tracks = [
             {"title": _text(track.get("title")), "length": _integer(track.get("length"))}
-            for medium in payload.get("media") or [] if isinstance(medium, dict)
+            for medium in best.get("media") or [] if isinstance(medium, dict)
             for track in _audio_tracks(medium)
         ]
         return {"classification": "complete", "tracks": tracks, "release_id": release_id, "other_releases": others}
 
     def release_group_editions(self, release_group_id: object) -> JsonDict:
-        """The group's releases with their audio track counts, dates and titles (the editions the
-        track-order choice compares), from the same browse ``release_group_tracks`` reads."""
+        """The group's releases, at most ``MAX_GROUP_RELEASES``: each one's title, date, artist
+        credit and audio media with their tracks (title, length, recording). The release choice
+        compares them and each decision keeps their titles."""
+        listing = self._group_releases(release_group_id)
+        if listing["classification"] != "complete":
+            return listing
+        return {"classification": "complete", "releases": [
+            _group_release(release) for release in listing["releases"] if _valid_mbid(release.get("id"))
+        ][:MAX_GROUP_RELEASES]}
+
+    def _group_releases(self, release_group_id: object) -> JsonDict:
+        """A group's raw releases with their media, tracks and credits: one browse of
+        ``MAX_GROUP_RELEASES``, paged only when MusicBrainz shortens a page of long tracklists.
+        The same URLs for every reader, so the HTTP layer answers repeats."""
         group = _valid_mbid(release_group_id)
         if not group:
             return {"classification": "invalid_request"}
-        query = urllib.parse.urlencode({"release-group": group, "inc": "media", "fmt": "json", "limit": 100})
-        payload, transport = self.get_json(f"{self.base_url}/release?{query}", self.user_agent)
-        if not isinstance(payload, dict):
-            return {"classification": _transport_classification(transport), "transport": transport}
-        return {"classification": "complete", "releases": [
-            {"id": _valid_mbid(release.get("id")), "date": _text(release.get("date")) or None,
-             "track_count": sum(_integer(medium.get("track-count")) for medium in release.get("media") or []
-                                if isinstance(medium, dict) and _is_audio_medium(medium)),
-             "title": _text(release.get("title"))}
-            for release in payload.get("releases") or []
-            if isinstance(release, dict) and _valid_mbid(release.get("id"))]}
+        releases: list[JsonDict] = []
+        listed = 0
+        for _page in range(_GROUP_RELEASE_PAGES):
+            query = urllib.parse.urlencode({"release-group": group, "inc": "media recordings artist-credits",
+                                            "fmt": "json", "limit": MAX_GROUP_RELEASES, "offset": listed})
+            payload, transport = self.get_json(f"{self.base_url}/release?{query}", self.user_agent)
+            if not isinstance(payload, dict):
+                return {"classification": _transport_classification(transport), "transport": transport}
+            page = [release for release in payload.get("releases") or [] if isinstance(release, dict)]
+            listed += len(page)
+            releases.extend(page)
+            if not page or listed >= min(_integer(payload.get("release-count")), MAX_GROUP_RELEASES):
+                break
+        return {"classification": "complete", "releases": releases}
 
     def browse_release_discs(self, mbid: object, *, max_pages: int = 3, page_size: int = 100) -> JsonDict:
         """An artist's releases with their discs (title, position, format, track count),
@@ -686,20 +737,20 @@ class MusicBrainzClient:
         }}
 
     def lookup_release_group(self, release_group_mbid: object, *, artist_credit: bool = False) -> JsonDict:
-        """A release group's raw types, first-release date, genres (most votes first) and the
-        series it is part of; with ``artist_credit``, who it is credited to."""
+        """A release group's raw types, first-release date, genres and tags (each most votes
+        first) and the series it is part of; with ``artist_credit``, who it is credited to."""
         normalized = _valid_mbid(release_group_mbid)
         if not normalized:
             return {"classification": "invalid_request"}
-        included = "artist-credits genres series-rels" if artist_credit else "genres series-rels"
+        included = "artist-credits genres tags series-rels" if artist_credit else "genres tags series-rels"
         query = urllib.parse.urlencode({"inc": included, "fmt": "json"})
         payload, transport = self.get_json(f"{self.base_url}/release-group/{normalized}?{query}", self.user_agent)
         if not isinstance(payload, dict):
             return {"classification": _transport_classification(transport), "transport": transport}
-        genres = [
-            {"name": _text(genre.get("name")), "count": _integer(genre.get("count"))}
-            for genre in payload.get("genres") or [] if isinstance(genre, dict) and _text(genre.get("name"))
-        ]
+        genres, tags = ([
+            {"name": _text(vote.get("name")), "count": _integer(vote.get("count"))}
+            for vote in payload.get(key) or [] if isinstance(vote, dict) and _text(vote.get("name"))
+        ] for key in ("genres", "tags"))
         return {"classification": "complete", "release_group": {
             "id": normalized, "canonical_id": _canonical_id(payload, normalized),
             "title": _text(payload.get("title")),
@@ -708,9 +759,28 @@ class MusicBrainzClient:
             "first_release_date": _text(payload.get("first-release-date")) or None,
             "disambiguation": _text(payload.get("disambiguation")) or None,
             "genres": sorted(genres, key=lambda genre: (-genre["count"], genre["name"].casefold())),
+            "tags": sorted(tags, key=lambda tag: (-tag["count"], tag["name"].casefold())),
             "series": _series_parts(payload.get("relations")),
             **({"artist_credit": _artist_credit(payload.get("artist-credit"))} if artist_credit else {}),
         }}
+
+    def release_group_inclusions(self, release_group_mbid: object) -> JsonDict:
+        """The release groups MusicBrainz says are "included in" this one: the albums a double
+        album or box set collects, each also released on its own."""
+        normalized = _valid_mbid(release_group_mbid)
+        if not normalized:
+            return {"classification": "invalid_request", "release_groups": []}
+        query = urllib.parse.urlencode({"inc": "release-group-rels", "fmt": "json"})
+        payload, transport = self.get_json(f"{self.base_url}/release-group/{normalized}?{query}", self.user_agent)
+        if not isinstance(payload, dict):
+            return {"classification": _transport_classification(transport), "release_groups": [],
+                    "transport": transport}
+        groups = [relation["release_group"] for relation in payload.get("relations") or []
+                  if isinstance(relation, dict) and relation.get("type") == "included in"
+                  and relation.get("direction") == "backward" and isinstance(relation.get("release_group"), dict)]
+        return {"classification": "complete", "release_groups": [
+            {"id": _valid_mbid(group.get("id")), "title": _text(group.get("title"))}
+            for group in groups if _valid_mbid(group.get("id"))]}
 
     def lookup_series(self, series_mbid: object) -> JsonDict:
         """How many release groups and releases MusicBrainz lists in a series, counted up to
@@ -800,6 +870,31 @@ class MusicBrainzClient:
             "series": _series_parts(payload.get("relations")),
         }}
 
+    def lookup_disc_toc(self, track_seconds: list[float]) -> JsonDict:
+        """Releases with a CD whose disc TOC is near one built from a disc's track lengths, in order
+        (fuzzy ``discid/-?toc``: 75 frames a second, the first track at frame 150), each with its
+        audio tracks per medium. For a disc whose names say nothing."""
+        seconds = [float(value or 0) for value in track_seconds or []]
+        if not seconds or min(seconds) <= 0:
+            return {"classification": "invalid_request", "releases": []}
+        offsets = [150]
+        for length in seconds:
+            offsets.append(offsets[-1] + round(length * 75))
+        toc = "+".join(str(value) for value in (1, len(seconds), offsets[-1], *offsets[:-1]))
+        query = urllib.parse.urlencode({"toc": toc, "inc": "recordings", "fmt": "json"})
+        payload, transport = self.get_json(f"{self.base_url}/discid/-?{query}", self.user_agent)
+        if not isinstance(payload, dict):
+            return {"classification": _transport_classification(transport), "releases": [], "transport": transport}
+        releases = [
+            {"id": _valid_mbid(raw.get("id")), "title": _text(raw.get("title")), "media": [
+                {"position": _integer(medium.get("position")), "tracks": [
+                    {"position": index, "title": _text(track.get("title")),
+                     "length": _integer(track.get("length")) or None}
+                    for index, track in enumerate(_audio_tracks(medium), start=1)]}
+                for medium in raw.get("media") or [] if isinstance(medium, dict)]}
+            for raw in payload.get("releases") or [] if isinstance(raw, dict) and _valid_mbid(raw.get("id"))]
+        return {"classification": "complete" if releases else "not_found", "releases": releases}
+
     def lookup_release_discogs_id(self, release_mbid: object) -> JsonDict:
         """The Discogs release a MusicBrainz release links to, for its tracklist headings (S8)."""
         normalized = _valid_mbid(release_mbid)
@@ -814,7 +909,8 @@ class MusicBrainzClient:
 
     def lookup_release_transliteration(self, release_mbid: object) -> JsonDict:
         """The Latin pseudo-release holding a release's transliterated tracklist (S7), or None,
-        and the release's MusicBrainz language ("jpn"; "" when it gives none)."""
+        the release's MusicBrainz language ("jpn"; "" when it gives none) and, for a
+        pseudo-release, the releases whose tracklist it translates (``translates``)."""
         normalized = _valid_mbid(release_mbid)
         if not normalized:
             return {"classification": "invalid_request"}
@@ -824,8 +920,13 @@ class MusicBrainzClient:
             return {"classification": _transport_classification(transport), "transport": transport}
         representation = payload.get("text-representation")
         language = _text(representation.get("language")) if isinstance(representation, dict) else ""
+        translates = sorted({_valid_mbid(relation["release"].get("id"))
+                             for relation in payload.get("relations") or []
+                             if isinstance(relation, dict) and relation.get("type") == "transl-tracklisting"
+                             and relation.get("direction") == "backward" and isinstance(relation.get("release"), dict)
+                             and _valid_mbid(relation["release"].get("id"))})
         return {"classification": "complete", "transliteration_mbid": latin_transliteration_id(payload),
-                "language": language if re.fullmatch(r"[a-z]{3}", language) else ""}
+                "language": language if re.fullmatch(r"[a-z]{3}", language) else "", "translates": translates}
 
     def search_artists(self, name: object, *, phrase: bool = True, max_pages: int | None = None) -> JsonDict:
         """Search by exact phrase, or with ``phrase=False`` by escaped plain terms.

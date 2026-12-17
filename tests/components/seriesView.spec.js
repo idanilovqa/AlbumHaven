@@ -55,7 +55,7 @@ test('web album details show the Series label on its own line and the name under
   expect(await look()).toMatchObject({ background: 'rgba(0, 0, 0, 0)', cursor: 'pointer' });
 });
 
-// X5 (no comma; each list its own line) with the owner's 2026-12-15 layout: Series and Featured In alike, every
+// X5 (no comma; each list its own line): Series and Featured In alike, every
 // name under its label at one indent, using the panel's width; a wrapped name continues one indent deeper.
 test('web album details put each series on its own line under its label, and indent a wrapped name further', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -124,7 +124,7 @@ test('4A: on a phone the SERIES block follows the track table, and an album of n
   await expect(page.locator('[data-album-details-series]')).toHaveCount(0);
 });
 
-// Owner 2026-12-14: Series is a library navigation mode, shown in both rails between Artists and Custom Collections.
+// Series is a library navigation mode, shown in both rails between Artists and Custom Collections.
 async function loadModeRails(page) {
   const template = fs.readFileSync(path.join(repoRoot, 'music_app/templates/index.html'), 'utf8');
   const nav = (marker) => {
@@ -197,7 +197,7 @@ test('4B: the series sit directly under the panel heading, Featured In under its
   const render = await loadSeriesTree(page);
   await render({});
   const list = page.locator('#sidebar-list');
-  // One "Series" heading (owner 2026-12-14): the panel's own, never a group heading as well.
+  // One "Series" heading: the panel's own, never a group heading as well.
   await expect(list.locator('.artist-name-label')).toHaveText(['Cendrel project', 'Drift Theatre Archive Tapes',
     'Featured In', '1001 Albums You Must Hear Before You Die', 'Pitchfork: 10/10']);
   await expect(list).not.toContainText('All series');

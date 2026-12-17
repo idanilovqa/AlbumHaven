@@ -3,6 +3,7 @@ import pytest
 
 from music_app.services.filename_evidence import (
     comparable_title,
+    identify_by_disc_toc,
     is_placeholder,
     overlay_filename_evidence,
     title_missing,
@@ -34,13 +35,38 @@ def test_clear_file_names_give_number_and_title(name, disc, number, title, artis
 
 
 @pytest.mark.parametrize("name", [
-    "track1.mp3", "Track 03.mp3", "AUD-2003.mp3", "2003.mp3", "01.mp3", "01 - .mp3", "01 - 02.mp3",
-    "07. Unknown.mp3", "01 - Untitled.mp3", "05 - Track 05.mp3", "Harbour Lights.mp3",
-    "201-Harbour Lights.mp3",       # disc and track run together: not parsed (owner decision 2026-12-13)
+    "AUD-2003.mp3", "DSC_0001.mp3", "2003.mp3", "Untitled.mp3", "A1. Untitled.mp3",
+    "201-Harbour Lights.mp3",       # disc and track run together: not parsed
     "0 - Harbour Lights.mp3", "250 - Harbour Lights.mp3", "", ".mp3",
 ])
-def test_names_without_a_clear_pattern_give_nothing(name):
+def test_names_without_a_number_or_a_title_give_nothing(name):
     assert parse_file_name(name) is None
+
+
+@pytest.mark.parametrize(("name", "number"), [
+    ("track1.mp3", 1), ("Track 03.mp3", 3), ("01.mp3", 1), ("01 - .mp3", 1), ("01 - 02.mp3", 1),
+    ("07. Unknown.mp3", 7), ("01 - Untitled.mp3", 1), ("05 - Track 05.mp3", 5), ("01. Track01.mp3", 1),
+    ("10. Example Band - Track3.mp3", 10), ("08. Example Band - Untitled.mp3", 8),
+])
+def test_a_placeholder_title_is_unknown_for_that_file_only_and_its_number_still_counts(name, number):
+    assert parse_file_name(name) == {"disc": None, "number": number, "title": None, "artist": None}
+
+
+@pytest.mark.parametrize(("name", "title"), [
+    # A name without a number is still a title.
+    ("Harbour Lights.mp3", "Harbour Lights"),
+    ("Пример песни.mp3", "Пример песни"),
+    ("Harbour Lights (bonus).flac", "Harbour Lights (bonus)"),
+    ("A1. Harbour Lights.mp3", "Harbour Lights"),
+    ("B2 - Evening Set.mp3", "Evening Set"),
+])
+def test_a_name_without_a_track_number_is_a_title_candidate(name, title):
+    assert parse_file_name(name) == {"disc": None, "number": None, "title": title, "artist": None}
+
+
+def test_a_folder_artist_leading_a_numberless_name_is_dropped_too():
+    assert parse_file_name("Example Band - Harbour Lights.mp3", folder_artist="Example Band")["title"] == \
+        "Harbour Lights"
 
 
 def test_a_folder_artist_leading_the_title_is_dropped_from_the_title():
@@ -88,10 +114,24 @@ def test_site_junk_is_stripped_only_for_comparison(stored, compared):
     ("Albums\\1999 - Harbour Lights", None, "Harbour Lights", 1999),
     ("Harbour Lights", None, "Harbour Lights", None),
     ("Example_Band - Harbour_Lights", "Example Band", "Harbour Lights", None),
+    # An em dash separates as a hyphen does; the collection folder above is not the artist.
+    ("New 2\\Example Band — 1999 — Harbour Lights", "Example Band", "Harbour Lights", 1999),
+    ("Example Band — Harbour Lights", "Example Band", "Harbour Lights", None),
+    ("New 2\\Harbour Lights", None, "Harbour Lights", None),
+    ("New 2025\\2025 - Example Band - Harbour Lights", "Example Band", "Harbour Lights", 2025),
+    ("Example Band\\2025 - Example Band - Harbour Lights", "Example Band", "Harbour Lights", 2025),
+    # The folder's own artist wins: "Harbour Lights - Live" is then the album.
+    ("Example Band\\2025 - Harbour Lights - Live", "Example Band", "Harbour Lights - Live", 2025),
+    ("Example Band\\2008a - Demo", "Example Band", "Demo", 2008),
+    ("Example Band\\1999 - Harbour Lights\\CD1_320", "Example Band", "Harbour Lights", 1999),
+    ("Example Band\\Harbour Lights\\CD_192", "Example Band", "Harbour Lights", None),
+    ("2011 - Example Band - 2011 - Harbour Lights", "Example Band", "Harbour Lights", 2011),
+    ("!World 2018\\Harbour Lights", None, "Harbour Lights", None),
+    ("Example Band - Discography\\Harbour Lights", None, "Harbour Lights", None),
     ("Unknown Album", None, None, None),
     ("CD1", None, None, None),
     ("", None, None, None),
-    # Album and year without brackets: not parsed as a year (owner decision 2026-12-13).
+    # Album and year without brackets: not parsed as a year.
     ("Example Band - Harbour Lights - 2016", "Example Band", "Harbour Lights - 2016", None),
 ])
 def test_folder_names_give_an_artist_hint_album_and_year(folder, artist, album, year):
@@ -176,3 +216,86 @@ def test_a_title_the_scanner_took_from_the_file_name_counts_as_missing():
                                   "title": "Harbour Lights", "artist": None}])
     album = overlay_filename_evidence(_album(tracks=(("01 - Harbour Lights", 1, 181),)), evidence)
     assert [(t["title"], t["derived"]) for t in album["tracks"]] == [("Harbour Lights", ["title"])]
+
+
+def test_a_file_whose_title_is_unknown_still_gives_its_number_and_the_others_keep_their_titles():
+    evidence = _evidence(tracks=[
+        {"track_id": 100, "disc": None, "number": 1, "title": "Harbour Lights", "artist": None},
+        {"track_id": 101, "disc": None, "number": 2, "title": None, "artist": None}])
+    album = overlay_filename_evidence(_album(tracks=(("Track 01", None, 181), ("Untitled", None, 182))), evidence)
+    assert [(t["title"], t["track_number"], t["derived"]) for t in album["tracks"]] == [
+        ("Harbour Lights", 1, ["title", "track_number"]), ("Untitled", 2, ["track_number"])]
+
+
+def _placeholder_album(seconds=(181.4, 240.2, 199.0, 305.7, 222.1), title="Unknown Album"):
+    return {"id": 7, "title": title, "year": None, "derived": [],
+            "tracks": [{"id": 200 + n, "title": f"Track {n:02d}", "track_number": n, "disc_number": 1,
+                        "duration_seconds": s, "artist": None, "derived": []}
+                       for n, s in enumerate(seconds, start=1)]}
+
+
+def _toc_release(mbid, seconds, *, title="Harbour Lights", offset=0.0, titles=None):
+    return {"id": mbid, "title": title, "media": [{"position": 1, "tracks": [
+        {"position": n, "title": (titles or {}).get(n, f"Song {n}"), "length": int((s + offset) * 1000)}
+        for n, s in enumerate(seconds, start=1)]}]}
+
+
+class TocClient:
+    def __init__(self, releases, classification="complete"):
+        self.releases, self.classification, self.asked = releases, classification, []
+
+    def lookup_disc_toc(self, seconds):
+        self.asked.append(list(seconds))
+        return {"classification": self.classification, "releases": self.releases}
+
+
+RELEASE_A = "00000000-0000-4000-8000-00000000d001"
+RELEASE_B = "00000000-0000-4000-8000-00000000d002"
+
+
+def test_lengths_alone_name_an_album_whose_names_are_all_placeholders():
+    album = _placeholder_album()
+    client = TocClient([_toc_release(RELEASE_A, [t["duration_seconds"] for t in album["tracks"]], offset=2.5)])
+    named = identify_by_disc_toc(album, client)
+    assert client.asked == [[181.4, 240.2, 199.0, 305.7, 222.1]]
+    assert [(t["title"], t["derived"]) for t in named["tracks"]] == [(f"Song {n}", ["title"]) for n in range(1, 6)]
+    assert (named["title"], named["derived"]) == ("Harbour Lights", ["title"])
+
+
+def test_editions_of_one_tracklist_agree_and_a_different_tracklist_leaves_the_album_undecided():
+    album = _placeholder_album()
+    seconds = [t["duration_seconds"] for t in album["tracks"]]
+    same = TocClient([_toc_release(RELEASE_A, seconds), _toc_release(RELEASE_B, seconds, offset=1)])
+    assert identify_by_disc_toc(album, same)["tracks"][0]["title"] == "Song 1"
+    differ = TocClient([_toc_release(RELEASE_A, seconds), _toc_release(RELEASE_B, seconds, titles={2: "Other"})])
+    assert identify_by_disc_toc(album, differ) == album
+
+
+@pytest.mark.parametrize("case", ["four_tracks", "count_differs", "length_off", "no_hit", "unavailable"])
+def test_a_weak_toc_hit_leaves_the_album_undecided(case):
+    seconds = (181.4, 240.2, 199.0, 305.7, 222.1)
+    album = _placeholder_album(seconds[:4] if case == "four_tracks" else seconds)
+    hit = {"four_tracks": seconds[:4], "count_differs": (*seconds, 100.0), "length_off": seconds}.get(case, seconds)
+    releases = [] if case == "no_hit" else [_toc_release(RELEASE_A, hit, offset=3.5 if case == "length_off" else 0)]
+    client = TocClient(releases, "provider_unavailable" if case == "unavailable" else "complete")
+    assert identify_by_disc_toc(album, client) == album
+
+
+def test_lengths_are_not_asked_about_when_any_name_is_usable_or_the_order_is_unknown():
+    named = _placeholder_album()
+    named["tracks"][2]["title"] = "Evening Set"
+    unordered = _placeholder_album()
+    unordered["tracks"][3]["track_number"] = None
+    client = TocClient([])
+    for album in (named, unordered):
+        assert identify_by_disc_toc(album, client) == album
+    assert client.asked == []
+
+
+def test_a_release_listing_placeholder_titles_itself_still_names_the_album():
+    album = _placeholder_album()
+    seconds = [t["duration_seconds"] for t in album["tracks"]]
+    client = TocClient([_toc_release(RELEASE_A, seconds, titles={n: f"Track{n:02d}" for n in range(1, 5)})])
+    named = identify_by_disc_toc(album, client)
+    assert [t["title"] for t in named["tracks"]] == ["Track 01", "Track 02", "Track 03", "Track 04", "Song 5"]
+    assert named["title"] == "Harbour Lights"

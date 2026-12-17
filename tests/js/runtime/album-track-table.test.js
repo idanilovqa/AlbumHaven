@@ -887,33 +887,33 @@ test('AlbumTrackTable shows a later disc rating on its heading only when both ar
 
 // Tracklist sub-sections (MusicBrainz Delivery 2, S8; visuals approved in
 // mrb-album-details-features v001 section A).
-const DISSECTION_MAIN = [
-  ['At the Fathomless Depths', 238], ["Night's Blood", 401], ['Unhallowed', 323], ['Where Dead Angels Lie', 350],
-  ["Retribution – Storm of the Light's Bane", 308], ['Thorns of Crimson Death', 375], ['Soulreaper', 360],
-  ['No Dreams Breed in Breathless Sleep', 279],
+const VELMORA_MAIN = [
+  ['At the Quiet Shoals', 238], ["Night's Lantern", 401], ['Unmoored', 323], ['Where Pale Lanterns Sleep', 350],
+  ["Reckoning – Harbour of the Night's Ember", 308], ['Thorns of Amber Dusk', 375], ['Tidewalker', 360],
+  ['No Lamps Burn in Breathless Fog', 279],
 ];
-const DISSECTION_SECTION = [
-  ['Where Dead Angels Lie (demo version)', 301], ['Elisabeth Bathori', 263], ['Anti Christ', 233],
-  ['Feathers Fell', 200], ['Son of the Mourning', 269],
+const VELMORA_SECTION = [
+  ['Where Pale Lanterns Sleep (demo version)', 301], ['Elsabet Morrow', 263], ['Anti Tide', 233],
+  ['Feathers Drift', 200], ['Son of the Morning Tide', 269],
 ];
 
-function dissectionTracks() {
-  return [...DISSECTION_MAIN, ...DISSECTION_SECTION].map(([title, seconds], index) => ({
-    path: `dissection-${index + 1}`,
+function velmoraTracks() {
+  return [...VELMORA_MAIN, ...VELMORA_SECTION].map(([title, seconds], index) => ({
+    path: `velmora-${index + 1}`,
     title,
     trackNumber: index + 1,
     durationSeconds: seconds,
     duration: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`,
-    section: index >= 8 ? 'Where Dead Angels Lie' : '',
+    section: index >= 8 ? 'Where Pale Lanterns Sleep' : '',
   }));
 }
 
-// Owner 2026-12-13: a sub-section inside a disc is a shaded heading row in the one continuous
+// A sub-section inside a disc is a shaded heading row in the one continuous
 // table, like a named section, never a break that looks like another CD, and it has no length line.
 test('a sub-section is a shaded heading row inside the one continuous table, with no length line of its own', () => {
   const context = loadTrackTable();
   const html = context.buildAlbumTrackTableHtml({
-    groups: [{ discNumber: 1, discLabel: 'CD 1', isBonus: false, tracks: dissectionTracks() }],
+    groups: [{ discNumber: 1, discLabel: 'CD 1', isBonus: false, tracks: velmoraTracks() }],
     multiDisc: false,
     mainLength: '1h 5m',
     totalLength: '1h 5m',
@@ -921,13 +921,13 @@ test('a sub-section is a shaded heading row inside the one continuous table, wit
 
   assert.equal(html.match(/class="compact-data-table"/g).length, 1, 'one table: the sub-section never breaks it');
   assert.doesNotMatch(html, /<h4 class="album-track-table__disc-heading">/);
-  assert.doesNotMatch(html, /section-total|Where Dead Angels Lie Length/);
+  assert.doesNotMatch(html, /section-total|Where Pale Lanterns Sleep Length/);
   assert.equal(html.match(/album-track-table__section-row"/g).length, 1, 'one heading where the section starts');
   assert.match(html, new RegExp([
-    'No Dreams Breed in Breathless Sleep',
-    'album-track-table__section-row"[^>]*aria-label="Where Dead Angels Lie"',
-    'Where Dead Angels Lie \\(demo version\\)',
-    'Son of the Mourning',
+    'No Lamps Burn in Breathless Fog',
+    'album-track-table__section-row"[^>]*aria-label="Where Pale Lanterns Sleep"',
+    'Where Pale Lanterns Sleep \\(demo version\\)',
+    'Son of the Morning Tide',
   ].join('[\\s\\S]*')));
   const numbers = [...html.matchAll(/album-track-table__number">(\d+)</g)].map((match) => Number(match[1]));
   assert.deepEqual(numbers, Array.from({ length: 13 }, (_, index) => index + 1));

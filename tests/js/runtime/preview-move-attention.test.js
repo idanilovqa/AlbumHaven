@@ -79,6 +79,28 @@ test('a running move that makes no progress for five minutes has stalled', () =>
   assert.equal(calls.toasts.length, 1);
 });
 
+// A recorded failure on a server whose relocation is switched off is nothing the owner can act on (Retry would
+// not run), so it raises no notice and no pop-up; it still shows on Settings › Server for diagnostics.
+test('a failed, canceled or stalled move raises nothing while relocation is disabled', () => {
+  const { context, slot, calls } = load();
+  const disabled = { relocation_enabled: false };
+
+  assert.equal(context.applyPreviewMoveAttention(failedMove(disabled)), null);
+  assert.equal(context.applyPreviewMoveAttention(failedMove({ ...disabled, operation_state: 'canceled', failed_count: 0 })), null);
+  const running = { ...disabled, operation_id: 'op-2', operation_state: 'running', requested_mode: 'custom', completed_count: 5 };
+  assert.equal(context.applyPreviewMoveAttention(running, 0), null);
+  assert.equal(context.applyPreviewMoveAttention(running, 60 * 60 * 1000), null, 'a move nothing runs is not a stall');
+  assert.equal(slot.hidden, true);
+  assert.equal(slot.innerHTML, '');
+  assert.equal(context.getPreviewMoveAttentionCount(), 0);
+  assert.deepEqual(calls.toasts, []);
+
+  // Relocation switched back on: the same failure needs the owner again.
+  assert.equal(context.applyPreviewMoveAttention(failedMove({ relocation_enabled: true })).detail,
+    '148 files failed: the file was not found');
+  assert.equal(calls.toasts.length, 1);
+});
+
 test('bounded interaction: a preview move poll sends one request, renders the notifications once and arms one timer', async () => {
   const { createRequestCapture, jsonResponse, measureInteractionContract } = require('../helpers/request-capture');
   await measureInteractionContract('js:runtime/preview-move-attention.js#refreshPreviewMoveAttention', {

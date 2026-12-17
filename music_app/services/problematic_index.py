@@ -54,12 +54,14 @@ _LOGGER = logging.getLogger(__name__)
 # 2026-12-11: "you need to put path to the cue sheet, so user can open it").
 # 12: an album's item holds the owner's MusicBrainz labels, and an album flagged with no other problem is an item of
 # its own (migration 0393); a page no longer lays them over its items.
-BUILDER_VERSION = "12"
+# 13: an incomplete copy of a fuller album (incomplete_copy_of) has no Incomplete track order.
+BUILDER_VERSION = "13"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
 # 3: cross-artist copies of one release (owner, 2026-12-06). 4: copies under related album artists, linked in the
-# stored Artist Family (owner, 2026-12-07).
-DUPLICATE_RESULTS_VERSION = "4"
+# stored Artist Family. 5: copies at their disc and track number, and incomplete copies linked
+# to their fuller album (copy_folder_links); its backfill first classifies every folder and link.
+DUPLICATE_RESULTS_VERSION = "5"
 # What fills the duplicate results, and the migration that creates them: named by the
 # startup refusal.
 PREPARE_COMMAND = "python scripts/prepare_duplicate_results.py"
@@ -141,7 +143,7 @@ _LIBRARY_SQL = """
 # were last indexed. Also each scoped album's current identities.
 # Lateral subqueries with OFFSET 0 keep every read a lookup per track, identity or album. As
 # plain joins the planner hash-joined every active file once an album was a large share of it.
-_SCOPE_SQL = """
+_SCOPE_TEMPLATE = """
     with own as materialized (
       -- The marked albums' files, read once: their identities and their track artists (cross-artist arm).
       select distinct library.duplicate_identity_text(files.scan_file_artist) as track_artist_identity,
@@ -164,7 +166,7 @@ _SCOPE_SQL = """
       union
       select split_part(old, chr(31), 1), split_part(old, chr(31), 2),
              nullif(split_part(old, chr(31), 3), '')::integer
-      from unnest(%(old_identities)s::text[]) old
+      {old_identities}
     ), scoped as (
       select unnest(%(album_ids)s::bigint[]) as id
       union
@@ -247,7 +249,10 @@ _SCOPE_SQL = """
           offset 0
         ) files
         where tracks.album_id = scoped.id
-      ), '{}'::text[]) as identities
+      ), '{}'::text[]) as identities,
+      -- The owner's MusicBrainz labels (0393), in this statement: the batch reads them with its scope.
+      """ + musicbrainz_problem_labels.album_labels_column(library_id="%(library_id)s", album_id="scoped.id") + """
+        as musicbrainz_labels
     from scoped
     left join lateral (
       select albums.album_key
@@ -256,6 +261,13 @@ _SCOPE_SQL = """
       offset 0
     ) albums on true
 """
+# The scope of the albums ``%(album_ids)s`` names, with the duplicate identities they had before (a copy they no
+# longer match is rewritten too): given as ``%(old_identities)s``, or, for an index batch, read from their stored
+# items in the same statement.
+_SCOPE_SQL = _SCOPE_TEMPLATE.replace("{old_identities}", "from unnest(%(old_identities)s::text[]) old")
+_STORED_SCOPE_SQL = _SCOPE_TEMPLATE.replace("{old_identities}", """from library.problematic_index_items items
+      cross join lateral unnest(items.duplicate_identities) old
+      where items.library_id = %(library_id)s and items.album_id = any(%(album_ids)s::bigint[]) and old <> ''""")
 
 _DUPLICATE_RESULT_SQL = """
     insert into library.album_duplicate_results (library_id, album_id, album_key, result, linked_album_ids)
@@ -362,18 +374,9 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
         album_ids = sorted({int(_value(row, "album_id")) for row in connection.execute(
             _LINKED_ALBUMS_SQL, {"library_id": library_id, "album_ids": album_ids},
         ).fetchall()})
-    old_identities = [
-        identity
-        for row in connection.execute(
-            """select unnest(duplicate_identities) as identity from library.problematic_index_items
-               where library_id = %(library_id)s and album_id = any(%(album_ids)s::bigint[])""",
-            {"library_id": library_id, "album_ids": album_ids},
-        ).fetchall()
-        if (identity := _value(row, "identity"))
-    ] if album_ids else []
     scope = connection.execute(
-        _SCOPE_SQL,
-        {"library_id": library_id, "album_ids": album_ids, "old_identities": old_identities},
+        _STORED_SCOPE_SQL,
+        {"library_id": library_id, "album_ids": album_ids, **musicbrainz_problem_labels.LABEL_PARAMETERS},
     ).fetchall() if album_ids else []
     scoped_ids = sorted({int(_value(row, "album_id")) for row in scope})
     identities_by_album = {int(_value(row, "album_id")): list(_value(row, "identities") or []) for row in scope}
@@ -451,7 +454,7 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
             }}
         entries.append((album_id, item))
     # The owner's MusicBrainz labels, read for the evaluated albums in one statement (0393).
-    labels = musicbrainz_problem_labels.read_album_labels(connection, library_id, existing_ids)
+    labels = musicbrainz_problem_labels.labels_by_album(browse._row_mapping(row) for row in scope if _value(row, "album_key"))
     index_rows = []
     for album_id, item in musicbrainz_problem_labels.labelled_items(entries, labels):
         key = str(item.get("key") or "")
@@ -935,6 +938,12 @@ def _backfill_duplicate_results(repository: Any, connection: Any, library_id: in
              status = 'building', updated_at = now()""",
         (library_id, DUPLICATE_RESULTS_VERSION),
     )
+    # The copy links the results read, once per version (the state row is the marker), each batch committed
+    # with its progress; a save meanwhile relinks its own albums through the relation pass.
+    from music_app.services.copy_folder_links import refresh_all_copy_folders_and_links
+
+    refresh_all_copy_folders_and_links(connection, library_id, report)
+    connection.commit()
     with connection.transaction():
         connection.execute("set transaction isolation level repeatable read")
         connection.execute("set local work_mem = '16MB'")

@@ -125,6 +125,22 @@
   color: var(--muted);
 }
 
+/* A long new value never runs under its neighbours. It wraps within its cell to at most
+   two lines; the full value is the pill's title. */
+.alert-label-change { max-width: 100%; }
+.alert-label-change > .alert-label {
+  display: -webkit-box;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  border-radius: 11px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
 .alert-label {
   box-sizing: border-box;
   display: inline-flex;

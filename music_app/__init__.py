@@ -979,6 +979,7 @@ def create_asgi_app():
         _app.state.library_watch_supervisor = None
         _app.state.musicbrainz_enrichment_worker = None
         _app.state.musicbrainz_enrichment_api_service = None
+        _app.state.musicbrainz_corrections_writer = None
 
         async def shutdown_resources() -> None:
             _app.state.library_warmup_thread.request_stop()
@@ -1043,6 +1044,11 @@ def create_asgi_app():
                 (
                     "library data corrections writer",
                     lambda: corrections_writer.stop() if corrections_writer is not None else None,
+                ),
+                (
+                    "musicbrainz corrections writer",
+                    lambda: _app.state.musicbrainz_corrections_writer.stop()
+                    if getattr(_app.state, "musicbrainz_corrections_writer", None) is not None else None,
                 ),
                 (
                     "library watch supervisor",
@@ -1144,6 +1150,11 @@ def create_asgi_app():
 
                 corrections_writer = LibraryDataCorrectionsWriter(_app)
                 corrections_writer.start()
+                from music_app.routes.musicbrainz_corrections_writer_asgi import MusicBrainzCorrectionsWriter
+
+                # The Edits Queue's Write to files and Auto submit; it writes only with its switch on.
+                _app.state.musicbrainz_corrections_writer = MusicBrainzCorrectionsWriter(_app)
+                _app.state.musicbrainz_corrections_writer.start()
             targeted_executor = _BoundedExecutorAdmission(
                 create_daemon_executor(
                     max_workers=1,

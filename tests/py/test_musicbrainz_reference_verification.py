@@ -25,7 +25,9 @@ def _release(mbid, titles=TITLES, canonical=None, title=ALBUM):
     return {"classification": "complete", "release": {
         "id": mbid, "canonical_id": canonical or mbid, "title": title, "date": "2004-05-06",
         "release_group_id": GROUP, "artist_credit": CREDIT, "media": [{"position": 1, "tracks": [
-            {"position": number, "title": title, "length": 100000 * number}
+            # Each song keeps its length wherever an edition places it.
+            {"position": number, "title": title,
+             "length": 100000 * ((TITLES.index(title) + 1) if title in TITLES else number)}
             for number, title in enumerate(titles, start=1)]}]}}
 
 
@@ -67,10 +69,13 @@ def test_a_release_pins_the_edition():
 
     found = verify_musicbrainz_reference(client, f"https://musicbrainz.org/release/{EDITIONS[0]}", _local(), album_title=ALBUM)
 
+    # Every pair is stored, in place here.
+    pairing = found.pop("track_pairing")
     assert found == {
         "status": "ok", "entity": "release", "title": "Album", "year": 2004, "artist_credit": CREDIT,
         "release_group_mbid": GROUP, "release_mbid": MERGED, "match_quality": "order_exact",
-        "track_pairing": [], "tracklist": {"matches": True, "local": 3, "release": 3}}
+        "tracklist": {"matches": True, "local": 3, "release": 3}}
+    assert [(item["track_number"], item["release_position"]) for item in pairing] == [(1, 1), (2, 2), (3, 3)]
     assert client.calls == [("release", EDITIONS[0])]
 
 

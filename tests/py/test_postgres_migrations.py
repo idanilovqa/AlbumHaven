@@ -700,7 +700,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0414_allow_musicbrainz_part_number_kind.sql",
         "0415_create_copy_container_folders.sql",
         "0424_mark_split_label_albums_not_the_gallery.sql",
-        "0425_mark_artist_undecided_albums_for_problematic_index.sql",
+        "0426_mark_artist_undecided_albums_for_problematic_index.sql",
     ]
 
 

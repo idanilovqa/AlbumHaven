@@ -408,6 +408,17 @@ test('D2 row 21: Settings excludes Japanese with a grey removable pill and the t
   await page.keyboard.press('Escape');
   await expect(app.latinLanguageSwitch('Japanese')).toBeHidden();
   await expect(app.latinLanguagePills).toHaveText(['Japanese×', 'Korean×']);
+  // One chip-input section: the pills sit directly under the control, inside its block, from its left edge;
+  // there is no second "Excluded languages" row.
+  const picker = page.locator('.appearance-album-page .appearance-transliteration-picker');
+  await expect(picker).toHaveCount(1);
+  await expect(picker.locator('[data-latin-language-pills] .ui-metadata-pill--removable')).toHaveCount(2);
+  await expect(page.locator('.appearance-album-page')).not.toContainText('Excluded languages');
+  const [label, control, firstPill] = await Promise.all([picker.locator('strong').first().boundingBox(),
+    app.latinLanguagesButton.boundingBox(), app.latinLanguagePills.first().boundingBox()]);
+  expect(firstPill.y).toBeGreaterThanOrEqual(control.y + control.height);
+  expect(firstPill.y - (control.y + control.height)).toBeLessThanOrEqual(16);
+  expect(Math.abs(firstPill.x - label.x)).toBeLessThanOrEqual(1);
   // Grey: the shared neutral metadata pill, with no tone (country violet, genre gold).
   await expect(app.latinLanguagePills.first()).toHaveClass('ui-metadata-pill ui-metadata-pill--removable');
   const [removable, neutral] = await app.latinLanguagePills.first().evaluate((pill) => {
@@ -442,6 +453,9 @@ test('D2 row 21: Settings excludes Japanese with a grey removable pill and the t
   await app.selectSubsection('album-page');
   await app.latinLanguagePills.first().getByRole('button', { name: 'Remove Japanese' }).click();
   await expect(app.latinLanguagePills).toHaveCount(0);
+  // With none chosen the section is the control alone: no placeholder and no empty row under it.
+  await expect(page.locator('.appearance-album-page [data-latin-language-pills]')).toBeHidden();
+  await expect(page.locator('.appearance-album-page .appearance-transliteration-picker')).not.toContainText('None');
   await app.saveAppearanceChanges();
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-excluded-latin-languages', '');

@@ -2289,9 +2289,12 @@ test('FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms mi
   managedAppLifecycle,
   page,
   searchToolbarActions,
+  settingsModalAppBarActions,
   stepLogger,
   testArtifacts,
   trackModalActions,
+  utilityProblematicFilesActions,
+  utilityTabBarActions,
 }) => {
   test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
   test.setTimeout(240000);
@@ -2513,6 +2516,22 @@ test('FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms mi
       await expect(appBarActions.appBar.errorToasts).toHaveCount(0);
       const identity = await queryPersistedAlbumIdentity({ artist: ARTIST, album: LATER_ALBUM, year: 2009 });
       expect(identity.album_ids).toHaveLength(1);
+    });
+
+    // The removed album is gone from Problematic Files too; the album deleted since is listed there as
+    // "Album not found", so the search itself is proven to find the artist's missing albums.
+    await stepLogger.step('List only the unconfirmed missing album in Problematic Files', async () => {
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('problematic-files');
+      await utilityProblematicFilesActions.waitForReady();
+      await utilityProblematicFilesActions.search(ARTIST);
+      await utilityProblematicFilesActions.waitForSearchResults(ARTIST);
+      const listedAlbums = async () => (await utilityProblematicFilesActions.readCompleteListItems())
+        .map((item) => [TARGET_ALBUM, LATER_ALBUM].find((album) => item.title.includes(album)) || null);
+      await expect.poll(async () => (await listedAlbums()).filter(Boolean),
+        { timeout: 60000, intervals: [500, 1000, 2000] }).toEqual([LATER_ALBUM]);
+      await utilityProblematicFilesActions.selectListItemByIndex((await listedAlbums()).indexOf(LATER_ALBUM));
+      expect((await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons).toContain('Album not found');
     });
   } catch (error) {
     originalFailure = error;

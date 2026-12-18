@@ -104,11 +104,15 @@ from music_app.services.tracklist_sections import (
 # that release (lengths proven) unless another release of the group fits them under other titles.
 # 9: a file tagged with its flagged folder album's title as artist is decided, even for one song,
 # when MusicBrainz credits that album's artist with every song and length (G-ROW-20).
+# 10: a group found by a release's own title is dated by the group's first release, not the
+# reissue's; every edition of each same-titled group compared is searched, the album's own among
+# them when another group ranked higher; and a standalone release fitting only by its lengths
+# leaves a disc whose titles agree as well.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
 # "uncertain" every one except a release whose tracks pair in the release's order. A decision of
 # a version before the last "all" one is always re-checked.
-RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain"}
+RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain"}
 RELEASE_MATCHER_VERSION = max(RELEASE_MATCHER_SCOPES)
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
@@ -341,8 +345,9 @@ def _standalone_release(album: dict[str, object], result: dict[str, object], nam
     """An album decided as one disc of a multi-disc release (a double album of two albums) is that
     disc's own album when MusicBrainz also has it as a release group of its own: one the combined
     group includes, else one a search finds by the album's title. Its release decides the album
-    on the usual evidence, and its credit is the album's; a credit without the artist is
-    ``artist_differs``. None keeps the disc decision."""
+    on the usual evidence, but not on its lengths alone against a disc whose titles agree too; its
+    credit is the album's, and a credit without the artist is ``artist_differs``. None keeps the
+    disc decision."""
     found = mirror.call("release_group_inclusions", result["release_group_mbid"])
     if found is None:
         return None
@@ -368,7 +373,8 @@ def _standalone_release(album: dict[str, object], result: dict[str, object], nam
         decided = _decision(album, {"title": agreement, "group": {"id": group_id}, "signals": signals,
                                     "level": album_level(agreement, signals), "release_id": listed["release_id"],
                                     "disc": None})
-        if decided["state"] != "release":
+        # Lengths alone never take the album from a disc whose titles agree as well.
+        if decided["state"] != "release" or ("lengths_proven" in decided["signals"] and "track_list" in result["signals"]):
             continue
         looked_up = mirror.call("lookup_release_tracklist", listed["release_id"])
         release = (looked_up or {}).get("release")

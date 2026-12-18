@@ -178,6 +178,11 @@ function handleGalleryBootstrapClick(event) {
       return;
     }
 
+    if (action === 'go-to-artist') {
+      openArtistGallery(albumAction.getAttribute('data-open-artist') || '');
+      return;
+    }
+
     if (action === 'open-explorer') {
       openAlbumInExplorer(album);
       return;

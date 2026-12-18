@@ -6927,15 +6927,21 @@ function gallerySeriesHasInfo(series) {
   return Boolean(series);
 }
 
-// The artist names a group's cards show (each album's credited name, else its tag), in card order: one name, or
-// every spelling of one artist as "A / B". Read once per group's album list.
+// The artist names a group's cards show for the group's own artist (each of its albums' credited name, else its
+// tag), in card order: one name, or every spelling of that artist as "A / B". An album of another album artist
+// in the group (featured, family) adds no name; with none of its own the header reads the artist. Read once per
+// group's album list.
 const galleryGroupCardArtistNamesCache = new WeakMap();
 function galleryGroupCardArtistNames(group = {}) {
   // A series section names the series, not the artists of its albums.
   if (group?.series) return '';
   const albums = Array.isArray(group?.albums) ? group.albums : [];
   if (galleryGroupCardArtistNamesCache.has(albums)) return galleryGroupCardArtistNamesCache.get(albums);
-  const names = [...new Set(albums.map((album) => String(album?.display_artist || album?.album_artist || '').trim()).filter(Boolean))].join(' / ');
+  const artistKey = (value) => String(value || '').trim().toLocaleLowerCase();
+  const own = artistKey(group?.artist);
+  const names = [...new Set(albums
+    .filter((album) => artistKey(album?.album_artist) === own)
+    .map((album) => String(album?.display_artist || album?.album_artist || '').trim()).filter(Boolean))].join(' / ');
   galleryGroupCardArtistNamesCache.set(albums, names);
   return names;
 }

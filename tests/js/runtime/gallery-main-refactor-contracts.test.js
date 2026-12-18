@@ -851,6 +851,12 @@ test('reusable GalleryBar, switch, panel, divider, and artist heading render acc
   assert.equal(groupNames({ artist: 'Nick Cave', albums: [{ album_artist: 'Nick Cave', display_artist: 'Nick Cave & Co' }, { album_artist: 'Nick Cave' }] }), 'Nick Cave & Co / Nick Cave');
   assert.equal(groupNames({ artist: 'Solo', albums: [] }), '');
   assert.equal(groupNames({ artist: 'List', series: { name: 'List' }, albums: [{ album_artist: 'One' }, { album_artist: 'Two' }] }), '');
+  // Only the group artist's own albums name it: a featured or family album of another album artist adds no name,
+  // and a group of other artists' albums reads the artist (the header falls back to it).
+  assert.equal(groupNames({ artist: 'Vessel Choir', albums: [{ album_artist: 'Vessel Choir' },
+    { album_artist: 'Orrin Vale', display_artist: 'Orrin Vale' }, { album_artist: ' vessel choir ', display_artist: 'Vessel Choir (Live)' }] }),
+  'Vessel Choir / Vessel Choir (Live)');
+  assert.equal(groupNames({ artist: 'Vessel Choir', albums: [{ album_artist: 'Orrin Vale' }, { album_artist: 'Mara Quill' }] }), '');
 });
 
 test('virtual gallery section headers name each group by the names its cards show', () => {

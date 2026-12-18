@@ -7,6 +7,7 @@ const staticRoot = path.join(path.resolve(__dirname, '../..'), 'music_app/static
 async function loadGalleryComponents(page) {
   await page.setContent('<div id="host"></div>');
   await page.addScriptTag({ content: 'window.escapeHtml = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"}[c]));' });
+  await page.addScriptTag({ path: path.join(staticRoot, 'js/button-component.js') });
   await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime/gallery-main-components.js') });
   for (const css of ['css/button-component.css', 'css/runtime/non-album-and-player.css', 'css/gallery-main.css']) {
     await page.addStyleTag({ path: path.join(staticRoot, css) });
@@ -34,14 +35,15 @@ test('a real genre still shows its pill in the gallery header and on a card', as
       artist_musicbrainz: { country: 'Brazil', genres: ['power metal'] },
     }) + buildGalleryCardInfoHtml({ title: 'Amber Cry', artist: 'Avlen', year: '1993', trackCount: 10, genres: ['power metal'] });
   });
-  const pills = page.locator('.ui-metadata-pill--genre');
+  // The bar also renders its phone summary, hidden on desktop; only what shows counts.
+  const pills = page.locator('.ui-metadata-pill--genre:visible');
   await expect(pills).toHaveCount(2);
   await expect(pills.first()).toBeVisible();
   await expect(pills.nth(1)).toBeVisible();
   await expect(pills).toHaveText(['power metal', 'power metal']);
 });
 
-test('a card\'s genre pill sits on its bottom line and leaves artist and year whole', async ({ page }) => {
+test('a card\'s genre pill sits on its tracks line, between the track count and the length, and leaves artist and year whole', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await loadGalleryComponents(page);
   await page.evaluate(() => {
@@ -53,11 +55,16 @@ test('a card\'s genre pill sits on its bottom line and leaves artist and year wh
   const artist = withGenre.locator('.gallery-card__artist');
   expect(await artist.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await expect(withGenre.locator('.gallery-card__metadata')).toHaveText(/^7 Shades of Ember\s*· 2002$/);
-  const [meta, chips, pill] = await Promise.all(['.album-meta-row', '.chip-row', '.ui-metadata-pill--genre']
-    .map((selector) => withGenre.locator(selector).boundingBox()));
-  expect(pill.y).toBeGreaterThanOrEqual(chips.y + chips.height);
-  expect(pill.y).toBeGreaterThan(meta.y + meta.height);
   await expect(withGenre.locator('.album-meta-row .ui-metadata-pill')).toHaveCount(0);
-  const [metaWith, metaWithout] = await Promise.all([withGenre, without].map((card) => card.locator('.album-meta-row').boundingBox()));
-  expect(metaWith.height).toBe(metaWithout.height);
+  const [meta, chips, tracks, pill, length] = await Promise.all(['.album-meta-row', '.chip-row', '.track-count', '.ui-metadata-pill--genre', '.album-length']
+    .map((selector) => withGenre.locator(selector).boundingBox()));
+  // One line under artist and year: the pill sits inside the tracks line, right of the count and left of the length.
+  expect(pill.y).toBeGreaterThan(meta.y + meta.height - 1);
+  expect(pill.y).toBeGreaterThanOrEqual(chips.y - 1);
+  expect(pill.y + pill.height).toBeLessThanOrEqual(chips.y + chips.height + 1);
+  expect(pill.x).toBeGreaterThanOrEqual(tracks.x + tracks.width);
+  expect(pill.x + pill.width).toBeLessThanOrEqual(length.x);
+  // So a card with a genre keeps the height of one without.
+  const [cardWith, cardWithout] = await Promise.all([withGenre, without].map((card) => card.boundingBox()));
+  expect(cardWith.height).toBe(cardWithout.height);
 });

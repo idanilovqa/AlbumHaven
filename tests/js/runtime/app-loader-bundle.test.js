@@ -57,6 +57,7 @@ const expectedRuntimeOrder = [
   'notification-ui-helpers.js',
   'render-markup-helpers.js',
   'alert-components.js',
+  'hover-label.js',
   'offline-notice.js',
   'album-artbox.js',
   'album-additional-artbox.js',

@@ -5397,6 +5397,27 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/hover-label.js#<top-level>",
+      "action": "A mouse hover or keyboard focus entering an element marked data-hover-label reads that one element's box and, when its text is clipped, fills and places the one shared HoverLabel; leaving it, a press or a scroll hides that label",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/hover-label.js#<top-level>:event:focusin",
+        "js:music_app/static/js/runtime/hover-label.js#<top-level>:event:focusout",
+        "js:music_app/static/js/runtime/hover-label.js#<top-level>:event:pointerdown",
+        "js:music_app/static/js/runtime/hover-label.js#<top-level>:event:pointerout",
+        "js:music_app/static/js/runtime/hover-label.js#<top-level>:event:pointerover",
+        "js:music_app/static/js/runtime/hover-label.js#<top-level>:event:scroll"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/hover-label.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/in-page-tabs.js#mountInPageTabs",
       "action": "click/keydown listeners installed by mountInPageTabs",
       "entrypoints": [

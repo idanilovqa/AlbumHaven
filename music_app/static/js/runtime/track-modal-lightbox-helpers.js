@@ -733,6 +733,7 @@ function loadTrackModalAlbumDetails(albumKey, options = {}) {
       getTrackModalAlbumKeyAliases(normalizedAlbumKey, album).forEach((alias) => {
         trackModalAlbumDetailsLoads.set(alias, load);
       });
+      if (typeof refreshTagEditorMusicBrainzRelease === 'function') refreshTagEditorMusicBrainzRelease(normalizedAlbumKey, album);
       return album;
     })
     .finally(() => {

@@ -34,7 +34,7 @@
     "playwright.config.js | functional | albumSourceOwnership.spec.js | FTC-COVERS-029 duplicate physical sources keep Cover Lookup and saved cover inside the selected release folder": 78,
     "playwright.config.js | functional | albumSourceOwnership.spec.js | FTC-COVERS-043 differently tagged CD siblings expose only their own local cover": 73.5,
     "playwright.config.js | functional | albumSourceOwnership.spec.js | SMALL-SOUNDTRACK-GUEST a guest copy stays off the gallery and beside its soundtrack source in Problematic Files": 85.4,
-    "playwright.config.js | functional | albumTagRename.spec.js | FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser": 33.7,
+    "playwright.config.js | functional | albumTagRename.spec.js | FTC-ALBUM-DETAILS-029 an open Album Details whose album is regrouped into several albums elsewhere asks which one to open and opens it; one merged back follows its album; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the chooser": 33.7,
     "playwright.config.js | functional | albumTagRename.spec.js | FTC-COVERS-038 persisted lookup survives an album identity rename and app restart": 18.6,
     "playwright.config.js | functional | albumTagRename.spec.js | FTC-LIVE-UPDATES-001 a split and a merge saved in one browser show in another open browser on the same artist within 2 s, without a reload": 8.3,
     "playwright.config.js | functional | albumTagRename.spec.js | FTC-TAGS-008 completes an album rename before reporting the save task complete": 18.6,

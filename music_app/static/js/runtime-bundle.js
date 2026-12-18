@@ -26785,12 +26785,45 @@ function sameAlbumTrackPaths(first, second) {
   return left.length === right.length && left.every((path, index) => path === right[index]);
 }
 
-// The album an open modal shows was split or merged meanwhile. The refreshed gallery shows every
-// current release as its own card, so the choice is made there, never in a chooser here. Only a
-// modal already open on the old album says so (owner, 2026-11-21).
+// The album an open modal shows is gone and no current album descends from it: the refreshed
+// gallery's cards are where it is chosen again.
 function closeTrackModalForChangedAlbum() {
   closeTrackModal();
   showToast('This album changed—choose it again in the gallery.', 'info', 4200);
+}
+
+// The album an open modal shows was regrouped elsewhere; its lineage decides what opens. The one album it
+// became opens at once. Split into several, the stale album closes and a chooser asks which to open
+// (closing the chooser leaves the refreshed gallery). With no descendant, it goes back to the gallery.
+async function followRegroupedOpenAlbum(albumKey, album) {
+  let successor = null;
+  let releases = [];
+  try {
+    successor = await fetchTrackModalAlbumDetails(albumKey, {
+      albumId: album?.album_id || album?.id,
+      resolveLineage: true,
+    });
+  } catch (error) {
+    releases = Array.isArray(error.currentReleases) ? error.currentReleases : [];
+  }
+  if (successor) {
+    openTrackModal(successor);
+    return;
+  }
+  if (releases.length < 2 || typeof chooseCurrentAlbumRelease !== 'function') {
+    closeTrackModalForChangedAlbum();
+    return;
+  }
+  closeTrackModal();
+  const chosen = await chooseCurrentAlbumRelease(releases, {
+    title: 'Album regrouped',
+    message: `This album was regrouped and is now split into ${releases.length} albums. Choose the one you want to open.`,
+    submitLabel: 'Open album',
+    ariaLabel: 'Current releases',
+  });
+  if (!chosen) return;
+  const key = chosen.album_key || chosen.key;
+  openTrackModal({ ...chosen, key, preview_only: true, tracks: [] });
 }
 
 function albumDetailsAnswerIsComplete(album) {
@@ -26964,8 +26997,7 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
     // This session's own save rebinds the modal when it completes; a key derived before the server
     // added a release discriminator (::year::) is not an album that changed elsewhere.
     if (editedLocally) return false;
-    // Otherwise the view that triggered this refresh already shows the current releases.
-    closeTrackModalForChangedAlbum();
+    await followRegroupedOpenAlbum(albumKey, openAlbum);
     return true;
   }
   if (loadError) throw loadError;
@@ -54551,7 +54583,7 @@ function handleCoverLookupSplitResponse(releases) {
   void presentCoverLookupSplitChoice(releases, { taskId, mobileSheet });
 }
 
-function buildCoverLookupSplitReleaseItemsHtml(releases) {
+function buildCoverLookupSplitReleaseItemsHtml(releases, itemAttribute = 'data-cover-lookup-split-release') {
   return releases.map((release) => {
     const album = (typeof getIndexedAlbum === 'function' && getIndexedAlbum(release.key)) || release;
     const label = String(release.name || album.name || 'Album');
@@ -54565,7 +54597,7 @@ function buildCoverLookupSplitReleaseItemsHtml(releases) {
       year: String(release.year || ''),
       artworkHtml: buildUtilityAlbumArtbox(album, { label: `Artwork for ${label}` }),
       count: `${Number(release.track_count || 0)} ${Number(release.track_count) === 1 ? 'track' : 'tracks'}`,
-      attributes: { 'data-cover-lookup-split-release': String(release.album_id || release.key || '') },
+      attributes: { [itemAttribute]: String(release.album_id || release.key || '') },
     });
   }).join('');
 }
@@ -54573,37 +54605,51 @@ function buildCoverLookupSplitReleaseItemsHtml(releases) {
 // A notification whose album was split asks which current release it belongs to in a compact
 // dialog, then opens Cover Look Up for that release only.
 async function presentCoverLookupSplitChoice(releases, { taskId = '', mobileSheet = false } = {}) {
-  // Owner (2026-12-11): the releases are listed as the gallery lists them (artist, then year, then album name).
+  const found = await chooseCurrentAlbumRelease(releases, {
+    title: 'Choose the current release',
+    message: 'This album was split. Choose the release this notification belongs to.',
+    submitLabel: 'Open Cover Look Up',
+    ariaLabel: 'Split releases',
+    itemAttribute: 'data-cover-lookup-split-release',
+  });
+  if (!found) return false;
+  const release = { ...found, identity_resolution: 'album_split_choice' };
+  if (taskId) coverLookupSplitChoiceByTask.set(taskId, release);
+  await openCoverLookupModal(release, { taskId, mobileSheet });
+  return true;
+}
+
+// The current albums an album became, listed as the gallery lists them (artist, then year, then album name)
+// in the shared dialog; resolves to the chosen one, or null when the dialog is closed. `message` and
+// `ariaLabel` are the caller's fixed text, inserted as markup.
+async function chooseCurrentAlbumRelease(releases, {
+  title, message, submitLabel, ariaLabel, itemAttribute = 'data-album-release-choice',
+} = {}) {
   if (typeof groupAlbumsForCurrentView === 'function') {
     releases = groupAlbumsForCurrentView(releases).flatMap((group) => group.albums);
   }
   let chosenId = '';
   const chosen = await showAppFormDialog({
-    title: 'Choose the current release',
-    contentHtml: `<p class="confirm-modal-text">This album was split. Choose the release this notification belongs to.</p><nav class="navigation-tree navigation-tree--choice" aria-label="Split releases">${buildCoverLookupSplitReleaseItemsHtml(releases)}</nav>`,
-    submitLabel: 'Open Cover Look Up',
+    title,
+    contentHtml: `<p class="confirm-modal-text">${message}</p><nav class="navigation-tree navigation-tree--choice" aria-label="${ariaLabel}">${buildCoverLookupSplitReleaseItemsHtml(releases, itemAttribute)}</nav>`,
+    submitLabel,
     submitEnabled: false,
     onMount: (content, dialog) => {
       content.addEventListener('click', (event) => {
-        const item = event.target.closest('[data-cover-lookup-split-release]');
+        const item = event.target.closest(`[${itemAttribute}]`);
         if (!item) return;
         event.preventDefault();
-        chosenId = item.getAttribute('data-cover-lookup-split-release') || '';
-        content.querySelectorAll('[data-cover-lookup-split-release]')
+        chosenId = item.getAttribute(itemAttribute) || '';
+        content.querySelectorAll(`[${itemAttribute}]`)
           .forEach((node) => window.NavigationTree.setItemSelected(node, node === item));
         dialog?.setSubmitEnabled(Boolean(chosenId));
       });
     },
     onSubmit: () => chosenId,
   });
-  const found = releases.find((candidate) => (
+  return releases.find((candidate) => (
     String(candidate?.album_id || candidate?.key || '') === String(chosen || '')
-  ));
-  if (!found) return false;
-  const release = { ...found, identity_resolution: 'album_split_choice' };
-  if (taskId) coverLookupSplitChoiceByTask.set(taskId, release);
-  await openCoverLookupModal(release, { taskId, mobileSheet });
-  return true;
+  )) || null;
 }
 
 // As for the navigation drawer: a keyboard open moves focus to the panel's first enabled

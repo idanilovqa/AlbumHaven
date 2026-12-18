@@ -56692,7 +56692,7 @@ function buildMusicBrainzInfoVerifiedHtml(verified) {
     ...(index < credits.length - 1 && String(credit.join_phrase || '').trim() ? [String(credit.join_phrase).trim()] : []),
   ]);
   const line = verified.artist_line || {};
-  const owner = line.case === 'no_artist' || !bands.length ? ['No MusicBrainz artist match was found']
+  const artistLine = line.case === 'no_artist' || !bands.length ? ['No MusicBrainz artist match was found']
     : line.case === 'will_belong' ? ['This album will now belong to', ...bands]
       : line.case === 'will_change' ? ['This album will change ownership from',
         ['musicbrainz', 'artist', line.previous.artist_mbid, line.previous.name], 'to', ...bands]
@@ -56700,7 +56700,7 @@ function buildMusicBrainzInfoVerifiedHtml(verified) {
   const tracklist = verified.tracklist || {};
   return [
     musicBrainzInfoLineHtml(['Release:', ['musicbrainz', page, id, musicBrainzInfoTitle(verified.title, verified.year)]]),
-    musicBrainzInfoLineHtml(owner),
+    musicBrainzInfoLineHtml(artistLine),
     tracklist.agrees === false ? buildOnPageAlertHtml({ severity: 'warning', role: 'status', className: 'on-page-alert--compact',
       message: `This album has ${tracklist.local_count} tracks; the release lists ${tracklist.remote_count}. Saving still links it.` }) : '',
   ].join('');

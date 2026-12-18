@@ -271,6 +271,15 @@ test('R4: one page lists every kind, waiting first, each row with its own state,
   await expect(quiet.locator('[data-cdt-column="track"]')).toHaveText('1 · quiet water');
   await expect(quiet.locator('.ui-status-badge')).toHaveText('Applied');
   await expect(quiet.getByRole('button')).toHaveText(['Undo']);
+  // The badge sits beside its Undo at the small button's height, text size and center line.
+  const [badge, undo] = await Promise.all([quiet.locator('.ui-status-badge'), quiet.getByRole('button', { name: 'Undo' })]
+    .map((node) => node.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return { height: box.height, middle: box.top + box.height / 2, size: getComputedStyle(element).fontSize };
+    })));
+  expect(Math.abs(badge.height - undo.height)).toBeLessThanOrEqual(1);
+  expect(Math.abs(badge.middle - undo.middle)).toBeLessThanOrEqual(1);
+  expect(badge.size).toBe(undo.size);
   await expect(queueRow(detail, 'Café Lune').locator('.ui-status-badge')).toHaveText('Undone');
   await expect(queueRow(detail, 'Café Lune').getByRole('button')).toHaveCount(0);
   // A change waiting for approval shows its Approve.

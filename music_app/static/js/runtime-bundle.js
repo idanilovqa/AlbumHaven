@@ -5489,7 +5489,9 @@ function buildOnPageAlertHtml(config = {}) {
 function buildStatusBadgeHtml(config = {}) {
   const variant = config.variant || 'neutral';
   if (!['neutral', 'info', 'warning'].includes(variant)) throw new TypeError('Unknown StatusBadge variant.');
-  return `<span class="ui-status-badge ui-status-badge--${variant}">${escapeAlertHtml(config.label)}</span>`;
+  if (config.size !== undefined && config.size !== 'small') throw new TypeError('Unknown StatusBadge size.');
+  const size = config.size ? ` ui-status-badge--${config.size}` : '';
+  return `<span class="ui-status-badge ui-status-badge--${variant}${size}">${escapeAlertHtml(config.label)}</span>`;
 }
 
 if (typeof window !== 'undefined') {
@@ -56873,10 +56875,10 @@ function buildEditsQueueTopActionsHtml() {
 // A row's own state: a change waiting for approval shows its Approve (solid once approved), one applied
 // automatically says so; both can be undone.
 function buildEditsQueueRowActionsHtml(row) {
-  if (row.kind === EDITS_QUEUE_UNSAVED_KIND) return buildStatusBadgeHtml({ label: 'Not saved yet', variant: 'warning' });
-  if (row.state === 'undone') return buildStatusBadgeHtml({ label: 'Undone' });
+  if (row.kind === EDITS_QUEUE_UNSAVED_KIND) return buildStatusBadgeHtml({ label: 'Not saved yet', variant: 'warning', size: 'small' });
+  if (row.state === 'undone') return buildStatusBadgeHtml({ label: 'Undone', size: 'small' });
   const state = row.section === 'review' ? buildEditsQueueApproveHtml('Approve', row.state === 'approved',
-    { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id }) : buildStatusBadgeHtml({ label: 'Applied' });
+    { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id }) : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
   return `<span class="edits-queue-row-actions">${state}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
     disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(),
     attributes: { 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id } })}</span>`;

@@ -308,6 +308,10 @@ test('StatusBadge renders a non-interactive label in its neutral, info or warnin
       `<span class="ui-status-badge ui-status-badge--${variant}">S · Sandbox</span>`);
   }
   assert.match(alerts.buildStatusBadgeHtml({ label: '<b>"x"</b>' }), />&lt;b&gt;&quot;x&quot;&lt;\/b&gt;</);
+  // Small sits beside small buttons, at their height and text size.
+  assert.equal(alerts.buildStatusBadgeHtml({ label: 'Applied', size: 'small' }),
+    '<span class="ui-status-badge ui-status-badge--neutral ui-status-badge--small">Applied</span>');
+  assert.throws(() => alerts.buildStatusBadgeHtml({ label: 'x', size: 'large' }), /Unknown StatusBadge size/);
   for (const variant of ['error', 'success', 'constructor']) {
     assert.throws(() => alerts.buildStatusBadgeHtml({ label: 'x', variant }), /Unknown StatusBadge variant/);
   }

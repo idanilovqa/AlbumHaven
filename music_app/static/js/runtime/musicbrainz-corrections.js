@@ -342,10 +342,10 @@ function buildEditsQueueTopActionsHtml() {
 // A row's own state: a change waiting for approval shows its Approve (solid once approved), one applied
 // automatically says so; both can be undone.
 function buildEditsQueueRowActionsHtml(row) {
-  if (row.kind === EDITS_QUEUE_UNSAVED_KIND) return buildStatusBadgeHtml({ label: 'Not saved yet', variant: 'warning' });
-  if (row.state === 'undone') return buildStatusBadgeHtml({ label: 'Undone' });
+  if (row.kind === EDITS_QUEUE_UNSAVED_KIND) return buildStatusBadgeHtml({ label: 'Not saved yet', variant: 'warning', size: 'small' });
+  if (row.state === 'undone') return buildStatusBadgeHtml({ label: 'Undone', size: 'small' });
   const state = row.section === 'review' ? buildEditsQueueApproveHtml('Approve', row.state === 'approved',
-    { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id }) : buildStatusBadgeHtml({ label: 'Applied' });
+    { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id }) : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
   return `<span class="edits-queue-row-actions">${state}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
     disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(),
     attributes: { 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id } })}</span>`;

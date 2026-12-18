@@ -2207,7 +2207,7 @@
 .edits-queue-top-actions { display: inline-flex; align-items: center; gap: 8px; margin-right: auto; }
 .edits-queue-selected-count { color: var(--muted); }
 /* A kind's rows: actions side by side, stacked beside a phone's one-cell row; the field line muted. */
-.edits-queue-row-actions { display: inline-flex; gap: 8px; }
+.edits-queue-row-actions { display: inline-flex; align-items: center; gap: 8px; }
 .edits-queue-row-field { margin: 2px 0 4px; color: var(--muted); }
 .edits-queue-row--undone { opacity: .6; }
 .edits-queue-order__moves { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; }

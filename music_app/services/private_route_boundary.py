@@ -80,6 +80,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/utilities/cue-editor"): "library.files.edit_tags",
     ("GET", "/utilities/problematic-files/duplicate-copy-preview"): "library.inventory.manage",
     ("POST", "/utilities/problematic-files/duplicate-copy-remove"): "library.inventory.manage",
+    ("POST", "/utilities/problematic-files/album-combine"): "library.inventory.manage",
     ("GET", "/home-data"): "library.browse.read",
     ("GET", "/home/recent-albums"): "library.browse.read",
     ("GET", "/album-details"): "library.browse.read",

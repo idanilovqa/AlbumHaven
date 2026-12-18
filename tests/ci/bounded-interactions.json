@@ -13634,6 +13634,44 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/api_wave_a_asgi_routes.py#utilities_combine_album_folders",
+      "action": "Serve POST /utilities/problematic-files/album-combine: re-read the album's Problematic Files detail by key twice (once under the reservation), move only its other folders' music files into the kept folder, reread those files' tags, publish their moves in one commit, and remove the emptied folders",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_a_asgi_routes.py#utilities_combine_album_folders:route:POST /utilities/problematic-files/album-combine"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_a_asgi_routes.py",
+        "music_app/services/album_folder_combine.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "pool_leases": 0,
+        "sql_statements": 2,
+        "transactions": 1,
+        "filesystem_enumerations": 4,
+        "stat_calls": 44,
+        "path_resolves": 7,
+        "open_calls": 3,
+        "builder_calls": 0
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_duplicate_copy_bounded_contracts.py::test_album_combine_route_contract_moves_only_the_albums_other_folder_at_production_library_size",
+      "testIdentity": "test_album_combine_route_contract_moves_only_the_albums_other_folder_at_production_library_size",
+      "rollback": "Revert the Combine feature with its contract."
+    },
+    {
       "id": "py:routes/api_wave_a_asgi_routes.py#utilities_edit_tags",
       "action": "Serve POST /utilities/edit-tags (sql_statements 11, owner 2026-12-08: one reservation statement for the Postgres save locks (file-identity design step 3))",
       "entrypoints": [

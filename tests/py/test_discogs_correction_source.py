@@ -53,3 +53,32 @@ def test_a_musicbrainz_comparison_names_musicbrainz():
              "media": [], "tracks": []}
 
     assert {row["source"] for row in compare_album(album)["rows"]} == {"musicbrainz"}
+
+
+def _modes(album):
+    result = compare_album(album)
+    return result["review_whole"], [(row["field"], row["kind"], row["mode"]) for row in result["rows"]]
+
+
+def _compared(local, remote, source):
+    album = {"title": "Fixture Harbour", "artist_name": "Fixture Band", "release_title": "Fixture Harbour",
+             "release_credit": "Fixture Band", "pairing": {"match_quality": "order_exact", "pairing": {}},
+             "media": [{"position": 1, "tracks": [{"position": index, "title": title,
+                                                   "artist_credit": [{"name": "Fixture Band"}]}
+                                                  for index, title in enumerate(remote, start=1)]}],
+             "tracks": [{"disc_number": 1, "track_number": index, "title": title, "artist": "Fixture Band"}
+                        for index, title in enumerate(local, start=1)]}
+    return album if source == "musicbrainz" else {**album, "source": source}
+
+
+def test_a_discogs_release_applies_and_holds_back_exactly_as_a_musicbrainz_one():
+    """Discogs stands in for MusicBrainz: a typo applies by itself, a new title waits, and an album
+    whose titles mostly change waits whole, whichever provider the release came from."""
+    ordinary = (["sail out", "Low Tide", "Old Name"] + [f"Song {n}" for n in range(1, 8)],
+                ["Sail Out", "Low Tide", "Completely Different"] + [f"Song {n}" for n in range(1, 8)])
+    half_changed = (["the painted ones", "The Window", "Lanterns Of The River", "Row Row Row"],
+                    ["The Painted Ones", "Only at First Light", "The Sailor", "Row Row Row"])
+    for local, remote in (ordinary, half_changed):
+        assert _modes(_compared(local, remote, "discogs")) == _modes(_compared(local, remote, "musicbrainz"))
+    assert _modes(_compared(*ordinary, "discogs")) == (False, [("title", "case", "auto"), ("title", "track_title", "review")])
+    assert _modes(_compared(*half_changed, "discogs"))[0] is True

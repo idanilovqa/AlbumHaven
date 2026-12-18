@@ -680,7 +680,52 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
     not evidence: "lengths_unknown" when MusicBrainz has no lengths to compare,
     "lengths_differ" when every title agrees and every length is off by one offset, and
     "tracks_differ" when its fetched tracks agree on neither titles nor lengths.
+    Every length off by one factor (a PAL or tape speed shift, "speed_shifted") is compared at that speed.
     """
+    signals = _album_signals(local_album, remote)
+    if signals & {"durations", "superset", "incomplete"}:
+        return signals
+    factor = _speed_factor(local_album, remote)
+    if factor is None:
+        return signals
+    shifted = _album_signals(local_album, {**remote, "tracks": [
+        {**track, "length": float(track.get("length") or 0) * factor}
+        for track in remote.get("tracks") or [] if isinstance(track, dict)]})
+    return shifted | {"speed_shifted"} if shifted & {"durations", "superset"} else signals
+
+
+# A speed shift: every same-titled track's lengths in one ratio, within 0.5 % of each other, between 0.95 and
+# 1.05 and not about 1 (no shift), from three tracks.
+_SPEED_TRACKS = 3
+_SPEED_RANGE = (0.95, 1.05)
+_SPEED_AGREEMENT = 0.005
+
+
+def _speed_factor(local_album: dict[str, object], remote: dict[str, object]) -> float | None:
+    """The one ratio of local to release lengths of the album's same-titled tracks (each release track
+    once), or None when the ratios disagree, fall outside the range or show no shift."""
+    remote_tracks = [track for track in remote.get("tracks") or [] if isinstance(track, dict)]
+    by_form = {form: index for index, track in enumerate(remote_tracks) for form in _track_title_forms(track.get("title"))}
+    ratios, used = [], set()
+    for track in local_album.get("tracks") or []:
+        index = next((by_form[form] for form in _track_title_forms(track.get("title")) if form in by_form), None)
+        if index is None or index in used:
+            continue
+        used.add(index)
+        local_seconds = float(track.get("duration_seconds") or 0)
+        remote_seconds = float(remote_tracks[index].get("length") or 0) / 1000
+        if local_seconds and remote_seconds:
+            ratios.append(local_seconds / remote_seconds)
+    if len(ratios) < _SPEED_TRACKS:
+        return None
+    middle = sorted(ratios)[len(ratios) // 2]
+    if not _SPEED_RANGE[0] <= middle <= _SPEED_RANGE[1] or abs(middle - 1) <= _SPEED_AGREEMENT \
+            or any(abs(ratio / middle - 1) > _SPEED_AGREEMENT for ratio in ratios):
+        return None
+    return middle
+
+
+def _album_signals(local_album: dict[str, object], remote: dict[str, object]) -> set[str]:
     signals: set[str] = set()
     local_year, remote_year = year_of(local_album.get("year")), year_of(remote.get("first_release_date"))
     if local_year and remote_year and abs(local_year - remote_year) <= 1:
@@ -744,22 +789,32 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
                     signals.add("durations")
         if "track_count" not in signals and _incomplete(local_tracks, remote_tracks):
             signals |= {"incomplete", "track_list", "durations"}
-        if len(local_tracks) > len(remote_tracks) >= max(3, _EDITION_SHARE_OF_EXTRAS * len(local_tracks)) \
-                and _in_order(remote_tracks, local_tracks, works):
+        superset = _superset_pairing(remote_tracks, local_tracks, works)
+        if superset:
             # An edition and extra local tracks (bonus songs) between or after its own: that
             # edition, the extras listed as LOCAL EXTRAS. A single of a few songs is never the album.
             # Extras recognizably extra material decide it.
-            signals |= {"superset", "track_list", "durations"}
-            if _extras_recognizable(remote_tracks, local_tracks, works):
+            paired, renamed = superset
+            signals |= {"superset", "track_list", "durations"} | ({"renamed_track"} if renamed else set())
+            if _extras_recognizable(paired, local_tracks):
                 signals.add("bonus_extras")
-        elif "incomplete" not in signals and 3 <= len(local_tracks) < len(remote_tracks) \
-                and _in_order(local_tracks, remote_tracks, works):
+                if len(remote_tracks) >= _MOST_OF_AN_ALBUM * len(local_tracks):
+                    # The edition is most of the album: certain of its artist too.
+                    signals.add("most_of_album")
+        elif "incomplete" not in signals and 3 <= len(local_tracks) < len(remote_tracks):
             # Most of an edition in order is an incomplete copy of it; from three files, fewer is a
             # partial copy, decided and flagged, its files in order by their places too.
             if len(local_tracks) >= _MOST_OF_AN_EDITION * len(remote_tracks):
-                signals |= {"incomplete", "track_list", "durations"}
-            elif _in_order(sorted(local_tracks, key=_place), remote_tracks, works):
-                signals |= {"incomplete", "partial_copy", "track_list", "durations"}
+                in_order = _pairing_in_order(local_tracks, remote_tracks, works)
+                if in_order:
+                    signals |= {"incomplete", "track_list", "durations"} | ({"renamed_track"} if in_order[1] else set())
+            elif (part := _part_of_edition(local_tracks, remote_tracks, works)) is not None:
+                # A part of an edition, its tracks in order (by index and by place) beside songs the edition
+                # lacks (local extras), most of the files from three: a few files never show the album matches
+                # overall. The same tracks in another order are only a suggestion.
+                in_order = _paired_in_order(part, remote_tracks, works) is not None \
+                    and _paired_in_order(sorted(part, key=_place), remote_tracks, works) is not None
+                signals |= {"incomplete", "partial_copy", "track_list", "durations"} if in_order else {"reordered_tracks"}
         if "track_list" not in signals and _every_position_fits(local_tracks, remote_tracks):
             if sum(bool(near_title(GUEST.sub("", str(local.get("title") or "")), remote.get("title")))
                    or _same_movement(local.get("title"), remote.get("title"), works)
@@ -797,8 +852,15 @@ def _same_movement(local: object, remote: object, works: frozenset[str]) -> bool
 
 # Most of an edition, in order, is an incomplete copy of it.
 _MOST_OF_AN_EDITION = 0.8
-# An edition with extra local tracks holds at least this share of the album's tracks.
+# An edition with extra local tracks holds at least this share of the album's tracks (its places, when
+# files share them).
 _EDITION_SHARE_OF_EXTRAS = 0.5
+# An edition beside bonus files that is this share of the album's files confirms its artist.
+_MOST_OF_AN_ALBUM = 0.8
+# A renamed track's length is its edition track's, within this many seconds, beside at least this many
+# tracks paired by title.
+_RENAMED_SECONDS = 3
+_TITLE_PAIRED_BESIDE_A_RENAMED_TRACK = 3
 # Lengths alone decide (titles unusable) from this many tracks.
 _LENGTHS_ONLY_TRACKS = 4
 # Every length in place proves a release whose album title agrees from this many tracks.
@@ -814,6 +876,14 @@ def _seconds_apart(local: dict[str, object], remote: dict[str, object]) -> float
     return abs(seconds - length) if seconds and length else None
 
 
+def _part_of_edition(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]],
+                     works: frozenset[str]) -> list[dict[str, object]] | None:
+    """The local tracks each the same song as a track of the edition, in their order, when they are most of
+    the files and three or more; else None."""
+    part = [track for track in local_tracks if any(_same_song(track, remote, works) for remote in remote_tracks)]
+    return part if len(part) >= max(3, _EDITION_SHARE_OF_EXTRAS * len(local_tracks)) else None
+
+
 def _same_song(local: dict[str, object], remote: dict[str, object], works: frozenset[str]) -> bool:
     """One local track and one release track: the title agrees (its forms, or every word of it in
     the release title) and the lengths within 3 s."""
@@ -826,23 +896,73 @@ def _same_song(local: dict[str, object], remote: dict[str, object], works: froze
         word in _compact(fold(remote.get("title"))) for word in words) or bool(near_title(local.get("title"), remote.get("title")))
 
 
-def _in_order(fewer: list[dict[str, object]], more: list[dict[str, object]], works: frozenset[str]) -> bool:
-    """Every track of ``fewer`` is the same song as a track of ``more``, in order."""
-    return _paired_in_order(fewer, more, works) is not None
+def _paired_in_order(fewer: list[dict[str, object]], more: list[dict[str, object]], works: frozenset[str], *,
+                     renamed: bool = False, by_place: bool = False) -> list[int] | None:
+    """The index in ``more`` of each track of ``fewer``, each the same song, in order; None when one has none.
 
-
-def _paired_in_order(fewer: list[dict[str, object]], more: list[dict[str, object]],
-                     works: frozenset[str]) -> list[int] | None:
-    """The index in ``more`` of each track of ``fewer``, each the same song, in order; None when one has none."""
-    paired, position = [], 0
-    for track in fewer:
-        while position < len(more) and not (_same_song(track, more[position], works)
-                                            or _same_song(more[position], track, works)):
-            position += 1
-        if position == len(more):
+    ``by_place``: at most one file of each place of ``more`` pairs, whichever of its files is the song.
+    ``renamed``: exactly one track whose title differs pairs by its length alone (within 3 s) with the next
+    track that fits; every other track is the same song, three at least (matcher 11)."""
+    places: dict[object, list[int]] = {}
+    for index, track in enumerate(more):
+        places.setdefault(_place(track) if by_place else index, []).append(index)
+    slots = list(places.values())
+    paired, position, renamed_at = [], 0, None
+    for count, track in enumerate(fewer):
+        found = _first_slot(slots, position, lambda index: _same_song(track, more[index], works)
+                            or _same_song(more[index], track, works))
+        if found is None and renamed and renamed_at is None:
+            found = _first_slot(slots, position, lambda index: _lengths_within(track, more[index], _RENAMED_SECONDS))
+            renamed_at = count if found is not None else None
+        if found is None:
             return None
-        paired.append(position)
-        position += 1
+        paired.append(found[1])
+        position = found[0] + 1
+    if renamed and (renamed_at is None or len(fewer) - 1 < _TITLE_PAIRED_BESIDE_A_RENAMED_TRACK):
+        return None
+    return paired
+
+
+def _lengths_within(one: dict[str, object], other: dict[str, object], seconds: float) -> bool:
+    """A local track and a release track, either way round, whose lengths are known and within ``seconds``."""
+    local, remote = (one, other) if one.get("duration_seconds") is not None else (other, one)
+    apart = _seconds_apart(local, remote)
+    return apart is not None and apart <= seconds
+
+
+def _first_slot(slots: list[list[int]], start: int, fits) -> tuple[int, int] | None:
+    """The first slot from ``start`` with an index that ``fits``: (slot, index)."""
+    for slot in range(start, len(slots)):
+        index = next((index for index in slots[slot] if fits(index)), None)
+        if index is not None:
+            return slot, index
+    return None
+
+
+def _pairing_in_order(fewer: list[dict[str, object]], more: list[dict[str, object]], works: frozenset[str], *,
+                      by_place: bool = False) -> tuple[list[int], bool] | None:
+    """Every track of ``fewer`` the same song as a track of ``more`` in order, else all but one renamed track:
+    the pairing and whether a renamed track was needed."""
+    paired = _paired_in_order(fewer, more, works, by_place=by_place)
+    if paired is not None:
+        return paired, False
+    paired = _paired_in_order(fewer, more, works, renamed=True, by_place=by_place)
+    return (paired, True) if paired is not None else None
+
+
+def _superset_pairing(edition: list[dict[str, object]], local_tracks: list[dict[str, object]],
+                      works: frozenset[str]) -> tuple[list[int], bool] | None:
+    """An edition whose tracks all pair in order with local files, holding at least half the album: the
+    pairing and whether a renamed track was needed. With files sharing a place (copies, other versions),
+    the album's places count, each paired with one of its files (matcher 11)."""
+    if len(local_tracks) <= len(edition):
+        return None
+    paired = None
+    if len(edition) >= max(3, _EDITION_SHARE_OF_EXTRAS * len(local_tracks)):
+        paired = _pairing_in_order(edition, local_tracks, works)
+    places = len({_place(track) for track in local_tracks})
+    if not paired and places < len(local_tracks) and len(edition) >= max(3, _EDITION_SHARE_OF_EXTRAS * places):
+        paired = _pairing_in_order(edition, local_tracks, works, by_place=True)
     return paired
 
 
@@ -856,14 +976,10 @@ _EXTRA_MATERIAL = re.compile(
     r"outtake|rehearsal|session|single|radio|extended|unplugged|karaoke|mono|stereo)\b", re.IGNORECASE)
 
 
-def _extras_recognizable(edition: list[dict[str, object]], local_tracks: list[dict[str, object]],
-                         works: frozenset[str]) -> bool:
-    """Whether every local track the edition's own (paired in order) leave over is extra material:
+def _extras_recognizable(paired: list[int], local_tracks: list[dict[str, object]]) -> bool:
+    """Whether every local track the edition's own (``paired`` in order) leave over is extra material:
     after the edition's last track, a second file at a paired track's place, or named as another
     version or a bonus."""
-    paired = _paired_in_order(edition, local_tracks, works)
-    if not paired:
-        return False
     paired_set = set(paired)
     places = {_place(local_tracks[index]) for index in paired}
     extras = [(index, track) for index, track in enumerate(local_tracks) if index not in paired_set]
@@ -1033,7 +1149,7 @@ def album_rank(album: dict[str, object]) -> tuple[int, int, int, int]:
     certain match (``_CERTAIN_SIGNALS``) and only breaks ties left by the tracks, such as
     between two editions with the same tracklist."""
     signals = set(album.get("signals") or ()) & _EVIDENCE_SIGNALS
-    return (_LEVEL_RANK.get(str(album.get("level")), 0), int(_CERTAIN_SIGNALS <= signals),
+    return (_LEVEL_RANK.get(str(album.get("level")), 0), int(certain_tracklist(set(album.get("signals") or ()))),
             len(signals & {"track_list", "durations"}), len(signals))
 
 
@@ -1076,6 +1192,14 @@ def candidate_score(albums: list[dict[str, object]]) -> tuple[int, int, int]:
 # An album certainly belongs to a MusicBrainz artist when its title, track titles and
 # track count agree with one of that artist's releases (owner decision, 2026-11-08).
 _CERTAIN_SIGNALS = frozenset({"track_list", "track_count"})
+# An edition in order beside recognizable bonus files, most of the album, is as certain of the artist.
+_CERTAIN_BESIDE_BONUS = frozenset({"track_list", "bonus_extras", "most_of_album"})
+
+
+def certain_tracklist(signals: set[str]) -> bool:
+    """Whether an album's tracks certainly are this release's: its titles and count, or an edition that is
+    most of the album beside recognizable bonus files."""
+    return _CERTAIN_SIGNALS <= signals or _CERTAIN_BESIDE_BONUS <= signals
 
 
 def certain_albums(candidates: list[dict[str, object]]) -> dict[int, dict[str, object]]:
@@ -1083,7 +1207,7 @@ def certain_albums(candidates: list[dict[str, object]]) -> dict[int, dict[str, o
     holders: dict[int, dict[str, dict[str, object]]] = {}
     for candidate in candidates:
         for index, album in enumerate(candidate.get("albums") or []):
-            if album.get("level") == "strong" and _CERTAIN_SIGNALS <= set(album.get("signals") or ()):
+            if album.get("level") == "strong" and certain_tracklist(set(album.get("signals") or ())):
                 holders.setdefault(index, {})[str(candidate.get("mbid"))] = candidate
     return {index: next(iter(owners.values())) for index, owners in holders.items() if len(owners) == 1}
 

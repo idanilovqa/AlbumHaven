@@ -138,6 +138,8 @@ def _vela_groups(groups, title="Vela"):
                     "media": [{"position": 1, "track-count": len(tracks(group)), "tracks": tracks(group)}]}, OK
         if parsed.path.endswith("/release/") or parsed.path.endswith("/recording/"):
             return {"count": 0, "releases": [], "recordings": []}, OK
+        if parsed.path.endswith("/release-group/"):
+            return {"release-groups": []}, OK
         raise AssertionError(f"unexpected request {url}")
 
     album = {"id": 9, "title": title, "year": 1996,

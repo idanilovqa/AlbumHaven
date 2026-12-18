@@ -37,6 +37,8 @@ class _Mirror:
                 "id": RELEASE, "title": self.title, "date": self.date, "track_count": len(self.tracks),
                 "release_group_id": GROUP, "release_group_title": self.title,
                 "credits": [{"name": self.credit, "artist_mbid": CREDITED, "artist_name": self.credit}]}]}
+        if method == "search_release_groups":
+            return {"classification": "not_found", "release_groups": []}
         if method == "lookup_release_tracklist":
             return {"classification": "complete", "release": {
                 "id": RELEASE, "title": self.title, "date": self.date, "release_group_id": GROUP,

@@ -138,7 +138,8 @@ def test_a_collaboration_without_an_identity_gets_its_releases_credit_per_album_
         ("s2-lighthouse", 1, ADA_MBID, "Ada North", " & "), ("s2-lighthouse", 2, BEN_MBID, "Ben South", "")]
 
 
-def test_owner_decisions_split_names_and_undecided_artists_are_not_searched_by_credit(monkeypatch):
+def test_owner_decisions_and_undecided_artists_are_not_searched_by_credit_but_a_split_names_albums_are(monkeypatch):
+    # A split name's albums no identity files yet are decided by their own releases (matcher 11).
     setup_url, library_id = _database(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         owner = _artist(connection, library_id, "Owner & Said No", state="not_found", source="manual")
@@ -151,7 +152,11 @@ def test_owner_decisions_split_names_and_undecided_artists_are_not_searched_by_c
         _album(connection, library_id, never, "s2-never", "Never Album")
     repository = MusicBrainzReleaseIdentityPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
-    assert repository.enqueue(reason="test", observed_at=NOW) == 0
+    assert repository.enqueue(reason="test", observed_at=NOW) == 1
+    with isolatedPostgres._connect(setup_url) as connection:
+        queued = [row["local_artist_id"] for row in connection.execute(
+            "select local_artist_id from ops.metadata_enrichment_jobs where job_kind = 'musicbrainz_album_releases'")]
+    assert queued == [split]
 
 
 # Rule 4: a split local name's albums group per proven MusicBrainz artist.

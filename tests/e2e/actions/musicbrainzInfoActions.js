@@ -18,7 +18,7 @@ export class MusicBrainzInfoActions {
 
   async read() {
     return {
-      headings: (await this.dialog.headings.allInnerTexts()).map(text),
+      headings: (await this.dialog.headings.allTextContents()).map(text), // the names, not their CSS letter case
       lines: await this.readLines(),
       alerts: (await this.dialog.alerts.allInnerTexts()).map(text),
       candidates: (await this.dialog.candidateRows.allInnerTexts()).map(text),

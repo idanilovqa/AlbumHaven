@@ -95,7 +95,7 @@ def _outcome(context):
     albums = []
     if "Amber Cedar" in by_title:
         albums.append({"local_album_id": by_title["Amber Cedar"]["id"], "local_title": "Amber Cedar", "state": "release",
-                       "release_group_mbid": GROUP, "release_mbid": RELEASE, "disc_position": None,
+                       "title_agreement": "exact", "local_track_count": 1, "release_group_mbid": GROUP, "release_mbid": RELEASE, "disc_position": None,
                        "signals": ["track_count", "track_list", "year"], "diagnostic": None,
                        "main_disc": {"main_disc_count": 1, "source": "single_disc"},
                        "track_artists": [{"disc_number": 1, "track_number": 1, "artist": "Amberline",

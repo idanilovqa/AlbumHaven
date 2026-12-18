@@ -543,6 +543,23 @@ class MusicBrainzClient:
             })
         return {"classification": "complete" if releases else "not_found", "releases": releases}
 
+    def search_release_groups(self, title: object, artist_name: object, *, limit: int = 10) -> JsonDict:
+        """Release groups titled like a local album and credited like its artist, by the words of each
+        (matcher 11): the index finds a group by both far more often than a release search by either."""
+        query_title, name = _text(title), _text(artist_name)
+        if not (query_title and name):
+            return {"classification": "invalid_request", "release_groups": []}
+        query_text = f"releasegroup:({_plain_artist_query(query_title)}) AND artist:({_plain_artist_query(name)})"
+        query = urllib.parse.urlencode({"query": query_text, "fmt": "json", "limit": max(1, min(int(limit), 100))})
+        payload, transport = self.get_json(f"{self.base_url}/release-group/?{query}", self.user_agent)
+        if not isinstance(payload, dict):
+            return {"classification": _transport_classification(transport), "release_groups": [], "transport": transport}
+        groups = [{"id": _valid_mbid(raw.get("id")), "title": _text(raw.get("title")),
+                   "first_release_date": _text(raw.get("first-release-date")) or None,
+                   "credits": _artist_credit(raw.get("artist-credit"))}
+                  for raw in payload.get("release-groups") or [] if isinstance(raw, dict) and _valid_mbid(raw.get("id"))]
+        return {"classification": "complete" if groups else "not_found", "release_groups": groups}
+
     def search_recordings(self, title: object, artist_mbids: list[object], *, limit: int = 25,
                           track_count: int | None = None, credit_name: object = None,
                           credit_within: tuple[str, ...] = ()) -> JsonDict:

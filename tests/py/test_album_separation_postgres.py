@@ -73,13 +73,17 @@ def test_only_a_separating_album_gets_rows_and_the_refresh_is_keyed_and_idempote
     with isolatedPostgres._connect(setup_url) as connection:
         counting = CountingConnection(connection)
         changed = refresh_album_separation_parts(counting, library_id, [millenium["id"], interleaved["id"]])
-        assert counting.statements == 3  # tracks, drop, upsert: however many albums the library holds
+        assert counting.statements == 2  # tracks, then one write: however many albums the library holds
         assert changed == (millenium["album_key"],)
         # Parts in path order: "(Polish)" sorts before "(Tampa)"; a POSIX-style folder key keeps its case.
         assert _rows(connection, library_id, millenium["album_key"]) == [
             ("Millenium (Polish)", 0, 2, "folder_rule"), ("Millenium (Tampa)", 1, 2, "folder_rule")]
         assert _rows(connection, library_id, interleaved["album_key"]) == []
         assert refresh_album_separation_parts(connection, library_id, [millenium["id"], interleaved["id"]]) == ()
+        # A batch whose albums neither separate nor had parts is one read and no write.
+        idle = CountingConnection(connection)
+        assert refresh_album_separation_parts(idle, library_id, [interleaved["id"]]) == ()
+        assert idle.statements == 1
         assert connection.execute("select count(*) as n from library.album_separation_parts where library_id = %s",
                                   (library_id,)).fetchone()["n"] == 2
 

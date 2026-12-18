@@ -233,6 +233,76 @@ export async function createMusicBrainzIdentityFixture() {
           as s(mbid, found, favoured)
         where al.artist_id = ${artist.artist} and al.title = ${literal(album)}`);
     },
+    /**
+     * Renames ``sourceArtist`` to ``artistName`` and its first albums (by id) to ``titles``, and files
+     * every one of them under the MusicBrainz artist ``musicbrainz``. Returns each title's album key.
+     */
+    async infoAlbums(sourceArtist, artistName, titles, musicbrainz) {
+      const artist = await localArtist(sourceArtist);
+      const keys = JSON.parse(await sql(`select coalesce(jsonb_agg(album_key order by id), '[]'::jsonb) from (
+          select id, album_key from library.local_albums where artist_id = ${artist.artist}
+          order by id limit ${titles.length}) albums`));
+      if (keys.length !== titles.length) throw new Error(`${sourceArtist} has ${keys.length} albums, not ${titles.length}`);
+      await upsertMusicBrainzArtist(musicbrainz);
+      await writeMatch(artist, { state: 'matched', mbid: musicbrainz.mbid });
+      await sql(`begin;
+        update library.local_artists set name = ${literal(artistName)} where id = ${artist.artist};
+        ${keys.map((key, index) => `update library.local_albums set title = ${literal(titles[index])}, metadata = metadata
+            || jsonb_build_object('album_artist', ${literal(artistName)})
+          where library_id = ${artist.library} and album_key = ${literal(key)};
+          insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, decision_source,
+            evidence, tag_differs, matcher_version)
+          values (${artist.library}, ${literal(key)}, '${musicbrainz.mbid}', 'automatic', '{}'::jsonb, false,
+            ${PINNED_MATCHER_VERSION})
+          on conflict (library_id, album_key) do update set artist_mbid = excluded.artist_mbid;`).join('\n')}
+        commit;`);
+      return { ...artist, keys: Object.fromEntries(titles.map((title, index) => [title, keys[index]])) };
+    },
+    /** The matcher's automatic release decision for one album, with the group and release it names. */
+    async releaseDecision(artist, albumKey, { group, release, title, year, artistMbid }) {
+      await sql(`begin;
+        insert into integration.musicbrainz_release_groups (mbid, title, primary_type, first_release_date, refreshed_at)
+          values ('${group}', ${literal(title)}, 'Album', '${Number(year)}', now()) on conflict (mbid) do nothing;
+        insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, release_date, refreshed_at)
+          values ('${release}', '${group}', ${literal(title)}, '${Number(year)}', now()) on conflict (mbid) do nothing;
+        insert into library.local_album_musicbrainz_releases (library_id, album_key, state, artist_mbid,
+            release_group_mbid, release_mbid, signals, decision_source, matcher_version, observed_at)
+          values (${artist.library}, ${literal(albumKey)}, 'release', '${artistMbid}', '${group}', '${release}',
+            '{track_list,track_count}', 'automatic', ${PINNED_MATCHER_VERSION}, now());
+        commit;`);
+    },
+    /** Release groups MusicBrainz Info suggests for an album without a release (0427), best first. */
+    async releaseSuggestions(artist, albumKey, suggestions) {
+      await sql(`begin;
+        ${suggestions.map((item, index) => `insert into integration.musicbrainz_release_groups
+            (mbid, title, primary_type, first_release_date, refreshed_at)
+          values ('${item.mbid}', ${literal(item.title)}, 'Album', '${Number(item.year)}', now()) on conflict (mbid) do nothing;
+          insert into library.local_album_musicbrainz_release_suggestions (library_id, album_key, rank, release_group_mbid,
+            title_agrees, tracks_agree, track_count, matcher_version, observed_at)
+          values (${artist.library}, ${literal(albumKey)}, ${index + 1}, '${item.mbid}', ${item.titleAgrees ? 'true' : 'false'},
+            ${Number(item.tracksAgree)}, ${Number(item.trackCount)}, ${PINNED_MATCHER_VERSION}, now());`).join('\n')}
+        commit;`);
+    },
+    /** The Discogs release an album is (a fallback release, as MusicBrainz Info reads it). */
+    async discogsAlbumRelease(artist, albumKey, { id, title, year }) {
+      await sql(`begin;
+        insert into integration.discogs_releases (id, title, release_year, refreshed_at)
+          values (${Number(id)}, ${literal(title)}, ${Number(year)}, now()) on conflict (id) do nothing;
+        insert into library.local_album_discogs_releases (library_id, album_key, discogs_release_id, observed_at)
+          values (${artist.library}, ${literal(albumKey)}, ${Number(id)}, now());
+        commit;`);
+    },
+    /** Gives an album's tracks, in track order, these [title, seconds] pairs. */
+    async albumTracks(artist, albumKey, tracks) {
+      const changed = Number(await sql(`with given (track_number, title, seconds) as (values
+          ${tracks.map(([title, seconds], index) => `(${index + 1}, ${literal(title)}, ${Number(seconds)})`).join(', ')}),
+        updated as (update library.local_tracks tracks set title = given.title, duration_seconds = given.seconds
+          from given, library.local_albums albums
+          where albums.library_id = ${artist.library} and albums.album_key = ${literal(albumKey)}
+            and tracks.album_id = albums.id and tracks.track_number = given.track_number returning 1)
+        select count(*) from updated`));
+      if (changed !== tracks.length) throw new Error(`Expected ${tracks.length} tracks for ${albumKey}, changed ${changed}`);
+    },
     /** An Unconfirmed match: one suggested artist and an active Problematic Files problem. */
     async unconfirmedArtist(name, suggestion) {
       const artist = await localArtist(name);
@@ -336,6 +406,51 @@ const CASES = {
       { mbid: '0e2e0001-0000-4000-8000-000000000021', found: 2, favoured: true },
       { mbid: '0e2e0001-0000-4000-8000-000000000019', found: 0, favoured: false },
     ]);
+  },
+  'FTC-MBID-009': async (fixture) => {
+    // MusicBrainz Info: one album per scene, all filed under one band.
+    const { scenes, band, stored, discogs } = MUSICBRAINZ_INFO;
+    const artist = await fixture.infoAlbums('Soundtrack Signal Guest', band.name, Object.values(scenes), band);
+    await fixture.releaseDecision(artist, artist.keys[scenes.stored], { ...stored, artistMbid: band.mbid });
+    await fixture.discogsAlbumRelease(artist, artist.keys[scenes.stored], discogs.stored);
+    await fixture.releaseSuggestions(artist, artist.keys[scenes.suggested], MUSICBRAINZ_INFO.suggestions);
+    await fixture.discogsAlbumRelease(artist, artist.keys[scenes.discogs], discogs.only);
+    await fixture.albumTracks(artist, artist.keys[scenes.pasted], MUSICBRAINZ_INFO.pasted.tracks);
+  },
+};
+
+/**
+ * FTC-MBID-009's data. The pasted release is the isolated app's fake provider answer
+ * (isolatedLibraryApp.py, MUSICBRAINZ_INFO_*): its ids, credit and tracks must stay equal.
+ */
+export const MUSICBRAINZ_INFO = {
+  band: { mbid: '0e2e0001-0000-4000-8000-000000000032', name: 'Harbourline', disambiguation: 'Swedish trio',
+    country: { code: 'SE', name: 'Sweden' } },
+  scenes: { stored: 'Harbour Lights', bare: 'Breakwater Sessions', suggested: 'Night Harbour',
+    discogs: 'Fog Signals', pasted: 'Lanterns on the Quay' },
+  stored: { group: '0e2e0001-0000-4000-8000-000000000141', release: '0e2e0001-0000-4000-8000-000000000241',
+    title: 'Harbour Lights', year: 1998 },
+  discogs: {
+    stored: { id: 9100901, title: 'Harbour Lights', year: 1998 },
+    only: { id: 9100902, title: 'Fog Signals', year: 2004 },
+  },
+  suggestions: [
+    { mbid: '0e2e0001-0000-4000-8000-000000000151', title: 'Night Harbour', year: 2001, titleAgrees: true, tracksAgree: 18, trackCount: 18 },
+    { mbid: '0e2e0001-0000-4000-8000-000000000152', title: 'Night Harbour (Live)', year: 2003, titleAgrees: false, tracksAgree: 14, trackCount: 18 },
+    { mbid: '0e2e0001-0000-4000-8000-000000000153', title: 'Harbour at Night', year: 2006, titleAgrees: false, tracksAgree: 9, trackCount: 18 },
+  ],
+  pasted: {
+    artist: { mbid: '0e2e0001-0000-4000-8000-000000000031', name: 'Tidewater Signal' },
+    group: '0e2e0001-0000-4000-8000-000000000131', release: '0e2e0001-0000-4000-8000-000000000231',
+    title: 'Lanterns on the Quay', year: 1998,
+    tracks: [
+      ['Lantern Quay', 201], ['Salt in the Rigging', 247], ['Low Tide Choir', 188],
+      ['The Harbour Clock', 263], ['Gulls over Wexmoor', 219], ['Last Ferry Out', 305],
+      ['Pilot Light', 194], ['Wexmoor Breakwater', 231], ['Tarred Rope', 176],
+      ['Moorings', 242], ['A Bell in the Fog', 288], ['Customs House', 207],
+      ["Netmender's Waltz", 223], ['Starboard Lamp', 199], ['The Long Jetty', 274],
+      ['Brine and Cedar', 215], ['Harbourmaster', 236], ['Lanterns on the Quay', 331],
+    ],
   },
 };
 

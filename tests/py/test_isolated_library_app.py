@@ -6464,6 +6464,11 @@ def test_provider_fixture_answers_a_pasted_musicbrainz_info_release_or_group_as_
                 "release", isolatedLibraryApp.MUSICBRAINZ_INFO_GROUP_MBID,
                 isolatedLibraryApp.MUSICBRAINZ_INFO_RELEASE_MBID)
 
+        # Saving files the album under that band, looked up when the library has not stored it yet.
+        found = client.lookup_artist(isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST_MBID)
+        assert (found["classification"], found["artist"]["mbid"], found["artist"]["canonical_name"]) == (
+            "matched", isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST_MBID, isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST)
+
         unknown = "0e2e0001-0000-4000-8000-0000000009ff"
         assert verify_reference(unknown, client=client, album=album) == {"status": "not_found"}
     finally:

@@ -281,3 +281,21 @@ test('provider retry clears the outage filter before asserting global row remova
   assert.ok(clearIndex >= 0);
   assert.ok(searchIndex > clearIndex);
 });
+
+test('MusicBrainz Info pastes the provider fixture release: ids, band and tracks agree', async () => {
+  const provider = read('tests/e2e/support/isolatedLibraryApp.py');
+  const { MUSICBRAINZ_INFO } = await import('../e2e/helpers/musicbrainzIdentityFixture.js');
+  const constant = (name) => provider.match(new RegExp(`^MUSICBRAINZ_INFO_${name} = "([^"]+)"$`, 'm'))?.[1];
+  const { pasted } = MUSICBRAINZ_INFO;
+
+  assert.deepEqual(
+    [constant('ARTIST_MBID'), constant('ARTIST'), constant('GROUP_MBID'), constant('RELEASE_MBID'), constant('TITLE')],
+    [pasted.artist.mbid, pasted.artist.name, pasted.group, pasted.release, pasted.title],
+  );
+  const tracks = [...provider.slice(provider.indexOf('MUSICBRAINZ_INFO_TRACKS = ('))
+    .slice(0, provider.slice(provider.indexOf('MUSICBRAINZ_INFO_TRACKS = (')).indexOf('\n)'))
+    .matchAll(/\("((?:[^"\\]|\\.)*)", (\d+)\)/g)].map(([, title, seconds]) => [title, Number(seconds)]);
+  assert.deepEqual(tracks, pasted.tracks);
+  assert.match(provider, new RegExp(`"${pasted.artist.mbid}": \\("${pasted.artist.name}", "[A-Z]{2}"\\)`),
+    'saving looks the band up when the library has not stored it');
+});

@@ -25,6 +25,7 @@ import {
   UtilityLogHistoryActions,
   UtilityLoopsActions,
   UtilityEditsQueueActions,
+  MusicBrainzInfoActions,
   UtilityProblematicFilesActions,
   UtilityRulesActions,
   UtilityTabBarActions,
@@ -49,6 +50,7 @@ import {
   UtilityLogHistoryTab,
   UtilityLoopsTab,
   UtilityEditsQueueTab,
+  MusicBrainzInfoDialog,
   UtilityProblematicFilesTab,
   UtilityRulesTab,
   UtilityTabBar,
@@ -779,6 +781,10 @@ export const test = base.extend({
 
   utilityEditsQueueActions: async ({ page }, use, testInfo) => {
     await use(new UtilityEditsQueueActions(new UtilityEditsQueueTab(page, testInfo)));
+  },
+
+  musicBrainzInfoActions: async ({ galleryActions, page }, use, testInfo) => {
+    await use(new MusicBrainzInfoActions(galleryActions, new MusicBrainzInfoDialog(page, testInfo)));
   },
 
   utilityRulesActions: async ({ page }, use, testInfo) => {

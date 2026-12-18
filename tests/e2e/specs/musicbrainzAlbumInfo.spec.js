@@ -1,0 +1,88 @@
+// MusicBrainz Info (MusicBrainz Delivery 2, U8), through the real UI: the album menu's dialog shows
+// each album's stored release, its suggested release groups or none, and its Discogs release; a
+// pasted release is verified with the provider, saved, and files the album under its credited band.
+// The seed (musicbrainzIdentityFixture.js, FTC-MBID-009) runs before the app starts.
+import { expect, test } from '../support/baseFixtures.js';
+import { MUSICBRAINZ_INFO } from '../helpers/musicbrainzIdentityFixture.js';
+
+const { band, scenes, stored, suggestions, discogs, pasted } = MUSICBRAINZ_INFO;
+const BAND = `${band.name} (${band.disambiguation})`;
+const ADD = 'Add MusicBrainz Release Group ID';
+const EDIT = 'Edit MusicBrainz ID';
+const NO_RELEASE = 'No release group matched this album';
+const HINT = 'Paste a MusicBrainz release group or release URL or MBID.';
+const title = ({ title: name, year }) => `${name} (${year})`;
+
+async function openArtist({ galleryActions, searchToolbarActions }, artist) {
+  await galleryActions.goto('/?surface=albums');
+  await galleryActions.waitForGalleryReady();
+  await searchToolbarActions.search(artist, { submitWithEnter: true });
+  await searchToolbarActions.waitForQuery(artist);
+  await galleryActions.waitForContextName(artist);
+}
+
+test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or none, and a pasted release moves the album to its band', { tag: '@area:album-details' }, async ({
+  galleryActions, musicBrainzInfoActions, searchToolbarActions, stepLogger,
+}) => {
+  await openArtist({ galleryActions, searchToolbarActions }, band.name);
+
+  await stepLogger.step('An album with a stored release shows it, its band and its Discogs release', async () => {
+    await musicBrainzInfoActions.open(scenes.stored, EDIT);
+    expect(await musicBrainzInfoActions.read()).toEqual({
+      headings: ['MusicBrainz', 'Discogs'],
+      lines: [`Release: ${title(stored)}`, `This album belongs to ${BAND}`, `Release: ${title(discogs.stored)}`],
+      alerts: [], candidates: [], reference: stored.release, helper: expect.any(String), saveEnabled: false,
+    });
+    await musicBrainzInfoActions.closeDialog();
+  });
+
+  await stepLogger.step('An album with no release says so and asks for one', async () => {
+    await musicBrainzInfoActions.open(scenes.bare, ADD);
+    expect(await musicBrainzInfoActions.read()).toEqual({
+      headings: ['Add MusicBrainz release'], lines: [`This album belongs to ${BAND}`], alerts: [NO_RELEASE],
+      candidates: [], reference: '', helper: HINT, saveEnabled: false,
+    });
+    await musicBrainzInfoActions.closeDialog();
+  });
+
+  await stepLogger.step('An album with suggestions lists the release groups, best first', async () => {
+    await musicBrainzInfoActions.open(scenes.suggested, ADD);
+    const shown = await musicBrainzInfoActions.read();
+    expect(shown).toEqual(expect.objectContaining({ headings: ['Add MusicBrainz release'], alerts: [NO_RELEASE],
+      reference: '', saveEnabled: false }));
+    expect(shown.candidates).toEqual(suggestions.map((item) => expect.stringMatching(new RegExp(
+      `${item.title.replace(/[()]/g, '\\$&')}.*${item.year}.*${item.mbid}.*${item.titleAgrees
+        ? `Title and ${item.trackCount} tracks agree` : `${item.tracksAgree} of ${item.trackCount} tracks agree`}`))));
+    await musicBrainzInfoActions.closeDialog();
+  });
+
+  await stepLogger.step('An album known only to Discogs shows its Discogs release', async () => {
+    await musicBrainzInfoActions.open(scenes.discogs, ADD);
+    expect(await musicBrainzInfoActions.read()).toEqual(expect.objectContaining({
+      headings: ['Add MusicBrainz release', 'Discogs'],
+      lines: [`This album belongs to ${BAND}`, `Release: ${title(discogs.only)}`], alerts: [NO_RELEASE],
+    }));
+    await musicBrainzInfoActions.closeDialog();
+  });
+
+  await stepLogger.step('A pasted release credited to another band says the album changes ownership', async () => {
+    await musicBrainzInfoActions.open(scenes.pasted, ADD);
+    await musicBrainzInfoActions.paste(pasted.release);
+    expect(await musicBrainzInfoActions.read()).toEqual(expect.objectContaining({
+      lines: [`Release: ${title(pasted)}`, `This album will change ownership from ${band.name} to ${pasted.artist.name}`],
+      // Its tracks fit the release: no tracklist warning beside the "no release" note.
+      alerts: [NO_RELEASE], reference: pasted.release, saveEnabled: true,
+    }));
+  });
+
+  await stepLogger.step('Saving files the album under that band, and MusicBrainz Info shows the release', async () => {
+    await musicBrainzInfoActions.saveAndWait();
+    await openArtist({ galleryActions, searchToolbarActions }, pasted.artist.name);
+    await musicBrainzInfoActions.open(scenes.pasted, EDIT);
+    expect(await musicBrainzInfoActions.read()).toEqual(expect.objectContaining({
+      headings: ['MusicBrainz'], lines: [`Release: ${title(pasted)}`, `This album belongs to ${pasted.artist.name}`],
+      alerts: [], reference: pasted.release, saveEnabled: false,
+    }));
+    await musicBrainzInfoActions.closeDialog();
+  });
+});

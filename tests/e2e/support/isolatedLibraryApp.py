@@ -204,6 +204,8 @@ MUSICBRAINZ_ARTIST_FIXTURES = {
     "0e2e0001-0000-4000-8000-000000000013": ("Compilation Signal Guest", "FI"),
     "0e2e0001-0000-4000-8000-000000000014": ("Provider Outage Artist", "US"),
     "0e2e0001-0000-4000-8000-000000000018": ("Control Signal Partner", "FI"),
+    # MUSICBRAINZ_INFO_ARTIST, the band a saved MusicBrainz Info choice files its album under.
+    "0e2e0001-0000-4000-8000-000000000031": ("Tidewater Signal", "SE"),
 }
 MUSICBRAINZ_HYDRATION_MBID = "0e2e0001-0000-4000-8000-000000000013"
 MUSICBRAINZ_OUTAGE_MBID = "0e2e0001-0000-4000-8000-000000000014"
@@ -218,9 +220,14 @@ MUSICBRAINZ_INFO_GROUP_MBID = "0e2e0001-0000-4000-8000-000000000131"
 MUSICBRAINZ_INFO_RELEASE_MBID = "0e2e0001-0000-4000-8000-000000000231"
 MUSICBRAINZ_INFO_ARTIST = "Tidewater Signal"
 MUSICBRAINZ_INFO_TITLE = "Lanterns on the Quay"
+# Eighteen tracks, as each functional-core fixture album has.
 MUSICBRAINZ_INFO_TRACKS = (
     ("Lantern Quay", 201), ("Salt in the Rigging", 247), ("Low Tide Choir", 188),
     ("The Harbour Clock", 263), ("Gulls over Wexmoor", 219), ("Last Ferry Out", 305),
+    ("Pilot Light", 194), ("Wexmoor Breakwater", 231), ("Tarred Rope", 176),
+    ("Moorings", 242), ("A Bell in the Fog", 288), ("Customs House", 207),
+    ("Netmender's Waltz", 223), ("Starboard Lamp", 199), ("The Long Jetty", 274),
+    ("Brine and Cedar", 215), ("Harbourmaster", 236), ("Lanterns on the Quay", 331),
 )
 MUSICBRAINZ_HYDRATION_HEARTBEAT_SECONDS = 5.0
 

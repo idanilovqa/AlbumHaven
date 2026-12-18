@@ -52,9 +52,9 @@ test('FTC-MBID-007 the Gallery header shows a Discogs-only artist\'s country, to
   await searchToolbarActions.search(artist, { submitWithEnter: true });
   await searchToolbarActions.waitForQuery(artist);
   await galleryActions.waitForContextName(artist);
-  await stepLogger.step('Line one has the Discogs country; line two its top genres, as a MusicBrainz artist\'s', async () => {
+  await stepLogger.step('Line one has the Discogs country; line two only the highest-ranked genre', async () => {
     await expect.poll(() => galleryActions.readArtistContextMetadata(), { timeout: 60000 }).toEqual({
-      countries: ['Sweden'], genres,
+      countries: ['Sweden'], genres: [genres[0]],
     });
   });
   await stepLogger.step('Artist info lists the Discogs genres and links the Discogs artist page', async () => {

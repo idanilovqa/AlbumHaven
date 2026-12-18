@@ -110771,6 +110771,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/tagEditorMusicBrainzHints.spec.js",
+    "case": "an editor opened before Album Details loaded takes the match when the details arrive",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an editor opened before Album Details loaded takes the match when the details arrive"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorMusicBrainzHints.spec.js",
+    "case": "with every track selected the album hint shows and Use this writes every track",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "with every track selected the album hint shows and Use this writes every track"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
     "case": "a new album asks first, with the suggestions as tree rows and Save anyway",
     "profile": null,

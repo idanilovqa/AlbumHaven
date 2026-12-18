@@ -241,7 +241,8 @@ def test_a_matched_artist_projects_no_other_musicbrainz_artist():
     "_artist_preview_rows_sql", "_search_preview_sql", "_selected_artist_preview_sql", "_album_detail_sql",
 ])
 def test_gallery_queries_select_the_card_genres_once_per_album_row(query_factory):
-    """A2: the release group's genres, else the album artist's top genre, by key lookups."""
+    """A2: the release group's genres, then its tags a stored class calls a genre, else the album artist's top
+    genre, by key lookups."""
     import inspect
 
     from music_app.services import library_browse_postgres as browse
@@ -252,10 +253,22 @@ def test_gallery_queries_select_the_card_genres_once_per_album_row(query_factory
     sql = _normalized(factory(*([10] * len(required))) if required else factory())
 
     assert sql.count("as album_genres") == (2 if query_factory == "_search_preview_sql" else 1)
-    # Every stored release-group genre in its stored (most-voted first) order, at most 20.
-    assert "jsonb_array_elements(release_group.genres) with ordinality" in sql
-    assert "order by genre.position limit 20" in sql
+    # The release group's stored genres (source 0), in their stored (most-voted first) order; a non-array is none.
+    assert ("jsonb_array_elements(case when jsonb_typeof(release_group.genres) = 'array' "
+            "then release_group.genres else '[]'::jsonb end) with ordinality as genre(value, position)") in sql
+    assert "select btrim(genre.value ->> 'name') as name, 0 as source, 0 as votes, genre.position" in sql
+    # Then (source 1) its tags whose stored class is 'genre', joined by the class's key, under the genre they name.
+    assert ("jsonb_array_elements(case when jsonb_typeof(release_group.tags) = 'array' "
+            "then release_group.tags else '[]'::jsonb end) with ordinality as tag(value, position)") in sql
+    assert ("join integration.musicbrainz_tag_classes classes on classes.tag_normalized = "
+            "lower(normalize(btrim(tag.value ->> 'name'), nfc)) where classes.tag_class = 'genre'") in sql
+    assert "select coalesce(classes.genre_name, btrim(tag.value ->> 'name')), 1," in sql
+    # Each name once (its first source wins), genres first, then tags by votes, at most 20.
+    assert "select distinct on (lower(candidate.name)) candidate.*" in sql
+    assert "order by lower(candidate.name), candidate.source, candidate.votes desc, candidate.position" in sql
+    assert "order by shown.source, shown.votes desc, shown.position limit 20" in sql
     assert "genre_decision.album_key = genre_album.album_key" in sql
+    # Else the album artist's top genre, unchanged.
     assert "display_genres.display_rank = 1" in sql
     assert "genre_match.local_artist_id = genre_album.artist_id" in sql
 

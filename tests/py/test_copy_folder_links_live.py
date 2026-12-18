@@ -224,3 +224,30 @@ def test_live_a_song_held_by_many_albums_relinks_them_in_work_linear_in_its_hold
     assert work_320 <= 150 * 320, f"The copy-link step did {work_320:.0f} rows of work for 320 holders."
     assert work_320 <= 8 * 1.25 * work_40, (
         f"The copy-link work grew from {work_40:.0f} to {work_320:.0f} rows for 8 times the holders.")
+
+
+def test_live_songs_every_album_holds_relink_in_work_linear_in_the_albums(watcher_repair_inventory):
+    """The same songs on every album, as a generated library has them (each "Track 1" at the same place and
+    length): half the albums hold 3 of them, half 4, each album under its own title and artist, so none is a copy
+    of another. Relinking all of them pairs a copy only with an album it could be a copy of (the same title, or
+    the same artist for a copy in a container of copies), so the work grows with the albums, never with the
+    3-track albums times the 4-track ones; a whole-library pass over such a library otherwise spilled to disk.
+
+    The guarded property is linear growth: 8 times the albums costs at most 8 times the work (with a 25 %
+    margin)."""
+    fixture = watcher_repair_inventory
+
+    def albums(count):
+        return [entry for index in range(count) for entry in _album(
+            fixture, f"Generated {index:03}", f"Generated Album {index:03}", artist=f"Generated Artist {index:03}",
+            songs=SONGS[:3 + index % 2])]
+
+    fixture.seed(*albums(40))
+    albums_40, work_40 = _relink_work(fixture)
+    fixture.seed(*albums(320))  # A seed is the whole library's snapshot.
+    albums_320, work_320 = _relink_work(fixture)
+    print(f"40 albums: {work_40:.0f} plan rows; 320 albums: {work_320:.0f} plan rows")
+
+    assert (albums_40, albums_320) == (40, 320)
+    assert work_320 <= 8 * 1.25 * work_40, (
+        f"The copy-link work grew from {work_40:.0f} to {work_320:.0f} rows for 8 times the albums.")

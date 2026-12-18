@@ -227,32 +227,51 @@ def _links_ctes(album_ids_sql: str, *, counted: bool) -> str:
       -- The live tracks holding the candidates' songs in albums of more tracks than the smallest candidate,
       -- with their album's live track count: only a fuller album can be a source, so equal copies of one song
       -- never pair up.
-      select copies.*, sizes.track_count from ({_copies_of('copy_tracks')}) copies
+      select copies.*, sizes.track_count, source_album.pair_keys from ({_copies_of('copy_tracks')}) copies
       cross join lateral (
         select count(*) as track_count from library.local_tracks tracks
         where tracks.album_id = copies.album_id and {_LIVE_FILE.format(track='tracks')}) sizes
+      cross join lateral (
+        -- What a copy can be paired with this album by: its title, and its artist (see pair_key below).
+        select array_remove(array[
+                 't:' || library.duplicate_identity_text(albums.title),
+                 'a:' || nullif(library.duplicate_identity_text(
+                           coalesce(nullif(albums.metadata ->> 'album_artist', ''), artists.name)), '')],
+                 null) as pair_keys
+        from library.local_albums albums
+        left join lateral (select artists.name from library.local_artists artists
+                           where artists.id = albums.artist_id offset 0) artists on true
+        where albums.id = copies.album_id offset 0) source_album
       where copies.album_id is not null and {_LIVE_FILE.format(track='copies')}
         and sizes.track_count > (select min(track_count) from copy_sizes)
     ), matched as materialized (
       -- Per candidate and fuller album, how many of the candidate's songs it holds at their place: each song's
-      -- copies and sources meet in one grouped pass, so the work is the pairs themselves.
+      -- copies and sources meet in one grouped pass, so the work is the pairs themselves. A copy meets only the
+      -- sources it could qualify with (below): those of its own title when it has 3 tracks or more, and those
+      -- of its artist when it is in a container. A song every album holds (a generated library's "Track 1") so
+      -- pairs no unrelated albums: the pairs grow with the albums, never with copies times sources.
       select copy.album_id as copy_id, source.album_id as source_id, source.track_count,
         count(distinct copy.id) as songs, copy.track_count as copy_track_count, copy.all_placed,
         copy.album_title_identity, copy.artist_identity, copy.release_year, copy.folded
       from (select jsonb_agg(placed.copy_track) filter (where placed.copy_track is not null) as copies,
                    jsonb_agg(placed.source_song) filter (where placed.source_song is not null) as sources
-            from (select title_identity, track_number, disc, duration_seconds,
+            from (select title_identity, track_number, disc, duration_seconds, pair_key,
                          jsonb_build_object('id', id, 'album_id', album_id, 'track_count', track_count,
                                             'all_placed', all_placed, 'album_title_identity', album_title_identity,
                                             'artist_identity', artist_identity, 'release_year', release_year,
                                             'folded', folded) as copy_track,
                          null::jsonb as source_song
                   from copy_tracks
+                  cross join lateral unnest(array_remove(array[
+                    case when track_count >= 3 then 't:' || album_title_identity end,
+                    case when album_id in (select album_id from in_containers)
+                         then 'a:' || nullif(artist_identity, '') end], null)) as pair_key
                   union all
-                  select title_identity, track_number, disc, duration_seconds, null,
+                  select title_identity, track_number, disc, duration_seconds, pair_key, null,
                          jsonb_build_object('album_id', album_id, 'track_count', track_count)
-                  from source_songs) placed
-            group by title_identity, track_number, disc, duration_seconds) song
+                  from source_songs cross join lateral unnest(source_songs.pair_keys) as pair_key) placed
+            where pair_key is not null
+            group by title_identity, track_number, disc, duration_seconds, pair_key) song
       cross join lateral jsonb_to_recordset(song.copies) as copy(
         id bigint, album_id bigint, track_count bigint, all_placed boolean, album_title_identity text,
         artist_identity text, release_year integer, folded boolean)

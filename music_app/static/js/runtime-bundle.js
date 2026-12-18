@@ -56661,8 +56661,10 @@ function musicBrainzInfoReferenceUrl(value) {
   return mbid ? `https://musicbrainz.org/release-group/${mbid}` : '';
 }
 
-function musicBrainzInfoFieldActionHtml(value) {
-  const url = musicBrainzInfoReferenceUrl(value);
+function musicBrainzInfoFieldActionHtml(value, verified = null) {
+  // A verified bare MBID links to the page of what it turned out to be.
+  const url = verified ? `https://musicbrainz.org/${verified.release_mbid ? 'release' : 'release-group'}/${
+    verified.release_mbid || verified.release_group_mbid}` : musicBrainzInfoReferenceUrl(value);
   return buildMusicBrainzExternalLinkHtml(url, 'Open entered release on MusicBrainz', {
     disabled: !url, className: 'search-field-button', title: 'Open release page',
     disabledTitle: 'Enter a valid release group or release URL or MBID first' });
@@ -56769,16 +56771,19 @@ function wireMusicBrainzAlbumInfo(content, dialog, info, albumKey) {
   const result = content.querySelector('[data-musicbrainz-info-result]');
   const action = content.querySelector('[data-musicbrainz-info-action]');
   const stored = info.release ? (info.release.release_mbid || info.release.release_group_mbid) : '';
-  const view = { timer: null, verified: null, value: input.value };
+  const view = { timer: null, verified: null };
   const settle = () => {
     const value = input.value.trim();
     const verified = view.verified?.status === 'ok' ? view.verified : null;
     result.innerHTML = verified ? buildMusicBrainzInfoVerifiedHtml(verified) : musicBrainzInfoStoredHtml(info);
+    if (verified) action.innerHTML = musicBrainzInfoFieldActionHtml(value, verified);
     helper.textContent = !value ? (stored ? 'Saving with an empty field unlinks this album from MusicBrainz.' : MUSICBRAINZ_INFO_HINT)
       : view.verifying ? 'Verifying with MusicBrainz…'
         : view.verified && !verified ? MUSICBRAINZ_INFO_REFUSALS[view.verified.status] || MUSICBRAINZ_INFO_REFUSALS.invalid : '';
     helper.classList.toggle('is-error', Boolean(view.verified && !verified && value));
-    const changed = verified ? (verified.release_mbid || verified.release_group_mbid) !== stored : Boolean(stored) && !value;
+    // A release that credits no artist cannot decide the album's band, so it is never saved.
+    const changed = verified ? (verified.release_mbid || verified.release_group_mbid) !== stored
+      && verified.artist_line?.case !== 'no_artist' : Boolean(stored) && !value;
     dialog.setSubmitEnabled(changed && !view.verifying);
   };
   const verify = async (value) => {

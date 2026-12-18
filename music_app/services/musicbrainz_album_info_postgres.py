@@ -68,7 +68,7 @@ class MusicBrainzAlbumInfoPostgresRepository:
         current = ({"artist_mbid": str(row["artist_mbid"]), "name": row["artist_name"]}
                    if row.get("artist_mbid") else None)
         return {"album": {"title": row["title"], "year": row["year"], "tracks": row["tracks"] or []},
-                "current": current, "artist_known": bool(row.get("artist_known"))}
+                "current": current}
 
     def known_artist(self, artist_mbid: str) -> bool:
         with self._connect(self._database_url) as connection:
@@ -246,7 +246,6 @@ _SUGGESTIONS_SQL = """
 
 _CONTEXT_SQL = _active_library_cte() + """
     select albums.title, albums.release_year as year, identities.artist_mbid, remote.canonical_name as artist_name,
-           remote.mbid is not null as artist_known,
            (select jsonb_agg(jsonb_build_object(
                      'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
                      'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number)

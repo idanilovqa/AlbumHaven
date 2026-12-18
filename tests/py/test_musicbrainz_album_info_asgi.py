@@ -13,7 +13,7 @@ from tests.py.test_musicbrainz_lookup_asgi import request
 PATH = "/api/musicbrainz/albums/identity"
 EDIT = "library.album_identity.edit"
 REVIEW = "library.metadata_matches.review"
-CONTEXT = {"album": {"title": "Harbour Lights", "year": 1998, "tracks": LOCAL}, "current": None, "artist_known": True}
+CONTEXT = {"album": {"title": "Harbour Lights", "year": 1998, "tracks": LOCAL}, "current": None}
 
 
 class Repository:

@@ -171,9 +171,11 @@
     padding-top: 0;
   }
 
+  /* The action cell spans the identity and its evidence line, so its divider runs the row's full height. */
   .compact-data-table[data-cdt-mobile="stack"] [data-cdt-action] {
     grid-column: 2;
-    grid-row: 1;
+    grid-row: 1 / span 2;
+    align-self: stretch;
   }
 
   .compact-data-table[data-cdt-mobile="stack"] .compact-data-table-header {

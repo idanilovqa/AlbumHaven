@@ -840,6 +840,24 @@ test('reusable GalleryBar, switch, panel, divider, and artist heading render acc
   const artistHeading = buildFamilyArtistHeaderHtml({ artist: 'Flying Colors', albumCount: 4 });
   assert.match(artistHeading, /class="artist-name"[^>]*>Flying Colors</);
   assert.match(artistHeading, /Flying Colors[\s\S]*4 albums/);
+  // A section header reads the names its cards show: one name, or every spelling of one artist as "A / B", while
+  // it still scrolls to and opens information for the tagged artist.
+  const corrected = buildFamilyArtistHeaderHtml({ artist: 'A&Z', infoArtist: 'A&Z', albumCount: 2, displayName: 'A-Z' });
+  assert.match(corrected, /<h2 class="artist-name">A-Z<\/h2>/);
+  assert.match(corrected, /data-scroll-artist="A&amp;Z"/);
+  assert.match(corrected, /data-artist="A&amp;Z"/);
+  const groupNames = requireContract(context, 'galleryGroupCardArtistNames');
+  assert.equal(groupNames({ artist: 'A&Z', albums: [{ album_artist: 'A&Z', display_artist: 'A-Z' }, { album_artist: 'A&Z', display_artist: 'A-Z' }] }), 'A-Z');
+  assert.equal(groupNames({ artist: 'Nick Cave', albums: [{ album_artist: 'Nick Cave', display_artist: 'Nick Cave & Co' }, { album_artist: 'Nick Cave' }] }), 'Nick Cave & Co / Nick Cave');
+  assert.equal(groupNames({ artist: 'Solo', albums: [] }), '');
+  assert.equal(groupNames({ artist: 'List', series: { name: 'List' }, albums: [{ album_artist: 'One' }, { album_artist: 'Two' }] }), '');
+});
+
+test('virtual gallery section headers name each group by the names its cards show', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'virtual-artist-grid.js'), 'utf8');
+  const calls = source.match(/buildFamilyArtistHeaderHtml\(\{[^}]*\}/gu) || [];
+  assert.ok(calls.length >= 2);
+  for (const call of calls) assert.match(call, /displayName: galleryGroupCardArtistNames\(\w+\)/u);
 });
 
 test('current GalleryBar owner keeps desktop and mobile metadata to two lines without running under the controls', () => {

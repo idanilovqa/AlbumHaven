@@ -17114,6 +17114,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/album_separation_postgres.py#refresh_album_separation_parts",
+      "action": "Decide and store the separation parts of the given albums only: one keyed track read, a drop and an upsert",
+      "entrypoints": [
+        "py:music_app/services/album_separation_postgres.py#refresh_album_separation_parts:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/album_separation_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
       "id": "py:services/auth_bootstrap_postgres.py#PostgresAuthBootstrapService.reconcile_owner",
       "action": "Run reconciler PostgresAuthBootstrapService.reconcile_owner",
       "entrypoints": [

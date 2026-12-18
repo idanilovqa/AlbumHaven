@@ -271,6 +271,8 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                                         case when matches.state = 'matched' then matches.artist_mbid end)
             where coalesce(identities.artist_mbid, case when matches.state = 'matched' then matches.artist_mbid end)
                   is not null or """ + _CREDITED_ONLY_SQL + """ or jobs.target_kind = 'album'
+                  -- A split name's album no identity files yet: decided by its own release (matcher 11).
+                  or matches.state = 'per_album'
             group by artists.id, 2, 3, remote.canonical_name
             order by 3;
         """
@@ -309,12 +311,18 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                     connection.execute(_UPSERT_RELEASE, _release_params(release, groups, observed))
                 _replace_series(connection, groups.values(), releases.values(), observed)
                 _store_group_editions(connection, editions, observed)
+                # An album the user unlinked is never matched automatically: what the look up found is
+                # its suggestion, and it keeps no decision, song sets or proposals of that release.
+                albums = _store_unlinked_suggestions(connection, albums, observed)
                 row = connection.execute(_REPLACE_ALBUMS, {
                     "job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
                     "job_kind": JOB_KIND, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION,
                     "rows": json.dumps([_album_row(album, groups, releases, observed) for album in albums]),
                 }).fetchone()
                 album_ids = [album["local_album_id"] for album in albums if album.get("local_album_id")]
+                if album_ids:
+                    connection.execute(_FILE_SPLIT_ALBUMS_BY_RELEASE, {
+                        "album_ids": album_ids, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION})
                 _store_leftovers(connection, albums, observed)
                 _store_manual_years(connection, album_ids)
                 if album_ids:
@@ -1241,6 +1249,99 @@ def _decided_differently_now(row: Mapping[str, object]) -> bool:
     return row.get("release_status") == "Pseudo-Release" or not has_non_latin_letters(*remote)
 
 
+def _store_unlinked_suggestions(connection, albums: list[dict[str, object]],
+                                observed: datetime) -> list[dict[str, object]]:
+    """Each album outcome of an album the user unlinked (0271's unlinks) replaces that album's suggestions
+    (0427) with the release group it found, if any; the other outcomes are returned to be stored."""
+    album_ids = sorted({int(album["local_album_id"]) for album in albums if album.get("local_album_id")})
+    if not album_ids:
+        return albums
+    unlinked = {int(row["id"]): row for row in map(_row_mapping, connection.execute(
+        _UNLINKED_ALBUMS, {"album_ids": album_ids}).fetchall())}
+    if not unlinked:
+        return albums
+    suggested = []
+    for album in albums:
+        row = unlinked.get(int(album.get("local_album_id") or 0))
+        if row is None or not album.get("release_group_mbid") or album.get("state") not in {"release", "release_group"}:
+            continue
+        tracks_agree = len((album.get("edition") or {}).get("track_pairing") or [])
+        suggested.append({"library_id": row["library_id"], "album_key": row["album_key"],
+                          "release_group_mbid": album["release_group_mbid"],
+                          "title_agrees": album.get("title_agreement") in {"exact", "fuzzy"},
+                          "tracks_agree": tracks_agree,
+                          "track_count": max(int(album.get("local_track_count") or 0), tracks_agree)})
+    connection.execute(_CLEAR_SUGGESTIONS, {"album_ids": sorted(unlinked)})
+    if suggested:
+        connection.execute(_INSERT_SUGGESTIONS, {"rows": json.dumps(suggested), "observed_at": observed,
+                                                 "matcher_version": RELEASE_MATCHER_VERSION})
+    return [album for album in albums if int(album.get("local_album_id") or 0) not in unlinked]
+
+
+# A split name's album without an identity, certainly decided to a release credited to one of the artists it
+# was suggested: filed under that artist, as Assign artist would file it, but automatic (a manual choice wins
+# and the artist's re-check keeps it, 0177's evidence method "release"); its artist suggestions end.
+_FILE_SPLIT_ALBUMS_BY_RELEASE = """
+    with decided as (
+      select albums.library_id, albums.album_key, credited.artist_mbid, decisions.release_mbid,
+             lower(btrim(local_artists.name)) is distinct from lower(btrim(remote.canonical_name)) as tag_differs
+      from library.local_albums albums
+      join library.local_artists local_artists
+        on local_artists.library_id = albums.library_id and local_artists.id = albums.artist_id
+      join library.local_artist_musicbrainz_matches matches
+        on matches.library_id = albums.library_id and matches.local_artist_id = albums.artist_id
+       and matches.state = 'per_album'
+      join library.local_album_musicbrainz_releases decisions
+        on decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
+       and decisions.state = 'release' and decisions.decision_source = 'automatic'
+       and not ('artist_differs' = any(decisions.signals))
+      join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
+      cross join lateral (select (releases.artist_credit -> 0 ->> 'artist_mbid')::uuid as artist_mbid) credited
+      join integration.musicbrainz_artists remote on remote.mbid = credited.artist_mbid
+      where albums.id = any(%(album_ids)s::bigint[]) and jsonb_array_length(releases.artist_credit) = 1
+        and exists (select 1 from library.local_album_artist_suggestions suggestions
+                    where suggestions.library_id = albums.library_id and suggestions.album_key = albums.album_key
+                      and suggestions.artist_mbid = credited.artist_mbid)
+    ), filed as (
+      insert into library.local_album_artist_identities (
+        library_id, album_key, artist_mbid, decision_source, evidence, tag_differs, matcher_version,
+        created_at, updated_at)
+      select library_id, album_key, artist_mbid, 'automatic',
+             jsonb_build_object('method', 'release', 'release_mbid', release_mbid), tag_differs,
+             %(matcher_version)s, %(observed_at)s, %(observed_at)s
+      from decided
+      on conflict (library_id, album_key) do nothing
+      returning library_id, album_key
+    )
+    delete from library.local_album_artist_suggestions suggestions using filed
+    where suggestions.library_id = filed.library_id and suggestions.album_key = filed.album_key
+"""
+
+_UNLINKED_ALBUMS = """
+    select albums.id, albums.library_id, albums.album_key
+    from library.local_albums albums
+    join library.local_album_release_unlinks unlinks
+      on unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key
+    where albums.id = any(%(album_ids)s::bigint[])
+"""
+_CLEAR_SUGGESTIONS = """
+    delete from library.local_album_musicbrainz_release_suggestions suggestions
+    using library.local_albums albums
+    where albums.id = any(%(album_ids)s::bigint[])
+      and suggestions.library_id = albums.library_id and suggestions.album_key = albums.album_key
+"""
+_INSERT_SUGGESTIONS = """
+    insert into library.local_album_musicbrainz_release_suggestions (
+      library_id, album_key, rank, release_group_mbid, title_agrees, tracks_agree, track_count, matcher_version,
+      observed_at)
+    select rows.library_id, rows.album_key, 1, groups.mbid, rows.title_agrees, rows.tracks_agree, rows.track_count,
+           %(matcher_version)s, %(observed_at)s
+    from jsonb_to_recordset(%(rows)s::jsonb) as rows(library_id bigint, album_key text, release_group_mbid uuid,
+                                                     title_agrees boolean, tracks_agree integer, track_count integer)
+    join integration.musicbrainz_release_groups groups on groups.mbid = rows.release_group_mbid
+"""
+
+
 def _store_leftovers(connection, albums: list[dict[str, object]], observed: datetime) -> tuple[str, ...]:
     """Each album's song sets its release lacks (LOCAL EXTRAS, 0288), in the album rows'
     transaction: an album outcome without ``leftovers`` keeps its stored sets, an empty list
@@ -1462,6 +1563,8 @@ _REPLACE_ALBUMS = _active_library_cte() + """
       join library.local_albums albums
         on albums.library_id = job.library_id and """ + _job_albums_sql("job") + """
        and albums.id = rows.local_album_id
+      where not exists (select 1 from library.local_album_release_unlinks unlinks
+                        where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key)
     ), stored as (
       insert into library.local_album_musicbrainz_releases (
         library_id, album_key, state, artist_mbid, release_group_mbid, release_mbid, original_release_mbid,

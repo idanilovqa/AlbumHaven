@@ -113,3 +113,43 @@ def test_a_release_credited_to_a_contained_name_needs_only_the_artists_own_evide
 def test_the_artists_own_release_found_by_an_alias_is_never_flagged_as_credited_elsewhere():
     state, signals, _release = _decided(_album(), "Laterna Kollektiv", _Mirror(aliases=["Laterna Kollektiv"]))
     assert state == "release" and "artist_differs" not in signals
+
+
+# Numbered titles, and folder names when the tags name no artist ----------------------------------------
+
+NAMES = ["Lantern Gate", "Copper Tide", "Northbound", "Salt Meadow", "Far Signal"]
+
+
+def test_numbered_titles_found_by_title_and_artist_decide_on_their_lengths():
+    album = _album(tracks=[f"Track {number:02d}" for number in range(1, 6)])
+    state, signals, release = _decided(album, "Lantern Collective", _GroupMirror(tracks=NAMES))
+    assert (state, release) == ("release", RELEASE) and "lengths_only" in signals
+
+
+def _in_folder(album, folder):
+    for track in album["tracks"]:
+        track["folder"] = folder
+    return album
+
+
+def test_an_album_whose_tags_name_no_artist_is_searched_by_its_folder_names():
+    for local_name in ("", "Various Artists", "Unknown Artist"):
+        mirror = _GroupMirror()
+        album = _in_folder(_album(), "Collected/Lantern Collective - 2016 - Lantern Gate")
+        state, _signals, release = _decided(album, local_name, mirror)
+        assert (state, release) == ("release", RELEASE), local_name
+        assert mirror.group_queries == [(("Lantern Gate", "Lantern Collective"), {})]
+    # "Year - Album" under the artist's own folder.
+    mirror = _GroupMirror()
+    album = _in_folder(_album(), "Lantern Collective/2016 - Lantern Gate")
+    assert _decided(album, "", mirror)[0] == "release"
+
+
+def test_a_folder_name_is_only_a_hint_the_credit_must_agree_with():
+    mirror = _GroupMirror(group_credit="Orin Vale")
+    album = _in_folder(_album(), "Lantern Collective - 2016 - Lantern Gate")
+    assert _decided(album, "", mirror)[0] == "unresolved"
+    # A named artist is searched by its own name, never by a folder's.
+    mirror = _GroupMirror()
+    _decided(_in_folder(_album(), "Orin Vale - 2016 - Lantern Gate"), "Lantern Collective", mirror)
+    assert mirror.group_queries == [(("Lantern Gate", "Lantern Collective"), {})]

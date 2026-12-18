@@ -67,7 +67,7 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
 
   await stepLogger.step('A pasted release credited to another band says the album changes ownership', async () => {
     await musicBrainzInfoActions.open(scenes.pasted, ADD);
-    await musicBrainzInfoActions.paste(pasted.release);
+    await musicBrainzInfoActions.paste(pasted.release, title(pasted));
     expect(await musicBrainzInfoActions.read()).toEqual(expect.objectContaining({
       lines: [`Release: ${title(pasted)}`, `This album will change ownership from ${band.name} to ${pasted.artist.name}`],
       // Its tracks fit the release: no tracklist warning beside the "no release" note.

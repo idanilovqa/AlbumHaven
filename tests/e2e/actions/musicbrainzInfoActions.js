@@ -37,11 +37,12 @@ export class MusicBrainzInfoActions {
     return lines;
   }
 
-  // Pastes ``reference`` and waits until MusicBrainz has answered for it.
-  async paste(reference) {
+  // Pastes ``reference`` and waits until the answer names ``releaseTitle``: the verify is debounced,
+  // so neither an idle helper nor an existing line proves it has answered.
+  async paste(reference, releaseTitle) {
     await this.dialog.reference.fill(reference);
-    await expect(this.dialog.helper).not.toHaveText('Verifying with MusicBrainz…', { timeout: 30000 });
-    await expect(this.dialog.result.locator('.musicbrainz-info__line').first()).toBeVisible();
+    await expect(this.dialog.result).toContainText(releaseTitle, { timeout: 30000 });
+    await expect(this.dialog.helper).not.toHaveText('Verifying with MusicBrainz…');
   }
 
   async saveAndWait() {

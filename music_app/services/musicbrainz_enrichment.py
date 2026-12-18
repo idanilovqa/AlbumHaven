@@ -1324,6 +1324,9 @@ def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror)
             or not album.get("tracks") or evidence["remote"].get("tracks"):
         return False
     current, best, tried = evidence, None, []
+    # Every group compared below, the album's own first: the every-edition search covers each one,
+    # whichever ranked highest on its closest release.
+    compared = [evidence]
     non_latin = has_non_latin_letters(album.get("title"), *(track.get("title") for track in album["tracks"]))
     while True:
         tracks = mirror.call("release_group_tracks", current["group"]["id"], track_count=len(album["tracks"]),
@@ -1357,13 +1360,15 @@ def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror)
         group, title = alternatives.pop(0)
         current, tried = {**evidence, "title": title, "group": group, "release_id": None,
                           "remote": {"first_release_date": group.get("first_release_date")}}, []
+        compared.append(current)
     if best is not None and not _CERTAIN_SIGNALS <= best["signals"]:
         # Every edition of the group, then of each other same-titled group ("X" and "X: Original
         # Motion Picture Soundtrack"), until one is certain in the album's year: a later cast or a
         # revival holding the same songs gives way to the album's own (the best certain one).
-        groups = [best] + [{**best, "title": title, "group": group, "release_id": None,
-                            "remote": {"first_release_date": group.get("first_release_date")}}
-                           for group, title in evidence.get("alternatives") or []]
+        groups = [best] + [trial for trial in compared if trial["group"].get("id") != best["group"].get("id")] \
+            + [{**best, "title": title, "group": group, "release_id": None,
+                "remote": {"first_release_date": group.get("first_release_date")}}
+               for group, title in evidence.get("alternatives") or []]
         chosen = None
         for trial in groups:
             if mirror.remaining <= _RETRY_RESERVE:

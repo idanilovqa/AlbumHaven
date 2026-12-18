@@ -86,8 +86,8 @@ const QUEUE_ROWS = {
 
 // Shows the one-page Edits Queue with the given sections' rows (waiting for approval first) and, unless left out,
 // the queued look ups.
-async function showQueue(page, { sections = ['review', 'applied'], lookups = true } = {}) {
-  await page.evaluate(([listed, withLookups]) => {
+async function showQueue(page, { sections = ['review', 'applied'], lookups = true, unsaved = false } = {}) {
+  await page.evaluate(([listed, withLookups, withUnsaved]) => {
     const pages = {};
     const bySection = {};
     const merged = new Map();
@@ -126,8 +126,18 @@ async function showQueue(page, { sections = ['review', 'applied'], lookups = tru
         sections: Object.fromEntries(Object.entries(editsQueue.sections).map(([name, kinds]) => [name, { kinds, pages: {} }])) };
       return { ok: true, status: 200, json: async () => body };
     };
+    // An Edit Tags save the server never answered, held on this device; Undo discards it.
+    window.discardedSaves = [];
+    let saves = withUnsaved ? [{ id: 'save-1', state: 'waiting', album: { key: 'orchard sessions', name: 'Orchard Sessions',
+      album_artist: 'Glass Orchard', tracks: [{ path: 'X:/fixture/01.flac', disc_number: 1, track_number: 1, title: 'morning wren' }] },
+    updates: { 'X:/fixture/01.flac': { title: 'Morning Wren', genre: 'Chamber Folk' } } }] : [];
+    const listeners = [];
+    window.AlbumHavenPendingTagEdits = { unsaved: () => saves, resend() {},
+      subscribe: (listener) => { listeners.push(listener); return () => {}; },
+      discard: (id) => { window.discardedSaves.push(id); saves = saves.filter((save) => save.id !== id); listeners.forEach((listener) => listener()); } };
+    applyEditsQueueUnsavedKind();
     renderUtilityEditsQueue();
-  }, [sections.map((section) => [section, QUEUE_ROWS[section]]), lookups]);
+  }, [sections.map((section) => [section, QUEUE_ROWS[section]]), lookups, unsaved]);
 }
 
 // Holds a row still for longer than the track tables' hold, then lets go: the row is selected.
@@ -290,6 +300,26 @@ test('R4: one page lists every kind, waiting first, each row with its own state,
   await expect.poll(() => page.evaluate(() => window.sentDecisions)).toEqual([
     ['/api/musicbrainz/corrections/rows/undo', { section: 'review', all: true }],
     ['/api/musicbrainz/corrections/rows/undo', { section: 'applied', all: true }]]);
+});
+
+test('R4: an Edit Tags save the server never answered is listed in its fields\' kinds, Applied with Undo, and Undo discards it', async ({ page }) => {
+  await mount(page);
+  await showQueue(page, { unsaved: true });
+  const detail = page.locator('#utility-problematic-detail');
+
+  await expect(detail).not.toContainText(/not saved yet/i);
+  await expect(detail.locator('.album-track-table__disc-heading')).toContainText([
+    'Track title: substantial change2 albums, 3 changes', 'Other tags1 album, 1 change']);
+  for (const value of [/Morning Wren/, /Chamber Folk/]) {
+    const row = queueRow(detail, value);
+    await expect(row.locator('.ui-status-badge')).toHaveText('Applied');
+    await expect(row.getByRole('button')).toHaveText(['Undo']);
+  }
+  await queueRow(detail, /Morning Wren/).getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(queueRow(detail, /Morning Wren/)).toHaveCount(0);
+  await expect(queueRow(detail, /Chamber Folk/)).toHaveCount(0);
+  await expect(detail.locator('.album-track-table__disc-heading').filter({ hasText: 'Other tags' })).toHaveCount(0);
+  expect(await page.evaluate(() => [window.discardedSaves, window.sentDecisions])).toEqual([['save-1'], []]);
 });
 
 test('E2: the last section lists queued look ups with when they start, in the same list', async ({ page }) => {

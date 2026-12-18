@@ -117,7 +117,7 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   part_number: 'Part number named',
   disc_track_number: 'Track number on its disc',
   whole_album: 'Whole albums to review',
-  unsaved_edit: 'Edit Tags: not saved yet',
+  other_tags: 'Other tags',
 });
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
   applied: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
@@ -342,7 +342,6 @@ function buildEditsQueueTopActionsHtml() {
 // A row's own state: a change waiting for approval shows its Approve (solid once approved), one applied
 // automatically says so; both can be undone.
 function buildEditsQueueRowActionsHtml(row) {
-  if (row.kind === EDITS_QUEUE_UNSAVED_KIND) return buildStatusBadgeHtml({ label: 'Not saved yet', variant: 'warning', size: 'small' });
   if (row.state === 'undone') return buildStatusBadgeHtml({ label: 'Undone', size: 'small' });
   const state = row.section === 'review' ? buildEditsQueueApproveHtml('Approve', row.state === 'approved',
     { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id }) : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
@@ -658,8 +657,7 @@ async function loadUtilityEditsQueue(force = false) {
     return null;
   }
   renderUtilityEditsQueue();
-  const collapsed = [...editsQueue.collapsed].filter((kind) => kind !== EDITS_QUEUE_UNSAVED_KIND);
-  const corrections = readEditsQueueJson(editsQueueSectionUrl(collapsed)).then((payload) => {
+  const corrections = readEditsQueueJson(editsQueueSectionUrl([...editsQueue.collapsed])).then((payload) => {
     editsQueue.failed = false;
     applyEditsQueueCounts(payload);
   }, () => {
@@ -691,11 +689,16 @@ function applyEditsQueueCounts(payload) {
 
 // Each kind once, waiting for approval first, its counts summed over the sections holding it.
 function applyEditsQueueSections(payload) {
-  editsQueue.sections = Object.fromEntries(EDITS_QUEUE_SECTIONS.map((section) => [section,
-    Array.isArray(payload.sections?.[section]?.kinds) ? payload.sections[section].kinds : []]));
+  EDITS_QUEUE_SECTIONS.forEach((section) => {
+    editsQueue.sections[section] = Array.isArray(payload.sections?.[section]?.kinds) ? payload.sections[section].kinds : [];
+  });
   editsQueue.writeCount = Number(payload.write_count || 0);
+  mergeEditsQueueKinds();
+}
+
+function mergeEditsQueueKinds() {
   const kinds = new Map();
-  EDITS_QUEUE_SECTIONS.forEach((section) => editsQueue.sections[section].forEach((group) => {
+  [...EDITS_QUEUE_SECTIONS, EDITS_QUEUE_DEVICE].forEach((section) => (editsQueue.sections[section] || []).forEach((group) => {
     const merged = kinds.get(group.kind) || { kind: group.kind, albums: 0, rows: 0, sections: [] };
     merged.albums += Number(group.albums || 0);
     merged.rows += Number(group.rows || 0);
@@ -715,10 +718,13 @@ function editsQueuePageRows(page, section) {
   }));
 }
 
-// Edit Tags saves the server never took (pending-tag-edits.js) are data corrections not yet written: listed first,
-// as approved rows of their own kind, with no decision of their own. Write to files sends them
-// again. Their file paths stay on the device: each row names its track by place and title.
-const EDITS_QUEUE_UNSAVED_KIND = 'unsaved_edit';
+// Edit Tags saves the server never took (pending-tag-edits.js) are data corrections not yet written, and the
+// owner's own edits, already applied in the app: listed by their field's kind (every other field under Other tags)
+// as applied rows of the device's own section, which no read returns. Write to files sends them again; Undo discards
+// them. Their file paths stay on the device: each row names its track by place and title.
+const EDITS_QUEUE_DEVICE = 'device';
+const EDITS_QUEUE_UNSAVED_KINDS = Object.freeze({ title: 'track_title', album: 'album_title', artist: 'track_artist_renamed',
+  album_artist: 'album_artist_renamed', year: 'original_year' });
 const editsQueueUnsavedSaves = () => window.AlbumHavenPendingTagEdits?.unsaved?.() || [];
 
 function editsQueueUnsavedRows(saves) {
@@ -730,7 +736,8 @@ function editsQueueUnsavedRows(saves) {
       // The values the tag editor started from (utility-loaders-and-cover-lookup.js).
       const before = typeof getTrackTagInitialValues === 'function' ? getTrackTagInitialValues(track, album) : track;
       return Object.entries(fields || {}).map(([field, value]) => {
-        const row = { kind: EDITS_QUEUE_UNSAVED_KIND, save_id: save.id, state: 'approved', album_key: String(album.key || ''),
+        const row = { kind: EDITS_QUEUE_UNSAVED_KINDS[field] || 'other_tags', section: EDITS_QUEUE_DEVICE, save_id: save.id,
+          state: 'applied', album_key: String(album.key || ''),
           album_title: String(album.name || ''), artist_name: String(album.album_artist || ''), track_count: tracks.length,
           field, disc_number: Number(track.disc_number || 0), track_number: Number(track.track_number || 0),
           track_title: String(track.title || ''), current_value: String(before[field] ?? ''),
@@ -741,16 +748,16 @@ function editsQueueUnsavedRows(saves) {
   });
 }
 
-// The unsaved saves come first, as one kind read on the device; no section reads them.
+// The unsaved saves join their kinds as the device's section; no read returns them.
 function applyEditsQueueUnsavedKind() {
-  const key = `review:${EDITS_QUEUE_UNSAVED_KIND}`;
-  delete editsQueue.pages[key];
-  editsQueue.kinds = (editsQueue.kinds || []).filter((group) => group.kind !== EDITS_QUEUE_UNSAVED_KIND);
-  const rows = editsQueueUnsavedRows(editsQueueUnsavedSaves());
-  if (!rows.length) return;
-  editsQueue.pages[key] = { rows, nextAfter: null };
-  editsQueue.kinds.unshift({ kind: EDITS_QUEUE_UNSAVED_KIND, albums: new Set(rows.map((row) => row.album_key)).size,
-    rows: rows.length, sections: ['review'] });
+  Object.keys(editsQueue.pages).filter((key) => key.startsWith(`${EDITS_QUEUE_DEVICE}:`)).forEach((key) => { delete editsQueue.pages[key]; });
+  const byKind = new Map();
+  editsQueueUnsavedRows(editsQueueUnsavedSaves()).forEach((row) => byKind.set(row.kind, [...(byKind.get(row.kind) || []), row]));
+  editsQueue.sections[EDITS_QUEUE_DEVICE] = [...byKind].map(([kind, rows]) => {
+    editsQueue.pages[`${EDITS_QUEUE_DEVICE}:${kind}`] = { rows, nextAfter: null };
+    return { kind, albums: new Set(rows.map((row) => row.album_key)).size, rows: rows.length };
+  });
+  mergeEditsQueueKinds();
 }
 
 // A save that settles or is kept again while the Edits Queue is shown updates its rows in place.
@@ -829,11 +836,10 @@ function buildEditsQueueWriteButtonHtml(reviewer) {
 async function startEditsQueueWrite() {
   const chosen = editsQueueSelectedRows();
   // The unsaved Edit Tags saves go again through their own path (picked ones, else all), before the stored rows.
-  const unsaved = chosen.length ? chosen.filter((row) => row.kind === EDITS_QUEUE_UNSAVED_KIND)
-    : editsQueueUnsavedRows(editsQueueUnsavedSaves());
+  const unsaved = chosen.length ? chosen.filter((row) => row.save_id) : editsQueueUnsavedRows(editsQueueUnsavedSaves());
   const saveIds = [...new Set(unsaved.map((row) => row.save_id))];
   if (saveIds.length) window.AlbumHavenPendingTagEdits?.resend?.(saveIds);
-  const stored = chosen.filter((row) => row.kind !== EDITS_QUEUE_UNSAVED_KIND);
+  const stored = chosen.filter((row) => !row.save_id);
   if (saveIds.length && (!editsQueueWrite.enabled || (chosen.length ? !stored.length : !editsQueue.writeCount))) {
     renderUtilityEditsQueue();
     return;
@@ -1056,6 +1062,10 @@ function editsQueueWithWholeOrders(rows) {
 
 async function decideEditsQueueRows(action, picked = null) {
   const rows = picked && editsQueueWithWholeOrders(picked);
+  // Undo on an unanswered save discards it: the app rereads the tags the library holds.
+  const discarded = action !== 'undo' ? [] : [...new Set((rows || editsQueueUnsavedRows(editsQueueUnsavedSaves()))
+    .filter((row) => row.save_id).map((row) => row.save_id))];
+  discarded.forEach((id) => window.AlbumHavenPendingTagEdits?.discard?.(id));
   const bodies = [];
   EDITS_QUEUE_SECTIONS.forEach((section) => {
     if (!rows) {
@@ -1068,7 +1078,14 @@ async function decideEditsQueueRows(action, picked = null) {
         .map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]]))) });
     }
   });
-  if (!bodies.length) return;
+  if (!bodies.length) {
+    if (discarded.length) {
+      editsQueue.selected = new Set();
+      applyEditsQueueUnsavedKind();
+      renderUtilityEditsQueue();
+    }
+    return;
+  }
   let sent = 0;
   for (const body of bodies) {
     if (!await sendEditsQueueChange(`/api/musicbrainz/corrections/rows/${action}`, { method: 'POST',
@@ -1096,8 +1113,8 @@ async function decideEditsQueueRows(action, picked = null) {
   });
   try {
     // Counts only: every listed kind's first page is already here.
-    applyEditsQueueSections(await readEditsQueueJson(editsQueueSectionUrl((editsQueue.kinds || []).map((group) => group.kind)
-      .filter((kind) => kind !== EDITS_QUEUE_UNSAVED_KIND))));
+    applyEditsQueueSections(await readEditsQueueJson(editsQueueSectionUrl([...new Set(EDITS_QUEUE_SECTIONS
+      .flatMap((section) => (editsQueue.sections[section] || []).map((group) => group.kind)))])));
     applyEditsQueueUnsavedKind();
   } catch (error) {
     showToast(error?.message || 'Unable to load the Edits Queue.', 'error', 3200);
@@ -1108,9 +1125,8 @@ async function decideEditsQueueRows(action, picked = null) {
 // The top pair: the selection, or all of the page. Approve on a fully approved scope clears the approvals.
 function decideEditsQueueTop(action) {
   const chosen = editsQueueSelectedRows();
-  // Unsaved Edit Tags saves have no decision, and only changes waiting for approval are approved: a selection of
-  // neither never stands for all of the page.
-  const picked = chosen.filter((row) => row.kind !== EDITS_QUEUE_UNSAVED_KIND && (action !== 'approve' || row.section === 'review'));
+  // Only changes waiting for approval are approved: a selection of none never stands for all of the page.
+  const picked = chosen.filter((row) => action !== 'approve' || row.section === 'review');
   if (chosen.length && !picked.length) return Promise.resolve();
   const approved = picked.length ? picked.every((row) => row.state === 'approved') : editsQueueAllApproved();
   const decided = action === 'approve' && approved ? 'unapprove' : action;

@@ -438,6 +438,9 @@ const UNSAVED = { id: 'save-1', state: 'waiting', album: { key: 'lumor', name: '
   tracks: [{ path: 'C:/Fixture/Lumor/01.flac', disc_number: 1, track_number: 1, title: 'sail out', year: '1974' },
     { path: 'C:/Fixture/Lumor/02.flac', disc_number: 1, track_number: 2, title: 'Harbour', year: '1974' }] },
   updates: { 'C:/Fixture/Lumor/01.flac': { title: 'Sail Away', year: '1975' }, 'C:/Fixture/Lumor/02.flac': { year: '1975' } } };
+// Where an unanswered save's changes are listed: each in its field's kind, every other field under Other tags.
+const UNSAVED_TITLE = /Track title: substantial change 1 album, 1 change/;
+const UNSAVED_YEAR = /Original release year 1 album, 2 changes/;
 
 function withUnsavedSaves(context, saves) {
   const sent = [];
@@ -447,45 +450,80 @@ function withUnsavedSaves(context, saves) {
   return sent;
 }
 
-test('an Edit Tags save with no answer is listed as approved rows of its own kind, first, never with its file paths', async () => {
+test('an Edit Tags save with no answer is listed in its fields\' kinds like any applied change, Applied with Undo, never with its file paths', async () => {
   const { context, detail } = queueContext();
-  withUnsavedSaves(context, [UNSAVED]);
+  withUnsavedSaves(context, [{ ...UNSAVED, updates: { ...UNSAVED.updates,
+    'C:/Fixture/Lumor/02.flac': { year: '1975', genre: 'Chamber Folk' } } }]);
   await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML;
 
-  assert.match(text(detail.innerHTML), /Edit Tags: not saved yet 1 album, 3 changes/);
-  assert.match(text(detail.innerHTML), /Fixture Singer Lumor Ïvel 1 · sail out Title sail out → Sail Away/);
-  assert.match(text(detail.innerHTML), /Fixture Singer Lumor Ïvel all 2 tracks Year 1974 → 1975/);
-  const unsaved = vm.runInContext("editsQueueShownListedRows().filter((row) => row.kind === 'unsaved_edit')", context);
-  assert.deepEqual([...new Set(unsaved.flatMap((row) => row.members.map((member) => member.state)))], ['approved'],
-    'not saved yet: approved, waiting to be written');
-  assert.doesNotMatch(detail.innerHTML, /C:\/Fixture/, 'no file path reaches the page');
-  const kindTable = detail.innerHTML.slice(detail.innerHTML.indexOf('data-edits-queue-kind-group="unsaved_edit"'));
-  assert.doesNotMatch(kindTable.slice(0, kindTable.indexOf('</details>')), /data-edits-queue-row-action/,
-    'no Approve or Undo of its own: the next write sends it again');
-  assert.match(text(detail.innerHTML), /Write to files \(10\)/, 'Write to files counts them with the stored rows');
+  assert.doesNotMatch(text(html), /not saved yet/i, 'no section or badge of its own');
+  assert.doesNotMatch(html, /data-edits-queue-kind-group="unsaved_edit"/);
+  assert.match(text(html), UNSAVED_TITLE);
+  assert.match(text(html), UNSAVED_YEAR);
+  assert.match(text(html), /Other tags 1 album, 1 change/);
+  for (const words of ['Sail Away', '1975', 'Chamber Folk']) {
+    const row = shownRow(html, words);
+    assert.match(row, /ui-status-badge[^>]*>Applied</, `${words}: Applied`);
+    assert.match(row, /data-edits-queue-row-action="undo"/, `${words}: Undo`);
+    assert.doesNotMatch(row, /data-edits-queue-row-action="approve"/);
+  }
+  assert.match(text(html), /Fixture Singer Lumor Ïvel 1 · sail out Title sail out → Sail Away/);
+  assert.match(text(html), /Fixture Singer Lumor Ïvel all 2 tracks Year 1974 → 1975/);
+  assert.doesNotMatch(html, /C:\/Fixture/, 'no file path reaches the page');
+  assert.match(text(html), /Write to files \(11\)/, 'still a Data Correction: Write to files counts them with the stored rows');
 });
 
-test('a save that settles while Waiting for approval is open leaves its rows at once, with no read', async () => {
+test('Undo on an unanswered Edit Tags save discards it: its rows leave, nothing is sent, and the view rereads the confirmed tags', async () => {
+  const { context, detail, requests } = queueContext();
+  const refreshes = [];
+  const storage = new Map([['albumHaven.pendingTagEdits', JSON.stringify([{ id: 'save-1', state: 'waiting',
+    album: UNSAVED.album, payload: { confirmed: true, client_request_id: 'save-1', album: UNSAVED.album, updates: UNSAVED.updates } }])]]);
+  // The device's real store of unsaved saves, as the app loads it.
+  Object.assign(context, { getLocalStorageItem: (key, fallback) => (storage.has(key) ? storage.get(key) : fallback),
+    setLocalStorageItem: (key, value) => storage.set(key, value), setTimeout: () => 0, clearTimeout() {},
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } },
+    refreshCurrentViewAfterBackgroundCompletion: async () => { refreshes.push('library'); } });
+  context.window.dispatchEvent ||= () => true;
+  vm.runInContext(read('music_app/static/js/runtime/pending-tag-edits.js'), context);
+  await context.loadUtilityEditsQueue(true);
+  assert.match(text(detail.innerHTML), UNSAVED_TITLE);
+  const before = requests.length;
+
+  const row = vm.runInContext("editsQueueShownListedRows().find((entry) => entry.save_id === 'save-1' && entry.field === 'title')", context);
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id }),
+    preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.doesNotMatch(text(detail.innerHTML), /Sail Away|1974 → 1975/, 'the save\'s rows leave');
+  assert.equal(context.window.AlbumHavenPendingTagEdits.unsaved().length, 0, 'the save is discarded');
+  assert.equal(JSON.parse(storage.get('albumHaven.pendingTagEdits')).length, 0, 'and never sent again');
+  assert.equal(JSON.stringify(refreshes), '["library"]', 'the view rereads the tags the library holds');
+  assert.equal(requests.length, before, 'no server row to undo');
+  assert.match(text(detail.innerHTML), /Write to files \(7\)/);
+});
+
+test('a save that settles while the Edits Queue is open leaves its rows at once, with no read', async () => {
   const { context, detail, requests } = queueContext();
   const saves = [UNSAVED];
   withUnsavedSaves(context, saves);
   await context.loadUtilityEditsQueue(true);
   await context.loadUtilityEditsQueue(true);
   assert.equal(context.unsavedListeners.length, 1, 'the queue listens once');
-  assert.match(text(detail.innerHTML), /not saved yet/);
+  assert.match(text(detail.innerHTML), /Sail Away/);
   const before = requests.length;
   saves.length = 0;
   context.unsavedListeners[0]();
-  assert.doesNotMatch(text(detail.innerHTML), /not saved yet/);
+  assert.doesNotMatch(text(detail.innerHTML), /Sail Away|Track title|Original release year/);
   assert.match(text(detail.innerHTML), /Write to files \(7\)/);
   assert.equal(requests.length, before);
 });
 
-test('with no unsaved Edit Tags saves the page lists no such kind', async () => {
+test('with no unsaved Edit Tags saves the page lists none of their kinds', async () => {
   const { context, detail } = queueContext();
   withUnsavedSaves(context, []);
   await context.loadUtilityEditsQueue(true);
-  assert.doesNotMatch(text(detail.innerHTML), /not saved yet/);
+  assert.doesNotMatch(text(detail.innerHTML), /Track title|Original release year|Other tags/);
 });
 
 test('Write to files sends the unsaved Edit Tags saves again with the stored rows; picked ones alone when picked', async () => {
@@ -527,7 +565,8 @@ test('an unsaved Edit Tags save made since the queue was read is listed when it 
   saves.push(UNSAVED);
   const before = requests.length;
   await context.loadUtilityEditsQueue();
-  assert.match(text(detail.innerHTML), /Edit Tags: not saved yet 1 album, 3 changes/);
+  assert.match(text(detail.innerHTML), UNSAVED_TITLE);
+  assert.match(text(detail.innerHTML), UNSAVED_YEAR);
   assert.equal(requests.length, before);
 });
 
@@ -537,7 +576,8 @@ test('with the server out of reach, the Edits Queue still lists the unsaved Edit
   const sent = withUnsavedSaves(context, [UNSAVED]);
   await context.loadUtilityEditsQueue(true);
   assert.match(text(detail.innerHTML), /Edits Queue unavailable/);
-  assert.match(text(detail.innerHTML), /Edit Tags: not saved yet 1 album, 3 changes/);
+  assert.match(text(detail.innerHTML), UNSAVED_TITLE);
+  assert.match(text(detail.innerHTML), UNSAVED_YEAR);
   assert.doesNotMatch(text(detail.innerHTML), /Whole albums to review/, 'no stored kind is shown without its read');
   assert.match(text(detail.innerHTML), /Write to files \(3\)/);
   await context.startEditsQueueWrite();
@@ -549,14 +589,33 @@ test('with the server out of reach, the Edits Queue still lists the unsaved Edit
     'a failed read is not kept as the queue');
 });
 
-test('a decision on a selection of unsaved Edit Tags saves alone sends nothing', async () => {
+test('Approve on a selection of unanswered Edit Tags saves alone sends nothing; Undo discards their saves, with no server request', async () => {
   const { context, requests } = queueContext();
+  const discarded = [];
   withUnsavedSaves(context, [UNSAVED]);
+  context.window.AlbumHavenPendingTagEdits.discard = (id) => discarded.push(id);
   await context.loadUtilityEditsQueue(true);
-  vm.runInContext("editsQueue.selected = new Set(editsQueueShownListedRows().filter((row) => row.kind === 'unsaved_edit').map((row) => row.id))", context);
+  const pick = "editsQueue.selected = new Set(editsQueueShownListedRows().filter((row) => row.save_id).map((row) => row.id))";
+  vm.runInContext(pick, context);
   const before = requests.length;
+  await context.decideEditsQueueTop('approve');
+  assert.equal(requests.length, before, 'already applied: never Approve all of the page in their place');
+  vm.runInContext(pick, context);
   await context.decideEditsQueueTop('undo');
-  assert.equal(requests.length, before, 'never Undo all of the section in their place');
+  assert.equal(JSON.stringify(discarded), '["save-1"]', 'each save once');
+  assert.equal(requests.filter(([method]) => method === 'POST').length, 0);
+});
+
+test('Undo all discards the unanswered Edit Tags saves too', async () => {
+  const { context, requests } = queueContext({
+    'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 1 } } });
+  const discarded = [];
+  withUnsavedSaves(context, [UNSAVED, { ...UNSAVED, id: 'save-2' }]);
+  context.window.AlbumHavenPendingTagEdits.discard = (id) => discarded.push(id);
+  await context.loadUtilityEditsQueue(true);
+  await context.decideEditsQueueTop('undo');
+  assert.equal(JSON.stringify(discarded), '["save-1","save-2"]');
+  assert.equal(requests.filter(([method]) => method === 'POST').length, 2, 'and the stored rows of both sections');
 });
 
 test('one top Approve all and Undo all, rows with hollow Approve and Undo, no buttons per kind', async () => {

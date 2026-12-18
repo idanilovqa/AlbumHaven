@@ -184,20 +184,20 @@ test('hover year omits unknown values and safely renders supplied release years'
 // U17: the genres sit on the tracks line, between the track count and the length, so a card keeps its height.
 test('GalleryCardInfo shows the album\'s genres on its tracks line: compact pills, at most four, then "…" (A2)', () => {
   const context = loadGalleryCard();
-  const genres = ['electronic', 'art pop', 'trip hop', 'downtempo', 'idm', 'leftfield'];
-  const html = context.buildGalleryCardInfoHtml({ title: 'Post', artist: 'Avlen', year: '1995', trackCount: 11, genres });
+  const genres = ['folk', 'chamber pop', 'shoegaze', 'ambient', 'post-rock', 'drone'];
+  const html = context.buildGalleryCardInfoHtml({ title: 'Saltwater Lanterns', artist: 'Avlen', year: '2011', trackCount: 11, genres });
   assert.match(html,
-    /<div class="album-meta-row"><div class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist" data-hover-label><span data-gallery-metadata-text>Avlen<\/span><\/span><span class="gallery-card__year">· 1995<\/span><\/div><\/div>/,
+    /<div class="album-meta-row"><div class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist" data-hover-label><span data-gallery-metadata-text>Avlen<\/span><\/span><span class="gallery-card__year">· 2011<\/span><\/div><\/div>/,
     'artist and year keep their line');
   const line = html.slice(html.indexOf('<div class="gallery-card__genre">'));
   assert.match(html, /<div class="chip-row"><span class="track-count">11 tracks<\/span><div class="gallery-card__genre">/, 'after the track count');
-  assert.match(line, /^<div class="gallery-card__genre"><div class="ui-metadata-pill-list" data-metadata-pill-list data-metadata-pill-side="above" data-metadata-pill-tone="gold" data-metadata-pill-values="\[&quot;electronic&quot;,/);
+  assert.match(line, /^<div class="gallery-card__genre"><div class="ui-metadata-pill-list" data-metadata-pill-list data-metadata-pill-side="above" data-metadata-pill-tone="gold" data-metadata-pill-values="\[&quot;folk&quot;,/);
   assert.deepEqual([...line.matchAll(/<span class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--gold ui-metadata-pill--genre">([^<]*)<\/span>/g)].map((m) => m[1]),
     genres.slice(0, 4), 'the first four, most-voted first');
   assert.match(line, /<button type="button" class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--gold ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all 6 genres">…<\/button><\/div><\/div><span class="album-length"><\/span><\/div><\/div>$/);
-  const two = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['art pop', 'electronic'] });
+  const two = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['chamber pop', 'folk'] });
   assert.match(two, /data-metadata-pill-more aria-expanded="false" aria-label="Show all 2 genres" hidden>…<\/button>/, 'kept for the fit, hidden while all fit');
-  const one = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['art pop'] });
+  const one = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['chamber pop'] });
   // A single genre keeps a hidden "…" for when the fit has to ellipsize it.
   assert.match(one, /<button[^>]*data-metadata-pill-more[^>]*aria-label="Show all 1 genre" hidden>/);
   assert.match(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['<b>'] }), /ui-metadata-pill--genre">&lt;b&gt;</);

@@ -778,6 +778,31 @@ test('duplicate copy tabs carry their folder and Problematic Files icons as sibl
   assert.match(denied, /data-open-track-problematic="1"/);
 });
 
+// Copies may carry different ratings. Each copy's tab shows its own (the album rating its files
+// carry), and a second alert says the copies' ratings differ, beside the duplicates alert. No chooser.
+test('copy tabs show each copy rating and differing ratings add their own alert', () => {
+  const context = loadComponents();
+  const copy = (folder, rating, format) => ({ folder_path: folder, copy_format: format,
+    tracks: [{ path: `${folder}/1`, album_rating: 0 }, { path: `${folder}/2`, album_rating: rating }] });
+  const differing = [copy('A', 9, 'FLAC'), copy('B', 7), copy('C', 0)];
+
+  assert.deepEqual([...context.duplicateCopyRatings(differing)], [9, 7, null]);
+  const tabs = context.buildDuplicateCopyTabsHtml(differing, { activeIndex: 0, albumKey: 'k' });
+  assert.match(tabs, />Copy 1 · FLAC · 9\/10<\/button>/);
+  assert.match(tabs, />Copy 2 · 7\/10<\/button>/);
+  assert.match(tabs, />Copy 3<\/button>/);
+
+  const alerts = context.buildDuplicateCopyAlertsHtml(differing);
+  assert.match(alerts, /Duplicate album files/);
+  assert.match(alerts, /Duplicate copies have different ratings/);
+  assert.equal((alerts.match(/data-on-page-alert="warning"/g) || []).length, 2);
+
+  // One rating (an unrated copy has none to differ from): the duplicates alert alone.
+  const same = context.buildDuplicateCopyAlertsHtml([copy('A', 8), copy('B', 8), copy('C', 0)]);
+  assert.match(same, /Duplicate album files/);
+  assert.doesNotMatch(same, /different ratings/);
+});
+
 test('Album Details callers use presentation-only title and year values', () => {
   const runtimeRoot = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime');
   const tagEditorSource = fs.readFileSync(

@@ -598,10 +598,15 @@ function buildDuplicateOtherCopiesHtml(album, row, idPrefix = 'problematic-dupli
   return links.length ? `<span class="duplicate-copy-links" data-duplicate-other-copies>Same song in ${links.join('')}</span>` : '';
 }
 
-function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-review') {
-  const copies = Array.isArray(album?.duplicate_copy_review) ? album.duplicate_copy_review : [];
+// `options` lists other folder sets in the same tables (an album's folders, for Combine): their copies, the
+// section title, each copy's label, whether a copy may be deleted, and actions above the tables.
+function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-review', {
+  copies: listed = album?.duplicate_copy_review, title = 'Duplicate copies',
+  labelOf = copy => `Copy ${copy.copy_number}`, deletable = true, actionsHtml = '',
+} = {}) {
+  const copies = Array.isArray(listed) ? listed : [];
   if (copies.length < 2) return '';
-  const canDelete = album?.allowed_actions?.['library.inventory.manage'] === true
+  const canDelete = deletable && album?.allowed_actions?.['library.inventory.manage'] === true
     && album?.allowed_actions?.['library.covers.delete'] === true;
   const lengthLabel = (seconds) => {
     if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return 'Unknown';
@@ -622,7 +627,7 @@ function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-r
     { key: 'mobile-technical', label: 'Technical / length', visibility: 'mobile' },
   ]);
   const content = copies.map((copy, copyIndex) => {
-    const copyLabel = `Copy ${copy.copy_number}`;
+    const copyLabel = labelOf(copy);
     const deleteButton = canDelete && copy.copy_ref
       ? ButtonComponent.renderActionButton({
         icon: 'delete',
@@ -686,7 +691,46 @@ function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-r
       contentHtml: table,
     });
   }).join('');
-  return `<section class="utility-detail-section duplicate-copy-review"><h4 class="utility-detail-section-title">Duplicate copies</h4>${content}</section>`;
+  return `<section class="utility-detail-section duplicate-copy-review"><h4 class="utility-detail-section-title">${escapeHtml(title)}</h4>${actionsHtml}${content}</section>`;
+}
+
+// One album in several album folders lists each folder like a copy. Combine, above the tables, folds them to
+// one choosable row per folder; the chosen folder keeps the album and the others' music files move into it.
+function buildAlbumFolderReviewHtml(album) {
+  const folders = Array.isArray(album?.folder_review) ? album.folder_review : [];
+  if (folders.length < 2) return '';
+  const albumKey = String(album?.key || '');
+  const combine = state.utility.albumCombine?.albumKey === albumKey ? state.utility.albumCombine : null;
+  const labelOf = folder => `Folder ${folder.copy_number}`;
+  const canCombine = album?.allowed_actions?.['library.inventory.manage'] === true
+    && album?.allowed_actions?.['library.files.edit_tags'] === true;
+  const actions = (...buttons) => `<div class="utility-detected-actions">${buttons.join('')}</div>`;
+  if (!combine) {
+    return buildDuplicateCopyReviewHtml(album, 'problematic-folder-review', {
+      copies: folders, title: 'Album folders', labelOf, deletable: false,
+      actionsHtml: actions(ButtonComponent.renderButton({ label: 'Combine', variant: 'primary', disabled: !canCombine || Boolean(state.utility.albumCombinePending), attributes: { 'data-album-combine-start': '1' } })),
+    });
+  }
+  const table = buildUtilityCompactTable({
+    id: 'problematic-folder-combine', ariaLabel: 'Choose the folder to keep',
+    headers: 'visible', density: 'compact', frame: 'outline', overflow: 'none', selection: 'single',
+    columns: 'minmax(0,1fr)', columnsConfig: [{ key: 'folder', label: 'Choose the folder to keep' }],
+    rows: folders.map(folder => {
+      const ref = String(folder.copy_ref || '');
+      const count = Number(folder.track_count || 0);
+      return { key: ref || String(folder.copy_number), ariaSelected: Boolean(ref) && combine.keepRef === ref, cells: {
+        folder: buildCompactDataTableChoice({
+          name: 'album-combine-keep', value: ref, checked: Boolean(ref) && combine.keepRef === ref,
+          ariaLabel: `Keep ${labelOf(folder)}`, attributes: { 'data-album-combine-keep': ref },
+          labelHtml: `<span><strong>${escapeHtml(labelOf(folder))}</strong> · ${escapeHtml(count)} ${count === 1 ? 'track' : 'tracks'}</span><span class="duplicate-copy-review__meta">${escapeHtml(folder.folder_path || folder.folder_name || 'Unknown folder')}</span>`,
+        }),
+      } };
+    }),
+  });
+  return `<section class="utility-detail-section duplicate-copy-review" data-album-combine><h4 class="utility-detail-section-title">Album folders</h4>${actions(
+    ButtonComponent.renderButton({ label: 'Combine into this folder', variant: 'primary', disabled: !combine.keepRef || Boolean(state.utility.albumCombinePending), attributes: { 'data-album-combine-confirm': '1' } }),
+    ButtonComponent.renderButton({ label: 'Cancel', variant: 'secondary', attributes: { 'data-album-combine-cancel': '1' } }),
+  )}${table}</section>`;
 }
 
 // Open In File Explorer for the selected entry (an album, or a CUE sheet without album).
@@ -781,6 +825,7 @@ function buildProblematicAlbumDetail(album) {
     </div>
     ${moveActionsHtml ? buildUtilityCollapsibleSection('moves', 'Move Album', moveActionsHtml) : ''}
     ${buildDuplicateCopyReviewHtml(album)}
+    ${buildAlbumFolderReviewHtml(album)}
     ${buildDetectedProblemsHtml(album, buildMusicBrainzAlbumSectionsHtml(album))}
     ${album.musicbrainz_correction ? buildMusicBrainzCorrectionHtml(album) : ''}
   `;

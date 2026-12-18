@@ -55,7 +55,9 @@ _LOGGER = logging.getLogger(__name__)
 # 12: an album's item holds the library owner's MusicBrainz labels, and an album flagged with no other problem is an item of
 # its own (migration 0393); a page no longer lays them over its items.
 # 13: an incomplete copy of a fuller album (incomplete_copy_of) has no Incomplete track order.
-BUILDER_VERSION = "13"
+# 14: duplicate copies whose files carry different album ratings list "Different ratings", and one album whose
+# tracks sit in folders that are not one album folder lists "Album in multiple folders".
+BUILDER_VERSION = "14"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
 # 3: cross-artist copies of one release (owner, 2026-12-06). 4: copies under related album artists, linked in the

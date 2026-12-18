@@ -13301,11 +13301,13 @@ def test_problematic_summary_matches_detail_reason_order_and_exclusions(kind, ex
             assert "Missing track artist" not in reasons
             assert "Missing year" not in reasons
         else:
-            expected = ["Missing track artist", "Missing year", "Missing album artist", "Missing track title"]
+            # Its four tracks sit in four unrelated folders: one album in multiple folders.
+            expected = ["Album in multiple folders", "Missing track artist", "Missing year", "Missing album artist",
+                        "Missing track title"]
             if kind == "ordinary":
                 assert reasons == expected
             else:
-                assert reasons[0] == "Missing track title"
+                assert reasons[:2] == ["Album in multiple folders", "Missing track title"]
                 assert any(reason.startswith("Incomplete track order") for reason in reasons)
 
 
@@ -16934,13 +16936,13 @@ def test_problematic_active_header_discovery_is_bounded_before_mapping():
     candidate_cte = sql.split("candidate_album_ids as (", 1)[1].split(
         "select library.local_albums.id as album_id", 1
     )[0]
-    # Eleven bounded sources, each with three sort keys: CUE problem albums are one of them, and a file found
-    # under another path is another (2026-12-08).
-    assert candidate_cte.count("limit %(limit)s::integer") == 11
-    assert candidate_cte.count("join library.local_albums candidate_album") == 11
+    # Twelve bounded sources, each with three sort keys: CUE problem albums are one of them, a file found
+    # under another path is another (2026-12-08), and an album in two or more folders another.
+    assert candidate_cte.count("limit %(limit)s::integer") == 12
+    assert candidate_cte.count("join library.local_albums candidate_album") == 12
     assert "(select album_id from cue_problem_album_ids) candidate_source" in candidate_cte
     assert "select active_candidate_ids.album_id from active_candidate_ids union" not in candidate_cte
-    assert candidate_cte.count('collate "und-x-icu")') == 33
+    assert candidate_cte.count('collate "und-x-icu")') == 36
     assert (
         'lower(coalesce(candidate_album.title, \'\') collate "und-x-icu") collate "c"'
         in candidate_cte

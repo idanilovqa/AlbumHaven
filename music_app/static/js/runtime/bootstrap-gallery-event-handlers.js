@@ -27,6 +27,14 @@ function handleGalleryBootstrapClick(event) {
     void saveSeriesKind(mbid, seriesKind.getAttribute('data-series-tree-kind') || null);
     return;
   }
+  // The series header's edit icon opens the same Series or Featured In menu, under the icon.
+  const seriesKindEdit = event.target.closest('[data-series-kind-edit]');
+  if (seriesKindEdit) {
+    event.preventDefault();
+    const rect = seriesKindEdit.getBoundingClientRect();
+    showSeriesTreeContextMenu(rect.left, rect.bottom, seriesKindEdit.getAttribute('data-series-kind-edit') || '');
+    return;
+  }
   const seriesGroup = event.target.closest('[data-series-tree-group]');
   if (seriesGroup) {
     event.preventDefault();

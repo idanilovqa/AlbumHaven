@@ -33,6 +33,9 @@ class PreparedDuplicateCopyPreview:
     survivor_rows: tuple[dict[str, object], ...]
     album_root: Path
     configured_root_id: str
+    # The deleted copy's music files no remaining copy holds, and the remaining copy's folder they would go to.
+    extra_paths: tuple[str, ...] = ()
+    extra_target: Path | None = None
 
 
 def _conflict():
@@ -73,7 +76,8 @@ _LISTED_COPY_FILES_SQL = """
       select stored.album_key as listed_album_key, source.ordinality as source_index,
              track.ordinality as track_index, track.value ->> 'path' as listed_path,
              coalesce(track.value ->> 'stray_copy', '') = 'true' as listed_stray_copy,
-             track.value ->> 'year' as listed_year
+             track.value ->> 'year' as listed_year, track.value ->> 'title' as listed_title,
+             track.value ->> 'disc_number' as listed_disc_number
       from stored
       cross join lateral jsonb_array_elements(coalesce(stored.result -> 'duplicate_sources', '[]'::jsonb))
         with ordinality as source(value, ordinality)
@@ -97,7 +101,7 @@ _LISTED_COPY_FILES_SQL = """
       ) counts
     )
     select listed.listed_album_key, listed.source_index, listed.track_index, listed.listed_path,
-           listed.listed_stray_copy, listed.listed_year,
+           listed.listed_stray_copy, listed.listed_year, listed.listed_title, listed.listed_disc_number,
            folder_files.folder_counted, folder_files.folder_audio_file_count, folder_files.folder_other_file_count,
            files.id, files.track_id, files.library_root_id, files.private_path, files.modified_at,
            files.file_size_bytes, files.last_seen_at, files.scan_cache_stale, files.source,
@@ -166,7 +170,8 @@ def _stored_listing(rows: list[dict[str, object]], album_key: str):
         for row in listed if row.get("id") is not None
     }
     return (
-        [{"tracks": [{"path": row["listed_path"], "stray_copy": row.get("listed_stray_copy") is True} for row in copy],
+        [{"tracks": [{"path": row["listed_path"], "stray_copy": row.get("listed_stray_copy") is True,
+                      "title": row.get("listed_title"), "disc_number": row.get("listed_disc_number")} for row in copy],
           "folder_files": _stored_folder_files(copy[0])}
          for copy in copies],
         [files[file_id] for file_id in sorted(files)],
@@ -190,10 +195,22 @@ def problematic_duplicate_sources(config: Mapping[str, object], album_key: str) 
     return detail.get("duplicate_sources") if isinstance(detail, Mapping) else None
 
 
+def _song(track: Mapping[str, object]) -> tuple[int, str] | None:
+    """A listed track's song as the duplicates check compares copies: its disc and folded title; None when it
+    has no title, so it is never taken for a song another copy lacks."""
+    from music_app.services.library import _normalized_duplicate_card_text
+
+    title = _normalized_duplicate_card_text(track.get("title"))
+    if not title or title == "unknown track":
+        return None
+    disc = str(track.get("disc_number") or "").strip()
+    return (int(disc) if disc.isdigit() and int(disc) > 0 else 1, title)
+
+
 def _source_copies(sources):
     """Each listed copy's track paths, exactly as its reference was issued, whether it is a guest's stray
-    copy (a track of another album's folder, never a removable copy of this one), and its folder's stored
-    (audio, other) file counts when known."""
+    copy (a track of another album's folder, never a removable copy of this one), its folder's stored
+    (audio, other) file counts when known, and each path's song (``_song``)."""
     if not isinstance(sources, list):
         _conflict()
     copies = []
@@ -206,7 +223,7 @@ def _source_copies(sources):
             _conflict()
         copies.append((
             [track["path"] for track in tracks], any(track.get("stray_copy") for track in tracks),
-            source.get("folder_files"),
+            source.get("folder_files"), {track["path"]: _song(track) for track in tracks},
         ))
     return copies
 
@@ -379,7 +396,7 @@ class DuplicateCopyPreviewService:
         if listing is not None:
             return listing
         sources = self._load_duplicate_sources(album_key)
-        paths = sorted({path for paths, _stray, _files in _source_copies(sources) for path in paths})
+        paths = sorted({path for paths, _stray, _files, _songs in _source_copies(sources) for path in paths})
         if not paths or len(paths) > 2000:
             _conflict()
         with self._connect(self._database_url) as connection:
@@ -400,7 +417,7 @@ class DuplicateCopyPreviewService:
         # out the album's stale, inactive-root and non-member files, so the album's own rows are not them.
         sources, files = self._listed_copies(library_id, album_key)
         copies = _source_copies(sources)
-        matches = [index for index, (paths, _stray, _files) in enumerate(copies) if self._references.matches(
+        matches = [index for index, (paths, _stray, _files, _songs) in enumerate(copies) if self._references.matches(
             copy_ref,
             library_id=library_id,
             album_key=album_key,
@@ -411,8 +428,17 @@ class DuplicateCopyPreviewService:
         selected_paths = set(copies[matches[0]][0])
         folder_files = copies[matches[0]][2]
         survivor_copies = [
-            set(paths) for index, (paths, stray, _files) in enumerate(copies) if index != matches[0] and not stray
+            set(paths) for index, (paths, stray, _files, _songs) in enumerate(copies)
+            if index != matches[0] and not stray
         ]
+        # The deleted copy's songs no remaining copy holds: offered for copying into the first remaining copy.
+        kept_songs = {song for index, (_paths, stray, _files, songs) in enumerate(copies)
+                      if index != matches[0] and not stray for song in songs.values() if song}
+        selected_songs = copies[matches[0]][3]
+        extra_paths = tuple(path for path in copies[matches[0]][0]
+                            if selected_songs[path] and selected_songs[path] not in kept_songs)
+        first_survivor = next(paths for index, (paths, stray, _files, _songs) in enumerate(copies)
+                              if index != matches[0] and not stray) if survivor_copies else []
         wanted = selected_paths.union(*survivor_copies)
         if not survivor_copies or len(wanted) > 2000:
             _conflict()
@@ -440,6 +466,10 @@ class DuplicateCopyPreviewService:
             "surviving_copy_count": len(survivor_copies),
             "confirmation_ref": self._confirmation_ref(library_id, album_key, selected, survivors, folder_files),
         }
+        extra_target = Path(physical_album_root(first_survivor[0])) if extra_paths else None
+        if extra_paths:
+            payload["extra_files"] = [Path(path).name for path in extra_paths]
+            payload["extra_target_folder"] = _folder_name(first_survivor[0])
         if folder_files is not None:
             # What the folder deletion removes, as the library last read the folder (migration 0362).
             payload["folder_audio_file_count"], payload["folder_other_file_count"] = folder_files
@@ -455,6 +485,8 @@ class DuplicateCopyPreviewService:
             survivor_rows=tuple(survivors),
             album_root=album_root,
             configured_root_id=str(selected[0]["configured_root_id"]),
+            extra_paths=extra_paths,
+            extra_target=extra_target,
         )
 
     def preview(self, *, library_id: int, album_key: str, copy_ref: str) -> dict[str, object]:

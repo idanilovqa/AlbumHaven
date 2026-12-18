@@ -178,24 +178,24 @@ def _project_missing_album_actions_for_request(
                 if can_read_paths and display_path:
                     value["open_directory_paths"] = [str(PurePath(display_path).parent)]
                 value["allowed_actions"] = action_payload
+            album_key = value.get("key")
+
+            def copy_reference(source, album_key=album_key):
+                tracks = source.get("tracks") if isinstance(source, dict) else None
+                if copy_reference_service is None or not isinstance(album_key, str) or not isinstance(tracks, list):
+                    return None
+                try:
+                    return copy_reference_service.issue(
+                        library_id=request.state.current_actor.current_library_id,
+                        album_key=album_key,
+                        paths=[track.get("path") for track in tracks if isinstance(track, dict)],
+                    )
+                except (TypeError, ValueError, UnicodeError):
+                    return None
+
             if isinstance(value.get("duplicate_sources"), list):
                 value["duplicate_source_count"] = len(value["duplicate_sources"])
                 if include_duplicate_copy_review:
-                    album_key = value.get("key")
-
-                    def copy_reference(source):
-                        tracks = source.get("tracks") if isinstance(source, dict) else None
-                        if copy_reference_service is None or not isinstance(album_key, str) or not isinstance(tracks, list):
-                            return None
-                        try:
-                            return copy_reference_service.issue(
-                                library_id=request.state.current_actor.current_library_id,
-                                album_key=album_key,
-                                paths=[track.get("path") for track in tracks if isinstance(track, dict)],
-                            )
-                        except (TypeError, ValueError, UnicodeError):
-                            return None
-
                     value["duplicate_copy_review"] = project_duplicate_copy_review(
                         value["duplicate_sources"],
                         include_paths=bool(action_payload.get("library.paths.read")),
@@ -203,6 +203,15 @@ def _project_missing_album_actions_for_request(
                     )
                 if not action_payload.get("library.paths.read"):
                     value["duplicate_sources"] = []
+            # An album in several album folders (G-14): each folder as Combine lists it, signed like a copy; the
+            # raw folders never leave.
+            folder_sources = value.pop("folder_sources", None)
+            if include_duplicate_copy_review and isinstance(folder_sources, list):
+                value["folder_review"] = project_duplicate_copy_review(
+                    folder_sources,
+                    include_paths=bool(action_payload.get("library.paths.read")),
+                    copy_reference=copy_reference if copy_reference_service is not None else None,
+                )
             if not can_read_paths:
                 # An album's folders serve only Open in File Explorer, which needs path reading too.
                 value.pop("open_directory_paths", None)

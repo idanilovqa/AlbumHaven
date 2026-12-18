@@ -6254,7 +6254,9 @@ def _raw_tag_album_rating_from_file_entries(
     album: object,
     file_entries_by_path: dict[str, dict[str, object]],
 ) -> object:
+    # The first rating read, a Main Music Library copy's first, for duplicate copies.
     matched_file_entry = False
+    first_rating = None
     for track in getattr(album, "tracks", []) or []:
         track_path = str(getattr(track, "path", "") or "").strip()
         file_entry = file_entries_by_path.get(track_path)
@@ -6263,10 +6265,14 @@ def _raw_tag_album_rating_from_file_entries(
         matched_file_entry = True
         raw_rating = file_entry.get("album_rating")
         # 0 is how taggers write "not rated" (foobar2000 among them).
-        if raw_rating not in (None, 0, "0"):
+        if raw_rating in (None, 0, "0"):
+            continue
+        if file_entry.get("library_root_category") == "main_library":
             return raw_rating
+        if first_rating is None:
+            first_rating = raw_rating
     if matched_file_entry:
-        return None
+        return first_rating
     return _valid_tag_album_rating(getattr(album, "album_rating", None))
 
 

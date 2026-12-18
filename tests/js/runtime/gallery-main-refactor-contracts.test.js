@@ -3322,6 +3322,60 @@ test('Home keeps its context through density refreshes and returns to Gallery on
   assert.equal(bar.dataset.galleryContextKind, 'gallery');
 });
 
+// A series header's edit icon follows its i; a scroll re-render keeps the same icon, another
+// series replaces it, and a header that is not one series' (or a viewer who may not change the type) has none.
+test('U3: the series header edit icon follows the i, stays across re-renders and leaves with the series', () => {
+  const nodes = {};
+  const node = (html) => {
+    const element = { html, dataset: {}, setAttribute() {}, remove() { delete nodes[key]; } };
+    const key = /data-series-kind-edit/.test(html) ? 'kindEdit' : 'info';
+    element.getAttribute = (name) => (html.match(new RegExp(`${name}="([^"]*)"`)) || [])[1] ?? null;
+    nodes[key] = element;
+  };
+  const anchors = [];
+  const insertAfter = (slot) => (position, html) => { anchors.push([slot, position]); node(html); };
+  const name = { textContent: '', insertAdjacentHTML: insertAfter('name') };
+  const summary = { textContent: '', innerHTML: '' };
+  const bar = { hidden: false, offsetHeight: 54, dataset: {},
+    querySelector: (selector) => ({ '[data-gallery-context-name]': name, '[data-gallery-context-summary]': summary,
+      '[data-artist-info-trigger]': nodes.info && { ...nodes.info, insertAdjacentHTML: insertAfter('info') },
+      '[data-series-kind-edit]': nodes.kindEdit }[selector] || null) };
+  const series = (mbid, seriesName) => ({ mbid, name: seriesName, type_label: 'Album series' });
+  const context = loadRuntime({ URL, window: { innerWidth: 1180, location: { href: 'https://albumhaven.example/' } },
+    state: { gallery: {}, ui: {}, view: { query: '', selected_artist: '', selected_series: 'one', series: series('one', 'One'),
+      artist_groups: [], artist_count: 1, album_count: 2 } },
+    document: { querySelectorAll: () => [],
+      querySelector: (selector) => (selector === '[data-gallery-bar-instance="gallery"]' ? bar : null),
+      getElementById: (id) => (id === 'albums-scroll' ? { scrollTop: 0, getBoundingClientRect: () => ({ top: 0 }) } : null) },
+  });
+  let allowed = true;
+  context.canReviewMusicBrainzCorrections = () => allowed;
+  context.updateGalleryMainControls = () => {};
+  context.state.gallery.mainState = context.createGalleryMainState();
+
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit.getAttribute('data-series-kind-edit'), 'one');
+  assert.deepEqual(anchors.map(([slot]) => slot), ['name', 'info'], 'the i after the name, the edit icon after the i');
+  const first = nodes.kindEdit;
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit, first, 'a re-render keeps the same icon');
+
+  context.state.view.selected_series = 'two';
+  context.state.view.series = series('two', 'Two');
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit.getAttribute('data-series-kind-edit'), 'two');
+
+  allowed = false;
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit, undefined, 'no icon for a viewer who may not change the type');
+  allowed = true;
+  context.updateGalleryMainChrome();
+  context.state.view.selected_series = '';
+  context.state.view.series = null;
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit, undefined, 'an artist gallery header has no series edit icon');
+});
+
 test('sticky artist changes only after the complete label is hidden, including reverse scrolling', () => {
   const context = loadRuntime();
   const groups = [{ artist: 'Previous', albumCount: 2, top: 0, labelBottom: 40 },

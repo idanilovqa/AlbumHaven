@@ -111,6 +111,30 @@ def folder_separation_parts(tracks: Iterable[Mapping[str, object]]) -> list[list
     return sorted((sorted(folder.path for folder in part) for part in parts), key=lambda part: part[0])
 
 
+def album_folder_groups(tracks: Iterable[Mapping[str, object]]) -> list[list[str]]:
+    """The album folders of a tag album the folder rule keeps one album: its folders grouped where one nests in
+    another or they are the disc, part or bonus folders of one album folder, groups in path order. An album the
+    rule separates has none (it is several albums, not one in several folders)."""
+    parts = folder_separation_parts(tracks)
+    if len(parts) != 1:
+        return []
+    groups: list[list[str]] = []
+    for path in parts[0]:
+        joined = [group for group in groups
+                  if any(_nested(path, other) or _parts_of_one_folder(path, other) for other in group)]
+        for group in joined:
+            groups.remove(group)
+        groups.append(sorted([path, *(other for group in joined for other in group)]))
+    return sorted(groups, key=lambda group: group[0])
+
+
+def album_in_multiple_folders(tracks: Iterable[Mapping[str, object]]) -> bool:
+    """True when the folder rule keeps the given tag album one album but its folders are not one album folder
+    (Problematic Files' "Album in multiple folders", which Combine joins). Copies of one album are the caller's
+    to tell apart: they are "Duplicate files", not this."""
+    return len(album_folder_groups(tracks)) > 1
+
+
 def release_separation_parts(tracks: Iterable[Mapping[str, object]], folder_releases: Mapping[str, str]) -> list[list[str]]:
     """The folder rule with MusicBrainz on top. ``folder_releases`` maps a folder to the release its tracks are
     matched to (stored decisions only; a folder without one is undecided). Folders of one release are one album

@@ -326,8 +326,8 @@ def test_an_album_musicbrainz_lacks_shows_its_discogs_type_and_genres(monkeypatc
             "update integration.discogs_releases set genres = array['Rock'], styles = array['Folk Rock', 'Rock'],"
             " formats = '[{\"name\": \"CD\", \"descriptions\": [\"Album\", \"Compilation\"]}]'::jsonb where id = 601")
         genres = connection.execute(
-            f"select {_album_genre_sql('album.id')} as genres from library.local_albums album where album.id = %s",
-            (albums["crows"],)).fetchone()["genres"]
+            f"select {_album_genre_sql('album.id')} from library.local_albums album where album.id = %s",
+            (albums["crows"],)).fetchone()["album_genres"]
         release = _album_musicbrainz_release(connection, albums["crows"], [])
     assert list(genres) == ["Rock", "Folk Rock"]
     assert release == {"source": "discogs", "type_label": "Compilation"}

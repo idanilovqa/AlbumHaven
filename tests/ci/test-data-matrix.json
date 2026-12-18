@@ -79696,6 +79696,95 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+    "case": "FTC-MBID-005 Album Details links the Discogs release an album lookup found",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:discogs-lookup-found"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-discogs-lookup-release-page"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-discogs-lookup-release-page"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+    "case": "FTC-MBID-006 Album Details shows a Discogs-only album's release type and genres",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:discogs-fallback-release-details"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-discogs-release-type",
+      "mbid-discogs-album-genres",
+      "mbid-discogs-fallback-release-page"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-discogs-album-details"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+    "case": "FTC-MBID-007 the Gallery header shows a Discogs-only artist's country, top genre and Discogs page",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:discogs-artist-identity"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-discogs-header-country",
+      "mbid-discogs-header-top-genre",
+      "mbid-discogs-artist-info-link"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-discogs-artist-header"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+    "case": "FTC-MBID-008 a Discogs release's changes apply or wait in the Edits Queue exactly as MusicBrainz ones",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:discogs-fallback-tracklist"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-discogs-auto-applied",
+      "mbid-discogs-waits-for-approval"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-discogs-edits-queue"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/browserHistoryNavigation.spec.js",
     "case": "FTC-GALLERY-NAV-039 browser Back and Forward restore a cleared search and its tree",
     "profile": "functional-core",

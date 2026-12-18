@@ -40,6 +40,14 @@ export async function createMusicBrainzIdentityFixture() {
     return row;
   }
 
+  async function localAlbum(artistName, albumTitle) {
+    const row = JSON.parse(await sql(`select jsonb_build_object('key', al.album_key, 'library', al.library_id)
+      from library.local_albums al join library.local_artists a on a.id = al.artist_id
+      where a.name = ${literal(artistName)} and al.title = ${literal(albumTitle)} order by al.id limit 1`) || 'null');
+    if (!row) throw new Error(`No fixture album ${albumTitle} by ${artistName}`);
+    return row;
+  }
+
   async function upsertMusicBrainzArtist({ mbid, name, sortName = name, nativeName = null, aliases = [],
     disambiguation = null, kind = 'Group', country = null, genres = [], discogsArtistId = null }) {
     await sql(`begin;
@@ -235,6 +243,48 @@ export async function createMusicBrainzIdentityFixture() {
         commit;`);
       await writeProblem(artist, 'musicbrainz_manual_review_required', 1);
     },
+    /** A stored Discogs release: its tracklist ([title], track N is position N), genres, styles and formats. */
+    async discogsRelease(id, { title, tracks = [], genres = [], styles = [], formats = [] }) {
+      const tracklist = tracks.map((track, index) => ({ position: String(index + 1), title: track, length: null }));
+      await sql(`insert into integration.discogs_releases (id, title, tracks, genres, styles, formats, details_version,
+          refreshed_at)
+        values (${Number(id)}, ${literal(title)}, ${literal(JSON.stringify(tracklist))}::jsonb,
+          array(select jsonb_array_elements_text(${literal(JSON.stringify(genres))}::jsonb)),
+          array(select jsonb_array_elements_text(${literal(JSON.stringify(styles))}::jsonb)),
+          ${literal(JSON.stringify(formats))}::jsonb, 1, now())
+        on conflict (id) do update set title = excluded.title, tracks = excluded.tracks, genres = excluded.genres,
+          styles = excluded.styles, formats = excluded.formats, details_version = 1, refreshed_at = now()`);
+    },
+    /** A per-album Discogs lookup that found ``releaseId`` for the artist's album. */
+    async discogsLookupFound(artistName, albumTitle, releaseId) {
+      const album = await localAlbum(artistName, albumTitle);
+      await sql(`insert into library.local_album_discogs_lookups (library_id, album_key, state, discogs_release_id,
+          searched_signature, observed_at)
+        values (${album.library}, ${literal(album.key)}, 'found', ${Number(releaseId)}, 'e2e-fixture', now())
+        on conflict (library_id, album_key) do update set state = 'found', discogs_release_id = excluded.discogs_release_id`);
+    },
+    /** The artist fallback's Discogs release for the artist's album. */
+    async discogsFallbackRelease(artistName, albumTitle, releaseId) {
+      const album = await localAlbum(artistName, albumTitle);
+      await sql(`insert into library.local_album_discogs_releases (library_id, album_key, discogs_release_id, observed_at)
+        values (${album.library}, ${literal(album.key)}, ${Number(releaseId)}, now())
+        on conflict (library_id, album_key) do update set discogs_release_id = excluded.discogs_release_id`);
+    },
+    /** A certain Discogs identity for an artist MusicBrainz lacks, with its profile's country and top genres. */
+    async discogsArtistIdentity(name, { id, country = null, genres = [] }) {
+      const artist = await localArtist(name);
+      await sql(`begin;
+        insert into integration.discogs_artists (id, name, country, profile_read_at, refreshed_at)
+        values (${Number(id)}, ${literal(name)}, ${literal(country)}, now(), now())
+        on conflict (id) do update set name = excluded.name, country = excluded.country, profile_read_at = now();
+        insert into library.local_artist_discogs_identities (library_id, local_artist_id, state, discogs_artist_id,
+          source, genres, observed_at)
+        values (${artist.library}, ${artist.artist}, 'found', ${Number(id)}, 'discogs_fallback',
+          array(select jsonb_array_elements_text(${literal(JSON.stringify(genres))}::jsonb)), now())
+        on conflict (library_id, local_artist_id) do update set state = 'found', discogs_artist_id = excluded.discogs_artist_id,
+          source = excluded.source, certainty_tier = null, genres = excluded.genres;
+        commit;`);
+    },
   };
 }
 
@@ -309,7 +359,42 @@ const CASES = {
     await fixture.ratingMismatch('東京事変', 'Arcade Fire', 'Reflektor', 6, 7);
     await fixture.ratingMismatch('Борис', 'Orphaned Land', 'Mabool: the Story of the Three Sons of Seven', 10, 5);
   },
+  'FTC-MBID-005': async (fixture) => {
+    const { artist, album, release } = DISCOGS_STAND_IN.lookup;
+    await fixture.discogsRelease(release, { title: album });
+    await fixture.discogsLookupFound(artist, album, release);
+  },
+  'FTC-MBID-006': async (fixture) => {
+    const { artist, album, release, genres, styles } = DISCOGS_STAND_IN.details;
+    await fixture.discogsRelease(release, {
+      title: album, genres, styles, formats: [{ name: 'CD', qty: '1', descriptions: ['Compilation'] }],
+    });
+    await fixture.discogsFallbackRelease(artist, album, release);
+  },
+  'FTC-MBID-007': async (fixture) => {
+    const { artist, discogsArtist, country, genres } = DISCOGS_STAND_IN.header;
+    await fixture.discogsArtistIdentity(artist, { id: discogsArtist, country, genres });
+  },
+  'FTC-MBID-008': async (fixture) => {
+    const { artist, album, release, tracks } = DISCOGS_STAND_IN.corrections;
+    await fixture.discogsRelease(release, { title: album, tracks });
+    await fixture.discogsFallbackRelease(artist, album, release);
+  },
 };
+
+// Discogs stands in for MusicBrainz (Delivery 2): synthetic releases and identities only.
+const RARITY = 'E2E Rarity Artist';
+const SPARSE_TITLE_TRACKS = Array.from({ length: 18 }, (_, index) => `Sparse Title Track ${index + 1}`);
+export const DISCOGS_STAND_IN = Object.freeze({
+  lookup: { artist: RARITY, album: 'Two Track Rarity Fixture', release: 9100501 },
+  details: { artist: RARITY, album: 'Sparse Year Edit Fixture', release: 9100601, genres: ['Rock'], styles: ['Folk Rock'] },
+  header: { artist: 'Playback Start Signals', discogsArtist: 9100701, country: 'SE', genres: ['Rock', 'Folk Rock'] },
+  corrections: {
+    artist: RARITY, album: 'Sparse Title Edit Fixture', release: 9100801,
+    // Track 1 differs only in case (applies by itself); track 2 is a new title (waits for approval).
+    tracks: ['sparse title track 1', 'Harbour Lantern Song', ...SPARSE_TITLE_TRACKS.slice(2)],
+  },
+});
 
 export async function seedMusicBrainzIdentityFixture(caseName) {
   const entry = Object.entries(CASES).find(([prefix]) => caseName.startsWith(prefix));

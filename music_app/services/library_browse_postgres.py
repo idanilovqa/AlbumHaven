@@ -5590,13 +5590,6 @@ class PostgresLibraryBrowseRepository:
     @contextmanager
     def _browse_connection_context(self) -> Any:
         """Short reads lease the small shared browse pool."""
-        # TEMPORARY (FTC-OPS-016 CI diagnostics; remove before PR 80 merges).
-        from music_app.services import browse_query_diagnostics
-
-        if browse_query_diagnostics.enabled():
-            with self._undiagnosed_browse_connection() as connection:
-                yield browse_query_diagnostics.DiagnosedConnection(connection, self._database_url)
-            return
         with self._undiagnosed_browse_connection() as connection:
             yield connection
 

@@ -8,11 +8,9 @@ from collections import defaultdict
 import json
 import logging
 from threading import Lock
-import time
 
 from psycopg.types.json import Jsonb
 
-from music_app.services import browse_query_diagnostics  # TEMPORARY FTC-OPS-016 diagnostics
 from music_app.services.library_roots import library_category_slugs
 
 # v6: two branches each moved v4 to a "v5" of their own (main's artist sort and New Arrivals
@@ -1167,7 +1165,6 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
         refused = []
         for state in states:
             _raise_if_projection_cancelled(cancel_requested)
-            started_at = time.perf_counter()  # TEMPORARY FTC-OPS-016 diagnostics; remove before PR 80 merges
             with repository._connect_to_database() as connection:
                 connection.execute("set transaction isolation level repeatable read, read only")
                 context = gallery_projection_context(connection)
@@ -1189,17 +1186,11 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
             # After the read's connection is back in the pool: the preparation steps aside for requests.
             snapshot = browse._prepare_root_gallery_snapshot(rows, missing, root_aliases, state, cooperative=True)
             _raise_if_projection_cancelled(cancel_requested)
-            prepared_at = time.perf_counter()
             options = {"allow_shared_seed": True} if allow_shared_seed else {}
             if publish_gallery_projection(config, context, state, snapshot, connect=connect, **options):
                 built += 1
             else:
                 refused.append(state)
-            if browse_query_diagnostics.enabled():  # TEMPORARY FTC-OPS-016 diagnostics
-                _LOGGER.warning(
-                    "BROWSE-DIAG gallery projection rebuilt: scope=%s albums=%s occurrences=%s prepare_ms=%.0f publish_ms=%.0f",
-                    state.get("gallery_scope") or "all", snapshot.get("album_count"), len(snapshot.get("ordered") or ()),
-                    (prepared_at - started_at) * 1000, (time.perf_counter() - prepared_at) * 1000)
         if lagging:
             built += len(_catch_up_headers_by_key(config, connect)["caught_up"])
         # A save or scan that committed between a scope's read and its publication moved the generation, and the

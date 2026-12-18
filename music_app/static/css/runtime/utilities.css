@@ -2206,7 +2206,6 @@
 .edits-queue-controls { justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
 .edits-queue-top-actions { display: inline-flex; align-items: center; gap: 8px; margin-right: auto; }
 .edits-queue-selected-count { color: var(--muted); }
-.edits-queue-sections { margin-top: 4px; }
 /* A kind's rows: actions side by side, stacked beside a phone's one-cell row; the field line muted. */
 .edits-queue-row-actions { display: inline-flex; gap: 8px; }
 .edits-queue-row-field { margin: 2px 0 4px; color: var(--muted); }

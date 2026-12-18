@@ -80,17 +80,26 @@ async def get_edits_queue(request: Request, section: str = "applied", collapsed:
     first page of each kind not ``collapsed`` (comma-separated kinds; those load when opened)."""
     await _require_current_library_owner(request)
     hidden = frozenset(kind for kind in collapsed.split(",") if kind) if len(collapsed) <= 1024 else None
-    if section not in SECTIONS or hidden is None:
+    if (section not in SECTIONS and section != "all") or hidden is None:
         raise HTTPException(400, "Invalid Edits Queue section.")
-    result = await _call(request, "edits_queue", section=section, collapsed=hidden)
+    if section == "all":  # The one-page Edits Queue: both sections, waiting for approval first.
+        result = await _call(request, "edits_queue_sections", collapsed=hidden)
+        body = {"sections": {name: _queue_section(part) for name, part in (result.get("sections") or {}).items()}}
+    else:
+        result = await _call(request, "edits_queue", section=section, collapsed=hidden)
+        body = _queue_section(result)
     settings = result.get("settings") or {}
-    return {"section": section,
-            "kinds": [{field: row.get(field) for field in ("kind", "albums", "rows")} for row in result.get("kinds") or ()],
+    return {"section": section, **body,
             "write_count": int(result.get("write_count") or 0),
             "settings": {"auto_submit_bulks": settings.get("auto_submit_bulks") is True,
                          "next_run_at": settings.get("next_run_at")},
-            "pages": {kind: _queue_page(page) for kind, page in (result.get("pages") or {}).items()},
             **_write_state(request)}
+
+
+def _queue_section(result: Mapping[str, object]) -> dict[str, object]:
+    """A section's kinds with their counts, and the first pages read with them."""
+    return {"kinds": [{field: row.get(field) for field in ("kind", "albums", "rows")} for row in result.get("kinds") or ()],
+            "pages": {kind: _queue_page(page) for kind, page in (result.get("pages") or {}).items()}}
 
 
 def _write_state(request: Request) -> dict[str, object]:

@@ -82,6 +82,14 @@ class Corrections:
                 "settings": {"auto_submit_bulks": True, "next_run_at": NOW.isoformat(), "changed_by": 7},
                 "pages": {group["kind"]: self._page(None, 2) for group in kinds if group["kind"] not in collapsed}}
 
+    def edits_queue_sections(self, *, collapsed=frozenset()):
+        self.calls.append(("edits_queue_sections", {"collapsed": collapsed}))
+        kinds = [{"kind": "case", "albums": 1, "rows": 2}, {"kind": "spacing", "albums": 3, "rows": 3}]
+        return {"sections": {section: {"kinds": kinds, "pages": {group["kind"]: self._page(None, 2) for group in kinds
+                                                                  if group["kind"] not in collapsed}}
+                             for section in ("review", "applied")},
+                "write_count": 9, "settings": {"auto_submit_bulks": True, "next_run_at": NOW.isoformat(), "changed_by": 7}}
+
     def edits_queue_page(self, *, section, kind, after, limit):
         self.calls.append(("edits_queue_page", {"section": section, "kind": kind, "after": after, "limit": limit}))
         return self._page(after, limit)
@@ -237,7 +245,7 @@ def test_the_edits_queue_lists_kinds_and_pages_albums_without_private_fields():
     for bad in ("nonsense", '["only one"]', '[1, 2]', '["a", "\\u0000"]'):
         assert request(app(), "GET", f"/api/musicbrainz/corrections/edits/case?after={quote(bad)}")[0] == 400
     assert "private" not in page["albums"][0]["rows"][0] and "track_title" in page["albums"][0]["rows"][0]
-    assert request(app(), "GET", "/api/musicbrainz/corrections/edits?section=all")[0] == 400
+    assert request(app(), "GET", "/api/musicbrainz/corrections/edits?section=every")[0] == 400
 
 
 def test_one_read_opens_the_edits_queue_with_each_open_kinds_first_page_and_a_collapsed_kind_waits():
@@ -255,6 +263,25 @@ def test_one_read_opens_the_edits_queue_with_each_open_kinds_first_page_and_a_co
     _status, every = request(app(corrections=Corrections()), "GET", "/api/musicbrainz/corrections/edits?section=applied")
     assert list(every["pages"]) == ["case", "spacing"]
     assert request(app(), "GET", f"/api/musicbrainz/corrections/edits?collapsed={'x' * 1025}")[0] == 400
+
+
+def test_the_one_page_edits_queue_reads_both_sections_in_one_read_with_settings_and_the_write_count_once():
+    corrections = Corrections()
+
+    status, queue = request(app(corrections=corrections), "GET",
+                            "/api/musicbrainz/corrections/edits?section=all&collapsed=spacing")
+
+    assert status == 200
+    assert corrections.calls == [("edits_queue_sections", {"collapsed": frozenset({"spacing"})})]
+    assert queue["section"] == "all" and list(queue["sections"]) == ["review", "applied"]
+    for section in ("review", "applied"):
+        assert queue["sections"][section]["kinds"] == [{"kind": "case", "albums": 1, "rows": 2},
+                                                       {"kind": "spacing", "albums": 3, "rows": 3}]
+        assert list(queue["sections"][section]["pages"]) == ["case"]
+        assert "private" not in queue["sections"][section]["pages"]["case"]["albums"][0]["rows"][0]
+    assert queue["write_count"] == 9
+    assert queue["settings"] == {"auto_submit_bulks": True, "next_run_at": NOW.isoformat()}
+    assert "writes_enabled" in queue and "write_run" in queue
 
 
 @pytest.mark.parametrize("body", [{}, {"auto_submit_bulks": "true"}, {"auto_submit_bulks": 1},

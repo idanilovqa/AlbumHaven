@@ -84,36 +84,50 @@ const QUEUE_ROWS = {
   ],
 };
 
-async function showQueue(page, tab, section = 'applied') {
-  await page.evaluate(([selected, chosen, listed]) => {
-    const rows = listed.map(([artist, album, track, trackTitle, field, current, proposed, kind, rowState]) => {
-      const row = { album_key: album.toLowerCase(), album_title: album, artist_name: artist, field, disc_number: track ? 1 : 0,
-        track_number: track, track_title: trackTitle, current_value: current, proposed_value: proposed, kind, state: rowState };
-      return { ...row, id: editsQueueRowId(row) };
-    });
-    const kinds = [...new Set(rows.map((row) => row.kind))].map((kind) => {
-      const own = rows.filter((row) => row.kind === kind);
-      return { kind, albums: new Set(own.map((row) => row.album_key)).size, rows: own.length };
-    });
+// Shows the one-page Edits Queue with the given sections' rows (waiting for approval first) and, unless left out,
+// the queued look ups.
+async function showQueue(page, { sections = ['review', 'applied'], lookups = true } = {}) {
+  await page.evaluate(([listed, withLookups]) => {
+    const pages = {};
+    const bySection = {};
+    const merged = new Map();
+    for (const [section, entries] of listed) {
+      const rows = entries.map(([artist, album, track, trackTitle, field, current, proposed, kind, rowState]) => {
+        const row = { section, album_key: album.toLowerCase(), album_title: album, artist_name: artist, field,
+          disc_number: track ? 1 : 0, track_number: track, track_title: trackTitle, current_value: current,
+          proposed_value: proposed, kind, state: rowState };
+        return { ...row, id: editsQueueRowId(row) };
+      });
+      bySection[section] = [...new Set(rows.map((row) => row.kind))].map((kind) => {
+        const own = rows.filter((row) => row.kind === kind);
+        pages[`${section}:${kind}`] = { rows: own, nextAfter: null };
+        const group = merged.get(kind) || { kind, albums: 0, rows: 0, sections: [] };
+        group.albums += new Set(own.map((row) => row.album_key)).size;
+        group.rows += own.length;
+        group.sections.push(section);
+        merged.set(kind, group);
+        return { kind, albums: new Set(own.map((row) => row.album_key)).size, rows: own.length };
+      });
+    }
     Object.assign(editsQueue, {
-      tab: selected, section: chosen, settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 9, kinds,
-      selected: new Set(),
-      pages: Object.fromEntries(kinds.map(({ kind }) => [`${chosen}:${kind}`, { rows: rows.filter((row) => row.kind === kind), nextAfter: null }])),
+      settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 9, sections: bySection,
+      kinds: [...merged.values()], selected: new Set(), pages,
       queueStartsAt: '2026-11-16T11:20:00Z',
-      lookups: [
+      lookups: withLookups ? [
         { request_id: 9, target_kind: 'album', album_key: 'live', album_title: 'Live At Fixture Hall', artist_name: 'Fixture Theatre', year: 2004, requested_at: '2026-11-16T10:20:00Z' },
         { request_id: 10, target_kind: 'artist', local_artist_id: 41, artist_name: 'Fixture Quartet', requested_at: '2026-11-16T10:22:00Z' },
-      ],
+      ] : [],
     });
     // Decisions answer at once and are recorded; the counts stay as shown.
     window.sentDecisions = [];
     window.fetch = async (url, options = {}) => {
       if (options.method === 'POST') window.sentDecisions.push([url, JSON.parse(options.body)]);
-      const body = options.method === 'POST' ? { decided: 1 } : { kinds: editsQueue.kinds, write_count: editsQueue.writeCount };
+      const body = options.method === 'POST' ? { decided: 1 } : { write_count: editsQueue.writeCount,
+        sections: Object.fromEntries(Object.entries(editsQueue.sections).map(([name, kinds]) => [name, { kinds, pages: {} }])) };
       return { ok: true, status: 200, json: async () => body };
     };
     renderUtilityEditsQueue();
-  }, [tab, section, QUEUE_ROWS[section]]);
+  }, [sections.map((section) => [section, QUEUE_ROWS[section]]), lookups]);
 }
 
 // Holds a row still for longer than the track tables' hold, then lets go: the row is selected.
@@ -146,14 +160,14 @@ test('D1: a data correction entry shows its label and its changes with their sta
 
 const queueRow = (detail, text) => detail.getByRole('row').filter({ hasText: text });
 
-test('R4: Waiting for approval is a table per kind with full album context, the old → new change and one top pair', async ({ page }) => {
+test('R4: changes waiting for approval are a table per kind with full album context, the old → new change and one top pair', async ({ page }) => {
   await mount(page);
-  await showQueue(page, 'data-correction', 'review');
+  await showQueue(page, { sections: ['review'], lookups: false });
   const detail = page.locator('#utility-problematic-detail');
 
   await expect(page.locator('.utility-sidebar')).toBeHidden();
-  await expect(detail.locator('.edits-queue-sections').getByRole('tab', { name: 'Waiting for approval' })).toHaveAttribute('aria-selected', 'true');
-  // One top-level pair, beside the switch and Write to files; the sections carry a name and a count only.
+  await expect(detail.getByRole('tab')).toHaveCount(0);
+  // One top-level pair, beside Write to files; the sections carry a name and a count only.
   const top = detail.locator('[data-edits-queue-top]');
   await expect(top.getByRole('button')).toHaveText(['Approve all', 'Undo all']);
   await expect(detail.getByRole('button', { name: /^(Approve|Undo) (all|selected|kind)$/ })).toHaveCount(2);
@@ -201,7 +215,7 @@ test('R4: Waiting for approval is a table per kind with full album context, the 
 
 test('R4: holding a row selects it, a click adds another, the top pair relabels in place and × resets it', async ({ page }) => {
   await mount(page);
-  await showQueue(page, 'data-correction', 'review');
+  await showQueue(page, { sections: ['review'], lookups: false });
   const detail = page.locator('#utility-problematic-detail');
   const top = detail.locator('[data-edits-queue-top]');
   const copper = queueRow(detail, 'Copper Hills');
@@ -242,28 +256,39 @@ test('R4: holding a row selects it, a click adds another, the top pair relabels 
     .toEqual([['/api/musicbrainz/corrections/rows/unapprove', ['Glass Orchard']], ['/api/musicbrainz/corrections/rows/undo', ['Quay Dusk']]]);
 });
 
-test('R4: Applied automatically offers Undo only; an undone row stays listed without actions', async ({ page }) => {
+test('R4: one page lists every kind, waiting first, each row with its own state, and the queued look ups last', async ({ page }) => {
   await mount(page);
-  await showQueue(page, 'data-correction', 'applied');
+  await showQueue(page);
   const detail = page.locator('#utility-problematic-detail');
 
-  await expect(detail.locator('[data-edits-queue-top]').getByRole('button')).toHaveText(['Undo all']);
-  await expect(detail.getByRole('button', { name: /Approve/ })).toHaveCount(0);
-  await expect(queueRow(detail, 'quiet water').locator('[data-cdt-column="track"]')).toHaveText('1 · quiet water');
-  await expect(queueRow(detail, 'quiet water').getByRole('button', { name: 'Undo', exact: true })).toBeEnabled();
+  await expect(detail.getByRole('tab')).toHaveCount(0);
+  await expect(detail.locator('.album-track-table__disc-heading')).toHaveText([
+    'Edition or version suffix1 album, 1 change', 'Album artist: a different name3 albums, 3 changes',
+    'Track title: substantial change1 album, 2 changes', 'Case only1 album, 2 changes', 'Accents1 album, 1 change',
+    'MusicBrainz look ups2 queued']);
+  // A change applied automatically says so and can be undone; an undone one says so, with no button.
+  const quiet = queueRow(detail, 'quiet water');
+  await expect(quiet.locator('[data-cdt-column="track"]')).toHaveText('1 · quiet water');
+  await expect(quiet.locator('.ui-status-badge')).toHaveText('Applied');
+  await expect(quiet.getByRole('button')).toHaveText(['Undo']);
+  await expect(queueRow(detail, 'Café Lune').locator('.ui-status-badge')).toHaveText('Undone');
   await expect(queueRow(detail, 'Café Lune').getByRole('button')).toHaveCount(0);
+  // A change waiting for approval shows its Approve.
+  await expect(queueRow(detail, 'Copper Hills').getByRole('button')).toHaveText(['Approve', 'Undo']);
+  await expect(queueRow(detail, 'Copper Hills').locator('.ui-status-badge')).toHaveCount(0);
+
   await detail.locator('[data-edits-queue-top]').getByRole('button', { name: 'Undo all' }).click();
-  await expect.poll(() => page.evaluate(() => window.sentDecisions)).toEqual([['/api/musicbrainz/corrections/rows/undo', { section: 'applied', all: true }]]);
+  await expect.poll(() => page.evaluate(() => window.sentDecisions)).toEqual([
+    ['/api/musicbrainz/corrections/rows/undo', { section: 'review', all: true }],
+    ['/api/musicbrainz/corrections/rows/undo', { section: 'applied', all: true }]]);
 });
 
-test('E2: the MusicBrainz Look Up tab lists queued look ups with when they start, in the same list', async ({ page }) => {
+test('E2: the last section lists queued look ups with when they start, in the same list', async ({ page }) => {
   await mount(page);
-  await showQueue(page, 'musicbrainz-lookup');
+  await showQueue(page);
   const detail = page.locator('#utility-problematic-detail');
 
-  await expect(detail.getByRole('tab', { name: 'MusicBrainz Look Up' })).toHaveAttribute('aria-selected', 'true');
-  await expect(detail.getByRole('switch')).toHaveCount(0);
-  const rows = detail.locator('.edits-queue-entry');
+  const rows = detail.locator('[data-edits-queue-lookups] .edits-queue-entry');
   await expect(rows.locator('.navigation-tree-item--wide .utility-list-item-title')).toHaveText(['Live At Fixture Hall', 'Fixture Quartet']);
   await expect(rows.first().locator('.utility-list-item-subtitle')).toContainText('Release · Fixture Theatre · 2004 — queued ');
   await expect(rows.first().locator('.utility-list-item-subtitle')).toContainText('starts by itself at ');
@@ -292,7 +317,7 @@ test('I1: album details show the a.k.a. title dimmed, at the title size, after t
 // Phones too, on the phone settings page.
 test('R4: on a phone each row is one multi-line cell beside its stacked Approve and Undo, within the screen', async ({ page }) => {
   await mount(page, { width: 390, height: 844, phone: true });
-  await showQueue(page, 'data-correction', 'review');
+  await showQueue(page);
   const detail = page.locator('#utility-problematic-detail');
 
   await expect(page.locator('.utility-sidebar')).toBeHidden();
@@ -316,14 +341,14 @@ test('R4: on a phone each row is one multi-line cell beside its stacked Approve 
   await expect(detail.locator('[data-edits-queue-top]').getByRole('button', { name: 'Approve selected' })).toBeVisible();
 });
 
-test('P2: on a phone the Edits Queue MusicBrainz Look Up list keeps open/remove within the screen', async ({ page }) => {
+test('P2: on a phone the Edits Queue look ups keep open/remove within the screen', async ({ page }) => {
   await mount(page, { width: 390, height: 844, phone: true });
-  await showQueue(page, 'musicbrainz-lookup');
+  await showQueue(page);
   const detail = page.locator('#utility-problematic-detail');
 
   await expect(page.locator('.utility-sidebar')).toBeHidden();
-  await expect(detail.locator('.edits-queue > .in-page-tabs').getByRole('tab')).toHaveText(['Data Correction', 'MusicBrainz Look Up']);
-  const rows = detail.locator('.edits-queue-entry');
+  await expect(detail.getByRole('tab')).toHaveCount(0);
+  const rows = detail.locator('[data-edits-queue-lookups] .edits-queue-entry');
   await expect(rows).toHaveCount(2);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
   for (const index of [0, 1]) {
@@ -357,12 +382,13 @@ for (const phone of [false, true]) {
       const rows = Array.from({ length: 80 }, (_, index) => {
         const row = { album_key: `album ${index}`, album_title: `Album ${index}`, artist_name: 'Glass Orchard', field: 'title',
           disc_number: 1, track_number: 1, track_title: `song ${index}`, current_value: `song ${index}`,
-          proposed_value: `Song ${index}`, kind: 'case', state: 'applied' };
+          proposed_value: `Song ${index}`, kind: 'case', state: 'applied', section: 'applied' };
         return { ...row, id: editsQueueRowId(row) };
       });
-      Object.assign(editsQueue, { tab: 'data-correction', section: 'applied', selected: new Set(), lookups: [],
+      Object.assign(editsQueue, { selected: new Set(), lookups: [],
         settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 80,
-        kinds: [{ kind: 'case', albums: 80, rows: 80 }], pages: { 'applied:case': { rows, nextAfter: null } } });
+        sections: { review: [], applied: [{ kind: 'case', albums: 80, rows: 80 }] },
+        kinds: [{ kind: 'case', albums: 80, rows: 80, sections: ['applied'] }], pages: { 'applied:case': { rows, nextAfter: null } } });
       renderUtilityEditsQueue();
     }, phone);
     const detail = page.locator('#utility-problematic-detail');
@@ -432,13 +458,13 @@ for (const phone of [false, true]) {
         // Each kind holds the 900 albums its count says, so its pages end.
         const body = kind ? { albums: Array.from({ length: 50 }, (_, index) => album(kind, offset + index)),
           next_after: offset + 50 < 900 ? '["x","y"]' : null }
-          : { kinds: kinds.map((name) => ({ kind: name, albums: 900, rows: 900 })), write_count: 0, settings: {},
-            pages: Object.fromEntries(kinds.filter((name) => !collapsed.includes(name)).map((name) => [name, first(name)])) };
+          : { write_count: 0, settings: {}, sections: { review: { kinds: [], pages: {} }, applied: {
+            kinds: kinds.map((name) => ({ kind: name, albums: 900, rows: 900 })),
+            pages: Object.fromEntries(kinds.filter((name) => !collapsed.includes(name)).map((name) => [name, first(name)])) } } };
         return { ok: true, status: 200, json: async () => body };
       };
       // Spacing was collapsed before: its rows wait until it opens.
-      Object.assign(editsQueue, { tab: 'data-correction', section: 'applied', selected: new Set(),
-        collapsed: new Set(['applied:spacing']) });
+      Object.assign(editsQueue, { selected: new Set(), collapsed: new Set(['spacing']) });
     }, phone);
     await page.evaluate(() => loadUtilityEditsQueue(true));
     const detail = page.locator('#utility-problematic-detail');
@@ -451,7 +477,7 @@ for (const phone of [false, true]) {
 
     // The list's spacers hold each unmounted row's place at the mounted rows' height.
     const strideOf = (kind) => page.evaluate((name) => {
-      const body = document.querySelector(`#edits-queue-applied-${name} .compact-data-table-body`);
+      const body = document.querySelector(`#edits-queue-${name} .compact-data-table-body`);
       const rows = [...body.querySelectorAll('[data-edits-queue-row]')];
       const after = body.querySelector('[data-problematic-virtual-spacer="after"]').getBoundingClientRect().height;
       const count = editsQueue.pages[`applied:${name}`].rows.length - Number(body.dataset.problematicVirtualEnd);
@@ -474,7 +500,7 @@ for (const phone of [false, true]) {
       const row = [...document.querySelectorAll('[data-edits-queue-row]')].find((item) => item.getBoundingClientRect().bottom > y);
       return { id: row.getAttribute('data-edits-queue-row'), y: row.getBoundingClientRect().top };
     }, top);
-    await page.evaluate(() => loadEditsQueueKindPage('case', { more: true }));
+    await page.evaluate(() => loadEditsQueueKindMore('case'));
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const after = await page.evaluate((id) => document.querySelector(`[data-edits-queue-row="${CSS.escape(id)}"]`)?.getBoundingClientRect().top, anchor.id);
     expect(after).toBeCloseTo(anchor.y, 0);
@@ -485,13 +511,13 @@ for (const phone of [false, true]) {
     expect(await handle.evaluate((node) => node.scrollTop)).toBe(scrolled);
     const settled = await page.evaluate(() => window.pageReads.length);
     await handle.evaluate((node) => {
-      const table = document.getElementById('edits-queue-applied-case');
+      const table = document.getElementById('edits-queue-case');
       node.scrollTop += table.getBoundingClientRect().bottom - node.getBoundingClientRect().bottom;
     });
     await page.waitForTimeout(300);
     expect(await page.evaluate(() => window.pageReads.length) - settled, 'the end reads its next pages, a few').toBeLessThanOrEqual(4);
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    const shown = page.locator('#edits-queue-applied-case [data-edits-queue-row]').last();
+    const shown = page.locator('#edits-queue-case [data-edits-queue-row]').last();
     await expect(shown).toContainText(/case album \d+.*Song \d+/s);
     expect(await mounted()).toBeLessThan(phone ? 45 : 90);
 
@@ -499,7 +525,7 @@ for (const phone of [false, true]) {
     const spacing = page.locator('[data-edits-queue-kind-group="spacing"] > summary');
     await spacing.scrollIntoViewIfNeeded();
     await spacing.click();
-    await expect(page.locator('#edits-queue-applied-spacing [data-edits-queue-row]').first()).toContainText(/spacing album 0.*Song 0/s);
+    await expect(page.locator('#edits-queue-spacing [data-edits-queue-row]').first()).toContainText(/spacing album 0.*Song 0/s);
     // Its first page is read once; a phone's short screens may read a page ahead, as the kind on screen does.
     const spacingReads = (await page.evaluate(() => window.pageReads)).filter((url) => url.includes('/spacing?'));
     expect(spacingReads.filter((url) => !url.includes('after=')))
@@ -528,7 +554,7 @@ for (const phone of [false, true]) {
 // Text Switch keeps its neutral Off.
 test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; an On/Off switch keeps a neutral Off', async ({ page }) => {
   await mount(page);
-  await showQueue(page, 'data-correction');
+  await showQueue(page);
   const controls = page.locator('#utility-problematic-detail .edits-queue-controls');
   const colours = (selector) => page.evaluate((target) => {
     const probe = document.createElement('button');

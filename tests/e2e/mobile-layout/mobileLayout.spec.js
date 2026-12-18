@@ -479,3 +479,25 @@ test('D2 U2: a phone card title cut at two lines fills both lines; a title that 
   expect((await app.cardTitleLines('Night Atlas')).clamped).toBe(false);
   await capture(page, 'u2-clamped-title');
 });
+
+test('D2 rows 38/39: a phone card and list row show the source as a frameless glyph on the cover, not in the card text', async ({ page }) => {
+  const app = new MobileLayoutPage(page);
+  await login(app);
+  await app.browseArtist('Echo Harbor');
+  for (const view of ['cards', 'list']) {
+    await app.selectView(view);
+    const card = app.galleryCards.filter({ has: page.getByRole('button', { name: 'Another Shore', exact: true }) });
+    const glyph = card.getByRole('button', { name: 'New Arrivals', exact: true });
+    await expect(glyph).toBeVisible();
+    await expect(card.locator('.gallery-card-info .gallery-source-action')).toHaveCount(0);
+    const [cover, box] = await Promise.all([card.locator('.album-card__artbox-trigger').boundingBox(), glyph.boundingBox()]);
+    expect(box.x - cover.x).toBeGreaterThanOrEqual(0);
+    expect(box.x - cover.x).toBeLessThanOrEqual(4);
+    expect(box.y - cover.y).toBeGreaterThanOrEqual(0);
+    expect(box.y - cover.y).toBeLessThanOrEqual(4);
+    expect([Math.round(box.width), Math.round(box.height)]).toEqual([24, 24]);
+    expect(await glyph.evaluate((node) => { const style = getComputedStyle(node); return [style.borderTopWidth, style.backgroundColor, style.boxShadow]; }))
+      .toEqual(['0px', 'rgba(0, 0, 0, 0)', 'none']);
+    await capture(page, `38-source-glyph-${view}`);
+  }
+});

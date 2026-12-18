@@ -518,7 +518,7 @@ function buildGalleryCardInfoHtml(config = {}) {
   // An album title's Latin form (0256): on phones a small dimmed line in parentheses under
   // the title, inside the same row height (approved b3-1d3); desktop shows nothing yet.
   const titleLatin = String(config.titleLatin || '').trim();
-  const statusHtml = `${String(config.sourceActionsHtml || '')}${String(config.ratingHtml || '')}`;
+  const statusHtml = String(config.ratingHtml || '');
   const title = config.openAttributes
     ? `<button class="album-open-trigger album-title-button" type="button" tabindex="-1" aria-label="${escapeHtml(config.title || '')}" ${config.openAttributes}><span data-gallery-metadata-text>${escapeHtml(config.title || '')}</span></button>`
     : escapeHtml(config.title || '');

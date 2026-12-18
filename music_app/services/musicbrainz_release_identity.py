@@ -1111,10 +1111,6 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
     lengths_proven = not near and evidence.get("title") == "exact" and {"lengths_proven", "track_count"} <= signals
     certain = level == "strong" and (_CERTAIN_SIGNALS <= signals or signals & EDITION_IN_ORDER_SIGNALS
                                      or lengths_proven) and evidence.get("release_id")
-    if not certain and "reordered_tracks" in signals:
-        # Part of an edition in another order: at most a suggestion the user decides (0427), never a match.
-        return {**_unresolved(album, "tracks_differ"), "local_track_count": len(album.get("tracks") or []),
-                "suggestion": {"release_group_mbid": evidence["group"].get("id"), "title_agreement": evidence.get("title")}}
     if album.get("derived") or any(track.get("derived") for track in album.get("tracks") or []):
         # Read through placeholder tags filled from file names: this album's own release, never
         # evidence of who its local artist is.
@@ -1125,7 +1121,11 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
             "release_mbid": evidence.get("release_id") if certain else None,
             "disc_position": evidence.get("disc"), "signals": sorted(signals), "diagnostic": None,
             # What a suggestion shows of it (0427), for an album unlinked by the user.
-            "title_agreement": evidence.get("title"), "local_track_count": len(album.get("tracks") or [])}
+            "title_agreement": evidence.get("title"), "local_track_count": len(album.get("tracks") or []),
+            # Part of an edition in another order keeps its release group; the edition is the user's choice.
+            **({"suggestion": {"release_group_mbid": evidence["group"].get("id"),
+                               "title_agreement": evidence.get("title")}}
+               if not certain and "reordered_tracks" in signals else {})}
 
 
 def _heading_listed_as_track(album: dict[str, object], evidence: dict[str, object]) -> bool:

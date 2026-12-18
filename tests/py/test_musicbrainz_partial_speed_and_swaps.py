@@ -53,7 +53,8 @@ def test_part_of_an_edition_in_another_order_is_only_a_suggestion():
     signals = _signals(local)
     assert "reordered_tracks" in signals and "incomplete" not in signals
     decided = _decided(signals)
-    assert decided["state"] == "unresolved" and decided["release_group_mbid"] is None
+    # The album keeps its release group; which edition it is stays the user's choice.
+    assert (decided["state"], decided["release_group_mbid"], decided["release_mbid"]) == ("release_group", GROUP, None)
     assert decided["suggestion"] == {"release_group_mbid": GROUP, "title_agreement": "exact"}
 
 

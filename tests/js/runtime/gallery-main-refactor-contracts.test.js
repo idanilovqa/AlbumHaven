@@ -847,16 +847,32 @@ test('reusable GalleryBar, switch, panel, divider, and artist heading render acc
   assert.match(corrected, /data-scroll-artist="A&amp;Z"/);
   assert.match(corrected, /data-artist="A&amp;Z"/);
   const groupNames = requireContract(context, 'galleryGroupCardArtistNames');
-  assert.equal(groupNames({ artist: 'A&Z', albums: [{ album_artist: 'A&Z', display_artist: 'A-Z' }, { album_artist: 'A&Z', display_artist: 'A-Z' }] }), 'A-Z');
-  assert.equal(groupNames({ artist: 'Nick Cave', albums: [{ album_artist: 'Nick Cave', display_artist: 'Nick Cave & Co' }, { album_artist: 'Nick Cave' }] }), 'Nick Cave & Co / Nick Cave');
-  assert.equal(groupNames({ artist: 'Solo', albums: [] }), '');
-  assert.equal(groupNames({ artist: 'List', series: { name: 'List' }, albums: [{ album_artist: 'One' }, { album_artist: 'Two' }] }), '');
-  // Only the group artist's own albums name it: a featured or family album of another album artist adds no name,
-  // and a group of other artists' albums reads the artist (the header falls back to it).
-  assert.equal(groupNames({ artist: 'Vessel Choir', albums: [{ album_artist: 'Vessel Choir' },
-    { album_artist: 'Orrin Vale', display_artist: 'Orrin Vale' }, { album_artist: ' vessel choir ', display_artist: 'Vessel Choir (Live)' }] }),
-  'Vessel Choir / Vessel Choir (Live)');
-  assert.equal(groupNames({ artist: 'Vessel Choir', albums: [{ album_artist: 'Orrin Vale' }, { album_artist: 'Mara Quill' }] }), '');
+  // A header joins the names its cards show only for albums that resolve to the group artist's own MBID: one
+  // MusicBrainz artist under several names reads "A / B"; a different corrected name of that MBID still shows.
+  const own = { artist_mbid: '00000000-0000-4000-8000-00000000a001' };
+  const other = '00000000-0000-4000-8000-00000000b002';
+  assert.equal(groupNames({ artist: 'A&Z', artist_musicbrainz: own, albums: [
+    { album_artist: 'A&Z', display_artist: 'A-Z', album_artist_mbid: own.artist_mbid },
+    { album_artist: 'A&Z', display_artist: 'A-Z', album_artist_mbid: own.artist_mbid }] }), 'A-Z');
+  assert.equal(groupNames({ artist: 'Nick Cave', artist_musicbrainz: own, albums: [
+    { album_artist: 'Nick Cave', display_artist: 'Nick Cave & Co', album_artist_mbid: own.artist_mbid },
+    { album_artist: 'Nick Cave', album_artist_mbid: own.artist_mbid }] }), 'Nick Cave & Co / Nick Cave');
+  assert.equal(groupNames({ artist: 'Vessel Choir', artist_musicbrainz: own, albums: [
+    { album_artist: 'Vessel Choir', album_artist_mbid: own.artist_mbid },
+    { album_artist: 'Vessel, Choir', album_artist_mbid: own.artist_mbid }] }), 'Vessel Choir / Vessel, Choir');
+  // Never another artist's name: a guest, family member, joint credit or compilation of another MBID, or an album
+  // with no MBID proof, whatever its tag says.
+  assert.equal(groupNames({ artist: 'Vessel Choir', artist_musicbrainz: own, albums: [
+    { album_artist: 'Vessel Choir', album_artist_mbid: own.artist_mbid },
+    { album_artist: 'Orrin Vale', display_artist: 'Orrin Vale', album_artist_mbid: other },
+    { album_artist: 'Vessel Choir & Orrin Vale' },
+    { album_artist: 'Vessel, Choir' }] }), 'Vessel Choir');
+  // An artist with no MBID keeps its own name (the header falls back to it).
+  assert.equal(groupNames({ artist: 'Vessel Choir', albums: [{ album_artist: 'Vessel Choir', display_artist: 'Vessel Choir Live' },
+    { album_artist: 'Vessel, Choir' }] }), '');
+  assert.equal(groupNames({ artist: 'Solo', artist_musicbrainz: own, albums: [] }), '');
+  assert.equal(groupNames({ artist: 'List', series: { name: 'List' }, artist_musicbrainz: own,
+    albums: [{ album_artist: 'One', album_artist_mbid: own.artist_mbid }] }), '');
 });
 
 test('virtual gallery section headers name each group by the names its cards show', () => {

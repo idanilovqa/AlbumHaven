@@ -6927,22 +6927,24 @@ function gallerySeriesHasInfo(series) {
   return Boolean(series);
 }
 
-// The artist names a group's cards show for the group's own artist (each of its albums' credited name, else its
-// tag), in card order: one name, or every spelling of that artist as "A / B". An album of another album artist
-// in the group (featured, family) adds no name; with none of its own the header reads the artist. Read once per
-// group's album list.
+// The names a group's cards show for the group artist's own MusicBrainz artist (each album's credited or
+// corrected name, else its tag), in card order: one name, or every name of that one MBID as "A / B". Only albums
+// that resolve to the group's MBID (album_artist_mbid) count, never a guest, family member, joint credit or
+// compilation of another artist; with no MBID, or none of its albums proven, the header reads the artist. Read once
+// per group's album list.
 const galleryGroupCardArtistNamesCache = new WeakMap();
 function galleryGroupCardArtistNames(group = {}) {
   // A series section names the series, not the artists of its albums.
   if (group?.series) return '';
+  const mbid = String(group?.artist_musicbrainz?.artist_mbid || '').trim();
+  if (!mbid) return '';
   const albums = Array.isArray(group?.albums) ? group.albums : [];
-  if (galleryGroupCardArtistNamesCache.has(albums)) return galleryGroupCardArtistNamesCache.get(albums);
-  const artistKey = (value) => String(value || '').trim().toLocaleLowerCase();
-  const own = artistKey(group?.artist);
+  const cached = galleryGroupCardArtistNamesCache.get(albums);
+  if (cached?.mbid === mbid) return cached.names;
   const names = [...new Set(albums
-    .filter((album) => artistKey(album?.album_artist) === own)
+    .filter((album) => String(album?.album_artist_mbid || '').trim() === mbid)
     .map((album) => String(album?.display_artist || album?.album_artist || '').trim()).filter(Boolean))].join(' / ');
-  galleryGroupCardArtistNamesCache.set(albums, names);
+  galleryGroupCardArtistNamesCache.set(albums, { mbid, names });
   return names;
 }
 

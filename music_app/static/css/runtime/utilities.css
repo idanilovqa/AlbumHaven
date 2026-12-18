@@ -2198,6 +2198,34 @@
   color: var(--danger, #f87171);
 }
 
+/* MusicBrainz Info: the manual field's grid and gap, and sentences whose band and release links sit on
+   the sentence's centre line. */
+.musicbrainz-info,
+.musicbrainz-info__result {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.musicbrainz-info > *,
+.musicbrainz-info__result > * {
+  margin: 0;
+  min-width: 0;
+}
+
+.musicbrainz-info > .utility-section-heading:not(:first-child) {
+  margin-top: 10px;
+}
+
+.musicbrainz-info__line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 0.35em;
+  row-gap: 4px;
+  line-height: 1.45;
+}
+
 .musicbrainz-retry-status {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);

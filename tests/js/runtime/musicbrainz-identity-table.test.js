@@ -72,3 +72,16 @@ test("the table's link hovers with a background, never an outline (approved P1, 
   assert.match(hover, /:where\(:not\(#musicbrainz-artist-identities \.action-button--bare\)\)/, "the page's hover border leaves the table's link alone");
   assert.doesNotMatch(hover, /:not\(\.action-button--bare\)/, 'every other bare button keeps its hover border');
 });
+
+test('MusicBrainz Info stacks the table on phones and keeps its radios and id apart from Problematic Files', () => {
+  const html = loadContext().buildMusicBrainzIdentityTableHtml({
+    rows: ROWS, selectedMbid: null, ariaLabel: 'MusicBrainz release group candidates', targetLabel: 'Candidate release group / MBID',
+    mobile: 'stack', inputName: 'musicbrainz-info-candidate', id: 'musicbrainz-info-candidates', linkTitle: 'Open release group page',
+  });
+  assert.match(html, /data-cdt-mobile="stack"/);
+  assert.match(html, /name="musicbrainz-info-candidate"/);
+  assert.doesNotMatch(html, /musicbrainz-artist-identit/);
+  assert.match(html, /title="Open release group page"/);
+  const problems = loadContext().buildMusicBrainzIdentityTableHtml({ rows: ROWS, selectedMbid: null, ariaLabel: 'a', targetLabel: 'b' });
+  assert.match(problems, /data-cdt-mobile="preserve"/, "Problematic Files' table is unchanged");
+});

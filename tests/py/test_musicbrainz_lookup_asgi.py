@@ -132,7 +132,7 @@ def test_the_queue_batches_and_one_batch_return_only_their_safe_fields():
     assert listed["batches"] == [BATCH]
     assert batch == {"batch": {**BATCH, "items": [ITEM]}}
     assert target == {"target": {"album_key": "k1", "local_artist_id": 41, "artist_name": "Drift Theatre",
-                                 "artist_has_mbid": True, "album_has_mbid": False}}
+                                 "artist_has_mbid": True, "album_has_mbid": False, "identity_editable": False}}
     serialized = json.dumps([listed, batch, target])
     for forbidden in ("library_id", "job_id", "requested_by_account_id"):
         assert forbidden not in serialized
@@ -184,3 +184,9 @@ def test_musicbrainz_sync_starts_the_queued_lookups_before_queueing_the_library(
     assert service.enqueue_eligible_artists(reason="library_menu_sync") == {"enqueued_count": 3}
     assert calls == [("start_queued", {"observed_at": now, "due_only": False}),
                      ("enqueue_eligible_artists", {"reason": "library_menu_sync", "observed_at": now})]
+
+
+def test_the_target_says_whether_musicbrainz_info_may_edit_the_album():
+    reviewer = actor_with("catalogue.enrichment.request", "library.problems.read", "library.metadata_matches.review")
+    status, payload = request(app_for(reviewer, Service()), "GET", "/api/musicbrainz/lookups/target?album_key=k1")
+    assert status == 200 and payload["target"]["identity_editable"] is True

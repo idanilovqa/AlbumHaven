@@ -534,7 +534,12 @@ async def lookup_target(album_key: str, request: Request):
     row = await _call_service(request, "lookup_target", album_key=album_key)
     if not isinstance(row, Mapping):
         raise HTTPException(404, "Album was not found.")
-    return {"target": _fields(row, _TARGET_FIELDS)}
+    # The menu's MusicBrainz Info item asks the evaluator its route uses (refused on TV).
+    from music_app.services.policy_asgi import allowed_actions_for_request
+
+    editable = "library.album_identity.edit" in allowed_actions_for_request(
+        request, ("library.album_identity.edit",)).keys
+    return {"target": {**_fields(row, _TARGET_FIELDS), "identity_editable": editable}}
 
 
 @lookup_router.get("/batches/{batch_id}")

@@ -86,6 +86,9 @@ async function appendAlbumMenuMusicBrainzSearchItems(menu, albumKey) {
     const items = [
       target.artist_has_mbid ? '' : '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-artist">Search MusicBrainz for the artist</button>',
       target.album_has_mbid ? '' : '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-album">Search MusicBrainz for the album</button>',
+      // MusicBrainz Info, appended with the Search items so nothing moves under the pointer.
+      target.identity_editable ? `<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-album-info">${
+        target.album_has_mbid ? 'Edit MusicBrainz ID' : 'Add MusicBrainz Release Group ID'}</button>` : '',
     ].join('');
     if (items) menu.insertAdjacentHTML('beforeend', items);
   } catch {
@@ -101,6 +104,10 @@ const ALBUM_MENU_MUSICBRAINZ_ACTIONS = {
 };
 
 function runAlbumMenuMusicBrainzAction(action, album) {
+  if (action === 'musicbrainz-album-info') {
+    if (album?.key) void openMusicBrainzAlbumInfo(album.key);
+    return true;
+  }
   const request = ALBUM_MENU_MUSICBRAINZ_ACTIONS[action];
   if (!request) return false;
   if (album?.key) void requestMusicBrainzLookup({ targetKind: request[0], mode: request[1], albumKey: album.key });

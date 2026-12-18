@@ -178,7 +178,8 @@ def _info(row: Mapping[str, object], suggestions: list[dict[str, object]]) -> di
                     "year": row["group_year"], "decision_source": row["release_source"]}
         if row.get("release_group_mbid") else None,
         "unlinked": bool(row.get("unlinked")),
-        "discogs_release_id": row.get("discogs_release_id"),
+        "discogs_release": {"id": row["discogs_release_id"], "title": row["discogs_title"], "year": row["discogs_year"]}
+        if row.get("discogs_release_id") else None,
         "suggestions": [{"release_group_mbid": text(item["release_group_mbid"]), "title": item["title"],
                          "year": item["year"], "title_agrees": item["title_agrees"],
                          "tracks_agree": item["tracks_agree"], "track_count": item["track_count"]}
@@ -215,7 +216,8 @@ _READ_SQL = _active_library_cte() + """
            left(groups.first_release_date, 4)::integer as group_year, editions.title as release_title,
            exists (select 1 from library.local_album_release_unlinks unlinks
                    where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key) as unlinked,
-           discogs.discogs_release_id,
+           discogs.discogs_release_id, discogs_release.title as discogs_title,
+           discogs_release.release_year as discogs_year,
 """ + _FACTS_SQL + """
     from active_library
     join library.local_albums albums
@@ -230,6 +232,7 @@ _READ_SQL = _active_library_cte() + """
     left join integration.musicbrainz_releases editions on editions.mbid = releases.release_mbid
     left join library.local_album_discogs_releases discogs
       on discogs.library_id = albums.library_id and discogs.album_key = albums.album_key
+    left join integration.discogs_releases discogs_release on discogs_release.id = discogs.discogs_release_id
 """ + ALBUM_REVIEWER_SQL + ";"
 
 _SUGGESTIONS_SQL = """

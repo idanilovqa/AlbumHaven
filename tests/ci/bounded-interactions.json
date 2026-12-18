@@ -10515,6 +10515,31 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/utility-loaders-and-cover-lookup.js#performAlbumFolderCombine",
+      "action": "Combine posts the kept folder once, then reloads the Problematic Files list and the gallery in the background",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#performAlbumFolderCombine:request:fetch",
+        "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#performAlbumFolderCombine:request:fetchAndRender"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/home-data",
+          "/utilities/problematic-files/album-combine",
+          "/view-data"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/utility-loaders-and-cover-lookup.js#performAlbumMove",
       "action": "fetch/fetchAndRender requests installed by performAlbumMove",
       "entrypoints": [

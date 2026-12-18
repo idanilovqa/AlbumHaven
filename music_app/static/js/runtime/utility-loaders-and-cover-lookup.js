@@ -1055,6 +1055,50 @@ async function performDuplicateCopyRemoval(album, copy) {
   }
 }
 
+// Combine: the other folders' music files move into the kept folder, named like its files, and folders left
+// empty go. The server re-reads the album's folders and moves nothing when they changed or a name is taken.
+async function performAlbumFolderCombine(album, keptFolder) {
+  const albumKey = String(album?.key || '').trim();
+  const keepRef = String(keptFolder?.copy_ref || '').trim();
+  if (!albumKey || !keepRef || state.utility.albumCombinePending) return false;
+  const others = (album.folder_review || []).filter(folder => folder !== keptFolder);
+  const files = others.reduce((total, folder) => total + Number(folder.track_count || 0), 0);
+  const keptPath = String(keptFolder.folder_path || keptFolder.folder_name || '').trim();
+  const confirmed = await showAppConfirmDialog({
+    title: 'Combine album folders?',
+    message: `Move ${files} music ${files === 1 ? 'file' : 'files'} from ${others.length} other ${others.length === 1 ? 'folder' : 'folders'} into "${keptPath}" and rename ${files === 1 ? 'it' : 'them'} like its files? Folders left empty are removed.`,
+    cancelLabel: 'Cancel',
+    acceptLabel: 'Combine',
+  });
+  if (!confirmed) return false;
+  state.utility.albumCombinePending = { albumKey };
+  if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+  try {
+    const response = await fetch('/utilities/problematic-files/album-combine', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ album_key: albumKey, keep_ref: keepRef, confirmed: true }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload.ok) throw new Error(payload.error || 'Unable to combine the album folders.');
+    state.utility.albumCombine = null;
+    state.utility.albumCombinePending = null;
+    await loadProblematicFiles(true);
+    if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+    const kept = Number(payload.kept_folder_count || 0);
+    showToast(`Album folders combined.${kept ? ` ${kept} ${kept === 1 ? 'folder still holds' : 'folders still hold'} other files.` : ''}`, 'success', 4000);
+    // The gallery catches up in the background; the result never waits for it.
+    void Promise.resolve(fetchAndRender(buildApiUrl(state.view), true)).catch(() => {});
+    return true;
+  } catch (error) {
+    console.error('[AlbumHaven][Utilities] Failed to combine album folders.', error);
+    state.utility.albumCombinePending = null;
+    if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+    showToast(error.message || 'Unable to combine the album folders.', 'error', 4000);
+    return false;
+  }
+}
+
 async function performAlbumMove(album, action, options = {}) {
   if (!album) {
     showToast('No album selected for move.', 'error', 3200);

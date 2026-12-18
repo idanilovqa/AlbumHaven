@@ -700,6 +700,25 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  // Combine: the folder tables fold to one choosable row per folder; the chosen one keeps the album.
+  const albumCombineControl = event.target.closest('[data-album-combine-start], [data-album-combine-keep], [data-album-combine-cancel], [data-album-combine-confirm]');
+  if (albumCombineControl) {
+    if (albumCombineControl.disabled) return;
+    const album = getSelectedProblematicAlbum();
+    const albumKey = String(album?.key || '');
+    if (albumCombineControl.hasAttribute('data-album-combine-confirm')) {
+      const keepRef = state.utility.albumCombine?.albumKey === albumKey ? state.utility.albumCombine.keepRef : '';
+      const folder = (album?.folder_review || []).find(item => String(item?.copy_ref || '') === keepRef);
+      if (folder) void performAlbumFolderCombine(album, folder);
+      return;
+    }
+    state.utility.albumCombine = albumCombineControl.hasAttribute('data-album-combine-cancel') ? null : {
+      albumKey, keepRef: albumCombineControl.getAttribute('data-album-combine-keep') || '',
+    };
+    renderUtilityModalContent();
+    return;
+  }
+
   const tagEditorTrackButton = event.target.closest('[data-tag-editor-track]');
   if (tagEditorTrackButton) {
     if (event.target.closest('[data-tag-editor-reorder-grip]')) return;

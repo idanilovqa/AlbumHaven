@@ -8267,6 +8267,7 @@ _PROBLEM_REASON_IDENTITY_CODES = {
     "Year mismatch": "year-mismatch",
     "File rating mismatch": "file-rating-mismatch",
     "Different ratings": "different-ratings",
+    "Album in multiple folders": "album-in-multiple-folders",
     "Inconsistent year": "inconsistent-year",
     "Undecoded characters": "undecoded-characters",
     "Encoding problem": "encoding-problem",
@@ -8416,6 +8417,47 @@ def duplicate_copy_ratings(sources: object) -> list[int | None]:
     return ratings
 
 
+ALBUM_IN_MULTIPLE_FOLDERS_REASON = "Album in multiple folders"
+
+
+def _album_folder_sources(album: Mapping[str, object]) -> list[dict[str, object]]:
+    """The album's folders as Combine lists them, one per album folder (its disc and
+    nested folders included) with that folder's tracks, in path order; none unless the album is one album in
+    two or more album folders. Decided by the folder rule from the album's own tracks, nothing read. A file in
+    a folder that holds other albums' files too is that folder's problem, never a folder Combine joins."""
+    from music_app.services.album_local_membership import physical_album_folder
+    from music_app.services.album_separation import album_folder_groups
+
+    tracks = [track for track in album.get("tracks") or () if isinstance(track, Mapping) and track.get("path")]
+    if len(tracks) < 2 or any(isinstance(entry, Mapping) and entry.get("_mixed_album_folder") is True
+                              for entry in album.get("_file_entries") or ()):
+        return []
+    keyed = [(physical_album_folder(track["path"]), track) for track in tracks]
+    groups = album_folder_groups({**track, "folder": folder} for folder, track in keyed)
+    if len(groups) < 2:
+        return []
+    sources = []
+    for group in groups:
+        members = set(group)
+        group_tracks = [track for folder, track in keyed if folder in members]
+        # The folder in the files' own letter case: the deepest folder every one of them is in.
+        split = [re.split(r"[\\/]", str(track["path"]))[:-1] for track in group_tracks]
+        common = []
+        for names in zip(*split):
+            if len(set(names)) != 1:
+                break
+            common.append(names[0])
+        separator = "\\" if "\\" in str(group_tracks[0]["path"]) else "/"
+        sources.append({"folder_path": separator.join(common), "tracks": group_tracks})
+    return sources
+
+
+def _album_in_multiple_folders(album: Mapping[str, object]) -> bool:
+    """One album whose tracks sit in folders that are not one album folder (Combine
+    joins them)."""
+    return bool(_album_folder_sources(album))
+
+
 def _listed_duplicate_sources(album: Mapping[str, object]) -> list[object]:
     """The album's listed copies, read through its stored listing's materializer when a card deferred them."""
     sources = album.get("duplicate_sources")
@@ -8472,6 +8514,8 @@ def _problematic_album_reasons(album: Mapping[str, object]) -> list[str]:
         add("Duplicate files")
         if len({rating for rating in duplicate_copy_ratings(_listed_duplicate_sources(album)) if rating}) > 1:
             add("Different ratings")
+    elif _album_in_multiple_folders(album):
+        add(ALBUM_IN_MULTIPLE_FOLDERS_REASON)
 
     album_values = {str(entry.get("album") or "").strip().casefold() for entry in file_entries if str(entry.get("album") or "").strip()}
     artist_values = {
@@ -8582,6 +8626,8 @@ def _problematic_album_scope_reasons(album: Mapping[str, object]) -> list[str]:
         add("Duplicate files")
         if len({rating for rating in duplicate_copy_ratings(_listed_duplicate_sources(album)) if rating}) > 1:
             add("Different ratings")
+    elif _album_in_multiple_folders(album):
+        add(ALBUM_IN_MULTIPLE_FOLDERS_REASON)
 
     file_entries = [
         entry
@@ -9789,6 +9835,8 @@ def _problematic_album_detail_payload(album: Mapping[str, object]) -> dict[str, 
         ],
         "track_problem_rows": track_problem_rows,
         "folder_neighbor_rows": _mixed_folder_neighbor_rows(album),
+        "folder_sources": (_album_folder_sources(album)
+                           if ALBUM_IN_MULTIPLE_FOLDERS_REASON in album_scope_reasons else []),
         "track_order_issues": _track_order_issues(album),
         "problematic_track_paths": [
             str(row.get("path") or "")
@@ -16710,6 +16758,10 @@ def _problematic_files_sql(
             "select album_id from file_rating_mismatch_albums",
             """select album_id from active_track_order_rollup
                where incomplete_track_order is true""",
+            # A superset of "Album in multiple folders" (_album_in_multiple_folders decides): files in two or
+            # more folders, disc folders of one album folder included.
+            """select album_id from active_problem_rows group by album_id
+               having count(distinct (library_root_id, physical_parent)) > 1""",
         ]
         candidate_ctes = duplicate_album_ids_cte + """
         active_album_rollup as (

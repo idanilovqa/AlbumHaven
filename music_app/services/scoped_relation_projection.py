@@ -762,6 +762,10 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
     from music_app.services.copy_folder_links import refresh_copy_folders_and_links
 
     ids.update(refresh_copy_folders_and_links(connection, library_id, ids))
+    from music_app.services.album_separation_postgres import refresh_album_separation_parts
+
+    # The parts the batch's albums separate into (0422), decided from their tracks alone, in this transaction.
+    refresh_album_separation_parts(connection, library_id, ids)
     old = connection.execute("""select * from library.local_relation_album_facts
         where library_id=%s and (album_id=any(%s::bigint[]) or album_key=any(%s::text[]))""",
         (library_id, sorted(ids), sorted(keys))).fetchall()

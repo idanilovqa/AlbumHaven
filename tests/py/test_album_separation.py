@@ -129,3 +129,42 @@ def test_two_releases_in_one_folder_rule_part_and_an_undecided_folder_with_them(
     c = [{"folder": "Band/c", "disc_number": None, "track_number": 3, "title": "C3"}]
     parts = release_separation_parts(a + b + c, {"Band/a": "release-1", "Band/b": "release-2"})
     assert parts == [["Band/a"], ["Band/b"], ["Band/c"]]
+
+
+from music_app.services.album_separation import album_in_multiple_folders  # noqa: E402
+
+
+# One album whose tracks sit in folders that are not one album folder is
+# "Album in multiple folders", which Combine joins. Disc, part and bonus folders of one album folder, and nested
+# folders, are one album folder; an album the folder rule separates is several albums, not one in several folders.
+def test_one_album_in_two_unrelated_folders_is_in_multiple_folders():
+    odd = [{"folder": "Band/Album a", "disc_number": None, "track_number": n, "title": f"Song {n}"} for n in (1, 3, 5)]
+    even = [{"folder": "Other/Album b", "disc_number": None, "track_number": n, "title": f"Song {n}"} for n in (2, 4, 6)]
+    assert album_in_multiple_folders(odd + even) is True
+    disc_two = _tracks("Elsewhere/Album second", ["D", "E"], disc=2)
+    assert album_in_multiple_folders(_tracks("Band/Album first", ["A", "B"], disc=1) + disc_two) is True
+
+
+def test_one_album_folder_with_its_disc_or_nested_folders_is_not_in_multiple_folders():
+    assert album_in_multiple_folders(_tracks("Band/Album", ["A", "B"])) is False
+    assert album_in_multiple_folders(_tracks("Band/Album", ["A"]) + _tracks("Band/Album/Extras", ["B"])) is False
+    for names in (("CD1", "CD2"), ("Album", "Album (Bonus)")):
+        tracks = _tracks(f"Band/Album/{names[0]}", ["A", "B"]) + _tracks(f"Band/Album/{names[1]}", ["C", "D"])
+        assert album_in_multiple_folders(tracks) is False, names
+
+
+def test_an_album_the_folder_rule_separates_is_not_in_multiple_folders():
+    tampa = _tracks("Band/Harbor Lights (Live)", [f"Live song {n}" for n in range(1, 10)])
+    polish = _tracks("Band/Harbor Lights (Studio)", [f"Studio song {n}" for n in range(1, 11)])
+    assert album_in_multiple_folders(tampa + polish) is False
+
+
+def test_album_folder_groups_join_disc_and_nested_folders_and_list_unrelated_ones_apart():
+    from music_app.services.album_separation import album_folder_groups
+
+    tracks = (_tracks("Band/Album/CD1", ["A"], disc=1) + _tracks("Band/Album/CD2", ["B"], disc=2)
+              + _tracks("Other/Album", ["C"], disc=3))
+    assert album_folder_groups(tracks) == [["Band/Album/CD1", "Band/Album/CD2"], ["Other/Album"]]
+    tampa = _tracks("Band/Harbor Lights (Live)", [f"Live song {n}" for n in range(1, 10)])
+    polish = _tracks("Band/Harbor Lights (Studio)", [f"Studio song {n}" for n in range(1, 11)])
+    assert album_folder_groups(tampa + polish) == []

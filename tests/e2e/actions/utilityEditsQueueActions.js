@@ -119,6 +119,20 @@ export class UtilityEditsQueueActions {
     throw new Error('The Edits Queue did not finish scrolling.');
   }
 
+  // Scrolls down with the mouse wheel, a screen or more per turn, for `turns` turns or until the list ends. A
+  // long queue reads each kind's next page as its end comes near, so its end moves away while it scrolls.
+  async wheelDown(turns) {
+    const { scrollArea, page } = this.utilityEditsQueueTab;
+    await scrollArea.hover();
+    for (let turn = 0; turn < turns; turn += 1) {
+      const { top, max } = await this.readScroll();
+      if (top >= max - 1) break;
+      await page.mouse.wheel(0, 2000);
+      await expect.poll(async () => (await this.readScroll()).top).not.toBe(top);
+    }
+    return (await this.readScroll()).top;
+  }
+
   // Scrolls with the mouse wheel until the target sits on screen between the controls and the player bar.
   async wheelUntilOnScreen(target) {
     const { controls, player, page, scrollArea } = this.utilityEditsQueueTab;
@@ -166,10 +180,10 @@ export class UtilityEditsQueueActions {
   // The controls line (Grouped/Flat, selection, bulk actions, Write) stays at the top of the scroll area while a
   // long list scrolls under it: flush with the area's top, usable, and no row hidden beneath it.
   async expectControlsPinnedWhileScrolling() {
-    const { controls, rows, scrollArea, player, selectors } = this.utilityEditsQueueTab;
+    const { controls, scrollArea, player, selectors } = this.utilityEditsQueueTab;
     const { max } = await this.readScroll();
     expect(max, 'the Edits Queue list is long enough to scroll').toBeGreaterThan(0);
-    expect(await this.wheelToEnd(1)).toBeGreaterThan(0);
+    expect(await this.wheelDown(8), 'scrolled well into the list').toBeGreaterThan(4000);
     const assertPinned = async () => {
       const [bar, box] = await Promise.all([controls.boundingBox(), scrollArea.boundingBox()]);
       expect(Math.abs(bar.y - box.y), 'the controls sit at the top of the scroll area').toBeLessThanOrEqual(1);
@@ -187,14 +201,14 @@ export class UtilityEditsQueueActions {
       if (playerBox) expect(bar.y + bar.height, 'the controls end above the player bar').toBeLessThanOrEqual(playerBox.y);
     };
     await assertPinned();
-    await expect(rows.last()).toBeInViewport();
     // While pinned the controls still answer: Flat, then Grouped again.
     for (const name of ['Flat', 'Grouped']) {
       await this.utilityEditsQueueTab.viewButton(name).click();
       await expect(this.utilityEditsQueueTab.viewButton(name)).toHaveAttribute('aria-pressed', 'true');
       await expect(controls).toBeInViewport();
     }
-    await this.wheelToEnd(1);
+    const before = (await this.readScroll()).top;
+    expect(await this.wheelDown(4), 'scrolled further down').toBeGreaterThan(before);
     await assertPinned();
   }
 

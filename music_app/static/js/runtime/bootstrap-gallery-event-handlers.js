@@ -179,7 +179,7 @@ function handleGalleryBootstrapClick(event) {
     }
 
     if (action === 'go-to-artist') {
-      openArtistGallery(albumAction.getAttribute('data-open-artist') || '');
+      openArtistGallery(albumAction.getAttribute('data-go-to-artist') || '');
       return;
     }
 

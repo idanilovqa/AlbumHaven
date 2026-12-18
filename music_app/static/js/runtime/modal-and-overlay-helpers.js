@@ -76,7 +76,7 @@ function buildAlbumGoToArtistItems(album) {
   const albumArtist = String(album?.album_artist || '').trim();
   const artists = credit.length ? credit.map((part) => [part.artist, part.name || part.artist])
     : (albumArtist ? [[albumArtist, String(album.display_artist || albumArtist)]] : []);
-  return artists.map(([artist, name]) => `<button type="button" class="album-card-context-menu-item" data-album-card-action="go-to-artist" data-open-artist="${escapeHtml(artist)}">Go to artist: ${escapeHtml(name)}</button>`);
+  return artists.map(([artist, name]) => `<button type="button" class="album-card-context-menu-item" data-album-card-action="go-to-artist" data-go-to-artist="${escapeHtml(artist)}">Go to artist: ${escapeHtml(name)}</button>`);
 }
 
 function buildAlbumDesktopMenuItems(album) {

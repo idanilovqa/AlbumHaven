@@ -445,6 +445,10 @@ test('on a phone a Latin form takes its own line in parentheses and the credit a
         { path: 'one.flac', title: '夜明けの歌', titleTransliteration: 'Yoake no uta', secondaryArtist: 'Aster Lane, feat. Mira Vale', trackNumber: 1, duration: '3:20' },
         { path: 'two.flac', title: 'Kiss', secondaryArtist: 'feat. Kim', trackNumber: 2, duration: '2:11' },
         { path: 'three.flac', title: '雲の上', titleTransliteration: 'Kumo no ue', trackNumber: 3, duration: '4:02' },
+        // The server's own joins: " / feat." after the other credits, and a MusicBrainz "A feat. B".
+        { path: 'four.flac', title: 'Glow', secondaryArtist: 'Aster Lane / feat. Juniper Coast', trackNumber: 4, duration: '3:00' },
+        { path: 'five.flac', title: 'Ember', secondaryArtist: 'Orion Field feat. Kim', trackNumber: 5, duration: '3:00' },
+        { path: 'six.flac', title: 'Defeat. Again', secondaryArtist: 'Defeat. Kim', trackNumber: 6, duration: '3:00' },
       ] }],
       totalLength: '9m 33s',
     });
@@ -473,6 +477,10 @@ test('on a phone a Latin form takes its own line in parentheses and the credit a
   const [three, two] = await Promise.all(['three.flac', 'two.flac'].map((name) => page.locator(`[data-track-row-path="${name}"]`).boundingBox()));
   expect(three.height).toBeGreaterThan(two.height);
   await expect(page.locator('[data-track-row-path="two.flac"] .album-track-table__credit-feat')).toHaveText('feat.');
+  for (const name of ['four.flac', 'five.flac']) {
+    await expect(page.locator(`[data-track-row-path="${name}"] .album-track-table__credit-feat`)).toHaveText('feat.');
+  }
+  await expect(page.locator('[data-track-row-path="six.flac"] .album-track-table__credit-feat')).toHaveCount(0);
 });
 
 test('search-match hover retains its accent treatment through the table cascade', async ({ page }) => {

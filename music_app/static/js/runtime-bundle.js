@@ -22295,7 +22295,7 @@ function buildAlbumGoToArtistItems(album) {
   const albumArtist = String(album?.album_artist || '').trim();
   const artists = credit.length ? credit.map((part) => [part.artist, part.name || part.artist])
     : (albumArtist ? [[albumArtist, String(album.display_artist || albumArtist)]] : []);
-  return artists.map(([artist, name]) => `<button type="button" class="album-card-context-menu-item" data-album-card-action="go-to-artist" data-open-artist="${escapeHtml(artist)}">Go to artist: ${escapeHtml(name)}</button>`);
+  return artists.map(([artist, name]) => `<button type="button" class="album-card-context-menu-item" data-album-card-action="go-to-artist" data-go-to-artist="${escapeHtml(artist)}">Go to artist: ${escapeHtml(name)}</button>`);
 }
 
 function buildAlbumDesktopMenuItems(album) {
@@ -33613,7 +33613,9 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
 // The credit's "feat." is its own span, so a phone can dim it while the names stay in ink (D2 row 20).
 function buildAlbumTrackCreditHtml(credit) {
   if (!credit) return '';
-  const text = escapeHtml(credit).replace(/(^|, )feat\. /, '$1<span class="album-track-table__credit-feat">feat.</span> ');
+  // The word "feat." at the start or after a space, comma or slash: the server's ", " and " / " joins and
+  // MusicBrainz's "A feat. B"; never inside a name ("Defeat.").
+  const text = escapeHtml(credit).replace(/(^|[\s,/])feat\. /, '$1<span class="album-track-table__credit-feat">feat.</span> ');
   return `<span class="album-track-table__secondary" title="${escapeHtml(credit)}"><span>${text}</span></span>`;
 }
 
@@ -73151,7 +73153,7 @@ function handleGalleryBootstrapClick(event) {
     }
 
     if (action === 'go-to-artist') {
-      openArtistGallery(albumAction.getAttribute('data-open-artist') || '');
+      openArtistGallery(albumAction.getAttribute('data-go-to-artist') || '');
       return;
     }
 

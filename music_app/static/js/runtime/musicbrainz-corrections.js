@@ -580,7 +580,7 @@ function renderEditsQueueKind(kind) {
   }
   const group = (editsQueue.kinds || []).find((entry) => entry.kind === kind);
   const slot = key === 'flat' || !group || !editsQueueVirtualList() ? null
-    : detail?.querySelector?.(`[data-edits-queue-kind-body="${CSS.escape(kind)}"]`);
+    : detail?.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(kind)}"]`);
   if (!slot) {
     renderUtilityEditsQueue();
     return;

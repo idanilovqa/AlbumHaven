@@ -8266,6 +8266,7 @@ _PROBLEM_REASON_IDENTITY_CODES = {
     ALBUM_ARTIST_TRACK_ARTIST_REASON: "album-artist-track-artist-mismatch",
     "Year mismatch": "year-mismatch",
     "File rating mismatch": "file-rating-mismatch",
+    "Different ratings": "different-ratings",
     "Inconsistent year": "inconsistent-year",
     "Undecoded characters": "undecoded-characters",
     "Encoding problem": "encoding-problem",
@@ -8401,6 +8402,29 @@ def _problem_reason_is_ignored(
     )
 
 
+def duplicate_copy_ratings(sources: object) -> list[int | None]:
+    """Each listed duplicate copy's rating: the album rating its files' tags carry (its first rated file), or
+    None for an unrated copy. Copies may carry different ratings; Album Details shows each
+    copy's own, and Problematic Files flags "Different ratings"."""
+    ratings: list[int | None] = []
+    for source in sources if isinstance(sources, list) else ():
+        tracks = source.get("tracks") if isinstance(source, Mapping) else None
+        ratings.append(next((
+            rating for track in tracks or () if isinstance(track, Mapping)
+            for rating in (_coerce_int(track.get("album_rating")),) if 1 <= rating <= 10
+        ), None))
+    return ratings
+
+
+def _listed_duplicate_sources(album: Mapping[str, object]) -> list[object]:
+    """The album's listed copies, read through its stored listing's materializer when a card deferred them."""
+    sources = album.get("duplicate_sources")
+    if isinstance(sources, list):
+        return sources
+    materializer = album.get("_duplicate_source_materializer")
+    return _duplicate_sources_for_projected_album(album, {"duplicate_sources": materializer()}) if callable(materializer) else []
+
+
 def _problematic_album_reasons(album: Mapping[str, object]) -> list[str]:
     cached_reasons = album.get("_problematic_reasons")
     if isinstance(cached_reasons, list):
@@ -8446,6 +8470,8 @@ def _problematic_album_reasons(album: Mapping[str, object]) -> list[str]:
 
     if album.get("has_duplicate_files"):
         add("Duplicate files")
+        if len({rating for rating in duplicate_copy_ratings(_listed_duplicate_sources(album)) if rating}) > 1:
+            add("Different ratings")
 
     album_values = {str(entry.get("album") or "").strip().casefold() for entry in file_entries if str(entry.get("album") or "").strip()}
     artist_values = {
@@ -8554,6 +8580,8 @@ def _problematic_album_scope_reasons(album: Mapping[str, object]) -> list[str]:
 
     if album.get("has_duplicate_files"):
         add("Duplicate files")
+        if len({rating for rating in duplicate_copy_ratings(_listed_duplicate_sources(album)) if rating}) > 1:
+            add("Different ratings")
 
     file_entries = [
         entry

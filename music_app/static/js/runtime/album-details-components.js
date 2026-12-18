@@ -60,7 +60,28 @@ function albumOwnDuplicateSourceIndex(album, duplicateSources) {
 // small folder icon that opens its folder and the Problematic Files "!" that opens its entry there. Three sibling
 // buttons, so neither icon switches the tab. Folders open only from a browser on the computer running Album Haven;
 // elsewhere the icon stays, disabled, so every copy still names its folder.
+// Each copy's rating is the album rating its files carry (its first rated file), or null when unrated; it matches
+// duplicate_copy_ratings in library_browse_postgres.py, which flags "Different ratings" in Problematic Files.
+function duplicateCopyRatings(duplicateSources) {
+  return (Array.isArray(duplicateSources) ? duplicateSources : []).map((source) => (
+    (Array.isArray(source?.tracks) ? source.tracks : [])
+      .map((track) => Number(track?.album_rating))
+      .find((rating) => Number.isInteger(rating) && rating >= 1 && rating <= 10) ?? null
+  ));
+}
+
+// The duplicates alert, and beside it a second one when the copies carry different ratings.
+function buildDuplicateCopyAlertsHtml(duplicateSources) {
+  const ratings = new Set(duplicateCopyRatings(duplicateSources).filter((rating) => rating !== null));
+  return buildOnPageAlertHtml({
+    severity: 'warning', title: 'Duplicate album files', message: 'Album seems to have duplicate files:',
+  }) + (ratings.size > 1 ? buildOnPageAlertHtml({
+    severity: 'warning', title: 'Different ratings', message: 'Duplicate copies have different ratings',
+  }) : '');
+}
+
 function buildDuplicateCopyTabsHtml(duplicateSources, { activeIndex = 0, albumKey = '', canOpenFolders = true } = {}) {
+  const ratings = duplicateCopyRatings(duplicateSources);
   return duplicateSources.map((source, index) => {
     const copyName = `Copy ${index + 1}`;
     const folder = String(source.folder_path || source.folder_name || `Location ${index + 1}`);
@@ -86,7 +107,7 @@ function buildDuplicateCopyTabsHtml(duplicateSources, { activeIndex = 0, albumKe
       ariaLabel: `Open ${copyName} in Problematic Files`,
       compact: true,
     });
-    const label = `${copyName}${source.copy_format ? ` · ${source.copy_format}` : ''}`;
+    const label = `${copyName}${source.copy_format ? ` · ${source.copy_format}` : ''}${ratings[index] !== null ? ` · ${ratings[index]}/10` : ''}`;
     return `<span class="track-modal-duplicate-copy${activeClass}"><button class="track-modal-duplicate-tab${activeClass}" type="button" data-track-duplicate-source-index="${index}" title="${escapeHtml(folder)}">${escapeHtml(label)}</button>${folderHtml}${problemHtml}</span>`;
   }).join('');
 }

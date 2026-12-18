@@ -2291,8 +2291,14 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
                 album.edition = str(entry.get('edition')).strip() or None
             if album.release_type is None and entry.get("album_type"):
                 album.release_type = str(entry.get("album_type")).strip() or None
-            if album.album_rating is None:
-                album.album_rating = safe_int(entry.get("album_rating"))
+            # The album's rating is the first rating read, a Main Music Library copy's first;
+            # an unrated file (0) never holds the place of a later rated one.
+            rating = safe_int(entry.get("album_rating"))
+            from_main = entry.get("library_root_category") == "main_library"
+            if album.album_rating is None or (rating and 1 <= rating <= 10 and (
+                    not album.album_rating or (from_main and not getattr(album, "_album_rating_from_main", False)))):
+                album.album_rating = rating
+                setattr(album, "_album_rating_from_main", bool(rating) and from_main)
             if album.cover_path is None and entry.get("cover_path"):
                 album.cover_path = Path(str(entry["cover_path"]))
             if not getattr(album, "cover_revision", None) and entry.get("cover_revision"):

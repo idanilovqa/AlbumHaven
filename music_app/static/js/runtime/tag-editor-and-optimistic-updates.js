@@ -3105,9 +3105,7 @@ function renderTrackModalRelease(album) {
       const capabilities = typeof window === 'undefined' ? null : window.AlbumHavenCapabilities;
       els.duplicateWarning.hidden = false;
       // Each copy's folder opens from its own tab (owner, 2026-12-07); the alert only names the problem.
-      els.duplicateWarning.innerHTML = buildOnPageAlertHtml({
-        severity: 'warning', title: 'Duplicate album files', message: 'Album seems to have duplicate files:',
-      });
+      els.duplicateWarning.innerHTML = buildDuplicateCopyAlertsHtml(duplicateSources);
       els.duplicateTabs.hidden = false;
       els.duplicateTabs.innerHTML = buildDuplicateCopyTabsHtml(duplicateSources, {
         activeIndex: duplicateSourceIndex,

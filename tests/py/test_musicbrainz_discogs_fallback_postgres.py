@@ -190,7 +190,7 @@ def test_a_fallback_albums_sub_sections_are_stored_and_shown_after_the_musicbrai
 
 
 def test_album_details_link_the_discogs_page_of_a_fallback_release(monkeypatch):
-    """Acceptance 2026-12-13: Discogs release links showed only in artist info, never in Album Details."""
+    """Regression: Discogs release links showed only in artist info, never in Album Details."""
     from music_app.services.library_browse_postgres import _album_release_pages
 
     setup_url, repository, _ids, albums = _seed(monkeypatch)
@@ -312,3 +312,47 @@ def test_one_reader_gives_either_tables_discogs_match_in_one_shape(monkeypatch):
     assert match["track_pairing"] == _PAIRED["track_pairing"]
     assert (match["release"]["id"], match["release"]["title"], match["release"]["labels"]) == (
         601, "Kingdom", _PAIRED["labels"])
+
+
+def test_an_album_musicbrainz_lacks_shows_its_discogs_type_and_genres(monkeypatch):
+    """Discogs stands in for MusicBrainz: the matched release's type in Album Details and its genres,
+    then styles, on the card and in Album Details. An album MusicBrainz has a release for keeps its own."""
+    from music_app.services.library_browse_postgres import _album_genre_sql, _album_musicbrainz_release
+
+    setup_url, repository, _ids, albums = _seed(monkeypatch)
+    _run(monkeypatch, repository, lambda context: _found(context, hints=[])).process_next(worker_id="w")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "update integration.discogs_releases set genres = array['Rock'], styles = array['Folk Rock', 'Rock'],"
+            " formats = '[{\"name\": \"CD\", \"descriptions\": [\"Album\", \"Compilation\"]}]'::jsonb where id = 601")
+        genres = connection.execute(
+            f"select {_album_genre_sql('album.id')} from library.local_albums album where album.id = %s",
+            (albums["crows"],)).fetchone()["album_genres"]
+        release = _album_musicbrainz_release(connection, albums["crows"], [])
+    assert list(genres) == ["Rock", "Folk Rock"]
+    assert release == {"source": "discogs", "type_label": "Compilation"}
+
+
+def test_a_found_discogs_artist_keeps_its_country_and_its_albums_top_genres_for_the_header(monkeypatch):
+    """An artist MusicBrainz lacks: the Gallery header reads its Discogs country and top genres from
+    its identity row, written by the job that stores it (no read ever aggregates the albums)."""
+    from music_app.services.library_browse_postgres import _artist_discogs_projection
+
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+
+    def outcome(context):
+        found = _found(context, hints=[])
+        found["discogs_artist"]["country"] = "SE"
+        found["albums"][0].update(genres=["Rock"], styles=["Folk Rock", "Rock"])
+        return found
+
+    _run(monkeypatch, repository, outcome).process_next(worker_id="w")
+    with isolatedPostgres._connect(setup_url) as connection:
+        row = connection.execute(
+            "select identity.discogs_artist_id as artist_discogs_identity_id, artist.country as artist_discogs_country,"
+            " identity.genres as artist_discogs_genres from library.local_artist_discogs_identities identity"
+            " join integration.discogs_artists artist on artist.id = identity.discogs_artist_id"
+            " where identity.local_artist_id = %s", (ids["crows"],)).fetchone()
+    assert _artist_discogs_projection(dict(row)) == {
+        "source": "discogs", "discogs_url": "https://www.discogs.com/artist/101", "country": "SE",
+        "genres": ["Rock", "Folk Rock"]}

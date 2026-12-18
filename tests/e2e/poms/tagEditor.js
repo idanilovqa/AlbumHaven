@@ -180,6 +180,8 @@ export class TagEditor extends BasePage {
     this.repairAlertDismiss = this.repairAlert.getByRole('button', { name: 'Dismiss repair alert', exact: true });
     // Its own notice: the save's alert keeps its progress (owner, 2026-12-11).
     this.foldUncheckedNotice = page.locator('#toast-layer .toast').filter({ hasText: /fold couldn.t be checked/iu });
+    // A save the server did not answer, kept on the device to be sent again.
+    this.keptSaveNotice = page.locator('#toast-layer .toast').filter({ hasText: /tag edit is kept/iu });
     // Delivery 2 tag warnings: the glowing fields, the hint under a field, the difference panel and the footer note.
     this.glowingFields = this.form.locator('.ui-field-warning-glow');
     this.musicbrainzHints = this.form.locator('.tag-editor-musicbrainz-hint');

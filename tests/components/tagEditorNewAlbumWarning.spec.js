@@ -2,8 +2,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 
-// Row 11 (owner-approved 2026-12-17, with the one-action change): "Saving makes a new album". When the rename
-// also no longer matches MusicBrainz (rows 7–8), the two are one dialog (owner, 2026-12-17, "A"): No / Save anyway /
+// Row 11, with one action beside No: "Saving makes a new album". When the rename
+// also no longer matches MusicBrainz (rows 7–8), the two are one dialog: No / Save anyway /
 // Save anyway & Unlink, the last only with match review; its answer goes with the save, with no second confirm.
 const root = path.join(__dirname, '..', '..');
 const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');

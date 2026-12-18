@@ -1,4 +1,4 @@
-// Edit Tags against the album's MusicBrainz match (Delivery 2 tag warnings, approved 2026-11-21/22):
+// Edit Tags against the album's MusicBrainz match (Delivery 2 tag warnings):
 // a near spelling glows and shows "MusicBrainz: X (Use this)" under its field; a big difference glows
 // and is listed in one warning panel above the fields; a difference the editor opened with is explained
 // once in the footer. Each keystroke compares at most three fields against values album details already
@@ -183,10 +183,10 @@ function tagEditMayUnlink() {
   return window.AlbumHavenCapabilities?.allows?.('library.metadata_matches.review') === true;
 }
 
-// Row 11 (owner-approved 2026-12-17): Apply on a rename of a matched album, on every track, to a title found
+// Row 11: Apply on a rename of a matched album, on every track, to a title found
 // in neither the band's MusicBrainz nor its Discogs releases asks first. One action beside No: "Save anyway"
 // keeps the user's title; choosing a suggestion turns it into "Save", which takes that release's title.
-// When the rename also no longer matches MusicBrainz (rows 7–8), the two are one dialog (owner, 2026-12-17, "A"):
+// When the rename also no longer matches MusicBrainz (rows 7–8), the two are one dialog:
 // it lists what changes against the match and adds "Save anyway & Unlink" (with match review), and its answer goes
 // with the save. Returns false to stay in the editor with the edits kept, true to go on to the confirm as built, or
 // { musicbrainzChoice } to save at once with that answer ('' when a chosen suggestion leaves nothing to answer).

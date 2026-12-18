@@ -94,7 +94,7 @@ def test_album_details_without_the_original_year_shown_show_no_second_year(monke
 
 
 def test_an_approved_track_order_leaves_album_details_in_the_files_order_until_written(monkeypatch):
-    # Owner, 2026-12-14 (Q1): the files' order shows until the new order is written.
+    # The files' order shows until the new order is written.
     tracks = [{"disc_number": 1, "track_number": 1, "title": "Opening"},
               {"disc_number": 1, "track_number": 2, "title": "Closing"}]
     album = _details(monkeypatch, {"name": "Album", "album_artist": "Band", "year": "1976",

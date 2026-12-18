@@ -1,4 +1,4 @@
-"""The owner's manual album identity: "Assign artist" for an album whose artist is undecided."""
+"""The library owner's manual album identity: "Assign artist" for an album whose artist is undecided."""
 from __future__ import annotations
 
 import logging

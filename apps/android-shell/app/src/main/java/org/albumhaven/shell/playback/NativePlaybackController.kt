@@ -13,6 +13,7 @@ import org.albumhaven.playback.engine.PcmEngineConfig
 import org.albumhaven.playback.engine.PcmEngineEvent
 import org.albumhaven.playback.engine.PcmSink
 import org.albumhaven.playback.engine.PcmTrack
+import org.albumhaven.playback.engine.KeptBytesStore
 import org.albumhaven.playback.engine.TrackCache
 
 import org.albumhaven.playback.decode.AudioCodec
@@ -46,6 +47,8 @@ data class QueueItem(
     val resumeToken: String? = null,
     /** The album's release year as the web shows it; empty when unknown. */
     val year: String = "",
+    /** The artist as the web's card names it, shown on the media card; empty when it is [artist]. */
+    val displayArtist: String = "",
 ) {
     /** The track to stream; a re-encoded file changes its duration, and with it the key it is kept under. */
     fun pcmTrack() = PcmTrack(playbackRef, durationMs / 1000.0, cacheKey = "$listenKey:$durationMs")
@@ -218,6 +221,8 @@ class NativePlaybackController(
     private val codecs: () -> Set<AudioCodec> = { emptySet() },
     /** Recently played tracks on the device; a cached track starts with no server round trip. */
     private val cache: TrackCache? = null,
+    /** Where streams keep their bytes for seeks inside them; the [cache] unless a test says otherwise. */
+    private val keptBytes: KeptBytesStore? = cache,
     /** Keeps every completion on the device until the server has it; null keeps none. */
     private val outbox: ListenOutbox? = null,
     /** Sends the kept listens again, without the claim. */
@@ -873,6 +878,7 @@ class NativePlaybackController(
                 codecs = { (codecs() - failedCodecs).ifEmpty { setOf(AudioCodec.FLAC) - failedCodecs } },
                 quality = { lowBitrateWanted(rate) },
                 cache = cache,
+                keptBytes = keptBytes,
                 events = ::onEngineEvent,
             )
         } catch (refused: RuntimeException) {

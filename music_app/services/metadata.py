@@ -20,6 +20,21 @@ except ImportError:
 from music_app.services.utils import safe_int, clamp_rating_10, repair_display_text, title_case_tag_value
 from music_app.services.file_write_access import clear_read_only_flag
 from music_app.services.storage_devices import file_identity
+from music_app.services.artist_credits import track_artist_credit_members
+from music_app.services.music_identity_matching import same_artist_credit_spelling
+
+
+def preload_tag_formats() -> None:
+    """Import the format modules mutagen.File loads on its first call, its easy and plain variants alike.
+
+    The start-up warm-up runs this so the first tag save or file read after a start does not pay for it."""
+    if MutagenFile is None:
+        return
+    from io import BytesIO
+
+    for easy in (True, False):
+        MutagenFile(BytesIO(b""), easy=easy)
+
 
 NON_ALBUM_EXCEPTION_VALUES = {
     "interview": "Interview",
@@ -416,7 +431,14 @@ def derive_readable_artist_credits(entry: dict[str, object]) -> dict[str, object
     track_artist = " & ".join(credits) if credits else None
     album_artist = repair_artist_text(raw_album_artist) or track_artist or "Unknown Artist"
     track_artist = track_artist or album_artist
-    derived = {"album_artist": album_artist, "artist": track_artist, "artists": credits or [track_artist]}
+    # Each tag value is split by the rule a tag edit applies to the edited text, with the same owner
+    # (the entry's album_artist), so a scan and an edit credit one file alike (owner, 2026-12-15).
+    members: list[str] = []
+    for credit in credits:
+        for member in track_artist_credit_members(credit, album_artist):
+            if not any(same_artist_credit_spelling(member, existing) for existing in members):
+                members.append(member)
+    derived = {"album_artist": album_artist, "artist": track_artist, "artists": members or [track_artist]}
     # What the tags say versus what the app shows, kept so the correction can
     # be listed in Problematic Files and, when the library asks, written back.
     # A placeholder is absence, never a correction to write into tags.
@@ -950,12 +972,11 @@ def sheet_image(sheet_folder: Path, file_refs: tuple[str, ...], audio_extensions
     return found[0] if len(found) == 1 else None
 
 
-def cue_album_tags(path: Path) -> dict[str, list[str]]:
-    """Album tags a CUE sheet in the same folder gives the audio file it plays.
-
-    Image rips (one FLAC/APE/WAV per disc) usually carry the artist, album, date and genre only
-    in the .cue, not in the audio file. Returns {} when no CUE sheet here plays this file (``sheet_image``).
-    """
+def external_sheet_playing(path: Path):
+    """The external CUE sheet in ``path``'s folder that plays it, with its parsed program, or None: the one place
+    that decides "this sheet belongs to this image". A sheet plays the file its FILE line names, or the folder's
+    one audio file when that line names no file there (``sheet_image``). Sheets are read in name order, at most
+    ``_CUE_SHEETS_PER_FOLDER`` of them and each within ``_CUE_SHEET_BYTE_LIMIT``."""
     from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS
     from music_app.services.cue_program import decode_cue_text, parse_cue_program
 
@@ -968,7 +989,7 @@ def cue_album_tags(path: Path) -> dict[str, list[str]]:
             key=lambda item: item.name.casefold(),
         )[:_CUE_SHEETS_PER_FOLDER]
     except OSError:
-        return {}
+        return None
     for sheet in sheets:
         try:
             if sheet.stat().st_size > _CUE_SHEET_BYTE_LIMIT:
@@ -976,29 +997,40 @@ def cue_album_tags(path: Path) -> dict[str, list[str]]:
             program = parse_cue_program(decode_cue_text(sheet.read_bytes()), source_name=sheet.name)
         except OSError:
             continue
-        plays_file = any(
+        if any(
             Path(str(reference).replace("\\", "/")).name.casefold() == path.name.casefold()
             for reference in program.files
-        ) or sheet_image(sheet.parent, program.files, {*LIBRARY_AUDIO_EXTENSIONS, path.suffix.casefold()}) == path
-        if not plays_file:
-            continue
-        remarks = {
-            str(item[1]).casefold(): " ".join(str(part) for part in item[2:]).strip()
-            for item in program.provenance
-            if len(item) >= 3 and item[0] == "REM"
-        }
-        tags: dict[str, list[str]] = {}
-        if program.album_title:
-            tags["album"] = [program.album_title]
-        if program.performer:
-            tags["albumartist"] = [program.performer]
-            tags["artist"] = [program.performer]
-        if remarks.get("date"):
-            tags["date"] = [remarks["date"]]
-        if remarks.get("genre"):
-            tags["genre"] = [remarks["genre"]]
-        return tags
-    return {}
+        ) or sheet_image(sheet.parent, program.files, {*LIBRARY_AUDIO_EXTENSIONS, path.suffix.casefold()}) == path:
+            return sheet, program
+    return None
+
+
+def cue_album_tags(path: Path) -> dict[str, list[str]]:
+    """Album tags a CUE sheet in the same folder gives the audio file it plays.
+
+    Image rips (one FLAC/APE/WAV per disc) usually carry the artist, album, date and genre only
+    in the .cue, not in the audio file. Returns {} when no CUE sheet here plays this file (``external_sheet_playing``).
+    """
+    found = external_sheet_playing(path)
+    if found is None:
+        return {}
+    _sheet, program = found
+    remarks = {
+        str(item[1]).casefold(): " ".join(str(part) for part in item[2:]).strip()
+        for item in program.provenance
+        if len(item) >= 3 and item[0] == "REM"
+    }
+    tags: dict[str, list[str]] = {}
+    if program.album_title:
+        tags["album"] = [program.album_title]
+    if program.performer:
+        tags["albumartist"] = [program.performer]
+        tags["artist"] = [program.performer]
+    if remarks.get("date"):
+        tags["date"] = [remarks["date"]]
+    if remarks.get("genre"):
+        tags["genre"] = [remarks["genre"]]
+    return tags
 
 
 # The entry fields a CUE sheet can give an image file (`_with_cue_album_tags`).

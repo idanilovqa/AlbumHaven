@@ -425,7 +425,7 @@ def track_order_proposals(pairing: list[dict[str, object]], *, one_disc: bool, i
     (``in_order``) proposes only the disc of an untagged disc beside a tagged one whose every pair
     is on one release disc, each tagged disc being its own: its disc tag is missing.
 
-    Owner, 2026-12-16: a paired track takes its edition number even where the album lacks
+    A paired track takes its edition number even where the album lacks
     tracks before it (the gaps stay). ``extras``, the album's own tracks the edition lacks, keep
     their order after the whole edition (``disc_counts``: its track count per release disc) on
     the release disc their local disc stands for, each row marked ``extra``. Extras on a disc

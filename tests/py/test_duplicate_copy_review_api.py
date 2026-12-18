@@ -131,7 +131,8 @@ class DuplicateCopyReviewHttpPolicyTests(unittest.TestCase):
                 # Share source objects deliberately, exposing request leakage.
                 return {"key": "artist::release", "album_artist": "Artist", "album_id": 42,
                         "name": "Release", "suggested_edits": [], "duplicate_sources": owner.sources,
-                        "tracks": [{"title": "Ordinary", "track_ref": "ordinary-semantic-ref"}]}
+                        "tracks": [{"title": "Ordinary", "track_ref": "ordinary-semantic-ref"}],
+                        **getattr(owner, "extra_album", {})}
 
             def build_album_detail_payload(self, album_key, *, client_surface_class):
                 owner.assertEqual(album_key, "artist::release")
@@ -146,7 +147,7 @@ class DuplicateCopyReviewHttpPolicyTests(unittest.TestCase):
                 owner.repository_calls.append("problem-detail")
                 return self.album()
 
-            def build_problematic_files_payload(self):
+            def build_problematic_files_payload(self, *, musicbrainz_owner=False):
                 owner.repository_calls.append("problem-summary")
                 return {"ok": True, "albums": [self.album()]}
 
@@ -211,6 +212,20 @@ class DuplicateCopyReviewHttpPolicyTests(unittest.TestCase):
                         self.assertNotIn("PRIVATE_CANARY", json.dumps(album["duplicate_copy_review"]))
                         self.assertNotIn("semantic-ref", json.dumps(album["duplicate_copy_review"]))
                     self.assertEqual(self.sources, self.before)
+
+    def test_an_album_in_several_folders_lists_each_folder_signed_like_a_copy_and_never_its_raw_folders(self):
+        # Combine's folders come as folder_review, projected like the copies.
+        self.extra_album = {"folder_sources": deepcopy(self.sources)}
+        for actor_name in ("redacted", "visible"):
+            with self.subTest(actor=actor_name):
+                status, body = self.request("/utilities/problematic-files/artist::release", actor_name)
+                self.assertEqual(status, 200)
+                self.assertNotIn("folder_sources", body)
+                self.assertEqual([folder["folder_name"] for folder in body["folder_review"]], ["first", "second"])
+                if actor_name == "visible":
+                    self.assertEqual(body["folder_review"][0]["tracks"][0]["path"], self.before[0]["tracks"][0]["path"])
+                else:
+                    self.assertNotIn("PRIVATE_CANARY", json.dumps(body["folder_review"]))
 
     def test_wrong_library_path_grant_does_not_authorize_path_disclosure(self):
         for url in DETAIL_URLS:

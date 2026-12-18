@@ -15,6 +15,7 @@ const OPERATIONS = {
   setLoop: ['setStreamingLoop', [true, 1, 2]],
   stop: ['stopStreamingPlayback', ['stopped', { preserveSnapshot: true }]],
   snapshot: ['getStreamingPlaybackSnapshot', []],
+  opened: ['streamingPlaybackOpened', []],
   fail: ['failStreamingEngine', ['socket', { message: 'x' }, 'reason']],
 };
 
@@ -33,10 +34,11 @@ function loadContract({ native = false, route = null, shell = false } = {}) {
   for (const name of [
     'startBrowserStreamingTrack', 'pauseBrowserStreaming', 'resumeBrowserStreaming', 'seekBrowserStreaming',
     'scheduleBrowserStreamingContinuity', 'setBrowserStreamingLoop', 'stopBrowserStreaming',
-    'getBrowserStreamingSnapshot', 'failBrowserStreaming',
+    'getBrowserStreamingSnapshot', 'browserStreamingOpened', 'failBrowserStreaming',
     'startAndroidNativePlaybackTrack', 'pauseAndroidNativePlayback', 'resumeAndroidNativePlayback',
     'seekAndroidNativePlayback', 'scheduleAndroidNativeContinuity', 'setAndroidNativeLoop',
-    'stopAndroidNativePlayback', 'getAndroidNativePlaybackSnapshot', 'failAndroidNativeEngine',
+    'stopAndroidNativePlayback', 'getAndroidNativePlaybackSnapshot', 'androidNativePlaybackOpened',
+    'failAndroidNativeEngine',
     'attachAndroidNativePlayback',
   ]) context[name] = record(name);
   vm.createContext(context);
@@ -49,7 +51,8 @@ test('outside native playback every player call reaches the browser engine with 
   for (const [facade, args] of Object.values(OPERATIONS)) context[facade](...args);
   assert.deepEqual(calls.map(([name]) => name), [
     'pauseBrowserStreaming', 'resumeBrowserStreaming', 'seekBrowserStreaming', 'scheduleBrowserStreamingContinuity',
-    'setBrowserStreamingLoop', 'stopBrowserStreaming', 'getBrowserStreamingSnapshot', 'failBrowserStreaming',
+    'setBrowserStreamingLoop', 'stopBrowserStreaming', 'getBrowserStreamingSnapshot', 'browserStreamingOpened',
+    'failBrowserStreaming',
   ]);
   assert.deepEqual(calls[1], ['resumeBrowserStreaming', 7, 'started', 'role', 'first-sound']);
   assert.deepEqual(calls[4], ['setBrowserStreamingLoop', true, 1, 2]);
@@ -66,7 +69,7 @@ test('with native playback negotiated every player call reaches the Android engi
   assert.deepEqual(calls.map(([name]) => name), [
     'pauseAndroidNativePlayback', 'resumeAndroidNativePlayback', 'seekAndroidNativePlayback',
     'scheduleAndroidNativeContinuity', 'setAndroidNativeLoop', 'stopAndroidNativePlayback',
-    'getAndroidNativePlaybackSnapshot', 'failAndroidNativeEngine',
+    'getAndroidNativePlaybackSnapshot', 'androidNativePlaybackOpened', 'failAndroidNativeEngine',
   ]);
   // Android resumes from its own buffer and loops by the range it was sent.
   assert.deepEqual(calls[1], ['resumeAndroidNativePlayback', 'started']);

@@ -1,0 +1,360 @@
+"""PostgreSQL side of MusicBrainz Info: one album's stored identity, read without a provider, and the
+a user's release choice or clear, written in one transaction.
+
+A save writes only that album's release decision and artist identity (both manual, with who and when),
+the catalogue rows they name, and an audit row. The album's journal marks follow from the identity
+triggers (0424), as for Assign artist; nothing here touches the gallery generation, a tag or a file.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable, Mapping
+from datetime import datetime
+from typing import Any
+
+from music_app.services.musicbrainz_album_identity_postgres import ALBUM_REVIEWER_SQL
+from music_app.services.musicbrainz_album_unlink import end_suggestions_only, unlink
+from music_app.services.musicbrainz_enrichment_postgres import (
+    _ARTIST_ENRICHMENT_LOCK_SQL,
+    _active_library_cte,
+    _artist_projection,
+    _aware_utc,
+    _positive_id,
+    _projection_params,
+    _row_mapping,
+    _transaction,
+)
+from music_app.services.musicbrainz_evidence import name_keys
+from music_app.services.musicbrainz_original_year import album_years
+from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_VERSION
+from music_app.services.musicbrainz_release_identity_postgres import (
+    _UPSERT_GROUP,
+    _UPSERT_RELEASE,
+    _group_params,
+    _release_params,
+)
+from music_app.services.postgres_connections import pooled_connection
+
+SUGGESTION_LIMIT = 5
+
+
+class MusicBrainzAlbumInfoPostgresRepository:
+    def __init__(self, config: Mapping[str, object], *, connect: Callable[[str], Any] | None = None) -> None:
+        self._database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+        if not self._database_url:
+            raise RuntimeError("Database configuration is required for MusicBrainz Info.")
+        self._connect = connect or pooled_connection
+
+    def read(self, *, album_key: str, actor_account_id: int) -> dict[str, object] | None:
+        """The album's stored identity, release, suggestions and Discogs release with a ``revision``;
+        None for no such album or permission. Two keyed queries, no provider."""
+        params = {"album_key": album_key, "actor_account_id": _positive_id(actor_account_id)}
+        with self._connect(self._database_url) as connection:
+            row = _row_mapping(connection.execute(_READ_SQL, params).fetchone())
+            if not row:
+                return None
+            suggestions = [_row_mapping(item) for item in connection.execute(
+                _SUGGESTIONS_SQL, {**params, "library_id": row["library_id"]}).fetchall()]
+        return _info(row, suggestions)
+
+    def verify_context(self, *, album_key: str, actor_account_id: int) -> dict[str, object] | None:
+        """What verifying compares: the album's title, tag year and tracks, and its current band."""
+        params = {"album_key": album_key, "actor_account_id": _positive_id(actor_account_id)}
+        with self._connect(self._database_url) as connection:
+            row = _row_mapping(connection.execute(_CONTEXT_SQL, params).fetchone())
+        if not row:
+            return None
+        current = ({"artist_mbid": str(row["artist_mbid"]), "name": row["artist_name"]}
+                   if row.get("artist_mbid") else None)
+        return {"album": {"title": row["title"], "year": row["year"], "tracks": row["tracks"] or []},
+                "current": current}
+
+    def known_artist(self, artist_mbid: str) -> bool:
+        with self._connect(self._database_url) as connection:
+            return bool(connection.execute(_KNOWN_ARTIST_SQL, {"artist_mbid": artist_mbid}).fetchone())
+
+    def save(self, *, album_key: str, actor_account_id: int, revision: str, verified: dict[str, object] | None,
+             artist: dict[str, object] | None, observed_at: datetime, request_ref: str) -> str:
+        """``verified`` (``verify_reference``'s answer) becomes the album's manual release and identity;
+        None clears both through the unlink service. "saved"; "unchanged" when the album already holds
+        it (nothing is written); "changed" when the album changed since ``revision``; "not_found"."""
+        observed = _aware_utc(observed_at)
+        params = {"album_key": album_key, "actor_account_id": _positive_id(actor_account_id),
+                  "observed_at": observed, "request_ref": request_ref}
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                album = _row_mapping(connection.execute(_LOCK_SQL, params).fetchone())
+                if not album:
+                    return "not_found"
+                # The re-check's writers take this lock too, so neither overtakes the other.
+                connection.execute(_ARTIST_ENRICHMENT_LOCK_SQL, {"local_artist_id": album["local_artist_id"]})
+                state = _row_mapping(connection.execute(_REVISION_SQL, album).fetchone())
+                if verified is not None and _holds(state, verified):
+                    return "unchanged"
+                if _revision(state) != revision:
+                    return "changed"
+                if verified is None:
+                    if not unlink(connection, album["library_id"], album_key, params["actor_account_id"], observed):
+                        return "unchanged"
+                    connection.execute(_AUDIT_SQL, {**params, "reason_code": "musicbrainz_album_info_cleared",
+                                                    "metadata": json.dumps({"album_key": album_key})})
+                    return "saved"
+                _write_choice(connection, album, verified, artist, params)
+        return "saved"
+
+
+def _write_choice(connection, album: Mapping[str, object], verified: dict[str, object],
+                  artist: dict[str, object] | None, params: dict[str, object]) -> None:
+    observed = params["observed_at"]
+    decision, group, release = verified["decision"], verified["release_group"], verified.get("release")
+    first = next(credit for credit in verified["credits"] if credit.get("artist_mbid"))
+    if artist is not None:
+        connection.execute(_INSERT_ARTIST_SQL, {**_projection_params(_artist_projection(artist, required=True)),
+                                                "observed_at": observed})
+    group_mbid = decision["release_group_mbid"]
+    group_row = {**group, "id": group_mbid}
+    connection.execute(_UPSERT_GROUP, _group_params(group_row, observed))
+    connection.execute(_GROUP_CREDIT_SQL, {"mbid": group_mbid, "artist_credit": json.dumps(group.get("artist_credit")
+                                                                                           or [])})
+    if release is not None:
+        release_row = {**release, "id": decision["release_mbid"], "release_group_id": group_mbid}
+        connection.execute(_UPSERT_RELEASE, _release_params(release_row, {group_mbid: group_row}, observed))
+    edition = decision.get("edition") or {}
+    # A tracklist that differs warns and still saves, as a pairing nobody may trust.
+    quality = (edition.get("match_quality") if verified["tracklist"]["agrees"] else "ambiguous") \
+        if decision["state"] == "release" else None
+    original_year, edition_year, edition_kind = album_years(
+        group_row, release, album_title=album["title"], tag_year=album["year"])
+    write = {
+        **params, "library_id": album["library_id"], "state": decision["state"], "artist_mbid": first["artist_mbid"],
+        "release_group_mbid": group_mbid, "release_mbid": decision.get("release_mbid"),
+        "match_quality": quality,
+        "track_pairing": json.dumps(edition.get("track_pairing") or [] if quality == "reordered" else []),
+        "unpaired_release_positions": json.dumps(edition.get("unpaired_release_positions") or []
+                                                 if quality else []),
+        "track_order_cause": edition.get("track_order_cause") if quality == "reordered" else None,
+        "track_order_differs": quality in {"reordered", "ambiguous"},
+        "original_year": original_year, "edition_year": edition_year, "edition_kind": edition_kind,
+        "matcher_version": RELEASE_MATCHER_VERSION,
+        "tag_differs": not (name_keys(album["local_artist_name"]) & name_keys(first.get("artist_name")
+                                                                              or first.get("name"))),
+    }
+    connection.execute(_UPSERT_RELEASE_DECISION_SQL, write)
+    connection.execute(_UPSERT_IDENTITY_SQL, write)
+    end_suggestions_only(connection, album["library_id"], params["album_key"])
+    connection.execute(_DELETE_SUGGESTIONS_SQL, write)
+    connection.execute(_AUDIT_SQL, {**params, "reason_code": "musicbrainz_album_info_saved", "metadata": json.dumps({
+        "album_key": params["album_key"], "release_group_mbid": group_mbid,
+        "release_mbid": decision.get("release_mbid"), "artist_mbid": first["artist_mbid"]})})
+
+
+def _holds(state: Mapping[str, object], verified: dict[str, object]) -> bool:
+    decision = verified["decision"]
+    first = next((credit["artist_mbid"] for credit in verified["credits"] if credit.get("artist_mbid")), None)
+    return (state.get("release_source") == "manual" and state.get("identity_source") == "manual"
+            and str(state.get("release_group_mbid") or "") == decision["release_group_mbid"]
+            and str(state.get("release_mbid") or "") == str(decision.get("release_mbid") or "")
+            and str(state.get("artist_mbid") or "") == str(first or ""))
+
+
+def _revision(state: Mapping[str, object]) -> str:
+    """The album, its tracks' ids and its identity, release, unlink and Discogs rows; never titles,
+    numbers, lengths or file signatures, so a library update of tags never refuses a save."""
+    return hashlib.sha256(str(state.get("facts") or "").encode("utf-8")).hexdigest()[:32]
+
+
+def _info(row: Mapping[str, object], suggestions: list[dict[str, object]]) -> dict[str, object]:
+    def text(value: object) -> str | None:
+        return str(value) if value is not None else None
+
+    return {
+        "album": {"album_key": row["album_key"], "title": row["title"], "artist": row["local_artist_name"]},
+        "identity": {"artist_mbid": text(row["artist_mbid"]), "name": row["artist_name"],
+                     "disambiguation": row["artist_disambiguation"], "decision_source": row["identity_source"]}
+        if row.get("artist_mbid") else None,
+        "release": {"state": row["release_state"], "release_group_mbid": text(row["release_group_mbid"]),
+                    "release_mbid": text(row["release_mbid"]), "title": row["release_title"] or row["group_title"],
+                    "year": row["group_year"], "decision_source": row["release_source"]}
+        if row.get("release_group_mbid") else None,
+        "unlinked": bool(row.get("unlinked")),
+        "discogs_release": {"id": row["discogs_release_id"], "title": row["discogs_title"], "year": row["discogs_year"]}
+        if row.get("discogs_release_id") else None,
+        "suggestions": [{"release_group_mbid": text(item["release_group_mbid"]), "title": item["title"],
+                         "year": item["year"], "title_agrees": item["title_agrees"],
+                         "tracks_agree": item["tracks_agree"], "track_count": item["track_count"]}
+                        for item in suggestions],
+        "revision": _revision(row),
+    }
+
+
+# Every fact a revision covers, read by the album's keys.
+_FACTS_SQL = """
+    concat_ws('|', albums.id,
+      (select string_agg(tracks.id::text, ',' order by tracks.id) from library.local_tracks tracks
+       where tracks.album_id = albums.id),
+      (select row(identities.artist_mbid, identities.decision_source, identities.updated_at)::text
+       from library.local_album_artist_identities identities
+       where identities.library_id = albums.library_id and identities.album_key = albums.album_key),
+      (select row(releases.state, releases.release_group_mbid, releases.release_mbid, releases.decision_source,
+                  releases.updated_at)::text
+       from library.local_album_musicbrainz_releases releases
+       where releases.library_id = albums.library_id and releases.album_key = albums.album_key),
+      (select row(unlinks.unlinked_at)::text from library.local_album_release_unlinks unlinks
+       where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key),
+      (select row(discogs.discogs_release_id, discogs.updated_at)::text
+       from library.local_album_discogs_releases discogs
+       where discogs.library_id = albums.library_id and discogs.album_key = albums.album_key)) as facts
+"""
+
+_READ_SQL = _active_library_cte() + """
+    select albums.library_id, albums.album_key, albums.title, artists.name as local_artist_name,
+           identities.artist_mbid, identities.decision_source as identity_source,
+           remote.canonical_name as artist_name, remote.disambiguation as artist_disambiguation,
+           releases.state as release_state, releases.release_group_mbid, releases.release_mbid,
+           releases.decision_source as release_source, groups.title as group_title,
+           left(groups.first_release_date, 4)::integer as group_year, editions.title as release_title,
+           exists (select 1 from library.local_album_release_unlinks unlinks
+                   where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key) as unlinked,
+           discogs.discogs_release_id, discogs_release.title as discogs_title,
+           discogs_release.release_year as discogs_year,
+""" + _FACTS_SQL + """
+    from active_library
+    join library.local_albums albums
+      on albums.library_id = active_library.library_id and albums.album_key = %(album_key)s
+    left join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
+    left join library.local_album_artist_identities identities
+      on identities.library_id = albums.library_id and identities.album_key = albums.album_key
+    left join integration.musicbrainz_artists remote on remote.mbid = identities.artist_mbid
+    left join library.local_album_musicbrainz_releases releases
+      on releases.library_id = albums.library_id and releases.album_key = albums.album_key
+    left join integration.musicbrainz_release_groups groups on groups.mbid = releases.release_group_mbid
+    left join integration.musicbrainz_releases editions on editions.mbid = releases.release_mbid
+    left join library.local_album_discogs_releases discogs
+      on discogs.library_id = albums.library_id and discogs.album_key = albums.album_key
+    left join integration.discogs_releases discogs_release on discogs_release.id = discogs.discogs_release_id
+""" + ALBUM_REVIEWER_SQL + ";"
+
+_SUGGESTIONS_SQL = """
+    select suggestions.release_group_mbid, groups.title, left(groups.first_release_date, 4)::integer as year,
+           suggestions.title_agrees, suggestions.tracks_agree, suggestions.track_count
+    from library.local_album_musicbrainz_release_suggestions suggestions
+    join integration.musicbrainz_release_groups groups on groups.mbid = suggestions.release_group_mbid
+    where suggestions.library_id = %(library_id)s and suggestions.album_key = %(album_key)s
+    order by suggestions.rank
+    limit """ + str(SUGGESTION_LIMIT) + ";"
+
+_CONTEXT_SQL = _active_library_cte() + """
+    select albums.title, albums.release_year as year, identities.artist_mbid, remote.canonical_name as artist_name,
+           (select jsonb_agg(jsonb_build_object(
+                     'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
+                     'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number)
+                   order by nullif(tracks.disc_number, 0) nulls last, tracks.track_number, tracks.title)
+            from library.local_tracks tracks where tracks.album_id = albums.id) as tracks
+    from active_library
+    join library.local_albums albums
+      on albums.library_id = active_library.library_id and albums.album_key = %(album_key)s
+    left join library.local_album_artist_identities identities
+      on identities.library_id = albums.library_id and identities.album_key = albums.album_key
+    left join integration.musicbrainz_artists remote on remote.mbid = identities.artist_mbid
+""" + ALBUM_REVIEWER_SQL + ";"
+
+_KNOWN_ARTIST_SQL = "select 1 from integration.musicbrainz_artists where mbid = %(artist_mbid)s::uuid;"
+
+_LOCK_SQL = _active_library_cte() + """
+    select albums.id as album_id, albums.library_id, albums.album_key, albums.artist_id as local_artist_id,
+           albums.title, albums.release_year as year, artists.name as local_artist_name
+    from active_library
+    join library.local_albums albums
+      on albums.library_id = active_library.library_id and albums.album_key = %(album_key)s
+    left join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
+""" + ALBUM_REVIEWER_SQL + """
+    for update of albums;
+"""
+
+_REVISION_SQL = """
+    select identities.artist_mbid, identities.decision_source as identity_source,
+           releases.release_group_mbid, releases.release_mbid, releases.decision_source as release_source,
+""" + _FACTS_SQL + """
+    from library.local_albums albums
+    left join library.local_album_artist_identities identities
+      on identities.library_id = albums.library_id and identities.album_key = albums.album_key
+    left join library.local_album_musicbrainz_releases releases
+      on releases.library_id = albums.library_id and releases.album_key = albums.album_key
+    where albums.id = %(album_id)s;
+"""
+
+# A credited artist the catalogue has not seen yet; a stored one is kept as its re-check left it.
+_INSERT_ARTIST_SQL = """
+    insert into integration.musicbrainz_artists (
+      mbid, canonical_name, sort_name, preferred_native_name, artist_kind, disambiguation, discogs_artist_id,
+      area_mbid, area_name, refreshed_at, created_at, updated_at)
+    values (%(artist_mbid)s::uuid, %(canonical_name)s, %(sort_name)s, %(preferred_native_name)s, %(artist_kind)s,
+            %(disambiguation)s, %(discogs_artist_id)s::bigint, %(area_mbid)s::uuid, %(area_name)s,
+            %(observed_at)s, %(observed_at)s, %(observed_at)s)
+    on conflict (mbid) do nothing;
+"""
+
+_GROUP_CREDIT_SQL = """
+    update integration.musicbrainz_release_groups set artist_credit = %(artist_credit)s::jsonb
+    where mbid = %(mbid)s::uuid and artist_credit is distinct from %(artist_credit)s::jsonb;
+"""
+
+_UPSERT_RELEASE_DECISION_SQL = """
+    insert into library.local_album_musicbrainz_releases (
+      library_id, album_key, state, artist_mbid, release_group_mbid, release_mbid, match_quality, track_pairing,
+      unpaired_release_positions, track_order_cause, track_order_differs, original_year, edition_year,
+      edition_kind, decision_source, decided_by_account_id, decided_at, matcher_version, observed_at,
+      created_at, updated_at)
+    values (%(library_id)s, %(album_key)s, %(state)s, %(artist_mbid)s::uuid, %(release_group_mbid)s::uuid,
+            %(release_mbid)s::uuid, %(match_quality)s, %(track_pairing)s::jsonb,
+            %(unpaired_release_positions)s::jsonb, %(track_order_cause)s, %(track_order_differs)s,
+            %(original_year)s, %(edition_year)s, %(edition_kind)s, 'manual', %(actor_account_id)s,
+            %(observed_at)s, %(matcher_version)s, %(observed_at)s, %(observed_at)s, %(observed_at)s)
+    on conflict (library_id, album_key) do update
+    set state = excluded.state, artist_mbid = excluded.artist_mbid, release_group_mbid = excluded.release_group_mbid,
+        release_mbid = excluded.release_mbid, original_release_mbid = null, disc_position = null, diagnostic = null,
+        main_disc_count = null, main_disc_source = null, track_artists = '[]'::jsonb,
+        track_sections = case when library.local_album_musicbrainz_releases.release_mbid = excluded.release_mbid
+                              then library.local_album_musicbrainz_releases.track_sections else '[]'::jsonb end,
+        disc_names = case when library.local_album_musicbrainz_releases.release_mbid = excluded.release_mbid
+                          then library.local_album_musicbrainz_releases.disc_names else '[]'::jsonb end,
+        signals = '{}'::text[], match_quality = excluded.match_quality, track_pairing = excluded.track_pairing,
+        unpaired_release_positions = excluded.unpaired_release_positions,
+        track_order_cause = excluded.track_order_cause, no_matching_edition = false,
+        track_order_differs = excluded.track_order_differs, original_year = excluded.original_year,
+        edition_year = excluded.edition_year, edition_kind = excluded.edition_kind, decision_source = 'manual',
+        decided_by_account_id = excluded.decided_by_account_id, decided_at = excluded.decided_at,
+        matcher_version = excluded.matcher_version, observed_at = excluded.observed_at,
+        updated_at = excluded.updated_at;
+"""
+
+_UPSERT_IDENTITY_SQL = """
+    insert into library.local_album_artist_identities (
+      library_id, album_key, artist_mbid, decision_source, evidence, tag_differs, matcher_version,
+      decided_by_account_id, decided_at, created_at, updated_at)
+    values (%(library_id)s, %(album_key)s, %(artist_mbid)s::uuid, 'manual',
+            jsonb_build_object('method', 'manual_release'), %(tag_differs)s, %(matcher_version)s,
+            %(actor_account_id)s, %(observed_at)s, %(observed_at)s, %(observed_at)s)
+    on conflict (library_id, album_key) do update
+    set artist_mbid = excluded.artist_mbid, decision_source = 'manual', evidence = excluded.evidence,
+        tag_differs = excluded.tag_differs, matcher_version = excluded.matcher_version,
+        decided_by_account_id = excluded.decided_by_account_id, decided_at = excluded.decided_at,
+        updated_at = excluded.updated_at;
+"""
+
+_DELETE_SUGGESTIONS_SQL = """
+    with artists as (
+      delete from library.local_album_artist_suggestions
+      where library_id = %(library_id)s and album_key = %(album_key)s
+    )
+    delete from library.local_album_musicbrainz_release_suggestions
+    where library_id = %(library_id)s and album_key = %(album_key)s;
+"""
+
+_AUDIT_SQL = """
+    insert into app.security_audit_events (
+      actor_account_id, target_account_id, event_category, outcome, reason_code, request_ref, occurred_at, metadata)
+    values (%(actor_account_id)s, %(actor_account_id)s, 'library_metadata_match', 'success', %(reason_code)s,
+            %(request_ref)s, %(observed_at)s, %(metadata)s::jsonb);
+"""

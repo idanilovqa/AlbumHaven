@@ -19,15 +19,16 @@ const { FUNCTIONAL_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
 
 const {
   contractCases,
-  packFunctionalShards,
+  packIncrementally,
+  rebalanceShards,
   summarize,
 } = require('../../scripts/ci/pack-functional-shards.cjs');
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 162],
-  ['cover-providers', 72],
-  ['metadata-mutations', 70],
-  ['playback-utilities', 121],
+  ['gallery-search-visual', 165],
+  ['cover-providers', 73],
+  ['metadata-mutations', 78],
+  ['playback-utilities', 128],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.config.js',
@@ -175,35 +176,42 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract is the measured packer assignment of all 425 cases', () => {
+function packingInputs() {
   const contract = readJson(shardContractPath);
-  const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
-  const weights = readJson(path.join(repoRoot, 'tests', 'ci', 'functional-shard-weights.json'));
+  return {
+    contract,
+    matrix: readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json')),
+    weights: readJson(path.join(repoRoot, 'tests', 'ci', 'functional-shard-weights.json')),
+  };
+}
+
+function shardOfEachCase(shards) {
+  return new Map(shards.flatMap((shard) => shard.invocations.flatMap((invocation) => (
+    invocation.cases.map((ownedCase) => [`${invocation.config}|${ownedCase.test}|${ownedCase.case}`, shard.name])
+  ))));
+}
+
+test('functional shard contract is the stable packer assignment of all 444 cases', () => {
+  const { contract, matrix, weights } = packingInputs();
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
   assert.equal(contract.assignment.item, 'P9-CI-034');
   assert.equal(contract.shards.length, contract.assignment.shardCount);
   // Regenerate with: node scripts/ci/pack-functional-shards.cjs pack
-  assert.deepEqual(contract.shards, packFunctionalShards({
+  assert.equal(packIncrementally({
+    baseShards: contract.shards,
     cases: contractCases(contract),
     matrixRows: matrix,
     weights,
-    shardCount: contract.assignment.shardCount,
     suitePrerequisites: contract.suitePrerequisites,
-  }), 'the checked-in assignment must be the packer output for the checked-in weights');
+  }), contract.shards, 'packing the checked-in assignment again must leave it exactly as it is');
 
-  const summary = summarize(contract, matrix, weights);
-  assert.deepEqual(
-    summary.shards.map((shard) => shard.minutes),
-    [...summary.shards.map((shard) => shard.minutes)].sort((left, right) => right - left),
-    'the longest shard is listed first so it takes a runner slot first',
-  );
   for (const shard of contract.shards) {
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 425);
+  assert.equal(cases.length, 444);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -226,6 +234,58 @@ test('functional shard contract is the measured packer assignment of all 425 cas
   assert.equal(autoplayInvocation.workers, 1);
   assert.equal(autoplayInvocation.cases.length, 1);
   assert.equal(autoplayInvocation.cases[0].suite, 'playback-utilities');
+});
+
+test('removing or adding one functional case moves no other case and keeps every shard name', () => {
+  const { contract, matrix, weights } = packingInputs();
+  const cases = contractCases(contract);
+  const before = shardOfEachCase(contract.shards);
+  const pack = (baseShards, packedCases) => packIncrementally({
+    baseShards, cases: packedCases, matrixRows: matrix, weights, suitePrerequisites: contract.suitePrerequisites,
+  });
+  // One case of every suite, config and setup kind (shared read-only, owned or global mutation,
+  // isolated app process), so each kind of placement unit is removed and added once.
+  const rowOf = (ownedCase) => matrix.find((row) => row.case === ownedCase.case && row.test === ownedCase.test);
+  const samples = [...new Map(cases.map((ownedCase) => {
+    const row = rowOf(ownedCase);
+    return [[ownedCase.suite, ownedCase.config, row.stateMode, row.appProcessScope || ''].join('|'), ownedCase];
+  })).values()];
+  assert.ok(['read-only', 'owned-mutation', 'global-mutation'].every((mode) => (
+    samples.some((ownedCase) => rowOf(ownedCase).stateMode === mode)
+  )));
+  for (const target of samples) {
+    const targetKey = `${target.config}|${target.test}|${target.case}`;
+    const without = pack(contract.shards, cases.filter((ownedCase) => ownedCase !== target));
+    const afterRemoval = shardOfEachCase(without);
+    assert.equal(afterRemoval.has(targetKey), false);
+    const readded = pack(without, cases);
+    const afterAddition = shardOfEachCase(readded);
+    assert.ok(afterAddition.has(targetKey), `${target.case} is placed again`);
+    for (const shards of [without, readded]) {
+      assert.deepEqual(shards.map((shard) => shard.name), contract.shards.map((shard) => shard.name));
+    }
+    for (const [key, shard] of before) {
+      if (key === targetKey) continue;
+      assert.equal(afterRemoval.get(key), shard, `removing ${target.case} moved ${key}`);
+      assert.equal(afterAddition.get(key), shard, `adding ${target.case} moved ${key}`);
+    }
+  }
+});
+
+test('a requested rebalance moves only the cases it reports and lowers the critical path', () => {
+  const { contract, matrix, weights } = packingInputs();
+  const before = summarize(contract, matrix, weights).criticalPathMinutes;
+  const { shards, moved } = rebalanceShards({
+    shards: contract.shards, matrixRows: matrix, weights, maxMoves: 2, suitePrerequisites: contract.suitePrerequisites,
+  });
+  if (!moved.length) {
+    assert.equal(shards, contract.shards);
+    return;
+  }
+  assert.ok(summarize({ ...contract, shards }, matrix, weights).criticalPathMinutes < before);
+  const after = shardOfEachCase(shards);
+  const changed = [...shardOfEachCase(contract.shards)].filter(([key, shard]) => after.get(key) !== shard);
+  assert.deepEqual(changed.map(([key]) => key.split('|').pop()).sort(), [...moved].sort());
 });
 
 validatorTest('every functional case is owned exactly once and every invocation group stays on one shard', () => {
@@ -639,8 +699,8 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
     const playwrightCalls = calls.filter(isTestInvocation);
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
-  const invocationCount = 68;
-  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 70);
+  const invocationCount = 76;
+  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 78);
     // The build, the started image's playback caches and freeze, a restore before every invocation, the started
     // image's restore and its cache check, the final restore, and the verify.
     assert.equal(checkpointCalls.length, invocationCount + 7);
@@ -845,7 +905,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     assert.ok(globalMutations.length <= 1);
     for (const ownedCase of cases) waveByCase.set(ownedCase.case, wave.wave);
   }
-  assert.equal(waveByCase.size, 70);
+  assert.equal(waveByCase.size, 78);
   for (const caseName of [
     'FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards',
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',
@@ -975,7 +1035,7 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 79);
+  assert.equal(sharedReaderNames.length, 81);
   // Loose Tracks cases that need real loose tracks seed the looseTracks scenario on their own app: functional-core
   // has none, so a shared reader would find All Loose Tracks empty (CI #270).
   for (const looseCase of [
@@ -1099,6 +1159,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
     waveInvocations(3).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(),
     [
       'FTC-PLAYER-037 an OGG Vorbis, an Opus and an AAC track each play and seek to the middle in the browser as their own audio',
+      'FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place',
       'FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms missing-album removal',
       'FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search, the Artist Tree and Problematic Files until it is added back',
       'FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal',
@@ -2229,6 +2290,47 @@ validatorTest('a failed case reruns once, traced, from its restored media and im
     assert.equal(byCases(title).length, 1, title);
     assert.ok(byCases(title)[0].args.includes('--retries=0') && !byCases(title)[0].traced, title);
   }
+});
+
+// P9-CI-033 fix d: the worker-account reset is a per-test fixture (baseFixtures.js), so a rerun must hand
+// it what it needs: one worker and the job's environment. Each run here calls the real fixture helper
+// for every case its --grep selects, with that run's --workers and env.
+validatorTest('a declaring case captures and restores its worker-account rows on its rerun too', async () => {
+  const { openWorkerAccountReset } = await import(require('node:url').pathToFileURL(
+    path.join(__dirname, '..', 'e2e', 'helpers', 'workerAccountReset.js'),
+  ).href);
+  const declaring = 'mutates baseline A';
+  const resets = new Map([[declaring, ['app.user_client_layout_preferences']]]);
+  const validator = loadValidator();
+  const resetCalls = [];
+  runImageVariantShard(validator, {
+    playwright(args, options) {
+      const pattern = new RegExp(args[args.indexOf('--grep') + 1]);
+      const workers = Number(args.find((arg) => arg.startsWith('--workers=')).split('=')[1]);
+      const attempt = tracedRerun(options) ? 'rerun' : 'attempt';
+      const run = (mode, tableArgs, input, env) => {
+        resetCalls.push({ attempt, mode, tableArgs, input, python: env.PLAYWRIGHT_PYTHON });
+        return mode === 'capture' ? `capture-${attempt}` : { tables: {} };
+      };
+      for (const title of ['explicit isolated A', 'reads baseline B', declaring].filter((t) => pattern.test(t))) {
+        const reset = openWorkerAccountReset({ title, config: { workers } }, { env: options.env, run, resets });
+        reset?.restore();
+      }
+      if (!pattern.test(declaring) || tracedRerun(options)) return { status: 0, signal: null };
+      fs.mkdirSync(path.dirname(options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE), { recursive: true });
+      fs.writeFileSync(options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE, blobReport([
+        { id: 'a', title: declaring, statuses: ['failed'] },
+      ]));
+      return { status: 1, signal: null };
+    },
+  });
+  // Each call carries the job's environment (its Python, here), as the reset's child needs.
+  const python = 'fixture-python';
+  assert.deepEqual(resetCalls, ['attempt', 'rerun'].flatMap((attempt) => [
+    { attempt, mode: 'capture', tableArgs: ['--table=app.user_client_layout_preferences'], input: undefined, python },
+    // The restore puts back what that attempt's own capture read.
+    { attempt, mode: 'restore', tableArgs: [], input: `capture-${attempt}`, python },
+  ]));
 });
 
 validatorTest('a passing case and a failure without a report never rerun', () => {

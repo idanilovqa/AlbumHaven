@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 
-// Delivery 2 tag warnings (matrix rows approved 2026-11-21/22): Edit Tags against the album's MusicBrainz match.
+// Delivery 2 tag warnings (matrix rows): Edit Tags against the album's MusicBrainz match.
 const root = path.join(__dirname, '..', '..');
 const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
 const TEMPLATE = read('music_app/templates/partials/primary-modals.html');

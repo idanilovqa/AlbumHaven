@@ -74,6 +74,10 @@ export class TrackModal extends BasePage {
     this.lightboxNextButton = page.locator('#image-lightbox-next');
     this.header = this.dialog.locator('.album-details-header');
     this.headerTags = this.header.locator('.album-details-header__tag');
+    this.headerReleaseType = this.header.locator('.album-details-header__release-type');
+    this.headerGenreList = this.header.locator('.album-details-header__genres');
+    // The release pages under the album art (MusicBrainz, Discogs).
+    this.releasePageLinks = this.dialog.locator('.album-details-service-link');
     this.headerActions = this.dialog.locator('.album-details-header__actions .action-button');
     this.missingAlert = this.dialog.locator('[data-on-page-alert="error"]');
     this.removeMissingAlbumButton = this.dialog.locator('[data-remove-missing-album="1"]');

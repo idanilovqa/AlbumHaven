@@ -19,6 +19,7 @@ from urllib.parse import quote, urlencode, urlparse
 import pytest
 
 import music_app
+from config import Config
 from tests.e2e.support import isolatedLibraryApp, isolatedPostgres
 from music_app.services import (
     cover_provider_apple,
@@ -345,7 +346,8 @@ def test_preloaded_fixture_rebases_persisted_track_and_cover_paths(tmp_path):
 
 def _seed_functional_cover_cache(coverless_rows, existing=None, **options):
     """Runs the seed against a recording connection: the inventory read, the cache entries already
-    there (`existing`), then the cover cache rows it upserts."""
+    there (`existing`, each a payload the seed wrote, or `(payload, False)` for one the app wrote), then
+    the cover cache rows it upserts."""
     statements: list[str] = []
     written: dict[str, dict] = {}
 
@@ -367,7 +369,9 @@ def _seed_functional_cover_cache(coverless_rows, existing=None, **options):
         def execute(statement, params=None):
             statements.append(statement)
             if statement.lstrip().startswith("select cache_key"):
-                return Result([(key, (existing or {})[key]) for key in params[0] if key in (existing or {})])
+                entries = {key: value if isinstance(value, tuple) else (value, True)
+                           for key, value in (existing or {}).items()}
+                return Result([(key, *entries[key]) for key in params[0] if key in entries])
             if params:
                 # The upsert's keys, payloads and expiries.
                 keys, payloads, _expiries = params
@@ -380,25 +384,48 @@ def _seed_functional_cover_cache(coverless_rows, existing=None, **options):
     return seeded, statements, written
 
 
-def test_a_start_leaves_fresh_seeded_misses_and_rewrites_stale_or_real_answers():
+def test_a_start_keeps_fresh_entries_and_rewrites_stale_misses_or_misses_for_another_edge(monkeypatch):
+    from music_app.services import cover_refresh_policy
+
+    monkeypatch.setattr(cover_refresh_policy, "AUTOMATIC_COVER_REPAIR_MIN_EDGE", 2000)
+    miss = isolatedLibraryApp.functional_cover_miss
     keys = [f"fixture artist::naturally coverless {index:02d}::::2026" for index in range(1, 13)]
     now = 100_000.0
-    fresh = {key: {"updated_at": now - 60, "missing": True} for key in keys}
+    fresh = {key: miss(now - 60) for key in keys}
     seeded, statements, written = _seed_functional_cover_cache(_BASELINE_COVERLESS_ROWS, existing=fresh, updated_at=now)
     assert len(seeded) == 12 and written == {}
     # A fresh miss keeps its own seed time, which a reset writes back.
     assert set(seeded.values()) == {now - 60}
     assert not any("insert into" in statement for statement in statements)
 
+    # A case's recorded miss (rememberRecentCoverMissesExcept) and any other fresh answer survive a restart,
+    # and are not the seed's for a reset to write back.
+    recorded = {"updated_at": now - 60, "missing": True, "minimum_cover_edge": 1200, "e2e_rescan_scope": True}
     mixed = {
         **fresh,
-        keys[0]: {"updated_at": now - isolatedLibraryApp.FUNCTIONAL_COVER_MISS_FRESH_SECONDS, "missing": True},
-        keys[1]: {"updated_at": now - 60, "missing": True, "candidates": []},
+        keys[0]: miss(now - isolatedLibraryApp.FUNCTIONAL_COVER_MISS_FRESH_SECONDS),
+        keys[1]: {"updated_at": now - 60, "missing": True},
+        keys[3]: {**miss(now - 60), "minimum_cover_edge": 1200},
+        keys[4]: recorded,
+        keys[5]: {"updated_at": now - 60, "missing": True, "candidates": []},
+        # The app's own miss for an album a case added before a restart: the seed's payload, the app's row.
+        keys[6]: (miss(now - 60), False),
     }
     del mixed[keys[2]]
-    _seeded, _statements, written = _seed_functional_cover_cache(_BASELINE_COVERLESS_ROWS, existing=mixed, updated_at=now)
-    assert set(written) == set(keys[:3])
-    assert all(entry == {"updated_at": now, "missing": True} for entry in written.values())
+    seeded, _statements, written = _seed_functional_cover_cache(_BASELINE_COVERLESS_ROWS, existing=mixed, updated_at=now)
+    assert set(written) == {keys[0], keys[1], keys[2], keys[3], keys[6]}
+    assert all(entry == miss(now) for entry in written.values())
+    assert keys[4] not in seeded and keys[5] not in seeded and len(seeded) == 10
+
+
+def test_seeded_misses_stop_the_automatic_cover_pass_at_its_own_edge(monkeypatch):
+    from music_app.services import cover_refresh_policy
+    from music_app.services.cover_refresh_jobs import _recent_miss
+
+    for edge in (1200, 2000):
+        monkeypatch.setattr(cover_refresh_policy, "AUTOMATIC_COVER_REPAIR_MIN_EDGE", edge)
+        _seeded, _statements, written = _seed_functional_cover_cache(_BASELINE_COVERLESS_ROWS, updated_at=1234.5)
+        assert all(_recent_miss(entry, {"cover_selection_origin": None}, 1300.0) for entry in written.values())
 
 
 _BASELINE_COVERLESS_ROWS = [
@@ -423,7 +450,7 @@ def test_functional_core_seeds_only_the_normal_negative_cover_cache():
     assert statements[1].lstrip().startswith("select cache_key")
     assert "insert into library.cover_provider_cache_entries" in statements[2]
     assert len(written) == 12
-    assert all(entry == {"updated_at": 1234.5, "missing": True} for entry in written.values())
+    assert all(entry == isolatedLibraryApp.functional_cover_miss(1234.5) for entry in written.values())
     assert "mastodon::crack the skye fixture 07::::2009" not in written
     assert "mastodon::crack the skye fixture 08::::2009" not in written
 
@@ -1047,6 +1074,58 @@ def test_isolated_environment_uses_inert_filesystem_paths_and_postgres_selectors
     assert isolatedLibraryApp.os.environ["LASTFM_USERNAME"] == ""
     for seam_id in isolatedLibraryApp._REQUIRED_POSTGRES_SEAMS:
         assert isolatedLibraryApp.os.environ[f"ALBUM_HAVEN_PERSISTENCE_{seam_id.upper()}"] == "postgres"
+
+
+def test_isolated_environment_keeps_artist_website_and_genius_discovery_on_the_fixture_host(tmp_path, monkeypatch):
+    # FTC-TAGS-026P: the artist-website step called musicbrainz.org and bing.com directly, so an E2E save
+    # waited up to its 8 s limit on the public internet instead of the provider fixture.
+    _preserve_isolated_environment(monkeypatch)
+    monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)
+    isolatedLibraryApp.configure_isolated_environment(
+        tmp_path, "postgresql://album_haven_app@localhost/album_haven_fake_e2e", 4175,
+    )
+    monkeypatch.setattr(Config, "MUSICBRAINZ_BASE_URL", os.environ["MUSICBRAINZ_BASE_URL"].strip().rstrip("/"))
+    monkeypatch.setattr(Config, "BING_SEARCH_BASE_URL", os.environ["BING_SEARCH_BASE_URL"].strip())
+    monkeypatch.setattr(Config, "DUCKDUCKGO_SEARCH_BASE_URL", os.environ["DUCKDUCKGO_SEARCH_BASE_URL"].strip())
+    requested: list[str] = []
+    matched_artist = {"artists": [{"id": "fixture-artist-id", "name": "Fixture Artist"}]}
+
+    def http_get_json(url, *_args, **_kwargs):
+        requested.append(url)
+        if "/artist/fixture-artist-id" in url:
+            return {"relations": [{"type": "official homepage", "url": {"resource": "https://fixture-artist.example/"}}]}
+        return matched_artist
+
+    def http_get_text(url, *_args, **_kwargs):
+        requested.append(url)
+        return None
+
+    def search(artist):
+        return cover_provider_fallback_web.search_artist_website_candidates(
+            artist, "Fixture Album", None, 2001, "album-haven-test",
+            http_get_text=http_get_text,
+            http_get_json=http_get_json,
+            extract_meta_content=lambda *_args, **_kwargs: "",
+            match_score=lambda *_args, **_kwargs: 0.0,
+            parse_year=lambda _value: None,
+            probe_match_candidates=lambda *_args, **_kwargs: [],
+            log_event=None,
+        )
+
+    search("Fixture Artist")
+    matched_artist = {"artists": []}
+    search("Fixture Artist")
+    cover_provider_fallback_web.discover_genius_album_urls_via_web_search(
+        "Fixture Artist", "Fixture Album", None, 2001, "album-haven-test", http_get_text=http_get_text,
+    )
+
+    assert {urlparse(url).netloc for url in requested} == {"127.0.0.1:4175"}
+    assert {urlparse(url).path for url in requested} == {
+        "/musicbrainz/artist/",
+        "/musicbrainz/artist/fixture-artist-id",
+        "/bing-search",
+        "/duckduckgo-search",
+    }
 
 
 def test_isolated_environment_keeps_seeded_cover_misses_active_for_unrelated_scan_scenarios(
@@ -1773,6 +1852,9 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
         def gate_cover_lookup_gallery(self):
             events.append("provider.gate-cover-lookup-gallery")
 
+        def gate_cover_lookup_cancel(self):
+            events.append("provider.gate-cover-lookup-cancel")
+
         def defer_library_loose_tracks_answers(self):
             events.append("provider.defer-library-loose-tracks-answers")
 
@@ -1903,6 +1985,7 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
             "app.prepare-to-serve",
             "provider.gate-problematic-complete-list",
             "provider.gate-cover-lookup-gallery",
+            "provider.gate-cover-lookup-cancel",
             "provider.defer-library-loose-tracks-answers",
             "server.run",
             "provider.stop",
@@ -2007,6 +2090,9 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
 
         def gate_cover_lookup_gallery(self):
             events.append("provider.gate-cover-lookup-gallery")
+
+        def gate_cover_lookup_cancel(self):
+            events.append("provider.gate-cover-lookup-cancel")
 
         def defer_library_loose_tracks_answers(self):
             events.append("provider.defer-library-loose-tracks-answers")
@@ -2158,6 +2244,7 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
             "app.prepare-to-serve",
             "provider.gate-problematic-complete-list",
             "provider.gate-cover-lookup-gallery",
+            "provider.gate-cover-lookup-cancel",
             "provider.defer-library-loose-tracks-answers",
             "server.run",
             "provider.stop",
@@ -2181,6 +2268,7 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
             "app.prepare-to-serve",
             "provider.gate-problematic-complete-list",
             "provider.gate-cover-lookup-gallery",
+            "provider.gate-cover-lookup-cancel",
             "provider.defer-library-loose-tracks-answers",
             "server.run",
             "provider.stop",
@@ -4927,7 +5015,7 @@ def test_provider_fixture_mode_change_invalidates_the_scenario_cover_cache(tmp_p
         assert statements[2].startswith("select cache_key from library.cover_provider_cache_entries")
         assert statements[3] == isolatedLibraryApp._WRITE_FUNCTIONAL_COVER_MISSES_SQL
         assert statements[4].startswith("select cache_key, payload::text")
-        assert written == [{"seeded::miss::::2026": {"updated_at": 1.5, "missing": True}}]
+        assert written == [{"seeded::miss::::2026": isolatedLibraryApp.functional_cover_miss(1.5)}]
         # A seeded key a case's rescan scope still holds (its row survives the delete) is left alone.
         statements.clear()
         scope_holds_seeded_key["on"] = True
@@ -6408,3 +6496,68 @@ def test_provider_storage_policy_seed_fails_unless_it_resolves_one_album(monkeyp
         isolatedLibraryApp.persist_provider_storage_policy_candidates(
             "postgresql://fixture", 4175, {"cover_id": "c"}, fixture_profile="functional-core",
         )
+
+
+def test_provider_fixture_answers_a_pasted_musicbrainz_info_release_or_group_as_the_real_client_reads_it(
+    tmp_path,
+):
+    """MusicBrainz Info's verify, through the real client, against the fake provider: a pasted release
+    or its group resolves to the fixture release credited to another artist, and its tracks fit the
+    album the FTC-MBID-009 seed gives the same tracks; an unknown id is not found."""
+    from music_app.services.musicbrainz_album_info import verify_reference
+    from music_app.services.musicbrainz_client import MusicBrainzClient
+
+    cover_path = tmp_path / "fixture.jpg"
+    cover_path.write_bytes(b"fixture-image")
+    service = isolatedLibraryApp.ProviderFixtureService(
+        0, [{"cover_id": "fixture", "staged_path": str(cover_path), "other_art_staged_path": str(cover_path),
+             "artist": "Fixture Artist",
+             "album": "Fixture Album", "year": 2024, "width": 1200, "height": 1200}],
+        itunes_search_delay_seconds=0,
+    )
+    service.start()
+    try:
+        port = service._server.server_address[1]
+
+        def loopback_get_json(url, _user_agent):
+            # The client's own parsing over this test's fixture-owned loopback server (urlopen is blocked).
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                connection.request("GET", urlparse(url)._replace(scheme="", netloc="").geturl())
+                response = connection.getresponse()
+                body = response.read()
+            finally:
+                connection.close()
+            if response.status != 200:
+                return None, {"status": f"http_{response.status}", "http_status": response.status}
+            return json.loads(body), {"status": "ok", "http_status": 200}
+
+        client = MusicBrainzClient(base_url=f"http://127.0.0.1:{port}/musicbrainz", user_agent="Album Haven E2E test",
+                                   get_json=loopback_get_json)
+        album = {"title": isolatedLibraryApp.MUSICBRAINZ_INFO_TITLE, "year": 1998, "tracks": [
+            {"title": title, "duration_seconds": seconds, "disc_number": 1, "track_number": number}
+            for number, (title, seconds) in enumerate(isolatedLibraryApp.MUSICBRAINZ_INFO_TRACKS, start=1)]}
+
+        for pasted, entity in ((isolatedLibraryApp.MUSICBRAINZ_INFO_RELEASE_MBID, "release"),
+                               (isolatedLibraryApp.MUSICBRAINZ_INFO_GROUP_MBID, "release_group")):
+            answer = verify_reference(pasted, client=client, album=album)
+            assert (answer["status"], answer["entity"], answer["title"], answer["year"]) == (
+                "ok", entity, isolatedLibraryApp.MUSICBRAINZ_INFO_TITLE, 1998)
+            assert [(credit["artist_mbid"], credit["artist_name"]) for credit in answer["credits"]] == [
+                (isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST_MBID, isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST)]
+            count = len(isolatedLibraryApp.MUSICBRAINZ_INFO_TRACKS)
+            assert answer["tracklist"] == {"local_count": count, "remote_count": count, "agrees": True}
+            assert (answer["decision"]["state"], answer["decision"]["release_group_mbid"],
+                    answer["decision"]["release_mbid"]) == (
+                "release", isolatedLibraryApp.MUSICBRAINZ_INFO_GROUP_MBID,
+                isolatedLibraryApp.MUSICBRAINZ_INFO_RELEASE_MBID)
+
+        # Saving files the album under that band, looked up when the library has not stored it yet.
+        found = client.lookup_artist(isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST_MBID)
+        assert (found["classification"], found["artist"]["mbid"], found["artist"]["canonical_name"]) == (
+            "matched", isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST_MBID, isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST)
+
+        unknown = "0e2e0001-0000-4000-8000-0000000009ff"
+        assert verify_reference(unknown, client=client, album=album) == {"status": "not_found"}
+    finally:
+        service.stop()

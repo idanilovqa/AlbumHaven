@@ -18,6 +18,7 @@ from collections.abc import Callable
 
 from config import Config
 from music_app.services.cover_provider_discogs import discogs_auth_headers
+from music_app.services.discogs_profile_country import profile_origin_country
 
 JsonDict = dict[str, object]
 # ``get_json(path, params) -> dict | None``; None is a provider failure (rate limit,
@@ -166,6 +167,8 @@ class DiscogsMetadataClient:
             "real_name": str(payload.get("realname") or "").strip() or None,
             "name_variations": [str(name).strip() for name in payload.get("namevariations") or [] if str(name).strip()],
             "aliases": _credits(payload.get("aliases")),
+            # The one country of origin its profile clearly states, else None.
+            "country": profile_origin_country(payload.get("profile")),
         }}
 
     def artist_releases(self, artist_id: int, *, max_pages: int = 2, per_page: int = 100) -> JsonDict:

@@ -435,6 +435,54 @@ test('a non-Latin title shows its Latin form after a dot on the same line, dimme
   }
 });
 
+test('on a phone a Latin form takes its own line in parentheses and the credit a third line, in ink with a dim "feat."', async ({ page }) => {
+  await mountAlbumDetailsComponents(page);
+  await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/mobile-layout.css') });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#table-host').evaluate((host) => {
+    host.innerHTML = buildAlbumTrackTableHtml({
+      groups: [{ discNumber: 1, tracks: [
+        { path: 'one.flac', title: '夜明けの歌', titleTransliteration: 'Yoake no uta', secondaryArtist: 'Aster Lane, feat. Mira Vale', trackNumber: 1, duration: '3:20' },
+        { path: 'two.flac', title: 'Kiss', secondaryArtist: 'feat. Kim', trackNumber: 2, duration: '2:11' },
+        { path: 'three.flac', title: '雲の上', titleTransliteration: 'Kumo no ue', trackNumber: 3, duration: '4:02' },
+        // The server's own joins: " / feat." after the other credits, and a MusicBrainz "A feat. B".
+        { path: 'four.flac', title: 'Glow', secondaryArtist: 'Aster Lane / feat. Juniper Coast', trackNumber: 4, duration: '3:00' },
+        { path: 'five.flac', title: 'Ember', secondaryArtist: 'Orion Field feat. Kim', trackNumber: 5, duration: '3:00' },
+        { path: 'six.flac', title: 'Defeat. Again', secondaryArtist: 'Defeat. Kim', trackNumber: 6, duration: '3:00' },
+      ] }],
+      totalLength: '9m 33s',
+    });
+  });
+  const row = page.locator('[data-track-row-path="one.flac"]');
+  const title = row.locator('.album-track-table__title');
+  const latin = title.locator('.album-track-table__transliteration');
+  const credit = title.locator('.album-track-table__secondary');
+  await expect(latin).toBeVisible();
+  await expect(latin.locator('[aria-hidden="true"]')).toBeHidden();
+  expect(await latin.evaluate((node) => [getComputedStyle(node, '::before').content, getComputedStyle(node, '::after').content]))
+    .toEqual(['"("', '")"']);
+  await expect(credit).toHaveText('Aster Lane, feat. Mira Vale');
+  await expect(credit).toHaveCSS('color', 'rgb(243, 246, 250)');
+  await expect(credit).toHaveCSS('font-weight', '650');
+  const feat = credit.locator('.album-track-table__credit-feat');
+  await expect(feat).toHaveText('feat.');
+  await expect(feat).toHaveCSS('color', 'rgb(154, 169, 188)');
+  // Three lines, top to bottom, all inside the row.
+  const titleLine = await title.evaluate((node) => { const range = document.createRange(); range.setStart(node.firstChild, 0); range.setEnd(node.firstChild, node.firstChild.length); return range.getBoundingClientRect(); });
+  const [latinBox, creditBox, rowBox] = await Promise.all([latin.boundingBox(), credit.boundingBox(), row.boundingBox()]);
+  expect(latinBox.y).toBeGreaterThanOrEqual(titleLine.bottom - 1);
+  expect(creditBox.y).toBeGreaterThanOrEqual(latinBox.y + latinBox.height - 1);
+  expect(creditBox.y + creditBox.height).toBeLessThanOrEqual(rowBox.y + rowBox.height);
+  // A Latin form alone makes two lines; a credit alone keeps the compact row (INT-036).
+  const [three, two] = await Promise.all(['three.flac', 'two.flac'].map((name) => page.locator(`[data-track-row-path="${name}"]`).boundingBox()));
+  expect(three.height).toBeGreaterThan(two.height);
+  await expect(page.locator('[data-track-row-path="two.flac"] .album-track-table__credit-feat')).toHaveText('feat.');
+  for (const name of ['four.flac', 'five.flac']) {
+    await expect(page.locator(`[data-track-row-path="${name}"] .album-track-table__credit-feat`)).toHaveText('feat.');
+  }
+  await expect(page.locator('[data-track-row-path="six.flac"] .album-track-table__credit-feat')).toHaveCount(0);
+});
+
 test('search-match hover retains its accent treatment through the table cascade', async ({ page }) => {
   await mountAlbumDetailsComponents(page);
   const row = page.locator('[data-track-row-path="two.flac"]');

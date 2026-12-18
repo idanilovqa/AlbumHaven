@@ -156,6 +156,8 @@ function openPage({ paused = true, android = false, adopted = '', streamFails = 
       mode: engine.mode,
       generation: streaming.generation,
     }),
+    // The restored song has opened once its start ran.
+    browserStreamingOpened: () => starts > 0,
     async startBrowserStreamingTrack(track, options) {
       starts += 1;
       await Promise.resolve();

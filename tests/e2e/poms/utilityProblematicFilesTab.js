@@ -96,6 +96,9 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.musicBrainzIdentityRows = this.musicBrainzIdentityTable.locator('.compact-data-table-row');
     this.musicBrainzAssignedToast = page.locator('#toast-layer .toast').filter({ hasText: 'MBID assigned.' });
     this.musicBrainzKeptToast = page.locator('#toast-layer .toast').filter({ hasText: 'Current MBID kept.' });
+    // "MusicBrainz: artist undecided" files one album under the chosen artist.
+    this.musicBrainzAssignAlbumArtistButton = this.mainBody.detail.getByRole('button', { name: 'Assign artist', exact: true });
+    this.musicBrainzAlbumArtistAssignedToast = page.locator('#toast-layer .toast').filter({ hasText: 'Artist assigned.' });
     this.duplicateCopies = page.locator('.duplicate-copy-review__copy');
     this.deleteDuplicateCopyDialog = page.getByRole('dialog', { name: 'Delete duplicate copy?' });
     this.deleteDuplicateCopyConfirmButton = this.deleteDuplicateCopyDialog.getByRole('button', { name: 'Delete copy' });

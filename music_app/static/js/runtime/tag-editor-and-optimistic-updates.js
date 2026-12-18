@@ -2687,7 +2687,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     alternativeTitles: album.musicbrainz_release?.alternative_titles,
     year: albumShownYear(album),
     releaseType: albumDetailsReleaseType(album),
-    genre: album.musicbrainz_genre,
+    genres: album.musicbrainz_genres,
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
     tags: [versionTabs ? '' : album.edition || '', missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
@@ -3112,9 +3112,7 @@ function renderTrackModalRelease(album) {
       const capabilities = typeof window === 'undefined' ? null : window.AlbumHavenCapabilities;
       els.duplicateWarning.hidden = false;
       // Each copy's folder opens from its own tab (owner, 2026-12-07); the alert only names the problem.
-      els.duplicateWarning.innerHTML = buildOnPageAlertHtml({
-        severity: 'warning', title: 'Duplicate album files', message: 'Album seems to have duplicate files:',
-      });
+      els.duplicateWarning.innerHTML = buildDuplicateCopyAlertsHtml(duplicateSources);
       els.duplicateTabs.hidden = false;
       els.duplicateTabs.innerHTML = buildDuplicateCopyTabsHtml(duplicateSources, {
         activeIndex: duplicateSourceIndex,
@@ -3129,7 +3127,7 @@ function renderTrackModalRelease(album) {
     }
   }
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(album);
-  // Duplicate copies show as the alert and copy tabs only; their review table lives in Problematic Files (owner 2026-12-13).
+  // Duplicate copies show as the alert and copy tabs only; their review table lives in Problematic Files.
   els.list.innerHTML = albumMissing ? '' : buildTrackListHtml(tracks, album, totalLength);
   if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(els.list);
   if (!albumMissing && typeof requestSearchHighlights === 'function') {
@@ -3363,7 +3361,7 @@ function placeLeftoverSets(groups, trackRowByPath) {
 }
 
 // The matched release's CD names, as the server marks each row (release_disc, disc_name): a CD's
-// name, never a sub-section (owner). A disc whose songs sit on one release CD takes that CD's name
+// name, never a sub-section. A disc whose songs sit on one release CD takes that CD's name
 // (a tag's own disc subtitle wins); one folder holding several release CDs is shown as those CDs.
 function nameReleaseDiscs(groups, trackRowByPath) {
   const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
@@ -3461,9 +3459,14 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         originalDuration: duration,
         trackNumber: trackValue,
         secondaryArtist,
+        // The line's names, each linked to its gallery, while the line is the server's (not a corrected artist).
+        secondaryCredit: trackRow && secondaryArtist === String(trackRow.secondary_artist || '').trim() ? trackRow.secondary_credit || null : null,
         // The tag title's Latin form (S7); none beside a corrected title it was not made for.
+        // Not when Settings excludes its language (D2 row 21).
         titleTransliteration: displayTitle === String(trackRow?.title || '').trim()
+          && (typeof latinFormShown !== 'function' || latinFormShown(trackRow?.title_transliteration_language))
           ? String(trackRow?.title_transliteration || '').trim() : '',
+        titleTransliterationLanguage: String(trackRow?.title_transliteration_language || ''),
         // The matched release's sub-section heading (S8); never a tag.
         section: String(trackRow?.section || '').trim(),
         isCurrent: Boolean(isCurrentTrack),

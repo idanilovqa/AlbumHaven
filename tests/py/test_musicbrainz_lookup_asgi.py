@@ -1,4 +1,4 @@
-"""Routes for the owner's manual MusicBrainz lookups (Delivery 2, S5)."""
+"""Routes for the library owner's manual MusicBrainz lookups (Delivery 2, S5)."""
 from __future__ import annotations
 
 import json
@@ -132,7 +132,7 @@ def test_the_queue_batches_and_one_batch_return_only_their_safe_fields():
     assert listed["batches"] == [BATCH]
     assert batch == {"batch": {**BATCH, "items": [ITEM]}}
     assert target == {"target": {"album_key": "k1", "local_artist_id": 41, "artist_name": "Drift Theatre",
-                                 "artist_has_mbid": True, "album_has_mbid": False}}
+                                 "artist_has_mbid": True, "album_has_mbid": False, "identity_editable": False}}
     serialized = json.dumps([listed, batch, target])
     for forbidden in ("library_id", "job_id", "requested_by_account_id"):
         assert forbidden not in serialized
@@ -184,3 +184,45 @@ def test_musicbrainz_sync_starts_the_queued_lookups_before_queueing_the_library(
     assert service.enqueue_eligible_artists(reason="library_menu_sync") == {"enqueued_count": 3}
     assert calls == [("start_queued", {"observed_at": now, "due_only": False}),
                      ("enqueue_eligible_artists", {"reason": "library_menu_sync", "observed_at": now})]
+
+
+def test_the_target_says_whether_musicbrainz_info_may_edit_the_album():
+    reviewer = actor_with("catalogue.enrichment.request", "library.problems.read", "library.metadata_matches.review")
+    status, payload = request(app_for(reviewer, Service()), "GET", "/api/musicbrainz/lookups/target?album_key=k1")
+    assert status == 200 and payload["target"]["identity_editable"] is True
+
+
+def test_without_the_enrichment_service_the_look_up_tab_reads_the_stored_queue_and_cannot_queue(monkeypatch):
+    # The tab showed only an error: with enrichment not running, every read answered 503. Its reads come from the
+    # stored queue (nothing waiting, no batches) and a waiting lookup can be removed; a new lookup, which nothing
+    # would run, is unavailable, and the list says so, so no menu offers one.
+    from music_app.routes import musicbrainz_enrichment_asgi
+
+    class StoredQueue:
+        def __init__(self, config):
+            self.config = config
+
+        def list_lookups(self):
+            return {"queued": [], "queue_starts_at": None, "batches": []}
+
+        def get_batch(self, *, batch_id):
+            return None
+
+        def target_status(self, *, album_key):
+            return {"album_key": album_key, "artist_has_mbid": False, "album_has_mbid": False}
+
+        def remove_queued(self, *, request_id):
+            return request_id == 3
+
+    monkeypatch.setattr(musicbrainz_enrichment_asgi, "MusicBrainzLookupQueuePostgresRepository", StoredQueue)
+    app = app_for(owner(), None)
+
+    assert request(app, "GET", "/api/musicbrainz/lookups") == (
+        200, {"queued": [], "queue_starts_at": None, "batches": [], "queue_available": False,
+              "write_run": None, "matcher_notice": None})
+    assert request(app, "GET", "/api/musicbrainz/lookups/batches/5")[0] == 404
+    assert request(app, "GET", "/api/musicbrainz/lookups/target?album_key=k1")[0] == 200
+    assert request(app, "DELETE", "/api/musicbrainz/lookups/3")[0] == 200
+    assert request(app, "POST", "/api/musicbrainz/lookups/batches/5/dismiss", json_body={})[0] == 503
+    assert request(app, "POST", "/api/musicbrainz/lookups",
+                   json_body={"target_kind": "album", "mode": "queue", "album_key": "k1"})[0] == 503

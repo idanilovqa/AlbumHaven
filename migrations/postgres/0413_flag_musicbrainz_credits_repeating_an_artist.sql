@@ -1,9 +1,9 @@
 -- depends on: 0399_store_musicbrainz_collaborations.sql
--- MusicBrainz Delivery 2 (owner, 2026-12-15). A release credit that names one artist twice ("A > A",
+-- MusicBrainz Delivery 2. A release credit that names one artist twice ("A > A",
 -- the same artist on both parts) is malformed source data: every credit reader takes it collapsed, and the
 -- corrections refresh flags its album "MBID: Remote info update needed" with its own reason. The same check also
 -- allows a suite's parts numbered bare ("(1)", "(2)"). 0410, 0413 and 0415 may apply in any order, so each sets
--- the same ten reasons (owner, 2026-12-15: every reason keeps its own row). Besides the
+-- the same ten reasons, every reason in its own row. Besides the
 -- reason, insert-only refresh marks: each album whose decided release has such a credit, on the release or
 -- on a track, is compared again (0407 marks only albums that already have an artist row). No flag or
 -- stored row is written here.
@@ -35,7 +35,7 @@ where exists (
     where part ->> 'artist_mbid' is not null
     group by medium.position, track.position, lower(part ->> 'artist_mbid') having count(*) > 1);
 
--- A named part ("Part 2") is never turned into MusicBrainz's bare "(2)" (owner, 2026-12-15): the albums with
+-- A named part ("Part 2") is never turned into MusicBrainz's bare "(2)": the albums with
 -- such a stored title row are compared again, and the refresh withdraws it.
 insert into library.musicbrainz_correction_refresh_marks (album_id)
 select albums.id

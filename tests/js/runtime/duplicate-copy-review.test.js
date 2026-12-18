@@ -476,6 +476,68 @@ test('authorized Delete previews, confirms exact whole folder, removes, and refr
   assert.equal(detailRenders, 2);
 });
 
+function loadExtraFilesRemoval(answer) {
+  const requests = [];
+  const forms = [];
+  const confirmations = [];
+  const c = {
+    console, URL, state: { view: {}, utility: { problematicFiles: [{ key: 'album:key' }] } },
+    showToast: () => {},
+    buildApiUrl: () => '/view-data',
+    fetchAndRender: async () => {},
+    loadProblematicFiles: async () => {},
+    buildUtilityCompactTable: options => `<table>${options.rows.map(row => `<tr><td>${row.cells.file}</td></tr>`).join('')}</table>`,
+    escapeHtml: value => String(value),
+    showAppFormDialog: async options => { forms.push(options); return answer; },
+    showAppConfirmDialog: async options => { confirmations.push(options); return true; },
+    fetch: async (url, options = {}) => {
+      requests.push([url, options]);
+      if (requests.length === 1) return { ok: true, json: async () => ({ ok: true, preview: {
+        folder_name: '2007 - Second copy', indexed_audio_file_count: 3, folder_audio_file_count: 3,
+        folder_other_file_count: 0, surviving_copy_count: 1, confirmation_ref: 'dcc1.7.confirm',
+        extra_files: ['03 - Bonus Song.flac'], extra_target_folder: '2007 - First copy',
+      } }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: { retired_file_count: 3 } }) };
+    },
+  };
+  c.window = c;
+  vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
+    { filename: 'utility-loaders-and-cover-lookup.js' });
+  return { c, requests, forms, confirmations };
+}
+
+test('a copy holding a song the other lacks asks to copy it to the remaining folder, and Yes sends it', async () => {
+  const { c, requests, forms, confirmations } = loadExtraFilesRemoval(true);
+
+  assert.equal(await c.performDuplicateCopyRemoval({ key: 'album:key' }, { copy_number: 2, copy_ref: 'dcr1.7.copy' }), true);
+
+  // The shared dialog, the file listed, Yes or No.
+  assert.equal(forms.length, 1);
+  assert.equal(forms[0].title, 'Copy the extra file to the remaining folder?');
+  assert.equal(forms[0].description, 'The remaining copy is in "2007 - First copy".');
+  assert.match(forms[0].contentHtml, /03 - Bonus Song\.flac/);
+  assert.equal(forms[0].submitLabel, 'Yes');
+  assert.equal(forms[0].cancelLabel, 'No');
+  assert.equal(confirmations[0].message,
+    'Delete the folder "2007 - Second copy" with its 3 audio files? This cannot be undone; 1 other copy remains. '
+    + '1 extra music file is copied to "2007 - First copy" first.');
+  assert.deepEqual(JSON.parse(requests[1][1].body), {
+    album_key: 'album:key', copy_ref: 'dcr1.7.copy', confirmation_ref: 'dcc1.7.confirm', confirmed: true,
+    copy_extra_files: true,
+  });
+});
+
+test('No to copying the extra file still asks to delete, and deletes without copying', async () => {
+  const { c, requests, confirmations } = loadExtraFilesRemoval(null);
+
+  await c.performDuplicateCopyRemoval({ key: 'album:key' }, { copy_number: 2, copy_ref: 'dcr1.7.copy' });
+
+  assert.equal(confirmations[0].message,
+    'Delete the folder "2007 - Second copy" with its 3 audio files? This cannot be undone; 1 other copy remains.');
+  assert.equal(JSON.parse(requests[1][1].body).copy_extra_files, false);
+});
+
 test('the Delete dialog never says "0 other files" for a folder that holds only audio', async () => {
   const confirmations = [];
   const c = {

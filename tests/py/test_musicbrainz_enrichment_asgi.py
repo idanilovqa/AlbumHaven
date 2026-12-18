@@ -700,8 +700,8 @@ def test_owner_shell_status_and_artist_status_together_enable_gallery_warnings(o
 def test_everyone_who_browses_reads_the_romanized_artist_names(monkeypatch):
     """J3: romanized names show for every viewer of the tree and gallery."""
     class Names:
-        def list_romanized_artist_names(self):
-            return {"星門": "Seimon", "早見 航": "Jon Hayami"}
+        def list_romanized_artist_forms(self):
+            return {"names": {"星門": "Seimon", "早見 航": "Jon Hayami"}, "languages": {"星門": "jpn", "早見 航": "jpn"}}
 
     monkeypatch.setattr(route_api(), "MusicBrainzEnrichmentPostgresRepository", lambda config: Names())
     assert private_action_for_route("GET", "/api/musicbrainz/artists/romanized-names") == "library.browse.read"
@@ -709,7 +709,8 @@ def test_everyone_who_browses_reads_the_romanized_artist_names(monkeypatch):
 
     status, payload = request(app_for(actor_with("library.browse.read", owner=False), None),
                               "GET", "/api/musicbrainz/artists/romanized-names")
-    assert (status, payload) == (200, {"names": {"星門": "Seimon", "早見 航": "Jon Hayami"}})
+    assert (status, payload) == (200, {"names": {"星門": "Seimon", "早見 航": "Jon Hayami"},
+                                       "languages": {"星門": "jpn", "早見 航": "jpn"}})
 
 
 def test_split_same_name_qualifiers_ride_along_only_when_a_name_is_split(monkeypatch):
@@ -718,8 +719,8 @@ def test_split_same_name_qualifiers_ride_along_only_when_a_name_is_split(monkeyp
         def __init__(self, qualifiers):
             self.qualifiers = qualifiers
 
-        def list_romanized_artist_names(self):
-            return {"星門": "Seimon"}
+        def list_romanized_artist_forms(self):
+            return {"names": {"星門": "Seimon"}}
 
         def list_split_artist_qualifiers(self):
             return self.qualifiers
@@ -765,7 +766,7 @@ def test_the_split_qualifiers_are_read_from_the_narrow_split_groups_for_per_albu
 
 def test_romanized_artist_names_fail_safely_to_none(monkeypatch):
     class Broken:
-        def list_romanized_artist_names(self):
+        def list_romanized_artist_forms(self):
             raise RuntimeError("database unavailable")
 
     monkeypatch.setattr(route_api(), "MusicBrainzEnrichmentPostgresRepository", lambda config: Broken())

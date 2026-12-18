@@ -154,4 +154,5 @@ class AlbumDiscogsLookupProcessor:
         again = sum(bool(album.get("known_release_id")) for album in albums)
         logging.getLogger(__name__).info("Discogs album lookups: %d asked (%d found releases fetched again), "
                                          "%d found (job %d).", len(albums), again, found, job_id)
-        return {"processed": True, "state": "succeeded", "job_id": job_id, "asked": len(albums), "found": found}
+        return {"processed": True, "state": "succeeded", "job_id": job_id, "asked": len(albums), "found": found,
+                "local_artist_id": job.get("local_artist_id")}

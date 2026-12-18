@@ -1,4 +1,4 @@
-"""The owner's MusicBrainz album labels in Problematic Files, stored in the persisted index (migration 0393).
+"""The library owner's MusicBrainz album labels in Problematic Files, stored in the persisted index (migration 0393).
 
 "MusicBrainz has no info" (an automatic album flag), "MBID: Extra local tracks" (a leftover song set MusicBrainz
 has on no release), "Data Correction Needed" (an album in the stored "needed" correction group) and "MusicBrainz:
@@ -26,8 +26,10 @@ from music_app.services.musicbrainz_enrichment_postgres import (
 REMOTE_INFO_LABEL = "MBID: Remote info update needed"
 # The release matcher keeps the best-fit release, but the files both lack some of its tracks and hold others.
 NO_MATCHING_EDITION_LABEL = "MBID: No matching edition"
+# The release matcher decided an edition the files hold only part of, in order (a partial copy).
+PARTIAL_ALBUM_LABEL = "MBID: Local album holds fewer tracks than every MusicBrainz edition"
 LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
-                    NO_MATCHING_EDITION_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL})
+                    NO_MATCHING_EDITION_LABEL, PARTIAL_ALBUM_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths",
@@ -82,8 +84,8 @@ _REMOTE_LENGTH_ROWS_SQL = """
 # for every other reason (MusicBrainz's own data needs the update: missing track lengths, and the Edits Queue's
 # credit naming one artist twice or suite parts numbered in another style).
 _LABEL_REASONS = ", ".join(f"'{reason}'" for reason in (
-    "missing_from_musicbrainz", "musicbrainz_no_matching_edition", "musicbrainz_track_length_missing",
-    "credit_repeats_artist", "part_number_style"))
+    "missing_from_musicbrainz", "musicbrainz_no_matching_edition", "musicbrainz_incomplete",
+    "musicbrainz_track_length_missing", "credit_repeats_artist", "part_number_style"))
 
 # A split name's album left undecided with some evidence (0259's suggestions), by key: its tracks and candidates,
 # or null for an album with none, an artist no longer split, or an artist chosen (0177). 0425 and 0424 mark it.
@@ -113,9 +115,11 @@ _ALBUM_LABELS_ROW_SQL = f"""
              select found.label from (
                select case flags.reason when 'missing_from_musicbrainz' then %(no_info)s::text
                         when 'musicbrainz_no_matching_edition' then %(edition)s::text
+                        when 'musicbrainz_incomplete' then %(partial)s::text
                         else %(remote)s::text end as label,
                       case flags.reason when 'missing_from_musicbrainz' then 0
-                        when 'musicbrainz_no_matching_edition' then 1 else 2 end as position
+                        when 'musicbrainz_no_matching_edition' then 1
+                        when 'musicbrainz_incomplete' then 1 else 2 end as position
                from library.musicbrainz_contribution_flags flags
                where flags.library_id = albums.library_id and flags.album_key = albums.album_key
                  and flags.target_kind = 'album' and flags.source = 'automatic'
@@ -156,19 +160,19 @@ LABELLED_ALBUM_IDS_SQL = f"""
       or exists (select 1 from library.local_album_artist_suggestions suggestions
                  where suggestions.library_id = albums.library_id and suggestions.album_key = albums.album_key))
 """
-# The owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
+# The library owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
 # the stored totals, one row per group (0260).
 CORRECTION_ALBUM_COUNT_SQL = f"""(
     select coalesce(sum(counts.album_count), 0)::integer from library.musicbrainz_correction_group_counts counts
     where counts.library_id = ({{library}}) and counts.section = '{NEEDED_SECTION}')"""
-# Only the owner's pages list the items a label alone lists.
+# Only the library owner's pages list the items a label alone lists.
 PAGE_OWNER_FILTER = f"""
           and (%(musicbrainz_owner)s or items.item ->> 'entity_kind' is distinct from '{ALBUM_ENTITY_KIND}')"""
 
 
 # The parameters ``album_labels_column`` reads with.
 LABEL_PARAMETERS = {"no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL,
-                    "remote": REMOTE_INFO_LABEL, "edition": NO_MATCHING_EDITION_LABEL,
+                    "remote": REMOTE_INFO_LABEL, "edition": NO_MATCHING_EDITION_LABEL, "partial": PARTIAL_ALBUM_LABEL,
                     "undecided": MUSICBRAINZ_ARTIST_UNDECIDED_LABEL}
 
 

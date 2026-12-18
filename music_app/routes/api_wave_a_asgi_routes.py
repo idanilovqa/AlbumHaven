@@ -79,6 +79,7 @@ from music_app.services.metadata import build_text_repairs_for_entry, normalize_
 from music_app.services.stray_fold_decision import decide_committed_folds, decide_stray_folds_for_save
 from music_app.services.tag_editor_folder import load_tag_editor_folder_files
 from music_app.services.move_executor import AlbumMoveError, execute_album_move
+from music_app.services.album_folder_combine import AlbumCombineConflict, album_combine_service
 from music_app.services.duplicate_copy_removal import (
     DuplicateCopyRemovalCleanupPending,
     DuplicateCopyRemovalConflict,
@@ -2082,8 +2083,11 @@ async def utilities_remove_duplicate_copy(request: Request) -> JSONResponse:
         or not 1 <= len(values["copy_ref"]) <= 128
         or not isinstance(values["confirmation_ref"], str)
         or not 1 <= len(values["confirmation_ref"]) <= 128
+        or not isinstance(payload.get("copy_extra_files", False), bool)
     ):
         return _json_response(_invalid_payload_response("Invalid duplicate-copy removal request"))
+    # Yes to "Copy the extra file to the remaining folder?": the copy's own songs move to the kept copy.
+    values["copy_extra_files"] = payload.get("copy_extra_files", False)
     try:
         removal = DuplicateCopyRemovalService({
             **_app_config(request),
@@ -2118,6 +2122,37 @@ async def utilities_remove_duplicate_copy(request: Request) -> JSONResponse:
         {"ok": True, "result": result},
         headers={"Cache-Control": "private, no-store"},
     )
+
+
+@router.post("/utilities/problematic-files/album-combine")
+async def utilities_combine_album_folders(request: Request) -> JSONResponse:
+    """Combine: the album's other folders' music files move into the kept folder."""
+    # Moving music (capability.move) is not available yet, so Combine
+    # asks what deleting a copy asks, plus Edit Tags for the renames.
+    await require_action("library.inventory.manage", refresh_actor=True)(request)
+    await require_action("library.files.edit_tags")(request)
+    payload = await _json_payload(request)
+    if payload is None or payload.get("confirmed") is not True:
+        return _json_response(_invalid_payload_response("Combine was not confirmed"))
+    album_key, keep_ref = payload.get("album_key"), payload.get("keep_ref")
+    if (not isinstance(album_key, str) or not 1 <= len(album_key) <= 2048
+            or not isinstance(keep_ref, str) or not 1 <= len(keep_ref) <= 128):
+        return _json_response(_invalid_payload_response("Invalid combine request"))
+    config = _app_config(request)
+    try:
+        # Built in the worker thread too: it reads the library roots.
+        result = await run_in_threadpool(
+            lambda: album_combine_service(config, request.app.state.auth_policy_config).combine(
+                library_id=request.state.current_actor.current_library_id, album_key=album_key, keep_ref=keep_ref),
+        )
+    except AlbumCombineConflict as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    await run_in_threadpool(
+        log_app_event, config, _asgi_logger(request), "Album folders combined", level="info",
+        album_key=album_key, moved_file_count=int(result.get("moved") or 0),
+    )
+    return JSONResponse({"ok": True, "moved": result["moved"], "kept_folder_count": len(result["kept_folders"])},
+                        headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/utilities/save-task/{task_id}")

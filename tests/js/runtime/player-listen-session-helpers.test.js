@@ -62,7 +62,7 @@ function loadHelper(overrides = {}, prependSource = '') {
 }
 
 test('a Various Artists album track scrobbles under its own artist, album artist included', () => {
-  // Owner, 2026-12-14: never scrobbled under "Various Artists" when the track has its own artist.
+  // Never scrobbled under "Various Artists" when the track has its own artist.
   const { context } = loadHelper();
   const payload = context.buildNowPlayingPayload({ path: 'C:/Music/One.flac', title: 'One', artist: 'Fixture Band',
     albumArtist: 'Various Artists', album: 'Fixture Sampler' });

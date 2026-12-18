@@ -949,6 +949,9 @@ function toggleArtistTreeFold({ instant = false } = {}) {
     artistTreeFolded: state.ui.artistTreeFolded,
   };
   if (typeof persistShellLayoutPreferences === 'function') persistShellLayoutPreferences();
+  // The collapsed rail marks the page on screen: a tree only browsed, with no item picked, is put back.
+  const mainPanelMode = libraryNavigationModeForMainPanel();
+  if (nextFolded && normalizeLibraryNavigationMode(state.ui.libraryNavigationMode) !== mainPanelMode) void setLibraryNavigationMode(mainPanelMode);
   if (instant) root?.setAttribute?.('data-shell-motion', 'instant');
   const isFolded = syncArtistTreeFoldVisibility({ transitioning: !instant });
   const { compactNavigation, expandedTree } = getArtistTreeFoldElements();
@@ -1056,6 +1059,14 @@ function handleArtistsDrawerClick(event) {
   if (event.target.closest('#artist-tree-context-menu')) return false;
 
   if (!state.ui.artistsDrawerOpen || !isArtistsDrawerMobileViewport()) {
+    return false;
+  }
+
+  // A tree entry that opens a view (a link: All artists, an artist, a series) closes the phone drawer so the view
+  // it opens is seen; a folding group heading keeps it open. Collection rows close it in their own handler. The
+  // entry's own handler still runs.
+  if (event.target.closest('#sidebar-list a[data-navigation-tree-item]:not([aria-disabled="true"])')) {
+    closeArtistsDrawer({ restoreFocus: false });
     return false;
   }
 

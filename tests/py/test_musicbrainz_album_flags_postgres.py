@@ -1,7 +1,7 @@
 """The automatic album "MusicBrainz has no info" flag on real isolated PostgreSQL (D2, S5).
 
 Raised when a release lookup ends unresolved with no_title_match, cleared when the album
-later resolves; the owner's own flags and decisions are never touched. Recorded outcomes
+later resolves; the library owner's own flags and decisions are never touched. Recorded outcomes
 only: nothing calls MusicBrainz.
 """
 from __future__ import annotations
@@ -53,8 +53,10 @@ def test_only_a_no_title_match_raises_the_flag_and_the_owner_sees_that_album(mon
 
     _run(monkeypatch, repository, ids, _outcome)
 
-    # Amber Cedar resolved and Harbor Field's tracks differ: neither is "missing from MusicBrainz".
-    assert _flags(setup_url) == [("rel-else", "automatic", "missing_from_musicbrainz")]
+    # Amber Cedar resolved and Harbor Field's tracks differ: neither is "missing from MusicBrainz". A release
+    # titled like Harbor Field with other tracks is never matched, and flags "No matching edition".
+    assert _flags(setup_url) == [("rel-else", "automatic", "missing_from_musicbrainz"),
+                                 ("rel-harbor", "automatic", "musicbrainz_no_matching_edition")]
     enrichment = MusicBrainzEnrichmentPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
     (row,) = enrichment.list_album_attention()
@@ -73,7 +75,7 @@ def test_the_flag_clears_when_the_album_resolves_and_owner_flags_stay(monkeypatc
 
     _run(monkeypatch, repository, ids, _resolved, at=NOW + timedelta(days=1))
 
-    assert _flags(setup_url) == [("rel-else", "manual", "owner_marked")]
+    assert _flags(setup_url) == [("rel-else", "manual", "owner_marked"), ("rel-harbor", "automatic", "musicbrainz_no_matching_edition")]
 
 
 def test_an_owner_decided_album_never_gets_the_automatic_flag(monkeypatch):
@@ -88,16 +90,20 @@ def test_an_owner_decided_album_never_gets_the_automatic_flag(monkeypatch):
 
     _run(monkeypatch, repository, ids, _outcome)
 
-    assert _flags(setup_url) == []
+    # The owner's own decision raises no automatic flag; Harbor Field's is its own.
+    assert [flag for flag in _flags(setup_url) if flag[0] == "rel-else"] == []
 
 
-def _malformed(context):
+def _with_malformed(result):
     """Harbor Field's release lists a heading as a track."""
-    result = _outcome(context)
     for album in result["albums"]:
         if album["local_title"] == "Harbor Field":
             album.update(diagnostic="musicbrainz_tracklist_malformed")
     return result
+
+
+def _malformed(context):
+    return _with_malformed(_outcome(context))
 
 
 def test_a_malformed_musicbrainz_tracklist_flags_the_album_and_asks_discogs_until_it_resolves(monkeypatch):
@@ -116,7 +122,8 @@ def test_a_malformed_musicbrainz_tracklist_flags_the_album_and_asks_discogs_unti
         job_id=job["id"], worker_id="w", limit=20, observed_at=NOW)}
     assert asked.get("rel-harbor") == "musicbrainz_tracklist_malformed"
 
-    _run(monkeypatch, repository, ids, _resolved, at=NOW + timedelta(days=1))
+    # Elsewhere resolves; Harbor Field's release still lists a heading as a track.
+    _run(monkeypatch, repository, ids, lambda context: _with_malformed(_resolved(context)), at=NOW + timedelta(days=1))
     assert ("rel-harbor", "automatic", "musicbrainz_tracklist_malformed") in _flags(setup_url), \
         "its flag stays until the album resolves"
 
@@ -133,10 +140,10 @@ def test_an_album_holds_one_automatic_flag_per_reason_and_only_the_matchers_own_
 
     _run(monkeypatch, repository, ids, _outcome)
     assert _flags(setup_url) == [("rel-else", "automatic", "missing_from_musicbrainz"),
-                                 ("rel-else", "automatic", "owner_marked")]
+                                 ("rel-else", "automatic", "owner_marked"), ("rel-harbor", "automatic", "musicbrainz_no_matching_edition")]
 
     _run(monkeypatch, repository, ids, _resolved, at=NOW + timedelta(days=1))
-    assert _flags(setup_url) == [("rel-else", "automatic", "owner_marked")]
+    assert _flags(setup_url) == [("rel-else", "automatic", "owner_marked"), ("rel-harbor", "automatic", "musicbrainz_no_matching_edition")]
 
 
 def _best_fit(context):
@@ -164,12 +171,12 @@ def test_a_release_no_edition_of_which_matches_is_kept_marked_and_flagged_until_
     assert ("rel-else", "automatic", "musicbrainz_no_matching_edition") not in _flags(setup_url)
 
 
-def _tracks_differ(context):
-    """Elsewhere no longer matches any release, for no flagged reason."""
+def _unmatched(context):
+    """Elsewhere no longer matches any release, for no flagged reason: a title alone agrees."""
     result = _outcome(context)
     for album in result["albums"]:
         if album["local_title"] == "Elsewhere":
-            album.update(state="unresolved", release_group_mbid=None, release_mbid=None, diagnostic="tracks_differ")
+            album.update(state="unresolved", release_group_mbid=None, release_mbid=None, diagnostic="title_only")
     return result
 
 
@@ -179,5 +186,5 @@ def test_a_no_matching_edition_flag_clears_when_the_album_loses_its_release(monk
     _run(monkeypatch, repository, ids, _best_fit)
     assert ("rel-else", "automatic", "musicbrainz_no_matching_edition") in _flags(setup_url)
 
-    _run(monkeypatch, repository, ids, _tracks_differ, at=NOW + timedelta(days=1))
+    _run(monkeypatch, repository, ids, _unmatched, at=NOW + timedelta(days=1))
     assert [flag for flag in _flags(setup_url) if flag[0] == "rel-else"] == []

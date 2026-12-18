@@ -1,12 +1,17 @@
-// The owner's manual MusicBrainz lookups (Delivery 2, S5). The album menu and Problematic
+// The library owner's manual MusicBrainz lookups (Delivery 2, S5). The album menu and Problematic
 // Files queue or search one artist or album; each batch is one "MusicBrainz lookup" card in
 // the notification drawer (the cover-lookup card component), and opening it shows the
 // results popup.
 const MUSICBRAINZ_LOOKUP_REFRESH_MS = { running: 10000, queued: 60000, idle: 300000 };
-const musicBrainzLookups = { batches: [], queuedCount: 0, signature: '', loadedAt: 0, promise: null };
+const musicBrainzLookups = { batches: [], queuedCount: 0, signature: '', loadedAt: 0, promise: null, queueAvailable: false };
 
-function canRequestMusicBrainzLookups() {
+function mayRequestMusicBrainzLookups() {
   return state.status?.allowed_actions?.['catalogue.enrichment.request'] === true;
+}
+
+// Queue and search items appear only once the server says a lookup can run (not while enrichment is off).
+function canRequestMusicBrainzLookups() {
+  return mayRequestMusicBrainzLookups() && musicBrainzLookups.queueAvailable;
 }
 
 function getMusicBrainzLookupBatches() {
@@ -15,7 +20,7 @@ function getMusicBrainzLookupBatches() {
 
 // Piggybacks on the status poll: soon while a batch runs, every minute while lookups wait.
 function refreshMusicBrainzLookupNotifications({ force = false } = {}) {
-  if (!canRequestMusicBrainzLookups()) return Promise.resolve(false);
+  if (!mayRequestMusicBrainzLookups()) return Promise.resolve(false);
   if (musicBrainzLookups.promise) return musicBrainzLookups.promise;
   const interval = musicBrainzLookups.batches.some((batch) => !batch.finished_at)
     ? MUSICBRAINZ_LOOKUP_REFRESH_MS.running
@@ -25,8 +30,11 @@ function refreshMusicBrainzLookupNotifications({ force = false } = {}) {
     .then(async (response) => {
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) return false;
+      musicBrainzLookups.queueAvailable = payload.queue_available !== false;
       const batches = Array.isArray(payload.batches) ? payload.batches : [];
       musicBrainzLookups.queuedCount = Array.isArray(payload.queued) ? payload.queued.length : 0;
+      if (typeof applyEditsQueueWriteState === 'function') applyEditsQueueWriteState({ write_run: payload.write_run ?? null });
+      if (typeof applyMatcherNotice === 'function') applyMatcherNotice(payload.matcher_notice ?? null);
       const signature = JSON.stringify(batches);
       if (signature === musicBrainzLookups.signature) return false;
       musicBrainzLookups.signature = signature;
@@ -77,15 +85,20 @@ function buildAlbumMenuMusicBrainzItems() {
 }
 
 async function appendAlbumMenuMusicBrainzSearchItems(menu, albumKey) {
-  if (!canRequestMusicBrainzLookups() || !albumKey) return;
+  if (!mayRequestMusicBrainzLookups() || !albumKey) return;
   try {
     const response = await fetch(`/api/musicbrainz/lookups/target?album_key=${encodeURIComponent(albumKey)}`,
       { headers: { Accept: 'application/json' } });
     const target = response.ok ? (await response.json())?.target : null;
     if (!target || menu.hidden || menu.dataset.albumKey !== albumKey) return;
+    const search = canRequestMusicBrainzLookups();
     const items = [
-      target.artist_has_mbid ? '' : '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-artist">Search MusicBrainz for the artist</button>',
-      target.album_has_mbid ? '' : '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-album">Search MusicBrainz for the album</button>',
+      !search || target.artist_has_mbid ? '' : '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-artist">Search MusicBrainz for the artist</button>',
+      !search || target.album_has_mbid ? '' : '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-album">Search MusicBrainz for the album</button>',
+      // MusicBrainz Info, appended with the Search items so nothing moves under the pointer; it verifies with
+      // its own client, so it stays while lookups cannot be queued.
+      target.identity_editable ? `<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-album-info">${
+        target.album_has_mbid ? 'Edit MusicBrainz ID' : 'Add MusicBrainz Release Group ID'}</button>` : '',
     ].join('');
     if (items) menu.insertAdjacentHTML('beforeend', items);
   } catch {
@@ -101,6 +114,10 @@ const ALBUM_MENU_MUSICBRAINZ_ACTIONS = {
 };
 
 function runAlbumMenuMusicBrainzAction(action, album) {
+  if (action === 'musicbrainz-album-info') {
+    if (album?.key) void openMusicBrainzAlbumInfo(album.key);
+    return true;
+  }
   const request = ALBUM_MENU_MUSICBRAINZ_ACTIONS[action];
   if (!request) return false;
   if (album?.key) void requestMusicBrainzLookup({ targetKind: request[0], mode: request[1], albumKey: album.key });

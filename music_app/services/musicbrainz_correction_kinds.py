@@ -32,7 +32,7 @@ _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "
 # placeholder filled from a certain match. The matcher's own kinds (a title from a numbered
 # sequence, a disc of a split release or a bonus disc of the edition) never come from classify();
 # nor does an album's original year, which only the matcher proposes. The edition's track order
-# (track_order) is the matcher's too, but always waits: it is one proposal for the album (owner T2, Q2).
+# (track_order) is the matcher's too, but always waits: it is one proposal for the album .
 AUTO_KINDS = _SPELLING_KINDS | {"leading_the", "placeholder", "sequence_title", "disc_split", "disc_track_number", "bonus_disc",
                                 "original_year"}
 REVIEW_KINDS = frozenset(KINDS) - AUTO_KINDS
@@ -208,7 +208,7 @@ def _close(left: str, right: str) -> bool:
 def is_drastic(current: object, proposed: object) -> bool:
     """Whether a proposed value looks nothing like the tag: after folding (and transliterating Cyrillic)
     the two share no artist of a credit, no word and no close spelling of either. One classifier for
-    the Edits Queue's "Drastic changes" (owner, 2026-12-14)."""
+    the Edits Queue's "Drastic changes"."""
     a, b = plain_letters_spaced(current), plain_letters_spaced(proposed)
     if not a.strip() or not b.strip():
         return False
@@ -244,7 +244,7 @@ def _various_artists_only(credit: list[dict[str, object]]) -> bool:
 
 def _credited_form_of(local_artist: object, credit: list[dict[str, object]]) -> bool:
     """Whether a release credits the local artist alone under another credited form ("Robin's
-    Ensemble" for "Ensemble"): shown on the album, never written to its tag (owner, 2026-12-14)."""
+    Ensemble" for "Ensemble"): shown on the album, never written to its tag."""
     if len(credit) != 1 or _placeholder("album_artist", str(local_artist or "")):
         return False
     name, main = (str(credit[0].get(key) or "").strip() for key in ("name", "artist_name"))
@@ -315,7 +315,7 @@ def group_track_titles(album: Mapping[str, object]) -> dict[str, list[object]]:
 
 def _withheld(field: str, current: object, proposed: object, album: Mapping[str, object],
               group_titles: object) -> bool:
-    """Owner, 2026-12-14. A tag another release of the matched release group carries (a reissue's
+    """A tag another release of the matched release group carries (a reissue's
     title, a credit's other form) is a known a.k.a., never changed. A title only wrapped or unwrapped
     is proposed only where every release of the group has it so; unknown releases propose nothing."""
     if field == "album":
@@ -369,8 +369,8 @@ def _part(pattern: re.Pattern[str], text: object) -> tuple[list[str], str] | Non
 
 
 def _bare_suites(titles: object) -> set[tuple[str, ...]]:
-    """The suites numbered bare among titles: two or more sharing a title before "(1)", "(2)"…, numbered from 1
-    (owner, 2026-12-15). A lone "Song (2)" (a second take) is not a suite."""
+    """The suites numbered bare among titles: two or more sharing a title before "(1)", "(2)"…, numbered from 1.
+    A lone "Song (2)" (a second take) is not a suite."""
     numbers: dict[tuple[str, ...], set[str]] = {}
     for title in titles:
         if found := _part(_BARE_PART, title):
@@ -385,7 +385,7 @@ def numbers_parts_bare(media: object) -> bool:
 
 def _named_part(title: object, suites: set[tuple[str, ...]]) -> str | None:
     """A bare-numbered part of one of the album's suites as a named part ("Titania (1)" is "Titania: Part 1"), the
-    form the owner chose (2026-12-15); None for any other title."""
+    the form Album Haven uses; None for any other title."""
     found = _part(_BARE_PART, title)
     if found is None or tuple(found[0]) not in suites:
         return None
@@ -394,8 +394,7 @@ def _named_part(title: object, suites: set[tuple[str, ...]]) -> str | None:
 
 
 def _part_to_bare_number(current: object, proposed: object) -> bool:
-    """Whether a proposal only turns a named part ("Part 2") into a bare number ("(2)"): never proposed
-    (owner, 2026-12-15)."""
+    """Whether a proposal only turns a named part ("Part 2") into a bare number ("(2)"): never proposed."""
     named = _part(_NAMED_PART, current)
     return named is not None and named == _part(_BARE_PART, proposed)
 
@@ -411,14 +410,13 @@ def _credit_names(names: str, credit: object) -> bool:
 def _proposed_value(field: str, current: object, proposed: object, album: Mapping[str, object],
                     remote: Mapping[str, object] | None, local: Mapping[str, object] | None = None) -> str | None:
     """The value to propose for a compared change, or None for none. A Roman against an Arabic numeral
-    is no change, nor is a named part against a bare number; a title drops "feat. X" only where the track's credit names X, else keeps it (owner,
-    2026-12-14). An album title is proposed as the release has it, series words or not."""
+    is no change, nor is a named part against a bare number; a title drops "feat. X" only where the track's credit names X, else keeps it. An album title is proposed as the release has it, series words or not."""
     proposed = str(proposed or "").strip()
     if field in ("album", "title") and (_numerals_only(current, proposed) or _part_to_bare_number(current, proposed)):
         return None
     if field == "title" and remote is not None and _adds_version(current, proposed) and not (
             same_track_title(current, remote.get("title")) and track_length_agrees(dict(local or {}), dict(remote))):
-        # Owner, 2026-12-14: a version word ("(instrumental)", "(live)") only for the track that is that
+        # A version word ("(instrumental)", "(live)") only for the track that is that
         # version: paired by its title, its length agreeing.
         return None
     if field == "title" and remote is not None:
@@ -504,7 +502,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     guard. ``exceptions`` maps a kept change (field, disc, track, tag, MusicBrainz value) to its
     origin, as musicbrainz_tag_exceptions.excepted_fields reads it: a confirmed edit is left out,
     and a removed correction stays a suggestion that never applies automatically. A value that is
-    not proposable is left out, unless the owner kept or ``approved`` that exact change. ``proposals``
+    not proposable is left out, unless the library owner kept or ``approved`` that exact change. ``proposals``
     holds the matcher's own changes (0281), which replace the compared change at their place.
     Returns {"rows": [...], "review_whole": bool}."""
     rows: list[dict[str, object]] = []
@@ -517,10 +515,10 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     proposed_places = {(proposal["field"], int(proposal.get("disc_number") or 0),
                         int(proposal.get("track_number") or 0)) for proposal, _kind in proposals}
 
-    # Where the release came from (owner, 2026-12-14): Discogs-only albums compare on this same path.
+    # Where the release came from: Discogs-only albums compare on this same path.
     source = str(album.get("source") or "musicbrainz")
 
-    # Each release track's titles across the release group (owner, 2026-12-14).
+    # Each release track's titles across the release group.
     group_tracks = group_track_titles(album)
     group_keys = {id(track): f"{int(medium.get('position') or 1)}:{int(track.get('position') or 0)}"
                   for medium in album.get("media") or [] for track in medium.get("tracks") or []}
@@ -548,7 +546,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                          "source": source, "extra": extra})
 
     add("album", 0, 0, album.get("title"), album.get("release_title"))
-    # "Various Artists" is proposed like any album artist (owner, 2026-12-14); tracks keep their own.
+    # "Various Artists" is proposed like any album artist; tracks keep their own.
     if not _credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or []):
         add("album_artist", 0, 0, album.get("artist_name"), album.get("release_credit"))
     quality = (album.get("pairing") or {}).get("match_quality")
@@ -563,19 +561,19 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     compared_titles = len(pairs)
     local_suites = _bare_suites(local.get("title") for local in album.get("tracks") or ())
     for disc, number, local, remote in pairs:
-        # A release naming the part is proposed in its own form, numerals and separator included (owner,
-        # 2026-12-15); "Title: Part N" only where it numbers bare or names no part.
+        # A release naming the part is proposed in its own form, numerals and separator included;
+        # "Title: Part N" only where it numbers bare or names no part.
         named = _named_part(local.get("title"), local_suites)
         if named and _part(_NAMED_PART, remote.get("title")) is None:
             add("title", disc, number, local.get("title"), named, "part_number")
         else:
             add("title", disc, number, local.get("title"), remote.get("title"), remote=remote, local=local)
         credit = remote.get("artist_credit") or []
-        # Owner, 2026-12-14: "Various Artists" names no one; a track takes only its own artist, and
+        # "Various Artists" names no one; a track takes only its own artist, and
         # keeps its tag where the credit is only another form of it ("LBN" for "Long Band Name").
         if not _various_artists_only(credit) and not _credited_form_of(local.get("artist"), credit):
             add("artist", disc, number, local.get("artist"), credit_text(credit))
-    # Each track takes the number and name of the release disc it is paired with (owner, 2026-12-15): an album
+    # Each track takes the number and name of the release disc it is paired with: an album
     # that is one disc of a release (a "(CD2)" folder, whose title loses the marker through the album title row
     # above), and an album holding several discs' tracks on one level, whose tracks moving to another disc are
     # numbered on it ("14" is "1" of CD2). A matcher's own disc or track number at a place wins.
@@ -591,6 +589,11 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             add("disc_number", disc, number, local.get("disc_number") or "", medium, "disc_split")
             if ("track_number", disc, number) not in proposed_places:
                 add("track_number", disc, number, str(number), position, "disc_track_number")
+    elif len(album.get("media") or ()) == 1:
+        # A lone disc of a one-disc release keeps no "disc 1 of 2": its disc total is cleaned.
+        for disc, number, local, _remote in pairs:
+            if str(local.get("total_discs") or "").strip() not in {"", "0", "1"}:
+                add("disc_total", disc, number, str(local["total_discs"]), "1", "disc_split")
     for proposal, kind in proposals:
         add(proposal["field"], int(proposal.get("disc_number") or 0), int(proposal.get("track_number") or 0),
             proposal.get("current_value"), proposal.get("proposed_value"), kind, extra=bool(proposal.get("extra")))

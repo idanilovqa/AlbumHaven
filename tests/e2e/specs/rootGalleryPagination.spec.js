@@ -156,10 +156,29 @@ test(CASE, { tag: '@area:gallery-search' }, async ({ page, galleryActions, testA
       return loadedGeometry.maxScrollTop - loadedGeometry.scrollTop;
     }, { message: 'the loaded page should be drawn below the viewport' }).toBeGreaterThanOrEqual(1);
     await galleryActions.scrollGalleryBy(loadedGeometry.maxScrollTop - loadedGeometry.scrollTop);
-    await expect.poll(async () => {
-      complete = await readLoaded();
-      return complete.groups.reduce((count, group) => count + group.keys.length, 0);
-    }, { timeout: 30000 }).toBeGreaterThan(priorCount);
+    // Room below can appear while the loaded page is still held back. Drawn after the wheel, that page
+    // leaves the viewport a page above the end, beyond the prefetch distance, so nothing more is due:
+    // as a user would, wheel on to the bottom. At the bottom no wheel is sent.
+    let settledGeometry;
+    try {
+      await expect.poll(async () => {
+        complete = await readLoaded();
+        const count = complete.groups.reduce((total, group) => total + group.keys.length, 0);
+        if (count > priorCount) return count;
+        settledGeometry = await galleryActions.readGalleryScrollState();
+        const room = settledGeometry.maxScrollTop - settledGeometry.scrollTop;
+        if (room >= 1) await galleryActions.scrollGalleryBy(room);
+        return count;
+      }, { timeout: 30000 }).toBeGreaterThan(priorCount);
+    } catch (error) {
+      // What the gallery held when no further page came.
+      const { scrollTop, clientHeight, maxScrollTop, hasMore, pageCursor } = settledGeometry || {};
+      error.message += `\nGallery at timeout: ${JSON.stringify({
+        priorCount, scrollTop, clientHeight, maxScrollTop, hasMore, pageCursor,
+        lastHeading: complete.headings.at(-1), cursorRequests: requests.length, lastRequest: requests.at(-1),
+      })}`;
+      throw error;
+    }
     expectCanonicalDisplay(complete);
     crossedArtistBoundary ||= complete.groups.length > prior.groups.length;
   }

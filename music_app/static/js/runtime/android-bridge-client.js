@@ -18,6 +18,7 @@ const ANDROID_BRIDGE_POLICY = /* android-bridge-policy */ {
     "playback.media_session.v1": "optional",
     "playback.resumption.v1": "optional",
     "playback.album_details.v1": "optional",
+    "playback.display_artist.v1": "optional",
     "playback.takeover.v1": "optional",
     "sandbox.select.v1": "optional",
     "updates.manual.v1": "optional",
@@ -284,6 +285,9 @@ const ANDROID_NATIVE_ATTACHMENT_STORAGE_KEY = 'albumhaven.androidNativeQueue.v2'
 // after the session, the process or the device restarted (playback.resumption.v1).
 const ANDROID_NATIVE_RESUMPTION_CAPABILITY = 'playback.resumption.v1';
 const ANDROID_NATIVE_ALBUM_DETAILS_CAPABILITY = 'playback.album_details.v1';
+// Queue items may carry `displayArtist`, the card's name for the artist, which Android's notification
+// and lock screen show; `artist` stays the tag that claims, scrobbles and listens report.
+const ANDROID_NATIVE_DISPLAY_ARTIST_CAPABILITY = 'playback.display_artist.v1';
 // `loadQueue` may carry `takeover`. A shell without it refuses that key, so its page never takes
 // playback over: it fails closed before anything is asked of the server.
 const ANDROID_NATIVE_TAKEOVER_CAPABILITY = 'playback.takeover.v1';
@@ -342,6 +346,11 @@ function getAndroidNativePlaybackClientId() {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(clientId) ? clientId : '';
 }
 
+// Opened: Android holds the song's queue, so a play resumes it.
+function androidNativePlaybackOpened() {
+  return androidNativePlayback.items.length > 0;
+}
+
 // The web's side-effect guard for native playback: Android owns, or is acquiring for, this start.
 function isAndroidNativePlaybackOwner() {
   const native = androidNativePlayback;
@@ -355,15 +364,18 @@ function androidNativeText(value) {
 // The album queue `track` plays in, from its first track so Android's previous reaches what the
 // web's previous does (`playCompactQueueOffset`), then the albums the web's own queue continues
 // into (`resolveNextPlaybackContextQueue`), so Android plays album to album gaplessly. Each album is
-// one `queueGroup`: Android's previous and next stay inside it, as the web's do.
+// one `queueGroup`: Android's previous and next stay inside it, as the web's do. `artists` names
+// each item as its own album's card does.
 function androidNativeQueueWindow(track) {
   let queue = state.player.playbackQueue;
+  const shownArtist = (item, album) => (typeof albumTrackShownArtist === 'function'
+    ? albumTrackShownArtist(item, album) : String(item?.artist || ''));
   const tracks = (Array.isArray(queue?.tracks) ? queue.tracks : [])
     .filter(item => androidNativeReferenceIdentity(item));
   const start = tracks.findIndex(
     item => androidNativeReferenceIdentity(item) === androidNativeReferenceIdentity(track),
   );
-  if (start < 0) return { items: [track], groups: [0], currentIndex: 0 };
+  if (start < 0) return { items: [track], groups: [0], artists: [shownArtist(track, queue?.albumSnapshot)], currentIndex: 0 };
   const following = tracks.slice(start + 1, start + ANDROID_NATIVE_QUEUE_LIMIT);
   // Following tracks keep their place first; earlier ones fill what the limit leaves.
   const earlier = tracks.slice(Math.max(0, start - (ANDROID_NATIVE_QUEUE_LIMIT - 1 - following.length)), start);
@@ -371,6 +383,7 @@ function androidNativeQueueWindow(track) {
   const current = track.year || !tracks[start].year ? track : { ...track, year: tracks[start].year };
   const items = [...earlier, current, ...following];
   const groups = items.map(() => 0);
+  const artists = items.map(item => shownArtist(item, queue?.albumSnapshot));
   const albums = new Set([String(queue?.albumRef || '')]);
   while (items.length < ANDROID_NATIVE_QUEUE_LIMIT && typeof resolveNextPlaybackContextQueue === 'function') {
     queue = resolveNextPlaybackContextQueue(queue);
@@ -382,8 +395,9 @@ function androidNativeQueueWindow(track) {
       .slice(0, ANDROID_NATIVE_QUEUE_LIMIT - items.length);
     items.push(...next);
     groups.push(...next.map(() => albums.size - 1));
+    artists.push(...next.map(item => shownArtist(item, queue.albumSnapshot)));
   }
-  return { items, groups, currentIndex: earlier.length };
+  return { items, groups, artists, currentIndex: earlier.length };
 }
 
 function cachedAndroidNativePlaybackRef(path) {
@@ -464,6 +478,8 @@ function androidNativeListenKey(item) {
 function buildAndroidNativeQueuePayload(revision, queueWindow, refs, startSeconds, autoplay, keepCurrent = false) {
   const resumable = hasAndroidCapability(ANDROID_NATIVE_RESUMPTION_CAPABILITY);
   const albumDetails = hasAndroidCapability(ANDROID_NATIVE_ALBUM_DETAILS_CAPABILITY);
+  const displayArtists = hasAndroidCapability(ANDROID_NATIVE_DISPLAY_ARTIST_CAPABILITY);
+  const shownArtist = index => androidNativeText(queueWindow.artists?.[index]);
   const payload = {
     queueRevision: revision,
     items: queueWindow.items.map((item, index) => ({
@@ -479,6 +495,8 @@ function buildAndroidNativeQueuePayload(revision, queueWindow, refs, startSecond
       queueGroup: queueWindow.groups[index],
       ...(resumable && refs[index].resumeToken ? { resumeToken: refs[index].resumeToken } : {}),
       ...(albumDetails && androidNativeText(item.year) ? { year: androidNativeText(item.year).slice(0, 32) } : {}),
+      ...(displayArtists && shownArtist(index) && shownArtist(index) !== androidNativeText(item.artist)
+        ? { displayArtist: shownArtist(index) } : {}),
     })),
     currentIndex: queueWindow.currentIndex,
     positionMs: Math.max(0, Math.round((Number(startSeconds) || 0) * 1000)),

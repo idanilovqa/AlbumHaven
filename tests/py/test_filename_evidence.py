@@ -36,7 +36,7 @@ def test_clear_file_names_give_number_and_title(name, disc, number, title, artis
 
 @pytest.mark.parametrize("name", [
     "AUD-2003.mp3", "DSC_0001.mp3", "2003.mp3", "Untitled.mp3", "A1. Untitled.mp3",
-    "201-Harbour Lights.mp3",       # disc and track run together: not parsed (owner decision 2026-12-13)
+    "201-Harbour Lights.mp3",       # disc and track run together: not parsed
     "0 - Harbour Lights.mp3", "250 - Harbour Lights.mp3", "", ".mp3",
 ])
 def test_names_without_a_number_or_a_title_give_nothing(name):
@@ -131,7 +131,7 @@ def test_site_junk_is_stripped_only_for_comparison(stored, compared):
     ("Unknown Album", None, None, None),
     ("CD1", None, None, None),
     ("", None, None, None),
-    # Album and year without brackets: not parsed as a year (owner decision 2026-12-13).
+    # Album and year without brackets: not parsed as a year.
     ("Example Band - Harbour Lights - 2016", "Example Band", "Harbour Lights - 2016", None),
 ])
 def test_folder_names_give_an_artist_hint_album_and_year(folder, artist, album, year):

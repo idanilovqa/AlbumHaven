@@ -123,3 +123,15 @@ def test_discogs_is_searched_by_the_title_without_its_disc_and_edition_words():
     search_certain_release({**_album(), "title": "Kingdom [Deluxe Edition] (Disc 2)"}, artist_name="Vela",
                            barcode=None, discogs=discogs)
     assert discogs.calls[0] == ("/database/search", {**discogs.calls[0][1], "release_title": "Kingdom"})
+
+
+def test_an_artist_record_keeps_the_country_its_profile_states():
+    """Discogs stands in for MusicBrainz in the Gallery header: the artist's country is the one its
+    profile clearly states, from the one artist request the identity job already makes."""
+    stated = DiscogsMetadataClient(lambda _path, _params: {
+        "name": "Vela (3)", "profile": "Progressive folk band from Sweden. Later they toured Japan.", "aliases": []})
+    unclear = DiscogsMetadataClient(lambda _path, _params: {
+        "name": "Vela (3)", "profile": "Played across Europe and Japan.", "aliases": []})
+
+    assert stated.artist(42)["artist"]["country"] == "SE"
+    assert unclear.artist(42)["artist"]["country"] is None

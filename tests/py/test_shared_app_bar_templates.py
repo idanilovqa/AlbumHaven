@@ -112,7 +112,7 @@ def assert_home_brand(bar):
     assert len(links) == 1, "The app bar must contain one logo linking to the library"
     link = links[0]
     assert link.attrs.get("aria-label"), "The image-only home link needs an accessible name"
-    assert link.one("img").attrs["src"].endswith("/album-haven-cloud-vinyl.png")
+    assert link.one("img").attrs["src"].split("?v=")[0].endswith("/album-haven-cloud-vinyl.png")
 
 
 @pytest.mark.parametrize("template", ["index.html", "admin-members.html", "admin-account-detail.html", "admin-server.html", "account.html"])
@@ -195,19 +195,19 @@ def test_loose_tracks_is_a_side_panel_mode_with_its_own_collections_tree(render)
     toolbar = render().one(**{"class": "toolbar-right"})
     assert toolbar.find_all(**{"data-open-non-album-tracks": None}) == []
     # The follow-on's side panel (43c09cd6c, kept by the #159 merge): its view rail switches between the
-    # Artists tree and Custom Collections, whose tree (drawn by the client) holds Loose Tracks.
+    # Artists tree, Series (8c55010c1) and Custom Collections, whose tree (drawn by the client) holds Loose Tracks.
     rail = shell.one(**{"aria-label": "Library views"})
     modes = rail.find_all(**{"data-library-navigation-mode": None})
-    assert [mode.attrs["data-library-navigation-mode"] for mode in modes] == ["artists", "custom-collections"]
-    assert [mode.attrs["aria-pressed"] for mode in modes] == ["true", "false"]
+    assert [mode.attrs["data-library-navigation-mode"] for mode in modes] == ["artists", "series", "custom-collections"]
+    assert [mode.attrs["aria-pressed"] for mode in modes] == ["true", "false", "false"]
     artists = shell.one(id="sidebar-list")
     assert artists.attrs["data-navigation-tree"] == "artists"
     assert artists.find_all(**{"data-open-non-album-tracks": None}) == []
     compact = shell.one(id="shell-navigation-compact")
     buttons = compact.find_all("button")
     assert buttons[0].attrs["id"] == "artist-tree-navigation-button"
-    assert buttons[1].attrs["data-library-navigation-mode"] == "custom-collections"
-    assert "disabled" not in buttons[1].attrs
+    assert [button.attrs["data-library-navigation-mode"] for button in buttons[1:3]] == ["series", "custom-collections"]
+    assert not any("disabled" in button.attrs for button in buttons[1:3])
 
 
 def test_gallery_template_hosts_exact_controls_and_album_type_defaults(render):

@@ -77,7 +77,7 @@ def seeded(monkeypatch):
                     "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, diagnostic,"
                     " matcher_version, observed_at) values (%s, %s, 'unresolved', %s, 1, %s)",
                     (library_id, f"dl-{key}", diagnostic, NOW))
-        # Decided albums: a release credited to another artist, an agreeing one, an owner's choice,
+        # Decided albums: a release credited to another artist, an agreeing one, a library owner's choice,
         # and a release decided for an artist MusicBrainz is unsure of.
         for key, artist, signals, source in (
             ("credited", "matched", ["artist_differs", "track_list"], "automatic"),
@@ -483,3 +483,96 @@ def test_an_album_whose_discogs_order_was_checked_and_not_found_is_not_asked_aga
                                   " where album_key = 'dl-agreed'").fetchone()["n"] == 1, "no order source: kept"
     _job, due = _queue_and_load(repository, artists["matched"])
     assert albums["agreed"] not in {album["id"] for album in due}
+
+
+def _discogs_identity(url, artist_id, *, found=True, stored_album_id=None):
+    """The artist fallback's answer for an artist MusicBrainz did not find, and the album it kept a release for."""
+    with isolatedPostgres._connect(url) as connection:
+        connection.execute("insert into integration.discogs_artists (id, name, refreshed_at) values (41, 'Vela', %s)"
+                           " on conflict do nothing", (NOW,))
+        connection.execute(
+            "insert into library.local_artist_discogs_identities (library_id, local_artist_id, state, discogs_artist_id,"
+            " observed_at) select library_id, id, %s, %s, %s from library.local_artists where id = %s",
+            ("found" if found else "not_found", 41 if found else None, NOW, artist_id))
+        if stored_album_id:
+            connection.execute("insert into integration.discogs_releases (id, title, refreshed_at)"
+                               " values (42, 'Album', %s) on conflict do nothing", (NOW,))
+            connection.execute(
+                "insert into library.local_album_discogs_releases (library_id, album_key, discogs_release_id, observed_at)"
+                " select library_id, album_key, 42, %s from library.local_albums where id = %s", (NOW, stored_album_id))
+        connection.commit()
+
+
+def test_an_artist_only_discogs_identified_has_each_album_its_fallback_kept_no_release_for_asked(seeded):
+    url, repository, artists, albums = seeded
+    _discogs_identity(url, artists["unknown"])
+    _job, due = _queue_and_load(repository, artists["unknown"])
+    assert [(album["id"], album["reason"]) for album in due] == [(albums["unknown"], "discogs_artist_only")]
+
+
+def test_an_album_the_artist_fallback_kept_a_release_for_or_an_artist_discogs_lacks_too_is_not_asked(seeded):
+    url, repository, artists, albums = seeded
+    _discogs_identity(url, artists["unknown"], stored_album_id=albums["unknown"])
+    assert _queue_and_load(repository, artists["unknown"]) == (None, [])
+
+
+def test_an_artist_neither_musicbrainz_nor_discogs_found_is_not_asked(seeded):
+    url, repository, artists, _albums = seeded
+    _discogs_identity(url, artists["unknown"], found=False)
+    assert _queue_and_load(repository, artists["unknown"]) == (None, [])
+
+
+def test_the_one_time_backfill_queues_each_discogs_only_artist_once_and_is_idempotent(seeded):
+    from pathlib import Path
+
+    url, _repository, artists, _albums = seeded
+    _discogs_identity(url, artists["unknown"])
+    backfill = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+                / "0419_ask_discogs_about_discogs_only_artists_albums.sql").read_text(encoding="utf-8")
+    with isolatedPostgres._connect(url) as connection:
+        connection.execute("delete from ops.metadata_enrichment_jobs where job_kind = 'album_discogs_lookup'")
+        connection.execute(backfill)
+        connection.execute(backfill)
+        rows = connection.execute(
+            "select local_artist_id, state, reason from ops.metadata_enrichment_jobs"
+            " where job_kind = 'album_discogs_lookup'").fetchall()
+    assert [(row["local_artist_id"], row["state"], row["reason"]) for row in rows] == [
+        (artists["unknown"], "queued", "discogs_artist_only_backfill")]
+
+
+def test_album_details_link_the_discogs_release_a_lookup_found(seeded):
+    """An album of a matched band that MusicBrainz lacks shows the release its lookup found, as an album
+    of an artist MusicBrainz lacks shows its fallback's: the release page link under the art."""
+    from music_app.services.library_browse_postgres import _album_release_pages
+
+    url, repository, artists, _albums = seeded
+    _answer(repository, artists["matched"], found=_FOUND)
+    with isolatedPostgres._connect(url) as connection:
+        album_id = connection.execute(
+            "select id from library.local_albums where album_key = 'dl-lacking'").fetchone()["id"]
+        _sections, links, _counts = _album_release_pages(connection, album_id)
+    assert {"provider": "discogs", "url": "https://www.discogs.com/release/600"} in links
+
+
+def test_one_order_names_the_fallbacks_release_before_a_lookups_everywhere(seeded):
+    """An album both jobs matched: the shared reader, Album Details and the SQL the Edits Queue and the
+    Gallery header's genres use all name the artist fallback's release, then the lookup's."""
+    from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql, load_discogs_album_matches
+    from music_app.services.library_browse_postgres import _album_release_pages
+
+    url, repository, artists, _albums = seeded
+    _answer(repository, artists["matched"], found=_FOUND)
+    with isolatedPostgres._connect(url) as connection:
+        album = connection.execute(
+            "select id, library_id from library.local_albums where album_key = 'dl-lacking'").fetchone()
+        connection.execute("insert into integration.discogs_releases (id, title, refreshed_at)"
+                           " values (601, 'Fixture Fallback Release', now())")
+        connection.execute("insert into library.local_album_discogs_releases (library_id, album_key, discogs_release_id,"
+                           " observed_at) values (%s, 'dl-lacking', 601, now())", (album["library_id"],))
+        matches = load_discogs_album_matches(connection, library_id=album["library_id"], album_keys=["dl-lacking"])
+        shared = connection.execute(f"select {discogs_release_id_sql('album')} as id from library.local_albums album"
+                                    " where album.id = %s", (album["id"],)).fetchone()["id"]
+        links = _album_release_pages(connection, album["id"])[1]
+    assert (matches["dl-lacking"]["source"], matches["dl-lacking"]["discogs_release_id"]) == ("fallback", 601)
+    assert shared == 601
+    assert [link["url"] for link in links if link["provider"] == "discogs"] == ["https://www.discogs.com/release/601"]

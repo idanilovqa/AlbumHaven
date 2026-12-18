@@ -139,7 +139,9 @@ function expectTwoLines(seen, artist) {
   expect(seen.lineCentres.length, 'exactly two text lines').toBe(2);
 
   const controlsOnLineOne = seen.buttons.every((button) => button.top < seen.name.bottom);
-  const controlsOnLineTwo = seen.buttons.every((button) => Math.abs(button.centre - seen.count.centre) <= 2);
+  // Controls moved to line two sit beside the count, top-aligned with it (not centred on it), below the name.
+  const controlsOnLineTwo = seen.buttons.every((button) => Math.abs(button.top - seen.count.top) <= 4
+    && button.top >= seen.name.bottom - 4);
   expect(controlsOnLineOne || controlsOnLineTwo, 'controls share line one or line two, never a third line').toBe(true);
   if (controlsOnLineOne) {
     expect(seen.name.clipped, 'the name is not ellipsized while controls could move to line two').toBe(false);

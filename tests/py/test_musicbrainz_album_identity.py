@@ -1,4 +1,4 @@
-"""The owner's manual album identity: "Assign artist" for an undecided split album (row approved
+"""The library owner's manual album identity: "Assign artist" for an undecided split album (row approved
 2026-11-21). MusicBrainz Info saves through the same service."""
 from __future__ import annotations
 
@@ -181,7 +181,7 @@ def test_failures_are_readable(result, status):
 @pytest.mark.parametrize("actor", [
     actor_with("library.metadata_matches.review", owner=False),
     actor_with("library.browse.read"),
-], ids=["not the owner", "no capability"])
+], ids=["not the library owner", "no capability"])
 def test_without_permission_nothing_is_written(actor):
     identities = _Identities()
     assert _put(identities, {"album_key": "ark", "artist_mbid": NORWAY}, actor)[0] == 403

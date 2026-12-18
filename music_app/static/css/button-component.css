@@ -372,6 +372,76 @@ color: var(--ui-metadata-pill-gold-ink);
 --ui-metadata-pill-gold-ink: var(--library-source-hoard, #865b13);
 }
 
+/* Compact: the denser pill of genre lists on cards and in Album Details. */
+.ui-metadata-pill.ui-metadata-pill--compact { box-sizing: border-box; min-height: 15px; padding: 0 5px; font-size: .62rem; line-height: 13px; }
+/* Pill list: compact pills on one line, at most four whole ones, then a "…" pill (fitMetadataPillLists hides what
+   does not fit; a lone first pill ellipsizes). "…" opens the rest in a popover anchored to the list in the
+   surface's own colour, over its neighbours, so the card or header never changes size. */
+.ui-metadata-pill-list { position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
+/* A list whose rest opens above (a card's own genre line) takes the line's free width, so the rest opens as wide as
+   the line; one whose rest opens below sits among other header items at its own width. */
+.ui-metadata-pill-list[data-metadata-pill-side="above"] { flex: 1 1 0; }
+.ui-metadata-pill-list > .ui-metadata-pill { flex: none; }
+/* Shrinks only once fitted, so the fit reads every pill's own width. */
+.ui-metadata-pill-list[data-metadata-pill-shown] > .ui-metadata-pill:first-child { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* An ellipsis draws only in a block container; a flex pill would clip the name at its border with no "…". */
+.ui-metadata-pill-list[data-metadata-pill-truncated] > .ui-metadata-pill:first-child { display: block; }
+.ui-metadata-pill-list > .ui-metadata-pill[hidden] { display: none; }
+button.ui-metadata-pill--more { margin: 0; font-family: inherit; letter-spacing: .06em; cursor: pointer; }
+button.ui-metadata-pill--more:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.ui-metadata-pill-popover {
+position: absolute;
+left: 0;
+z-index: 30;
+box-sizing: border-box;
+display: flex;
+flex-wrap: wrap;
+align-content: flex-start;
+gap: 3px;
+min-width: 100%;
+width: max-content;
+max-width: min(320px, calc(100vw - 24px));
+max-height: 40vh;
+overflow-y: auto;
+padding: 6px;
+border: 1px solid var(--border, #2a3440);
+border-radius: 10px;
+background: var(--panel, #11161d);
+box-shadow: 0 10px 24px rgb(0 0 0 / .45);
+}
+/* A list whose rest opens above (a card's) shares its line with other text, so it is not the popover's anchor: the
+   rest spans the block the line belongs to (the card's text block) and rises over what is above it. */
+.ui-metadata-pill-list[data-metadata-pill-side="above"] { position: static; }
+.ui-metadata-pill-popover[data-side="above"] { bottom: calc(100% + 4px); right: 0; width: auto; max-width: none; }
+.ui-metadata-pill-popover[data-side="below"] { top: calc(100% + 4px); }
+/* Removable: a neutral pill with an x that removes the value it names (Settings excluded languages). */
+.ui-metadata-pill--removable {
+gap: 4px;
+padding-right: 3px;
+}
+.ui-metadata-pill__remove {
+display: inline-grid;
+place-items: center;
+width: 16px;
+height: 16px;
+margin: 0;
+padding: 0;
+border: 0;
+border-radius: 999px;
+background: transparent;
+color: var(--appearance-muted, #9aa7b6);
+font: inherit;
+font-size: .8rem;
+line-height: 1;
+cursor: pointer;
+}
+.ui-metadata-pill__remove:hover,
+.ui-metadata-pill__remove:focus-visible {
+color: var(--appearance-ink, #edf4fb);
+background: var(--appearance-line, #526173);
+outline: none;
+}
+
 /* External service links: a small service icon and plain text, in one left-aligned row. */
 .ui-external-link-list { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px 16px; }
 .ui-external-link {
@@ -484,6 +554,11 @@ color: var(--appearance-primary-button-ink, #fff);
 background: var(--appearance-control, color-mix(in srgb, var(--text) 12%, transparent)) !important;
 color: var(--appearance-ink, var(--text));
 }
+/* Choice: two peer options, so the selected one is solid green whichever it is. */
+:root .ui-text-switch--choice .ui-text-switch__option[aria-pressed="true"] {
+background: var(--appearance-primary-button, var(--accent)) !important;
+color: var(--appearance-primary-button-ink, #fff);
+}
 :root :is(.ui-text-switch__option, .ui-text-switch--compact):disabled { cursor: default; opacity: .55; }
 /* Shared server-path field (PathInput): text input plus folder-browse action inside one surface. */
 .ui-path-input { box-sizing: border-box; display: flex; align-items: center; min-width: 0; width: 100%; border: 1px solid var(--appearance-line, var(--border, var(--line))); border-radius: 10px; background: var(--appearance-control, var(--surface, var(--surface-2))); padding-right: 4px; }
@@ -549,7 +624,7 @@ color: var(--appearance-ink, var(--text));
   transform: translateY(-70%) rotate(45deg);
   pointer-events: none;
 }
-/* Text link (owner, 2026-12-15): a button that reads as the text around it, in its colour and weight, with no
+/* Text link: a button that reads as the text around it, in its colour and weight, with no
    underline or fill; hover adds only an underline and the pointer; keyboard focus shows a ring. */
 .ui-text-link,
 .ui-text-link:is(:hover, :active, :focus-visible):not(:disabled) {
@@ -574,7 +649,7 @@ color: var(--appearance-ink, var(--text));
   text-decoration-line: underline;
   cursor: pointer;
 }
-/* Underlined (Delivery 2 tag warnings, approved 2026-11-22): a link inside running text, such as "Use this". */
+/* Underlined (Delivery 2 tag warnings): a link inside running text, such as "Use this". */
 .ui-text-link--underlined { text-decoration-line: underline; text-underline-offset: .18em; }
 .ui-text-link:focus-visible:not(:disabled) {
   outline: 2px solid var(--appearance-interaction-outline, var(--appearance-accent, #72baff));

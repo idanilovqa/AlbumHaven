@@ -74,7 +74,7 @@ for (const palette of ['parchment-pine', 'harbor-mint']) {
     await expect(link).toHaveCSS('background-color', transparent);
     await expect(link).toHaveCSS('text-decoration-line', 'underline');
     await expect(link).toHaveCSS('border-top-width', '0px');
-    // Owner, 2026-12-15: in the surrounding text's colour at rest and on hover; hover adds only the pointer and
+    // In the surrounding text's colour at rest and on hover; hover adds only the pointer and
     // underline; keyboard focus shows a ring.
     const surrounding = await subtitle.evaluate(node => getComputedStyle(node).color);
     await expect(link).toHaveCSS('color', surrounding);

@@ -3790,7 +3790,7 @@ async function run() {
     await flushMicrotasks();
 
     // An indexed selected-artist album still opens at once, without a loading shell; its
-    // details then load in the background (acceptance 2026-11-16) and, when that fails, the
+    // details then load in the background and, when that fails, the
     // gallery album stays as shown with no error.
     assert.equal(opened, true);
     assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha']);
@@ -3907,7 +3907,7 @@ for (const interruption of ['cancel', 'pinch', 'zoom', 'close', 'remaining-touch
   });
 }
 
-// Acceptance 2026-11-16: a gallery album carries its tracks but not the details the server
+// Regression: a gallery album carries its tracks but not the details the server
 // adds (MusicBrainz type, Series / Featured In, a.k.a. titles), so details opened from an
 // artist's gallery showed "ALBUM" and no series while search results showed both.
 test('a gallery album with its tracks opens at once, then takes the server details', async () => {

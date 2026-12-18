@@ -801,6 +801,17 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await this.utilityProblematicFilesTab.listItemByTitle(artistName).waitFor({ state: 'detached', timeout: 60000 });
   }
 
+  async readMusicBrainzIdentityChoiceChecked(name) {
+    return this.utilityProblematicFilesTab.musicBrainzIdentityChoice(name).isChecked();
+  }
+
+  async assignMusicBrainzAlbumArtist(albumTitle) {
+    await expect(this.utilityProblematicFilesTab.musicBrainzAssignAlbumArtistButton).toBeEnabled();
+    await this.utilityProblematicFilesTab.musicBrainzAssignAlbumArtistButton.click();
+    await expect(this.utilityProblematicFilesTab.musicBrainzAlbumArtistAssignedToast).toBeVisible({ timeout: 60000 });
+    await this.utilityProblematicFilesTab.listItemByTitle(albumTitle).waitFor({ state: 'detached', timeout: 60000 });
+  }
+
   async keepCurrentMusicBrainzIdentity(artistName) {
     await this.utilityProblematicFilesTab.musicBrainzKeepCurrentButton.click();
     await expect(this.utilityProblematicFilesTab.musicBrainzKeptToast).toBeVisible({ timeout: 60000 });
@@ -1011,6 +1022,11 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
 
   async readVisibleResultCount() {
     return Number(await this.utilityProblematicFilesTab.sidebar.count.textContent());
+  }
+
+  // Read at once, without retrying: the tab switch itself must show the kept query, not a later render.
+  async expectSearchQueryShown(searchTerm) {
+    expect(await this.readSearchQuery()).toBe(searchTerm);
   }
 
   async readSearchQuery() {

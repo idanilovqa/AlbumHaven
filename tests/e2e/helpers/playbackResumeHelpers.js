@@ -185,3 +185,27 @@ export function summarizeResumeSamples(samples) {
   const pressToSoundMs = samples.map((sample) => sample.pressToSoundMs);
   return { medianMs: median(pressToSoundMs), pressToSoundMs, samples };
 }
+
+/**
+ * Holds every CUE segment-reference request (`POST /playback/refs`) for [latencyMs] with the browser's own
+ * network conditions, never a route mock: a reloaded page's paused restore stays unopened that long.
+ * The resume-token batch (`/playback/refs/resume`) is not held.
+ */
+export async function slowPlaybackReferences(page, latencyMs) {
+  const session = await page.context().newCDPSession(page);
+  await session.send('Network.enable');
+  const origin = new URL(page.url()).origin;
+  await session.send('Network.emulateNetworkConditionsByRule', {
+    matchedNetworkConditions: [{ urlPattern: `${origin}/playback/refs`, latency: latencyMs,
+      downloadThroughput: -1, uploadThroughput: -1 }],
+  });
+  return {
+    async dispose() {
+      try {
+        await session.send('Network.emulateNetworkConditionsByRule', { matchedNetworkConditions: [] });
+      } finally {
+        await session.detach();
+      }
+    },
+  };
+}

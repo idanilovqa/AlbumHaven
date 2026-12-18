@@ -1301,6 +1301,8 @@ test('handleGalleryBootstrapClick restores the cached root browse view before re
   assert.deepEqual(JSON.parse(JSON.stringify(calls.pushBrowserViewState)), [{
     query: '',
     selected_artist: '',
+    selected_series: '',
+    series: null,
     all_artists_active: true,
     gallery_scope: 'all',
     visible_library_categories: ['main_library', 'hoard', 'new_arrivals'],
@@ -1384,6 +1386,22 @@ test('handleGalleryBootstrapClick falls back to the server round-trip when no ca
     restoreFocus: false,
   }]);
   assert.equal(calls.suspendSelectedArtistCoverLoadsForUserAction, 1);
+});
+
+test('All artists from a series gallery leaves the series: it asks for the All artists gallery, not the series again', () => {
+  const { context, calls } = createContext({ useProductionBuildApiUrl: true });
+  context.state.view.selected_series = 'series-mbid-1';
+  context.state.view.series = { mbid: 'series-mbid-1', name: 'Fixture Series' };
+  const { event, wasPrevented } = createAllArtistsEvent();
+
+  context.handleGalleryBootstrapClick(event);
+
+  assert.equal(wasPrevented(), true);
+  assert.equal(calls.fetchAndRender.length, 1);
+  const url = new URL(calls.fetchAndRender[0].url, 'http://local.test');
+  assert.equal(url.searchParams.has('series'), false, calls.fetchAndRender[0].url);
+  assert.equal(context.state.ui.pendingSidebarAllArtistsActive, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.closeArtistsDrawer)), [{ restoreFocus: false }]);
 });
 
 test('handleGalleryBootstrapClick ignores the retired Home sidebar target', () => {
@@ -1835,6 +1853,19 @@ for (const [chosen, saved] of [['featured_in', 'featured_in'], ['series', 'serie
     assert.deepEqual(saves, [['pitchfork', saved]]);
   });
 }
+
+test('U3: the series header edit icon opens its series type menu under the icon', () => {
+  const { context } = createContext();
+  const opened = [];
+  context.showSeriesTreeContextMenu = (...args) => { opened.push(args); return true; };
+  const icon = {
+    getAttribute: (name) => (name === 'data-series-kind-edit' ? 'pitchfork' : null),
+    getBoundingClientRect: () => ({ left: 40, bottom: 72, top: 50, right: 60 }),
+  };
+
+  assert.equal(seriesTreeClick(context, { '[data-series-kind-edit]': icon }), true);
+  assert.deepEqual(opened, [[40, 72, 'pitchfork']]);
+});
 
 test('switching primary artist preserves the active search and requested-artist provenance', () => {
   const { context, calls } = createContext({
@@ -6945,6 +6976,49 @@ test('clearing a search keeps the selected artist and shows all artists in the t
   assert.equal(fetched.length, 1);
   assert.equal(context.state.view.artists_sidebar.length, 3, 'the full tree is back');
   assert.ok(sidebarRenders >= 1);
+});
+
+// A tree frozen so that any write throws: the saved Artist Tree is shared, never copied, so nothing may change it.
+function frozenArtistTree(entries) {
+  const refuse = () => { throw new TypeError('the saved Artist Tree is read-only'); };
+  const guard = (value) => new Proxy(Object.freeze(value), { set: refuse, defineProperty: refuse, deleteProperty: refuse });
+  return guard(entries.map((entry) => guard({ ...entry })));
+}
+
+test('a search keeps the Artist Tree it saved by reference and restores it without changing it', () => {
+  // SEARCH-SCAN-001P: each search copied the whole tree (6,344 artists) twice, and the garbage collection
+  // that followed ran inside the artist search's long task.
+  const { context } = createContext();
+  const entries = [{ artist: '10cc', count: 5 }, { artist: 'Jerry Goldsmith', count: 17 }, { artist: 'Rhapsody', count: 1 }];
+  const tree = frozenArtistTree(entries);
+  context.state.view.query = '';
+  context.state.view.selected_artist = '';
+  context.state.view.artists_sidebar = tree;
+
+  context.commitGallerySearchQuery('alien');
+
+  assert.equal(context.state.ui.preSearchView.artists_sidebar, tree, 'the search saves the tree itself');
+
+  context.state.view.query = 'alien';
+  context.state.view.selected_artist = 'Ennio Morricone';
+  const searchMatch = { artist: 'Ennio Morricone', count: 1 };
+  context.state.view.artists_sidebar = [searchMatch];
+  context.buildClearedSearchView = () => ({ ...context.state.view, query: '', selected_artist: 'Ennio Morricone', surface: { active: 'albums' } });
+  context.withActiveGallerySources = (view) => view;
+  context.readReusableRootBrowseViewForClearedSearch = () => null;
+  context.isMountedSelectedGalleryComplete = () => false;
+  context.tryRestoreClearedSearchView = () => false;
+  context.fetchAndRender = () => {};
+  context.renderSidebar = () => {};
+
+  context.commitGallerySearchQuery('');
+
+  const restored = context.state.view.artists_sidebar;
+  assert.equal(restored[0], searchMatch, 'an artist outside the saved tree stays selected at its top');
+  assert.ok(restored.slice(1).every((entry, index) => entry === tree[index]), 'the restored rows are the saved rows');
+  assert.equal(context.buildRestoredSearchSidebar(tree, ''), tree);
+  assert.equal(context.buildRestoredSearchSidebar(tree, 'Rhapsody'), tree);
+  assert.deepEqual(JSON.parse(JSON.stringify(tree)), entries, 'the saved tree is unchanged');
 });
 
 test('a new search leaves an open Loose Tracks page for the artist tree (owner: never sits on old matches)', () => {

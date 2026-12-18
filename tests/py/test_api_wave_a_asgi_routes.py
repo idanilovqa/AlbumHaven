@@ -262,6 +262,48 @@ def test_suggested_tag_apply_hydrates_verified_proposal_without_mutating_shared_
     assert shared_cache == {"unrelated": {"title": "Unrelated track"}}
 
 
+def test_an_edit_tags_save_is_accepted_while_the_library_updates(app, asgi_app, monkeypatch, tmp_path):
+    # A library update (scan) in progress never refuses a save: the save goes on to the handler as usual. A
+    # save the page gets no answer for waits in the page's pending saves and is sent again.
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    track_path = str(tmp_path / "song.flac")
+    app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
+    app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
+    asgi_app.state.library_state["scan_in_progress"] = True
+    reached = []
+
+    def handle(**kwargs):
+        reached.append(kwargs["updates"])
+        release = getattr(kwargs.get("structural_tag_edit_reservation"), "release", None)
+        if callable(release):
+            release()
+        return {"ok": True, "changed_count": 1}
+
+    class Repository:
+        def __init__(self, _config):
+            pass
+
+        def build_album_payloads_by_track_paths(self, _paths):
+            return [{"key": "album-alpha", "tracks": [{"path": track_path}]}]
+
+        def build_track_file_entries_by_paths(self, paths):
+            return {path: {"path": path, "title": "Old Title", "album": "Album", "album_artist": "Artist"} for path in paths}
+
+    monkeypatch.setattr(routes, "PostgresLibraryBrowseRepository", Repository)
+    monkeypatch.setattr(routes, "handle_edit_tags_request", handle)
+    monkeypatch.setattr(routes, "validate_structural_tag_edit_for_config", lambda *_args, **_kwargs: None)
+    status, _, body = _run_asgi_request(asgi_app, "POST", "/utilities/edit-tags", json_body={
+        "confirmed": True,
+        "album": {"key": "album-alpha", "name": "Album", "album_artist": "Artist", "tracks": [{"path": track_path}]},
+        "updates": {track_path: {"title": "New Title"}},
+    })
+    assert status == 200, _decode_json(body)
+    assert _decode_json(body)["ok"] is True
+    assert reached == [{track_path: {"title": "New Title"}}]
+    assert asgi_app.state.library_state["scan_in_progress"] is True
+
+
 def _complete_mocked_edit_tags_save_task(**kwargs):
     from music_app.services.save_tasks import update_save_task
     from music_app.services.exception_overrides import set_track_exception_overrides

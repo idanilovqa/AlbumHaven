@@ -322,7 +322,8 @@ class DiscogsFallbackProcessor:
         self._repository.record(job_id=job_id, worker_id=worker_id, outcome=outcome, observed_at=observed_at)
         self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", classification=classification,
                                 observed_at=observed_at)
-        return {"processed": True, "state": "succeeded", "job_id": job_id}
+        return {"processed": True, "state": "succeeded", "job_id": job_id, "classification": classification,
+                "local_artist_id": job.get("local_artist_id")}
 
     def _refresh(self, job_id, attempts, worker_id, stale, observed_at) -> dict[str, object]:
         """Releases found before they were kept whole (0405), each fetched again by its id. One

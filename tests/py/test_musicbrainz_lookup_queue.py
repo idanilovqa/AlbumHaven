@@ -1,4 +1,4 @@
-"""The owner's manual MusicBrainz lookups in the enrichment worker (Delivery 2, S5)."""
+"""The library owner's manual MusicBrainz lookups in the enrichment worker (Delivery 2, S5)."""
 from __future__ import annotations
 
 from datetime import datetime, timezone

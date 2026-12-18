@@ -6,7 +6,7 @@ import pytest
 from tests.py import test_library_source_appearance_live as live
 
 
-@pytest.mark.parametrize("suffix", ["mrverify_local_123", "py_contract_37218749498_1"])
+@pytest.mark.parametrize("suffix", ["mrverify_local_123", "py_contract_37218749498_1", "py_contract_37218749498_1_w2"])
 def test_source_live_fixture_accepts_only_owned_verification_lanes(monkeypatch, suffix):
     setup = f"postgresql://album_haven_migrator_{suffix}@127.0.0.1/album_haven_ci_{suffix}"
     runtime = f"postgresql://album_haven_app_{suffix}@127.0.0.1/album_haven_ci_{suffix}"

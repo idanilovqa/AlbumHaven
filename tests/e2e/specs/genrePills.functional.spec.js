@@ -1,0 +1,166 @@
+// FTC-GENRE-PILLS-001/002: an album's MusicBrainz genres as compact pills, through the real UI.
+// - A card and the Album Details header show at most four compact pills on one line, then a "…" pill. The "…" opens
+//   the rest as an overlay: nothing on the page moves.
+// - On a desktop a card's genres sit on its tracks line, between the track count and the length, so a card with
+//   genres is as tall as one without.
+// - Genres are the release group's genres, then its tags that a stored, reviewed class calls a genre. Moods and tags
+//   never classified are not shown.
+// - On a phone grid the genres sit on the card's bottom line, left of the length, at one level across cards, and a
+//   card keeps its no-genre height. The Album Details header has no genre pill: the genres show only under the cover.
+import { expect, test } from '../support/baseFixtures.js';
+import { GenrePills } from '../poms/genrePills.js';
+import {
+  GENRE_PILLS_ARTIST, GENRE_TAG, MANY_GENRES, MOOD_TAG, ONE_GENRE, UNCLASSIFIED_TAG,
+  removeGenrePillsFixture, seedGenrePillsFixture,
+} from '../helpers/genrePillsFixture.js';
+
+const tag = { tag: '@area:gallery' };
+const ARTIST_URL = `/?surface=albums&artist=${encodeURIComponent(GENRE_PILLS_ARTIST)}`;
+const EVERY_GENRE = [...MANY_GENRES, GENRE_TAG];
+const MAX_PILLS = 4;
+
+// A list shows a leading run of the genres, then "…"; its popover holds every genre the line leaves out.
+function expectCompactList(read, genres) {
+  expect(read.pills.length).toBeGreaterThan(0);
+  expect(read.pills.length).toBeLessThanOrEqual(MAX_PILLS);
+  expect(read.pills).toEqual(genres.slice(0, read.pills.length));
+  expect(read.compact).toBe(true);
+  expect(new Set(read.tops).size, 'the pills stay on one line').toBe(1);
+  expect(read.more).toBe('…');
+}
+
+async function expectRestInPopover(pills, scope, genres) {
+  let before;
+  let open;
+  // Album Details may still redraw its header and cover block once after it opens, which drops an open list and
+  // fits the new one: read and open it again until a drawn list stays put.
+  await expect(async () => {
+    before = await pills.readList(scope);
+    expect(before.pills.length).toBeGreaterThan(0);
+    if (!(await pills.popover(scope).count())) await pills.more(scope).click();
+    await expect(pills.popover(scope)).toBeVisible({ timeout: 2000 });
+    open = await pills.readList(scope);
+    expect(open.popover).not.toBeNull();
+    expect(open.pills, 'opening the rest moves no pill').toEqual(before.pills);
+    expect(open.box, 'opening the rest moves nothing').toEqual(before.box);
+  }).toPass({ timeout: 20000 });
+  expect([...open.pills, ...open.popover.filter((name) => !open.pills.includes(name))]).toEqual(genres);
+  for (const hidden of [MOOD_TAG, UNCLASSIFIED_TAG]) expect(open.popover).not.toContain(hidden);
+  return open;
+}
+
+test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
+  test('FTC-GENRE-PILLS-001 on a desktop cards and Album Details show four compact genre pills, then "…" opening the rest over the page', tag,
+    async ({ galleryActions, page, stepLogger, trackModalActions }) => {
+      test.setTimeout(300000);
+      const pills = new GenrePills(page);
+      try {
+        const { many, one } = await seedGenrePillsFixture();
+        const manyCard = pills.card(many);
+        const oneCard = pills.card(one);
+
+        await stepLogger.step('Open the artist whose albums carry the seeded genres', async () => {
+          await galleryActions.goto(ARTIST_URL);
+          await galleryActions.waitForGalleryReady();
+          await galleryActions.waitForAlbumVisible(many);
+          await galleryActions.waitForAlbumVisible(one);
+        });
+
+        await stepLogger.step('A card shows at most four compact pills and "…"; the mood and the unclassified tag never show', async () => {
+          expectCompactList(await pills.readList(manyCard), EVERY_GENRE);
+          await expect(manyCard).not.toContainText(MOOD_TAG);
+          await expect(manyCard).not.toContainText(UNCLASSIFIED_TAG);
+          const single = await pills.readList(oneCard);
+          expect(single.pills).toEqual(ONE_GENRE);
+          expect(single.more).toBeNull();
+        });
+
+        await stepLogger.step('A card with genres is as tall as one without: its genres sit on the tracks line', async () => {
+          const withGenres = await pills.readCardLayout(manyCard);
+          const plain = await pills.readCardLayout(pills.cards.filter({ hasNot: page.locator('[data-metadata-pill-list]') }).first());
+          expect(plain.genre).toBeNull();
+          expect(Math.abs(withGenres.info.height - plain.info.height), 'the card keeps its old height').toBeLessThanOrEqual(0.5);
+          const { tracks, length, pill } = withGenres;
+          expect(Math.abs((pill.top + pill.bottom) / 2 - (tracks.top + tracks.bottom) / 2), 'on the tracks line').toBeLessThanOrEqual(1);
+          expect(pill.left).toBeGreaterThan(tracks.right);
+          expect(pill.right).toBeLessThan(length.left);
+        });
+
+        await stepLogger.step('"…" opens the rest over the page: no card moves', async () => {
+          await galleryActions.revealInGalleryByWheel(manyCard);
+          const cardBefore = await pills.readCardLayout(manyCard);
+          const neighbourBefore = await pills.readCardLayout(oneCard);
+          await expectRestInPopover(pills, manyCard, EVERY_GENRE);
+          expect((await pills.readCardLayout(manyCard)).card).toEqual(cardBefore.card);
+          expect((await pills.readCardLayout(oneCard)).card).toEqual(neighbourBefore.card);
+          await page.keyboard.press('Escape');
+          await expect(pills.popover(manyCard)).toBeHidden();
+        });
+
+        await stepLogger.step('The Album Details header follows the same rule and lists every genre', async () => {
+          await galleryActions.clickAlbumDetailsByAlbumName(many);
+          await trackModalActions.waitForLoadedSummary();
+          const header = pills.albumDetailsHeaderGenres;
+          await expect(header).toBeVisible();
+          expectCompactList(await pills.readList(header), EVERY_GENRE);
+          const open = await expectRestInPopover(pills, header, EVERY_GENRE);
+          expect(open.popoverBox.top, 'the rest opens below the header').toBeGreaterThanOrEqual(open.box.bottom - 1);
+        });
+      } finally {
+        await removeGenrePillsFixture();
+      }
+    });
+});
+
+test.describe('FTC-GENRE-PILLS-002 phone genre pills', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test('FTC-GENRE-PILLS-002 on a phone cards keep their height with genres on the bottom line, and Album Details shows genres only under the cover', tag,
+    async ({ galleryActions, page, stepLogger, trackModalActions }) => {
+      test.setTimeout(300000);
+      const pills = new GenrePills(page);
+      try {
+        const { many, one } = await seedGenrePillsFixture();
+        const manyCard = pills.card(many);
+        const oneCard = pills.card(one);
+
+        await stepLogger.step('Open the artist whose albums carry the seeded genres', async () => {
+          // The phone's card grid, whose tiles give the genres their own row (a phone list row keeps them on its
+          // tracks line).
+          await galleryActions.goto(`${ARTIST_URL}&gallery_display=cards`);
+          await galleryActions.waitForAlbumVisible(many, { timeout: 60000 });
+          await galleryActions.waitForAlbumVisible(one, { timeout: 60000 });
+        });
+
+        await stepLogger.step('Cards keep their no-genre height, with the genres on the bottom line at one level', async () => {
+          const plain = await pills.readCardLayout(pills.cards.first());
+          expect(plain.genre).toBeNull();
+          const rows = [await pills.readCardLayout(manyCard), await pills.readCardLayout(oneCard)];
+          for (const row of rows) {
+            expect(Math.abs(row.card.height - plain.card.height), 'the card keeps its old height').toBeLessThanOrEqual(0.5);
+            expect(Math.abs(row.genre.bottom - row.length.bottom), 'on the length\'s line').toBeLessThanOrEqual(1);
+            expect(row.genre.right).toBeLessThanOrEqual(row.length.left + 0.5);
+          }
+          expect(Math.abs((rows[0].genre.bottom - rows[0].card.top) - (rows[1].genre.bottom - rows[1].card.top)),
+            'the genre rows sit at the same level').toBeLessThanOrEqual(1);
+          // The bottom line keeps the length and the track count whole; what it cannot hold opens from "…".
+          const list = await pills.readList(manyCard);
+          expect(list.more).toBe('…');
+          expect(list.pills).toEqual(EVERY_GENRE.slice(0, list.pills.length));
+        });
+
+        await stepLogger.step('Album Details: no genre pill in the header, every genre under the cover', async () => {
+          await galleryActions.clickAlbumDetailsByAlbumName(many);
+          await trackModalActions.waitForLoadedSummary();
+          const cover = pills.albumDetailsCoverGenres;
+          await expect(cover).toBeVisible();
+          await expect(pills.albumDetailsHeaderGenres).toBeHidden();
+          await expect(pills.mobilePageSummary.locator('[data-metadata-pill-list]')).toHaveCount(0);
+          expectCompactList(await pills.readList(cover), EVERY_GENRE);
+          await expectRestInPopover(pills, cover, EVERY_GENRE);
+        });
+      } finally {
+        await removeGenrePillsFixture();
+      }
+    });
+});

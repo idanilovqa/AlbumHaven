@@ -1,4 +1,4 @@
-// "MusicBrainz: artist undecided" in Problematic Files (approved P1, P2 and row, 2026-11-21).
+// "MusicBrainz: artist undecided" in Problematic Files (rows P1, P2).
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -22,7 +22,7 @@ function arkItem({ favoured = true, found = [1, 0] } = {}) {
       album_key: 'ark', artist_name: 'Ark', track_count: 7,
       candidates: [
         { artist_mbid: NORWAY, canonical_name: 'Ark', disambiguation: 'norwegian metal band', found: found[0], sampled: 3,
-          folder_album: 'Burn The Sun', favoured, musicbrainz_url: `https://musicbrainz.org/artist/${NORWAY}` },
+          folder_album: 'Kindle The Tide', favoured, musicbrainz_url: `https://musicbrainz.org/artist/${NORWAY}` },
         { artist_mbid: UK, canonical_name: 'Ark', disambiguation: 'UK prog rock band', found: found[1], sampled: 3,
           folder_album: null, favoured: false, musicbrainz_url: `https://musicbrainz.org/artist/${UK}` },
       ],
@@ -85,7 +85,7 @@ test('the favoured artist is marked Suggested and pre-selected, with the reason 
   assert.match(html, />Candidate artists</);
   assert.match(html, /<strong>Suggested: Ark<\/strong><small>norwegian metal band<\/small>/);
   assert.match(html, new RegExp(`value="${NORWAY}"[^>]* checked`));
-  assert.match(html, />1 of 3 sampled recordings; same folder as Burn The Sun</);
+  assert.match(html, />1 of 3 sampled recordings; same folder as Kindle The Tide</);
   assert.match(html, />No sampled recordings</);
   assert.match(assignButton(html), /ui-button--primary/);
   assert.doesNotMatch(assignButton(html), /disabled/);

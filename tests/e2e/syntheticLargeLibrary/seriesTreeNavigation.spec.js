@@ -1,4 +1,4 @@
-// FTC-SERIES-NAV-001P (owner 2026-12-14, "Series speed"): on the production-calibration library with
+// FTC-SERIES-NAV-001P: on the production-calibration library with
 // 3,000 decided albums in 400 series and 10 lists, the Series tree opens from the view rail, and a
 // series gallery opens from the tree, within 1000 ms, cold and warm. The tree reads the persisted
 // projection (migration 0398), which the spec lets finish its backfill before measuring.

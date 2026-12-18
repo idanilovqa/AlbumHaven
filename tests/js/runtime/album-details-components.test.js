@@ -231,13 +231,28 @@ test('Album Details headers never render library source markers', () => {
   assert.match(html, /album-details-header__actions/);
 });
 
-test('the header shows the album genre beside its type in the shared gold tone', () => {
+test('the web header shows the album genres beside its type on one line: at most four compact pills, then "…"', () => {
   const context = loadComponents();
+  const genres = ['experimental', 'electronic', 'art pop', 'beatboxing', 'ambient', 'indie <rock>'];
   for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
-    const header = context.buildAlbumDetailsHeaderHtml({ layout, artist: 'Sandy Alex G', album: 'Rocket', year: '2017', releaseType: 'Album', genre: 'indie <rock>' });
-    assert.match(header, /album-details-header__release-type">Album<\/span><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">indie &lt;rock&gt;<\/span>/, layout);
-    assert.doesNotMatch(context.buildAlbumDetailsHeaderHtml({ layout, album: 'Rocket', releaseType: 'Album', genre: '  ' }), /ui-metadata-pill--genre/, layout);
+    const header = context.buildAlbumDetailsHeaderHtml({ layout, artist: 'Sandy Alex G', album: 'Rocket', year: '2017', releaseType: 'Album', genres });
+    assert.match(header, /album-details-header__release-type">Album<\/span><div class="ui-metadata-pill-list album-details-header__genres" data-metadata-pill-list data-metadata-pill-side="below" data-metadata-pill-tone="gold"/, layout);
+    assert.equal((header.match(/ui-metadata-pill--genre"/g) || []).length, 4, layout);
+    assert.match(header, /aria-label="Show all 6 genres">…<\/button>/, layout);
+    assert.match(header, /indie &lt;rock&gt;/, 'the popover values are escaped');
+    assert.doesNotMatch(context.buildAlbumDetailsHeaderHtml({ layout, album: 'Rocket', releaseType: 'Album', genres: ['  '] }), /ui-metadata-pill/, layout);
   }
+});
+
+test('the phone shows the genres under the cover, never in the page header', () => {
+  const context = loadComponents();
+  const html = context.buildAlbumDetailsGenresHtml({ musicbrainz_genres: ['experimental', 'electronic', 'art pop', 'idm', 'pop'] });
+  assert.match(html, /^<div class="album-details-genres" data-album-details-genres><div class="ui-metadata-pill-list" data-metadata-pill-list data-metadata-pill-side="below" data-metadata-pill-tone="gold"/);
+  assert.equal((html.match(/ui-metadata-pill--genre"/g) || []).length, 4);
+  assert.equal(context.buildAlbumDetailsGenresHtml({}), '');
+  const source = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'album-details-components.js'), 'utf8');
+  assert.match(source, /syncAlbumDetailsGenres\(album, \{ cover, mobile \}\);/);
+  assert.match(source, /fitMetadataPillLists\(overlay\);/);
 });
 
 test('UI-ARTQ: the poor-art warning leaves the header and sits on the album art', () => {
@@ -763,6 +778,31 @@ test('duplicate copy tabs carry their folder and Problematic Files icons as sibl
   assert.match(denied, /data-open-track-problematic="1"/);
 });
 
+// Copies may carry different ratings. Each copy's tab shows its own (the album rating its files
+// carry), and a second alert says the copies' ratings differ, beside the duplicates alert. No chooser.
+test('copy tabs show each copy rating and differing ratings add their own alert', () => {
+  const context = loadComponents();
+  const copy = (folder, rating, format) => ({ folder_path: folder, copy_format: format,
+    tracks: [{ path: `${folder}/1`, album_rating: 0 }, { path: `${folder}/2`, album_rating: rating }] });
+  const differing = [copy('A', 9, 'FLAC'), copy('B', 7), copy('C', 0)];
+
+  assert.deepEqual([...context.duplicateCopyRatings(differing)], [9, 7, null]);
+  const tabs = context.buildDuplicateCopyTabsHtml(differing, { activeIndex: 0, albumKey: 'k' });
+  assert.match(tabs, />Copy 1 · FLAC · 9\/10<\/button>/);
+  assert.match(tabs, />Copy 2 · 7\/10<\/button>/);
+  assert.match(tabs, />Copy 3<\/button>/);
+
+  const alerts = context.buildDuplicateCopyAlertsHtml(differing);
+  assert.match(alerts, /Duplicate album files/);
+  assert.match(alerts, /Duplicate copies have different ratings/);
+  assert.equal((alerts.match(/data-on-page-alert="warning"/g) || []).length, 2);
+
+  // One rating (an unrated copy has none to differ from): the duplicates alert alone.
+  const same = context.buildDuplicateCopyAlertsHtml([copy('A', 8), copy('B', 8), copy('C', 0)]);
+  assert.match(same, /Duplicate album files/);
+  assert.doesNotMatch(same, /different ratings/);
+});
+
 test('Album Details callers use presentation-only title and year values', () => {
   const runtimeRoot = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime');
   const tagEditorSource = fs.readFileSync(
@@ -841,7 +881,7 @@ test('romanized names load once per ten minutes and redraw the tree and gallery 
 test('a changed artist status after the first read refreshes romanized names; the first read does not', async () => {
   const context = loadComponents();
   const urls = [];
-  let artists = [{ local_artist_name: 'Amarok', gallery_artist: 'Amarok', match_state: 'pending' }];
+  let artists = [{ local_artist_name: 'Varnok', gallery_artist: 'Varnok', match_state: 'pending' }];
   context.state = { status: { allowed_actions: { 'catalogue.enrichment.request': true } } };
   context.fetch = async (url) => {
     urls.push(url);
@@ -880,7 +920,7 @@ test('album details carry the romanized artist name as hover text on desktop and
   assert.match(callers, /eyebrowRomanized: albumDetailsRomanizedArtist\(album\)/);
 });
 
-// Acceptance 2026-11-16: the page's Gallery Bar comes from the server template, which has no
+// Regression: the page's Gallery Bar comes from the server template, which has no
 // romanized slot, so "(Seimon)" never showed beside 星門 at the top of the artist's gallery.
 test('the server-rendered Gallery Bar gains the romanized slot right after the name (J3)', () => {
   const context = loadComponents();
@@ -901,7 +941,7 @@ test('the server-rendered Gallery Bar gains the romanized slot right after the n
   assert.match(chrome, /const romanized = galleryContextRomanizedElement\(bar\);/);
 });
 
-// Acceptance 2026-11-16: on a phone the Series block sat under the cover. Album details render
+// Regression: on a phone the Series block sat under the cover. Album details render
 // before the album page is presented (is-mobile-page), so placement decided at render time saw
 // a desktop modal. Placement now follows the mobile composition, which runs after presentation
 // and on every breakpoint change.
@@ -926,7 +966,7 @@ test('phone album details place Series after the track table once the page is pr
   };
   context.mobilePageState = { pages: [] };
   context.syncMobilePageShell = () => {};
-  const album = { name: 'Fetch The Bolt Cutters', musicbrainz_series: [{ mbid: 's', name: 'Pitchfork: 10/10', kind: 'series' }] };
+  const album = { name: 'Open The Iron Gate', musicbrainz_series: [{ mbid: 's', name: 'Example Weekly: 10/10', kind: 'series' }] };
 
   context.syncMobileAlbumComposition(album);
   assert.deepEqual(placed.at(-1), ['cover', 'beforeend', 'series'], 'a desktop modal: under the cover');
@@ -950,7 +990,7 @@ test('cover arrows never flash a ring when the cursor leaves them', () => {
   assert.match(rule, /transition: none;/);
 });
 
-// Owner, 2026-12-15 (mock6): Album Details links each credited artist on every layout, phones included.
+// Album Details links each credited artist on every layout, phones included.
 test('Album Details names each credited artist as a link to its gallery, on desktop and in the phone identity', () => {
   const context = loadComponents();
   context.ButtonComponent = context.window.ButtonComponent || context.ButtonComponent;
@@ -959,9 +999,9 @@ test('Album Details names each credited artist as a link to its gallery, on desk
   const strip = (html) => html.replace(/<span class="ui-button__content">([^<]*)<\/span>/g, '$1');
   for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
     const html = strip(context.buildAlbumDetailsHeaderHtml({ layout, artist: 'Harbor Lights & Quay Choir', artistCredit: credit, album: 'Night', year: '2001' }));
-    assert.match(html, /<button[^>]*ui-text-link[^>]*data-open-artist="Harbor Lights"[^>]*>Harbor Lights<\/button> &amp; Quay Choir/, layout);
+    assert.match(html, /<button[^>]*ui-text-link[^>]*data-open-artist="Harbor Lights"[^>]*>Harbor Lights<\/button> &amp; <span title="Not in your library">Quay Choir<\/span>/, layout);
   }
   const phone = strip(context.buildAlbumDetailsHeaderHtml({ variant: 'copy', title: 'Night', eyebrow: 'Harbor Lights & Quay Choir • 2001',
     artist: 'Harbor Lights & Quay Choir', artistCredit: credit }));
-  assert.match(phone, /album-details-header__eyebrow"><button[^>]*data-open-artist="Harbor Lights"[^>]*>Harbor Lights<\/button> &amp; Quay Choir • 2001</);
+  assert.match(phone, /album-details-header__eyebrow"><button[^>]*data-open-artist="Harbor Lights"[^>]*>Harbor Lights<\/button> &amp; <span title="Not in your library">Quay Choir<\/span> • 2001</);
 });

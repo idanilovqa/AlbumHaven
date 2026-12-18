@@ -3,7 +3,7 @@
 The release stage accepts a release found by title alone only when its credit names the local
 artist (``credit_names_artist``). When every album it matched to a release then credits one
 and the same MusicBrainz artist, that artist is this local artist. Only an artist without a
-confident match qualifies; an owner's manual decision, a confident or per-album match, and a
+confident match qualifies; a library owner's manual decision, a confident or per-album match, and a
 disputed match are left alone.
 """
 from __future__ import annotations
@@ -17,7 +17,7 @@ from music_app.services.musicbrainz_evidence import collaboration_participants, 
 VARIOUS_ARTISTS_MBID = "89ad4ac3-39f7-470e-963a-56509c546377"
 # "Various Artists" and "Unknown Artist" locally name no artist: MusicBrainz names who it is.
 _DISPLAY_NAMES = name_keys("Various Artists") | name_keys("Unknown Artist")
-# Owner, 2026-12-14: a generic tag stands for many artists. Each of its albums keeps its own
+# A generic tag stands for many artists. Each of its albums keeps its own
 # release's credit (Edits Queue, album by album); the tag's artist is never matched.
 _GENERIC_NAMES = frozenset().union(*(name_keys(name) for name in (
     "Soundtrack", "Soundtracks", "OST", "O.S.T.", "Original Soundtrack", "Original Motion Picture Soundtrack",
@@ -40,7 +40,7 @@ def credited_artist(match: Mapping[str, object] | None,
     """The one MusicBrainz artist every credited album names, with those albums as evidence;
     None when the match is not open to it or the credits do not all agree (a "feat." or duet
     credit names two artists), or when no credited album has two songs: one song (one title,
-    one length) proves no artist (owner, 2026-12-14); one track over ten minutes is an album. The album stage already accepted only
+    one length) proves no artist; one track over ten minutes is an album. The album stage already accepted only
     releases whose credit names this artist (``credit_names_artist``)."""
     if match is not None and (match.get("decision_source") != "automatic"
                               or match.get("state") not in PROMOTABLE_STATES):
@@ -57,7 +57,7 @@ def credited_artist(match: Mapping[str, object] | None,
 
 def collaboration_credit(local_name: object, match: Mapping[str, object] | None,
                          albums: Sequence[Mapping[str, object]]) -> dict[str, object]:
-    """A local collaboration's own MusicBrainz identity (owner, 2026-12-14): when every credited
+    """A local collaboration's own MusicBrainz identity: when every credited
     album names the same artists, each a part of the local name ("A & B", "A feat. B", "A/B")
     and every part credited, ``{"credit": [...], "album_evidence": [...]}`` in the first
     album's credit order. Otherwise ``{"reason": ...}``: what leaves it for review."""
@@ -100,7 +100,7 @@ def _more_than_one_song(album: Mapping[str, object]) -> bool:
 
 
 def _assigned(named: Sequence[Sequence[int]]) -> bool:
-    """Whether each part can take its own credited artist ("Wakeman with Wakeman": two of one name).
+    """Whether each part can take its own credited artist ("Hartley with Hartley": two of one name).
     Augmenting paths (Kuhn), so it stays polynomial in the at most 32 parts."""
     owner: dict[int, int] = {}
 
@@ -122,7 +122,7 @@ def _surname(name: object) -> str:
 
 
 def _part_keys(part: Mapping[str, object]) -> set[str]:
-    """The names a part of a local collaboration may call a credited artist by (owner, 2026-12-14):
+    """The names a part of a local collaboration may call a credited artist by:
     its credited and main names, its MusicBrainz aliases, its surname, and its sort name's surname
     ("Nordh, Ada"). Name keys compare without spaces, so "AdaNorth" is "Ada North"."""
     sort_name = str(part.get("sort_name") or "")
@@ -154,5 +154,5 @@ def credit_names_artist(local_name: object, credits: Sequence[Mapping[str, objec
     credited = _keys(names)
     if any(name_keys(name) & credited for name in [local, *collaboration_participants(local)]):
         return True
-    # MusicBrainz's own artist for the collaboration ("Godley & Creme").
+    # MusicBrainz's own artist for the collaboration ("Varga & Hollis").
     return any(same_collaboration(local, name) for name in names if name)

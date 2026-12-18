@@ -149,9 +149,9 @@ def test_a_manual_decision_gets_only_its_years_written():
 
 
 def test_a_compilation_group_gives_no_original_year():
-    """A compilation's first release is not the album's original (Space Oddity 1969, matched
+    """A compilation's first release is not the album's original (Orbit Lullaby 1969, matched
     to a 1983 compilation)."""
-    assert _years(first="1983", secondary=["Compilation"], title="Space Oddity") == (None, None, None)
+    assert _years(first="1983", secondary=["Compilation"], title="Orbit Lullaby") == (None, None, None)
 
 
 @pytest.mark.parametrize("group_title", ["Cookin' / Relaxin'", "Cookin' + Relaxin'", "Relaxin' / Cookin'"])

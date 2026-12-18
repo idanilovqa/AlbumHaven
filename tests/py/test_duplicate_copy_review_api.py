@@ -147,7 +147,7 @@ class DuplicateCopyReviewHttpPolicyTests(unittest.TestCase):
                 owner.repository_calls.append("problem-detail")
                 return self.album()
 
-            def build_problematic_files_payload(self):
+            def build_problematic_files_payload(self, *, musicbrainz_owner=False):
                 owner.repository_calls.append("problem-summary")
                 return {"ok": True, "albums": [self.album()]}
 

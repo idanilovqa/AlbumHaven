@@ -38225,6 +38225,9 @@ function renderProblemFilterControls(els) {
   const selectedSet = new Set(selected);
   const completeReasonTypesAvailable = state.utility.problematicFilesComplete === true
     || Boolean((state.utility.completeProblemReasonTypes || []).length);
+  // A picked type stays offered after its last row leaves (a resolved Retry), so it can be cleared.
+  const options = completeReasonTypesAvailable
+    ? Array.from(new Set([...reasonTypes, ...selected])).sort((a, b) => a.localeCompare(b)) : [];
   if (!completeReasonTypesAvailable) state.utility.problemDropdownOpen = false;
 
   if (els.problemFilterButton) {
@@ -38236,7 +38239,7 @@ function renderProblemFilterControls(els) {
     els.problemFilterButton.setAttribute('data-indicator', selected.length ? 'dot' : 'none');
     els.problemFilterButton.setAttribute('aria-expanded', state.utility.problemDropdownOpen ? 'true' : 'false');
     els.problemFilterButton.hidden = false;
-    els.problemFilterButton.disabled = !completeReasonTypesAvailable || !reasonTypes.length;
+    els.problemFilterButton.disabled = !options.length;
   }
 
   if (els.problemFilterMenu) {
@@ -38249,7 +38252,6 @@ function renderProblemFilterControls(els) {
       syncTriggerAnchor(els.problemFilterMenu, els.problemFilterButton);
     }
     else if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(els.problemFilterMenu);
-    const options = completeReasonTypesAvailable ? reasonTypes : [];
     const optionsKey = JSON.stringify([completeReasonTypesAvailable, options]);
     // List refreshes and picks re-render the controls while the menu is open: the options are rebuilt
     // only when the reasons change, keeping the menu's scroll position either way, and a pick

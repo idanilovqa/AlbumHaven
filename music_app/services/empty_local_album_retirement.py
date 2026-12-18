@@ -46,6 +46,20 @@ ALBUM_OWNED_CHILD_TABLES = frozenset(
         "library.local_album_artist_suggestions",
         # The matcher's proposals for Edits Queue (0281), remade by the next match.
         "library.local_album_musicbrainz_proposals",
+        # An album's leftover song sets (0288), remade by the next match.
+        "library.local_album_musicbrainz_leftovers",
+        # Disc-split display rows (0279), as album or as target: the Edits Queue item holds the
+        # choice, and the display's own writer drops a row whose album or target left the library.
+        "library.album_disc_split_displays",
+        # The Series tree's derived rows (0398); its trigger keeps the counts.
+        "library.series_tree_albums",
+        # The parts an album's folders separate into (0422), decided from its tracks.
+        "library.album_separation_parts",
+        # Names parsed from files and folders (0285), and the album's automatic Discogs lookup (0272).
+        "library.local_album_filename_evidence",
+        "library.local_album_discogs_lookups",
+        # The album's queued enrichment jobs (0403); a later match queues them again.
+        "ops.metadata_enrichment_jobs",
     }
 )
 # Tables whose foreign key to library.local_albums may hold a user decision;
@@ -64,6 +78,9 @@ GUARDED_ALBUM_CHILD_TABLES = frozenset(
         "ops.musicbrainz_correction_queue",
         # The library owner's undo, skip and approval of data corrections (S4).
         "library.local_album_musicbrainz_correction_decisions",
+        # A difference from MusicBrainz the user confirmed, and an album the user unlinked (0271).
+        "library.local_album_tag_exceptions",
+        "library.local_album_release_unlinks",
     }
 )
 
@@ -141,6 +158,14 @@ RETIREMENT_GUARDS: tuple[tuple[str, str], ...] = (
       select 1 from library.local_album_musicbrainz_correction_decisions as correction_decision
       where correction_decision.library_id = album.library_id
         and correction_decision.album_key = album.album_key)"""),
+    ("musicbrainz_tag_exception", """not exists (
+      select 1 from library.local_album_tag_exceptions as tag_exception
+      where tag_exception.library_id = album.library_id
+        and tag_exception.album_key = album.album_key)"""),
+    ("musicbrainz_release_unlink", """not exists (
+      select 1 from library.local_album_release_unlinks as release_unlink
+      where release_unlink.library_id = album.library_id
+        and release_unlink.album_key = album.album_key)"""),
     ("cover_lookup_task", """not exists (
       select 1 from ops.cover_lookup_tasks as cover_task
       where cover_task.library_id = album.library_id

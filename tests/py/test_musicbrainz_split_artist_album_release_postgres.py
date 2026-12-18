@@ -114,3 +114,26 @@ def test_the_artists_recheck_and_a_later_manual_choice_keep_their_own_rules(monk
         connection.commit()
     _run(monkeypatch, repository, ids, _found(OTHER), at=NOW + timedelta(days=1))
     assert _state(setup_url)[1] == (SECOND, "manual", None)
+
+
+def test_a_part_album_separated_from_a_split_album_is_filed_by_the_artists_its_name_was_suggested(monkeypatch):
+    # Separating an album keeps its suggestions on the album it left: the part has none of its own until decided.
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _split(setup_url, ids)
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where album_key = 'rel-else'"
+                                        ).fetchone()["library_id"]
+        connection.execute("insert into library.local_albums (library_id, artist_id, album_key, title, release_year,"
+                           " metadata) values (%s, %s, 'rel-else-base', 'Elsewhere Sessions', 1993, '{}'::jsonb)",
+                           (library_id, ids["other"]))
+        connection.execute("update library.local_album_artist_suggestions set album_key = 'rel-else-base'"
+                           " where album_key = 'rel-else'")
+        connection.commit()
+
+    _run(monkeypatch, repository, ids, _found(OTHER))
+
+    assert _state(setup_url)[1] == (OTHER, "automatic", "release")
+    # The album it left keeps its suggestions: it is decided on its own.
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select count(*) as n from library.local_album_artist_suggestions"
+                                  " where album_key = 'rel-else-base'").fetchone()["n"] == 2

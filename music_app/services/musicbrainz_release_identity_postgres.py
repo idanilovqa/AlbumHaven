@@ -1284,8 +1284,9 @@ def _store_suggestions(connection, albums: list[dict[str, object]], observed: da
     return [album for album in albums if int(album.get("local_album_id") or 0) not in unlinked]
 
 
-# A split name's album without an identity, certainly decided to a release credited to one of the artists it
-# was suggested: filed under that artist, as Assign artist would file it, but automatic (a manual choice wins
+# A split name's album without an identity, certainly decided to a release credited to one of the artists the
+# name's albums were suggested or filed under (a part separated from an album has no suggestions of its own,
+# and the album it left may still hold older ones; only this lookup's decision counts): filed under that artist, as Assign artist would file it, but automatic (a manual choice wins
 # and the artist's re-check keeps it, 0177's evidence method "release"); its artist suggestions end.
 _FILE_SPLIT_ALBUMS_BY_RELEASE = """
     with decided as (
@@ -1305,9 +1306,16 @@ _FILE_SPLIT_ALBUMS_BY_RELEASE = """
       cross join lateral (select (releases.artist_credit -> 0 ->> 'artist_mbid')::uuid as artist_mbid) credited
       join integration.musicbrainz_artists remote on remote.mbid = credited.artist_mbid
       where albums.id = any(%(album_ids)s::bigint[]) and jsonb_array_length(releases.artist_credit) = 1
-        and exists (select 1 from library.local_album_artist_suggestions suggestions
-                    where suggestions.library_id = albums.library_id and suggestions.album_key = albums.album_key
-                      and suggestions.artist_mbid = credited.artist_mbid)
+        and exists (select 1 from library.local_albums named
+                    where named.library_id = albums.library_id and named.artist_id = albums.artist_id
+                      and (exists (select 1 from library.local_album_artist_suggestions suggestions
+                                   where suggestions.library_id = named.library_id
+                                     and suggestions.album_key = named.album_key
+                                     and suggestions.artist_mbid = credited.artist_mbid)
+                           or exists (select 1 from library.local_album_artist_identities identities
+                                      where identities.library_id = named.library_id
+                                        and identities.album_key = named.album_key
+                                        and identities.artist_mbid = credited.artist_mbid)))
     ), filed as (
       insert into library.local_album_artist_identities (
         library_id, album_key, artist_mbid, decision_source, evidence, tag_differs, matcher_version,

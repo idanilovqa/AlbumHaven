@@ -35,7 +35,7 @@ _ASK_AGAIN_AFTER = "30 days"
 
 # The artist's albums that are due, each with why it is asked and the signature of what would be
 # searched: a matched band's album MusicBrainz lacks; any other album MusicBrainz left unresolved
-# or decided only to a release group, of a matched artist or one it is unsure of
+# or decided only to a release group, of a matched artist, one it is unsure of or a split name's (per_album)
 # (``musicbrainz_unresolved``); a decided release
 # credited to another artist (``credit_disagrees``); a release decided for an artist MusicBrainz is
 # unsure of (``artist_unsure``). An album without a local artist (0403) is asked only when
@@ -79,7 +79,8 @@ _DUE_ALBUMS = f"""
           case when decision.diagnostic in ('budget_exhausted', 'duplicate') then null
                when remote.mbid is not null and decision.diagnostic = any(%(diagnostics)s::text[])
                  then decision.diagnostic
-               when remote.mbid is not null or {_UNSURE_ARTIST} then 'musicbrainz_unresolved' end
+               when remote.mbid is not null or {_UNSURE_ARTIST} or matches.state = 'per_album'
+                 then 'musicbrainz_unresolved' end
         when artists.id is null then null
         when 'artist_differs' = any(decision.signals) then 'credit_disagrees'
         when remote.mbid is null and {_UNSURE_ARTIST} then 'artist_unsure'

@@ -576,3 +576,15 @@ def test_one_order_names_the_fallbacks_release_before_a_lookups_everywhere(seede
     assert (matches["dl-lacking"]["source"], matches["dl-lacking"]["discogs_release_id"]) == ("fallback", 601)
     assert shared == 601
     assert [link["url"] for link in links if link["provider"] == "discogs"] == ["https://www.discogs.com/release/601"]
+
+
+def test_a_split_names_album_musicbrainz_left_unresolved_is_asked(seeded):
+    # A name MusicBrainz splits over several artists (per_album), its album filed under none of them yet.
+    url, repository, artists, albums = seeded
+    with isolatedPostgres._connect(url) as connection:
+        connection.execute("update library.local_artist_musicbrainz_matches set state = 'per_album', artist_mbid = null,"
+                           " confidence = 0 where local_artist_id = %s", (artists["other"],))
+        connection.commit()
+    _job, due = _queue_and_load(repository, artists["other"])
+    assert [(album["id"], album["reason"], album["canonical_name"]) for album in due] == [
+        (albums["elsewhere"], "musicbrainz_unresolved", None)]

@@ -7402,6 +7402,15 @@ function buildGalleryCardHtml(config = {}) {
 }
 
 let galleryCardMetadataMotion = null;
+// A cards-mode title cut at its two lines breaks inside words so both lines fill (D2 U2); a title that fits keeps
+// whole words. Measured with word wrapping for the dirty titles only: all writes, then all reads, then all writes.
+const CLAMPED_TITLE_SELECTOR = '.album-card[data-gallery-display="cards"] .album-title-button';
+function syncClampedTitles(titles) {
+  if (!titles.length) return;
+  titles.forEach((title) => title.classList.remove('gallery-card__title--clamped'));
+  const clamped = titles.map((title) => title.scrollHeight > title.clientHeight + 1);
+  titles.forEach((title, index) => title.classList.toggle('gallery-card__title--clamped', clamped[index]));
+}
 function syncGalleryCardMetadataMotion(root) {
   const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
   if (!mobile) { galleryCardMetadataMotion?.dispose(); galleryCardMetadataMotion = null; return; }
@@ -7422,6 +7431,7 @@ function syncGalleryCardMetadataMotion(root) {
         row.classList.toggle('is-card-text-overflowing', motion.overflowing);
         applyRunningLineMotion(row, motion);
       }
+      syncClampedTitles([...dirty].filter((row) => row.isConnected && row.matches(CLAMPED_TITLE_SELECTOR)));
       dirty.clear();
     };
     const schedule = () => { if (!disposed && !frame) frame = requestAnimationFrame(refresh); };
@@ -22439,14 +22449,17 @@ function hideAlbumCardContextMenu() {
 }
 
 // The card the menu was opened from keeps its hover frame while the menu is open: the menu acts on it.
-function showAlbumCardContextMenu(x, y, album, card = null) {
-  if (isMobileClient() || usesMobilePageLayout()) { hideAlbumCardContextMenu(); return; }
-  const menu = ensureAlbumCardContextMenu();
-  menu.dataset.originCardKey = card?.getAttribute('data-gallery-card-key') || '';
-  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu', menu.dataset.originCardKey);
-  menu.dataset.albumKey = getAlbumIdentity(album);
-  menu.dataset.menuKind = 'album';
-  menu.albumContext = album || null;
+// D2 row 37: a phone's long press offers only "Go to artist", one entry per credited artist in the library
+// (the album artist when the credit names one artist). The desktop file and tag actions stay desktop-only.
+function buildAlbumGoToArtistItems(album) {
+  const credit = Array.isArray(album?.artist_credit_links) ? album.artist_credit_links.filter((part) => part?.artist) : [];
+  const albumArtist = String(album?.album_artist || '').trim();
+  const artists = credit.length ? credit.map((part) => [part.artist, part.name || part.artist])
+    : (albumArtist ? [[albumArtist, String(album.display_artist || albumArtist)]] : []);
+  return artists.map(([artist, name]) => `<button type="button" class="album-card-context-menu-item" data-album-card-action="go-to-artist" data-go-to-artist="${escapeHtml(artist)}">Go to artist: ${escapeHtml(name)}</button>`);
+}
+
+function buildAlbumDesktopMenuItems(album) {
   const albumKey = String(album?.key || '');
   const manualVersionLinks = state.view?.manual_version_links && typeof state.view.manual_version_links === 'object'
     ? state.view.manual_version_links
@@ -22465,7 +22478,7 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
       : `Separate release: ${release.tabLabel || release.name || 'Version'}`;
     return `<button type="button" class="album-card-context-menu-item" data-album-card-action="separate-release" data-separate-release-key="${escapeHtml(release.key)}">${escapeHtml(label)}</button>`;
   });
-  menu.innerHTML = [
+  return [
     '<button type="button" class="album-card-context-menu-item" data-album-card-action="open-explorer">Open in File Explorer</button>',
     `<button type="button" class="album-card-context-menu-item" data-album-card-action="edit-tags"${canEditTags ? '' : ' disabled aria-disabled="true"'}>Edit Tags</button>`,
     ...moveActions.map((item) => (
@@ -22477,14 +22490,27 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
       : '',
     ...separateItems,
     ...(typeof buildAlbumMenuMusicBrainzItems === 'function' ? buildAlbumMenuMusicBrainzItems() : []),
-  ].join('');
+  ];
+}
+
+function showAlbumCardContextMenu(x, y, album, card = null) {
+  const phone = isMobileClient() || usesMobilePageLayout();
+  const items = phone ? buildAlbumGoToArtistItems(album) : buildAlbumDesktopMenuItems(album);
+  if (!items.length) { hideAlbumCardContextMenu(); return; }
+  const menu = ensureAlbumCardContextMenu();
+  menu.dataset.originCardKey = card?.getAttribute('data-gallery-card-key') || '';
+  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu', menu.dataset.originCardKey);
+  menu.dataset.albumKey = getAlbumIdentity(album);
+  menu.dataset.menuKind = 'album';
+  menu.albumContext = album || null;
+  menu.innerHTML = items.join('');
   recordPointerMenuScrollOrigin(menu, x, y);
   menu.hidden = false;
   placePointerMenu(menu, x, y);
   if (typeof activateTriggerSurface === 'function') {
     activateTriggerSurface(menu, hideAlbumCardContextMenu);
   }
-  if (typeof appendAlbumMenuMusicBrainzSearchItems === 'function') {
+  if (!phone && typeof appendAlbumMenuMusicBrainzSearchItems === 'function') {
     void appendAlbumMenuMusicBrainzSearchItems(menu, menu.dataset.albumKey);
   }
 }
@@ -33745,13 +33771,21 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}"${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
+// The word "feat." in a credit's text (not inside a tag) is its own span, so a phone can dim it while the names stay
+// in ink (D2 row 20): at the start or after a space, comma, slash or a closing tag, so the server's ", " and " / "
+// joins, MusicBrainz's "A feat. B" and the join between linked names all match; never inside a name ("Defeat.").
+function dimAlbumTrackCreditFeat(html) {
+  return html.replace(/(^|[\s,/>])feat\. /g, '$1<span class="album-track-table__credit-feat">feat.</span> ');
+}
+
 // A track's credit line under its title. With its parts (Album Details), each credited name in the library links to
 // its gallery (owner, 2026-12-14); the line stays one text line, so it pans like plain text when it overflows.
 function buildAlbumTrackCreditHtml(credit, parts = null) {
   if (!credit) return '';
   const named = Array.isArray(parts) ? parts.filter((part) => part?.name) : [];
   const linked = named.length > 0 && typeof buildCreditPartsHtml === 'function' && typeof ButtonComponent !== 'undefined';
-  return `<span class="album-track-table__secondary"${linked ? '' : ` title="${escapeHtml(credit)}"`}><span>${linked ? buildCreditPartsHtml(named) : escapeHtml(credit)}</span></span>`;
+  const text = dimAlbumTrackCreditFeat(linked ? buildCreditPartsHtml(named) : escapeHtml(credit));
+  return `<span class="album-track-table__secondary"${linked ? '' : ` title="${escapeHtml(credit)}"`}><span>${text}</span></span>`;
 }
 
 // Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
@@ -33799,8 +33833,9 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   if (track.isPlaying && config.playingAnimation !== false) classes.push('album-track-table__row--animated');
   const secondary = String(track.secondaryArtist || track.secondary_artist || '').trim();
   if (secondary) classes.push('album-track-table__row--secondary');
-  // A title in another script than Latin or Cyrillic: its Latin form after a dot (1A).
+  // A title in another script than Latin or Cyrillic: its Latin form after a dot (1A); a phone gives it a line.
   const latin = String(track.titleTransliteration || '').trim();
+  if (latin) classes.push('album-track-table__row--latin');
   const latinHtml = latin
     ? `<span class="album-track-table__transliteration"><span aria-hidden="true">•</span>${escapeHtml(latin)}</span>`
     : '';
@@ -74116,6 +74151,11 @@ function handleGalleryBootstrapClick(event) {
 
     if (action === 'separate-release') {
       void separateAlbumRelease(albumAction.getAttribute('data-separate-release-key') || menuAlbumKey);
+      return;
+    }
+
+    if (action === 'go-to-artist') {
+      openArtistGallery(albumAction.getAttribute('data-go-to-artist') || '');
       return;
     }
 

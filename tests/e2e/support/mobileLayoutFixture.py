@@ -10,13 +10,21 @@ from isolatedLibraryApp import generate_playback_start_fixture_audio
 ALBUMS = (
     ("Northlight", "After the Rain", 2026, (56, 121, 128)),
     ("Northlight", "Night Atlas", 2024, (97, 80, 140)),
-    ("Northlight", "Paper Satellites", 2022, (190, 122, 83)),
+    # Long enough that a phone card cuts it at two lines (D2 U2).
+    ("Northlight", "Kumo no Mukou, Yakusoku no Basho", 2022, (190, 122, 83)),
     ("Northlight", "The Quiet Hours", 2020, (95, 135, 107)),
     ("Northlight & Mira Vale", "Between Two Skies", 2025, (169, 98, 118)),
     ("Northlight & Mira Vale", "Blue Frequency", 2023, (70, 111, 172)),
     ("Mira Vale", "First Light", 2021, (192, 145, 65)),
     ("Echo Harbor", "Another Shore", 2025, (95, 119, 154)),
 )
+
+# D2 row 20: a Japanese track title with a featured artist; its Latin form comes from the stored
+# MusicBrainz pseudo-release that seed_mobile_d2_musicbrainz adds.
+D2_LATIN_ALBUM, D2_LATIN_TRACK = "Blue Frequency", 2
+D2_LATIN_TITLE, D2_LATIN_FORM, D2_FEATURED_ARTIST = "夜明けの歌", "Yoake no Uta", "Aster Lane feat. Juniper Coast"
+# D2 row 37: an album whose stored MusicBrainz credit names two library artists.
+D2_CREDIT_ALBUM, D2_CREDIT_ARTISTS = "Between Two Skies", ("Northlight", "Mira Vale")
 
 # One New Arrivals album lets the source filter leave every other artist out of the tree.
 SOURCE_BY_ALBUM = {"Another Shore": "new_arrivals"}
@@ -92,6 +100,8 @@ def add_virtualized_artist_tree_media(
             "library_root_id": "isolated-e2e-root",
             "library_root_category": "main_library",
             "metadata_schema_version": metadata_schema_version,
+            "release_date": None,
+            "compilation_tag": None,
         }
 
 
@@ -108,7 +118,7 @@ def mobile_layout_albums(extended: bool = False):
 
 def prepare_mobile_layout_media(root: Path, *, extended: bool = False) -> dict[str, dict[str, object]]:
     from PIL import Image, ImageDraw
-    from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+    from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION, file_metadata_schema_is_current
 
     inventory = {}
     for album_index, (artist, album, year, color) in enumerate(mobile_layout_albums(extended)):
@@ -136,14 +146,19 @@ def prepare_mobile_layout_media(root: Path, *, extended: bool = False) -> dict[s
             duration = 180 if album_index < len(ALBUMS) and track_index == 1 else 12
             path = generate_playback_start_fixture_audio(root, folder / f"{track_index:02d} - {title}.mp3", duration_seconds=duration, frequency_hz=220 + album_index * 25 + track_index * 20).resolve()
             stat = path.stat()
+            d2_latin = album == D2_LATIN_ALBUM and track_index == D2_LATIN_TRACK
             inventory[str(path)] = {
                 "path": str(path), "mtime": stat.st_mtime, "size": stat.st_size,
-                "artist": artist, "album_artist": artist, "album": album, "title": title,
+                "artist": D2_FEATURED_ARTIST if d2_latin else artist, "album_artist": artist, "album": album,
+                "title": D2_LATIN_TITLE if d2_latin else title,
                 "year": year, "track_number": track_index, "disc_number": 1, "disc_number_raw": "1",
                 "duration_seconds": duration, "duration_display": f"{duration // 60}:{duration % 60:02d}",
                 "cover_path": str(cover.resolve()), "library_root_id": "isolated-e2e-root",
                 "library_root_category": SOURCE_BY_ALBUM.get(album, "main_library"),
                 "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION,
+                # A current entry has every key the reader writes; without these the app reads the
+                # generated files again, finds no tags and detaches every track from its album.
+                "release_date": None, "compilation_tag": None,
             }
     if extended:
         # Real metadata defects on generated, non-loop albums exercise the normal
@@ -161,6 +176,10 @@ def prepare_mobile_layout_media(root: Path, *, extended: bool = False) -> dict[s
             inventory,
             metadata_schema_version=FILE_METADATA_SCHEMA_VERSION,
         )
+    # The generated MP3s carry no tags: an entry the app would read again empties the gallery.
+    stale = [path for path, item in inventory.items() if not file_metadata_schema_is_current(item)]
+    if stale:
+        raise RuntimeError(f"Mobile layout inventory entries are not current and would be read again: {stale[:3]}")
     return inventory
 
 
@@ -267,6 +286,57 @@ def seed_mobile_demo_ratings(database_url: str) -> None:
                     and l.library_kind='local' and ar.name=%s and a.title=%s
                 on conflict (account_id, library_id, album_key) do nothing""",
                 (5 + index % 6, artist, album))
+
+
+def seed_mobile_d2_musicbrainz(database_url: str) -> None:
+    """Stored MusicBrainz answers for two generated albums, as the album release lane leaves them:
+    D2_CREDIT_ALBUM's release credits both its library artists, each matched to its MusicBrainz
+    artist; D2_LATIN_ALBUM's release links a Latin pseudo-release. Synthetic ids; idempotent."""
+    import json
+    import uuid
+    import psycopg
+
+    namespace = uuid.UUID("5d1e4c0a-0000-4000-8000-0000000000d2")
+    mbid = lambda name: str(uuid.uuid5(namespace, name))
+    with psycopg.connect(database_url) as connection:
+        library_id = connection.execute(
+            "select l.id from app.bootstrap_owners o join library.libraries l on l.owner_account_id = o.account_id"
+            " where o.owner_key = 'local-bootstrap-owner' and l.name = 'Local Library' and l.library_kind = 'local'"
+        ).fetchone()[0]
+        group = mbid("group")
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Fixture', now()) on conflict (mbid) do nothing", (group,))
+        credit = []
+        for index, name in enumerate(D2_CREDIT_ARTISTS):
+            connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
+                               " values (%s, %s, now()) on conflict (mbid) do nothing", (mbid(name), name))
+            connection.execute(
+                "insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, artist_mbid, state,"
+                " decision_source, confidence, evidence_summary)"
+                " select library_id, id, %s, 'matched', 'automatic', 1, 'fixture' from library.local_artists"
+                " where library_id = %s and name = %s"
+                " and not exists (select 1 from library.local_artist_musicbrainz_matches m"
+                "  where m.library_id = local_artists.library_id and m.local_artist_id = local_artists.id)",
+                (mbid(name), library_id, name))
+            credit.append({"artist_mbid": mbid(name), "name": name, "artist_name": name,
+                           "join_phrase": " & " if index < len(D2_CREDIT_ARTISTS) - 1 else ""})
+        for album, artist_credit in ((D2_CREDIT_ALBUM, credit), (D2_LATIN_ALBUM, [])):
+            release = mbid(album)
+            connection.execute(
+                "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, refreshed_at)"
+                " values (%s, %s, %s, %s::jsonb, now()) on conflict (mbid) do nothing",
+                (release, group, album, json.dumps(artist_credit)))
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+                " release_mbid, match_quality, matcher_version, observed_at)"
+                " select library_id, album_key, 'release', %s, %s, 'order_exact', 2, now() from library.local_albums"
+                " where library_id = %s and title = %s on conflict (library_id, album_key) do nothing",
+                (group, release, library_id, album))
+        media = [{"position": 1, "tracks": [{"position": D2_LATIN_TRACK, "title": D2_LATIN_FORM}]}]
+        connection.execute(
+            "insert into integration.musicbrainz_release_transliterations (release_mbid, transliteration_mbid, media,"
+            " checked_at) values (%s, %s, %s::jsonb, now()) on conflict (release_mbid) do nothing",
+            (mbid(D2_LATIN_ALBUM), mbid("latin"), json.dumps(media)))
 
 
 def restore_mobile_demo_covers(inventory: dict, selections: dict[str, str]) -> None:

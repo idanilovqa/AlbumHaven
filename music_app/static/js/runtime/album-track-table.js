@@ -89,13 +89,21 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}"${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
+// The word "feat." in a credit's text (not inside a tag) is its own span, so a phone can dim it while the names stay
+// in ink (D2 row 20): at the start or after a space, comma, slash or a closing tag, so the server's ", " and " / "
+// joins, MusicBrainz's "A feat. B" and the join between linked names all match; never inside a name ("Defeat.").
+function dimAlbumTrackCreditFeat(html) {
+  return html.replace(/(^|[\s,/>])feat\. /g, '$1<span class="album-track-table__credit-feat">feat.</span> ');
+}
+
 // A track's credit line under its title. With its parts (Album Details), each credited name in the library links to
 // its gallery (owner, 2026-12-14); the line stays one text line, so it pans like plain text when it overflows.
 function buildAlbumTrackCreditHtml(credit, parts = null) {
   if (!credit) return '';
   const named = Array.isArray(parts) ? parts.filter((part) => part?.name) : [];
   const linked = named.length > 0 && typeof buildCreditPartsHtml === 'function' && typeof ButtonComponent !== 'undefined';
-  return `<span class="album-track-table__secondary"${linked ? '' : ` title="${escapeHtml(credit)}"`}><span>${linked ? buildCreditPartsHtml(named) : escapeHtml(credit)}</span></span>`;
+  const text = dimAlbumTrackCreditFeat(linked ? buildCreditPartsHtml(named) : escapeHtml(credit));
+  return `<span class="album-track-table__secondary"${linked ? '' : ` title="${escapeHtml(credit)}"`}><span>${text}</span></span>`;
 }
 
 // Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
@@ -143,8 +151,9 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   if (track.isPlaying && config.playingAnimation !== false) classes.push('album-track-table__row--animated');
   const secondary = String(track.secondaryArtist || track.secondary_artist || '').trim();
   if (secondary) classes.push('album-track-table__row--secondary');
-  // A title in another script than Latin or Cyrillic: its Latin form after a dot (1A).
+  // A title in another script than Latin or Cyrillic: its Latin form after a dot (1A); a phone gives it a line.
   const latin = String(track.titleTransliteration || '').trim();
+  if (latin) classes.push('album-track-table__row--latin');
   const latinHtml = latin
     ? `<span class="album-track-table__transliteration"><span aria-hidden="true">•</span>${escapeHtml(latin)}</span>`
     : '';

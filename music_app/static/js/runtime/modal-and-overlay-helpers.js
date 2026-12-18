@@ -69,14 +69,17 @@ function hideAlbumCardContextMenu() {
 }
 
 // The card the menu was opened from keeps its hover frame while the menu is open: the menu acts on it.
-function showAlbumCardContextMenu(x, y, album, card = null) {
-  if (isMobileClient() || usesMobilePageLayout()) { hideAlbumCardContextMenu(); return; }
-  const menu = ensureAlbumCardContextMenu();
-  menu.dataset.originCardKey = card?.getAttribute('data-gallery-card-key') || '';
-  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu', menu.dataset.originCardKey);
-  menu.dataset.albumKey = getAlbumIdentity(album);
-  menu.dataset.menuKind = 'album';
-  menu.albumContext = album || null;
+// D2 row 37: a phone's long press offers only "Go to artist", one entry per credited artist in the library
+// (the album artist when the credit names one artist). The desktop file and tag actions stay desktop-only.
+function buildAlbumGoToArtistItems(album) {
+  const credit = Array.isArray(album?.artist_credit_links) ? album.artist_credit_links.filter((part) => part?.artist) : [];
+  const albumArtist = String(album?.album_artist || '').trim();
+  const artists = credit.length ? credit.map((part) => [part.artist, part.name || part.artist])
+    : (albumArtist ? [[albumArtist, String(album.display_artist || albumArtist)]] : []);
+  return artists.map(([artist, name]) => `<button type="button" class="album-card-context-menu-item" data-album-card-action="go-to-artist" data-go-to-artist="${escapeHtml(artist)}">Go to artist: ${escapeHtml(name)}</button>`);
+}
+
+function buildAlbumDesktopMenuItems(album) {
   const albumKey = String(album?.key || '');
   const manualVersionLinks = state.view?.manual_version_links && typeof state.view.manual_version_links === 'object'
     ? state.view.manual_version_links
@@ -95,7 +98,7 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
       : `Separate release: ${release.tabLabel || release.name || 'Version'}`;
     return `<button type="button" class="album-card-context-menu-item" data-album-card-action="separate-release" data-separate-release-key="${escapeHtml(release.key)}">${escapeHtml(label)}</button>`;
   });
-  menu.innerHTML = [
+  return [
     '<button type="button" class="album-card-context-menu-item" data-album-card-action="open-explorer">Open in File Explorer</button>',
     `<button type="button" class="album-card-context-menu-item" data-album-card-action="edit-tags"${canEditTags ? '' : ' disabled aria-disabled="true"'}>Edit Tags</button>`,
     ...moveActions.map((item) => (
@@ -107,14 +110,27 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
       : '',
     ...separateItems,
     ...(typeof buildAlbumMenuMusicBrainzItems === 'function' ? buildAlbumMenuMusicBrainzItems() : []),
-  ].join('');
+  ];
+}
+
+function showAlbumCardContextMenu(x, y, album, card = null) {
+  const phone = isMobileClient() || usesMobilePageLayout();
+  const items = phone ? buildAlbumGoToArtistItems(album) : buildAlbumDesktopMenuItems(album);
+  if (!items.length) { hideAlbumCardContextMenu(); return; }
+  const menu = ensureAlbumCardContextMenu();
+  menu.dataset.originCardKey = card?.getAttribute('data-gallery-card-key') || '';
+  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu', menu.dataset.originCardKey);
+  menu.dataset.albumKey = getAlbumIdentity(album);
+  menu.dataset.menuKind = 'album';
+  menu.albumContext = album || null;
+  menu.innerHTML = items.join('');
   recordPointerMenuScrollOrigin(menu, x, y);
   menu.hidden = false;
   placePointerMenu(menu, x, y);
   if (typeof activateTriggerSurface === 'function') {
     activateTriggerSurface(menu, hideAlbumCardContextMenu);
   }
-  if (typeof appendAlbumMenuMusicBrainzSearchItems === 'function') {
+  if (!phone && typeof appendAlbumMenuMusicBrainzSearchItems === 'function') {
     void appendAlbumMenuMusicBrainzSearchItems(menu, menu.dataset.albumKey);
   }
 }

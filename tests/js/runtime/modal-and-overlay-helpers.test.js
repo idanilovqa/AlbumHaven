@@ -1835,7 +1835,7 @@ test('non-album modal adapts ordered exception groups into one shared AlbumTrack
     markup,
     /compact-data-table-header"><div role="columnheader" data-cdt-column="number"[^>]*>#<\/div><div role="columnheader" data-cdt-column="title"[^>]*>Track<\/div><div role="columnheader" data-cdt-column="path"[^>]*>File path<\/div><div role="columnheader" data-cdt-column="duration"[^>]*>Length<\/div>/,
   );
-  assert.match(markup, /class="album-track-table__title">Rare Song<span class="album-track-table__secondary" title="Main Artist feat\. Guest"><span>Main Artist feat\. Guest<\/span>/);
+  assert.match(markup, /class="album-track-table__title">Rare Song<span class="album-track-table__secondary" title="Main Artist feat\. Guest"><span>Main Artist <span class="album-track-table__credit-feat">feat\.<\/span> Guest<\/span>/);
   // Owner (11-29): the section header carries no length; the totals below the table already give it.
   assert.match(markup, /album-track-table__disc-title">Non-album rarity<\/span><span class="album-track-table__disc-count">1 track<\/span><\/summary>/);
   assert.doesNotMatch(markup, /album-track-table__disc-length/);
@@ -3228,14 +3228,41 @@ test('the album card a context menu opened from keeps its hover frame until the 
   );
 });
 
-test('album context menus are unavailable for narrow layouts and wide mobile clients', () => {
+test('D2 row 37: on narrow layouts and mobile clients a long press offers only "Go to artist", one entry per credited artist', () => {
   for (const [mobile, narrow] of [[true, false], [false, true]]) {
     const { context } = loadHelper();
     context.isMobileClient = () => mobile;
     context.usesMobilePageLayout = () => narrow;
-    context.ensureAlbumCardContextMenu = () => { throw new Error('Mobile must not build desktop actions'); };
-    context.showAlbumCardContextMenu(10, 20, { key: 'generated' });
+    const menu = () => context.document.getElementById('album-card-context-menu');
+    context.showAlbumCardContextMenu(10, 20, {
+      key: 'northlight & mira vale::between two skies', artist: 'Northlight & Mira Vale', album_artist: 'Northlight & Mira Vale',
+      artist_credit_links: [{ name: 'Northlight', artist: 'Northlight', join: ' & ' }, { name: 'Mira Vale', artist: 'Mira Vale' }],
+    });
+    const items = [...menu().innerHTML.matchAll(/<button[^>]*data-album-card-action="([^"]+)"[^>]*data-go-to-artist="([^"]*)"[^>]*>([^<]*)</g)]
+      .map((match) => match.slice(1));
+    assert.deepEqual(items, [
+      ['go-to-artist', 'Northlight', 'Go to artist: Northlight'],
+      ['go-to-artist', 'Mira Vale', 'Go to artist: Mira Vale'],
+    ]);
+    assert.doesNotMatch(menu().innerHTML, /open-explorer|edit-tags|move_to_/);
+    // Not the gallery's generic artist link, which would navigate without closing the menu.
+    assert.doesNotMatch(menu().innerHTML, /data-open-artist/);
+    assert.equal(menu().hidden, false);
+    // One artist: one entry, named by the album artist.
+    context.showAlbumCardContextMenu(10, 20, { key: 'northlight::night atlas', artist: 'Northlight', album_artist: 'Northlight' });
+    assert.match(menu().innerHTML, /^<button[^>]*data-album-card-action="go-to-artist"[^>]*data-go-to-artist="Northlight"[^>]*>Go to artist: Northlight<\/button>$/);
+    // A credit part outside the library has no gallery to go to.
+    context.showAlbumCardContextMenu(10, 20, { key: 'x', artist: 'A & B', album_artist: 'A & B',
+      artist_credit_links: [{ name: 'A', artist: 'A', join: ' & ' }, { name: 'B' }] });
+    assert.equal((menu().innerHTML.match(/data-album-card-action="go-to-artist"/g) || []).length, 1);
   }
+});
+
+test('D2 row 37: "Go to artist" opens that artist\'s gallery', () => {
+  assert.match(
+    bootstrapGalleryHandlersSource,
+    /if \(action === 'go-to-artist'\) \{\s*openArtistGallery\(albumAction\.getAttribute\('data-go-to-artist'\) \|\| ''\);\s*return;\s*\}/,
+  );
 });
 
 test('backdrop tap retains its pointer origin through delayed touch click, but image drag does not close', () => {

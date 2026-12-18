@@ -256,6 +256,19 @@
 /* Default density (pages of loose tracks): between Album Details' compact rows and the earlier roomy rows
    (owner, 11-29: those felt enormous). Normal text size and a small gap between the title and its second line. */
 .album-track-table[data-density='default'] .album-track-table__secondary { margin-top: 3px; font-size: max(.78em, .7rem); line-height: 1.25; }
+/* D2 row 20, phone: the Latin form on its own line in parentheses and the credit on the next, its names in ink.
+   Only a row with a Latin form grows; a credit alone keeps sharing the compact row (INT-036). */
+@media (max-width: 900px) {
+  .album-track-table__transliteration { display: block; line-height: 1.25; }
+  .album-track-table__transliteration > [aria-hidden="true"] { display: none; }
+  .album-track-table__transliteration::before { content: "("; }
+  .album-track-table__transliteration::after { content: ")"; }
+  .album-track-table:not([data-density='default']) .album-track-table__row--latin [data-cdt-column="title"] { max-block-size: none; }
+  .album-track-table__row--latin .album-track-table__title { padding-block: 3px; }
+  .album-track-table__secondary { color: var(--appearance-ink, var(--text)); font-weight: 650; }
+  .album-track-table__row--latin .album-track-table__secondary { margin-top: 2px; }
+  .album-track-table__credit-feat { color: var(--appearance-muted, var(--muted)); font-weight: 500; }
+}
 /* Two-line rows keep within the approved 50px at the app's 16px root (a row read 51.8px with the default 7px). */
 .album-track-table[data-density='default'] .album-track-table__row--secondary { padding-top: 6px; padding-bottom: 6px; }
 .album-track-table[data-density='default'] .album-track-table__disc--collapsible .album-track-table__row { contain-intrinsic-block-size: auto 34px; }

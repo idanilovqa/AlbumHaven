@@ -1290,7 +1290,7 @@ test('AlbumTrackTable links each credited name under the title to its gallery, t
   });
   const line = html.match(/<span class="album-track-table__secondary"[^>]*><span>([\s\S]*?)<\/span><\/span><\/span>/)?.[1] || '';
   const text = line.replace(/<span class="ui-button__content">([^<]*)<\/span>/g, '$1');
-  assert.match(text, /^<span title="Not in your library">Remixer One<\/span> \/ feat\. <button[^>]*ui-text-link[^>]*data-open-artist="Ada North"[^>]*>Ada North<\/button>, <button[^>]*data-open-artist="Ben Sol \(UK\)"[^>]*>Ben Sol<\/button>$/);
+  assert.match(text, /^<span title="Not in your library">Remixer One<\/span> \/ <span class="album-track-table__credit-feat">feat\.<\/span> <button[^>]*ui-text-link[^>]*data-open-artist="Ada North"[^>]*>Ada North<\/button>, <button[^>]*data-open-artist="Ben Sol \(UK\)"[^>]*>Ben Sol<\/button>$/);
   assert.match(html, /album-track-table__row--secondary/);
 });
 
@@ -1300,6 +1300,6 @@ test('AlbumTrackTable shows a credit without parts as the text it was', () => {
     groups: [{ discNumber: 1, tracks: [{ path: 'C:/Music/One.flac', title: 'Signal', trackNumber: 1, duration: '3:00',
       secondaryArtist: 'feat. Ada North' }] }],
   });
-  assert.match(html, /<span class="album-track-table__secondary" title="feat\. Ada North"><span>feat\. Ada North<\/span><\/span>/);
+  assert.match(html, /<span class="album-track-table__secondary" title="feat\. Ada North"><span><span class="album-track-table__credit-feat">feat\.<\/span> Ada North<\/span><\/span>/);
   assert.doesNotMatch(html, /data-open-artist/);
 });

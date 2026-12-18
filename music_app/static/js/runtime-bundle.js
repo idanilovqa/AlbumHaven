@@ -3314,6 +3314,8 @@ function showAppFormDialog(options = {}) {
   }
   const get = name => document.getElementById(`app-form-${name}`);
   const modal = get('modal'), title = get('title'), content = get('content'), error = get('error'), cancel = get('cancel'), submit = get('submit');
+  // A second action beside the submit (alternateLabel, its result from onAlternate): a host without the button has none.
+  const alternate = options.alternateLabel ? get('alternate') : null;
   if (!modal || !title || !content || !error || !cancel || !submit) return Promise.resolve(null);
   const previousFocus = document.activeElement;
   const anchor = options.anchor;
@@ -3339,15 +3341,16 @@ function showAppFormDialog(options = {}) {
     options.onClose?.(content);
     if (anchoredPanel) { clearTriggerAnchor(anchoredPanel); anchoredPanel.removeAttribute('style'); anchoredPanel.setAttribute('aria-modal', 'true'); modal.classList.remove('app-form-anchored'); }
     modal.classList?.remove('app-form-reading'); submit.hidden = false;
+    const alternateButton = get('alternate'); if (alternateButton) { alternateButton.hidden = true; alternateButton.textContent = ''; }
     modal.hidden = true; content.innerHTML = ''; activeAppFormDialog = null;
     resolve(value); previousFocus?.focus?.({ preventScroll: true });
   };
   owner.close = () => finish(null);
-  const apply = async event => {
+  const apply = async (event, handler = options.onSubmit) => {
     event?.preventDefault?.();
     if (submit.disabled || options.mode === 'reading') return;
     submitting = true; syncSubmit(); error.textContent = '';
-    try { const result = await options.onSubmit?.(content); if (activeAppFormDialog === owner) finish(result ?? true); }
+    try { const result = await handler?.(content); if (activeAppFormDialog === owner) finish(result ?? true); }
     catch (failure) { if (activeAppFormDialog === owner) error.textContent = failure.message || 'Unable to apply changes.'; }
     finally { submitting = false; syncSubmit(); }
   };
@@ -3357,6 +3360,7 @@ function showAppFormDialog(options = {}) {
   submit.textContent = options.submitLabel || 'Apply'; syncSubmit(); cancel.textContent = options.cancelLabel || 'Cancel';
   // A reading form closes from the title row's X alone (owner, 11-08: every dialog has our X).
   submit.hidden = options.mode === 'reading'; cancel.hidden = options.mode === 'reading';
+  if (alternate) { alternate.textContent = options.alternateLabel; alternate.hidden = false; }
   if (options.mode === 'reading') modal.classList?.add('app-form-reading');
   modal.hidden = false; modal.style.zIndex = '125';
   modal.querySelector?.('.confirm-modal-dialog')?.removeAttribute('hidden');
@@ -3403,12 +3407,13 @@ function showAppFormDialog(options = {}) {
   }
   if (typeof bindOverlayPointerOrigin === 'function') bindOverlayPointerOrigin(modal);
   listen(cancel, 'click', () => finish(null)); listen(submit, 'click', apply);
+  if (alternate) listen(alternate, 'click', event => apply(event, options.onAlternate));
   const closeButton = get('close');
   if (closeButton) listen(closeButton, 'click', () => finish(null));
   listen(modal, 'keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(null); return; }
     if (event.key !== 'Tab') return;
-    const controls = [get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit].filter(node => node && !node.disabled && !node.hidden);
+    const controls = [get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit, alternate].filter(node => node && !node.disabled && !node.hidden);
     const first = controls[0], last = controls[controls.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
@@ -57593,20 +57598,31 @@ function syncTagEditConfirmMusicBrainz(updates) {
   modal.querySelector('[data-close-tag-edit-confirm]').textContent = copy.cancel;
   const body = modal.querySelector('#tag-edit-musicbrainz-differs');
   body.hidden = !asking;
-  body.innerHTML = asking ? `<p class="tag-editor-musicbrainz-hint"><span class="ui-external-link__icon ui-external-link__icon--small ui-external-link--musicbrainz" aria-hidden="true"></span><span>MusicBrainz: <span class="tag-editor-musicbrainz-hint__value">${escapeHtml(tagEditorMusicBrainzValues().release)}</span></span></p>
-    <ul class="musicbrainz-differs-list">${differences.map((line) => `<li>${escapeHtml(line.label)}: <span class="ui-external-link__icon ui-external-link__icon--small ui-external-link--musicbrainz" aria-hidden="true"></span><span>MusicBrainz: <strong>${escapeHtml(line.musicbrainz)}</strong> → <strong>${escapeHtml(line.value)}</strong></span></li>`).join('')}</ul>` : '';
+  body.innerHTML = asking ? tagEditMusicBrainzDifferencesHtml(differences) : '';
   modal.querySelector('[data-confirm-tag-edit]:not([data-musicbrainz-choice])').hidden = asking;
   modal.querySelector('[data-musicbrainz-choice="continue"]').hidden = !asking;
-  // Unlinking also needs match review (row 10).
-  modal.querySelector('[data-musicbrainz-choice="unlink"]').hidden = !asking
-    || window.AlbumHavenCapabilities?.allows?.('library.metadata_matches.review') !== true;
+  modal.querySelector('[data-musicbrainz-choice="unlink"]').hidden = !asking || !tagEditMayUnlink();
   return asking;
+}
+
+// The matched release and each field the edit takes away from it.
+function tagEditMusicBrainzDifferencesHtml(differences) {
+  return `<p class="tag-editor-musicbrainz-hint"><span class="ui-external-link__icon ui-external-link__icon--small ui-external-link--musicbrainz" aria-hidden="true"></span><span>MusicBrainz: <span class="tag-editor-musicbrainz-hint__value">${escapeHtml(tagEditorMusicBrainzValues().release)}</span></span></p>
+    <ul class="musicbrainz-differs-list">${differences.map((line) => `<li>${escapeHtml(line.label)}: <span class="ui-external-link__icon ui-external-link__icon--small ui-external-link--musicbrainz" aria-hidden="true"></span><span>MusicBrainz: <strong>${escapeHtml(line.musicbrainz)}</strong> → <strong>${escapeHtml(line.value)}</strong></span></li>`).join('')}</ul>`;
+}
+
+// Unlinking also needs match review (row 10).
+function tagEditMayUnlink() {
+  return window.AlbumHavenCapabilities?.allows?.('library.metadata_matches.review') === true;
 }
 
 // Row 11 (owner-approved 2026-12-17): Apply on a rename of a matched album, on every track, to a title found
 // in neither the band's MusicBrainz nor its Discogs releases asks first. One action beside No: "Save anyway"
 // keeps the user's title; choosing a suggestion turns it into "Save", which takes that release's title.
-// True to go on to the confirm; false to stay in the editor with the edits kept.
+// When the rename also no longer matches MusicBrainz (rows 7–8), the two are one dialog (owner, 2026-12-17, "A"):
+// it lists what changes against the match and adds "Save anyway & Unlink" (with match review), and its answer goes
+// with the save. Returns false to stay in the editor with the edits kept, true to go on to the confirm as built, or
+// { musicbrainzChoice } to save at once with that answer ('' when a chosen suggestion leaves nothing to answer).
 async function askBeforeNewAlbum() {
   const release = tagEditorMusicBrainzValues();
   const updates = buildChangedTagEditorUpdates(state.tagEditor.album, state.tagEditor.tracks || [], state.tagEditor.values || {});
@@ -57631,13 +57647,18 @@ async function askBeforeNewAlbum() {
     variant: 'wide', action: true, key: String(index), label: String(item.title || ''),
     subtitle: String(answer.artist_name || ''), year: String(item.year || ''),
     attributes: { 'data-new-album-suggestion': String(index) } })).join('');
+  const differences = tagEditMusicBrainzDifferences(updates);
+  const unlink = differences.length > 0 && tagEditMayUnlink();
   let chosen = -1;
   const result = await showAppFormDialog({
     title: 'Saving makes a new album',
-    contentHtml: `<p class="confirm-modal-text">No MusicBrainz or Discogs release of ${escapeHtml(answer.artist_name)} is titled “${escapeHtml(answer.title)}”. Saving makes a new local album with no MusicBrainz/Discogs match.</p>${rows
+    contentHtml: `<p class="confirm-modal-text">No MusicBrainz or Discogs release of ${escapeHtml(answer.artist_name)} is titled “${escapeHtml(answer.title)}”. Saving makes a new local album with no MusicBrainz/Discogs match.</p>${differences.length
+      ? tagEditMusicBrainzDifferencesHtml(differences) : ''}${rows
       ? `<p class="confirm-modal-text">Suggested:</p><nav class="navigation-tree navigation-tree--choice" aria-label="Suggested releases">${rows}</nav>` : ''}`,
     submitLabel: 'Save anyway',
     cancelLabel: 'No',
+    ...(unlink ? { alternateLabel: 'Save anyway & Unlink',
+      onAlternate: () => (chosen < 0 ? 'anyway' : `suggestion:${chosen}`) + '|unlink' } : {}),
     onMount: (content, dialog) => {
       content.addEventListener('click', (event) => {
         const item = event.target.closest('[data-new-album-suggestion]');
@@ -57653,18 +57674,26 @@ async function askBeforeNewAlbum() {
     onSubmit: () => (chosen < 0 ? 'anyway' : `suggestion:${chosen}`),
   });
   if (!result) return false;
-  if (result !== 'anyway') {
-    const picked = String(suggestions[Number(result.slice('suggestion:'.length))]?.title || title);
+  const [answered, choice = 'continue'] = String(result).split('|');
+  if (answered !== 'anyway') {
+    const picked = String(suggestions[Number(answered.slice('suggestion:'.length))]?.title || title);
     edited.forEach(([path]) => { state.tagEditor.values[path] = { ...(state.tagEditor.values[path] || {}), album: picked }; });
     const input = document.querySelector('#tag-editor-form [data-tag-field="album"]');
     if (input) input.value = picked;
     syncTagEditorMusicBrainzHints();
   }
-  return true;
+  if (!differences.length) return true;
+  // A chosen suggestion may match MusicBrainz again: then there is nothing left to answer.
+  const remaining = tagEditMusicBrainzDifferences(
+    buildChangedTagEditorUpdates(state.tagEditor.album, state.tagEditor.tracks || [], state.tagEditor.values || {}));
+  return { musicbrainzChoice: choice === 'unlink' || remaining.length ? choice : '' };
 }
 
 async function openTagEditConfirmAfterNewAlbumCheck() {
-  if (await askBeforeNewAlbum()) openTagEditConfirmModal();
+  if (typeof tagEditorReadyToSave === 'function' && !tagEditorReadyToSave()) return;
+  const answer = await askBeforeNewAlbum();
+  if (answer === true) openTagEditConfirmModal();
+  else if (answer) confirmManualTagEdit(answer.musicbrainzChoice);
 }
 
 // END js/runtime/tag-editor-musicbrainz-hints.js
@@ -58367,16 +58396,19 @@ function closeTagEditor() {
   }
 }
 
+// The editor's own checks before any confirm: a custom Collection needs its name.
+function tagEditorReadyToSave() {
+  if (typeof syncTagEditorCollectionFields === 'function' && !syncTagEditorCollectionFields()) {
+    showRepairAlert('Custom Collection name is required.', 'error');
+    return false;
+  }
+  return true;
+}
+
 function openTagEditConfirmModal() {
   const els = getTagEditConfirmElements();
   if (!els.overlay) return;
-  if (
-    typeof syncTagEditorCollectionFields === 'function'
-    && !syncTagEditorCollectionFields()
-  ) {
-    showRepairAlert('Custom Collection name is required.', 'error');
-    return;
-  }
+  if (!tagEditorReadyToSave()) return;
   const album = state.tagEditor.album;
   const updates = buildChangedTagEditorUpdates(
     album,

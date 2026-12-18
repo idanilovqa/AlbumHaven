@@ -1177,6 +1177,8 @@ function renderGalleryMainContext(bar, context) {
   const seriesHeader = !mobileHome && Boolean(String(state.view.selected_series || '').trim())
     && Boolean(series || context.kind === 'gallery');
   if (bar.dataset) bar.dataset.galleryContextKind = mobileHome ? 'home' : (seriesHeader ? 'series' : context.kind);
+  const oldKindEdit = bar.querySelector('[data-series-kind-edit]');
+  if (!seriesHeader) oldKindEdit?.remove();
   summary.hidden = false;
   if (romanized) {
     romanized.hidden = true;
@@ -1205,6 +1207,7 @@ function renderGalleryMainContext(bar, context) {
     const content = resolveSeriesGalleryBarContent({
       series, seriesCount: totals.artistCount, albumCount: totals.albumCount,
       mobile: typeof usesMobilePageLayout === 'function' && usesMobilePageLayout(),
+      canEditKind: typeof canReviewMusicBrainzCorrections === 'function' && canReviewMusicBrainzCorrections(),
     });
     name.textContent = content.name;
     // The bar's metadata sits on the title line: the series' kind and total are the line under it.
@@ -1220,6 +1223,12 @@ function renderGalleryMainContext(bar, context) {
     else {
       oldInfo.dataset.artist = series.name;
       oldInfo.setAttribute('aria-label', `Information about ${series.name}`);
+    }
+    // A scroll re-render keeps the same series' edit icon (and its focus); another series gets its own.
+    if (oldKindEdit && oldKindEdit.getAttribute('data-series-kind-edit') !== series?.mbid) oldKindEdit.remove();
+    if (!content.kindEditHtml) bar.querySelector('[data-series-kind-edit]')?.remove();
+    else if (!bar.querySelector('[data-series-kind-edit]')) {
+      (bar.querySelector('[data-artist-info-trigger]') || infoAnchor).insertAdjacentHTML('afterend', content.kindEditHtml);
     }
   } else if (context.kind === 'gallery' || context.kind === 'family') {
     name.textContent = context.kind === 'gallery' ? 'Gallery' : `${context.primaryArtist} family`;

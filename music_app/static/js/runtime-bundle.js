@@ -6832,14 +6832,21 @@ function buildGalleryBarHtml(config = {}) {
 // The Series view's Gallery Bar (approved 2 and 4B). One series: its name and i, then
 // "Album series • N albums" under it; a phone keeps the band header's "• N albums" and no
 // subheader. All series: "Series" with its totals, like the artist gallery.
-function resolveSeriesGalleryBarContent({ series = null, seriesCount = 0, albumCount = 0, mobile = false } = {}) {
+// One series' edit icon, on the name line after its i, opens the Series or Featured In
+// menu, for whoever may change a series' type.
+function resolveSeriesGalleryBarContent({ series = null, seriesCount = 0, albumCount = 0, mobile = false, canEditKind = false } = {}) {
   if (!series) {
-    return { name: 'Series', inlineTotal: '', metadataHtml: '', summary: `${Math.max(0, Number(seriesCount || 0))} series · ${galleryMainPlural(albumCount, 'album')}` };
+    return { name: 'Series', inlineTotal: '', metadataHtml: '', summary: `${Math.max(0, Number(seriesCount || 0))} series · ${galleryMainPlural(albumCount, 'album')}`, kindEditHtml: '' };
   }
   const total = galleryMainPlural(albumCount, 'album');
+  const kindEditHtml = canEditKind && series.mbid ? ButtonComponent.renderActionButton({
+    icon: 'edit', size: 'small', presentation: 'bare', className: 'series-kind-edit',
+    ariaLabel: `Change the type of ${series.name || 'this series'}`, title: 'Series or Featured In',
+    attributes: { 'data-series-kind-edit': series.mbid },
+  }) : '';
   return mobile
-    ? { name: series.name || '', inlineTotal: '', metadataHtml: '', summary: total }
-    : { name: series.name || '', inlineTotal: '', summary: '',
+    ? { name: series.name || '', inlineTotal: '', metadataHtml: '', summary: total, kindEditHtml }
+    : { name: series.name || '', inlineTotal: '', summary: '', kindEditHtml,
       metadataHtml: `<span class="gallery-bar__summary">${escapeHtml(series.type_label || 'Series')}</span><span class="gallery-bar__artist-total">${escapeHtml(total)}</span>` };
 }
 
@@ -7490,7 +7497,28 @@ function albumOwnDuplicateSourceIndex(album, duplicateSources) {
 // small folder icon that opens its folder and the Problematic Files "!" that opens its entry there. Three sibling
 // buttons, so neither icon switches the tab. Folders open only from a browser on the computer running Album Haven;
 // elsewhere the icon stays, disabled, so every copy still names its folder.
+// Each copy's rating is the album rating its files carry (its first rated file), or null when unrated; it matches
+// duplicate_copy_ratings in library_browse_postgres.py, which flags "Different ratings" in Problematic Files.
+function duplicateCopyRatings(duplicateSources) {
+  return (Array.isArray(duplicateSources) ? duplicateSources : []).map((source) => (
+    (Array.isArray(source?.tracks) ? source.tracks : [])
+      .map((track) => Number(track?.album_rating))
+      .find((rating) => Number.isInteger(rating) && rating >= 1 && rating <= 10) ?? null
+  ));
+}
+
+// The duplicates alert, and beside it a second one when the copies carry different ratings.
+function buildDuplicateCopyAlertsHtml(duplicateSources) {
+  const ratings = new Set(duplicateCopyRatings(duplicateSources).filter((rating) => rating !== null));
+  return buildOnPageAlertHtml({
+    severity: 'warning', title: 'Duplicate album files', message: 'Album seems to have duplicate files:',
+  }) + (ratings.size > 1 ? buildOnPageAlertHtml({
+    severity: 'warning', title: 'Different ratings', message: 'Duplicate copies have different ratings',
+  }) : '');
+}
+
 function buildDuplicateCopyTabsHtml(duplicateSources, { activeIndex = 0, albumKey = '', canOpenFolders = true } = {}) {
+  const ratings = duplicateCopyRatings(duplicateSources);
   return duplicateSources.map((source, index) => {
     const copyName = `Copy ${index + 1}`;
     const folder = String(source.folder_path || source.folder_name || `Location ${index + 1}`);
@@ -7516,7 +7544,7 @@ function buildDuplicateCopyTabsHtml(duplicateSources, { activeIndex = 0, albumKe
       ariaLabel: `Open ${copyName} in Problematic Files`,
       compact: true,
     });
-    const label = `${copyName}${source.copy_format ? ` · ${source.copy_format}` : ''}`;
+    const label = `${copyName}${source.copy_format ? ` · ${source.copy_format}` : ''}${ratings[index] !== null ? ` · ${ratings[index]}/10` : ''}`;
     return `<span class="track-modal-duplicate-copy${activeClass}"><button class="track-modal-duplicate-tab${activeClass}" type="button" data-track-duplicate-source-index="${index}" title="${escapeHtml(folder)}">${escapeHtml(label)}</button>${folderHtml}${problemHtml}</span>`;
   }).join('');
 }
@@ -11080,6 +11108,8 @@ function renderGalleryMainContext(bar, context) {
   const seriesHeader = !mobileHome && Boolean(String(state.view.selected_series || '').trim())
     && Boolean(series || context.kind === 'gallery');
   if (bar.dataset) bar.dataset.galleryContextKind = mobileHome ? 'home' : (seriesHeader ? 'series' : context.kind);
+  const oldKindEdit = bar.querySelector('[data-series-kind-edit]');
+  if (!seriesHeader) oldKindEdit?.remove();
   summary.hidden = false;
   if (romanized) {
     romanized.hidden = true;
@@ -11108,6 +11138,7 @@ function renderGalleryMainContext(bar, context) {
     const content = resolveSeriesGalleryBarContent({
       series, seriesCount: totals.artistCount, albumCount: totals.albumCount,
       mobile: typeof usesMobilePageLayout === 'function' && usesMobilePageLayout(),
+      canEditKind: typeof canReviewMusicBrainzCorrections === 'function' && canReviewMusicBrainzCorrections(),
     });
     name.textContent = content.name;
     // The bar's metadata sits on the title line: the series' kind and total are the line under it.
@@ -11123,6 +11154,12 @@ function renderGalleryMainContext(bar, context) {
     else {
       oldInfo.dataset.artist = series.name;
       oldInfo.setAttribute('aria-label', `Information about ${series.name}`);
+    }
+    // A scroll re-render keeps the same series' edit icon (and its focus); another series gets its own.
+    if (oldKindEdit && oldKindEdit.getAttribute('data-series-kind-edit') !== series?.mbid) oldKindEdit.remove();
+    if (!content.kindEditHtml) bar.querySelector('[data-series-kind-edit]')?.remove();
+    else if (!bar.querySelector('[data-series-kind-edit]')) {
+      (bar.querySelector('[data-artist-info-trigger]') || infoAnchor).insertAdjacentHTML('afterend', content.kindEditHtml);
     }
   } else if (context.kind === 'gallery' || context.kind === 'family') {
     name.textContent = context.kind === 'gallery' ? 'Gallery' : `${context.primaryArtist} family`;
@@ -60901,9 +60938,7 @@ function renderTrackModalRelease(album) {
       const capabilities = typeof window === 'undefined' ? null : window.AlbumHavenCapabilities;
       els.duplicateWarning.hidden = false;
       // Each copy's folder opens from its own tab (owner, 2026-12-07); the alert only names the problem.
-      els.duplicateWarning.innerHTML = buildOnPageAlertHtml({
-        severity: 'warning', title: 'Duplicate album files', message: 'Album seems to have duplicate files:',
-      });
+      els.duplicateWarning.innerHTML = buildDuplicateCopyAlertsHtml(duplicateSources);
       els.duplicateTabs.hidden = false;
       els.duplicateTabs.innerHTML = buildDuplicateCopyTabsHtml(duplicateSources, {
         activeIndex: duplicateSourceIndex,
@@ -73386,6 +73421,14 @@ function handleGalleryBootstrapClick(event) {
     const mbid = seriesKind.closest('#artist-tree-context-menu').dataset.series || '';
     hideArtistTreeContextMenu();
     void saveSeriesKind(mbid, seriesKind.getAttribute('data-series-tree-kind') || null);
+    return;
+  }
+  // The series header's edit icon opens the same Series or Featured In menu, under the icon.
+  const seriesKindEdit = event.target.closest('[data-series-kind-edit]');
+  if (seriesKindEdit) {
+    event.preventDefault();
+    const rect = seriesKindEdit.getBoundingClientRect();
+    showSeriesTreeContextMenu(rect.left, rect.bottom, seriesKindEdit.getAttribute('data-series-kind-edit') || '');
     return;
   }
   const seriesGroup = event.target.closest('[data-series-tree-group]');

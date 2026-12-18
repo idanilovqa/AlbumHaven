@@ -1854,6 +1854,19 @@ for (const [chosen, saved] of [['featured_in', 'featured_in'], ['series', 'serie
   });
 }
 
+test('U3: the series header edit icon opens its series type menu under the icon', () => {
+  const { context } = createContext();
+  const opened = [];
+  context.showSeriesTreeContextMenu = (...args) => { opened.push(args); return true; };
+  const icon = {
+    getAttribute: (name) => (name === 'data-series-kind-edit' ? 'pitchfork' : null),
+    getBoundingClientRect: () => ({ left: 40, bottom: 72, top: 50, right: 60 }),
+  };
+
+  assert.equal(seriesTreeClick(context, { '[data-series-kind-edit]': icon }), true);
+  assert.deepEqual(opened, [[40, 72, 'pitchfork']]);
+});
+
 test('switching primary artist preserves the active search and requested-artist provenance', () => {
   const { context, calls } = createContext({
     searchInputValue: 'neal morse', useProductionBuildApiUrl: true,

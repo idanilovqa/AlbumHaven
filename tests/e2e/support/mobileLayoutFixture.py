@@ -22,7 +22,7 @@ ALBUMS = (
 # D2 row 20: a Japanese track title with a featured artist; its Latin form comes from the stored
 # MusicBrainz pseudo-release that seed_mobile_d2_musicbrainz adds.
 D2_LATIN_ALBUM, D2_LATIN_TRACK = "Blue Frequency", 2
-D2_LATIN_TITLE, D2_LATIN_FORM, D2_FEATURED_ARTIST = "夜明けの歌", "Yoake no Uta", "Aster Lane feat. Juniper Coast"
+D2_LATIN_TITLE, D2_LATIN_FORM, D2_FEATURED_ARTIST = "夜明けの歌", "Yoake no Uta", "Aster Lane feat. Mira Vale"
 # D2 row 37: an album whose stored MusicBrainz credit names two library artists.
 D2_CREDIT_ALBUM, D2_CREDIT_ARTISTS = "Between Two Skies", ("Northlight", "Mira Vale")
 

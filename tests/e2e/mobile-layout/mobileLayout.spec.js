@@ -380,8 +380,13 @@ test('D2 row 20: a phone tracklist puts the Latin form on its own line and the c
   const credit = row.locator('.album-track-table__secondary');
   await expect(latin).toBeVisible();
   await expect(latin).toContainText('Yoake no Uta');
-  await expect(credit).toHaveText('Aster Lane / feat. Juniper Coast');
+  await expect(credit).toHaveText('Aster Lane / feat. Mira Vale');
   await expect(credit.locator('.album-track-table__credit-feat')).toHaveText('feat.');
+  // A credited library artist is a link; the dim "feat." sits between the parts.
+  const link = credit.getByRole('button', { name: 'Mira Vale', exact: true });
+  await expect(link).toHaveAttribute('data-open-artist', 'Mira Vale');
+  await expect(credit.locator('[title="Not in your library"]')).toHaveText('Aster Lane');
+  expect(await credit.innerHTML()).not.toMatch(/="[^"]*<span/);
   const [title, latinBox, creditBox, rowBox] = await Promise.all([
     row.locator('.album-track-table__title').boundingBox(), latin.boundingBox(), credit.boundingBox(), row.boundingBox()]);
   expect(latinBox.y).toBeGreaterThan(title.y + 8);

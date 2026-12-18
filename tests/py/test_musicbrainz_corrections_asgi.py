@@ -31,6 +31,7 @@ ROUTES = [
     ("/api/musicbrainz/corrections/write", "POST", "library.files.edit_tags"),
     ("/api/musicbrainz/corrections/write", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/write/{run_id}/dismiss", "POST", "library.files.edit_tags"),
+    ("/api/musicbrainz/corrections/notice/dismiss", "POST", "library.metadata_matches.review"),
     ("/api/musicbrainz/lookups/{request_id}", "DELETE", "catalogue.enrichment.request"),
 ]
 CORRECTION = {"field": "album_artist", "label": "Album artist", "disc_number": 0, "track_number": 0,
@@ -42,10 +43,22 @@ ALBUM = {"album_key": "lumor", "album_title": "Lumor Ïvel", "artist_name": "Fix
 
 
 class Corrections:
-    def __init__(self, albums=(ALBUM,), *, fail=False):
+    def __init__(self, albums=(ALBUM,), *, fail=False, notice=None):
         self.albums = [dict(album) for album in albums]
         self.fail = fail
+        self.notice = notice
         self.calls = []
+
+    def matcher_notice(self):
+        self.calls.append(("matcher_notice", {}))
+        if self.fail:
+            raise RuntimeError("database unavailable")
+        return self.notice
+
+    def dismiss_matcher_notice(self):
+        self.calls.append(("dismiss_matcher_notice", {}))
+        dismissed, self.notice = self.notice is not None, None
+        return dismissed
 
     def list_correction_summaries(self, *, album_keys=None, offset=0, limit=None):
         self.calls.append(("list_correction_summaries", {"album_keys": album_keys, "offset": offset, "limit": limit}))
@@ -127,6 +140,7 @@ def test_routes_are_registered_with_the_musicbrainz_owner_capabilities():
     ("POST", "/api/musicbrainz/corrections/write", {"all": True}),
     ("GET", "/api/musicbrainz/corrections/write", None),
     ("POST", "/api/musicbrainz/corrections/write/r1/dismiss", None),
+    ("POST", "/api/musicbrainz/corrections/notice/dismiss", None),
 ])
 def test_a_member_who_is_not_the_library_owner_is_refused_and_nothing_runs(method, path, body):
     corrections, lookups = Corrections(), Lookups()
@@ -270,6 +284,35 @@ def test_a_failing_store_is_unavailable_not_an_error_page():
                               json_body={"section": "applied", "rows": [PICKED]})
 
     assert status == 503 and payload["detail"] == "MusicBrainz corrections are unavailable."
+
+
+def test_the_drawers_read_brings_a_reviewer_the_matchers_notification_and_its_delete_dismisses_it():
+    corrections = Corrections(notice={"raised_at": NOW, "albums": 37})
+    built = app(corrections=corrections)
+
+    status, payload = request(built, "GET", "/api/musicbrainz/lookups")
+    assert status == 200 and payload["matcher_notice"] == {"raised_at": NOW.isoformat(), "albums": 37}
+
+    assert request(built, "POST", "/api/musicbrainz/corrections/notice/dismiss") == (200, {"dismissed": True})
+    assert request(built, "GET", "/api/musicbrainz/lookups")[1]["matcher_notice"] is None
+    assert request(built, "POST", "/api/musicbrainz/corrections/notice/dismiss") == (200, {"dismissed": False})
+
+
+def test_someone_who_cannot_review_corrections_gets_no_notification_and_nothing_is_read():
+    corrections = Corrections(notice={"raised_at": NOW, "albums": 37})
+    reader = actor_with("catalogue.enrichment.request", "library.problems.read")
+
+    status, payload = request(app(reader, corrections), "GET", "/api/musicbrainz/lookups")
+
+    assert status == 200 and payload["matcher_notice"] is None
+    assert corrections.calls == []
+    assert request(app(reader, corrections), "POST", "/api/musicbrainz/corrections/notice/dismiss")[0] == 403
+
+
+def test_an_unreadable_notification_leaves_the_drawers_other_cards():
+    status, payload = request(app(corrections=Corrections(fail=True)), "GET", "/api/musicbrainz/lookups")
+
+    assert status == 200 and payload["matcher_notice"] is None and "batches" in payload
 
 
 def test_only_a_waiting_lookup_is_removed():

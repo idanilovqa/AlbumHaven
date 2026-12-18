@@ -6,6 +6,7 @@ decisions are stored as a recorded release lookup would store them.
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 
 import pytest
 
@@ -331,6 +332,107 @@ def test_refresh_stores_each_difference_with_its_kind_and_mode(monkeypatch):
     summaries = {row["album_key"]: row for row in repository.list_summaries()["items"]}
     assert (summaries["rel-cedar"]["auto_count"], summaries["rel-cedar"]["review_count"]) == (1, 1)
     assert repository.refresh(observed_at=NOW) == 0, "nothing changed: nothing is compared again"
+
+
+def _waiting_and_automatic(monkeypatch):
+    """rel-harbor's album title waits for approval; rel-cedar's only change, a case difference, is applied
+    automatically; rel-else has no release."""
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
+            (GROUP, NOW))
+        # Only a case difference: applied automatically, nothing waits.
+        connection.execute("update library.local_tracks set title = 'don''t wander' where track_key = 'rel-cedar-1'")
+        _store_release(connection, RELEASE, "Amber Cedar", _credit("Amberline"),
+                       [_medium(1, ("Don’t Wander", "Amberline"), ("Song 2", "Amberline"))])
+        _decide(connection, "rel-cedar")
+        # The box set's album title waits for approval beside its automatic disc numbers.
+        _store_release(connection, BOX, "Harbor Field Box", _credit("Amberline"),
+                       [_medium(1, ("Wrong", "Amberline")), _medium(2, ("Song 1", "Amberline"), ("Song 2", "Amberline"))])
+        _decide(connection, "rel-harbor", release=BOX, disc_position=2)
+        _decide(connection, "rel-else", state="release_group")
+    return setup_url, MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+
+def test_every_album_with_a_change_waiting_for_approval_is_labelled_data_correction_needed_and_no_other(monkeypatch):
+    # The matcher's notification counts the albums with a change waiting for approval and opens Problematic Files
+    # filtered to "Data Correction Needed": each of those albums carries the label in the persisted index, and an
+    # album whose changes were all applied automatically carries none.
+    from music_app.services import musicbrainz_problem_labels as labels
+
+    setup_url, repository = _waiting_and_automatic(monkeypatch)
+    repository.refresh(observed_at=NOW)
+
+    keys = ("rel-cedar", "rel-harbor", "rel-else")
+    rows = {key: repository.album_rows(album_key=key) for key in keys}
+    waiting = {key for key, found in rows.items() if any((row["mode"], row["state"]) == ("review", "pending") for row in found)}
+    automatic = {key for key, found in rows.items() if found} - waiting
+    assert (waiting, automatic) == ({"rel-harbor"}, {"rel-cedar"})
+    with isolatedPostgres._connect(setup_url) as connection:
+        # Each album's labels as the Problematic Files index reads them; an album with none has no row.
+        found = labels.labels_by_album(connection.execute(
+            "select albums.album_key, " + labels.album_labels_column(library_id="albums.library_id", album_id="albums.id")
+            + " as musicbrainz_labels from library.local_albums albums where albums.album_key = any(%(keys)s)",
+            {"keys": list(keys), **labels.LABEL_PARAMETERS}).fetchall())
+    labelled = {album["album_key"] for album in found.values()
+                if labels.DATA_CORRECTION_LABEL in labels.label_item({"problem_reasons": []}, album)["problem_reasons"]}
+    assert labelled == waiting
+    assert repository.list_summaries()["total"] == len(waiting), "the filter's count is the albums waiting"
+
+
+def test_a_refresh_that_finds_a_new_change_waiting_for_approval_raises_one_notification(monkeypatch):
+    # One notification when a refresh finds albums with a new change waiting for approval; none for automatic
+    # fixes alone, none when nothing is new, one for several albums, and the reviewer's own decisions raise none.
+    setup_url, repository = _waiting_and_automatic(monkeypatch)
+    later, latest = NOW + timedelta(minutes=5), NOW + timedelta(minutes=9)
+    assert repository.matcher_notice() is None
+
+    repository.refresh(observed_at=NOW)
+    assert repository.matcher_notice() == {"raised_at": NOW, "albums": 1}, "rel-harbor waits; rel-cedar is automatic"
+    assert repository.dismiss_matcher_notice(observed_at=later) is True
+    assert repository.matcher_notice() is None
+    assert repository.dismiss_matcher_notice(observed_at=later) is False, "nothing left to dismiss"
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        # Compared again with nothing new: rel-harbor still waits, as before.
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'stale'")
+        ids = [row["id"] for row in connection.execute(
+            "select id from library.local_albums where album_key in ('rel-harbor', 'rel-cedar')").fetchall()]
+    assert repository.refresh(album_ids=ids, observed_at=later) == 2
+    assert repository.matcher_notice() is None, "a refresh that finds nothing new sends none"
+
+    service = MusicBrainzCorrectionService(repository, now=lambda: later)
+    assert decide_album(service, "undo", "rel-cedar", "applied") == 1
+    assert repository.matcher_notice() is None, "the reviewer's own undo raises none"
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        # Both albums are new to the comparison: rel-harbor waits again, and rel-cedar now holds an undone change.
+        connection.execute("delete from library.local_album_musicbrainz_corrections")
+    repository.refresh(album_ids=ids, observed_at=latest)
+    assert repository.matcher_notice() == {"raised_at": latest, "albums": 2}, "one notification for several albums"
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select count(*) as n from ops.musicbrainz_correction_notices").fetchone()["n"] == 1
+
+
+def test_0423_raises_no_notification_for_changes_that_were_already_waiting(monkeypatch):
+    # The migration infers nothing from existing data: corrections waiting before it never raise a notification,
+    # also when a later refresh compares their albums again.
+    setup_url, repository = _waiting_and_automatic(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0423_create_musicbrainz_correction_notices.sql").read_text(encoding="utf-8")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("drop table ops.musicbrainz_correction_notices")  # the database before 0423
+        connection.execute(sql)
+        assert connection.execute("select count(*) as n from ops.musicbrainz_correction_notices").fetchone()["n"] == 0
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'stale'")
+        ids = [row["id"] for row in connection.execute(
+            "select id from library.local_albums where album_key in ('rel-harbor', 'rel-cedar')").fetchall()]
+
+    assert repository.refresh(album_ids=ids, observed_at=NOW + timedelta(minutes=1)) == 2
+    assert repository.matcher_notice() is None
 
 
 def test_undo_is_remembered_and_a_refresh_never_reapplies_it(monkeypatch):
@@ -1334,8 +1436,8 @@ def test_0421_marks_only_albums_with_an_approved_decision_once(monkeypatch):
     service.decide_rows(action="approve", section="review", rows=[artist], actor_account_id=None)
     harbor = [row for row in repository.album_rows(album_key="rel-harbor") if row["mode"] == "auto"][:1]
     assert harbor, "rel-harbor holds an automatic row"
-    service.decide_rows(action="undo", section="applied", rows=[{field: harbor[0][field] for field in (
-        "album_key", "field", "disc_number", "track_number", "current_value", "proposed_value")}],
+    service.decide_rows(action="undo", section="applied", rows=[{"album_key": "rel-harbor", **{
+        field: harbor[0][field] for field in ("field", "disc_number", "track_number", "current_value", "proposed_value")}}],
         actor_account_id=None)
 
     sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"

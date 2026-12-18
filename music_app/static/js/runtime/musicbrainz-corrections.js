@@ -114,6 +114,7 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   part_number: 'Part number named',
   disc_track_number: 'Track number on its disc',
   whole_album: 'Whole albums to review',
+  unsaved_edit: 'Edit Tags: not saved yet',
 });
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
   applied: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
@@ -243,7 +244,8 @@ function buildEditsQueueEntryHtml({ key, title, subtitle, album = null, attribut
 const EDITS_QUEUE_ROW_KEYS = ['album_key', 'field', 'disc_number', 'track_number', 'current_value', 'proposed_value'];
 const editsQueueRowId = (row) => JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) => row[key]));
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
-  disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name' };
+  disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
+  total_discs: 'Disc total', genre: 'Genre' };
 
 function editsQueueListedRows() {
   return (editsQueue.kinds || []).flatMap((group) => editsQueue.pages[`${editsQueue.section}:${group.kind}`]?.rows || []);
@@ -271,7 +273,7 @@ function editsQueueShownRows(rows) {
     }
     // An album's track order is one change: all its moves are one row.
     const key = row.kind === 'track_order' ? JSON.stringify([row.album_key, row.kind])
-      : JSON.stringify([row.album_key, row.kind, row.field, row.disc_number, row.current_value, row.proposed_value, row.state]);
+      : JSON.stringify([row.album_key, row.kind, row.field, row.disc_number, row.current_value, row.proposed_value, row.state, row.save_id]);
     if (!groups.has(key)) {
       const group = { ...row, members: [] };
       groups.set(key, group);
@@ -325,7 +327,7 @@ function buildEditsQueueTopActionsHtml() {
 }
 
 function buildEditsQueueRowActionsHtml(row) {
-  if (row.state === 'undone') return '';
+  if (row.state === 'undone' || row.kind === EDITS_QUEUE_UNSAVED_KIND) return '';
   const approve = editsQueue.section === 'review' ? buildEditsQueueApproveHtml('Approve', row.state === 'approved',
     { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id }) : '';
   return `<span class="edits-queue-row-actions">${approve}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
@@ -488,6 +490,8 @@ function buildEditsQueueHtml() {
   let body;
   if (corrections ? editsQueue.failed : editsQueue.lookupsFailed) {
     body = buildOnPageAlertHtml({ severity: 'error', title: 'Edits Queue unavailable', message: 'Unable to load the Edits Queue. Try again shortly.' });
+    // The device's unsaved Edit Tags saves need no server: Waiting for approval still lists them.
+    if (corrections && editsQueue.kinds?.length) body += buildEditsQueueCorrectionsHtml();
   } else if (!(corrections ? editsQueue.kinds : editsQueue.lookups)) {
     body = '<div class="utility-empty-state">Loading the Edits Queue…</div>';
   } else {
@@ -629,14 +633,16 @@ function editsQueueSectionUrl(collapsedKinds) {
 // The open tab in one read: Data Correction its counts with each open kind's first page, Look Up its list.
 async function loadUtilityEditsQueue(force = false) {
   if (editsQueue.loading) return editsQueue.loading;
+  watchEditsQueueUnsavedSaves();
   const corrections = editsQueue.tab === 'data-correction';
-  if (!force && (corrections ? editsQueue.kinds : editsQueue.lookups)) {
+  if (!force && !(corrections ? editsQueue.failed : editsQueue.lookupsFailed) && (corrections ? editsQueue.kinds : editsQueue.lookups)) {
+    if (corrections) applyEditsQueueUnsavedKind();
     renderUtilityEditsQueue();
     return null;
   }
   renderUtilityEditsQueue();
   const collapsed = [...editsQueue.collapsed].filter((key) => key.startsWith(`${editsQueue.section}:`))
-    .map((key) => key.slice(editsQueue.section.length + 1));
+    .map((key) => key.slice(editsQueue.section.length + 1)).filter((kind) => kind !== EDITS_QUEUE_UNSAVED_KIND);
   editsQueue.loading = (corrections ? readEditsQueueJson(editsQueueSectionUrl(collapsed)) : readEditsQueueJson('/api/musicbrainz/lookups'))
     .then((payload) => {
       if (corrections) {
@@ -650,8 +656,11 @@ async function loadUtilityEditsQueue(force = false) {
       }
     })
     .catch(() => {
-      if (corrections) editsQueue.failed = true;
-      else editsQueue.lookupsFailed = true;
+      if (corrections) {
+        // Nothing stored is shown without its read; only the device's own unsaved saves.
+        Object.assign(editsQueue, { failed: true, kinds: [], pages: {}, writeCount: 0 });
+        applyEditsQueueUnsavedKind();
+      } else editsQueue.lookupsFailed = true;
     })
     .finally(() => {
       editsQueue.loading = null;
@@ -668,6 +677,7 @@ function applyEditsQueueCounts(payload) {
   Object.entries(payload.pages || {}).forEach(([kind, page]) => {
     editsQueue.pages[`${editsQueue.section}:${kind}`] = { rows: editsQueuePageRows(page), nextAfter: page.next_after ?? null };
   });
+  applyEditsQueueUnsavedKind();
   applyEditsQueueWriteState(payload);
 }
 
@@ -679,6 +689,54 @@ function editsQueuePageRows(page) {
       track_count: album.track_count };
     return { ...listed, id: editsQueueRowId(listed) };
   }));
+}
+
+// Edit Tags saves the server never took (pending-tag-edits.js) are data corrections not yet written: listed under
+// Waiting for approval as approved rows of their own kind, with no decision of their own. Write to files sends them
+// again. Their file paths stay on the device: each row names its track by place and title.
+const EDITS_QUEUE_UNSAVED_KIND = 'unsaved_edit';
+const editsQueueUnsavedSaves = () => window.AlbumHavenPendingTagEdits?.unsaved?.() || [];
+
+function editsQueueUnsavedRows(saves) {
+  return saves.flatMap((save) => {
+    const album = save.album || {};
+    const tracks = Array.isArray(album.tracks) ? album.tracks : [];
+    return Object.entries(save.updates || {}).flatMap(([path, fields]) => {
+      const track = tracks.find((item) => item?.path === path) || {};
+      // The values the tag editor started from (utility-loaders-and-cover-lookup.js).
+      const before = typeof getTrackTagInitialValues === 'function' ? getTrackTagInitialValues(track, album) : track;
+      return Object.entries(fields || {}).map(([field, value]) => {
+        const row = { kind: EDITS_QUEUE_UNSAVED_KIND, save_id: save.id, state: 'approved', album_key: String(album.key || ''),
+          album_title: String(album.name || ''), artist_name: String(album.album_artist || ''), track_count: tracks.length,
+          field, disc_number: Number(track.disc_number || 0), track_number: Number(track.track_number || 0),
+          track_title: String(track.title || ''), current_value: String(before[field] ?? ''),
+          proposed_value: String(value ?? '') };
+        return { ...row, id: `unsaved:${save.id}:${editsQueueRowId(row)}` };
+      });
+    });
+  });
+}
+
+// Waiting for approval lists the unsaved saves first, as one kind read on the device; no section reads them.
+function applyEditsQueueUnsavedKind() {
+  const key = `review:${EDITS_QUEUE_UNSAVED_KIND}`;
+  delete editsQueue.pages[key];
+  editsQueue.kinds = (editsQueue.kinds || []).filter((group) => group.kind !== EDITS_QUEUE_UNSAVED_KIND);
+  const rows = editsQueue.section === 'review' ? editsQueueUnsavedRows(editsQueueUnsavedSaves()) : [];
+  if (!rows.length) return;
+  editsQueue.pages[key] = { rows, nextAfter: null };
+  editsQueue.kinds.unshift({ kind: EDITS_QUEUE_UNSAVED_KIND, albums: new Set(rows.map((row) => row.album_key)).size, rows: rows.length });
+}
+
+// A save that settles or is kept again while Waiting for approval is shown updates its rows in place.
+function watchEditsQueueUnsavedSaves() {
+  if (editsQueue.unsavedWatch) return;
+  editsQueue.unsavedWatch = window.AlbumHavenPendingTagEdits?.subscribe?.(() => {
+    if (state.utility.activeTab !== 'edits-queue' || editsQueue.tab !== 'data-correction'
+      || editsQueue.section !== 'review' || !editsQueue.kinds) return;
+    applyEditsQueueUnsavedKind();
+    renderUtilityEditsQueue();
+  }) || null;
 }
 
 // Write to files: the applied and approved rows, or the selected ones, are written one album at
@@ -732,9 +790,12 @@ async function pollEditsQueueWriteRun() {
 function buildEditsQueueWriteButtonHtml(reviewer) {
   const run = editsQueueWrite.run;
   const writing = run?.running === true;
-  const label = writing ? `Writing… ${run.written} of ${run.rows}` : `Write to files (${editsQueue.writeCount})`;
-  const reason = !editsQueueWrite.enabled ? 'Writing to files is turned off on this server.'
-    : writing ? 'Files are being written.' : !editsQueue.writeCount ? 'Nothing is waiting to be written.' : '';
+  // Unsaved Edit Tags saves go again through Edit Tags, which this server's MusicBrainz writing does not gate.
+  const unsaved = editsQueueUnsavedRows(editsQueueUnsavedSaves()).length;
+  const count = editsQueue.writeCount + unsaved;
+  const label = writing ? `Writing… ${run.written} of ${run.rows}` : `Write to files (${count})`;
+  const reason = !editsQueueWrite.enabled && !unsaved ? 'Writing to files is turned off on this server.'
+    : writing ? 'Files are being written.' : !count ? 'Nothing is waiting to be written.' : '';
   const button = ButtonComponent.renderButton({ label, variant: 'primary',
     disabled: Boolean(reason) || editsQueue.busy || !reviewer, attributes: { 'data-edits-queue-write': '1' } });
   return `<span data-edits-queue-write-slot${reason ? ` title="${escapeHtml(reason)}"` : ''}>${button}</span>`;
@@ -742,12 +803,23 @@ function buildEditsQueueWriteButtonHtml(reviewer) {
 
 // The selected rows that Write to files writes (applied or approved), else every one.
 async function startEditsQueueWrite() {
-  const picked = editsQueueSelectedRows().filter((row) => row.state === 'applied' || row.state === 'approved');
+  const chosen = editsQueueSelectedRows();
+  // The unsaved Edit Tags saves go again through their own path (picked ones, else all), before the stored rows.
+  const unsaved = chosen.length ? chosen.filter((row) => row.kind === EDITS_QUEUE_UNSAVED_KIND)
+    : editsQueueUnsavedRows(editsQueueUnsavedSaves());
+  const saveIds = [...new Set(unsaved.map((row) => row.save_id))];
+  if (saveIds.length) window.AlbumHavenPendingTagEdits?.resend?.(saveIds);
+  const stored = chosen.filter((row) => row.kind !== EDITS_QUEUE_UNSAVED_KIND);
+  if (saveIds.length && (!editsQueueWrite.enabled || (chosen.length ? !stored.length : !editsQueue.writeCount))) {
+    renderUtilityEditsQueue();
+    return;
+  }
+  const picked = stored.filter((row) => row.state === 'applied' || row.state === 'approved');
   if (picked.length > EDITS_QUEUE_PICK_LIMIT) {
     showToast(`Select at most ${EDITS_QUEUE_PICK_LIMIT} changes to write, or clear the selection to write them all.`, 'warning', 3200);
     return;
   }
-  const body = editsQueue.selected.size
+  const body = stored.length
     ? { rows: picked.map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]]))) }
     : { all: true };
   if (body.rows && !body.rows.length) {
@@ -815,6 +887,85 @@ async function dismissMusicBrainzWriteRun(runId) {
     if (!response.ok) throw new Error('Failed to delete notification.');
   } catch (error) {
     editsQueueWrite.run = previous;
+    renderCoverLookupDrawer({ preserveInteraction: false });
+    showToast(error.message, 'error', 2800);
+  }
+}
+
+// The matcher's notification: albums with a change waiting for approval, brought to a reviewer by the drawer's
+// lookups read. Opening it shows Problematic Files filtered to Data Correction Needed; delete dismisses it until a
+// refresh finds a new change waiting.
+const matcherNotice = { notice: null };
+
+function applyMatcherNotice(notice) {
+  const next = notice && Number(notice.albums) > 0 && canReviewMusicBrainzCorrections() ? notice : null;
+  if (JSON.stringify(next) === JSON.stringify(matcherNotice.notice)) return;
+  matcherNotice.notice = next;
+  if (typeof renderCoverLookupDrawer === 'function') renderCoverLookupDrawer();
+}
+
+function getMusicBrainzMatcherNotices() {
+  return matcherNotice.notice ? [matcherNotice.notice] : [];
+}
+
+function formatMatcherNoticeAge(raisedAt, nowMs = Date.now()) {
+  const minutes = Math.floor(Math.max(0, nowMs - Date.parse(raisedAt)) / 60000);
+  if (!Number.isFinite(minutes)) return '';
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  return minutes < 1440 ? `${Math.floor(minutes / 60)} h ago` : `${Math.floor(minutes / 1440)} d ago`;
+}
+
+function buildMusicBrainzMatcherNoticeCardHtml(notice) {
+  const albums = Number(notice.albums) || 0;
+  const age = formatMatcherNoticeAge(notice.raised_at);
+  return buildNotificationTaskCardHtml({
+    kind: 'matcher_tags', stateClass: 'is-completed',
+    openAttributes: 'data-open-musicbrainz-matcher-notice="1"',
+    openLabel: `Open Problematic Files: ${MUSICBRAINZ_DATA_CORRECTION_LABEL}`,
+    coverHtml: '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>',
+    byline: `${albums} album${albums === 1 ? ' differs' : 's differ'} from MusicBrainz`,
+    statusLabel: MUSICBRAINZ_DATA_CORRECTION_LABEL,
+    elapsedHtml: age ? `<span class="cover-lookup-task-elapsed is-completed">${escapeHtml(age)}</span>` : '',
+    actionsHtml: ButtonComponent.renderActionButton({
+      icon: 'delete', semantic: 'destructive', ariaLabel: 'Delete notification', title: 'Delete notification',
+      className: 'cover-lookup-task-clear', attributes: { 'data-dismiss-musicbrainz-matcher-notice': '1' },
+    }),
+    progress: 100,
+  });
+}
+
+function handleMusicBrainzMatcherNoticeEvent(event) {
+  const target = event.target;
+  if (target?.closest?.('[data-dismiss-musicbrainz-matcher-notice]') && event.type === 'click') {
+    event.preventDefault();
+    event.stopPropagation();
+    void dismissMusicBrainzMatcherNotice();
+    return true;
+  }
+  if (!target?.closest?.('[data-open-musicbrainz-matcher-notice]')) return false;
+  if (event.type !== 'click' && !(event.type === 'keydown' && (event.key === 'Enter' || event.key === ' '))) return false;
+  event.preventDefault();
+  state.coverLookup.drawerOpen = false;
+  renderCoverLookupDrawer();
+  setUtilityActiveTab('problematic-files');
+  openUtilityModal({ resetSearch: true, resetSelection: true, forceLoad: true });
+  // After the reset, before the load it schedules: the albums waiting for approval alone.
+  state.utility.selectedProblemFilters = [normalizeProblemFilterReason(MUSICBRAINZ_DATA_CORRECTION_LABEL)];
+  return true;
+}
+
+async function dismissMusicBrainzMatcherNotice() {
+  const previous = matcherNotice.notice;
+  matcherNotice.notice = null;
+  renderCoverLookupDrawer({ preserveInteraction: false });
+  try {
+    const response = await fetch('/api/musicbrainz/corrections/notice/dismiss', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: '{}',
+    });
+    if (!response.ok) throw new Error('Failed to delete notification.');
+  } catch (error) {
+    matcherNotice.notice = previous;
     renderCoverLookupDrawer({ preserveInteraction: false });
     showToast(error.message, 'error', 2800);
   }
@@ -913,9 +1064,11 @@ async function decideEditsQueueRows(action, picked = null) {
   });
   try {
     // Counts only: every listed kind's first page is already here.
-    const counts = await readEditsQueueJson(editsQueueSectionUrl((editsQueue.kinds || []).map((group) => group.kind)));
+    const counts = await readEditsQueueJson(editsQueueSectionUrl((editsQueue.kinds || []).map((group) => group.kind)
+      .filter((kind) => kind !== EDITS_QUEUE_UNSAVED_KIND)));
     editsQueue.kinds = Array.isArray(counts.kinds) ? counts.kinds : [];
     editsQueue.writeCount = Number(counts.write_count || 0);
+    applyEditsQueueUnsavedKind();
   } catch (error) {
     showToast(error?.message || 'Unable to load the Edits Queue.', 'error', 3200);
   }
@@ -924,7 +1077,10 @@ async function decideEditsQueueRows(action, picked = null) {
 
 // The top pair: the selection, or all of the section. Approve on a fully approved scope clears the approvals.
 function decideEditsQueueTop(action) {
-  const picked = editsQueueSelectedRows();
+  const chosen = editsQueueSelectedRows();
+  const picked = chosen.filter((row) => row.kind !== EDITS_QUEUE_UNSAVED_KIND);
+  // Unsaved Edit Tags saves have no decision: a selection of them alone never stands for all of the section.
+  if (chosen.length && !picked.length) return Promise.resolve();
   const approved = picked.length ? picked.every((row) => row.state === 'approved') : editsQueueAllApproved();
   const decided = action === 'approve' && approved ? 'unapprove' : action;
   return decideEditsQueueRows(decided, picked.length ? picked : null);

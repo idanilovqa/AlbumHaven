@@ -6356,6 +6356,28 @@
       }
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#dismissMusicBrainzMatcherNotice",
+      "action": "fetch requests installed by dismissMusicBrainzMatcherNotice",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#dismissMusicBrainzMatcherNotice:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/notice/dismiss"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#dismissMusicBrainzWriteRun",
       "action": "fetch requests installed by dismissMusicBrainzWriteRun",
       "entrypoints": [
@@ -15799,6 +15821,22 @@
       "command": "python -m pytest tests/py/test_musicbrainz_corrections_scale_contracts.py::test_decide_rows_contract_touches_only_the_picked_rows_or_the_queued_albums_at_production_album_count",
       "testIdentity": "test_decide_rows_contract_touches_only_the_picked_rows_or_the_queued_albums_at_production_album_count",
       "rollback": "Revert the bounded data-correction commits together with migration 0392."
+    },
+    {
+      "id": "py:routes/musicbrainz_corrections_asgi.py#dismiss_matcher_notice",
+      "action": "Serve POST /notice/dismiss",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_corrections_asgi.py#dismiss_matcher_notice:route:POST /notice/dismiss"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_corrections_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
     },
     {
       "id": "py:routes/musicbrainz_corrections_asgi.py#dismiss_write_run",

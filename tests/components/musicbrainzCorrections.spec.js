@@ -500,10 +500,27 @@ for (const phone of [false, true]) {
     await spacing.scrollIntoViewIfNeeded();
     await spacing.click();
     await expect(page.locator('#edits-queue-applied-spacing [data-edits-queue-row]').first()).toContainText(/spacing album 0.*Song 0/s);
-    expect((await page.evaluate(() => window.pageReads)).filter((url) => url.includes('/spacing?')))
+    // Its first page is read once; a phone's short screens may read a page ahead, as the kind on screen does.
+    const spacingReads = (await page.evaluate(() => window.pageReads)).filter((url) => url.includes('/spacing?'));
+    expect(spacingReads.filter((url) => !url.includes('after=')))
       .toEqual(['/api/musicbrainz/corrections/edits/spacing?section=applied&limit=50']);
+    expect(spacingReads.length, 'a page or two ahead, not to its end').toBeLessThanOrEqual(3);
     const opened = await strideOf('spacing');
     expect(Math.abs(opened.spacer - opened.stride)).toBeLessThan(0.5);
+
+    // Back in the first kind, closing and opening the kind below never moves the row at the top of the screen.
+    await handle.evaluate((node, by) => { node.scrollTop = by; }, scrolled);
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const place = await page.evaluate((y) => {
+      const row = [...document.querySelectorAll('[data-edits-queue-row]')].find((item) => item.getBoundingClientRect().bottom > y);
+      return { id: row.getAttribute('data-edits-queue-row'), y: row.getBoundingClientRect().top };
+    }, top);
+    for (const step of ['closed', 'opened']) {
+      await spacing.evaluate((node) => node.click());
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const now = await page.evaluate((id) => document.querySelector(`[data-edits-queue-row="${CSS.escape(id)}"]`)?.getBoundingClientRect().top, place.id);
+      expect(now, `the kind below ${step}, the row stays`).toBeCloseTo(place.y, 0);
+    }
   });
 }
 
@@ -527,6 +544,28 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
     const { primary, selected } = await colours('.edits-queue-controls .ui-text-switch__option[aria-pressed="true"]');
     expect(selected, `${name} selected`).toBe(primary);
   }
+  // Auto submit bulks: its switch sits right after its text, and the pair sits at the right of the controls,
+  // just before Write to files.
+  const auto = await page.evaluate(() => {
+    const button = document.getElementById('edits-queue-auto-submit');
+    const text = button.querySelector('span:not([class])').getBoundingClientRect();
+    const track = button.querySelector('.gallery-switch__track').getBoundingClientRect();
+    const box = button.getBoundingClientRect();
+    const controls = document.querySelector('.edits-queue-controls').getBoundingClientRect();
+    const write = [...document.querySelectorAll('.edits-queue-controls button')]
+      .find((node) => /^Write to files/.test(node.textContent.trim())).getBoundingClientRect();
+    const top = document.querySelector('[data-edits-queue-top]').getBoundingClientRect();
+    return { gap: track.left - text.right, slack: box.width - (track.right - text.left), sameLine: Math.abs((text.top + text.bottom) - (track.top + track.bottom)) / 2,
+      toWrite: write.left - box.right, writeEnd: controls.right - write.right, afterTop: box.left - top.right };
+  });
+  expect(auto.gap, 'the switch follows its text closely').toBeGreaterThanOrEqual(4);
+  expect(auto.gap, 'the switch follows its text closely').toBeLessThanOrEqual(12);
+  expect(auto.slack, 'no stretch inside the switch').toBeLessThanOrEqual(20);
+  expect(auto.sameLine, 'text and switch share a line').toBeLessThanOrEqual(2);
+  expect(auto.toWrite, 'the pair sits just before Write to files').toBeGreaterThanOrEqual(0);
+  expect(auto.toWrite, 'the pair sits just before Write to files').toBeLessThanOrEqual(24);
+  expect(Math.abs(auto.writeEnd), 'Write to files ends the controls on the right').toBeLessThanOrEqual(1);
+  expect(auto.afterTop, 'the selection actions stay on the left').toBeGreaterThan(20);
   await page.evaluate(() => {
     const host = document.createElement('div');
     host.id = 'on-off-switch';

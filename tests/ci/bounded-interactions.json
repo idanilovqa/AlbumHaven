@@ -18619,6 +18619,22 @@
       "rollback": "Revert the deferral: the scan's publication marks every missing file in one statement again, holding the inventory lock for the whole set."
     },
     {
+      "id": "py:services/discogs_artist_genres_postgres.py#refresh_artist_discogs_genres",
+      "action": "One keyed update of a job's artist's top Discogs genres, read over that artist's albums only",
+      "entrypoints": [
+        "py:music_app/services/discogs_artist_genres_postgres.py#refresh_artist_discogs_genres:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/discogs_artist_genres_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/edit_workflows.py#_write_media_tags",
       "action": "Write one file's tag repairs (retrying a briefly locked file) while the watcher ignores that one file, by its lexical path",
       "entrypoints": [

@@ -113,6 +113,8 @@ _USER_STATE = {
         values (%(library_id)s, %(album_key)s)""",
     "separate_release": """insert into library.separate_releases (library_id, release_key)
         values (%(library_id)s, %(album_key)s)""",
+    "release_unlink": """insert into library.local_album_release_unlinks (library_id, album_key, unlinked_at)
+        values (%(library_id)s, %(album_key)s, now())""",
     "cover_lookup_task": """insert into ops.cover_lookup_tasks (library_id, task_key, status, album_key)
         values (%(library_id)s, 'retirement-guard', 'completed', %(album_key)s)""",
     "musicbrainz_lookup_request": """insert into ops.musicbrainz_lookup_requests (
@@ -348,3 +350,159 @@ def test_live_missing_candidates_query_is_an_anti_join_not_a_per_file_rescan(wat
 
     assert "Anti Join" in plan, plan
     assert "SubPlan" not in plan, plan
+
+
+# Edit Tags moves tracks outside the scan's upsert: renaming an album onto an existing one, or blanking its album
+# tag, emptied the source row and left it behind.
+def _two_track_album(fixture, folder, album):
+    entries = []
+    for number in (1, 2):
+        entry = fixture.entry(f"Owner/{folder}/0{number}.flac", album=album)
+        entry.update(track_number=number, title=f"{album} Song {number}")
+        entries.append(entry)
+    return entries
+
+
+def _edit_album_tag(fixture, entries, album):
+    fixture.adapter.persist_structural_tag_edit(
+        changed_paths={entry["path"] for entry in entries},
+        previous_file_entries={entry["path"]: dict(entry) for entry in entries},
+        updated_file_entries={entry["path"]: {**entry, "album": album} for entry in entries},
+        changed_field_names={"album"}, rebuild_relation_projection=True,
+    )
+
+
+def _album_id(fixture, title):
+    return next(album["id"] for album in _albums(fixture) if album["album_key"].endswith(f"::{title.casefold()}"))
+
+
+def test_live_edit_tags_renaming_an_album_onto_another_retires_the_emptied_row(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    joined = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
+    fixture.seed(*joined, *_two_track_album(fixture, "Lantern Field", "Lantern Field"))
+    source_id = _album_id(fixture, "Quiet Harbour")
+
+    _edit_album_tag(fixture, joined, "Lantern Field")
+
+    albums = {album["id"]: album for album in _albums(fixture)}
+    assert source_id not in albums, "the emptied row is retired in the save's transaction"
+    assert [album["track_count"] for album in albums.values()] == [4]
+
+
+def test_live_edit_tags_renaming_onto_another_keeps_an_emptied_row_with_a_decision(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    joined = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
+    fixture.seed(*joined, *_two_track_album(fixture, "Lantern Field", "Lantern Field"))
+    source = next(album for album in _albums(fixture) if album["album_key"].endswith("::quiet harbour"))
+    source_id = source["id"]
+    _apply_state(fixture, source, _USER_STATE["manual_version"])
+
+    _edit_album_tag(fixture, joined, "Lantern Field")
+
+    assert source_id in {album["id"] for album in _albums(fixture)}, "a user decision keeps the row"
+
+
+def test_live_edit_tags_blanking_an_album_tag_retires_the_emptied_row(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    blanked = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
+    fixture.seed(*blanked, *_two_track_album(fixture, "Lantern Field", "Lantern Field"))
+    source_id = _album_id(fixture, "Quiet Harbour")
+
+    _edit_album_tag(fixture, blanked, "")
+
+    assert source_id not in {album["id"] for album in _albums(fixture)}
+
+
+def _empty_rows_left_by_earlier_code(fixture):
+    """Two albums whose tracks are gone and one that keeps them, as rows written before saves retired them."""
+    fixture.seed(*_two_track_album(fixture, "Quiet Harbour", "Quiet Harbour"),
+                 *_two_track_album(fixture, "Lantern Field", "Lantern Field"),
+                 *_two_track_album(fixture, "Paper Comet", "Paper Comet"))
+    albums = {album["album_key"].rsplit("::", 1)[-1]: album for album in _albums(fixture)}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for title in ("quiet harbour", "paper comet"):
+            connection.execute("delete from library.local_tracks where album_id = %s", (albums[title]["id"],))
+    return albums
+
+
+def _backfill(fixture, **options):
+    from music_app.services.empty_album_retirement_backfill import EmptyAlbumRetirementBackfill
+
+    return EmptyAlbumRetirementBackfill(fixture.config, connect=isolatedPostgres._connect).run(**options)
+
+
+def test_live_backfill_retires_undecided_empty_rows_once(watcher_repair_inventory, monkeypatch):
+    from music_app.services import empty_album_retirement_backfill as backfill
+
+    fixture = watcher_repair_inventory
+    albums = _empty_rows_left_by_earlier_code(fixture)
+    _apply_state(fixture, albums["paper comet"], _USER_STATE["manual_version"])
+    monkeypatch.setattr(backfill, "BATCH_SIZE", 2)  # keyed batches resume where the last one stopped
+    batches = []
+    original = backfill.retire_batch
+    monkeypatch.setattr(backfill, "retire_batch", lambda *a, **k: batches.append(1) or original(*a, **k))
+
+    assert _backfill(fixture) is True
+    assert len(batches) == 2
+
+    left = {album["id"]: album["track_count"] for album in _albums(fixture)}
+    assert albums["quiet harbour"]["id"] not in left
+    assert left == {albums["lantern field"]["id"]: 2, albums["paper comet"]["id"]: 0}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        marker = connection.execute("select * from library.empty_album_retirement_backfill").fetchone()
+    assert (marker["checked_albums"], marker["retired_albums"], marker["kept_albums"]) == (3, 1, 1)
+    assert marker["completed_at"] is not None
+
+    # Completed once: a later start reads the marker and touches nothing, even an empty row made since.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("delete from library.local_tracks where album_id = %s", (albums["lantern field"]["id"],))
+    batches.clear()
+    assert _backfill(fixture) is True
+    assert batches == []
+    assert albums["lantern field"]["id"] in {album["id"] for album in _albums(fixture)}
+
+
+def test_live_backfill_waits_for_an_in_flight_tag_edit(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    albums = _empty_rows_left_by_earlier_code(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("""
+            insert into library.tag_edit_intents (id, library_root_identity, status, changes)
+            values ('5d1f3a52-0000-4000-8000-000000000431', 'repair-main', 'prepared',
+                    '[{"path": "C:/__retirement__/01.flac"}]')""")
+
+    assert _backfill(fixture) is False
+    assert albums["quiet harbour"]["id"] in {album["id"] for album in _albums(fixture)}
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.tag_edit_intents set status = 'completed', completed_at = now()")
+    assert _backfill(fixture) is True
+    assert albums["quiet harbour"]["id"] not in {album["id"] for album in _albums(fixture)}
+
+
+def test_live_edit_tags_splitting_an_album_in_two_leaves_no_empty_row(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    first, second = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
+    fixture.seed(first, second)
+    updated = {first["path"]: {**first, "album": "Lantern Field"}, second["path"]: {**second, "album": "Paper Comet"}}
+
+    fixture.adapter.persist_structural_tag_edit(
+        changed_paths=set(updated), previous_file_entries={entry["path"]: dict(entry) for entry in (first, second)},
+        updated_file_entries=updated, changed_field_names={"album"}, rebuild_relation_projection=True,
+    )
+
+    assert sorted(album["track_count"] for album in _albums(fixture)) == [1, 1]
+
+
+def test_live_edit_tags_joining_two_albums_onto_a_third_retires_both_emptied_rows(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    joined = [*_two_track_album(fixture, "Quiet Harbour", "Quiet Harbour"),
+              *_two_track_album(fixture, "Paper Comet", "Paper Comet")]
+    fixture.seed(*joined, *_two_track_album(fixture, "Lantern Field", "Lantern Field"))
+    sources = {_album_id(fixture, "Quiet Harbour"), _album_id(fixture, "Paper Comet")}
+
+    _edit_album_tag(fixture, joined, "Lantern Field")
+
+    albums = _albums(fixture)
+    assert not sources & {album["id"] for album in albums}
+    assert [album["track_count"] for album in albums] == [6]

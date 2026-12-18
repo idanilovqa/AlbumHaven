@@ -934,6 +934,11 @@ def create_asgi_app():
 
         _app.state.folder_file_count_backfill = FolderFileCountBackfill(runtime.config, logger=runtime.logger)
         _app.state.folder_file_count_backfill.start()
+        # Migration 0431: the one-time retirement of empty album rows earlier code left behind.
+        from music_app.services.empty_album_retirement_backfill import EmptyAlbumRetirementBackfill
+
+        _app.state.empty_album_retirement_backfill = EmptyAlbumRetirementBackfill(runtime.config, logger=runtime.logger)
+        _app.state.empty_album_retirement_backfill.start()
         from music_app.worker import web_runs_background
 
         # Owners registered in music_app.worker.kinds run in the worker process in worker mode, not here.
@@ -1035,6 +1040,11 @@ def create_asgi_app():
                     "folder file count backfill",
                     lambda: asyncio.to_thread(_app.state.folder_file_count_backfill.stop)
                     if getattr(_app.state, "folder_file_count_backfill", None) is not None else None,
+                ),
+                (
+                    "empty album retirement",
+                    lambda: asyncio.to_thread(_app.state.empty_album_retirement_backfill.stop)
+                    if getattr(_app.state, "empty_album_retirement_backfill", None) is not None else None,
                 ),
                 # Joining the search threads stays off the event loop.
                 ("missing album searches", lambda: asyncio.to_thread(_app.state.missing_album_searches.stop)),

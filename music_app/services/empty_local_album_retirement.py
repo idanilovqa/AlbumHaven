@@ -46,6 +46,16 @@ ALBUM_OWNED_CHILD_TABLES = frozenset(
         "library.local_album_artist_suggestions",
         # The matcher's proposals for Edits Queue (0281), remade by the next match.
         "library.local_album_musicbrainz_proposals",
+        # Derived display rows, remade by their refreshes: disc-split sets (0279), separation parts (0422),
+        # MusicBrainz leftovers (0288), file-name evidence (0285) and the Series tree (0398).
+        "library.album_disc_split_displays",
+        "library.album_separation_parts",
+        "library.local_album_musicbrainz_leftovers",
+        "library.local_album_filename_evidence",
+        "library.series_tree_albums",
+        # Discogs's answer for the album (0272) and the automatic artist lookup it queued (0403).
+        "library.local_album_discogs_lookups",
+        "ops.metadata_enrichment_jobs",
     }
 )
 # Tables whose foreign key to library.local_albums may hold a user decision;
@@ -64,6 +74,9 @@ GUARDED_ALBUM_CHILD_TABLES = frozenset(
         "ops.musicbrainz_correction_queue",
         # The library owner's undo, skip and approval of data corrections (S4).
         "library.local_album_musicbrainz_correction_decisions",
+        # A difference from the matched release, or an unlink, the user confirmed (0271).
+        "library.local_album_tag_exceptions",
+        "library.local_album_release_unlinks",
     }
 )
 
@@ -141,6 +154,14 @@ RETIREMENT_GUARDS: tuple[tuple[str, str], ...] = (
       select 1 from library.local_album_musicbrainz_correction_decisions as correction_decision
       where correction_decision.library_id = album.library_id
         and correction_decision.album_key = album.album_key)"""),
+    ("tag_exception", """not exists (
+      select 1 from library.local_album_tag_exceptions as tag_exception
+      where tag_exception.library_id = album.library_id
+        and tag_exception.album_key = album.album_key)"""),
+    ("release_unlink", """not exists (
+      select 1 from library.local_album_release_unlinks as unlink
+      where unlink.library_id = album.library_id
+        and unlink.album_key = album.album_key)"""),
     ("cover_lookup_task", """not exists (
       select 1 from ops.cover_lookup_tasks as cover_task
       where cover_task.library_id = album.library_id

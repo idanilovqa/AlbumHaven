@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-223:] == [
+    assert migration_names[-224:] == [
         "0045_add_non_album_candidate_index.sql",
         "0046_add_local_auth_lifecycle.sql",
         "0047_add_auth_preauth_tokens.sql",
@@ -701,6 +701,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0414_allow_musicbrainz_part_number_kind.sql",
         "0415_create_copy_container_folders.sql",
         "0424_mark_split_label_albums_not_the_gallery.sql",
+        "0427_store_musicbrainz_info_choices.sql",
     ]
 
 
@@ -4310,3 +4311,22 @@ def test_decoded_lengths_are_one_row_per_track_file_validated_by_its_size_and_ti
     assert "grant select on library.local_track_decoded_lengths to album_haven_readonly" in sql
     assert "grant delete" not in sql
     assert "update library." not in sql and "insert into" not in sql, "the migration changes no rows"
+
+
+def test_musicbrainz_info_migration_adds_provenance_group_credit_and_bounded_release_suggestions():
+    """MusicBrainz Info (0427): who chose an album's identity and when, a release group's own credit, and at most
+    five stored release suggestions per album, re-keyed with the album. Additive: no backfill, no gallery trigger."""
+    sql = (MIGRATIONS_DIR / "0427_store_musicbrainz_info_choices.sql").read_text(encoding="utf-8")
+    lowered = " ".join(sql.lower().split())
+    assert sql.startswith("-- depends on: 0424_mark_split_label_albums_not_the_gallery.sql")
+    for table in ("library.local_album_artist_identities", "library.local_album_musicbrainz_releases"):
+        assert f"alter table {table} add column if not exists decided_by_account_id bigint" in lowered
+        assert f"alter table {table} add column if not exists decided_at timestamptz" in lowered
+    assert "alter table integration.musicbrainz_release_groups add column if not exists artist_credit jsonb" in lowered
+    assert "create table if not exists library.local_album_musicbrainz_release_suggestions" in lowered
+    assert "rank smallint not null check (rank between 1 and 5)" in lowered
+    assert "primary key (library_id, album_key, rank)" in lowered
+    assert "on update cascade on delete cascade" in lowered
+    assert "references integration.musicbrainz_release_groups(mbid)" in lowered
+    for forbidden in ("update library.", "insert into", "create trigger", "gallery_projection"):
+        assert forbidden not in lowered, forbidden

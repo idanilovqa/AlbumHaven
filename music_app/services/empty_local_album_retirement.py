@@ -46,6 +46,8 @@ ALBUM_OWNED_CHILD_TABLES = frozenset(
         "library.local_album_artist_suggestions",
         # The matcher's proposals for Edits Queue (0281), remade by the next match.
         "library.local_album_musicbrainz_proposals",
+        # Release groups MusicBrainz Info proposes for an undecided album (0427), remade by a re-check.
+        "library.local_album_musicbrainz_release_suggestions",
     }
 )
 # Tables whose foreign key to library.local_albums may hold a user decision;

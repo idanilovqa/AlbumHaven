@@ -45057,9 +45057,31 @@ async function performDuplicateCopyRemoval(album, copy) {
     const counting = !counted && preview.folder_counting
       ? ` Other files are still being counted (${Number(preview.folder_counting.folders_counted || 0)} folders so far).`
       : '';
+    // A copy holding songs the remaining copy lacks offers to copy those music files first.
+    const extraFiles = Array.isArray(preview.extra_files) ? preview.extra_files.map(String) : [];
+    const extraTarget = String(preview.extra_target_folder || '').trim();
+    let copyExtraFiles = false;
+    if (extraFiles.length) {
+      const many = extraFiles.length > 1;
+      copyExtraFiles = await showAppFormDialog({
+        title: `Copy the extra ${many ? 'files' : 'file'} to the remaining folder?`,
+        description: `The remaining copy is in "${extraTarget}".`,
+        contentHtml: buildUtilityCompactTable({
+          id: 'duplicate-copy-extra-files', ariaLabel: 'Extra music files',
+          headers: 'screen-reader', density: 'compact', frame: 'outline', overflow: 'none',
+          columns: 'minmax(0,1fr)', columnsConfig: [{ key: 'file', label: 'File' }],
+          rows: extraFiles.map((name, index) => ({ key: String(index + 1), cells: { file: escapeHtml(name) } })),
+        }),
+        submitLabel: 'Yes',
+        cancelLabel: 'No',
+      }) === true;
+    }
+    const copied = copyExtraFiles
+      ? ` ${extraFiles.length} extra music ${extraFiles.length === 1 ? 'file is' : 'files are'} copied to "${extraTarget}" first.`
+      : '';
     const confirmed = await showAppConfirmDialog({
       title: 'Delete duplicate copy?',
-      message: `Delete the folder "${folderName}" with its ${contents}? This cannot be undone; ${survivingCopies} other ${survivingCopies === 1 ? 'copy remains' : 'copies remain'}.${counting}`,
+      message: `Delete the folder "${folderName}" with its ${contents}? This cannot be undone; ${survivingCopies} other ${survivingCopies === 1 ? 'copy remains' : 'copies remain'}.${counting}${copied}`,
       cancelLabel: 'Cancel',
       acceptLabel: 'Delete copy',
       danger: true,
@@ -45083,6 +45105,7 @@ async function performDuplicateCopyRemoval(album, copy) {
         copy_ref: copyRef,
         confirmation_ref: String(preview.confirmation_ref || ''),
         confirmed: true,
+        ...(extraFiles.length ? { copy_extra_files: copyExtraFiles } : {}),
       }),
     });
     const payload = await response.json().catch(() => ({}));

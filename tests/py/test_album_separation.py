@@ -16,9 +16,9 @@ def _tracks(folder: str, titles: list[str], *, disc: int | None = None, start: i
 
 
 def test_same_positions_holding_different_songs_separate_the_folders():
-    tampa = _tracks("Band/Millenium (Tampa)", [f"Tampa song {n}" for n in range(1, 10)])
-    polish = _tracks("Band/Millenium (Polish)", [f"Polish song {n}" for n in range(1, 11)])
-    assert folder_separation_parts(tampa + polish) == [["Band/Millenium (Polish)"], ["Band/Millenium (Tampa)"]]
+    tampa = _tracks("Band/Harbor Lights (Live)", [f"Live song {n}" for n in range(1, 10)])
+    polish = _tracks("Band/Harbor Lights (Studio)", [f"Studio song {n}" for n in range(1, 11)])
+    assert folder_separation_parts(tampa + polish) == [["Band/Harbor Lights (Live)"], ["Band/Harbor Lights (Studio)"]]
 
 
 def test_interleaving_track_numbers_stay_one_album():

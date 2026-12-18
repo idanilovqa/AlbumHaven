@@ -106,7 +106,26 @@ class DuplicateCopyRemovalService:
                 "Duplicate-copy publication failed and the album folder could not be restored."
             ) from restore_error
 
-    def remove(self, *, library_id, album_key, copy_ref, confirmation_ref):
+    @staticmethod
+    def _extra_destinations(prepared):
+        """Where each extra music file goes in the remaining copy's folder; a name already taken there, or a
+        remaining folder that is gone, refuses the delete before anything moves."""
+        target = prepared.extra_target
+        if not prepared.extra_paths or target is None:
+            return []
+        if not target.is_dir():
+            _conflict()
+        moves = []
+        for path in prepared.extra_paths:
+            destination = target / Path(path).name
+            if destination.exists():
+                raise DuplicateCopyRemovalConflict(
+                    f'"{destination.name}" is already in the folder "{target.name}". Nothing was deleted.'
+                )
+            moves.append((Path(path).relative_to(prepared.album_root), destination))
+        return moves
+
+    def remove(self, *, library_id, album_key, copy_ref, confirmation_ref, copy_extra_files=False):
         preview_values = dict(
             library_id=library_id,
             album_key=album_key,
@@ -143,6 +162,7 @@ class DuplicateCopyRemovalService:
             if not self._matches_confirmation(prepared, confirmation_ref):
                 _conflict()
             lap("prepare_again")
+            extra_moves = self._extra_destinations(prepared) if copy_extra_files is True else []
             source = prepared.album_root
             staged = source.with_name(f".albumhaven-delete-{uuid4().hex}")
             if staged.exists() or not source.is_dir():
@@ -185,6 +205,16 @@ class DuplicateCopyRemovalService:
                 self._restore(source, staged, publication_error)
                 raise
             lap("retire_rows")
+            try:
+                for relative, destination in extra_moves:
+                    shutil.copy2(staged / relative, destination)
+            except OSError as copy_error:
+                # The staged folder keeps every file: nothing is lost while the copy is retried by hand.
+                raise DuplicateCopyRemovalCleanupPending(
+                    "The duplicate copy was retired, but its extra music files could not be copied; "
+                    "its folder was kept."
+                ) from copy_error
+            lap("copy_extra_files")
             try:
                 self._remove_tree(staged)
             except OSError as cleanup_error:

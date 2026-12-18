@@ -2068,8 +2068,11 @@ async def utilities_remove_duplicate_copy(request: Request) -> JSONResponse:
         or not 1 <= len(values["copy_ref"]) <= 128
         or not isinstance(values["confirmation_ref"], str)
         or not 1 <= len(values["confirmation_ref"]) <= 128
+        or not isinstance(payload.get("copy_extra_files", False), bool)
     ):
         return _json_response(_invalid_payload_response("Invalid duplicate-copy removal request"))
+    # Yes to "Copy the extra file to the remaining folder?": the copy's own songs move to the kept copy.
+    values["copy_extra_files"] = payload.get("copy_extra_files", False)
     try:
         removal = DuplicateCopyRemovalService({
             **_app_config(request),

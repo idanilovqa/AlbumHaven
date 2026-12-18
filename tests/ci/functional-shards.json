@@ -812,11 +812,19 @@
               "case": "FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place",
               "area": "playback",
               "suite": "playback-utilities"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+              "case": "FTC-MBID-007 the Gallery header shows a Discogs-only artist's country, top genre and Discogs page",
+              "area": "gallery-search",
+              "suite": "playback-utilities"
             }
           ]
         }
       ],
-      "predictedSeconds": 2181.5
+      "predictedSeconds": 2218.7
     },
     {
       "name": "functional-3",
@@ -2131,11 +2139,19 @@
               "case": "FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist's gallery from its name under the track title",
               "area": "album-details",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+              "case": "FTC-MBID-008 a Discogs release's changes apply or wait in the Edits Queue exactly as MusicBrainz ones",
+              "area": "problematic-files",
+              "suite": "playback-utilities"
             }
           ]
         }
       ],
-      "predictedSeconds": 2182.8
+      "predictedSeconds": 2220
     },
     {
       "name": "functional-6",
@@ -3490,11 +3506,19 @@
               "case": "FTC-MOBILE-HOME-001 mobile Home clears an active search and resets the Artists tree",
               "area": "gallery-search",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+              "case": "FTC-MBID-006 Album Details shows a Discogs-only album's release type and genres",
+              "area": "gallery-search",
+              "suite": "playback-utilities"
             }
           ]
         }
       ],
-      "predictedSeconds": 2180.9
+      "predictedSeconds": 2218.1
     },
     {
       "name": "functional-9",
@@ -3839,6 +3863,14 @@
               "case": "FTC-SERIES-NAV-002 on a phone each tree tap opens its view, closes the tree and marks only that entry",
               "area": "series",
               "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+              "case": "FTC-MBID-005 Album Details links the Discogs release an album lookup found",
+              "area": "gallery-search",
+              "suite": "playback-utilities"
             }
           ]
         },
@@ -3858,7 +3890,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2177
+      "predictedSeconds": 2214.2
     }
   ]
 }

@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-233:] == [
+    assert migration_names[-234:] == [
         "0044_create_tag_edit_intents.sql",
         "0045_add_non_album_candidate_index.sql",
         "0046_add_local_auth_lifecycle.sql",
@@ -711,7 +711,28 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0423_create_musicbrainz_correction_notices.sql",
         "0424_mark_split_label_albums_not_the_gallery.sql",
         "0425_add_excluded_transliteration_languages.sql",
+        "0428_keep_discogs_artist_header_details.sql",
     ]
+
+
+def test_discogs_header_migration_keeps_country_genres_and_change_events_and_marks_found_identities():
+    sql = (MIGRATIONS_DIR / "0428_keep_discogs_artist_header_details.sql").read_text(encoding="utf-8")
+
+    assert sql.startswith("-- depends on: 0420_record_discogs_artist_identity_provenance.sql")
+    assert "add column if not exists country text check (country is null or country ~ '^[A-Z]{2}$')" in sql
+    assert "add column if not exists profile_read_at timestamptz" in sql
+    assert "check (cardinality(genres) <= 3)" in sql
+    assert "execute function library.note_table_change(%L, %L, %L, %L)" in sql
+    assert "'musicbrainz', 'library', '', ''" in sql
+    # Insert-only marks for the existing job: no row is changed here.
+    assert "on conflict (library_id, local_artist_id, job_kind) where state in ('queued', 'leased', 'retry_wait')" in sql
+    assert not re.search(r"^\s*(update|delete)\s", sql, re.IGNORECASE | re.MULTILINE)
+    # Comparison rules version 9: a track's length re-compares a Discogs album, and only albums with a
+    # Discogs release (the fallback's, or a found lookup's) are marked, in one statement.
+    assert "track_number, duration_seconds on library.local_tracks" in sql
+    marks = sql.split("insert into library.musicbrainz_correction_refresh_marks", 1)[1]
+    assert "library.local_album_discogs_releases" in marks and "lookup.state = 'found'" in marks
+    assert "correction_decisions" not in marks and "tag_exceptions" not in marks
 
 
 def test_track_artist_duplicate_identity_index_keys_the_track_artist_like_0093_keys_the_album_artist():

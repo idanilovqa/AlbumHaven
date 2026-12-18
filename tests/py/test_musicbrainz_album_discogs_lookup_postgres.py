@@ -538,3 +538,41 @@ def test_the_one_time_backfill_queues_each_discogs_only_artist_once_and_is_idemp
             " where job_kind = 'album_discogs_lookup'").fetchall()
     assert [(row["local_artist_id"], row["state"], row["reason"]) for row in rows] == [
         (artists["unknown"], "queued", "discogs_artist_only_backfill")]
+
+
+def test_album_details_link_the_discogs_release_a_lookup_found(seeded):
+    """An album of a matched band that MusicBrainz lacks shows the release its lookup found, as an album
+    of an artist MusicBrainz lacks shows its fallback's: the release page link under the art."""
+    from music_app.services.library_browse_postgres import _album_release_pages
+
+    url, repository, artists, _albums = seeded
+    _answer(repository, artists["matched"], found=_FOUND)
+    with isolatedPostgres._connect(url) as connection:
+        album_id = connection.execute(
+            "select id from library.local_albums where album_key = 'dl-lacking'").fetchone()["id"]
+        _sections, links, _counts = _album_release_pages(connection, album_id)
+    assert {"provider": "discogs", "url": "https://www.discogs.com/release/600"} in links
+
+
+def test_one_order_names_the_fallbacks_release_before_a_lookups_everywhere(seeded):
+    """An album both jobs matched: the shared reader, Album Details and the SQL the Edits Queue and the
+    Gallery header's genres use all name the artist fallback's release, then the lookup's."""
+    from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql, load_discogs_album_matches
+    from music_app.services.library_browse_postgres import _album_release_pages
+
+    url, repository, artists, _albums = seeded
+    _answer(repository, artists["matched"], found=_FOUND)
+    with isolatedPostgres._connect(url) as connection:
+        album = connection.execute(
+            "select id, library_id from library.local_albums where album_key = 'dl-lacking'").fetchone()
+        connection.execute("insert into integration.discogs_releases (id, title, refreshed_at)"
+                           " values (601, 'Fixture Fallback Release', now())")
+        connection.execute("insert into library.local_album_discogs_releases (library_id, album_key, discogs_release_id,"
+                           " observed_at) values (%s, 'dl-lacking', 601, now())", (album["library_id"],))
+        matches = load_discogs_album_matches(connection, library_id=album["library_id"], album_keys=["dl-lacking"])
+        shared = connection.execute(f"select {discogs_release_id_sql('album')} as id from library.local_albums album"
+                                    " where album.id = %s", (album["id"],)).fetchone()["id"]
+        links = _album_release_pages(connection, album["id"])[1]
+    assert (matches["dl-lacking"]["source"], matches["dl-lacking"]["discogs_release_id"]) == ("fallback", 601)
+    assert shared == 601
+    assert [link["url"] for link in links if link["provider"] == "discogs"] == ["https://www.discogs.com/release/601"]

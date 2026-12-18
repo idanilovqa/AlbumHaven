@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
+from music_app.services.discogs_artist_genres_postgres import refresh_artist_discogs_genres
 from music_app.services.musicbrainz_enrichment_postgres import (
     _JOB_KIND as ARTIST_JOB_KIND,
     _active_library_cte,
@@ -170,6 +171,7 @@ class DiscogsFallbackPostgresRepository(EnrichmentJobQueue):
                 for album in albums:
                     upsert_discogs_release(connection, album, observed)
                 row = connection.execute(_RECORD, params).fetchone()
+                refresh_artist_discogs_genres(connection, job_id=params["job_id"])
         return bool(_row_mapping(row).get("requeued"))
 
 
@@ -178,14 +180,15 @@ RELEASE_DETAILS_VERSION = 1
 
 
 def upsert_discogs_artist(connection, artist: dict[str, object], observed: datetime) -> None:
-    """Store a Discogs artist's record: its name, real name, name variations and aliases."""
+    """Store a Discogs artist's record: its name, real name, name variations, aliases and the country
+    its profile states."""
     connection.execute(_UPSERT_ARTIST, {
         "id": int(artist["id"]), "name": _bounded_text(artist.get("name"), 512) or "[unknown]",
         "real_name": _bounded_text(artist.get("real_name"), 512) or None,
         "name_variations": [str(name)[:512] for name in artist.get("name_variations") or []][:50],
         "aliases": json.dumps([{"id": alias["id"], "name": str(alias["name"])[:512]}
                                for alias in artist.get("aliases") or []][:50]),
-        "observed_at": observed})
+        "country": _bounded_text(artist.get("country"), 2) or None, "observed_at": observed})
 
 
 def upsert_discogs_release(connection, album: dict[str, object], observed: datetime) -> None:
@@ -218,13 +221,14 @@ def _hint(hint: dict[str, object]) -> dict[str, object]:
 
 
 _UPSERT_ARTIST = """
-    insert into integration.discogs_artists (id, name, real_name, name_variations, aliases, refreshed_at,
-                                             created_at, updated_at)
-    values (%(id)s, %(name)s, %(real_name)s, %(name_variations)s::text[], %(aliases)s::jsonb, %(observed_at)s,
-            %(observed_at)s, %(observed_at)s)
+    insert into integration.discogs_artists (id, name, real_name, name_variations, aliases, country, profile_read_at,
+                                             refreshed_at, created_at, updated_at)
+    values (%(id)s, %(name)s, %(real_name)s, %(name_variations)s::text[], %(aliases)s::jsonb, %(country)s,
+            %(observed_at)s, %(observed_at)s, %(observed_at)s, %(observed_at)s)
     on conflict (id) do update
     set name = excluded.name, real_name = excluded.real_name, name_variations = excluded.name_variations,
-        aliases = excluded.aliases, refreshed_at = excluded.refreshed_at, updated_at = excluded.updated_at;
+        aliases = excluded.aliases, country = excluded.country, profile_read_at = excluded.profile_read_at,
+        refreshed_at = excluded.refreshed_at, updated_at = excluded.updated_at;
 """
 
 _UPSERT_RELEASE = """

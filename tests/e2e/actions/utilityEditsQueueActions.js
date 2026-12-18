@@ -44,6 +44,13 @@ export class UtilityEditsQueueActions {
     return { kinds: kinds.length, mounted: total };
   }
 
+  // The text of each listed row of a kind, once its first row is filled in.
+  async readKindRows(kind, options = {}) {
+    await this.waitForUsable(kind, options);
+    // Each row's visible text, whitespace collapsed.
+    return (await this.utilityEditsQueueTab.kindRows(kind).allInnerTexts()).map((text) => text.replace(/\s+/g, ' ').trim());
+  }
+
   async openSection(name) {
     await this.utilityEditsQueueTab.section(name).click();
     await expect(this.utilityEditsQueueTab.section(name)).toHaveAttribute('aria-selected', 'true');

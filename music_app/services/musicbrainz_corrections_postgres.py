@@ -21,7 +21,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 from music_app.services.artist_credit_parts import collapsed_release
-from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_remote
+from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
+from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.musicbrainz_correction_kinds import (
     WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, numbers_parts_bare)
 from music_app.services.musicbrainz_enrichment_postgres import (
@@ -61,8 +62,9 @@ DECISIONS = frozenset({"undone", "approved"})
 # 0394 for 7, no bilingual value in another script holding a Latin tag's own text; 8, "joined" only for
 # a credit holding every artist of the other, no track artist under another credited form of its own,
 # wrapper-only titles only on a release group's consensus, numerals and featured artists kept, and version
-# words only where a track's length agrees: 0407).
-COMPARE_RULES_VERSION = 8
+# words only where a track's length agrees: 0407); 9, a Discogs release pairs by position where each track
+# keeps its title or its length in place (0428).
+COMPARE_RULES_VERSION = 9
 
 _DECISION_MATCH = """
     decision.library_id = correction.library_id and decision.album_key = correction.album_key
@@ -110,12 +112,7 @@ _MUSICBRAINZ_DECISION = f"""left join library.local_album_musicbrainz_releases d
 _DISCOGS_RELEASE = f"""left join lateral (
       select discogs.id, discogs.title, discogs.tracks, discogs.artists
       from integration.discogs_releases discogs
-      where discogs.id = coalesce(
-          (select fallback.discogs_release_id from library.local_album_discogs_releases fallback
-           where fallback.library_id = albums.library_id and fallback.album_key = albums.album_key),
-          (select lookup.discogs_release_id from library.local_album_discogs_lookups lookup
-           where lookup.library_id = albums.library_id and lookup.album_key = albums.album_key
-             and lookup.state = 'found'))
+      where discogs.id = {discogs_release_id_sql("albums")}
         and not exists (select 1 from library.local_album_musicbrainz_releases musicbrainz
                         where musicbrainz.library_id = albums.library_id and musicbrainz.album_key = albums.album_key
                           and musicbrainz.state in ('release', 'release_group')
@@ -134,7 +131,10 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              releases.refreshed_at, decision.disc_position,
              decision.match_quality, decision.track_pairing::text, albums.title, artists.name,
              (select string_agg(concat_ws(E'\\x1e', tracks.disc_number, tracks.track_number, tracks.title,
-                                          track_artists.name, tracks.metadata ->> 'disc_subtitle'), E'\\x1d'
+                                          track_artists.name, tracks.metadata ->> 'disc_subtitle',
+                                          -- A Discogs release pairs on lengths too; null, so MusicBrainz signatures hold.
+                                          case when discogs.id is not null then tracks.duration_seconds end),
+                                E'\\x1d'
                                 order by tracks.disc_number, tracks.track_number, tracks.id)
               from library.local_tracks tracks
               left join library.local_artists track_artists on track_artists.id = tracks.artist_id
@@ -785,7 +785,7 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
     if row.get("discogs_release_id") is not None:
         remote = discogs_remote({"title": row.get("discogs_title"), "tracks": _json(row.get("discogs_tracks")),
                                  "artists": _json(row.get("discogs_artists"))})
-        local = {}
+        local = {"pairing": discogs_pairing(_json(row.get("tracks")) or [], remote["media"])}
     else:
         remote = {"release_title": row.get("release_title"), "release_credit_parts": _json(row.get("artist_credit")),
                   "media": _json(row.get("media"))}

@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
+from music_app.services.discogs_artist_genres_postgres import refresh_artist_discogs_genres
 from music_app.services.musicbrainz_discogs_fallback_postgres import RELEASE_DETAILS_VERSION, upsert_discogs_release
 from music_app.services.musicbrainz_enrichment_postgres import (
     _active_library_cte,
@@ -211,6 +212,8 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
                 if found:
                     upsert_discogs_release(connection, found, observed)
                 connection.execute(sql, params)
+                if found:
+                    refresh_artist_discogs_genres(connection, job_id=params["job_id"])
                 if params["order_release_id"]:
                     # The files follow a Discogs version's order: no reorder is proposed.
                     connection.execute(_DROP_REORDER_PROPOSALS, {"album_id": params["album_id"]})

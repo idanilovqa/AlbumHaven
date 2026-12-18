@@ -1001,6 +1001,11 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     return Number(await this.utilityProblematicFilesTab.sidebar.count.textContent());
   }
 
+  // Read at once, without retrying: the tab switch itself must show the kept query, not a later render.
+  async expectSearchQueryShown(searchTerm) {
+    expect(await this.readSearchQuery()).toBe(searchTerm);
+  }
+
   async readSearchQuery() {
     return this.utilityProblematicFilesTab.searchSection.searchInput.inputValue();
   }

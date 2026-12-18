@@ -153,6 +153,36 @@ def test_versioned_live_static_assets_are_immutable(asgi_app, path):
     assert headers["cache-control"] == "public, max-age=31536000, immutable"
 
 
+LOGO = "/static/images/album-haven-cloud-vinyl.png"
+
+
+def test_the_logo_at_the_current_version_is_immutable(asgi_app):
+    status, headers, _body = run_asgi_request(asgi_app, "GET", LOGO, query={"v": asgi_app.state.runtime_asset_version})
+
+    assert status == 200
+    assert headers["cache-control"] == "public, max-age=31536000, immutable"
+
+
+@pytest.mark.parametrize("path", [LOGO, "/static/css/login.css", "/static/js/login.js"])
+@pytest.mark.parametrize("token", ["rebuild-18f1a2-1", "missing"])
+def test_an_interim_or_missing_token_never_makes_a_sign_in_asset_immutable(asgi_app, path, token):
+    asgi_app.state.runtime_asset_version = token
+
+    for query in ({"v": token}, {"v": ""}, None):
+        status, headers, _body = run_asgi_request(asgi_app, "GET", path, query=query)
+
+        assert status == 200
+        assert headers["cache-control"] == "no-store, max-age=0"
+
+
+def test_the_logo_without_the_current_version_is_never_cached(asgi_app):
+    for query in (None, {"v": ""}, {"v": "0123abcd"}):
+        status, headers, _body = run_asgi_request(asgi_app, "GET", LOGO, query=query)
+
+        assert status == 200
+        assert headers["cache-control"] == "no-store, max-age=0"
+
+
 def test_missing_runtime_javascript_stays_no_store_with_current_version(asgi_app):
     status, headers, _body = run_asgi_request(
         asgi_app,

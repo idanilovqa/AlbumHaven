@@ -1025,6 +1025,11 @@ def _stand_in_ordered_cover_preflight(monkeypatch, routes, selected: dict[str, o
             assert set(track_paths) == set(selected["track_paths"])
             return False
 
+        def prepare_single_cover_save(self, *, track_paths):
+            # Local select and save remote check and demote in this one read.
+            assert set(track_paths) == set(selected["track_paths"])
+            checked.append(set(track_paths))
+
     monkeypatch.setattr(routes, "select_scan_cache_adapter", lambda _config: PreflightAdapter())
     return checked
 

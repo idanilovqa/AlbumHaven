@@ -473,10 +473,11 @@ class _HealthConnection:
         if "watch_health_upsert" in normalized:
             self.problems[str(received["root_id"])] = {
                 "state": str(received["state"]),
-                "detected_at": str(received["detected_at"]),
+                "detected_at": str(received["detected_at_text"]),
             }
-            if "event_id" in received:
-                self.problems[str(received["root_id"])]["event_id"] = received["event_id"]
+            for key in ("event_id", "observed_at"):
+                if key in received:
+                    self.problems[str(received["root_id"])][key] = received[key]
             return _Rows([])
         if "watch_health_clear" in normalized:
             detected_before = str(received.get("detected_before") or "")
@@ -484,7 +485,7 @@ class _HealthConnection:
                 problem = self.problems.get(str(root_id))
                 if problem is None:
                     continue
-                if detected_before and str(problem["detected_at"]) > detected_before:
+                if detected_before and str(problem.get("observed_at") or problem["detected_at"]) > detected_before:
                     continue
                 self.problems.pop(str(root_id), None)
             return _Rows([])
@@ -528,6 +529,93 @@ def test_recovered_same_clock_warning_has_a_new_durable_dismissal_token():
     repeated_token = token(service)
     assert repeated_token != acknowledged_token, "a distinct same-clock warning must resurface after acknowledgement"
     assert token(new_service()) == repeated_token, "the replacement identity must survive a fresh repository/service"
+
+
+def _clocked_service(connection, clock):
+    health = _health_module()
+    return health.LibraryWatchHealthService(
+        health.PostgresLibraryWatchHealthStore(
+            {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://health-test"},
+            connect=lambda _url: connection,
+        ),
+        now=lambda: clock[0],
+    )
+
+
+def _dismissal_token(service):
+    from music_app.services.allowed_actions import AllowedActions
+    from music_app.services.library_warning_dismissals import warning_token
+    from music_app.services.view_payloads import project_library_watch_health
+
+    return warning_token(project_library_watch_health(service.load_problems(), AllowedActions(())))
+
+
+def test_the_same_problem_recorded_again_keeps_its_identity_so_a_dismissal_stays():
+    # FTC-SETTINGS-I01 (run 49982287889): a second failed catch-up of the same unavailable root minted a new
+    # identity, so the warning the user had just dismissed came back for a problem that never changed.
+    from datetime import datetime, timedelta, timezone
+
+    health = _health_module()
+    connection = _HealthConnection()
+    clock = [datetime(2026, 12, 17, tzinfo=timezone.utc)]
+    service = _clocked_service(connection, clock)
+    service.record_problem(type("Problem", (), {"code": "root_unavailable", "root_id": "main-2"})())
+    first = dict(connection.problems["main-2"])
+    dismissed = _dismissal_token(service)
+    for seconds in (0, 1, 30):
+        clock[0] += timedelta(seconds=seconds)
+        service.record_problem(type("Problem", (), {"code": "root_unavailable", "root_id": "main-2"})())
+        assert (connection.problems["main-2"]["detected_at"], connection.problems["main-2"]["event_id"]) == (
+            first["detected_at"], first["event_id"],
+        )
+        assert _dismissal_token(service) == dismissed
+        assert _dismissal_token(_clocked_service(connection, clock)) == dismissed
+    [problem] = service.load_problems()
+    assert problem.observed_at == clock[0].isoformat(), "the repeat is still the latest time the problem was seen"
+    service.record_event(health.LibraryEvent(health.LibraryEventKind.OVERFLOW, "main-2", Path("C:/Music")))
+    assert connection.problems["main-2"]["event_id"] != first["event_id"]
+    assert _dismissal_token(service) != dismissed, "a changed problem is a new warning"
+
+
+def test_a_problem_that_recovers_and_fails_again_is_a_new_warning():
+    from datetime import datetime, timedelta, timezone
+
+    connection = _HealthConnection()
+    clock = [datetime(2026, 12, 17, tzinfo=timezone.utc)]
+    service = _clocked_service(connection, clock)
+    unavailable = type("Problem", (), {"code": "root_unavailable", "root_id": "main-2"})()
+    service.record_problem(unavailable)
+    dismissed = _dismissal_token(service)
+    clock[0] += timedelta(seconds=1)
+    assert service.clear_after_reconciliation(observed_root_ids=["main-2"], reconciliation_started_at=clock[0]) == 1
+    clock[0] += timedelta(seconds=1)
+    service.record_problem(unavailable)
+    assert connection.problems["main-2"]["detected_at"] == clock[0].isoformat()
+    assert _dismissal_token(service) != dismissed
+
+
+def test_a_recovery_older_than_the_latest_repeat_neither_clears_nor_publishes_over_it():
+    # The identity stays from the first failure, but recovery cut-offs still read the latest time it was seen.
+    from datetime import datetime, timedelta, timezone
+
+    health = _health_module()
+    connection = _HealthConnection()
+    first_at = datetime(2026, 12, 17, tzinfo=timezone.utc)
+    clock = [first_at]
+    service = _clocked_service(connection, clock)
+    unavailable = type("Problem", (), {"code": "root_unavailable", "root_id": "main-2"})()
+    service.record_problem(unavailable)
+    recovery_started_at = first_at + timedelta(seconds=1)
+    clock[0] = first_at + timedelta(seconds=2)
+    service.record_problem(unavailable)
+    assert connection.problems["main-2"]["detected_at"] == first_at.isoformat()
+    with pytest.raises(health.LibraryRootUnhealthyError):
+        with service.recovery_publication_guard(recovery_started_at)(connection, ["main-2"]):
+            pass
+    assert service.clear_after_reconciliation(
+        observed_root_ids=["main-2"], reconciliation_started_at=recovery_started_at,
+    ) == 0
+    assert [problem.root_id for problem in service.load_problems()] == ["main-2"]
 
 
 def test_legacy_health_without_event_identity_remains_readable_and_stable():
@@ -1226,8 +1314,10 @@ def test_postgres_health_upsert_keeps_the_newest_detected_timestamp():
     module = _health_module()
     sql = " ".join(module._UPSERT_LIBRARY_WATCH_HEALTH_SQL.split()).casefold()
 
+    # Newest wins by when the problem was last seen; a legacy entry without observed_at compares its detected_at.
     assert "#>> array['library_watch_health', %(root_id)s::text, 'detected_at']" in sql
-    assert ")::timestamptz <= %(detected_at)s::timestamptz" in sql
+    assert "#>> array['library_watch_health', %(root_id)s::text, 'observed_at'], '')," in sql
+    assert ")::timestamptz <= %(observed_at)s::timestamptz" in sql
 
 
 def test_problematic_files_endpoint_includes_path_free_operational_health_when_album_list_is_empty(

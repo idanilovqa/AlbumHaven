@@ -881,11 +881,10 @@ test('current GalleryBar owner keeps desktop and mobile metadata to two lines wi
   assert.ok(nameAt >= 0 && nameAt < infoAt && infoAt < countryAt && countryAt < countAt && countAt < firstGenreAt);
   assert.match(markup, /gallery-bar__title[\s\S]*data-artist-info-trigger[\s\S]*data-gallery-context-metadata[\s\S]*Russia[\s\S]*<\/div>[\s\S]*<span class="gallery-bar__summary"[\s\S]*4 albums[\s\S]*Heavy Metal/);
   assert.match(markup, /class="ui-metadata-pill ui-metadata-pill--country"[^>]*>Russia</);
-  assert.equal((markup.match(/ui-metadata-pill--genre/g) || []).length, 5, 'desktop owns four genres; the phone line two only the top one');
+  // Line two, desktop and phone alike, holds only the highest-ranked genre (the info panel lists more).
+  assert.equal((markup.match(/ui-metadata-pill--genre/g) || []).length, 2, 'one top genre on each of the two summary lines');
   assert.match(markup, />Heavy Metal</);
-  assert.match(markup, />Power Metal</);
-  assert.match(markup, />Hard Rock</);
-  assert.match(markup, />Fourth Genre</);
+  assert.doesNotMatch(markup, /Power Metal|Hard Rock|Fourth Genre/);
   assert.doesNotMatch(markup, /gallery-bar__actions[\s\S]*MusicBrainz/);
   // The information panel keeps the country and up to three genres.
   const panelMetadata = requireContract(context, 'buildGalleryArtistInfoMetadataHtml')(projection);
@@ -910,8 +909,8 @@ test('current GalleryBar owner keeps desktop and mobile metadata to two lines wi
   // Owner (ARTIST-HEADER-LABELS, 2026-11-24): the phone's second line is the count and only the top genre.
   assert.match(markup, /data-gallery-context-mobile-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">Heavy Metal<\/span><\/span><\/span><\/span>/,
     'mobile line two carries the count and only the top genre');
-  assert.match(markup, /data-gallery-context-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">Heavy Metal<\/span>/,
-    'desktop keeps count and ranked genres on its second line');
+  assert.match(markup, /data-gallery-context-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">Heavy Metal<\/span><\/span><\/span><\/span>/,
+    'desktop line two, like the phone\'s, carries the count and only the top genre');
   assert.doesNotMatch(galleryMainCssSource, /\.gallery-bar__artist-country::before\s*\{[^}]*content:/s);
   // Owner (2026-12-01): one fat dot, owned by the genres group and shown only before a visible genre; no dot
   // between genres, which are spaced by the group's gap.

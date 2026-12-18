@@ -20,6 +20,7 @@ from urllib.parse import unquote, urlparse
 from scripts.migration_compat import source_indicator_ledger
 from tests.e2e.support import localPostgresGuard
 from tests.e2e.support.backgroundWork import quiesce_background_executors
+from tests.e2e.support.migrationOwnedTables import MIGRATION_OWNED_TABLES
 
 localPostgresGuard.install()
 
@@ -46,19 +47,6 @@ RUNTIME_DATABASE_ENV = "ALBUM_HAVEN_FAKE_E2E_DATABASE_URL"
 SETUP_ROLE = "album_haven_migrator"
 RUNTIME_ROLE = "album_haven_app"
 _APPLICATION_SCHEMAS = ("app", "integration", "library", "ops")
-_MIGRATION_OWNED_TABLES = frozenset(
-    {
-        ("app", "client_surface_classes"),
-        ("app", "deployment_mode_rules"),
-        ("app", "e2e_problematic_file_fixture_seeds"),
-        ("app", "generated_preview_storage"),
-        # 0189 seeds its singleton; the change-event readers need it.
-        ("library", "change_event_watermark"),
-        ("ops", "schema_migration_attestation_retirements"),
-        ("ops", "schema_migration_attestations"),
-        ("ops", "schema_migrations"),
-    }
-)
 _RUNTIME_DELETE_TABLES = (
     ("integration", "pending_scrobbles"),
     ("integration", "scrobble_retry_state"),
@@ -934,7 +922,7 @@ def _reset_owned_table_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         row
         for row in rows
         if (str(row["schemaname"]), str(row["tablename"]))
-        not in _MIGRATION_OWNED_TABLES
+        not in MIGRATION_OWNED_TABLES
     ]
 
 
@@ -1359,7 +1347,7 @@ def _migration_owned_rows_fingerprint(connection: Any) -> str:
     from psycopg import sql
 
     parts = []
-    for schema_name, table_name in sorted(_MIGRATION_OWNED_TABLES):
+    for schema_name, table_name in sorted(MIGRATION_OWNED_TABLES):
         if not connection.execute(
             "select to_regclass(%s) is not null as present", (f"{schema_name}.{table_name}",)
         ).fetchone()["present"]:
@@ -1414,7 +1402,7 @@ def _owned_tables(connection: Any) -> dict[tuple[str, str], dict[str, Any]]:
     return {
         (str(row["schema_name"]), str(row["table_name"])): row
         for row in connection.execute(_OWNED_TABLES_SQL, (list(_APPLICATION_SCHEMAS),)).fetchall()
-        if (str(row["schema_name"]), str(row["table_name"])) not in _MIGRATION_OWNED_TABLES
+        if (str(row["schema_name"]), str(row["table_name"])) not in MIGRATION_OWNED_TABLES
     }
 
 

@@ -119,12 +119,15 @@ def _if_none_match_revisions(request: Request) -> set[str]:
 
 @router.get("/romanized-names")
 async def list_romanized_artist_names(request: Request):
-    """Original-script artist names and their Latin forms for the tree and gallery (J3),
-    plus the split same-name groups' qualifiers ("Twin Name (Poland)": "Poland", D2 S2), which
-    are dimmed the same way. Display only; a failure shows the names alone."""
-    names = await _display_names(request, "list_romanized_artist_names", "Romanized artist names")
+    """Original-script artist names and their Latin forms for the tree and gallery (J3), each
+    form's language for Settings "Exclude languages" (D2 row 21), plus the split same-name groups'
+    qualifiers ("Twin Name (Poland)": "Poland", D2 S2), which are dimmed the same way. Display only;
+    a failure shows the names alone."""
+    forms = await _display_names(request, "list_romanized_artist_forms", "Romanized artist names")
     split_artists = await _display_names(request, "list_split_artist_qualifiers", "Split artist qualifiers")
-    return {"names": names, **({"split_artists": split_artists} if split_artists else {})}
+    languages = forms.get("languages") or {}
+    return {"names": forms.get("names") or {}, **({"languages": languages} if languages else {}),
+            **({"split_artists": split_artists} if split_artists else {})}
 
 
 async def _display_names(request: Request, method_name: str, label: str) -> dict[str, str]:

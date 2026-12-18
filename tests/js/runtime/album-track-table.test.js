@@ -168,8 +168,9 @@ test('a title in another script shows its Latin form after a dot, dimmed; a titl
   const context = loadTrackTable();
   const title = (track) => context.buildAlbumTrackTableRow(track).cells.title.content;
 
-  assert.equal(title({ path: 'a.flac', title: '夜明け', titleTransliteration: 'Yoake', secondaryArtist: '星門' }),
-    '<span class="album-track-table__title">夜明け<span class="album-track-table__transliteration">'
+  // Its language (D2 row 21) lets Settings "Exclude languages" hide it at once.
+  assert.equal(title({ path: 'a.flac', title: '夜明け', titleTransliteration: 'Yoake', titleTransliterationLanguage: 'jpn', secondaryArtist: '星門' }),
+    '<span class="album-track-table__title">夜明け<span class="album-track-table__transliteration" data-latin-language="jpn">'
     + '<span aria-hidden="true">•</span>Yoake</span><span class="album-track-table__secondary" title="星門"><span>星門</span></span></span>');
   assert.equal(title({ path: 'b.flac', title: 'Kiss', titleTransliteration: '  ' }),
     '<span class="album-track-table__title">Kiss</span>');

@@ -222,8 +222,9 @@ test('1D-3: a card of an original-script artist reads "星門 (Seimon) · 2002" 
 
 test('1D-3: a phone album row shows the album title\'s Latin form under the title, rows no taller', () => {
   const context = loadGalleryCard();
-  const html = context.buildGalleryCardInfoHtml({ title: '時速5キロメートル', titleLatin: 'Jisoku <5>', artist: '星門', year: '2007', trackCount: 11, artistRomanized: 'Seimon' });
-  assert.match(html, /<div class="album-meta-row"><div class="album-subtitle gallery-card__title-latin"><span class="gallery-artist-romanized">\(Jisoku &lt;5&gt;\)<\/span><\/div><div class="album-subtitle gallery-card__metadata" title="Seimon">/,
+  const html = context.buildGalleryCardInfoHtml({ title: '時速5キロメートル', titleLatin: 'Jisoku <5>', titleLatinLanguage: 'jpn', artist: '星門', year: '2007', trackCount: 11, artistRomanized: 'Seimon' });
+  // Its language (D2 row 21) lets Settings "Exclude languages" hide it at once.
+  assert.match(html, /<div class="album-meta-row"><div class="album-subtitle gallery-card__title-latin" data-latin-language="jpn"><span class="gallery-artist-romanized">\(Jisoku &lt;5&gt;\)<\/span><\/div><div class="album-subtitle gallery-card__metadata" title="Seimon">/,
     'first in the meta row, right under the title, dimmed in parentheses');
   for (const titleLatin of [undefined, null, '', '  ']) {
     assert.doesNotMatch(context.buildGalleryCardInfoHtml({ title: 'Hoshi no Uta', titleLatin, artist: '星門', year: '2002' }), /gallery-card__title-latin/);
@@ -243,7 +244,7 @@ test('1D-3: a phone album row shows the album title\'s Latin form under the titl
 
 test('album cards pass the stored Latin title and re-render when it changes (0256)', () => {
   const source = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'virtual-artist-grid.js'), 'utf8');
-  assert.match(source, /titleLatin: album\?\.title_latin,/);
+  assert.match(source, /titleLatin: galleryLatinFormShown\(album\?\.title_latin_language\) \? album\?\.title_latin : '',/);
   assert.match(source, /String\(album\?\.title_latin \|\| ''\),/);
 });
 

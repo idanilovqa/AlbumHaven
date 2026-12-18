@@ -1,4 +1,4 @@
-"""Albums MusicBrainz has no info on, in the owner's Problematic Files (Delivery 2, S5)."""
+"""Albums MusicBrainz has no info on, in the library owner's Problematic Files (Delivery 2, S5)."""
 from __future__ import annotations
 
 import json

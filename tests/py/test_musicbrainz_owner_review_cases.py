@@ -100,7 +100,7 @@ def test_every_named_case_is_covered():
 def test_alice_cooper_the_singer_and_his_band_split_by_album():
     """Owner review 4: Alice Cooper's solo albums were left undecided on their year alone
     when the split spent the lookups; each now has its tracks compared, and with a group's
-    tracks read from its one browse the lookups reach the last album too. Owner 2026-11-14:
+    tracks read from its one browse the lookups reach the last album too. By rule,
     the singer and the band are separate artists."""
     case = next(case for case in FIXTURE["cases"] if case["case"] == "Alice Cooper")
     outcome = resolve_artist(case["context"], client=_client())

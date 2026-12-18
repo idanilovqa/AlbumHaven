@@ -1,4 +1,4 @@
-"""A release proven by its lengths where the track titles differ (owner rule, matcher).
+"""A release proven by its lengths where the track titles differ (matcher rule).
 
 Matching the album's title and every length is a regular tag correction: when the album title
 agrees under the artist, the release has the same track count and every length agrees in place,

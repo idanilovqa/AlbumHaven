@@ -11010,7 +11010,7 @@
     },
     {
       "id": "js:runtime/utility-log-history-ui.js#retryRelationCatchUp",
-      "action": "The owner's Retry on a failing relation catch-up entry: one request while one is pending",
+      "action": "The library owner's Retry on a failing relation catch-up entry: one request while one is pending",
       "entrypoints": [
         "js:music_app/static/js/runtime/utility-log-history-ui.js#retryRelationCatchUp:request:fetch"
       ],
@@ -12700,7 +12700,7 @@
     },
     {
       "id": "py:routes/android_artifacts_asgi.py#android_sandbox_rebuild",
-      "action": "Dispatch one owner-requested rebuild of a sandbox's current Android build",
+      "action": "Dispatch one requested rebuild of a sandbox's current Android build",
       "entrypoints": [
         "py:music_app/routes/android_artifacts_asgi.py#android_sandbox_rebuild:route:POST /artifacts/android/sandbox/rebuild/{sandbox}"
       ],
@@ -13758,7 +13758,7 @@
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#utilities_edit_tags",
-      "action": "Serve POST /utilities/edit-tags (sql_statements 11, owner 2026-12-08: one reservation statement for the Postgres save locks (file-identity design step 3))",
+      "action": "Serve POST /utilities/edit-tags (sql_statements 11: one reservation statement for the Postgres save locks (file-identity design step 3))",
       "entrypoints": [
         "py:music_app/routes/api_wave_a_asgi_routes.py#utilities_edit_tags:route:POST /utilities/edit-tags"
       ],
@@ -16200,7 +16200,7 @@
     },
     {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#load_problematic_artist_items",
-      "action": "Load the owner's unresolved MusicBrainz artist rows for Problematic Files on an executor",
+      "action": "Load the library owner's unresolved MusicBrainz artist rows for Problematic Files on an executor",
       "entrypoints": [
         "py:music_app/routes/musicbrainz_enrichment_asgi.py#load_problematic_artist_items:background:executor"
       ],

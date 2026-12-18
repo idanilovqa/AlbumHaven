@@ -7,7 +7,7 @@ from music_app.services.musicbrainz_enrichment import _fetch_tracks
 from music_app.services.musicbrainz_evidence import album_level, album_signals
 
 RELEASE = "44444444-4444-4444-8444-444444444444"
-SONGS = [("Wolves of the Sea", 250), ("Shipwrecked", 230), ("Nancy the Tavern Wench", 210)]
+SONGS = [("Gulls of the Bay", 250), ("Moored", 230), ("Molly the Harbour Cook", 210)]
 
 
 class Mirror:
@@ -31,7 +31,7 @@ def _medium(position, songs):
     return {"position": position, "tracks": [{"title": title, "length": seconds * 1000} for title, seconds in songs]}
 
 
-ALBUM = {"title": "Rümplugged", "year": 2014,
+ALBUM = {"title": "Grögtuned", "year": 2014,
          "tracks": [{"title": title, "duration_seconds": seconds} for title, seconds in SONGS]}
 
 
@@ -39,11 +39,11 @@ ALBUM = {"title": "Rümplugged", "year": 2014,
     # The bonus disc holds these songs: its tracks make the disc certain.
     (SONGS, "strong"),
     # Another disc's songs under the same count and year: not this album.
-    ([("Sunset on the Golden Age", 680), ("1741", 330), ("Magnetic North", 400)], None),
+    ([("Dusk on the Silver Coast", 680), ("1689", 330), ("True Bearing", 400)], None),
 ])
 def test_a_disc_match_is_compared_with_that_discs_tracks(disc_two, level):
     evidence = _disc_evidence(ALBUM)
-    mirror = Mirror([_medium(1, [("Walk the Plank", 220), ("Drink", 240), ("Mead from Hell", 200)]),
+    mirror = Mirror([_medium(1, [("Mend the Sail", 220), ("Sing", 240), ("Ale from Home", 200)]),
                      _medium(2, disc_two)])
 
     assert _fetch_tracks(evidence, ALBUM, mirror) is True
@@ -55,7 +55,7 @@ def test_a_disc_match_is_compared_with_that_discs_tracks(disc_two, level):
 
 @pytest.mark.parametrize(("disc_two", "state", "diagnostic"), [
     (SONGS, "release", None),
-    ([("Sunset on the Golden Age", 680), ("1741", 330), ("Magnetic North", 400)], "unresolved", "tracks_differ"),
+    ([("Dusk on the Silver Coast", 680), ("1689", 330), ("True Bearing", 400)], "unresolved", "tracks_differ"),
     # No tracks to compare: a disc's title, count and year alone never decide it.
     (None, "unresolved", "title_only"),
 ], ids=["its tracks agree", "its tracks differ", "no tracks"])
@@ -64,7 +64,7 @@ def test_a_disc_is_decided_only_on_its_own_tracks(disc_two, state, diagnostic):
 
     evidence = _disc_evidence(ALBUM)
     if disc_two is not None:
-        _fetch_tracks(evidence, ALBUM, Mirror([_medium(1, [("Walk the Plank", 220)]), _medium(2, disc_two)]))
+        _fetch_tracks(evidence, ALBUM, Mirror([_medium(1, [("Mend the Sail", 220)]), _medium(2, disc_two)]))
 
     result = _decision(ALBUM, evidence)
 

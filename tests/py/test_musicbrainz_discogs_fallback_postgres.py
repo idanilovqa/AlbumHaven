@@ -190,7 +190,7 @@ def test_a_fallback_albums_sub_sections_are_stored_and_shown_after_the_musicbrai
 
 
 def test_album_details_link_the_discogs_page_of_a_fallback_release(monkeypatch):
-    """Acceptance 2026-12-13: Discogs release links showed only in artist info, never in Album Details."""
+    """Regression: Discogs release links showed only in artist info, never in Album Details."""
     from music_app.services.library_browse_postgres import _album_release_pages
 
     setup_url, repository, _ids, albums = _seed(monkeypatch)

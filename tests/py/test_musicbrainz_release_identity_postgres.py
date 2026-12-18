@@ -195,7 +195,7 @@ def test_gallery_cards_carry_every_release_group_genre_in_stored_order(monkeypat
     assert shown == {"cedar": [genre["name"] for genre in genres[:20]], "harbor": None}
 
 
-# Owner, 2026-12-15: a release group's other tags count as genres only where a stored, reviewed class says so (0412);
+# A release group's other tags count as genres only where a stored, reviewed class says so (0412);
 # moods and junk tags never show. They follow its genres, by votes, under the genre they name, each name once.
 def test_gallery_cards_add_the_tags_classed_as_genres_after_the_release_groups_genres(monkeypatch):
     from music_app.services.library_browse_postgres import _album_genre_sql
@@ -326,7 +326,7 @@ def test_a_manual_decision_keeps_its_choice_and_gets_its_own_groups_years(monkey
         row = connection.execute(
             "select state, release_group_mbid::text, release_mbid::text, decision_source, original_year, edition_year,"
             " edition_kind from library.local_album_musicbrainz_releases where album_key = 'rel-cedar'").fetchone()
-    # The owner's choice stands; only its years fill in, from the chosen group and the album's own title.
+    # The library owner's choice stands; only its years fill in, from the chosen group and the album's own title.
     assert (row["state"], row["release_group_mbid"], row["release_mbid"], row["decision_source"]) == (
         "release_group", chosen, None, "manual")
     assert (row["original_year"], row["edition_year"], row["edition_kind"]) == (1977, 2011, "remaster")
@@ -562,7 +562,7 @@ def test_album_details_name_the_last_main_disc_only_when_musicbrainz_decided(mon
 
 
 def test_album_details_link_the_musicbrainz_page_of_the_matched_release_or_group(monkeypatch):
-    """Acceptance 2026-12-13: the server never sent release links, so Album Details showed none."""
+    """Regression: the server never sent release links, so Album Details showed none."""
     from music_app.services.library_browse_postgres import _album_release_pages
 
     setup_url, repository, ids, albums = _seed(monkeypatch)

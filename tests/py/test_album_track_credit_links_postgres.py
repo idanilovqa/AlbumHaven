@@ -1,5 +1,5 @@
-"""Album Details links each name on a track's credit line to that artist's gallery (owner, 2026-12-14; mock6, approved
-2026-12-15): one keyed read of the album's credited names, never more statements on a bigger library."""
+"""Album Details links each name on a track's credit line to that artist's gallery:
+one keyed read of the album's credited names, never more statements on a bigger library."""
 
 from __future__ import annotations
 

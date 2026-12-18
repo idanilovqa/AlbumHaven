@@ -203,7 +203,7 @@ def test_live_a_song_held_by_many_albums_relinks_them_in_work_linear_in_its_hold
     margin), and each added holder costs at most 150 plan rows, as does each holder of the larger library
     (measured: about 116 per added holder). No per-holder cap applies at 40 holders: there the pass's fixed
     cost dominates, at about 225 rows per holder. An earlier cap of 100 per holder was a constant set before any
-    measurement, not an owner budget."""
+    measurement, not an approved budget."""
     fixture = watcher_repair_inventory
     song = (("Common Song", 200),)
 

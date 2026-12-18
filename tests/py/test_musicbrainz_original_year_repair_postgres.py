@@ -47,7 +47,7 @@ def _seeded(monkeypatch):
         _decide(connection, "rel-cedar", 1, group_title="Best Of", secondary=["Compilation"])
         # "Harbor Field" matched to a 2-in-1 group.
         _decide(connection, "rel-harbor", 2, group_title="Harbor Field / Elsewhere", first="2008", original=2008)
-        # The owner's own decision on a compilation is never repaired.
+        # The library owner's own decision on a compilation is never repaired.
         _decide(connection, "rel-else", 3, group_title="Hits", secondary=["Compilation"], source="manual")
         # A plain album group: its year stands.
         _decide(connection, "rel-none", 4, group_title="Nothing", first="1991", original=1991)

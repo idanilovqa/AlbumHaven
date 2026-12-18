@@ -1,4 +1,4 @@
-"""The owner marks a MusicBrainz series as Series or Featured In from the Series tree
+"""The library owner marks a MusicBrainz series as Series or Featured In from the Series tree
 (Delivery 2, S6, 5B). "Hidden" is never offered."""
 from __future__ import annotations
 

@@ -16,9 +16,9 @@ def _tracks(folder: str, titles: list[str], *, disc: int | None = None, start: i
 
 
 def test_same_positions_holding_different_songs_separate_the_folders():
-    tampa = _tracks("Band/Millenium (Tampa)", [f"Tampa song {n}" for n in range(1, 10)])
-    polish = _tracks("Band/Millenium (Polish)", [f"Polish song {n}" for n in range(1, 11)])
-    assert folder_separation_parts(tampa + polish) == [["Band/Millenium (Polish)"], ["Band/Millenium (Tampa)"]]
+    tampa = _tracks("Band/Solenium (Tampa)", [f"Tampa song {n}" for n in range(1, 10)])
+    polish = _tracks("Band/Solenium (Polish)", [f"Polish song {n}" for n in range(1, 11)])
+    assert folder_separation_parts(tampa + polish) == [["Band/Solenium (Polish)"], ["Band/Solenium (Tampa)"]]
 
 
 def test_interleaving_track_numbers_stay_one_album():
@@ -106,10 +106,10 @@ def test_folders_matched_to_different_releases_separate_even_when_the_folder_rul
 
 
 def test_folders_of_one_release_join_wherever_they_are_even_when_the_folder_rule_separates_them():
-    tampa = _tracks("Band/Millenium (Tampa)", ["T1", "T2"])
-    polish = _tracks("Other root/Millenium (Polish)", ["P1", "P2"])
-    parts = release_separation_parts(tampa + polish, {"Band/Millenium (Tampa)": "release-1", "Other root/Millenium (Polish)": "release-1"})
-    assert parts == [["Band/Millenium (Tampa)", "Other root/Millenium (Polish)"]]
+    tampa = _tracks("Band/Solenium (Tampa)", ["T1", "T2"])
+    polish = _tracks("Other root/Solenium (Polish)", ["P1", "P2"])
+    parts = release_separation_parts(tampa + polish, {"Band/Solenium (Tampa)": "release-1", "Other root/Solenium (Polish)": "release-1"})
+    assert parts == [["Band/Solenium (Tampa)", "Other root/Solenium (Polish)"]]
 
 
 def test_a_folder_without_a_release_decision_follows_the_folder_rule():

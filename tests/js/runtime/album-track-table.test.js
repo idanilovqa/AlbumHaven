@@ -1287,7 +1287,7 @@ test('bounded interaction: each progressive track-table frame appends one batch 
   assert.deepEqual(large, small);
 });
 
-// Owner, 2026-12-14 (mock6, approved 2026-12-15): a track's guest shows as "feat. X" under its title, and each
+// A track's guest shows as "feat. X" under its title, and each
 // credited name with a gallery in the library is a plain-text link to it; a name not in the library is text with a
 // tooltip. The joins stay text.
 test('AlbumTrackTable links each credited name under the title to its gallery, the rest stays text', () => {

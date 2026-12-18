@@ -179,7 +179,7 @@ def _failed_move_state():
                   failed_count=1, failure_summary=[{"item_id": 7, "error": "Published preview failed checksum verification."}])
 
 
-# A failed move needs the owner only while relocation runs: Retry does nothing on a server whose relocation is
+# A failed move needs the library owner only while relocation runs: Retry does nothing on a server whose relocation is
 # switched off, so the state says whether it runs, and the failure itself stays reported for diagnostics.
 def test_preview_storage_get_says_relocation_is_enabled_while_its_worker_runs(tmp_path):
     app, _repository, _worker = _app(tmp_path, _failed_move_state())

@@ -1,4 +1,4 @@
-"""Routes for the owner's manual MusicBrainz lookups (Delivery 2, S5)."""
+"""Routes for the library owner's manual MusicBrainz lookups (Delivery 2, S5)."""
 from __future__ import annotations
 
 import json

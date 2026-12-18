@@ -1,4 +1,4 @@
-""""MusicBrainz: artist undecided" in Problematic Files (owner row approved 2026-11-21)."""
+""""MusicBrainz: artist undecided" in Problematic Files."""
 from __future__ import annotations
 
 from contextlib import nullcontext
@@ -17,7 +17,7 @@ NORWAY = "166ef05e-53f7-44b8-a5d5-3944c188e12d"
 UK = "3d77bd89-f6da-47f9-aecd-d092403d0986"
 CANDIDATES = [
     {"artist_mbid": NORWAY, "canonical_name": "Ark", "disambiguation": "norwegian metal band",
-     "artist_kind": "Group", "country": "NO", "found": 1, "sampled": 3, "folder_album": "Burn The Sun",
+     "artist_kind": "Group", "country": "NO", "found": 1, "sampled": 3, "folder_album": "Kindle The Tide",
      "favoured": True},
     {"artist_mbid": UK, "canonical_name": "Ark", "disambiguation": "UK prog rock band", "artist_kind": "Group",
      "country": "GB", "found": 0, "sampled": 3, "folder_album": None, "favoured": False},
@@ -124,7 +124,7 @@ def test_only_a_still_split_still_undecided_present_album_is_listed():
     sql = connection.statements[1][0]
     assert "from active_library join library.local_album_artist_suggestions" in sql, "starts from the few suggestions"
     assert "state = 'per_album'" in sql
-    assert "not exists ( select 1 from library.local_album_artist_identities" in sql, "decided or the owner's choice"
+    assert "not exists ( select 1 from library.local_album_artist_identities" in sql, "decided or the library owner's choice"
     assert "left join library.local_artists" in sql, "never an inner join on the album's artist"
     assert "from library.local_tracks" in sql
 

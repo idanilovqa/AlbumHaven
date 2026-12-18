@@ -157,7 +157,7 @@ def test_most_of_an_edition_in_order_is_an_incomplete_copy_of_it():
     seconds = [*SECONDS, 201, 233, 178, 144]
     local = _local([titles[index] for index in (0, 1, 2, 3, 5, 6, 7, 8)], [seconds[index] for index in (0, 1, 2, 3, 5, 6, 7, 8)])
     assert "incomplete" in _signals(local, titles, seconds) and "partial_copy" not in _signals(local, titles, seconds)
-    # Under 80 % of the edition, out of its own places, it is a partial copy (owner, 2026-12-16).
+    # Under 80 % of the edition, out of its own places, it is a partial copy.
     local = _local(titles[4:], seconds[4:])
     assert {"incomplete", "partial_copy"} <= _signals(local, titles, seconds)
 

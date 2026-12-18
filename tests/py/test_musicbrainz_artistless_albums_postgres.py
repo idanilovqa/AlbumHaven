@@ -63,7 +63,7 @@ def _jobs(url):
 def test_each_album_without_an_artist_gets_one_job_and_artist_jobs_are_unchanged(monkeypatch):
     url, repository, ids, albums = _seed_artistless(monkeypatch)
     album_jobs = [job for job in _jobs(url) if job["target_kind"] == "album"]
-    # Two songs or more and no decision of the owner's: the one-song album and the chosen one wait.
+    # Two songs or more and no decision of the library owner's: the one-song album and the chosen one wait.
     assert sorted(job["local_album_id"] for job in album_jobs) == sorted([albums["va"], albums["split"]])
     assert {(job["local_artist_id"], job["reason"]) for job in album_jobs} == {(None, "album_without_artist")}
     # The sweep queues artists as before and never a second job for an album already queued.

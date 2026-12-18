@@ -69,7 +69,7 @@ def _corrections(monkeypatch):
             "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
             (GROUP, NOW))
         # The first track differs by a typographic apostrophe (no difference) and by case (applied
-        # automatically); the second track's artist credit waits for the owner.
+        # automatically); the second track's artist credit waits for the library owner.
         connection.execute("update library.local_tracks set title = 'don''t wander' where track_key = 'rel-cedar-1'")
         _store_release(connection, RELEASE, "Amber Cedar", _credit("Amberline"),
                        [_medium(1, ("Don’t Wander", "Amberline"), ("Song 2", "Amberline", "Guest Singer"))])
@@ -124,7 +124,7 @@ def test_another_artists_release_with_the_same_recordings_proposes_its_artist_sh
 
 
 def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_change_is_undone(monkeypatch):
-    # Owner rule: scrobbles and listen history carry the corrected names, written to files or not. A waiting
+    # Rule: scrobbles and listen history carry the corrected names, written to files or not. A waiting
     # "artist renamed" change shows at once; once undone, the listen goes back to its tags.
     from music_app.services.musicbrainz_correction_display import with_corrected_listen_names
 
@@ -277,7 +277,7 @@ def test_an_untagged_track_beside_a_tagged_disc_is_disc_0_compared_with_the_next
 
 
 def test_an_undone_album_stays_in_problematic_files_until_its_tags_match_the_release(monkeypatch):
-    # Only an automatic change differs, so the album is not listed; once the owner undoes it, it is
+    # Only an automatic change differs, so the album is not listed; once the library owner undoes it, it is
     # listed as Data Correction Needed with its row Undone, and it leaves by itself once the tags match.
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:

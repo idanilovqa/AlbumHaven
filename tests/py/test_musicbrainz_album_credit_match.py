@@ -68,7 +68,7 @@ def test_an_album_without_a_credit_is_neither_evidence_nor_disagreement():
 
 
 def test_a_collaboration_whose_albums_all_credit_one_member_matches_that_member():
-    # The owner's rule: every such artist is matched, and stays to confirm in Problematic Files.
+    # The rule: every such artist is matched, and stays to confirm in Problematic Files.
     assert credited_artist(None, [_album(1, AMBERLINE)])["artist_mbid"] == AMBER
 
 
@@ -111,19 +111,19 @@ def _processor(repository, client):
     ("Amberline feat. Cedar Quay", {"canonical_name": "Amberline"}, False),
     ("Amberline and Cedar Quay", {"canonical_name": "Amberline"}, False),
     # A slash spelling variant of one name is that artist.
-    ("Kitaro/Kitarō", {"canonical_name": "Kitarō", "aliases": [{"name": "Kitaro"}]}, True),
-    ("JBK/JBK", {"canonical_name": "JBK"}, True),
+    ("Sorano/Soranō", {"canonical_name": "Soranō", "aliases": [{"name": "Sorano"}]}, True),
+    ("QXV/QXV", {"canonical_name": "QXV"}, True),
     # MusicBrainz's own duo artist, credited for the albums, is the local collaboration.
-    ("Lol Creme & Kevin Godley", {"canonical_name": "Godley & Creme"}, True),
-    ("Michael Kiske & Amanda Somerville", {"canonical_name": "Kiske/Somerville"}, True),
-    ("John Wetton & Geoffrey Downes", {"canonical_name": "Wetton/Downes"}, True),
+    ("Tam Hollis & Corin Varga", {"canonical_name": "Varga & Hollis"}, True),
+    ("Peter Andrel & Lena Morrow", {"canonical_name": "Andrel/Morrow"}, True),
+    ("Owen Talley & Graham Pike", {"canonical_name": "Talley/Pike"}, True),
     # Only one member credited: never matched to that member.
-    ("Miles Davis & Sonny Rollins", {"canonical_name": "Miles Davis"}, False),
-    # A sort name ("Soule, Jeremy") is one artist's, never a duo.
-    ("Jeremy Soule & Julian Soule", {"canonical_name": "Jeremy Soule", "sort_name": "Soule, Jeremy",
-                                     "aliases": [{"name": "Soule, Jeremy"}]}, False),
-    ("Gorillaz feat George Benson", {"canonical_name": "Gorillaz"}, False),
-    ("Lol Creme & Kevin Godley", {"canonical_name": "Godley & Smith"}, False),
+    ("Ellis Brandt & Ray Calloway", {"canonical_name": "Ellis Brandt"}, False),
+    # A sort name ("Thorne, Adam") is one artist's, never a duo.
+    ("Adam Thorne & Julian Thorne", {"canonical_name": "Adam Thorne", "sort_name": "Thorne, Adam",
+                                     "aliases": [{"name": "Thorne, Adam"}]}, False),
+    ("Glasshound feat Martin Bell", {"canonical_name": "Glasshound"}, False),
+    ("Tam Hollis & Corin Varga", {"canonical_name": "Varga & Smith"}, False),
     # A credited duo named as the local artist is that artist.
     ("Amberline & Cedar Quay", {"canonical_name": "Amberline & Cedar Quay"}, True),
     # A name inside the other: the album stage already proved each release is this artist's.

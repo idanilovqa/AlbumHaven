@@ -1,4 +1,4 @@
-"""An artist's Discogs identity by its MusicBrainz link or its albums' Discogs matches (owner, 2026-12-16).
+"""An artist's Discogs identity by its MusicBrainz link or its albums' Discogs matches.
 Nothing calls Discogs."""
 from __future__ import annotations
 

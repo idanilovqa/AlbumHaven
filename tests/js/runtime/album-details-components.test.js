@@ -856,7 +856,7 @@ test('romanized names load once per ten minutes and redraw the tree and gallery 
 test('a changed artist status after the first read refreshes romanized names; the first read does not', async () => {
   const context = loadComponents();
   const urls = [];
-  let artists = [{ local_artist_name: 'Amarok', gallery_artist: 'Amarok', match_state: 'pending' }];
+  let artists = [{ local_artist_name: 'Varnok', gallery_artist: 'Varnok', match_state: 'pending' }];
   context.state = { status: { allowed_actions: { 'catalogue.enrichment.request': true } } };
   context.fetch = async (url) => {
     urls.push(url);
@@ -895,7 +895,7 @@ test('album details carry the romanized artist name as hover text on desktop and
   assert.match(callers, /eyebrowRomanized: albumDetailsRomanizedArtist\(album\)/);
 });
 
-// Acceptance 2026-11-16: the page's Gallery Bar comes from the server template, which has no
+// Regression: the page's Gallery Bar comes from the server template, which has no
 // romanized slot, so "(Seimon)" never showed beside 星門 at the top of the artist's gallery.
 test('the server-rendered Gallery Bar gains the romanized slot right after the name (J3)', () => {
   const context = loadComponents();
@@ -916,7 +916,7 @@ test('the server-rendered Gallery Bar gains the romanized slot right after the n
   assert.match(chrome, /const romanized = galleryContextRomanizedElement\(bar\);/);
 });
 
-// Acceptance 2026-11-16: on a phone the Series block sat under the cover. Album details render
+// Regression: on a phone the Series block sat under the cover. Album details render
 // before the album page is presented (is-mobile-page), so placement decided at render time saw
 // a desktop modal. Placement now follows the mobile composition, which runs after presentation
 // and on every breakpoint change.
@@ -941,7 +941,7 @@ test('phone album details place Series after the track table once the page is pr
   };
   context.mobilePageState = { pages: [] };
   context.syncMobilePageShell = () => {};
-  const album = { name: 'Fetch The Bolt Cutters', musicbrainz_series: [{ mbid: 's', name: 'Pitchfork: 10/10', kind: 'series' }] };
+  const album = { name: 'Open The Iron Gate', musicbrainz_series: [{ mbid: 's', name: 'Example Weekly: 10/10', kind: 'series' }] };
 
   context.syncMobileAlbumComposition(album);
   assert.deepEqual(placed.at(-1), ['cover', 'beforeend', 'series'], 'a desktop modal: under the cover');

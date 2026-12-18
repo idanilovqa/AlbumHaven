@@ -1,4 +1,4 @@
-"""Row 11 (owner-approved 2026-12-17): an Edit Tags save that would make an album found in neither the band's
+"""Row 11: an Edit Tags save that would make an album found in neither the band's
 MusicBrainz nor Discogs releases asks first, offering the closest known releases."""
 from __future__ import annotations
 

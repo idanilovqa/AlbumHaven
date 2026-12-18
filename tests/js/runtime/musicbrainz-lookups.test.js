@@ -86,7 +86,7 @@ function menu(albumKey = 'k1') {
   return { hidden: false, dataset: { albumKey }, inserted, insertAdjacentHTML: (_where, html) => inserted.push(html) };
 }
 
-test('the album menu offers both queue lookups, in full MusicBrainz wording, only to the owner', () => {
+test('the album menu offers both queue lookups, in full MusicBrainz wording, only to the library owner', () => {
   const owner = loadContext().context.buildAlbumMenuMusicBrainzItems().join('');
   assert.match(owner, /class="account-menu-separator"/);
   assert.match(owner, />Queue MusicBrainz lookup for the artist</);
@@ -220,7 +220,7 @@ test('result rows are navigation-tree rows with the MBID or the Problematic File
   assert.doesNotMatch(missing, /data-open-musicbrainz-url/);
 });
 
-test('notifications load only for the owner and are throttled between status polls', async () => {
+test('notifications load only for the library owner and are throttled between status polls', async () => {
   const listed = { 'GET /api/musicbrainz/lookups': { status: 200, body: {
     queued: [], batches: [{ batch_id: 4, finished_at: null, total: 1 }] } } };
   const { context, requests, renders } = loadContext({ responses: listed });

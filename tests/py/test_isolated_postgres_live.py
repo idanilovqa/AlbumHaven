@@ -9626,8 +9626,8 @@ def _seed_same_name_split(fixture):
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         albums = {row["title"]: row for row in connection.execute(
             "select library_id, album_key, artist_id, title from library.local_albums")}
-        for mbid, name, country in ((_SPLIT_POLAND, "Amarok", ("PL", "Poland")),
-                                    (_SPLIT_SPAIN, "Amarok", ("ES", "Spain")),
+        for mbid, name, country in ((_SPLIT_POLAND, "Varnok", ("PL", "Poland")),
+                                    (_SPLIT_SPAIN, "Varnok", ("ES", "Spain")),
                                     (_SPLIT_AVLEN, "Avlen", ("BR", "Brazil"))):
             connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
                                " values (%s, %s, now())", (mbid, name))

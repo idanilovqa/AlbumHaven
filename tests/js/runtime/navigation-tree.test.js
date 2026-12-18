@@ -296,7 +296,7 @@ test('an artist row shows its secondary label dimmed after the escaped label (ap
 test('1D-1: a row with a romanized name stays one line at its normal height, cut with an ellipsis', () => {
   const css = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/navigation-tree.css'), 'utf8');
   assert.match(css, /\.artist-link \.navigation-tree-label:has\(> \.navigation-tree-label-secondary\) \{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis; \}/);
-  // The plain artist label keeps the shared rule (base.css), untouched here: since the owner's 2026-11-18 rule every
+  // The plain artist label keeps the shared rule (base.css), untouched here: under the shared rule every
   // tree row keeps one line and truncates.
   const base = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/base.css'), 'utf8');
   assert.match(base, /\.artist-link \.artist-name-label \{[^}]*white-space: nowrap;/);

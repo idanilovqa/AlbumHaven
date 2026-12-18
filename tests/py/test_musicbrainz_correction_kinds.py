@@ -438,7 +438,7 @@ def test_a_local_position_held_by_two_different_tracks_is_not_compared(pairing):
 
 
 def test_a_release_credited_to_another_artist_proposes_the_artist_tags_for_approval_only():
-    # The songs and lengths match a release credited to someone else: its artist waits for the owner.
+    # The songs and lengths match a release credited to someone else: its artist waits for the library owner.
     album = _album(["Sail Out", "Harbour Song"], ["Sail Out", "Harbour Song"], pairing=ORDER_EXACT,
                    artist_name="Fixture Covers", release_credit="Robin Example")
     for track in album["media"][0]["tracks"]:
@@ -476,7 +476,7 @@ def test_a_various_artists_release_gives_each_track_its_own_credit_and_never_var
 @pytest.mark.parametrize("pairing", [ORDER_EXACT, {"match_quality": "reordered", "pairing": {(1, 1): (1, 1), (1, 2): (1, 2), (1, 3): (1, 3)}}])
 def test_a_few_placeholder_titles_take_the_paired_release_titles_automatically(pairing):
     # Paired by the matcher (lengths, sequence), "Track 2" and "Untitled" show the release's names at once;
-    # each is an applied row the owner can undo in Edits Queue. Files change only through Bulk Correction.
+    # each is an applied row the library owner can undo in Edits Queue. Files change only through Bulk Correction.
     album = _album(["Sail Out", "Track 2", "Untitled"], ["Sail Out", "Harbour Song", "Last Light"], pairing=pairing)
     result = compare_album(album)
     assert _rows(album) == [("title", 2, "Harbour Song", "placeholder", "auto"),
@@ -582,7 +582,7 @@ def test_an_album_shows_its_releases_own_credit(credit, shown):
      [{"name": "Robin Example's Fixture Ensemble", "artist_name": "Fixture Ensemble"}], None),
     # The artist's own name never gives way to an abbreviated credit of it.
     ("Long Band Name", [{"name": "LBN", "artist_name": "Long Band Name"}], None),
-    # A credit that adds artists to the local one waits for the owner as a tag change.
+    # A credit that adds artists to the local one waits for the library owner as a tag change.
     ("Fixture Ensemble", [{"name": "Robin Example", "artist_name": "Robin Example", "join_phrase": "; "},
                           {"name": "Fixture Ensemble", "artist_name": "Fixture Ensemble"}],
      "Robin Example; Fixture Ensemble"),
@@ -851,7 +851,7 @@ def test_a_disc_already_numbered_as_the_release_numbers_it_proposes_no_disc_numb
 
 
 def test_a_lone_disc_of_a_one_disc_release_cleans_its_disc_total():
-    # Owner, 2026-12-14 ("Change that tag also, clean it up"): "disc 1 of 2" on the one-disc edition.
+    # The disc total is cleaned too: "disc 1 of 2" on the one-disc edition.
     album = _album(["Overture", "March"], ["Overture", "March"], pairing=ORDER_EXACT)
     for track in album["tracks"]:
         track["total_discs"] = 2
@@ -998,7 +998,7 @@ def test_a_title_and_its_credit_are_separate_changes_and_the_credit_comes_from_m
 
 
 def test_a_lone_disc_tagged_disc_1_of_2_keeps_the_one_disc_edition_it_equals():
-    """G-ROW-23 with the owner's 2026-12-14 answer: the one-disc edition is the album, and its disc
+    """G-ROW-23: the one-disc edition is the album, and its disc
     total is then cleaned (above)."""
     from music_app.services.musicbrainz_release_identity import preferred_release
 

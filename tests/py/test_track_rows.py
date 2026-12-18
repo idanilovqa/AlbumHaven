@@ -341,7 +341,7 @@ def test_build_track_row_payload_groups_computed_featured_artists_under_one_mark
     assert row["secondary_artist"] == "feat. Marjana Semkina, Nick D'Virgilio, Jim Grey"
 
 
-# Owner, 2026-12-14 (mock6, approved 2026-12-15): each name on a track's credit line is its own part, so Album Details
+# Each name on a track's credit line is its own part, so Album Details
 # can link each one; the parts read exactly as the line does.
 @pytest.mark.parametrize(
     ("artist", "title", "secondary", "parts"),

@@ -1,4 +1,4 @@
-// MusicBrainz genres for the genre pill cases (owner, 2026-12-15: compact pills, at most four then "…", genre-like
+// MusicBrainz genres for the genre pill cases (compact pills, at most four then "…", genre-like
 // tags shown only when a stored class says so), seeded into the run's own isolated database. The functional-core
 // release has no MusicBrainz data and is never changed: every row here is owned by the "Genre Pills Fixture" title,
 // its md5-derived identifier or the "genre pills fixture" tag prefix, and removed afterwards, even on failure.

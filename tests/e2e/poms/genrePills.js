@@ -1,4 +1,4 @@
-/** Genre pill lists on gallery cards and in Album Details (owner, 2026-12-15), read as drawn. */
+/** Genre pill lists on gallery cards and in Album Details, read as drawn. */
 export class GenrePills {
   constructor(page) {
     this.page = page;

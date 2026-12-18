@@ -1,4 +1,4 @@
-"""An album with more or fewer tracks than every edition of its release group (owner, 2026-12-16).
+"""An album with more or fewer tracks than every edition of its release group.
 
 More local tracks: the edition is decided when its tracks all pair in order and the extra files
 are recognizably extra material (after its last track, a second file at a track's place, or a

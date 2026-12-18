@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-231:] == [
+    assert migration_names[-233:] == [
         "0044_create_tag_edit_intents.sql",
         "0045_add_non_album_candidate_index.sql",
         "0046_add_local_auth_lifecycle.sql",
@@ -677,6 +677,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0370_keep_album_with_tracks_when_unmarking_separate_release.sql",
         "0375_store_ordered_additional_album_artworks.sql",
         "0376_list_cue_sheets_without_album_in_problematic_files.sql",
+        "0382_note_change_pending_once_per_transaction.sql",
         "0390_mark_musicbrainz_corrections_for_untagged_discs.sql",
         "0391_mark_musicbrainz_corrections_for_placeholder_tags.sql",
         "0392_store_musicbrainz_corrections_to_write.sql",
@@ -709,6 +710,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0422_create_album_separation_parts.sql",
         "0423_create_musicbrainz_correction_notices.sql",
         "0424_mark_split_label_albums_not_the_gallery.sql",
+        "0425_add_excluded_transliteration_languages.sql",
     ]
 
 

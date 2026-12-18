@@ -47,8 +47,10 @@ function startStages(playbackEvidence, eventMark, clickedAtEpochMs) {
 function pressRequests(playbackEvidence, eventMark, claims) {
   const events = playbackEvidence.eventsSince(eventMark);
   return {
-    // A claim names the song; the press's later PUT only reports where it plays.
-    claims: claims.filter((body) => !body.position).length,
+    // A claim asks for its song by path; its answer gives the reference by which every later PUT of that claim
+    // names it: a report of where it plays, or the 4 s heartbeat's renewal, which while the switch is still
+    // pending carries no place (hosted run 49756519564 counted that renewal as a second claim).
+    claims: claims.filter((body) => body.track?.path).length,
     currentOpens: events.filter((event) => event.direction === 'sent' && event.type === 'open'
       && event.role === 'current').length,
     rateMismatches: events.filter((event) => event.direction === 'received' && event.type === 'rate-mismatch').length,
@@ -77,7 +79,7 @@ async function measureStart(context, rowIndex, label) {
   attempt.stages = startStages(playbackEvidence, eventMark, clickedAtEpochMs);
   attempt.requests = pressRequests(playbackEvidence, eventMark, claims);
   attempt.statePuts = claims.map((body) => `${body.state || '?'}${body.claimToken ? ' token' : ''}${
-    body.track ? ' track' : ''}${body.takeover ? ' takeover' : ''}${body.position ? ' position' : ''}`).join(', ');
+    body.track ? ` track ${body.track.path ? 'path' : 'ref'}` : ''}${body.takeover ? ' takeover' : ''}${body.position ? ' position' : ''}`).join(', ');
   return attempt;
 }
 

@@ -46,6 +46,7 @@ const state = {
     activeViewRequestUrl: '',
     activeViewRequestPush: false,
     activeViewRequestStartupRefresh: false,
+    activeViewRequestBackgroundRefresh: false,
     activeViewRequestStartupHydrationTier: '',
     viewStateRevision: 0,
     pendingViewRequest: null,
@@ -297,6 +298,9 @@ const state = {
     selectedTrack: null,
     // What the player shows: the current song once it sounds (resolveShownPlayerTrack).
     shown: null,
+    // A reloaded page's saved place for its restored song, held until that song's stream opens: the engine
+    // knows the place only from then, and a Play before it starts the song there (restoreSavedPlayer).
+    restoredPlace: null,
     streaming: {
       mode: 'stopped',
       generation: 0,

@@ -153,6 +153,36 @@ def test_versioned_live_static_assets_are_immutable(asgi_app, path):
     assert headers["cache-control"] == "public, max-age=31536000, immutable"
 
 
+LOGO = "/static/images/album-haven-cloud-vinyl.png"
+
+
+def test_the_logo_at_the_current_version_is_immutable(asgi_app):
+    status, headers, _body = run_asgi_request(asgi_app, "GET", LOGO, query={"v": asgi_app.state.runtime_asset_version})
+
+    assert status == 200
+    assert headers["cache-control"] == "public, max-age=31536000, immutable"
+
+
+@pytest.mark.parametrize("path", [LOGO, "/static/css/login.css", "/static/js/login.js"])
+@pytest.mark.parametrize("token", ["rebuild-18f1a2-1", "missing"])
+def test_an_interim_or_missing_token_never_makes_a_sign_in_asset_immutable(asgi_app, path, token):
+    asgi_app.state.runtime_asset_version = token
+
+    for query in ({"v": token}, {"v": ""}, None):
+        status, headers, _body = run_asgi_request(asgi_app, "GET", path, query=query)
+
+        assert status == 200
+        assert headers["cache-control"] == "no-store, max-age=0"
+
+
+def test_the_logo_without_the_current_version_is_never_cached(asgi_app):
+    for query in (None, {"v": ""}, {"v": "0123abcd"}):
+        status, headers, _body = run_asgi_request(asgi_app, "GET", LOGO, query=query)
+
+        assert status == 200
+        assert headers["cache-control"] == "no-store, max-age=0"
+
+
 def test_missing_runtime_javascript_stays_no_store_with_current_version(asgi_app):
     status, headers, _body = run_asgi_request(
         asgi_app,
@@ -209,8 +239,8 @@ def test_runtime_asset_version_is_refreshed_for_each_html_response(
 
     digest_calls = []
 
-    def fake_runtime_asset_version(asset_paths=None):
-        digest_calls.append(asset_paths)
+    def fake_runtime_asset_version():
+        digest_calls.append(None)
         return f"runtime-digest-{len(digest_calls)}"
 
     monkeypatch.setattr(web_asgi, "_runtime_asset_version", fake_runtime_asset_version)
@@ -243,22 +273,30 @@ def test_runtime_asset_version_is_refreshed_for_each_html_response(
     assert captured_contexts == [first_context, second_context]
 
 
-def test_runtime_asset_version_changes_for_same_size_same_timestamp_content(tmp_path):
+def test_runtime_asset_version_changes_for_same_size_same_timestamp_content(tmp_path, monkeypatch):
     from music_app.routes import web_asgi
+    from music_app.services.runtime_asset_versions import runtime_asset_version_cache
 
-    app_entry = tmp_path / "app.js"
-    runtime_bundle = tmp_path / "runtime-bundle.js"
+    static = tmp_path / "music_app" / "static"
+    (static / "js").mkdir(parents=True)
+    app_entry = static / "app.js"
+    runtime_bundle = static / "js" / "runtime-bundle.js"
     app_entry.write_bytes(b"first-app")
     runtime_bundle.write_bytes(b"bundle-one")
     fixed_mtime_ns = 1_800_000_000_000_000_000
     os.utime(app_entry, ns=(fixed_mtime_ns, fixed_mtime_ns))
     os.utime(runtime_bundle, ns=(fixed_mtime_ns, fixed_mtime_ns))
-    first_version = web_asgi._runtime_asset_version((app_entry, runtime_bundle))
+    monkeypatch.setattr(web_asgi, "__file__", str(tmp_path / "music_app" / "routes" / "web_asgi.py"))
+    runtime_asset_version_cache.close()
+    try:
+        first_version = web_asgi._runtime_asset_version()
 
-    runtime_bundle.write_bytes(b"bundle-two")
-    os.utime(runtime_bundle, ns=(fixed_mtime_ns, fixed_mtime_ns))
+        runtime_bundle.write_bytes(b"bundle-two")
+        os.utime(runtime_bundle, ns=(fixed_mtime_ns, fixed_mtime_ns))
 
-    assert web_asgi._runtime_asset_version((app_entry, runtime_bundle)) != first_version
+        assert web_asgi._runtime_asset_version() != first_version
+    finally:
+        runtime_asset_version_cache.close()
 
 
 def test_asgi_bootstrap_registers_waveform_route_and_application_state_registry(asgi_app):

@@ -128,7 +128,12 @@ display: flex;
 flex-direction: column;
 height: 100%;
     transition: border-color 240ms ease, box-shadow 280ms ease;
+    /* A card is one layer: cards that overlap (a pinch moves them through one another) pass behind or over each
+       other whole, so no piece of one (alert, source icons, year) cuts through another. */
+    isolation: isolate;
 }
+/* An expanded alert overlays its neighbours, so its card comes in front of them. */
+.album-card:has(.is-expanded) { z-index: 1; }
 .album-card::before {
 content: "";
 position: absolute;

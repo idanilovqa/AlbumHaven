@@ -112,7 +112,7 @@ def assert_home_brand(bar):
     assert len(links) == 1, "The app bar must contain one logo linking to the library"
     link = links[0]
     assert link.attrs.get("aria-label"), "The image-only home link needs an accessible name"
-    assert link.one("img").attrs["src"].endswith("/album-haven-cloud-vinyl.png")
+    assert link.one("img").attrs["src"].split("?v=")[0].endswith("/album-haven-cloud-vinyl.png")
 
 
 @pytest.mark.parametrize("template", ["index.html", "admin-members.html", "admin-account-detail.html", "admin-server.html", "account.html"])

@@ -204,12 +204,37 @@ async function readTrackPaths(session, titles) {
   return paths;
 }
 
-// The next read a tab without the claim makes of what plays elsewhere comes 12 s after this one, so what
-// follows within seconds still finds "Playing in another tab" shown.
+// The next read a tab without the claim makes of what plays elsewhere comes 10-12 s after its heartbeat's read,
+// so what follows within seconds still finds "Playing in another tab" shown. Only the heartbeat's read sets that
+// pace: a hand-over the tab is still settling reads again on its next renewal tick, and the socket's
+// reachability probe (no client named) reads nothing for the player. Hosted run 49765002076: the tab read again
+// within 2 s of the read counted here, after the holder's pause, and the press was a plain Play of the taker's own
+// song at its own place (0:11) instead of Play here at the paused one (0:14).
 async function afterOwnershipRead(session) {
-  const from = session.playbackEvidence.eventMark();
-  await expect.poll(() => session.playbackEvidence.eventsSince(from).some(({ type, method, pathname }) => (
-    type === 'http-response' && method === 'GET' && pathname === '/playback/state')), { timeout: 20_000 }).toBe(true);
+  await expect.poll(() => (
+    // parity-check: allow-read-only-measurement-evaluate -- whether the tab still settles a hand-over
+    session.page.evaluate(() => {
+      const ownership = getPlaybackOwnershipState();
+      return !ownership.handedOver && !ownership.askedToStop;
+    })), { timeout: 20_000 }).toBe(true);
+  // parity-check: allow-read-only-measurement-evaluate -- the browser's own timing of the tab's next read of who plays
+  const read = await session.page.evaluate((timeoutMs) => new Promise((resolve) => {
+    const observer = new PerformanceObserver((list) => {
+      const reads = list.getEntries().some((entry) => {
+        const url = new URL(entry.name);
+        return entry.initiatorType === 'fetch' && url.pathname === '/playback/state' && url.searchParams.has('client_id');
+      });
+      if (!reads) return;
+      observer.disconnect();
+      resolve(true);
+    });
+    observer.observe({ type: 'resource' });
+    setTimeout(() => {
+      observer.disconnect();
+      resolve(false);
+    }, timeoutMs);
+  }), 20_000);
+  expect(read, 'the tab read who plays').toBe(true);
 }
 
 function recordClaimAnswers(page) {

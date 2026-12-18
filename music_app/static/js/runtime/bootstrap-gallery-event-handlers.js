@@ -2023,9 +2023,9 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
     }
   }
   if (!String(state.view.query || '').trim() && String(normalizedQuery || '').trim()) {
-    const preSearchSidebar = Array.isArray(state.view?.artists_sidebar)
-      ? deepCloneJson(state.view.artists_sidebar)
-      : null;
+    // Saved by reference: nothing changes a tree in place (a change builds a new list), and copying the whole
+    // tree on every search made the garbage collection that ran inside the artist search (SEARCH-SCAN-001P).
+    const preSearchSidebar = Array.isArray(state.view?.artists_sidebar) ? state.view.artists_sidebar : null;
     state.ui.preSearchView = {
       ...(Array.isArray(state.view.sidebar_library_categories)
         ? { sidebar_library_categories: [...state.view.sidebar_library_categories] }
@@ -2308,10 +2308,9 @@ function buildClearedSearchView() {
   };
 }
 
+// Returns the saved tree itself, or a new list with the selected artist on top; never changes the saved tree.
 function buildRestoredSearchSidebar(cachedSidebar, selectedArtist) {
-  const restoredSidebar = Array.isArray(cachedSidebar)
-    ? deepCloneJson(cachedSidebar)
-    : [];
+  const restoredSidebar = Array.isArray(cachedSidebar) ? cachedSidebar : [];
   const normalizedSelectedArtist = String(selectedArtist || '').trim();
   if (!normalizedSelectedArtist) {
     return restoredSidebar;
@@ -2325,12 +2324,11 @@ function buildRestoredSearchSidebar(cachedSidebar, selectedArtist) {
   const currentSidebarMatch = currentSidebarArtists.find(
     (item) => String(item?.artist || '').trim() === normalizedSelectedArtist,
   );
-  restoredSidebar.unshift(currentSidebarMatch || {
+  return [currentSidebarMatch || {
     artist: normalizedSelectedArtist,
     artist_display: normalizedSelectedArtist,
     count: 0,
-  });
-  return restoredSidebar;
+  }, ...restoredSidebar];
 }
 
 function mountedGalleryShowsOnlyArtist(artist) {

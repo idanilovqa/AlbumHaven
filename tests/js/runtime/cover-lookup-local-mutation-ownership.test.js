@@ -556,6 +556,103 @@ for (const outcome of ['success', 'error']) {
   });
 }
 
+// FTC-COVERS-028 (CI run 49100545104): the lookup reopened during a held paste save named the album without the
+// album_id the saving lookup's album carried. The delete of the pending card did not wait for the save, the server
+// answered 404 for the unwritten cover.jpg, and the deleted card came back.
+for (const [saving, reopened] of [['album_id', 'key-only'], ['key-only', 'album_id']]) {
+  test(`a delete waits for a held paste save made from the ${saving} album when reopened as its ${reopened} copy`, async () => {
+    const h = harness();
+    h.context.getAlbumRequestKey = value => value?.album_ref || value?.key || '';
+    const named = { ...album('A'), key: 'artist::a' };
+    const variant = identity => (identity === 'album_id' ? { ...named, album_id: 9 } : clone(named));
+    await h.open(variant(saving));
+    const save = startChoice(h, 'pasted');
+    await h.open(variant(reopened));
+    const deletion = h.context.deleteLocalCoverFromLookup('/A/cover.jpg');
+    await nextTurn();
+    assert.deepEqual(h.requests.map(request => request.url), ['/utilities/cover-lookup/pasted-image-save'],
+      'the delete waits for the save it follows');
+    answerSave(h, 0, '/A/cover.jpg');
+    await save;
+    await nextTurn();
+    assert.deepEqual(h.requests.map(request => request.url),
+      ['/utilities/cover-lookup/pasted-image-save', '/utilities/cover-lookup/local-delete']);
+    await h.settle(1);
+    await deletion;
+    assert.equal(h.context.isCoverLookupMutationPending(variant(saving)), false);
+    assert.equal(h.context.isCoverLookupMutationPending(variant(reopened)), false);
+  });
+}
+
+// FTC-COVERS-028: the pending cover.jpg card of a held paste save is deleted, then the save fails. The delete is
+// sent after the failure and the server answers for the file that is (or is not) on disk; the failed paste never
+// comes back.
+for (const [answer, onDisk] of [[404, false], [500, false], [500, true]]) {
+  const label = `${answer}${onDisk ? ' with an existing cover.jpg' : ''}`;
+  test(`a delete of a failed paste save's card answered ${label} never revives the paste`, async () => {
+    const h = harness();
+    const cover = onDisk ? '/A/cover.jpg' : '/A/front.jpg';
+    const a = { ...album('A'), cover_ref: cover, tracks: [{ path: '/A/track.mp3', cover_ref: cover }] };
+    const card = (ref, extra = {}) => ({ candidate_cover_ref: ref, is_squareish: true, ...extra });
+    h.server.set('A', { ok: true, cover_jpg_ref: '/A/cover.jpg', active_cover_ref: cover,
+      selected_source_cover_ref: cover, local_covers: [card(cover, { is_active: true, sha256: 'on-disk' }),
+        card(onDisk ? '/A/front.jpg' : '/A/second.jpg')] });
+    await h.open(a);
+    const save = startChoice(h, 'pasted');
+    await h.open(clone(a));
+    const modal = h.context.state.coverLookup.modal;
+    const pendingCard = modal.localCovers.find(item => item.candidate_cover_ref === '/A/cover.jpg');
+    assert.equal(pendingCard?.pending_save, true, 'the reopened lookup shows the pending paste as cover.jpg');
+    const deletion = h.context.deleteLocalCoverFromLookup('/A/cover.jpg');
+    await nextTurn();
+    failRequest(h, 0, 'Pasted save failed');
+    await save;
+    await nextTurn();
+    const deleteRequest = h.requests[1];
+    assert.equal(deleteRequest?.url, '/utilities/cover-lookup/local-delete');
+    deleteRequest.resolve({ ok: false, status: answer, json: async () => ({ ok: false,
+      error: answer === 404 ? 'Selected image was not found' : 'Failed to delete local cover art' }) });
+    await deletion;
+    for (let turn = 0; turn < 3; turn += 1) await nextTurn();
+    const shown = modal.localCovers.map(item => [item.candidate_cover_ref, Boolean(item.pending_save)]);
+    const selected = String(modal.pendingLocalRef || modal.activeLocalSelectionRef || '');
+    if (onDisk) {
+      assert.deepEqual(shown, [['/A/cover.jpg', false], ['/A/front.jpg', false]], 'the file on disk keeps its own card');
+      assert.equal(selected, '/A/cover.jpg', 'the file on disk is Selected again');
+    } else {
+      assert.deepEqual(shown, [['/A/front.jpg', false], ['/A/second.jpg', false]], 'no cover.jpg card returns');
+      assert.equal(selected, '/A/front.jpg', 'front.jpg stays Selected');
+    }
+    assert.equal(h.shown.get('A'), cover, 'the album keeps the cover it had before the failed paste');
+    const errors = h.notifications.filter(([, variant]) => variant === 'error').map(([message]) => message);
+    assert.deepEqual(errors, answer === 404 ? ['Pasted save failed']
+      : ['Pasted save failed', 'Failed to delete local cover art']);
+  });
+}
+
+test('a deleted card stays hidden while its delete is awaited, even when a lagging listing names it again', async () => {
+  const h = harness(), a = album('A');
+  const listing = files => ({ ok: true, active_cover_ref: a.cover_ref, selected_source_cover_ref: a.cover_ref,
+    local_covers: files.map(ref => ({ candidate_cover_ref: ref, is_squareish: true, is_active: ref === a.cover_ref })) });
+  h.server.set('A', listing([a.cover_ref, '/A/source.jpg']));
+  await h.open(a);
+  const deletion = h.context.deleteLocalCoverFromLookup('/A/source.jpg');
+  assert.equal(h.requests[0].url, '/utilities/cover-lookup/local-delete');
+  const listsSource = () => h.context.state.coverLookup.modal.localCovers
+    .some(item => item.candidate_cover_ref === '/A/source.jpg');
+  h.server.set('A', listing([a.cover_ref]));
+  await h.context.refreshCoverLookupGallery(false);
+  assert.equal(listsSource(), false);
+  // A listing from before the folder index caught up names the file again.
+  h.server.set('A', listing([a.cover_ref, '/A/source.jpg']));
+  await h.context.refreshCoverLookupGallery(false);
+  assert.equal(listsSource(), false, 'the card stays hidden until the delete is answered');
+  h.server.set('A', listing([a.cover_ref]));
+  h.requests[0].resolve({ ok: true, json: async () => ({ ok: true, updated_albums: [a], gallery: listing([a.cover_ref]) }) });
+  await deletion;
+  assert.equal(listsSource(), false);
+});
+
 for (const status of ['completed', 'failed']) {
   test(`a choice made during a remote save waits for its worker to be ${status}`, async () => {
     const h = harness();

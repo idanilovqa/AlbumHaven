@@ -86,3 +86,21 @@ test('schema-only bootstrap skips only fixture loading and preserves migrations 
   assert.doesNotMatch(bootstrap, /AppendAllLines/);
   assert.match(bootstrap, /\[IO\.StreamWriter\]::new\([\s\S]*?\$GithubEnv[\s\S]*?\$true/);
 });
+
+test('Python CI copies the pristine contract database from the migrated one instead of migrating it again', () => {
+  const job = jobSource('test_python', 'e2e_production_parity');
+  const pristine = job.slice(job.indexOf('- name: Provision pristine PostgreSQL'), job.indexOf('- name: Write Python foundation version manifest'));
+  assert.ok(job.indexOf('-DatabaseSuffix "py_${{') < job.indexOf('- name: Provision pristine PostgreSQL'));
+  assert.match(pristine, /-TemplateDatabaseSuffix\s+"py_\$\{\{\s*github\.run_id\s*\}\}_\$\{\{\s*github\.run_attempt\s*\}\}"/);
+  assert.match(pristine, /-AppPrivilegeMode\s+Inherited/);
+
+  const provision = bootstrap.slice(bootstrap.indexOf('function Invoke-Provision'), bootstrap.indexOf('function Invoke-Teardown'));
+  assert.match(bootstrap, /\$AppPrivilegeMode -cne 'Inherited'[\s\S]*?throw 'Template database suffix is invalid\.'/);
+  assert.match(provision, /create database \$\(\$names\.Database\) template \$\(\$template\.Database\)/);
+  assert.match(provision, /reassign owned by \$\(\$template\.Roles\.migrator\) to \$\(\$names\.Roles\.migrator\); alter database \$\(\$template\.Database\) owner to \$\(\$template\.Roles\.migrator\)/);
+  assert.match(provision, /alter default privileges for role/);
+  assert.match(provision, /The template database does not carry this checkout''s migrations\./);
+  // The probes still run on a copy, and the sequences they advance are put back afterwards.
+  assert.ok(provision.indexOf('$restoreSequencesSql = ') < provision.indexOf('$names.Roles.migrator $names.Database $migratorProbeSql'));
+  assert.ok(provision.indexOf('$readonlyProbeSql') < provision.lastIndexOf('$restoreSequencesSql'));
+});

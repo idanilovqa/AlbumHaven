@@ -13,7 +13,11 @@ import {
   findFixtureCoverBySubtitle,
 } from '../helpers/coverLookupFixtureData.js';
 import { rememberRecentCoverMissesExcept } from '../helpers/rescanCoverPassScope.js';
-import { setCoverLookupGalleryHeld, setPastedCoverSaveHeld } from '../helpers/coverLookupProviderHelpers.js';
+import {
+  failHeldPastedCoverSave,
+  setCoverLookupGalleryHeld,
+  setPastedCoverSaveHeld,
+} from '../helpers/coverLookupProviderHelpers.js';
 import { isDisplayedImageEvidenceReady, waitForDisplayedImageDecode } from '../actions/coverLookupActions.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { coverPathForReference, coverReferenceForPath, coverReferenceFromUrl } from '../helpers/coverReferences.js';
@@ -41,11 +45,16 @@ const {
 } = COVER_LOOKUP_TEST_TARGETS;
 
 // Set by a case that limits its rescans' cover lookup to its own album; always undone.
-let restoreRecentCoverMisses = null;
+let coverPassScope = null;
 test.afterEach(async () => {
-  const restore = restoreRecentCoverMisses;
-  restoreRecentCoverMisses = null;
-  if (restore) await restore();
+  const scope = coverPassScope;
+  coverPassScope = null;
+  if (!scope) return;
+  try {
+    await scope.expectOnlyOwnedAlbumsSearched();
+  } finally {
+    await scope.restore();
+  }
 });
 
 const COVER_LOOKUP_FILTERED_URL = `/albums?q=${encodeURIComponent(COVER_LOOKUP_TARGET.artist.toLowerCase())}&artist=${encodeURIComponent(COVER_LOOKUP_TARGET.artist)}&gallery_scope=all&category=main_library&category=hoard&category=new_arrivals`;
@@ -806,6 +815,78 @@ test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, an
     await expect(lookup.deleteFailureAlerts).toHaveCount(0);
   });
 
+  // A paste save that fails after its pending cover.jpg card was deleted: the delete is sent once the save has
+  // failed, the server finds no cover.jpg (404), and neither the failed paste nor a delete error comes back.
+  await stepLogger.step('Deleting a pasted cover whose save then fails keeps it deleted, with no delete error', async () => {
+    const pastedSize = /^547\s*[x×]\s*365$/;
+    const imagePath = path.join(test.info().outputPath('owner-paste'), 'image.png');
+    const before = await coverLookupActions.readLocalSectionCoverCandidates();
+    const beforePaths = before.map(card => card.sourcePath);
+    expect(before.map(card => card.name)).not.toContain('cover.jpg');
+    await setPastedCoverSaveHeld(test.info(), true);
+    await coverLookupActions.chooseComposerImages([imagePath]);
+    await lookup.manualExtractButton.click();
+    const staged = lookup.stagedCoverCardByName('image.png');
+    await expect(staged).toBeVisible();
+    await coverLookupActions.selectOnlyCover(staged);
+    const saveResponse = page.waitForResponse(response => (
+      response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/utilities/cover-lookup/pasted-image-save'
+    ));
+    await lookup.saveRemoteButton.click();
+    await expect(lookup.modal).toBeHidden();
+    await trackModalActions.openCoverLookup();
+    await expect(lookup.modal).toBeVisible();
+    const pendingCards = await coverLookupActions.readLocalSectionCoverCandidates();
+    const pasted = pendingCards.filter(card => pastedSize.test(card.resolution));
+    expect(pasted.map(card => card.name)).toEqual(['cover.jpg']);
+
+    const deleteResponse = page.waitForResponse(response => (
+      response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/utilities/cover-lookup/local-delete'
+    ), { timeout: 60_000 });
+    // parity-check: allow-read-only-measurement-evaluate -- find the rendered card index for the pasted cover reference
+    const card = await lookup.localCoverCards.evaluateAll((cards, reference) => cards.findIndex(
+      item => item.getAttribute('data-select-local-cover') === reference,
+    ), await coverReferenceForPath(pasted[0].sourcePath));
+    expect(card).toBeGreaterThanOrEqual(0);
+    await lookup.localCoverDeleteWithin(lookup.localCoverCards.nth(card)).click();
+    await expect(lookup.deleteConfirm).toBeVisible();
+    await lookup.deleteConfirmButton.click();
+    await expect(lookup.deleteConfirm).toBeHidden();
+    await expect.poll(async () => (await coverLookupActions.readLocalSectionCoverCandidates())
+      .filter(item => pastedSize.test(item.resolution)).length, { timeout: 5_000 }).toBe(0);
+
+    const frames = await lookup.startLocalCoverOrderObservation();
+    await failHeldPastedCoverSave(test.info());
+    expect((await saveResponse).status()).toBe(500);
+    // The save's own answer to a failed cover.jpg write; it names no path or server detail.
+    await expect(lookup.errorToasts.filter({ hasText: 'Pasted cover art could not be saved. Try again.' })).toBeVisible();
+    const deleted = await deleteResponse;
+    expect(deleted.status(), 'the failed save wrote no cover.jpg').toBe(404);
+    // The delete is this opening's own mutation: its controls come back once its answer is applied.
+    await expect(lookup.localCoverDeleteButtons.first()).toBeEnabled();
+    await expect(lookup.deleteFailureAlerts, 'a delete of a file that is already gone reports no error')
+      .toHaveCount(0);
+    const settled = await coverLookupActions.readLocalSectionCoverCandidates();
+    expect(settled.map(item => item.name), 'no cover.jpg card comes back').not.toContain('cover.jpg');
+    expect(settled.filter(item => pastedSize.test(item.resolution))).toHaveLength(0);
+    expect(settled.map(item => item.sourcePath).sort()).toEqual(beforePaths.slice().sort());
+    expect(settled.filter(item => item.isActive).map(item => item.sourcePath), 'the fallback stays Selected')
+      .toEqual([settled[0].sourcePath]);
+    for (const frame of await resolveObservedCoverPaths(await lookup.finishLocalCoverOrderObservation(frames))) {
+      expect(frame.paths, 'no frame after the failure shows the pasted card again')
+        .toEqual(settled.map(item => item.sourcePath));
+      expect(frame.activeIndexes, 'the fallback is the one selected card in every frame').toEqual([0]);
+    }
+    await coverLookupActions.closeModal();
+    await trackModalActions.openCoverLookup();
+    await coverLookupActions.waitForModalResultsReady();
+    const reopened = await coverLookupActions.readLocalSectionCoverCandidates();
+    expect(reopened.map(item => item.sourcePath)).toEqual(settled.map(item => item.sourcePath));
+    expect(reopened.find(item => item.isActive)?.sourcePath).toBe(settled[0].sourcePath);
+  });
+
 });
 
 const PASTED_PORTRAIT_FIXTURE = 'Synthetic Cover Artist 03 - Portrait Fixture 03 - 2026';
@@ -1200,25 +1281,85 @@ test('FTC-COVERS-012 fake-album fast cover search appears in the drawer and can 
     expect(taskTitle).not.toEqual('');
   });
 
-  await stepLogger.step('Close the gallery and trigger the fast cover search from the track modal', async () => {
-    await coverLookupActions.closeModal();
-    await trackModalActions.startFastCoverFetch();
-    await trackModalActions.close();
-  });
+  // The later provider (MusicBrainz) is held, so the search is still running when Cancel reaches it. Unheld, the
+  // fake providers answer in about 0.4 s and the search could end first (hosted 2026-12-16: "No covers found").
+  await coverLookupActions.holdLaterProviderFixture();
+  try {
+    await stepLogger.step('Close the gallery and trigger the fast cover search from the track modal', async () => {
+      await coverLookupActions.closeModal();
+      await trackModalActions.startFastCoverFetch();
+      await trackModalActions.close();
+    });
 
-  await stepLogger.step('Confirm the notification badge and drawer row appear for the fake search', async () => {
-    await coverLookupActions.waitForDrawerBadgeCountAtLeast(1);
-    await coverLookupActions.openDrawer();
-    await coverLookupActions.waitForDrawerOpen();
-    await coverLookupActions.waitForTaskVisible(taskTitle);
-  });
+    await stepLogger.step('Confirm the notification badge and drawer row appear for the fake search', async () => {
+      await coverLookupActions.waitForDrawerBadgeCountAtLeast(1);
+      await coverLookupActions.openDrawer();
+      await coverLookupActions.waitForDrawerOpen();
+      await coverLookupActions.waitForTaskVisible(taskTitle);
+    });
 
-  await stepLogger.step('Cancel the search through the drawer UI and confirm the task becomes canceled', async () => {
-    await coverLookupActions.cancelTask(taskTitle);
-    await coverLookupActions.waitForTaskStatus(taskTitle, 'Canceled');
-  });
+    await stepLogger.step('Cancel the search through the drawer UI and confirm the task becomes canceled', async () => {
+      await coverLookupActions.cancelTask(taskTitle);
+      await coverLookupActions.releaseLaterProviderFixture();
+      await coverLookupActions.waitForTaskStatus(taskTitle, 'Canceled');
+    });
+  } finally {
+    await coverLookupActions.releaseLaterProviderFixture();
+  }
 
   await stepLogger.step('Clear the canceled task from the drawer and confirm no tasks remain', async () => {
+    await coverLookupActions.clearTask(taskTitle);
+    await coverLookupActions.waitForDrawerEmpty();
+    expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
+  });
+});
+
+// A Cancel that reaches a search after it ended changes nothing: the row shows how the search ended and the user
+// is told "This search had already finished.", never "Canceling..." left on a finished search.
+test('FTC-COVERS-074 Cancel on a cover search that has already finished shows how it ended', { tag: '@area:cover-providers' }, async ({
+  galleryActions,
+  coverLookupActions,
+  stepLogger,
+  thirdPartyRequestEvidence,
+  trackModalActions,
+}) => {
+  const taskTitle = CANCEL_CLEAR_TARGET.album;
+
+  await stepLogger.step('Start the fast cover search for the fake album and see it running in the drawer', async () => {
+    await galleryActions.goto();
+    await galleryActions.waitForGalleryReady();
+    expect(await galleryActions.selectAlbumDetailsByIdentity(CANCEL_CLEAR_TARGET)).toEqual(CANCEL_CLEAR_TARGET);
+    await trackModalActions.waitForLoadedSummary();
+    await coverLookupActions.holdLaterProviderFixture();
+    await trackModalActions.startFastCoverFetch();
+    await trackModalActions.close();
+    await coverLookupActions.openDrawer();
+    await coverLookupActions.waitForDrawerOpen();
+    await coverLookupActions.waitForTaskStatus(taskTitle, 'Searching');
+  });
+
+  let answer = null;
+  try {
+    await stepLogger.step('Press Stop lookup; the search ends before the cancel reaches it', async () => {
+      answer = await coverLookupActions.cancelTaskThatEndsFirst(taskTitle, async (taskId) => {
+        await coverLookupActions.releaseLaterProviderFixture();
+        await coverLookupActions.waitForTaskEndedOnServer(taskId, 'completed');
+      });
+    });
+  } finally {
+    await coverLookupActions.releaseLaterProviderFixture();
+  }
+
+  await stepLogger.step('The row shows how the search ended, and the user is told it had already finished', async () => {
+    expect(answer.status).toBe(409);
+    expect(answer.payload).toMatchObject({ ok: false, code: 'cover_lookup_task_finished' });
+    await expect(coverLookupActions.coverLookup.searchAlreadyFinishedToast).toBeVisible();
+    await coverLookupActions.waitForTaskStatus(taskTitle, 'No covers found');
+    await expect(coverLookupActions.coverLookup.taskCardByTitle(taskTitle)).not.toContainText('Canceling...');
+    await expect(coverLookupActions.coverLookup.taskCancelButtonByTitle(taskTitle)).toHaveCount(0);
+  });
+
+  await stepLogger.step('Clear the finished task from the drawer', async () => {
     await coverLookupActions.clearTask(taskTitle);
     await coverLookupActions.waitForDrawerEmpty();
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
@@ -3973,7 +4114,7 @@ test('FTC-COVERS-019 automatic improvement preserves a user-owned cover and clea
   let chosenFileSha256 = null;
   const readFileSha256 = async (filePath) => createHash('sha256').update(await fs.promises.readFile(filePath)).digest('hex');
   // Each rescan's cover lookup searches only the user-owned album this case follows.
-  restoreRecentCoverMisses = await rememberRecentCoverMissesExcept({ albums: [USER_OWNED_IMPROVEMENT_TARGET] });
+  coverPassScope = await rememberRecentCoverMissesExcept({ albums: [USER_OWNED_IMPROVEMENT_TARGET] });
   try {
 
   await stepLogger.step('Explicitly confirm the seeded artwork, saved under another name, through the real Save flow', async () => {

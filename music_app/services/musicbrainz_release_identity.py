@@ -130,7 +130,8 @@ _CERTAIN_SIGNALS = frozenset({"track_list", "track_count"})
 # An edition whose tracks pair in order with the files, of another count: certain all the same.
 EDITION_IN_ORDER_SIGNALS = frozenset({"incomplete", "bonus_extras"})
 # The evidence classes short of certain that a decision keeps as its marker (0417), by tier.
-_CAUTIOUS_EVIDENCE = frozenset({"incomplete", "partial_copy", "bonus_extras", "lengths_proven", "renamed_track"})
+_CAUTIOUS_EVIDENCE = frozenset({"incomplete", "partial_copy", "bonus_extras", "lengths_proven", "renamed_track",
+                                "speed_shifted"})
 _OWNER_CHECK_EVIDENCE = frozenset({"artist_differs"})
 
 
@@ -913,13 +914,15 @@ def _title_and_artist_search(album: dict[str, object], local_name: str) -> tuple
     no usable artist (none, a placeholder or a display name such as "Various Artists"), the album folder's
     ("Artist - Year - Album", "Year - Album" under the artist's folder). A folder artist is only a search hint:
     a group decides only when its credit names it. None when nothing names an artist."""
+    def names_an_artist(name: str) -> bool:
+        return bool(name) and not is_placeholder("artist", name) and " ".join(name.casefold().split()) not in VA_NAMES
+
     title = str(album.get("title") or "").strip()
-    name = local_name.strip()
-    if name and not is_placeholder("artist", name) and " ".join(name.casefold().split()) not in VA_NAMES:
-        return title, name
+    if names_an_artist(local_name.strip()):
+        return title, local_name.strip()
     folder = next((track.get("folder") for track in album.get("tracks") or [] if track.get("folder")), None)
     hint = parse_album_folder(folder) if folder else {}
-    if not hint.get("artist_hint"):
+    if not names_an_artist(str(hint.get("artist_hint") or "")):
         return None
     return (hint.get("album") if not title or is_placeholder("album", title) else title) or title, hint["artist_hint"]
 
@@ -938,6 +941,7 @@ def _search_unmatched_titles(albums: list[dict[str, object]], results: list[dict
             continue
         decided, release = found
         if decided["diagnostic"] == "budget_exhausted":
+            results[index] = decided  # asked again on the next sync
             break
         if release and decided["state"] == "release":
             results[index] = decided
@@ -1107,6 +1111,10 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
     lengths_proven = not near and evidence.get("title") == "exact" and {"lengths_proven", "track_count"} <= signals
     certain = level == "strong" and (_CERTAIN_SIGNALS <= signals or signals & EDITION_IN_ORDER_SIGNALS
                                      or lengths_proven) and evidence.get("release_id")
+    if not certain and "reordered_tracks" in signals:
+        # Part of an edition in another order: at most a suggestion the user decides (0427), never a match.
+        return {**_unresolved(album, "tracks_differ"), "local_track_count": len(album.get("tracks") or []),
+                "suggestion": {"release_group_mbid": evidence["group"].get("id"), "title_agreement": evidence.get("title")}}
     if album.get("derived") or any(track.get("derived") for track in album.get("tracks") or []):
         # Read through placeholder tags filled from file names: this album's own release, never
         # evidence of who its local artist is.

@@ -92,9 +92,13 @@ def test_one_renamed_track_keeps_an_incomplete_copy_but_never_makes_a_partial_on
     seconds = [*SECONDS, 201, 233, 178, 144]
     most = _local(titles[:3] + ["Something Else Entirely"] + titles[4:8], seconds[:8])
     assert {"incomplete", "renamed_track"} <= _signals(most, titles, seconds)
-    # A few files of a longer edition show no match overall: each must be the same song.
+    # A few files of a longer edition never pair a renamed track: the other file is a local extra beside a
+    # part of the edition (three files at least), and two files alone decide nothing.
     few = _local([titles[0], "Track 05", titles[7], titles[8]], [seconds[0], seconds[4], seconds[7], seconds[8]])
-    assert "incomplete" not in _signals(few, titles, seconds)
+    assert {"incomplete", "partial_copy"} <= _signals(few, titles, seconds) and "renamed_track" not in _signals(
+        few, titles, seconds)
+    two = _local([titles[0], "Track 05", titles[7]], [seconds[0], seconds[4], seconds[7]])
+    assert "incomplete" not in _signals(two, titles, seconds)
 
 
 def test_a_renamed_track_needs_its_length_in_place_and_is_never_two_tracks():

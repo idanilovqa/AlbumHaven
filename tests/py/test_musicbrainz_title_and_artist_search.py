@@ -146,6 +146,9 @@ def test_an_album_whose_tags_name_no_artist_is_searched_by_its_folder_names():
 
 
 def test_a_folder_name_is_only_a_hint_the_credit_must_agree_with():
+    mirror = _GroupMirror()
+    album = _in_folder(_album(), "Various Artists - 2016 - Lantern Gate")
+    assert _decided(album, "", mirror)[0] == "unresolved" and mirror.group_queries == []
     mirror = _GroupMirror(group_credit="Orin Vale")
     album = _in_folder(_album(), "Lantern Collective - 2016 - Lantern Gate")
     assert _decided(album, "", mirror)[0] == "unresolved"

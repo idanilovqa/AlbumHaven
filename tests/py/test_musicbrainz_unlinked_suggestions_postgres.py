@@ -85,3 +85,26 @@ def test_an_unlinked_album_keeps_no_song_sets_of_a_release_it_was_only_suggested
     with isolatedPostgres._connect(setup_url) as connection:
         stored = album_leftovers(connection, library_id, ["rel-cedar", "rel-harbor"])
     assert "rel-cedar" not in stored
+
+
+def test_part_of_an_edition_in_another_order_is_stored_as_a_suggestion_and_cleared_once_decided(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+
+    def reordered(context):
+        result = _outcome(context)
+        for album in result["albums"]:
+            if album["local_title"] == "Amber Cedar":
+                album.update({"state": "unresolved", "release_group_mbid": None, "release_mbid": None,
+                              "signals": [], "diagnostic": "tracks_differ", "edition": None,
+                              "suggestion": {"release_group_mbid": GROUP, "title_agreement": "exact"}})
+        return result
+
+    _run(monkeypatch, repository, ids, reordered)
+    assert _decision(setup_url, "rel-cedar")[0] == "unresolved"
+    # The title agrees; no track is paired in order; the album compares one track.
+    assert _suggestions(setup_url, "rel-cedar") == [(1, GROUP, True, 0, 1)]
+
+    # Decided on a later look up: the suggestion ends.
+    _run(monkeypatch, repository, ids, _outcome, at=NOW + timedelta(days=1))
+    assert _decision(setup_url, "rel-cedar") == ("release", RELEASE, "automatic")
+    assert _suggestions(setup_url, "rel-cedar") == []

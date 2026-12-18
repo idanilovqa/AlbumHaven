@@ -20,3 +20,18 @@ def test_every_untitled_album_of_a_known_artist_gets_the_title_and_artist_search
     results = [identity._unresolved(album, "no_title_match") for album in albums]
     identity._search_unmatched_titles(albums, results, "Lantern Collective", mirror=None)
     assert searched == [album["title"] for album in albums]
+
+
+def test_an_album_the_budget_never_reached_is_asked_again(monkeypatch):
+    calls = []
+
+    def by_title_and_artist(album, local_name, mirror, related):
+        calls.append(album["title"])
+        return identity._unresolved(album, "budget_exhausted"), None
+
+    monkeypatch.setattr(identity, "_release_by_title_and_artist", by_title_and_artist)
+    albums = [{"id": number, "title": f"Vela {number}", "tracks": []} for number in range(1, 4)]
+    results = [identity._unresolved(album, "no_title_match") for album in albums]
+    assert identity._search_unmatched_titles(albums, results, "Lantern Collective", mirror=None) == {}
+    assert calls == ["Vela 1"]
+    assert [result["diagnostic"] for result in results] == ["budget_exhausted", "no_title_match", "no_title_match"]

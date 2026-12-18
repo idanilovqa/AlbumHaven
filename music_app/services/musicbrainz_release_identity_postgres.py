@@ -313,7 +313,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 _store_group_editions(connection, editions, observed)
                 # An album the user unlinked is never matched automatically: what the look up found is
                 # its suggestion, and it keeps no decision, song sets or proposals of that release.
-                albums = _store_unlinked_suggestions(connection, albums, observed)
+                albums = _store_suggestions(connection, albums, observed)
                 row = connection.execute(_REPLACE_ALBUMS, {
                     "job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
                     "job_kind": JOB_KIND, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION,
@@ -1249,29 +1249,35 @@ def _decided_differently_now(row: Mapping[str, object]) -> bool:
     return row.get("release_status") == "Pseudo-Release" or not has_non_latin_letters(*remote)
 
 
-def _store_unlinked_suggestions(connection, albums: list[dict[str, object]],
-                                observed: datetime) -> list[dict[str, object]]:
-    """Each album outcome of an album the user unlinked (0271's unlinks) replaces that album's suggestions
-    (0427) with the release group it found, if any; the other outcomes are returned to be stored."""
-    album_ids = sorted({int(album["local_album_id"]) for album in albums if album.get("local_album_id")})
+def _store_suggestions(connection, albums: list[dict[str, object]], observed: datetime) -> list[dict[str, object]]:
+    """Each looked-up album's suggestion (0427, read by MusicBrainz Info) is replaced: the release group found
+    for an album the user unlinked (0271's unlinks), which is never decided, or the group an outcome only
+    suggests (part of an edition in another order); none for any other. An album not asked yet keeps its
+    suggestion. Returns the outcomes to store, without the unlinked albums'."""
+    album_ids = sorted({int(album["local_album_id"]) for album in albums
+                        if album.get("local_album_id") and album.get("diagnostic") != "budget_exhausted"})
     if not album_ids:
         return albums
-    unlinked = {int(row["id"]): row for row in map(_row_mapping, connection.execute(
-        _UNLINKED_ALBUMS, {"album_ids": album_ids}).fetchall())}
-    if not unlinked:
-        return albums
+    rows = {int(row["id"]): row for row in map(_row_mapping, connection.execute(
+        _LOOKED_UP_ALBUMS, {"album_ids": album_ids}).fetchall())}
+    unlinked = {album_id for album_id, row in rows.items() if row["unlinked"]}
     suggested = []
     for album in albums:
-        row = unlinked.get(int(album.get("local_album_id") or 0))
-        if row is None or not album.get("release_group_mbid") or album.get("state") not in {"release", "release_group"}:
+        row = rows.get(int(album.get("local_album_id") or 0))
+        if row is None:
+            continue
+        if row["unlinked"] and album.get("state") in {"release", "release_group"}:
+            group, agreement = album.get("release_group_mbid"), album.get("title_agreement")
+        else:
+            group, agreement = (album.get("suggestion") or {}).get("release_group_mbid"), \
+                (album.get("suggestion") or {}).get("title_agreement")
+        if not group:
             continue
         tracks_agree = len((album.get("edition") or {}).get("track_pairing") or [])
-        suggested.append({"library_id": row["library_id"], "album_key": row["album_key"],
-                          "release_group_mbid": album["release_group_mbid"],
-                          "title_agrees": album.get("title_agreement") in {"exact", "fuzzy"},
-                          "tracks_agree": tracks_agree,
+        suggested.append({"library_id": row["library_id"], "album_key": row["album_key"], "release_group_mbid": group,
+                          "title_agrees": agreement in {"exact", "fuzzy"}, "tracks_agree": tracks_agree,
                           "track_count": max(int(album.get("local_track_count") or 0), tracks_agree)})
-    connection.execute(_CLEAR_SUGGESTIONS, {"album_ids": sorted(unlinked)})
+    connection.execute(_CLEAR_SUGGESTIONS, {"album_ids": album_ids})
     if suggested:
         connection.execute(_INSERT_SUGGESTIONS, {"rows": json.dumps(suggested), "observed_at": observed,
                                                  "matcher_version": RELEASE_MATCHER_VERSION})
@@ -1317,10 +1323,10 @@ _FILE_SPLIT_ALBUMS_BY_RELEASE = """
     where suggestions.library_id = filed.library_id and suggestions.album_key = filed.album_key
 """
 
-_UNLINKED_ALBUMS = """
-    select albums.id, albums.library_id, albums.album_key
+_LOOKED_UP_ALBUMS = """
+    select albums.id, albums.library_id, albums.album_key, unlinks.album_key is not null as unlinked
     from library.local_albums albums
-    join library.local_album_release_unlinks unlinks
+    left join library.local_album_release_unlinks unlinks
       on unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key
     where albums.id = any(%(album_ids)s::bigint[])
 """

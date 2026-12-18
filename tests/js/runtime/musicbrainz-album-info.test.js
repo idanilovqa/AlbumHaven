@@ -158,3 +158,47 @@ test('save sends the album, its revision and the typed reference, and a stale al
   assert.equal(await cleared.context.saveMusicBrainzAlbumInfo('k1', 'r1', { clear: true }), 'saved');
   assert.deepEqual(cleared.requests.at(-1)[2], { album_key: 'k1', revision: 'r1', clear: true });
 });
+
+// Bounded interaction: a keystroke in the field updates only the modal's own nodes and keeps one pending
+// verify, however many artists the last verified release credited.
+test('bounded: a keystroke in MusicBrainz Info costs the same for one credited artist or many', async () => {
+  const { measureScalePair, createInteractionCounter } = require('../helpers/bounded-interaction-counter.js');
+  const { context } = loadContext();
+  const keystroke = async (credits) => {
+    const counter = createInteractionCounter();
+    const handlers = {};
+    const node = (extra = {}) => ({
+      textContent: '', classList: { toggle: () => {} }, ...extra,
+      set innerHTML(html) { counter.count('domMutations'); counter.count('markupBytes', html.length); },
+    });
+    const input = { value: '' };
+    const nodes = { '[data-musicbrainz-info-reference]': input, '[data-musicbrainz-info-helper]': node(),
+      '[data-musicbrainz-info-result]': node(), '[data-musicbrainz-info-action]': node() };
+    const content = {
+      querySelector: (selector) => { counter.count('domQueries'); return nodes[selector]; },
+      addEventListener: (name, handler) => { counter.count('listeners'); handlers[name] = handler; },
+    };
+    context.setTimeout = () => { counter.count('timers'); return 1; };
+    context.clearTimeout = () => {};
+    const dialog = { setSubmitEnabled: () => counter.count('outputEmissions') };
+    context.wireMusicBrainzAlbumInfo(content, dialog, info({ identity: IDENTITY, release: RELEASE_ROW }), 'k1');
+    // The field last showed a verified release crediting `credits` artists.
+    const verified = { status: 'ok', entity: 'release', title: 'Harbour Lights', year: 1998, release_group_mbid: GROUP,
+      release_mbid: GROUP, tracklist: { local_count: 8, remote_count: 8, agrees: true },
+      artist_line: { case: 'belongs', previous: null },
+      credits: Array.from({ length: credits }, (_value, index) => ({
+        name: `Band ${index}`, artist_mbid: BAND, artist_name: `Band ${index}`, join_phrase: ' & ' })) };
+    context.buildMusicBrainzInfoVerifiedHtml(verified);
+    input.value = RELEASE;
+    return counter.measure(() => handlers.input({ target: input }));
+  };
+  const { small, large } = await measureScalePair({
+    id: 'js:runtime/musicbrainz-album-info.js#wireMusicBrainzAlbumInfo',
+    small: 1,
+    large: 50,
+    run: keystroke,
+    budgets: { domMutations: 2, domQueries: 0, timers: 1, requests: 0, outputEmissions: 1, markupBytes: 4000 },
+    growth: { metric: 'markupBytes', largeMinusSmallMax: 0 },
+  });
+  assert.deepEqual(large, small);
+});

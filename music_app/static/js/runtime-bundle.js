@@ -56630,7 +56630,6 @@ function handleMusicBrainzLookupEvent(event) {
 // MusicBrainz Info (album menu): one album's MusicBrainz release group or release, verified as it is typed
 // and saved only on Save. Built from the shared form dialog (a bottom sheet on phones), section heading,
 // OnPageAlert, the MusicBrainz manual field, the identity table and ExternalServiceLink.
-const MUSICBRAINZ_INFO_PATH = '/api/musicbrainz/albums/identity';
 const MUSICBRAINZ_INFO_VERIFY_DELAY_MS = 350;
 const MUSICBRAINZ_INFO_HINT = 'Paste a MusicBrainz release group or release page URL or MBID.';
 
@@ -56745,17 +56744,25 @@ function buildMusicBrainzAlbumInfoHtml(info, value = null) {
   </div>`;
 }
 
-async function musicBrainzInfoRequest(method, body) {
-  const response = await fetch(method === 'POST' ? `${MUSICBRAINZ_INFO_PATH}/verify` : MUSICBRAINZ_INFO_PATH, {
-    method, headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) });
+function musicBrainzInfoJson(method, body) {
+  return { method, headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) };
+}
+
+async function readMusicBrainzInfoAnswer(response) {
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(payload?.detail || 'MusicBrainz Info is unavailable. Try again shortly.');
   return payload;
 }
 
+async function verifyMusicBrainzAlbumInfo(albumKey, reference) {
+  return readMusicBrainzInfoAnswer(await fetch('/api/musicbrainz/albums/identity/verify',
+    musicBrainzInfoJson('POST', { album_key: albumKey, reference })));
+}
+
 // change: { reference } or { clear: true }. Resolves to the server's status; a refusal rejects with its reason.
 async function saveMusicBrainzAlbumInfo(albumKey, revision, change) {
-  return (await musicBrainzInfoRequest('PUT', { album_key: albumKey, revision, ...change })).status;
+  return (await readMusicBrainzInfoAnswer(await fetch('/api/musicbrainz/albums/identity',
+    musicBrainzInfoJson('PUT', { album_key: albumKey, revision, ...change })))).status;
 }
 
 const MUSICBRAINZ_INFO_REFUSALS = {
@@ -56789,7 +56796,7 @@ function wireMusicBrainzAlbumInfo(content, dialog, info, albumKey) {
   const verify = async (value) => {
     view.verifying = true; view.verified = null; settle();
     let answer;
-    try { answer = await musicBrainzInfoRequest('POST', { album_key: albumKey, reference: value }); }
+    try { answer = await verifyMusicBrainzAlbumInfo(albumKey, value); }
     catch { answer = { status: 'unavailable' }; }
     // An answer for a value no longer in the field is dropped.
     if (input.value.trim() !== value) return;
@@ -56829,7 +56836,7 @@ function wireMusicBrainzAlbumInfo(content, dialog, info, albumKey) {
 async function openMusicBrainzAlbumInfo(albumKey) {
   let info;
   try {
-    const response = await fetch(`${MUSICBRAINZ_INFO_PATH}?album_key=${encodeURIComponent(albumKey)}`,
+    const response = await fetch(`/api/musicbrainz/albums/identity?album_key=${encodeURIComponent(albumKey)}`,
       { headers: { Accept: 'application/json' } });
     if (!response.ok) throw new Error();
     info = await response.json();

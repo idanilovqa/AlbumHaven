@@ -6332,6 +6332,125 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/musicbrainz-album-info.js#changeValue",
+      "action": "MusicBrainz Info: one pending verify per typed value, replaced on each keystroke",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-album-info.js#changeValue:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-album-info.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/musicbrainz-album-info.js#openMusicBrainzAlbumInfo",
+      "action": "MusicBrainz Info: read one album's stored identity on open",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-album-info.js#openMusicBrainzAlbumInfo:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-album-info.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/albums/identity"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/musicbrainz-album-info.js#saveMusicBrainzAlbumInfo",
+      "action": "MusicBrainz Info: save or clear one album",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-album-info.js#saveMusicBrainzAlbumInfo:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-album-info.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/albums/identity"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/musicbrainz-album-info.js#verifyMusicBrainzAlbumInfo",
+      "action": "MusicBrainz Info: verify one typed reference",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-album-info.js#verifyMusicBrainzAlbumInfo:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-album-info.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/albums/identity/verify"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/musicbrainz-album-info.js#wireMusicBrainzAlbumInfo",
+      "action": "MusicBrainz Info: the field, a candidate choice and an external link update only the modal's own nodes",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-album-info.js#wireMusicBrainzAlbumInfo:event:change",
+        "js:music_app/static/js/runtime/musicbrainz-album-info.js#wireMusicBrainzAlbumInfo:event:click",
+        "js:music_app/static/js/runtime/musicbrainz-album-info.js#wireMusicBrainzAlbumInfo:event:input"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-album-info.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 50
+      },
+      "budgets": {
+        "domMutations": 2,
+        "domQueries": 0,
+        "timers": 1,
+        "requests": 0,
+        "outputEmissions": 1,
+        "markupBytes": 4000
+      },
+      "growth": {
+        "metric": "markupBytes",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-album-info.test.js",
+      "testIdentity": "bounded: a keystroke in MusicBrainz Info costs the same for one credited artist or many",
+      "performanceTargets": [],
+      "rollback": "Test-only contract; MusicBrainz Info is unchanged. Reverting removes the test and returns this entry to unproven hazards, which the guard rejects."
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#decideEditsQueueRows",
       "action": "readEditsQueueJson/sendEditsQueueChange requests installed by decideEditsQueueRows",
       "entrypoints": [

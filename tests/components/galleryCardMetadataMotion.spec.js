@@ -64,3 +64,45 @@ for (const width of [320, 390]) {
     await expect(card.locator('.album-length')).toHaveText('1h 17m');
   });
 }
+
+test('a phone card title cut at two lines breaks inside words to fill both lines; a title that fits keeps its words', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 760 });
+  await page.setContent('<!doctype html><html><body><main class="fixture"></main></body></html>');
+  for (const file of ['runtime/base-layout.css', 'runtime/running-line.css', 'runtime/non-album-and-player.css', 'gallery-main.css', 'mobile-layout.css']) {
+    await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css', file) });
+  }
+  await page.addStyleTag({ content: '.fixture { margin: 16px; display: grid; grid-template-columns: repeat(3, 110px); gap: 12px; }' });
+  for (const file of ['markup-format-helpers.js', 'gallery-main-components.js', 'running-line.js', 'compact-player-helpers.js', 'mobile-navigation.js', 'gallery-card-component.js']) {
+    await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', file) });
+  }
+  const titles = ['Kumo no Mukou, Yakusoku no Basho', 'Byousoku 5 Centimeter', 'Kiss'];
+  await page.evaluate((names) => {
+    const root = document.querySelector('.fixture');
+    root.innerHTML = names.map((title, index) => buildGalleryCardHtml({
+      identity: `clamp-${index}`, albumKey: `clamp-${index}`, displayMode: 'cards',
+      title, artist: 'Tenmon', year: '2004', trackCount: 9, lengthDisplay: '41m 12s',
+    })).join('');
+    syncGalleryCardMetadataMotion(root);
+  }, titles);
+  const lines = (index) => page.locator('.fixture .album-card').nth(index).locator('.album-title-button').evaluate((button) => {
+    const text = button.querySelector('[data-gallery-metadata-text]');
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const rows = [];
+    for (const rect of range.getClientRects()) {
+      const row = rows.find((item) => Math.abs(item.top - rect.top) < 2);
+      if (row) row.right = Math.max(row.right, rect.right); else rows.push({ top: rect.top, left: rect.left, right: rect.right });
+    }
+    return { width: button.clientWidth, rows: rows.map((row) => row.right - row.left), clamped: button.classList.contains('gallery-card__title--clamped') };
+  });
+  await expect.poll(async () => (await lines(0)).clamped).toBe(true);
+  const cut = await lines(0);
+  // Both visible lines are filled: no line ends early to keep a word whole.
+  expect(cut.rows[0]).toBeGreaterThan(cut.width * 0.85);
+  expect(cut.rows[1]).toBeGreaterThan(cut.width * 0.85);
+  const fits = await lines(1);
+  expect(fits.clamped).toBe(false);
+  await expect(page.locator('.fixture .album-card').nth(1).locator('.album-title-button')).toHaveCSS('word-break', 'break-word');
+  expect(fits.rows.length).toBe(2);
+  expect((await lines(2)).clamped).toBe(false);
+});

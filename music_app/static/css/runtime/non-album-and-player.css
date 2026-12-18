@@ -289,6 +289,9 @@ word-break: break-word;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
+/* Set by syncGalleryCardMetadataMotion on a phone: a title cut at two lines fills both instead of ending early. */
+.album-card[data-gallery-display="cards"] .album-title-button.gallery-card__title--clamped,
+.album-card[data-gallery-display="cards"] .album-title-button.gallery-card__title--clamped [data-gallery-metadata-text] { word-break: break-all; }
 .album-meta-row {
 display: grid;
 grid-template-columns: minmax(0, 1fr) auto;

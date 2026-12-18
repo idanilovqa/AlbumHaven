@@ -1,5 +1,5 @@
 """PostgreSQL side of MusicBrainz Info: one album's stored identity, read without a provider, and the
-owner's release choice or clear, written in one transaction.
+a user's release choice or clear, written in one transaction.
 
 A save writes only that album's release decision and artist identity (both manual, with who and when),
 the catalogue rows they name, and an audit row. The album's journal marks follow from the identity
@@ -334,7 +334,7 @@ _UPSERT_IDENTITY_SQL = """
       library_id, album_key, artist_mbid, decision_source, evidence, tag_differs, matcher_version,
       decided_by_account_id, decided_at, created_at, updated_at)
     values (%(library_id)s, %(album_key)s, %(artist_mbid)s::uuid, 'manual',
-            jsonb_build_object('method', 'owner_release'), %(tag_differs)s, %(matcher_version)s,
+            jsonb_build_object('method', 'manual_release'), %(tag_differs)s, %(matcher_version)s,
             %(actor_account_id)s, %(observed_at)s, %(observed_at)s, %(observed_at)s)
     on conflict (library_id, album_key) do update
     set artist_mbid = excluded.artist_mbid, decision_source = 'manual', evidence = excluded.evidence,

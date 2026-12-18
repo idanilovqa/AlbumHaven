@@ -35,7 +35,7 @@ def album(monkeypatch):
                 " track_number, duration_seconds, metadata) values (%s, %s, %s, %s, %s, %s, %s, %s, '{}'::jsonb)",
                 (library_id, album_id, artist_id, f"info-{track['track_number']}", track["title"],
                  track["disc_number"], track["track_number"], track["duration_seconds"]))
-        owner = connection.execute(
+        account = connection.execute(
             "select account_id from app.bootstrap_owners where owner_key = 'local-bootstrap-owner'").fetchone()["account_id"]
     repository = MusicBrainzAlbumInfoPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=lambda _url: isolatedPostgres._connect(runtime_url))
@@ -45,12 +45,12 @@ def album(monkeypatch):
             return connection.execute(sql).fetchall()
 
     def save(verified, *, revision=None, at=NOW, actor=None):
-        info = repository.read(album_key="info-album", actor_account_id=owner)
-        return repository.save(album_key="info-album", actor_account_id=actor or owner,
+        info = repository.read(album_key="info-album", actor_account_id=account)
+        return repository.save(album_key="info-album", actor_account_id=actor or account,
                                revision=revision or info["revision"], verified=verified, artist=ARTIST,
                                observed_at=at, request_ref="test")
 
-    return {"repository": repository, "owner": owner, "rows": rows, "save": save}
+    return {"repository": repository, "account": account, "rows": rows, "save": save}
 
 
 def _verified(client=None):
@@ -60,7 +60,7 @@ def _verified(client=None):
 
 
 def test_opening_reads_the_album_and_writes_nothing(album):
-    info = album["repository"].read(album_key="info-album", actor_account_id=album["owner"])
+    info = album["repository"].read(album_key="info-album", actor_account_id=album["account"])
 
     assert info["album"]["title"] == "Harbour Lights"
     assert (info["identity"], info["release"], info["suggestions"]) == (None, None, [])
@@ -75,19 +75,19 @@ def test_saving_a_release_decides_that_album_manually_with_who_and_when(album):
         "select state, release_group_mbid::text, release_mbid::text, decision_source, decided_by_account_id,"
         " match_quality from library.local_album_musicbrainz_releases")
     assert (release["state"], release["release_group_mbid"], release["release_mbid"]) == ("release", GROUP, RELEASE)
-    assert (release["decision_source"], release["decided_by_account_id"]) == ("manual", album["owner"])
+    assert (release["decision_source"], release["decided_by_account_id"]) == ("manual", album["account"])
     assert release["match_quality"] == "order_exact"
     (identity,) = album["rows"]("select artist_mbid::text, decision_source, decided_at"
                                 " from library.local_album_artist_identities")
     assert (identity["artist_mbid"], identity["decision_source"], identity["decided_at"]) == (BAND, "manual", NOW)
     (credit,) = album["rows"]("select artist_credit from integration.musicbrainz_release_groups")
     assert credit["artist_credit"][0]["artist_mbid"] == BAND
-    info = album["repository"].read(album_key="info-album", actor_account_id=album["owner"])
+    info = album["repository"].read(album_key="info-album", actor_account_id=album["account"])
     assert info["identity"]["name"] == "Harbourline" and info["release"]["decision_source"] == "manual"
 
 
 def test_a_repeat_writes_nothing_and_a_stale_revision_is_refused(album):
-    stale = album["repository"].read(album_key="info-album", actor_account_id=album["owner"])["revision"]
+    stale = album["repository"].read(album_key="info-album", actor_account_id=album["account"])["revision"]
     assert album["save"](_verified()) == "saved"
     assert album["save"](_verified(), revision=stale, at=NOW + timedelta(hours=1)) == "unchanged"
     assert len(album["rows"]("select 1 from app.security_audit_events"

@@ -974,9 +974,9 @@ test('Album Details names each credited artist as a link to its gallery, on desk
   const strip = (html) => html.replace(/<span class="ui-button__content">([^<]*)<\/span>/g, '$1');
   for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
     const html = strip(context.buildAlbumDetailsHeaderHtml({ layout, artist: 'Harbor Lights & Quay Choir', artistCredit: credit, album: 'Night', year: '2001' }));
-    assert.match(html, /<button[^>]*ui-text-link[^>]*data-open-artist="Harbor Lights"[^>]*>Harbor Lights<\/button> &amp; Quay Choir/, layout);
+    assert.match(html, /<button[^>]*ui-text-link[^>]*data-open-artist="Harbor Lights"[^>]*>Harbor Lights<\/button> &amp; <span title="Not in your library">Quay Choir<\/span>/, layout);
   }
   const phone = strip(context.buildAlbumDetailsHeaderHtml({ variant: 'copy', title: 'Night', eyebrow: 'Harbor Lights & Quay Choir • 2001',
     artist: 'Harbor Lights & Quay Choir', artistCredit: credit }));
-  assert.match(phone, /album-details-header__eyebrow"><button[^>]*data-open-artist="Harbor Lights"[^>]*>Harbor Lights<\/button> &amp; Quay Choir • 2001</);
+  assert.match(phone, /album-details-header__eyebrow"><button[^>]*data-open-artist="Harbor Lights"[^>]*>Harbor Lights<\/button> &amp; <span title="Not in your library">Quay Choir<\/span> • 2001</);
 });

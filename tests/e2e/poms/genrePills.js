@@ -1,0 +1,72 @@
+/** Genre pill lists on gallery cards and in Album Details (owner, 2026-12-15), read as drawn. */
+export class GenrePills {
+  constructor(page) {
+    this.page = page;
+    this.cards = page.locator('#artist-groups .album-card');
+    this.albumDetailsHeaderGenres = page.locator('#track-modal .album-details-header__genres');
+    this.albumDetailsCoverGenres = page.locator('#track-modal [data-album-details-genres]');
+    this.mobilePageSummary = page.locator('#mobile-page-summary');
+  }
+
+  card(title) {
+    return this.cards.filter({ has: this.page.locator('.album-title-button').getByText(title, { exact: true }) }).first();
+  }
+
+  // The scope's pill list: the scope itself (the Album Details header list) or the one inside it.
+  list(scope) {
+    return scope.locator('xpath=self::*[@data-metadata-pill-list] | .//*[@data-metadata-pill-list]').first();
+  }
+
+  more(scope) {
+    return this.list(scope).locator(':scope > [data-metadata-pill-more]');
+  }
+
+  popover(scope) {
+    return this.list(scope).locator(':scope > .ui-metadata-pill-popover');
+  }
+
+  // The pills a list shows on its line, the "…" pill's state, and the names its popover holds when open.
+  async readList(scope) {
+    // parity-check: allow-read-only-measurement-evaluate -- read the drawn pills of one genre list
+    return this.list(scope).evaluate((list) => {
+      const shown = (element) => !element.hidden && element.getBoundingClientRect().width > 0;
+      const pills = [...list.querySelectorAll(':scope > .ui-metadata-pill:not([data-metadata-pill-more])')].filter(shown);
+      const more = list.querySelector(':scope > [data-metadata-pill-more]');
+      const popover = list.querySelector(':scope > .ui-metadata-pill-popover');
+      const box = (element) => {
+        const rect = element.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, height: rect.height };
+      };
+      return {
+        pills: pills.map((pill) => pill.textContent.trim()),
+        tops: pills.map((pill) => Math.round(pill.getBoundingClientRect().top)),
+        compact: pills.every((pill) => pill.classList.contains('ui-metadata-pill--compact')),
+        more: more && shown(more) ? more.textContent.trim() : null,
+        popover: popover ? [...popover.querySelectorAll('.ui-metadata-pill')].map((pill) => pill.textContent.trim()) : null,
+        popoverBox: popover ? box(popover) : null,
+        box: box(list),
+      };
+    });
+  }
+
+  // A card's box, its text block's box, its genre row's box, its first shown pill's box and the boxes of the track
+  // count and the length.
+  async readCardLayout(card) {
+    // parity-check: allow-read-only-measurement-evaluate -- read one card's genre row geometry
+    return card.evaluate((element) => {
+      const box = (node) => {
+        if (!node) return null;
+        const rect = node.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, height: rect.height };
+      };
+      return {
+        card: box(element),
+        info: box(element.querySelector('.gallery-card-info')),
+        genre: box(element.querySelector('.gallery-card__genre')),
+        pill: box(element.querySelector('.gallery-card__genre [data-metadata-pill-list] > .ui-metadata-pill:not([hidden])')),
+        tracks: box(element.querySelector('.track-count')),
+        length: box(element.querySelector('.album-length')),
+      };
+    });
+  }
+}

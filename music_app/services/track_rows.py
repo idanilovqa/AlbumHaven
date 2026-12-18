@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from music_app.services.artist_credits import track_artist_credit_members
 from music_app.services.opinion_read_seams import (
@@ -123,12 +123,14 @@ def _stable_unique_artist_credits(values: Iterable[object]) -> list[str]:
     return credits
 
 
-def _format_secondary_artist_credit(
+def _secondary_artist_credit_parts(
     values: Iterable[object],
     *,
     featured_artist_keys: set[str] | None = None,
     parse_leading_feat: bool = False,
-) -> str | None:
+) -> list[dict[str, str]]:
+    """A track's credit line as parts (owner, 2026-12-14): each name with the text before ("feat. ") and after it,
+    so Album Details can link each name. Ordinary credits first, then the featured ones under one "feat." marker."""
     credits: dict[str, tuple[str, bool]] = {}
     featured_keys = featured_artist_keys or set()
     for value in values:
@@ -151,13 +153,20 @@ def _format_secondary_artist_credit(
 
     ordinary = [credit for credit, featured in credits.values() if not featured]
     featured = [credit for credit, is_featured in credits.values() if is_featured]
-    segments = [*ordinary]
-    if featured:
-        segments.append(f"feat. {', '.join(featured)}")
-    return " / ".join(segments) or None
+    parts = [{"name": credit, "join": " / "} for credit in ordinary]
+    parts += [{**({"lead": "feat. "} if index == 0 else {}), "name": credit, "join": ", "}
+              for index, credit in enumerate(featured)]
+    if parts:
+        parts[-1]["join"] = ""
+    return parts
 
 
-def _track_row_display_values(track: object, *, album: object = None) -> tuple[object, str | None]:
+def secondary_credit_text(parts: Iterable[Mapping[str, str]]) -> str | None:
+    """The credit line its parts read as."""
+    return "".join(f"{part.get('lead', '')}{part['name']}{part['join']}" for part in parts) or None
+
+
+def _track_row_display_values(track: object, *, album: object = None) -> tuple[object, list[dict[str, str]]]:
     raw_title = _field(track, "title", None)
     track_artist = str(_field(track, "artist", "") or "").strip()
     album_artist = str(
@@ -280,11 +289,11 @@ def _track_row_display_values(track: object, *, album: object = None) -> tuple[o
         str(_field(track, "secondary_credit", "") or "").strip().split()
     )
     if persisted_secondary_credit:
-        return display_title, _format_secondary_artist_credit(
+        return display_title, _secondary_artist_credit_parts(
             _stable_artist_credit_members(persisted_secondary_credit),
             parse_leading_feat=True,
         )
-    return display_title, _format_secondary_artist_credit(
+    return display_title, _secondary_artist_credit_parts(
         secondary_artists,
         featured_artist_keys=featured_artist_keys,
     )
@@ -308,8 +317,8 @@ def build_track_title_display_payload() -> dict[str, object]:
 
 
 def track_secondary_artist(track: object, *, album: object = None) -> str | None:
-    _display_title, secondary_artist = _track_row_display_values(track, album=album)
-    return secondary_artist
+    _display_title, secondary_credit = _track_row_display_values(track, album=album)
+    return secondary_credit_text(secondary_credit)
 
 
 def build_track_row_payload(
@@ -323,7 +332,7 @@ def build_track_row_payload(
 ) -> dict[str, object]:
     track_path = str(_field(track, "path", "") or "")
     duration_seconds = safe_int(_field(track, "duration_seconds", None)) or 0
-    display_title, secondary_artist = _track_row_display_values(track, album=album)
+    display_title, secondary_credit = _track_row_display_values(track, album=album)
     if callable(track_preference_resolver):
         resolved_track_preference = track_preference_resolver(track)
     else:
@@ -351,7 +360,8 @@ def build_track_row_payload(
         "total_discs": safe_int(_field(track, "total_discs", None)),
         "disc_subtitle": _field(track, "disc_subtitle", None),
         "title": display_title,
-        "secondary_artist": secondary_artist,
+        "secondary_artist": secondary_credit_text(secondary_credit),
+        "secondary_credit": secondary_credit or None,
         "title_display": build_track_title_display_payload(),
         "duration_seconds": duration_seconds,
         "duration_display": format_duration(duration_seconds),

@@ -195,6 +195,35 @@ def test_gallery_cards_carry_every_release_group_genre_in_stored_order(monkeypat
     assert shown == {"cedar": [genre["name"] for genre in genres[:20]], "harbor": None}
 
 
+# Owner, 2026-12-15: a release group's other tags count as genres only where a stored, reviewed class says so (0412);
+# moods and junk tags never show. They follow its genres, by votes, under the genre they name, each name once.
+def test_gallery_cards_add_the_tags_classed_as_genres_after_the_release_groups_genres(monkeypatch):
+    from music_app.services.library_browse_postgres import _album_genre_sql
+
+    setup_url, repository, _ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: _outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    repository.enqueue(reason="test", observed_at=NOW)
+    while processor.process_next(worker_id="w").get("processed", True):
+        pass
+    tags = [{"name": "jazz", "count": 5}, {"name": "introspective", "count": 4}, {"name": "Fusion", "count": 2},
+            {"name": "prog", "count": 3}, {"name": "seen live", "count": 3}, {"name": "unheard of", "count": 6}]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update integration.musicbrainz_release_groups set genres = %s::jsonb, tags = %s::jsonb",
+                           (__import__("json").dumps([{"name": "jazz", "count": 5}]), __import__("json").dumps(tags)))
+        for tag, kind, genre in [("fusion", "genre", None), ("prog", "genre", "progressive rock"),
+                                 ("introspective", "mood", None), ("seen live", "junk", None)]:
+            connection.execute(
+                """insert into integration.musicbrainz_tag_classes (tag_normalized, computed_class, reviewed_class,
+                     reviewed_genre_name, classified_at) values (%s, 'unclassified', %s, %s, now())
+                   on conflict (tag_normalized) do update set reviewed_class = excluded.reviewed_class,
+                     reviewed_genre_name = excluded.reviewed_genre_name""", (tag, kind, genre))
+        shown = connection.execute(f"select {_album_genre_sql('%s::bigint')}", (albums["cedar"],)).fetchone()["album_genres"]
+    # "unheard of" was never reviewed: an unclassified tag is not shown.
+    assert shown == ["jazz", "progressive rock", "Fusion"]
+
+
 def test_a_version_scoped_to_uncertain_decisions_re_checks_only_them_unless_forced(monkeypatch):
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     from music_app.services import musicbrainz_release_identity_postgres as stored

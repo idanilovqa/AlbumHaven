@@ -60,6 +60,8 @@ def _resolve(local_titles=LOCAL_TITLES, local_seconds=SECONDS, releases=None):
             return release(parsed.path.rsplit("/", 1)[-1]), OK
         if parsed.path.endswith("/release/") or parsed.path.endswith("/recording/"):
             return {"count": 0, "releases": [], "recordings": []}, OK
+        if parsed.path.endswith("/release-group/"):
+            return {"release-groups": []}, OK
         raise AssertionError(f"unexpected request {url}")
 
     album = {"id": 41, "title": "Lantern Vale", "year": 2004,

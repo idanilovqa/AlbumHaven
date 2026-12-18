@@ -108,11 +108,18 @@ from music_app.services.tracklist_sections import (
 # reissue's; every edition of each same-titled group compared is searched, the album's own among
 # them when another group ranked higher; and a standalone release fitting only by its lengths
 # leaves a disc whose titles agree as well.
+# 11: an edition whose tracks pair in order with one file per disc and track place decides however
+# many more files share those places (their extras); in an edition with extras or a part of one, one
+# track titled otherwise whose length fits its place pairs beside at least three title-paired tracks
+# (its title is then a correction, "renamed_track"); albums the release searches leave without the
+# artist's release are searched in the release-group index by title and artist name, a group
+# deciding only through its tracks; and a credit leading with the artist's name or led by it is the
+# same act, deciding as the artist's own does, flagged as credited elsewhere; never Various Artists.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
 # "uncertain" every one except a release whose tracks pair in the release's order. A decision of
 # a version before the last "all" one is always re-checked.
-RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain"}
+RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain", 11: "uncertain"}
 RELEASE_MATCHER_VERSION = max(RELEASE_MATCHER_SCOPES)
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
@@ -123,7 +130,7 @@ _CERTAIN_SIGNALS = frozenset({"track_list", "track_count"})
 # An edition whose tracks pair in order with the files, of another count: certain all the same.
 EDITION_IN_ORDER_SIGNALS = frozenset({"incomplete", "bonus_extras"})
 # The evidence classes short of certain that a decision keeps as its marker (0417), by tier.
-_CAUTIOUS_EVIDENCE = frozenset({"incomplete", "partial_copy", "bonus_extras", "lengths_proven"})
+_CAUTIOUS_EVIDENCE = frozenset({"incomplete", "partial_copy", "bonus_extras", "lengths_proven", "renamed_track"})
 _OWNER_CHECK_EVIDENCE = frozenset({"artist_differs"})
 
 
@@ -316,13 +323,14 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
     releases: dict[str, dict[str, object]] = {}
     # An album none of the artist's own releases has may be credited to its ensemble ("Ada North
     # Quartet"): searched by its title as an artist without an identity is, a few albums a job.
-    # Another artist's release never decides an album of an artist MusicBrainz knows, but for one
-    # whose name holds the local name whole, on every kind of track evidence (_match_by_track_titles).
+    # Another artist's release never decides an album of an artist MusicBrainz knows, but for the
+    # same act's: a name leading with the local one or led by it, flagged as credited elsewhere.
     unresolved = [index for index, result in enumerate(results)
                   if result["state"] == "unresolved" and result["diagnostic"] in {"no_title_match", "tracks_differ"}]
     for index in unresolved[:_MAX_CREDIT_SEARCH_ALBUMS]:
         found, release = _credited_release(albums[index], local_name, mirror)
-        if release and found["state"] == "release" and "artist_differs" not in found["signals"]:
+        if release and found["state"] == "release" and ("artist_differs" not in found["signals"]
+                                                         or _contained_names_artist(local_name, release.get("artist_credit") or [])):
             results[index] = found
             releases[release["id"]] = release
     for index, (album, result) in enumerate(zip(albums, results)):
@@ -737,11 +745,13 @@ def _resolve_by_credit(albums: list[dict[str, object]], local_name: str, mirror:
 def _credited_release(album: dict[str, object], local_name: str, mirror: _Mirror,
                       related: dict[str, bool] | None = None) -> tuple[dict[str, object], dict[str, object] | None]:
     """A release counts as this artist's only when its credit names the artist, by name, alias,
-    family name or as one participant of a local collaboration. MusicBrainz's credit-name search
-    also finds unrelated artists, whose release needs every song and length, and more than one
-    song, to decide (``artist_differs``)."""
+    family name or as one participant of a local collaboration, or the same act's (a name leading with
+    the artist's or led by it, flagged ``artist_differs``). Without such a release, the release-group
+    index is searched by title and artist name. MusicBrainz's credit-name search also finds unrelated
+    artists, whose release needs every song and length, and more than one song, to decide
+    (``artist_differs``)."""
     related = {} if related is None else related
-    hits, others = [], []
+    hits, others, elsewhere = [], [], set()
     # A display name ("Various Artists") is printed on every compilation: it names no artist.
     display_name = " ".join(local_name.casefold().split()) in VA_NAMES
     for credit_name, phrase, fuzzy in _CREDIT_SEARCHES:
@@ -761,15 +771,20 @@ def _credited_release(album: dict[str, object], local_name: str, mirror: _Mirror
             if not (agreement and release.get("id") and release.get("release_group_id")):
                 continue
             credits = release.get("credits") or []
-            if credit_names_artist(local_name, credits) or _family_name_names_artist(local_name, credits) \
-                    or _ensemble_names_artist(local_name, credits) \
-                    or (credit_name and _alias_names_artist(local_name, credits, mirror, related)):
+            if _names_artist(local_name, credits, mirror, related, aliases=bool(credit_name)):
                 hits.append((release, agreement))
+            elif _contained_names_artist(local_name, credits):
+                hits.append((release, agreement))
+                elsewhere.add(release["id"])
             else:
                 others.append((release, agreement))
         if hits:
             break
     if not hits:
+        # A display name ("Various Artists") is no artist to search by.
+        by_group = None if display_name else _release_by_title_and_artist(album, local_name, mirror, related)
+        if by_group is not None:
+            return by_group
         if not others:
             return _unresolved(album, "no_title_match"), None
         return _other_artists_release(album, others, mirror)
@@ -808,7 +823,82 @@ def _credited_release(album: dict[str, object], local_name: str, mirror: _Mirror
         # missing), and its title never stands for that version's release group.
         return _unresolved(album, "no_title_match"), None
     result = _decision(album, best)
+    if result["state"] == "release" and best_release["id"] in elsewhere:
+        # Found through a same act's name ("Lantern Collective II"): credited elsewhere.
+        result["signals"] = sorted(set(result["signals"]) | {"artist_differs"})
     return result, best_release if result["state"] == "release" else None
+
+
+def _names_artist(local_name: str, credits: list[dict[str, object]], mirror: _Mirror, related: dict[str, bool], *,
+                  aliases: bool) -> bool:
+    """A credit naming the local artist itself: by name, family name, as its ensemble, or (``aliases``) by an
+    alias MusicBrainz records."""
+    return credit_names_artist(local_name, credits) or _family_name_names_artist(local_name, credits) \
+        or _ensemble_names_artist(local_name, credits) \
+        or (aliases and _alias_names_artist(local_name, credits, mirror, related))
+
+
+def _contained_names_artist(local_name: str, credits: list[dict[str, object]]) -> bool:
+    """Another credit of the same act (matcher 11): a name leading with the local one whole, or led by it
+    ("Lantern Collective" and "Lantern Collective II", "Ada North" and "Ada North Project"). A name only
+    ending another ("Orinov" in "Ilya Orinov") is a family name, which a solo name never is; Various Artists
+    names no act on either side."""
+    if " ".join(local_name.casefold().split()) in VA_NAMES:
+        return False
+    local = fold(local_name).split()
+    return any(_leads(words, local) or _leads(local, words)
+               for part in credits for name in (part.get("name"), part.get("artist_name"))
+               if name and " ".join(str(name).casefold().split()) not in VA_NAMES
+               for words in [fold(name).split()])
+
+
+def _leads(longer: list[str], shorter: list[str]) -> bool:
+    return bool(shorter) and len(longer) > len(shorter) and longer[:len(shorter)] == shorter
+
+
+# Release groups a title and artist search compares, in MusicBrainz's order.
+_MAX_TITLE_AND_ARTIST_GROUPS = 3
+
+
+def _release_by_title_and_artist(album: dict[str, object], local_name: str, mirror: _Mirror,
+                                 related: dict[str, bool]) -> tuple[dict[str, object], dict[str, object] | None] | None:
+    """When the release searches find none of the artist's releases, its release groups titled like the album
+    and credited like the artist, from the release-group index (matcher 11). A group counts only when its
+    credit is the artist's or the same act's, and decides only through the usual track checks; the same
+    act's is flagged "artist_differs". None when no group decides."""
+    found = mirror.call("search_release_groups", album["title"], local_name)
+    if found is None:
+        return _unresolved(album, "budget_exhausted"), None
+    candidates = []
+    for group in found.get("release_groups") or []:
+        credits = group.get("credits") or []
+        agreement = title_agreement(album["title"], group.get("title"),
+                                    (local_name, *(part["name"] for part in credits if part.get("name"))))
+        if not agreement:
+            continue
+        own = _names_artist(local_name, credits, mirror, related, aliases=True)
+        if own or _contained_names_artist(local_name, credits):
+            candidates.append((group, agreement, own))
+    for group, agreement, own in candidates[:_MAX_TITLE_AND_ARTIST_GROUPS]:
+        if _names_another_version(album, {"title": group.get("title")}):
+            continue
+        evidence = {"title": agreement, "group": {"id": group["id"]},
+                    "remote": {"first_release_date": group.get("first_release_date")}, "signals": set(),
+                    "level": album_level(agreement, set()), "release_id": None, "disc": None}
+        if _fetch_tracks(evidence, album, mirror) is None:
+            return _unresolved(album, "budget_exhausted"), None
+        result = _decision(album, evidence)
+        if result["state"] != "release":
+            continue
+        looked_up = mirror.call("lookup_release_tracklist", evidence["release_id"])
+        if looked_up is None:
+            return _unresolved(album, "budget_exhausted"), None
+        if not looked_up.get("release"):
+            continue
+        if not own:
+            result["signals"] = sorted(set(result["signals"]) | {"artist_differs"})
+        return result, looked_up["release"]
+    return None
 
 
 def _alias_names_artist(local_name: str, credits: list[dict[str, object]], mirror: _Mirror,

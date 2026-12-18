@@ -211,6 +211,8 @@ def _client(*, remote_tracks=TRACKS, group_genres=(("power metal", 2),), titles=
                         for number, (name, seconds) in enumerate(remote_tracks, start=1)]}]}, OK
         if parsed.path.endswith("/recording/"):
             return {"count": 0, "recordings": []}, OK
+        if parsed.path.endswith("/release-group/"):
+            return {"release-groups": []}, OK
         raise AssertionError(f"unexpected request {url}")
 
     return MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)

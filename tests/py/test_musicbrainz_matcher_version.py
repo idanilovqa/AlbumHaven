@@ -13,8 +13,8 @@ from pathlib import Path
 
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOPES, RELEASE_MATCHER_VERSION
 
-PINNED_VERSION = 10
-PINNED_FINGERPRINT = "2ae14189839f8c6485343fe3e06b68c6646aeda5152917fe52ab36413de85d16"
+PINNED_VERSION = 11
+PINNED_FINGERPRINT = "2fcb6b9270cb4ea3028af5fbe53c85ad577a99d565b3899ddbdaf0297a15ddad"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",

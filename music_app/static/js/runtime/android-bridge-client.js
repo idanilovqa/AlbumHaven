@@ -342,6 +342,11 @@ function getAndroidNativePlaybackClientId() {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(clientId) ? clientId : '';
 }
 
+// Opened: Android holds the song's queue, so a play resumes it.
+function androidNativePlaybackOpened() {
+  return androidNativePlayback.items.length > 0;
+}
+
 // The web's side-effect guard for native playback: Android owns, or is acquiring for, this start.
 function isAndroidNativePlaybackOwner() {
   const native = androidNativePlayback;

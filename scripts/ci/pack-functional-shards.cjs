@@ -6,15 +6,22 @@
 // so a shard pays that invocation's setup only once. A group costs its cases' measured seconds
 // plus the measured per-invocation setup; a shard also pays the measured per-job setup.
 // Groups are placed longest first onto the shard where they finish earliest, never into a wave
-// whose ownership rules they would break, and the shards are listed longest first so the
-// slowest jobs take runner slots first.
+// whose ownership rules they would break. A full repack also lists the shards longest first.
 //
-// Refresh the weights from a complete run (the way tests/py/pytest_shards.py does for Python):
+// Refresh the weights from complete runs (the way tests/py/pytest_shards.py does for Python):
 //   gh run download <run> -p "functional-blob-*" -D <dir>
 //   gh api repos/<owner>/<repo>/actions/runs/<run>/jobs --paginate -q ".jobs[]" > <dir>/jobs.jsonl
 //   node scripts/ci/pack-functional-shards.cjs refresh <dir> [<dir> ...]
-//   node scripts/ci/pack-functional-shards.cjs pack
 // A case missing from the weights (a new one) weighs the median case.
+//
+// The assignment is stable (P9-CI-031). `pack` is incremental: every case keeps the shard it has in
+// the base contract (by default the one on origin/main), a removed case just leaves, and each new
+// case (one written anywhere into the contract) goes where it finishes earliest. No other case moves
+// and the shards keep their names. Moving cases is always an explicit, owner-approved request:
+//   node scripts/ci/pack-functional-shards.cjs pack [--base=<git ref>]
+//   node scripts/ci/pack-functional-shards.cjs rebalance --max-moves=<N>
+//   node scripts/ci/pack-functional-shards.cjs pack-full [--shards=N]
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { readShardBlobs } = require('./playwright-blob-timings.cjs');
@@ -144,9 +151,10 @@ function waveWith(shard, wave, rows) {
   return next.global <= 1 ? next : null;
 }
 
-function packFunctionalShards({ cases, matrixRows, weights, shardCount, suitePrerequisites }) {
+// The units the packer places: each mutator or isolated invocation whole, and each case of a shared
+// read-only invocation on its own (it joins its shard's one shared invocation).
+function assignmentItems(cases, matrixRows, weights) {
   const caseSeconds = caseSecondsFor(weights);
-  const order = new Map(cases.map((ownedCase, index) => [ownedCase, index]));
   const items = [];
   for (const group of functionalInvocationGroups(cases, matrixRows)) {
     const shared = group.invocation.baselineMode === 'shared-setup';
@@ -166,61 +174,160 @@ function packFunctionalShards({ cases, matrixRows, weights, shardCount, suitePre
   }
   // Ties break on case identity, never on input position, so packing a packed contract again
   // gives the same assignment.
-  items.sort((left, right) => right.seconds - left.seconds
+  return items.sort((left, right) => right.seconds - left.seconds
     || (left.identity < right.identity ? -1 : left.identity > right.identity ? 1 : 0));
+}
 
-  const shards = Array.from({ length: shardCount }, () => ({
-    seconds: weights.jobSetupSeconds,
-    sharedKeys: new Set(),
-    waves: new Map(),
-    cases: [],
-  }));
+function emptyBin(weights) {
+  return { seconds: weights.jobSetupSeconds, sharedKeys: new Set(), waves: new Map(), cases: [] };
+}
+
+// Where the item finishes on this bin, or null when it would break the bin's wave ownership.
+function placement(bin, item, weights) {
+  const wave = waveWith(bin, item.wave, item.rows);
+  if (!wave) return null;
+  const finish = bin.seconds + item.seconds
+    + (item.sharedKey && !bin.sharedKeys.has(item.sharedKey) ? weights.invocationSetupSeconds : 0);
+  return { bin, finish, wave };
+}
+
+function place(item, best) {
+  best.bin.seconds = best.finish;
+  if (item.sharedKey) best.bin.sharedKeys.add(item.sharedKey);
+  best.bin.waves.set(item.wave, best.wave);
+  best.bin.cases.push(...item.cases);
+}
+
+// Each item onto the bin where it finishes earliest.
+function placeItems(items, bins, weights) {
   for (const item of items) {
     let best = null;
-    for (const shard of shards) {
-      const wave = waveWith(shard, item.wave, item.rows);
-      if (!wave) continue;
-      const finish = shard.seconds + item.seconds
-        + (item.sharedKey && !shard.sharedKeys.has(item.sharedKey) ? weights.invocationSetupSeconds : 0);
-      if (!best || finish < best.finish) best = { shard, finish, wave };
+    for (const bin of bins) {
+      const candidate = placement(bin, item, weights);
+      if (candidate && (!best || candidate.finish < best.finish)) best = candidate;
     }
     if (!best) throw new Error(`no functional shard can own ${item.cases[0].case} without breaking its wave ownership`);
-    best.shard.seconds = best.finish;
-    if (item.sharedKey) best.shard.sharedKeys.add(item.sharedKey);
-    best.shard.waves.set(item.wave, best.wave);
-    best.shard.cases.push(...item.cases);
+    place(item, best);
   }
+}
 
-  const packed = shards
-    .filter((shard) => shard.cases.length)
-    .map((shard) => {
-      const ownedCases = shard.cases.sort((left, right) => order.get(left) - order.get(right));
-      const invocations = [];
-      for (const ownedCase of ownedCases) {
-        let invocation = invocations.find((candidate) => (
-          candidate.config === ownedCase.config && candidate.project === ownedCase.project
-        ));
-        if (!invocation) {
-          invocation = { config: ownedCase.config, project: ownedCase.project, workers: 1, cases: [] };
-          invocations.push(invocation);
-        }
-        invocation.cases.push(Object.fromEntries(CASE_FIELDS
-          .filter((field) => ownedCase[field] !== undefined)
-          .map((field) => [field, ownedCase[field]])));
+// A bin holding these cases, with their seconds, shared invocations and wave ownership.
+function binOf(cases, matrixRows, weights) {
+  const bin = emptyBin(weights);
+  for (const item of assignmentItems(cases, matrixRows, weights)) {
+    const candidate = placement(bin, item, weights);
+    if (!candidate) throw new Error(`functional shard breaks wave ownership at ${item.cases[0].case}`);
+    place(item, candidate);
+  }
+  bin.cases = [...cases];
+  return bin;
+}
+
+// One contract shard for these cases, in their order: an invocation per config and project.
+function formatShard(name, ownedCases, matrixRows, weights, suitePrerequisites) {
+  const invocations = [];
+  for (const ownedCase of ownedCases) {
+    let invocation = invocations.find((candidate) => (
+      candidate.config === ownedCase.config && candidate.project === ownedCase.project
+    ));
+    if (!invocation) {
+      invocation = { config: ownedCase.config, project: ownedCase.project, workers: 1, cases: [] };
+      invocations.push(invocation);
+    }
+    invocation.cases.push(Object.fromEntries(CASE_FIELDS
+      .filter((field) => ownedCase[field] !== undefined)
+      .map((field) => [field, ownedCase[field]])));
+  }
+  // In the contract's suite order, not case order, so repacking leaves them unchanged.
+  const suites = Object.keys(suitePrerequisites).filter((suite) => (
+    ownedCases.some((ownedCase) => ownedCase.suite === suite)
+  ));
+  const shard = {
+    name,
+    fixtureProfile: 'functional-core',
+    suitePrerequisites: [...new Set(suites.flatMap((suite) => suitePrerequisites[suite]))],
+    invocations,
+  };
+  return { ...shard, predictedSeconds: predictShardSeconds(shard, matrixRows, weights) };
+}
+
+// A full repack from scratch, listed longest first. It moves most cases, so it runs only on an
+// explicit request (`pack-full`), as an assignment the owner approves.
+function packFunctionalShards({ cases, matrixRows, weights, shardCount, suitePrerequisites }) {
+  const order = new Map(cases.map((ownedCase, index) => [ownedCase, index]));
+  const bins = Array.from({ length: shardCount }, () => emptyBin(weights));
+  placeItems(assignmentItems(cases, matrixRows, weights), bins, weights);
+  return bins
+    .filter((bin) => bin.cases.length)
+    .map((bin) => formatShard('', bin.cases.sort((left, right) => order.get(left) - order.get(right)), matrixRows, weights, suitePrerequisites))
+    .sort((left, right) => right.predictedSeconds - left.predictedSeconds)
+    .map((shard, index) => ({ ...shard, name: `functional-${index + 1}` }));
+}
+
+function assignmentKey(ownedCase) {
+  return [ownedCase.config, ownedCase.project, String(ownedCase.test).replaceAll('\\', '/'), ownedCase.case].join('\0');
+}
+
+function shardCases(shard) {
+  return shard.invocations.flatMap((invocation) => (
+    invocation.cases.map((ownedCase) => ({ ...ownedCase, config: invocation.config, project: invocation.project }))
+  ));
+}
+
+// The stable assignment: every case that a base shard owns stays there, in its order; a case the
+// base does not own goes where it finishes earliest. When the cases are unchanged the base shards
+// come back as they are, so the contract stays byte-identical; otherwise every shard's
+// predictedSeconds is recomputed with the current weights.
+function packIncrementally({ baseShards, cases, matrixRows, weights, suitePrerequisites }) {
+  const current = new Map(cases.map((ownedCase) => [assignmentKey(ownedCase), ownedCase]));
+  const baseKeys = new Set(baseShards.flatMap(shardCases).map(assignmentKey));
+  const added = cases.filter((ownedCase) => !baseKeys.has(assignmentKey(ownedCase)));
+  const kept = baseShards.map((shard) => shardCases(shard)
+    .filter((ownedCase) => current.has(assignmentKey(ownedCase)))
+    .map((ownedCase) => current.get(assignmentKey(ownedCase))));
+  const unchanged = !added.length && kept.every((shardKept, index) => (
+    JSON.stringify(shardKept) === JSON.stringify(shardCases(baseShards[index]))
+  ));
+  if (unchanged) return baseShards;
+  const bins = kept.map((shardKept) => binOf(shardKept, matrixRows, weights));
+  placeItems(assignmentItems(added, matrixRows, weights), bins, weights);
+  return baseShards.map((shard, index) => (
+    formatShard(shard.name, bins[index].cases, matrixRows, weights, suitePrerequisites)
+  ));
+}
+
+// On request only: up to maxMoves times, move the one item from the longest shard that lowers the
+// critical path most. Returns the shards and the cases it moved.
+function rebalanceShards({ shards, matrixRows, weights, maxMoves, suitePrerequisites }) {
+  const caseLists = shards.map(shardCases);
+  const moved = [];
+  for (let step = 0; step < maxMoves; step += 1) {
+    const seconds = caseLists.map((cases) => binOf(cases, matrixRows, weights).seconds);
+    const longest = seconds.indexOf(Math.max(...seconds));
+    let best = null;
+    for (const item of assignmentItems(caseLists[longest], matrixRows, weights)) {
+      const itemKeys = new Set(item.cases.map(assignmentKey));
+      const remaining = caseLists[longest].filter((ownedCase) => !itemKeys.has(assignmentKey(ownedCase)));
+      const remainingSeconds = binOf(remaining, matrixRows, weights).seconds;
+      for (const [index, cases] of caseLists.entries()) {
+        if (index === longest) continue;
+        const candidate = placement(binOf(cases, matrixRows, weights), item, weights);
+        if (!candidate) continue;
+        const peak = Math.max(remainingSeconds, candidate.finish,
+          ...seconds.filter((_, other) => other !== longest && other !== index));
+        if (peak < seconds[longest] && (!best || peak < best.peak)) best = { peak, item, index, remaining };
       }
-      // In the contract's suite order, not case order, so repacking leaves them unchanged.
-      const suites = Object.keys(suitePrerequisites).filter((suite) => (
-        ownedCases.some((ownedCase) => ownedCase.suite === suite)
-      ));
-      return {
-        fixtureProfile: 'functional-core',
-        suitePrerequisites: [...new Set(suites.flatMap((suite) => suitePrerequisites[suite]))],
-        invocations,
-      };
-    })
-    .map((shard) => ({ ...shard, predictedSeconds: predictShardSeconds(shard, matrixRows, weights) }))
-    .sort((left, right) => right.predictedSeconds - left.predictedSeconds);
-  return packed.map((shard, index) => ({ name: `functional-${index + 1}`, ...shard }));
+    }
+    if (!best) break;
+    caseLists[longest] = best.remaining;
+    caseLists[best.index] = [...caseLists[best.index], ...best.item.cases];
+    moved.push(...best.item.cases.map((ownedCase) => ownedCase.case));
+  }
+  if (!moved.length) return { shards, moved };
+  return {
+    shards: shards.map((shard, index) => formatShard(shard.name, caseLists[index], matrixRows, weights, suitePrerequisites)),
+    moved,
+  };
 }
 
 function repack(contract, matrixRows, weights, shardCount = contract.assignment.shardCount) {
@@ -269,6 +376,32 @@ function main(argv = process.argv.slice(2)) {
   const contract = readJson(CONTRACT_PATH);
   const weights = readJson(WEIGHTS_PATH);
   if (command === 'pack') {
+    const base = rest.find((argument) => argument.startsWith('--base='))?.slice('--base='.length)
+      || execFileSync('git', ['merge-base', 'HEAD', 'origin/main'], { cwd: repoRoot, encoding: 'utf8' }).trim();
+    const baseContract = JSON.parse(execFileSync('git', ['show', `${base}:tests/ci/functional-shards.json`], {
+      cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+    }));
+    const shards = packIncrementally({
+      baseShards: baseContract.shards,
+      cases: contractCases(contract),
+      matrixRows,
+      weights,
+      suitePrerequisites: contract.suitePrerequisites,
+    });
+    if (JSON.stringify(contract.shards) !== JSON.stringify(shards)) writeJson(CONTRACT_PATH, { ...contract, shards });
+    return 0;
+  }
+  if (command === 'rebalance') {
+    const maxMoves = Number(rest.find((argument) => argument.startsWith('--max-moves='))?.slice('--max-moves='.length));
+    if (!Number.isInteger(maxMoves) || maxMoves < 1) throw new Error('rebalance needs --max-moves=<N>, N >= 1');
+    const result = rebalanceShards({
+      shards: contract.shards, matrixRows, weights, maxMoves, suitePrerequisites: contract.suitePrerequisites,
+    });
+    if (result.moved.length) writeJson(CONTRACT_PATH, { ...contract, shards: result.shards });
+    process.stdout.write(`moved ${result.moved.length} case(s)${result.moved.length ? `: ${result.moved.join('; ')}` : ''}\n`);
+    return 0;
+  }
+  if (command === 'pack-full') {
     const count = rest.find((argument) => argument.startsWith('--shards='));
     writeJson(CONTRACT_PATH, repack(contract, matrixRows, weights, count ? Number(count.slice(9)) : undefined));
     return 0;
@@ -288,7 +421,7 @@ function main(argv = process.argv.slice(2)) {
     }
     return 0;
   }
-  throw new Error('Usage: pack-functional-shards.cjs <refresh <run-dir>...|pack [--shards=N]|report [--contract=path]|compare [N...]>');
+  throw new Error('Usage: pack-functional-shards.cjs <refresh <run-dir>...|pack [--base=<ref>]|rebalance --max-moves=N|pack-full [--shards=N]|report [--contract=path]|compare [N...]>');
 }
 
 if (require.main === module) process.exitCode = main();
@@ -297,6 +430,8 @@ module.exports = {
   contractCases,
   measureFunctionalWeights,
   packFunctionalShards,
+  packIncrementally,
+  rebalanceShards,
   predictShardSeconds,
   repack,
   summarize,

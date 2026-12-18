@@ -50,6 +50,11 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
       problematicFilesVirtualList = virtualListApi.create({
         list: els.list,
         renderRow: (album, selected) => buildProblematicAlbumListItem(album, selected),
+        // A row a scroll mounts records what it shows, as a render's rows do below: otherwise the next render
+        // (a re-read the index revision asks for) draws its unchanged artwork again (FTC-UTIL-PROBLEMS-007).
+        onRowMounted: (row, album, selected) => {
+          problematicNavigationRowContent.set(row, getProblematicAlbumNavigationOptions(album, selected));
+        },
         onNearEnd: () => {
           if (problematicServerQuery().key) void loadNextProblematicServerSearchPage();
           void loadNextProblematicFilesPage();
@@ -85,8 +90,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   els.count.textContent = String(items.length);
   if (els.search) {
     els.search.disabled = false;
-    els.search.placeholder = 'Filter artist, album, or track';
-    els.search.value = state.utility.searchQuery || '';
+    showUtilitySearchBoxForTab(els.search, 'problematic-files');
   }
   if (els.problemFilterButton) {
     els.problemFilterButton.disabled = false;
@@ -522,9 +526,8 @@ function renderUtilityRules() {
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'Rules';
   els.count.textContent = String(rules.length);
   if (els.search) {
-    els.search.value = state.utility.rulesSearchQuery || '';
+    showUtilitySearchBoxForTab(els.search, 'rules');
     els.search.disabled = false;
-    els.search.placeholder = 'Filter album, filename, or reason';
   }
   if (els.problemFilterButton) {
     els.problemFilterButton.disabled = true;
@@ -805,9 +808,8 @@ function renderUtilityLoops() {
   const filtered = getFilteredUtilityLoops();
   els.count.textContent = String(filtered.length);
   if (els.search) {
-    els.search.value = state.utility.loopsSearchQuery || '';
+    showUtilitySearchBoxForTab(els.search, 'loops');
     els.search.disabled = false;
-    els.search.placeholder = 'Filter song, artist, album, or loop';
   }
   if (els.problemFilterButton) {
     els.problemFilterButton.disabled = true;
@@ -881,9 +883,8 @@ function renderUtilityAppearance() {
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'Appearance';
   els.count.textContent = '5';
   if (els.search) {
-    els.search.value = state.utility.appearanceSearchQuery || '';
+    showUtilitySearchBoxForTab(els.search, 'appearance');
     els.search.disabled = false;
-    els.search.placeholder = 'Search settings';
   }
   if (els.problemFilterButton) {
     els.problemFilterButton.disabled = true;
@@ -949,9 +950,8 @@ function renderUtilityIntegrations() {
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'Integrations';
   els.count.textContent = String(integrations.length);
   if (els.search) {
-    els.search.value = state.utility.integrationsSearchQuery || '';
+    showUtilitySearchBoxForTab(els.search, 'integrations');
     els.search.disabled = false;
-    els.search.placeholder = 'Search integrations';
   }
   if (els.problemFilterButton) {
     els.problemFilterButton.disabled = true;
@@ -1041,6 +1041,29 @@ function unmountUtilityPageFooter() {
 
 // The open tab's shell: tab strip, panel roles and the other tabs' disposals. Null after it painted only the
 // loading shell (options.shellOnly).
+// The tabs share one search box; each tab keeps its own query and placeholder.
+const UTILITY_SEARCH_BOX_BY_TAB = {
+  'problematic-files': { queryKey: 'searchQuery', placeholder: 'Filter artist, album, or track' },
+  rules: { queryKey: 'rulesSearchQuery', placeholder: 'Filter album, filename, or reason' },
+  loops: { queryKey: 'loopsSearchQuery', placeholder: 'Filter song, artist, album, or loop' },
+  appearance: { queryKey: 'appearanceSearchQuery', placeholder: 'Search settings' },
+  integrations: { queryKey: 'integrationsSearchQuery', placeholder: 'Search integrations' },
+};
+
+function utilitySearchQueryForTab(tab) {
+  const box = UTILITY_SEARCH_BOX_BY_TAB[tab];
+  return box ? String(state.utility[box.queryKey] || '') : '';
+}
+
+// Writes the value only when it differs: a late render must never replace what is being typed.
+function showUtilitySearchBoxForTab(search, tab) {
+  const box = UTILITY_SEARCH_BOX_BY_TAB[tab];
+  if (!search || !box) return;
+  const query = utilitySearchQueryForTab(tab);
+  if (search.value !== query) search.value = query;
+  search.placeholder = box.placeholder;
+}
+
 function renderUtilityModalShell(options) {
   const els = getUtilityModalElements();
   if (els.search) els.search.readOnly = false;
@@ -1056,6 +1079,8 @@ function renderUtilityModalShell(options) {
   if (utilityPageFooter && utilityPageFooter.tab !== activeTab) unmountUtilityPageFooter();
   els.overlay?.setAttribute('data-active-tab', activeTab);
   els.overlay?.removeAttribute?.('data-utility-tab-pending');
+  // The box shows the selected tab's own query at once, before its content loads.
+  showUtilitySearchBoxForTab(els.search, activeTab);
   if (activeTab === 'problematic-files' && typeof renderedProblematicViewKey === 'function') {
     els.overlay?.setAttribute('data-rendered-problematic-view', renderedProblematicViewKey());
   }

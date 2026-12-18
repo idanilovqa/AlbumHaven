@@ -28,6 +28,7 @@ from music_app.services.runtime_shutdown import create_daemon_executor
 from music_app.services.cover_lookup_jobs import CoverLookupRuntimeJob, build_cover_lookup_job_contract
 from music_app.services.cover_lookup_tasks import (
     admit_cover_lookup_task,
+    claim_cover_lookup_completion,
     cover_lookup_admission_state,
     cover_lookup_result,
     discard_cover_lookup_future,
@@ -1335,7 +1336,9 @@ def _run_cover_lookup_task(
                 possible_matches=merge_lookup_matches(retained_candidates, combined_candidates),
                 **candidate_snapshot_changes(),
             )
-        if cancel_event.is_set():
+        # Decided under the task lock: a cancel accepted before this ends the search canceled, and one after it
+        # answers that the search had already finished, never "Canceling..." on a finished search.
+        if not claim_cover_lookup_completion(task_id, cancel_event):
             terminalize_canceled(
                 task_id,
                 config=config,

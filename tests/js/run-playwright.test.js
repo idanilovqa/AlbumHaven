@@ -5509,6 +5509,27 @@ test('preloaded managed attempts release only database ownership after proven sh
   assert.deepEqual(events, []);
 });
 
+test('a cleanup failure is logged with its message and frames, never a URL, path or credential', () => {
+  function stopManagedIsolatedApp() {
+    return new Error(
+      'Failed to stop process tree 1234. taskkill status=128; '
+      + 'stderr="spawn C:\\Windows\\System32\\taskkill.exe ETIMEDOUT"; '
+      + 'url=http://user:pw@127.0.0.1:5350/app-fixture/control token=abc123 at /tmp/album-haven-e2e-x/lease \u00e9',
+    );
+  }
+  const detail = _private.safeCleanupFailureDetail(stopManagedIsolatedApp());
+
+  assert.equal(detail.name, 'Error');
+  assert.equal(
+    detail.message,
+    'Failed to stop process tree 1234. taskkill status=128; stderr="spawn <path> ETIMEDOUT"; '
+    + 'url=<url> token=<redacted> at <path> ?',
+  );
+  assert.equal(detail.frames[0], 'stopManagedIsolatedApp');
+  assert.equal(_private.safeCleanupFailureDetail(new Error('x'.repeat(500))).message.length, 400);
+  assert.deepEqual(_private.safeCleanupFailureDetail(null), { message: '', frames: [] });
+});
+
 test('a preloaded attempt skips the lock-only cleanup only after a clean stop that exited 0', async () => {
   const attemptWith = async (stop, exitCode) => {
     const events = [];

@@ -146,6 +146,22 @@ function safeWrapperErrorMessage(error) {
   return /^[A-Za-z0-9 .,:;()_-]{1,200}$/.test(message) ? { message } : {};
 }
 
+// A cleanup failure's own message and where it was thrown, so a hosted failure says what failed
+// (#472: a clean stop's cleanup once failed with only its error name logged). URLs, paths, credential
+// assignments and anything outside printable ASCII are replaced before it is written.
+function safeCleanupFailureDetail(error) {
+  const message = String(error?.message || '')
+    .replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"']*/gi, '<url>')
+    .replace(/(?:[A-Za-z]:)?[\\/][^\s"',;]*[\\/][^\s"',;]*/g, '<path>')
+    .replace(/\b(password|passwd|secret|token|key|pgpassword|authorization)(\s*[=:]\s*)[^\s,;]+/gi, '$1$2<redacted>')
+    .replace(/[^\x20-\x7e]/g, '?')
+    .slice(0, 400);
+  const frames = [...String(error?.stack || '').matchAll(/^\s*at (?:async )?([A-Za-z_$][\w$.]*) \(/gm)]
+    .map((match) => match[1])
+    .slice(0, 6);
+  return { ...(safeErrorSummary(error) || {}), message, frames };
+}
+
 const SAFE_LIFECYCLE_STAGE_STATUSES = new Set([
   'not-required',
   'pending',
@@ -3954,6 +3970,7 @@ async function runManagedPlaywrightAttempt(options = {}) {
       } catch (error) {
         managedAttempt.isolatedAppCleanup.status = 'failed';
         managedAttempt.isolatedAppCleanup.error = safeErrorSummary(error);
+        console.error(`[managed-app-stop-error] ${JSON.stringify(safeCleanupFailureDetail(error))}`);
         isolatedCleanupError = error instanceof Error ? error : new Error(String(error));
       }
     }
@@ -4212,6 +4229,7 @@ async function main() {
 
 module.exports = {
   _private: {
+    safeCleanupFailureDetail,
     ISOLATED_E2E_TEMP_PREFIX,
     ISOLATED_E2E_TEMP_LEASE,
     writeIsolatedE2ETempRootLease,

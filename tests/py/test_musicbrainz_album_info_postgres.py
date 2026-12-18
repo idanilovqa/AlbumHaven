@@ -53,9 +53,9 @@ def album(monkeypatch):
     return {"repository": repository, "account": account, "rows": rows, "save": save}
 
 
-def _verified(client=None):
+def _verified(client=None, reference=RELEASE):
     context = {"title": "Harbour Lights", "year": None, "tracks": LOCAL}
-    return verify_reference(RELEASE, client=client or Client(groups={GROUP: _group()}, releases={RELEASE: _release()}),
+    return verify_reference(reference, client=client or Client(groups={GROUP: _group()}, releases={RELEASE: _release()}),
                             album=context)
 
 
@@ -94,7 +94,7 @@ def test_a_repeat_writes_nothing_and_a_stale_revision_is_refused(album):
                              " where reason_code = 'musicbrainz_album_info_saved'")) == 1
 
     group_only = Client(groups={GROUP: _group()}, editions={GROUP: []})
-    assert album["save"](_verified(group_only), revision=stale) == "changed"
+    assert album["save"](_verified(group_only, GROUP), revision=stale) == "changed"
     (release,) = album["rows"]("select state from library.local_album_musicbrainz_releases")
     assert release["state"] == "release", "nothing written on a stale revision"
 

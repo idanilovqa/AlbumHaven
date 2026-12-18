@@ -211,6 +211,17 @@ MUSICBRAINZ_OUTAGE_GROUP_MBID = "0e2e0001-0000-4000-8000-000000000114"
 MUSICBRAINZ_OUTAGE_RELEASE_MBID = "0e2e0001-0000-4000-8000-000000000214"
 MUSICBRAINZ_OUTAGE_ARTIST = "Provider Outage Artist"
 MUSICBRAINZ_OUTAGE_ALBUM = "Provider Outage Album"
+# The release MusicBrainz Info verifies when one of these ids is pasted (FTC-MBID-009): credited to
+# another artist than the album's, with the tracks the case's seed gives the album.
+MUSICBRAINZ_INFO_ARTIST_MBID = "0e2e0001-0000-4000-8000-000000000031"
+MUSICBRAINZ_INFO_GROUP_MBID = "0e2e0001-0000-4000-8000-000000000131"
+MUSICBRAINZ_INFO_RELEASE_MBID = "0e2e0001-0000-4000-8000-000000000231"
+MUSICBRAINZ_INFO_ARTIST = "Tidewater Signal"
+MUSICBRAINZ_INFO_TITLE = "Lanterns on the Quay"
+MUSICBRAINZ_INFO_TRACKS = (
+    ("Lantern Quay", 201), ("Salt in the Rigging", 247), ("Low Tide Choir", 188),
+    ("The Harbour Clock", 263), ("Gulls over Wexmoor", 219), ("Last Ferry Out", 305),
+)
 MUSICBRAINZ_HYDRATION_HEARTBEAT_SECONDS = 5.0
 
 
@@ -5005,6 +5016,32 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
         return evidence
 
 
+def _musicbrainz_info_credit() -> list[dict[str, Any]]:
+    return [{"name": MUSICBRAINZ_INFO_ARTIST, "joinphrase": "",
+             "artist": {"id": MUSICBRAINZ_INFO_ARTIST_MBID, "name": MUSICBRAINZ_INFO_ARTIST}}]
+
+
+def _musicbrainz_info_group() -> dict[str, Any]:
+    return {"id": MUSICBRAINZ_INFO_GROUP_MBID, "title": MUSICBRAINZ_INFO_TITLE, "primary-type": "Album",
+            "secondary-types": [], "first-release-date": "1998-05-04", "genres": [], "tags": [],
+            "relations": [], "artist-credit": _musicbrainz_info_credit()}
+
+
+def _musicbrainz_info_release() -> dict[str, Any]:
+    return {
+        "id": MUSICBRAINZ_INFO_RELEASE_MBID, "title": MUSICBRAINZ_INFO_TITLE, "date": "1998-05-04",
+        "status": "Official", "country": "SE", "relations": [],
+        "release-group": {"id": MUSICBRAINZ_INFO_GROUP_MBID, "title": MUSICBRAINZ_INFO_TITLE,
+                          "first-release-date": "1998-05-04"},
+        "artist-credit": _musicbrainz_info_credit(),
+        "media": [{"position": 1, "format": "CD", "track-count": len(MUSICBRAINZ_INFO_TRACKS), "tracks": [
+            {"position": number, "number": str(number), "title": title, "length": seconds * 1000,
+             "recording": {"id": f"0e2e0001-0000-4000-8000-{331000 + number:012d}", "title": title,
+                           "length": seconds * 1000}}
+            for number, (title, seconds) in enumerate(MUSICBRAINZ_INFO_TRACKS, start=1)]}],
+    }
+
+
 class _ProviderFixtureHandler(BaseHTTPRequestHandler):
     server: _ProviderFixtureServer
 
@@ -5095,6 +5132,9 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
             return
         if len(parts) == 3 and parts[:2] == ["musicbrainz", "release"]:
             self._serve_musicbrainz_release(parts[2], include_body=include_body)
+            return
+        if len(parts) == 3 and parts[:2] == ["musicbrainz", "release-group"]:
+            self._serve_musicbrainz_release_group(parts[2], include_body=include_body)
             return
         if len(parts) == 3 and parts[:2] == ["musicbrainz", "artist"]:
             self._serve_musicbrainz_artist(parts[2], include_body=include_body)
@@ -5539,6 +5579,9 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
         self._send_payload(payload, "image/jpeg", include_body=include_body)
 
     def _serve_musicbrainz_releases(self, query: dict[str, list[str]], *, include_body: bool) -> None:
+        if query.get("release-group", [""])[0] == MUSICBRAINZ_INFO_GROUP_MBID:
+            self._send_json({"release-count": 1, "releases": [_musicbrainz_info_release()]}, include_body=include_body)
+            return
         if query.get("release-group", [""])[0] == MUSICBRAINZ_OUTAGE_GROUP_MBID:
             self._send_json(
                 {"release-count": 1, "releases": [self._musicbrainz_outage_release()]},
@@ -5626,7 +5669,16 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
             }],
         }
 
+    def _serve_musicbrainz_release_group(self, mbid: str, *, include_body: bool) -> None:
+        if mbid != MUSICBRAINZ_INFO_GROUP_MBID:
+            self.send_error(404)
+            return
+        self._send_json(_musicbrainz_info_group(), include_body=include_body)
+
     def _serve_musicbrainz_release(self, mbid: str, *, include_body: bool) -> None:
+        if mbid == MUSICBRAINZ_INFO_RELEASE_MBID:
+            self._send_json(_musicbrainz_info_release(), include_body=include_body)
+            return
         if mbid != MUSICBRAINZ_OUTAGE_RELEASE_MBID:
             self.send_error(404)
             return

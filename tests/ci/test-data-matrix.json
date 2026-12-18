@@ -110642,6 +110642,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/tagEditorMusicBrainzHints.spec.js",
+    "case": "a hint for a name with quotes still takes the click its own field's change re-syncs under",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a hint for a name with quotes still takes the click its own field's change re-syncs under"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
     "case": "a new album asks first, with the suggestions as tree rows and Save anyway",
     "profile": null,

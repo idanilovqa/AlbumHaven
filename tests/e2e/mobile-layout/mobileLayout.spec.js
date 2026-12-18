@@ -80,7 +80,7 @@ test('mobile login, Home rows, artist drawer, search and right-side family panel
   await expect(app.artistPlaceholderTabs).toHaveCount(0);
   await app.allArtists.click();
   await app.expectGalleryAlbumInventory([
-    'Another Shore', 'First Light', 'The Quiet Hours', 'Kumo no Mukou, Yakusoku no Basho',
+    'Another Shore', 'First Light', 'The Quiet Hours', 'Fuyu no Minato ni Tomoru, Chiisana Mado',
     'Night Atlas', 'After the Rain', 'Blue Frequency', 'Between Two Skies',
   ], 'Between Two Skies');
   await expect(app.artistRail).not.toHaveClass(/is-mobile-drawer-open/);
@@ -457,7 +457,7 @@ test('D2 row 21: Settings excludes Japanese with a grey removable pill and the t
 });
 
 test('D2 U2: a phone card title cut at two lines fills both lines; a title that fits keeps whole words', async ({ page }) => {
-  const long = 'Kumo no Mukou, Yakusoku no Basho';
+  const long = 'Fuyu no Minato ni Tomoru, Chiisana Mado';
   const app = new MobileLayoutPage(page);
   await login(app);
   await app.browseArtist();

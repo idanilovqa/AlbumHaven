@@ -75,12 +75,12 @@ test('a phone card title cut at two lines breaks inside words to fill both lines
   for (const file of ['markup-format-helpers.js', 'gallery-main-components.js', 'running-line.js', 'compact-player-helpers.js', 'mobile-navigation.js', 'gallery-card-component.js']) {
     await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', file) });
   }
-  const titles = ['Kumo no Mukou, Yakusoku no Basho', 'Byousoku 5 Centimeter', 'Kiss'];
+  const titles = ['Fuyu no Minato ni Tomoru, Chiisana Mado', 'Hoshizora 7 Kilometer', 'Kiss'];
   await page.evaluate((names) => {
     const root = document.querySelector('.fixture');
     root.innerHTML = names.map((title, index) => buildGalleryCardHtml({
       identity: `clamp-${index}`, albumKey: `clamp-${index}`, displayMode: 'cards',
-      title, artist: 'Tenmon', year: '2004', trackCount: 9, lengthDisplay: '41m 12s',
+      title, artist: 'Tsukikage', year: '2004', trackCount: 9, lengthDisplay: '41m 12s',
     })).join('');
     syncGalleryCardMetadataMotion(root);
   }, titles);

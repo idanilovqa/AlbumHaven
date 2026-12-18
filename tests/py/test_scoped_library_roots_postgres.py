@@ -120,6 +120,7 @@ def test_concurrent_root_saves_still_serialize(watcher_repair_inventory):
     second.join(1)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         waiting = connection.execute("select count(*) as n from pg_stat_activity where wait_event_type='Lock' "
+                                     "and datname = current_database() "
                                      "and query like %s", (f"%{_HOST_LOCK.replace('%s', '$1')}%",)).fetchone()["n"]
     assert second.is_alive() and order == [] and waiting == 1
     release_first.set()

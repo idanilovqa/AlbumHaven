@@ -1205,6 +1205,10 @@ function togglePlayerPlayback(options = {}) {
     const track = state.player.current;
     // Focus at the press: a resume that sounds later never takes focus the user has since moved elsewhere.
     const focusedAtPress = typeof document !== 'undefined' ? document.activeElement : null;
+    // A song whose stream never opened (a reloaded page's paused restore still on its way, or given up)
+    // has nothing to resume: it starts afresh at its place as a stopped one does (hosted FTC-PLAYER-031).
+    const startsAfresh = playback.mode === 'stopped'
+      || (typeof streamingPlaybackOpened === 'function' && !streamingPlaybackOpened());
     const selectionToken = ++playerTrackSelectionToken;
     clearSelectedTrack();
     Promise.resolve().then(async () => {
@@ -1212,7 +1216,7 @@ function togglePlayerPlayback(options = {}) {
       const claim = typeof canStartPlaybackInThisTab === 'function' ? canStartPlaybackInThisTab(track) : true;
       // The audio starts inside the press and is held until the grant; a refusal pauses it again.
       const early = claim !== true && mayStartBeforeTheAnswer()
-        && playback.mode !== 'stopped' && !playback.ended
+        && !startsAfresh && !playback.ended
         ? resumeStreamingPlayback()
         : null;
       // The controls follow the sound as soon as it resumes, not after the claim's round trip.
@@ -1234,13 +1238,16 @@ function togglePlayerPlayback(options = {}) {
         // The stream died while it waited for the server: answered, it starts by itself at its place.
         return Boolean(await startStreamingTrack(track, { startSeconds: Number(held.currentTime) || 0 }));
       }
-      if (playback.mode === 'stopped') {
+      if (startsAfresh) {
         if (typeof cueTrackNeedsPlaybackRef === 'function' && cueTrackNeedsPlaybackRef(track)) {
           await attachCuePlaybackRef(track);
           if (track !== state.player.current || selectionToken !== playerTrackSelectionToken) return false;
         }
+        // Before its restored stream opens, the engine does not know the song's place yet: the restore does.
+        const restored = state.player.restoredPlace?.path === track.path ? state.player.restoredPlace : null;
+        state.player.restoredPlace = null;
         return Boolean(await startStreamingTrack(track, {
-          startSeconds: playback.ended ? 0 : (Number(playback.currentTime) || 0),
+          startSeconds: playback.ended ? 0 : (Number(playback.currentTime) || Number(restored?.seconds) || 0),
         }));
       }
       if (playback.ended && typeof seekStreamingPlayback === 'function') await seekStreamingPlayback(0);

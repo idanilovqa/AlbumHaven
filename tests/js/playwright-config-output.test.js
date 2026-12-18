@@ -230,7 +230,7 @@ test('performance configs preserve inherited browser launch options while adding
     );
     assert.deepEqual(project.launchOptions.args, [
       '--inherited-browser-argument',
-      '--enable-features=PerformanceMeasureMemory',
+      '--enable-features=PerformanceMeasureMemory,CDPScreenshotNewSurface',
     ], `${configPath} launch arguments`);
   }
 });

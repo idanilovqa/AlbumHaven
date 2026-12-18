@@ -854,6 +854,17 @@ export class TagEditorActions {
     return { payload, status: response.status() };
   }
 
+  // Confirms a save the server never answers (beforeConfirm takes the device off the network): the editor closes and
+  // the save is kept on the device, which the toast says.
+  async applyWithoutServerAnswer({ beforeConfirm, timeout = 60000 }) {
+    await this.tagEditor.applyButton.click();
+    await expect(this.tagEditor.confirmDialog).toBeVisible({ timeout });
+    await beforeConfirm();
+    await this.tagEditor.confirmButton.click();
+    await expect(this.tagEditor.keptSaveNotice).toBeVisible({ timeout });
+    await expect(this.tagEditor.overlay).toBeHidden({ timeout });
+  }
+
   async readFailureAlertPresentation() {
     const selectors = {
       link: this.tagEditor.repairAlertLogHistorySelector,

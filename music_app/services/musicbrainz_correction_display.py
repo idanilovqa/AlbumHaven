@@ -57,7 +57,7 @@ def credited_artist_name(credit: object) -> str | None:
 
 
 def credit_links(credit: object, artists: object) -> list[dict[str, object]] | None:
-    """A credit of several artists (owner, 2026-12-15): each credited name with the join phrase after it, and
+    """A credit of several artists: each credited name with the join phrase after it, and
     the library artist whose gallery it opens (None when the artist is not in the library)."""
     if isinstance(credit, str):
         credit = json.loads(credit)

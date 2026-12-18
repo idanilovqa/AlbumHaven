@@ -57,6 +57,7 @@ export class CoverLookup extends BasePage {
     this.deleteConfirmDialog = this.deleteConfirm.getByRole('dialog');
     this.deleteConfirmButton = this.deleteConfirm.getByRole('button', { name: 'Delete', exact: true });
     this.deleteFailureAlerts = page.locator('.toast, [role="alert"]').filter({ hasText: /delete|failed/i });
+    this.errorToasts = page.locator('#toast-layer .toast.is-error');
     this.activeLocalCoverCard = this.modalBody
       .locator('[data-select-local-cover][data-cover-lookup-local-active]')
       .first();
@@ -92,6 +93,9 @@ export class CoverLookup extends BasePage {
     this.notificationClearedToast = page
       .locator(this.toastSelector)
       .filter({ hasText: 'Notification cleared.' });
+    this.searchAlreadyFinishedToast = page
+      .locator(this.toastSelector)
+      .filter({ hasText: 'This search had already finished.' });
     this.toolbarRight = page.locator(this.toolbarRightSelector);
     this.coverLookupStartedToastMessage = this.coverLookupStartedToast.locator('.on-page-alert__message');
   }

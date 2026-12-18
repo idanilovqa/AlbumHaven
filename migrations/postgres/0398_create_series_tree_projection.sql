@@ -1,5 +1,5 @@
 -- depends on: 0396_create_musicbrainz_track_order_backfill.sql
--- MusicBrainz Delivery 2, S6 (owner 2026-12-14, "Series speed"): the Series tree reads a persisted
+-- MusicBrainz Delivery 2, S6: the Series tree reads a persisted
 -- projection instead of every series' albums and tracks on each open. It is derived output only:
 -- rows are rebuilt from library data and never read back as user intent.
 --

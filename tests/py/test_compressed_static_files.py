@@ -172,3 +172,16 @@ def test_static_reads_skip_the_application_middleware_and_keep_the_asset_cache_p
     assert run_asgi_request(app, "POST", "/static/app.js")[2] == b"application"
     assert run_asgi_request(app, "GET", "/status")[2] == b"application"
     assert inner_paths == ["/static/app.js", "/status"]
+
+
+def test_a_rebuilds_interim_asset_version_is_never_cached_as_immutable():
+    from music_app.services.compressed_static_files import runtime_asset_cache_control
+    from music_app.services.runtime_asset_versions import INTERIM_VERSION_PREFIX
+
+    interim = f"{INTERIM_VERSION_PREFIX}18f1a2-1"
+    assert runtime_asset_cache_control("/static/app.js", 200, f"v={interim}".encode(), interim) == (
+        "no-store, max-age=0"
+    )
+    assert runtime_asset_cache_control("/static/app.js", 200, b"v=0123abcd", "0123abcd") == (
+        "public, max-age=31536000, immutable"
+    )

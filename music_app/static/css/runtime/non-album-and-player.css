@@ -128,7 +128,12 @@ display: flex;
 flex-direction: column;
 height: 100%;
     transition: border-color 240ms ease, box-shadow 280ms ease;
+    /* A card is one layer: cards that overlap (a pinch moves them through one another) pass behind or over each
+       other whole, so no piece of one (alert, source icons, year) cuts through another. */
+    isolation: isolate;
 }
+/* An expanded alert overlays its neighbours, so its card comes in front of them. */
+.album-card:has(.is-expanded) { z-index: 1; }
 .album-card::before {
 content: "";
 position: absolute;
@@ -400,12 +405,13 @@ align-items: center;
 gap: 8px;
 margin-top: 0;
 }
-/* The card's genre line, last in the card: the pill keeps its own width and never pushes the text above it. */
+/* The card's genres sit on its tracks line, between the track count and the length, so a card with genres keeps
+   the height of one without (U17); its pill list fits itself into the free width. */
+/* Pinned to the card's bottom, so the genres of a row's cards line up beside a taller card. */
+.chip-row:has(> .gallery-card__genre) { grid-template-columns: auto minmax(0, 1fr) auto; margin-top: auto; }
 .gallery-card__genre {
 display: flex;
 min-width: 0;
-overflow: hidden;
-margin-top: 6px;
 }
 .album-footer-line {
 margin-top: 6px;

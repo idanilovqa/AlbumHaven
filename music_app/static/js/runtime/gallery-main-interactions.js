@@ -539,6 +539,18 @@ function syncGalleryMainStateFromView(previousView = {}, nextView = {}) {
   state.gallery.mainState = mainState;
 }
 
+// An address naming no source shows the Sources selection the account saved. A page opened from the app's copy
+// applies it again once the saved preferences are read anew (bootstrap-init.js). True when the selection changed.
+function applySavedGallerySources(url = new URL(window.location.href)) {
+  const saved = window.AlbumHavenDevicePreferences?.read('gallerySources', null);
+  if (!saved || url.searchParams.getAll('category').length) return false;
+  const mainState = ensureGalleryMainState();
+  const sources = { main_library: true, new_arrivals: true, hoard: true, ...saved };
+  if (['main_library', 'new_arrivals', 'hoard'].every(source => mainState.sources?.[source] === sources[source])) return false;
+  mainState.sources = sources;
+  return true;
+}
+
 function syncGalleryMainStateFromLocation(viewUrl) {
   const url = new URL(viewUrl || window.location.href, window.location.href);
   const categories = url.searchParams.getAll('category');
@@ -547,8 +559,7 @@ function syncGalleryMainStateFromLocation(viewUrl) {
   mainState.sources = { main_library: visible.has('main_library'), new_arrivals: visible.has('new_arrivals'), hoard: visible.has('hoard') };
   mainState.view = normalizeGalleryView(url.searchParams.get('gallery_display')
     || (viewUrl ? 'cards' : state.gallery.displayPreferences?.defaultGalleryDisplayMode) || 'cards');
-  const savedSources = window.AlbumHavenDevicePreferences?.read('gallerySources', null);
-  if (!categories.length && savedSources) mainState.sources = { ...mainState.sources, ...savedSources };
+  if (!categories.length) applySavedGallerySources(url);
   syncGalleryFamilySelection(mainState, {
     selected_artist: url.searchParams.get('artist'),
     related_filter_artists: url.searchParams.getAll('related_artist'),
@@ -1386,7 +1397,7 @@ function buildGalleryArtistExternalLinksHtml(artistMusicBrainz, artist) {
 
 // A local name whose albums belong to several MusicBrainz artists (Amarok) lists each
 // with its albums and its own MusicBrainz link.
-// A settled collaboration (owner 2026-12-14) lists each credited member, in credit order with
+// A settled collaboration lists each credited member, in credit order with
 // its join phrase, with its own MusicBrainz link.
 function buildGalleryArtistCollaborationHtml(members) {
   const items = members.map((member) => {
@@ -1562,7 +1573,7 @@ function openSeriesGallery(mbid) {
   openLinkedGallery({ tree: 'series', shown: (view) => resolveViewSeries(view) === mbid, request: { selected_series: mbid } });
 }
 
-// A credited artist's name (owner, 2026-12-15) opens that artist's gallery, in the Artists tree.
+// A credited artist's name opens that artist's gallery, in the Artists tree.
 function openArtistGallery(artist) {
   openLinkedGallery({ tree: 'artists',
     shown: (view) => !view.query && String(view.selected_artist || '') === artist,
@@ -1824,6 +1835,10 @@ function initGalleryMain() {
   }
   document.addEventListener('keydown', (event) => {
     if (handleSplitAlbumsSwitchKeydown(event)) return;
+    if (event.key === 'Escape' && typeof closeOpenMetadataPillPopover === 'function' && closeOpenMetadataPillPopover()) {
+      event.preventDefault();
+      return;
+    }
     if (event.key === 'Escape' && galleryMainSurfaceController?.current?.()) {
       event.preventDefault();
       closeGalleryMainSurface(true);
@@ -1890,6 +1905,11 @@ function syncGalleryBarNameFit(bar, name) {
   bar.dataset.galleryNameFitKey = key;
   bar.classList.remove('is-name-wrapping');
   bar.classList.remove('is-controls-below');
+  // A series header is fitted as an artist header is: one name line, and the controls move below before it is cut.
+  if (contextKind === 'series') {
+    if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('is-controls-below');
+    return;
+  }
   if (contextKind === 'artist' || contextKind === 'single-artist') {
     if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('is-controls-below');
     const fittedLabels = '.gallery-bar__summary .gallery-bar__artist-genre, '

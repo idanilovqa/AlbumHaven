@@ -61,7 +61,8 @@ def test_runtime_shutdown_tests_do_not_use_flask_fixtures_or_app_context():
 
 
 @pytest.mark.parametrize("failing_stage", [None, "watcher", "coordinator", "reconciler"])
-def test_library_watch_shutdown_does_not_wait_for_targeted_reconciliation(failing_stage):
+def test_library_watch_shutdown_closes_a_plain_executor_without_waiting(failing_stage):
+    # A startup that failed before the scheduler existed leaves only the bare executor.
     from contextlib import nullcontext
     from music_app import _stop_library_watch_runtime
 
@@ -93,6 +94,98 @@ def test_library_watch_shutdown_does_not_wait_for_targeted_reconciliation(failin
         "coordinator",
         "reconciler",
         ("executor", False, True),
+    ]
+
+
+def _scheduler_for_shutdown(scheduler_type, reconcile, problems):
+    return scheduler_type(
+        reconcile=reconcile,
+        catch_up=lambda _root_ids: None,
+        record_problem=problems.append,
+        clear_recovered=lambda _root_ids: None,
+    )
+
+
+def test_library_watch_shutdown_lets_an_in_flight_reconciliation_finish_before_executors_close():
+    """A reconciliation already publishing at shutdown records no false reconciliation_failed."""
+    from music_app import _stop_library_watch_runtime
+    from music_app.services.library_event_coordinator import TargetedReconciliationRequest
+    from music_app.services.targeted_reconciliation_scheduler import TargetedReconciliationScheduler
+
+    reconciling = threading.Event()
+    published = threading.Event()
+    after_commit_ran = threading.Event()
+    problems: list[object] = []
+    shared_pool = runtime_shutdown.create_daemon_executor(
+        max_workers=1,
+        thread_name_prefix="albumhaven-test-after-commit",
+    )
+
+    def reconcile(_request) -> None:
+        reconciling.set()
+        assert published.wait(timeout=5)
+        # The after-commit step queues follow-up work on a shared pool, as
+        # problematic_index.queue_maintenance does.
+        shared_pool.submit(after_commit_ran.set).result(timeout=5)
+
+    class PublishingScheduler(TargetedReconciliationScheduler):
+        def shutdown(self, **kwargs):
+            if kwargs.get("wait"):
+                # The publication finishes while the shutdown waits for it.
+                published.set()
+            return super().shutdown(**kwargs)
+
+    scheduler = _scheduler_for_shutdown(PublishingScheduler, reconcile, problems)
+    assert scheduler.submit(TargetedReconciliationRequest(root_id="shutdown-root"))
+    assert reconciling.wait(timeout=5)
+
+    _stop_library_watch_runtime(
+        watch_service=None,
+        event_coordinator=None,
+        targeted_executor=scheduler,
+    )
+    # The later "runtime" stage closes the shared pools; a reconciliation that
+    # outlived the watcher stop only publishes now.
+    shared_pool.shutdown(wait=True)
+    published.set()
+
+    assert scheduler.wait_for_idle(timeout=5)
+    assert problems == []
+    assert after_commit_ran.is_set()
+
+
+def test_library_watch_shutdown_logs_when_a_reconciliation_outlasts_its_bound(monkeypatch, caplog):
+    import logging
+
+    import music_app
+    from music_app import _stop_library_watch_runtime
+    from music_app.services.library_event_coordinator import TargetedReconciliationRequest
+    from music_app.services.targeted_reconciliation_scheduler import TargetedReconciliationScheduler
+
+    monkeypatch.setattr(music_app, "TARGETED_RECONCILIATION_SHUTDOWN_SECONDS", 0.05)
+    reconciling = threading.Event()
+    release = threading.Event()
+
+    def reconcile(_request) -> None:
+        reconciling.set()
+        assert release.wait(timeout=5)
+
+    scheduler = _scheduler_for_shutdown(TargetedReconciliationScheduler, reconcile, [])
+    assert scheduler.submit(TargetedReconciliationRequest(root_id="slow-root"))
+    assert reconciling.wait(timeout=5)
+
+    with caplog.at_level(logging.WARNING, logger="music_app"):
+        _stop_library_watch_runtime(
+            watch_service=None,
+            event_coordinator=None,
+            targeted_executor=scheduler,
+        )
+    release.set()
+
+    assert scheduler.wait_for_idle(timeout=5)
+    assert [record.getMessage() for record in caplog.records if record.name == "music_app"] == [
+        "Library shutdown did not wait for the running targeted reconciliation: "
+        "it outlasted 0.05 s.",
     ]
 
 
@@ -553,7 +646,8 @@ def test_asgi_lifespan_cleans_started_resources_when_watcher_startup_fails(monke
         "watch-start",
         "watch-stop",
         "coordinator-stop",
-        "executor-stop:False:True",
+        # The idle scheduler waits for its pool: nothing is running.
+        "executor-stop:True:True",
         "lastfm-stop",
         "runtime-shutdown",
     ]

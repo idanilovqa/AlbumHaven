@@ -21,6 +21,14 @@ export class MobileLayoutPage {
     this.homeLink = page.locator('[data-library-home="1"]');
     this.artistTreeEntries = page.locator('#sidebar-list [data-sidebar-artist]');
     this.galleryContextName = page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-name]');
+    this.galleryBar = page.locator('[data-gallery-bar-instance="gallery"]');
+    // The library trees' entries: All artists, every entry drawn or announced as selected, the marked artist.
+    this.allArtistsTreeEntry = page.locator('#sidebar-list [data-sidebar-all-artists="1"]');
+    this.selectedTreeEntries = page.locator('#sidebar-list [data-navigation-tree-item]:is([aria-current], .is-selected, .active)');
+    this.markedArtistTreeEntry = page.locator('#sidebar-list [data-sidebar-artist][aria-current="true"]');
+    // The collapsed side bar's view buttons (Artists, Series, Custom Collections).
+    this.collapsedRailViewButtons = page.locator('#shell-navigation-compact [data-library-navigation-mode]');
+    this.looseTracksPage = page.locator('#non-album-modal');
     // Owner-approved 2026-11-29: on a phone the drawer's pressed Artists mode button carries the "Artists" label (146e0d988).
     this.artistHeading = page.locator('#shell-navigation-rail :is(h2, .mobile-artists-mode-button[aria-pressed="true"]):visible');
     this.homeCards = this.home.locator('.album-card');
@@ -911,7 +919,34 @@ export class MobileLayoutPage {
   async scrollRegion(region, delta) {
     const target = region === 'album' ? this.pageOutlet : region === 'cover' ? this.coverBody : this.galleryScroll;
     await target.hover();
+    const before = await this.readScroll(target);
     await this.page.mouse.wheel(0, delta);
+    // wheel() dispatches input but does not wait for the browser to apply the scroll: wait until the region holds
+    // still having moved in the wheel's direction, or having no room left to move that way.
+    await expect.poll(async () => {
+      const settled = await this.readSettledScroll(target, Math.sign(delta));
+      return settled !== null && (settled.room === 0 || Math.sign(settled.total - before) === Math.sign(delta));
+    }).toBe(true);
+  }
+
+  async readScroll(region) {
+    // parity-check: allow-read-only-measurement-evaluate -- read actual native scroll owners.
+    return region.evaluate(node => [node, ...node.querySelectorAll('*')].reduce((total, item) => total + item.scrollTop, 0));
+  }
+
+  async readSettledScroll(region, direction) {
+    // parity-check: allow-read-only-measurement-evaluate -- read native scroll positions once they hold across two frames.
+    return region.evaluate(async (node, way) => {
+      const owners = [node, ...node.querySelectorAll('*')];
+      const total = () => owners.reduce((sum, item) => sum + item.scrollTop, 0);
+      const first = total();
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      if (total() !== first) return null;
+      const scrollable = owners.filter(item => /auto|scroll|overlay/.test(getComputedStyle(item).overflowY));
+      const room = scrollable.reduce((sum, item) => sum + Math.max(0, way > 0 ? item.scrollHeight - item.clientHeight - item.scrollTop : item.scrollTop), 0);
+      return { total: first, room: Math.floor(room) };
+    }, direction);
   }
 
   // 'collections' names the Custom Collections view, the tree that lists Loose Tracks.
@@ -1008,4 +1043,41 @@ export class MobileLayoutPage {
     // parity-check: allow-read-only-measurement-evaluate -- measure rendered document width without changing application state.
     return this.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
   }
+
+  // The Gallery header's name, sub-line and actions as drawn: their boxes, the name's line count and whether it is cut,
+  // and whether the Artist Family button is drawn at all.
+  async readGalleryHeaderLayout() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the Gallery header's drawn name, sub-line and actions
+    return this.page.locator('[data-gallery-bar-instance="gallery"]').evaluate((bar) => {
+      const shown = (element) => Boolean(element && element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden');
+      const box = (element) => {
+        if (!shown(element)) return null;
+        const rect = element.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, height: rect.height };
+      };
+      const name = bar.querySelector('[data-gallery-context-name]');
+      const lineHeight = Number.parseFloat(getComputedStyle(name).lineHeight) || name.getBoundingClientRect().height;
+      const subLine = [...bar.querySelectorAll('[data-gallery-context-mobile-summary], [data-gallery-context-summary]')]
+        .find((element) => shown(element) && element.textContent.trim());
+      const family = bar.querySelector('[data-gallery-bar-action="artist-family"]');
+      return {
+        kind: bar.dataset.galleryContextKind,
+        controlsBelow: bar.classList.contains('is-controls-below'),
+        name: name.textContent,
+        nameBox: box(name),
+        nameLines: Math.round(name.getBoundingClientRect().height / lineHeight),
+        nameCut: name.scrollWidth > name.clientWidth + 1,
+        subLine: subLine?.textContent.replace(/\s+/gu, ' ').trim() || '',
+        subLineBox: box(subLine),
+        actionsBox: box(bar.querySelector('.gallery-bar__actions')),
+        familyDrawn: shown(family),
+      };
+    });
+  }
+
+
+  collapsedRailViewButton(mode) {
+    return this.page.locator(`#shell-navigation-compact [data-library-navigation-mode="${mode}"]`);
+  }
+
 }

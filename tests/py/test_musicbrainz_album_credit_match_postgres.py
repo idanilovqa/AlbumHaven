@@ -157,7 +157,7 @@ def test_disagreeing_or_featured_credits_leave_the_artist_unchecked(monkeypatch,
 
 
 def test_albums_of_one_song_each_never_match_an_artist(monkeypatch):
-    """Owner, 2026-12-14: one song (one title, one length) proves no artist, however many such albums."""
+    """One song (one title, one length) proves no artist, however many such albums."""
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("delete from library.local_artist_musicbrainz_matches where local_artist_id = %s",
@@ -304,7 +304,7 @@ def test_undo_leaves_a_match_changed_since_alone(monkeypatch):
 
 
 def test_an_artist_credited_under_its_own_name_is_matched_without_review(monkeypatch):
-    """Owner, 2026-12-14: the matcher's own match, with nothing left to confirm; its album-credit
+    """The matcher's own match, with nothing left to confirm; its album-credit
     row stays for Undo history."""
     setup_url, artist_id, repository = _promoted(monkeypatch, Client("Amberline"))
 

@@ -3145,7 +3145,7 @@ test('5B: a series menu offers Series and Featured In, its current kind disabled
   assert.doesNotMatch(menu.innerHTML, /MusicBrainz default|Hidden|Hide|scroll-to-artist/);
 });
 
-test('5B: the MusicBrainz default is offered only once the owner has chosen a kind', () => {
+test('5B: the MusicBrainz default is offered only once the library owner has chosen a kind', () => {
   const { context } = loadHelper();
   context.resolveSeriesTreeItems = () => SERIES_TREE;
   context.showSeriesTreeContextMenu(18, 36, 'pitchfork');

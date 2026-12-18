@@ -36,13 +36,13 @@ test('the phone page subtitle names the artist as the card does', () => {
   }
 });
 
-test('the phone album page carries the album genre for its header line, and only an album page does', () => {
+test('the phone album page header carries no genre: the genres sit under the cover', () => {
   const context = load('mobile-navigation.js', ['mobilePageDescriptor', 'mobileHistoryAlbumKey'], {
     getAlbumRequestKey: (album) => album.key, state: { utility: {} },
   });
-  assert.equal(context.mobilePageDescriptor('album', { ...plain(), musicbrainz_genre: ' choral ' }).genre, 'choral');
-  assert.equal(context.mobilePageDescriptor('album', plain()).genre, '');
-  assert.equal(context.mobilePageDescriptor('cover-lookup', { ...plain(), musicbrainz_genre: 'choral' }).genre, '');
+  assert.equal('genre' in context.mobilePageDescriptor('album', { ...plain(), musicbrainz_genres: ['choral'] }), false);
+  const source = fs.readFileSync(path.join(runtime, 'mobile-navigation.js'), 'utf8');
+  assert.doesNotMatch(source, /mobile-page-genre|musicbrainz_genre/);
 });
 
 // The split and version choosers render shared navigation-tree items: the artist is the item's subtitle.

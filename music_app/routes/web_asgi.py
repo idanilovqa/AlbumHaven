@@ -198,26 +198,10 @@ def _template_url_for(request: Request, name: str, **path_params: object) -> str
     return str(request.url_for(name, **path_params))
 
 
-def _runtime_asset_version(asset_paths: tuple[Path, ...] | None = None) -> str:
-    if asset_paths is None:
-        static_root = Path(__file__).resolve().parent.parent / "static"
-        def build_version():
-            return _runtime_asset_version((
-                static_root / "app.js",
-                *sorted((static_root / "js").rglob("*.js")),
-                *sorted((static_root / "css").rglob("*.css")),
-            ))
-        return runtime_asset_version_cache.get(static_root, build_version)
-    digest = hashlib.sha256()
-    try:
-        for asset_path in asset_paths:
-            digest.update(asset_path.name.encode("utf-8"))
-            with asset_path.open("rb") as asset_file:
-                for chunk in iter(lambda: asset_file.read(64 * 1024), b""):
-                    digest.update(chunk)
-    except OSError:
-        return "missing"
-    return digest.hexdigest()[:20]
+def _runtime_asset_version() -> str:
+    """The current asset digest: hashed at start-up, then only the files that changed."""
+    # abspath, not resolve: no file-system call on the request path.
+    return runtime_asset_version_cache.get(Path(os.path.abspath(__file__)).parent.parent / "static")
 
 
 def _template_response(request: Request, context: dict[str, object]) -> Response:

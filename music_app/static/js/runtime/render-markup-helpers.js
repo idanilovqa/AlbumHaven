@@ -42,17 +42,6 @@ function resolveSidebarSelectedArtist(view = {}, options = {}) {
   return '';
 }
 
-function resolveSidebarSurface(view = {}) {
-  if (typeof resolveViewSurface === 'function') {
-    return resolveViewSurface(view);
-  }
-  const normalizedSurface = String(view?.surface?.active ?? '').trim().toLowerCase();
-  if (normalizedSurface === 'home' || normalizedSurface === 'albums' || normalizedSurface === 'playlists') {
-    return normalizedSurface;
-  }
-  return 'home';
-}
-
 function resolveSidebarArtistCount(view = {}, sidebarArtists = []) {
   const explicitArtistCount = Number(view?.artist_count);
   if (Number.isFinite(explicitArtistCount) && explicitArtistCount >= 0) {
@@ -160,7 +149,7 @@ function romanizedArtistLabel(name) {
   return latin ? `(${latin})` : '';
 }
 
-// Same-name artists MusicBrainz splits per album (approved D2 batch 3, 3): the server names
+// Same-name artists MusicBrainz splits per album: the server names
 // each group "Twin Name (Poland)" and lists its qualifier here, dimmed like a romanized name.
 let splitArtistQualifiers = new Map();
 
@@ -181,7 +170,6 @@ function artistDisplayParts(artist) {
 }
 
 function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
-  const activeSurface = resolveSidebarSurface(view);
   const showAllArtistsLink = Object.prototype.hasOwnProperty.call(options, 'showAllArtistsOverride')
     && options.showAllArtistsOverride !== null
     ? Boolean(options.showAllArtistsOverride)
@@ -190,7 +178,7 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
   const artistCount = resolveSidebarArtistCount(view, sidebarArtists);
   const allArtistsActive = Object.prototype.hasOwnProperty.call(options, 'allArtistsActiveOverride')
     ? Boolean(options.allArtistsActiveOverride)
-    : Boolean(activeSurface === 'albums' && (view.all_artists_active || (!view.query && !selectedArtist)));
+    : !selectedArtist && isAllArtistsViewShown(view);
   const renderItem = window.NavigationTree.renderItem;
   const virtualWindow = options.virtualWindow?.virtualized
     ? options.virtualWindow
@@ -230,7 +218,7 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
   return html;
 }
 
-// The Series tree (approved mockups 2 and 4B, owner 2026-12-14: one "Series" heading): the artist tree's own items,
+// The Series tree (one "Series" heading): the artist tree's own items,
 // the series directly under the panel's heading, then a separator (where NavigationTree draws one) and Featured In
 // under a collapsible heading made from the same item and never selected.
 // The tree is the Series mode's own read for every gallery, a series gallery included (null until it is read).

@@ -1,7 +1,7 @@
 -- depends on: 0394_mark_musicbrainz_corrected_values_without_rows.sql
 -- MusicBrainz Delivery 2, S4. Constraints only: no row changes.
 --
--- The edition's track order (owner T2, Q2): the matcher proposes, per album, the edition's track and disc
+-- The edition's track order: the matcher proposes, per album, the edition's track and disc
 -- numbers for each local track that moves, as kind 'track_order' (0281's proposals), and the Edits Queue stores
 -- them as correction rows of that kind, which always wait for approval and are decided per album.
 

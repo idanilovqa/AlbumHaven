@@ -923,7 +923,7 @@ function velmoraTracks() {
   }));
 }
 
-// Owner 2026-12-13: a sub-section inside a disc is a shaded heading row in the one continuous
+// A sub-section inside a disc is a shaded heading row in the one continuous
 // table, like a named section, never a break that looks like another CD, and it has no length line.
 test('a sub-section is a shaded heading row inside the one continuous table, with no length line of its own', () => {
   const context = loadTrackTable();
@@ -1285,4 +1285,36 @@ test('bounded interaction: each progressive track-table frame appends one batch 
     growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
   });
   assert.deepEqual(large, small);
+});
+
+// A track's guest shows as "feat. X" under its title, and each
+// credited name with a gallery in the library is a plain-text link to it; a name not in the library is text with a
+// tooltip. The joins stay text.
+test('AlbumTrackTable links each credited name under the title to its gallery, the rest stays text', () => {
+  const context = loadTrackTableWithRating();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [{ discNumber: 1, tracks: [{
+      path: 'C:/Music/One.flac', title: 'Signal', trackNumber: 1, duration: '3:00',
+      secondaryArtist: 'Remixer One / feat. Ada North, Ben Sol',
+      secondaryCredit: [
+        { name: 'Remixer One', join: ' / ', artist: null },
+        { lead: 'feat. ', name: 'Ada North', join: ', ', artist: 'Ada North' },
+        { name: 'Ben Sol', join: '', artist: 'Ben Sol (UK)' },
+      ],
+    }] }],
+  });
+  const line = html.match(/<span class="album-track-table__secondary"[^>]*><span>([\s\S]*?)<\/span><\/span><\/span>/)?.[1] || '';
+  const text = line.replace(/<span class="ui-button__content">([^<]*)<\/span>/g, '$1');
+  assert.match(text, /^<span title="Not in your library">Remixer One<\/span> \/ <span class="album-track-table__credit-feat">feat\.<\/span> <button[^>]*ui-text-link[^>]*data-open-artist="Ada North"[^>]*>Ada North<\/button>, <button[^>]*data-open-artist="Ben Sol \(UK\)"[^>]*>Ben Sol<\/button>$/);
+  assert.match(html, /album-track-table__row--secondary/);
+});
+
+test('AlbumTrackTable shows a credit without parts as the text it was', () => {
+  const context = loadTrackTableWithRating();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [{ discNumber: 1, tracks: [{ path: 'C:/Music/One.flac', title: 'Signal', trackNumber: 1, duration: '3:00',
+      secondaryArtist: 'feat. Ada North' }] }],
+  });
+  assert.match(html, /<span class="album-track-table__secondary" title="feat\. Ada North"><span><span class="album-track-table__credit-feat">feat\.<\/span> Ada North<\/span><\/span>/);
+  assert.doesNotMatch(html, /data-open-artist/);
 });

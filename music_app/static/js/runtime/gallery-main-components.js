@@ -69,12 +69,117 @@ function galleryArtistCountryPillHtml(artistMusicBrainz) {
 }
 
 // No genre shows no pill: the server's "Genre unavailable" placeholder for a matched
-// artist without genres is not a genre (owner, MusicBrainz Delivery 2).
+// artist without genres is not a genre.
 function galleryArtistGenrePillsHtml(artistMusicBrainz) {
   return (Array.isArray(artistMusicBrainz?.genres) ? artistMusicBrainz.genres : [])
     .map((genre) => String(genre || '').trim())
     .filter((genre) => genre && genre !== 'Genre unavailable')
     .map((genre) => `<span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">${escapeHtml(genre)}</span>`);
+}
+
+// Metadata pill list (cards, Album Details): compact pills on one line, at most four whole ones, then a "…" pill
+// that opens the rest in a popover anchored to the list, over the surface, so nothing around it moves or grows.
+// The "…" pill is rendered whenever there is more than one value; fitMetadataPillLists hides what does not fit.
+const METADATA_PILL_LIST_MAX = 4;
+function metadataPillHtml(value, tone) {
+  return `<span class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--${escapeHtml(tone)} ui-metadata-pill--genre">${escapeHtml(value)}</span>`;
+}
+
+function buildMetadataPillListHtml(values, { side = 'above', className = '' } = {}) {
+  const names = (Array.isArray(values) ? values : []).map((value) => String(value ?? '').trim()).filter(Boolean);
+  if (!names.length) return '';
+  const tone = 'gold';
+  // Every list has its "…": the fit shows it for values the line leaves out, or for a first name it ellipsizes.
+  const more = `<button type="button" class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--${tone} ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all ${names.length} genre${names.length === 1 ? '' : 's'}"${names.length <= METADATA_PILL_LIST_MAX ? ' hidden' : ''}>…</button>`;
+  return `<div class="ui-metadata-pill-list${className ? ` ${escapeHtml(className)}` : ''}" data-metadata-pill-list data-metadata-pill-side="${side === 'below' ? 'below' : 'above'}" data-metadata-pill-tone="${tone}" data-metadata-pill-values="${escapeHtml(JSON.stringify(names))}">${names.slice(0, METADATA_PILL_LIST_MAX).map((name) => metadataPillHtml(name, tone)).join('')}${more}</div>`;
+}
+
+// Fits each newly rendered list once: every width is read before any pill is hidden, so a rendered window costs
+// one layout. A list keeps the largest run of whole pills that fits with its "…"; a lone first pill ellipsizes.
+// The narrowest ellipsized pill worth drawing: below it a line drops its pills.
+const METADATA_PILL_MIN_WIDTH = 28;
+function fitMetadataPillLists(root) {
+  if (!root?.querySelectorAll) return;
+  const plans = Array.from(root.querySelectorAll('[data-metadata-pill-list]:not([data-metadata-pill-shown])')).map((list) => {
+    // Fractional widths: a list sized to its own pills must still fit them all.
+    // A list not laid out yet is fitted later; one laid out in a line with no room left drops everything.
+    const width = list.getBoundingClientRect().width;
+    if (!width && !list.getClientRects().length) return null;
+    const pills = Array.from(list.children).filter((child) => child.classList.contains('ui-metadata-pill') && !child.hasAttribute('data-metadata-pill-more'));
+    const more = list.querySelector(':scope > [data-metadata-pill-more]');
+    const total = JSON.parse(list.dataset.metadataPillValues || '[]').length;
+    const gap = parseFloat(getComputedStyle(list).columnGap) || 0;
+    const moreWidth = more ? (more.hidden ? 0 : more.getBoundingClientRect().width) : 0;
+    const widths = pills.map((pill) => pill.getBoundingClientRect().width);
+    return { list, pills, more, total, gap, moreWidth: moreWidth || (more ? 18 : 0), widths, width };
+  }).filter(Boolean);
+  plans.forEach(({ list, pills, more, total, gap, moreWidth, widths, width }) => {
+    let shown = 1;
+    let used = widths[0] || 0;
+    for (let index = 1; index < widths.length; index += 1) {
+      used += gap + widths[index];
+      const restWidth = index + 1 < total ? gap + moreWidth : 0;
+      if (used + restWidth > width + 0.5) break;
+      shown = index + 1;
+    }
+    // A lone first pill wider than the line beside its "…" is ellipsized; "…" then lists its full name too. A line
+    // too narrow for a readable piece of it drops the pills (only "…" stays, when it fits): the list never draws
+    // past its line.
+    const truncated = shown === 1 && (widths[0] || 0) + (total > 1 ? gap + moreWidth : 0) > width + 0.5;
+    if (truncated && width - gap - moreWidth < METADATA_PILL_MIN_WIDTH) shown = 0;
+    pills.forEach((pill, index) => { pill.hidden = index >= shown; });
+    if (more) more.hidden = (shown >= total && !truncated) || (shown === 0 && moreWidth > width + 0.5);
+    if (truncated && shown) list.dataset.metadataPillTruncated = '';
+    list.dataset.metadataPillShown = String(shown);
+  });
+}
+
+function closeMetadataPillPopover(list) {
+  const popover = list?.querySelector?.(':scope > .ui-metadata-pill-popover');
+  if (!popover) return;
+  popover.remove();
+  list.querySelector(':scope > [data-metadata-pill-more]')?.setAttribute('aria-expanded', 'false');
+  if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(popover);
+}
+
+// "…" opens the values the line does not show; a second press, Escape or a press outside closes them.
+// The rest opens inside whatever clips the list (a card hides its overflow): it is never taller than the room between
+// the list and that edge, and scrolls when it holds more.
+function fitMetadataPillPopover(list, popover) {
+  let clip = list.parentElement;
+  while (clip && clip !== document.body && getComputedStyle(clip).overflowY === 'visible') clip = clip.parentElement;
+  const edge = clip && clip !== document.body ? clip.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+  const own = (popover.offsetParent || list).getBoundingClientRect();
+  const room = Math.floor(popover.dataset.side === 'below' ? edge.bottom - own.bottom - 8 : own.top - edge.top - 8);
+  if (popover.getBoundingClientRect().height > room) popover.style.maxHeight = `${Math.max(room, 24)}px`;
+}
+
+function toggleMetadataPillPopover(button) {
+  const list = button?.closest?.('[data-metadata-pill-list]');
+  if (!list) return;
+  if (list.querySelector(':scope > .ui-metadata-pill-popover')) { closeMetadataPillPopover(list); return; }
+  const values = JSON.parse(list.dataset.metadataPillValues || '[]');
+  const shown = list.querySelectorAll(':scope > .ui-metadata-pill:not([data-metadata-pill-more]):not([hidden])').length
+    - (list.hasAttribute('data-metadata-pill-truncated') ? 1 : 0);
+  const popover = document.createElement('div');
+  popover.className = 'ui-metadata-pill-popover';
+  popover.dataset.side = list.dataset.metadataPillSide || 'above';
+  popover.setAttribute('role', 'group');
+  popover.setAttribute('aria-label', 'More genres');
+  popover.innerHTML = values.slice(shown).map((value) => metadataPillHtml(value, list.dataset.metadataPillTone || 'gold')).join('');
+  list.append(popover);
+  fitMetadataPillPopover(list, popover);
+  button.setAttribute('aria-expanded', 'true');
+  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(popover, () => closeMetadataPillPopover(list), { anchor: button });
+}
+
+// Escape closes an open "…" list and returns focus to its "…"; true when one was open.
+function closeOpenMetadataPillPopover() {
+  const list = document.querySelector('[data-metadata-pill-list] > .ui-metadata-pill-popover')?.parentElement;
+  if (!list) return false;
+  closeMetadataPillPopover(list);
+  list.querySelector(':scope > [data-metadata-pill-more]')?.focus({ preventScroll: true });
+  return true;
 }
 
 // The gallery bar wraps each pill for its header fit.
@@ -419,7 +524,7 @@ function resolveSeriesGalleryBarContent({ series = null, seriesCount = 0, albumC
   }
   const total = galleryMainPlural(albumCount, 'album');
   return mobile
-    ? { name: series.name || '', inlineTotal: total, metadataHtml: '', summary: '' }
+    ? { name: series.name || '', inlineTotal: '', metadataHtml: '', summary: total }
     : { name: series.name || '', inlineTotal: '', summary: '',
       metadataHtml: `<span class="gallery-bar__summary">${escapeHtml(series.type_label || 'Series')}</span><span class="gallery-bar__artist-total">${escapeHtml(total)}</span>` };
 }
@@ -460,8 +565,23 @@ function gallerySeriesHasInfo(series) {
   return Boolean(series);
 }
 
+// The artist names a group's cards show (each album's credited name, else its tag), in card order: one name, or
+// every spelling of one artist as "A / B". Read once per group's album list.
+const galleryGroupCardArtistNamesCache = new WeakMap();
+function galleryGroupCardArtistNames(group = {}) {
+  // A series section names the series, not the artists of its albums.
+  if (group?.series) return '';
+  const albums = Array.isArray(group?.albums) ? group.albums : [];
+  if (galleryGroupCardArtistNamesCache.has(albums)) return galleryGroupCardArtistNamesCache.get(albums);
+  const names = [...new Set(albums.map((album) => String(album?.display_artist || album?.album_artist || '').trim()).filter(Boolean))].join(' / ');
+  galleryGroupCardArtistNamesCache.set(albums, names);
+  return names;
+}
+
 function buildFamilyArtistHeaderHtml(config = {}) {
-  const display = galleryArtistDisplayParts(config.artist || '');
+  // The header reads the names its cards show (displayName); it still scrolls to and opens information for the
+  // tagged artist.
+  const display = galleryArtistDisplayParts(config.displayName || config.artist || '');
   const romanized = display.secondary;
   const status = buildGalleryArtistStatusHtml(config);
   const info = config.series && !gallerySeriesHasInfo(config.series) ? '' : `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(config.infoArtist || config.artist || '')}" aria-label="Information about ${escapeHtml(config.infoArtist || config.artist || '')}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>`;
@@ -490,16 +610,22 @@ function buildGalleryRatingHtml(config = {}) {
   return `<div class="${escapeHtml(className)}" data-rating-value="${value}" data-rating-maximum="${maximum}"><div class="stars" role="${ratingRole}" aria-label="${escapeHtml(config.label || `Rated ${value} out of ${maximum}`)}">${points}</div>${value ? `<div class="rating-text">${value}/${maximum}</div>` : ''}</div>`;
 }
 
-// A credit naming several artists (owner, 2026-12-15): each artist in the library is a text link to its
-// gallery, the joins text. Cards on phones pass links: false (a tap opens the album; Album Details has the links).
-// A card's links are no Tab stop (its artbox trigger is the card's only one, like its title button).
+// Credited names: each one with a gallery in the library is a text link to it, a name not in
+// the library is text with a tooltip; the text around them ("feat. ", the joins) stays text. tabStop: false keeps
+// the links out of the Tab order (a card's artbox trigger is its only stop, like its title button).
+function buildCreditPartsHtml(parts, { tabStop = true } = {}) {
+  return parts.map((part) => `${escapeHtml(part.lead || '')}${part.artist
+    ? ButtonComponent.renderButton({ label: part.name, className: 'ui-text-link', title: `Show ${part.artist}`,
+      attributes: { 'data-open-artist': part.artist, ...(tabStop ? {} : { tabindex: '-1' }) } })
+    : `<span title="Not in your library">${escapeHtml(part.name)}</span>`}${escapeHtml(part.join || '')}`).join('');
+}
+
+// A credit naming several artists links each one. Cards on phones pass links: false (a tap opens the album;
+// Album Details has the links).
 function buildArtistCreditHtml(artist, credit, { links = true, tabStop = true } = {}) {
   const parts = Array.isArray(credit) ? credit.filter((part) => part?.name) : [];
   if (parts.length < 2 || !links || typeof ButtonComponent === 'undefined') return escapeHtml(artist);
-  return parts.map((part) => `${part.artist
-    ? ButtonComponent.renderButton({ label: part.name, className: 'ui-text-link', title: `Show ${part.artist}`,
-      attributes: { 'data-open-artist': part.artist, ...(tabStop ? {} : { tabindex: '-1' }) } })
-    : escapeHtml(part.name)}${escapeHtml(part.join || '')}`).join('');
+  return buildCreditPartsHtml(parts, { tabStop });
 }
 
 function buildGalleryCardInfoHtml(config = {}) {
@@ -511,9 +637,9 @@ function buildGalleryCardInfoHtml(config = {}) {
   const year = String(config.year ?? '').trim();
   const romanizedHtml = romanized && artist ? `<span class="gallery-artist-romanized gallery-card__romanized"> (${escapeHtml(romanized)})</span>` : '';
   const metadata = `${artist ? `<span class="gallery-card__artist" data-hover-label><span data-gallery-metadata-text>${buildArtistCreditHtml(artist, config.artistCredit, { links: !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()), tabStop: false })}${romanizedHtml}</span></span>` : ''}${year ? `<span class="gallery-card__year">${artist ? '· ' : ''}${escapeHtml(year)}</span>` : ''}`;
-  // The album's MusicBrainz genre (approved A2) on the card's bottom line, under tracks and length, where it cuts
-  // neither the title nor artist and year short.
-  const genre = String(config.genre || '').trim();
+  // The album's MusicBrainz genres (approved A2) on the card's bottom line, under tracks and length, where they cut
+  // neither the title nor artist and year short: at most four, then "…" opens the rest over the card.
+  const genresHtml = buildMetadataPillListHtml(config.genres);
   // An album title's Latin form (0256): on phones a small dimmed line in parentheses under
   // the title, inside the same row height; on desktop dimmed in parentheses after the title, which
   // shows the HoverLabel when it is cut off. Its language lets Settings "Exclude languages" hide either.
@@ -524,5 +650,5 @@ function buildGalleryCardInfoHtml(config = {}) {
   const title = config.openAttributes
     ? `<button class="album-open-trigger album-title-button" type="button" tabindex="-1" aria-label="${escapeHtml(config.title || '')}" data-hover-label ${config.openAttributes}><span data-gallery-metadata-text>${escapeHtml(config.title || '')}${titleLatinInline}</span></button>`
     : `${escapeHtml(config.title || '')}${titleLatinInline}`;
-  return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row">${titleLatin ? `<div class="album-subtitle gallery-card__title-latin" data-latin-language="${latinLanguage}"><span class="gallery-artist-romanized">(${escapeHtml(titleLatin)})</span></div>` : ''}<div class="album-subtitle gallery-card__metadata">${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span><span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div>${genre ? `<div class="gallery-card__genre"><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">${escapeHtml(genre)}</span></div>` : ''}</div>`;
+  return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row">${titleLatin ? `<div class="album-subtitle gallery-card__title-latin" data-latin-language="${latinLanguage}"><span class="gallery-artist-romanized">(${escapeHtml(titleLatin)})</span></div>` : ''}<div class="album-subtitle gallery-card__metadata">${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span>${genresHtml ? `<div class="gallery-card__genre">${genresHtml}</div>` : ''}<span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div></div>`;
 }

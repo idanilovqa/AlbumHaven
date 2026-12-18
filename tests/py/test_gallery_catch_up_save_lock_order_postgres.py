@@ -61,7 +61,8 @@ def _inventory_revision(fixture):
 
 
 def _waiting_locks(fixture):
-    return int(_rows(fixture, "select count(*) as n from pg_locks where not granted")[0]["n"])
+    return int(_rows(fixture, "select count(*) as n from pg_locks where not granted"
+                     " and pid in (select pid from pg_stat_activity where datname = current_database())")[0]["n"])
 
 
 def _run(errors, results, name, work):

@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-223:] == [
+    assert migration_names[-233:] == [
         "0044_create_tag_edit_intents.sql",
         "0045_add_non_album_candidate_index.sql",
         "0046_add_local_auth_lifecycle.sql",
@@ -677,6 +677,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0370_keep_album_with_tracks_when_unmarking_separate_release.sql",
         "0375_store_ordered_additional_album_artworks.sql",
         "0376_list_cue_sheets_without_album_in_problematic_files.sql",
+        "0382_note_change_pending_once_per_transaction.sql",
         "0390_mark_musicbrainz_corrections_for_untagged_discs.sql",
         "0391_mark_musicbrainz_corrections_for_placeholder_tags.sql",
         "0392_store_musicbrainz_corrections_to_write.sql",
@@ -698,9 +699,18 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0408_store_musicbrainz_release_group_editions.sql",
         "0410_decide_no_release_for_copy_albums.sql",
         "0411_store_musicbrainz_release_group_tags.sql",
+        "0412_create_musicbrainz_genre_catalog.sql",
         "0413_flag_musicbrainz_credits_repeating_an_artist.sql",
         "0414_allow_musicbrainz_part_number_kind.sql",
         "0415_create_copy_container_folders.sql",
+        "0417_mark_less_than_certain_musicbrainz_decisions.sql",
+        "0419_ask_discogs_about_discogs_only_artists_albums.sql",
+        "0420_record_discogs_artist_identity_provenance.sql",
+        "0421_store_approved_musicbrainz_corrections_to_write.sql",
+        "0422_create_album_separation_parts.sql",
+        "0423_create_musicbrainz_correction_notices.sql",
+        "0424_mark_split_label_albums_not_the_gallery.sql",
+        "0425_add_excluded_transliteration_languages.sql",
     ]
 
 

@@ -222,7 +222,7 @@ function showArtistTreeContextMenu(x, y, artist) {
 }
 
 // Right-clicking a series in the Series tree (5B): Series or Featured In,
-// its current kind disabled; the MusicBrainz default comes back only after an owner's choice.
+// its current kind disabled; the MusicBrainz default comes back only after a library owner's choice.
 function showSeriesTreeContextMenu(x, y, mbid) {
   const series = (resolveSeriesTreeItems() || []).find((item) => item.mbid === mbid);
   if (!series) return false;

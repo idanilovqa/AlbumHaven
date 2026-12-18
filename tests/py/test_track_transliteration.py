@@ -64,7 +64,7 @@ def no_fallbacks(monkeypatch):
 def fallbacks(monkeypatch):
     """Stand-ins answering as cutlet 0.5.2 and pypinyin 0.55.0 do for these titles."""
     romaji = {"桜花抄": "Ouka shou", "焦燥": "Shousou", "天門": "Tenmon", "世界": "Sekai",
-              "カナエの気持ち": "Kanae no kimochi", "夢": "Yume", "自傷": "Jishou", "ジャイアニズム叱": "Jaianizumu ?",
+              "カナエの気持ち": "Kanae no kimochi", "夢": "Yume", "自傷": "Jishou", "モラニズム叱": "Moranizumu ?",
               "華談": "Ka Dan", "東京傷年": "Tokyoshou nen", "零": "Rei"}
     pinyin = {"天门": ["tiān", "mén"], "天門": ["tiān", "mén"], "桜花抄": ["yīng", "huā", "chāo"], "你好 Love": ["nǐ", "hǎo", " Love"], "你好，世界": ["nǐ", "hǎo", "，", "shì", "jiè"],
               "華談": ["huá", "tán"], "東京傷年": ["dōng", "jīng", "shāng", "nián"],
@@ -90,7 +90,7 @@ def test_a_title_with_letters_beyond_latin_and_cyrillic_needs_a_latin_form(title
     assert needs_transliteration(title)
 
 
-@pytest.mark.parametrize("title", ["Kiss", "Café Ægir Œuvre", "Кино", "Їжак і Ґава", "1999!", "", "♪ — ★", "ＡＢＣ"])
+@pytest.mark.parametrize("title", ["Kiss", "Café Ægir Œuvre", "Вокзал", "Їжак і Ґава", "1999!", "", "♪ — ★", "ＡＢＣ"])
 def test_latin_cyrillic_digits_and_punctuation_need_none(title):
     assert not needs_transliteration(title)
 
@@ -98,11 +98,11 @@ def test_latin_cyrillic_digits_and_punctuation_need_none(title):
 # A title that already reads in Latin shows no romanized form -----------------------------
 
 @pytest.mark.parametrize("title", [
-    "Gianizm San (ジャイアニズム惨, Disaster)",
-    "Gianizm Tsū/Two (ジャイアニズム痛, Massacre)",
-    "Jishō (Shōnen Terrorist) ~Gianizm~ (自傷 (少年テロリスト) 〜ジャイアニズム〜, Self-mutilation (terrorist boy) ~Gianizm~)",
-    "Deko (凸 ～デコ～)",
-    "Jinsei Game （人生ゲイム）",
+    "Moranizm San (モラニズム惨, Disaster)",
+    "Moranizm Tsū/Two (モラニズム痛, Massacre)",
+    "Jishō (Shōnen Pilot) ~Moranizm~ (自傷 (少年パイロット) 〜モラニズム〜, Self-mutilation (pilot boy) ~Moranizm~)",
+    "Boko (凹 ～ボコ～)",
+    "Mirai Kaido （未来カイド）",
 ])
 def test_a_title_that_already_reads_in_latin_shows_no_romanized_form(title, monkeypatch):
     from music_app.services import track_transliteration as module
@@ -232,7 +232,7 @@ def test_one_disc_of_a_larger_release_starts_at_its_disc_position(no_fallbacks):
 
 # Cyrillic is never given a Latin form (D2 row 21: Russian is not an excludable language) ----
 
-CYRILLIC_TITLES = ["Кино", "Группа крови", "Їжак і Ґава", "Звезда по имени Солнце"]
+CYRILLIC_TITLES = ["Вокзал", "Тихая гавань", "Їжак і Ґава", "Город под именем Ветер"]
 
 
 def test_a_cyrillic_title_never_gets_a_latin_form_even_when_musicbrainz_supplies_one(fallbacks):
@@ -242,19 +242,19 @@ def test_a_cyrillic_title_never_gets_a_latin_form_even_when_musicbrainz_supplies
     stored = {"match_quality": "order_exact", "pairing": {}, "evidence": "jpn kana",
               "media": [{"position": 1, "tracks": [
                   {"position": index, "title": latin} for index, latin in
-                  enumerate(["Kino", "Gruppa krovi", "Yizhak i Gava", "Zvezda po imeni Solntse", "Yume"], 1)]}]}
+                  enumerate(["Vokzal", "Tikhaya gavan", "Yizhak i Gava", "Gorod pod imenem Veter", "Yume"], 1)]}]}
     assert track_transliterations(_tracks([*CYRILLIC_TITLES, "夢"]), stored=stored) == {(1, 5): "Yume"}
-    assert album_title_transliteration("Группа крови", stored=stored) is None
+    assert album_title_transliteration("Тихая гавань", stored=stored) is None
     assert all(fallback_transliteration(title, reading="japanese") is None for title in CYRILLIC_TITLES)
 
 
 def test_a_cyrillic_artist_name_never_gets_a_latin_form_even_when_musicbrainz_has_one():
     from music_app.services.musicbrainz_matching import romanized_name
 
-    artist = {"canonical_name": "Kino", "sort_name": "Kino",
-              "aliases": [{"name": "Kino", "locale": "en", "primary": True, "kind": "Artist name"}]}
-    assert romanized_name("Кино", artist) is None
-    assert romanized_name("Звери", {**artist, "canonical_name": "Zveri", "sort_name": "Zveri", "aliases": []}) is None
+    artist = {"canonical_name": "Vokzal", "sort_name": "Vokzal",
+              "aliases": [{"name": "Vokzal", "locale": "en", "primary": True, "kind": "Artist name"}]}
+    assert romanized_name("Вокзал", artist) is None
+    assert romanized_name("Волны", {**artist, "canonical_name": "Volny", "sort_name": "Volny", "aliases": []}) is None
 
 
 # MusicBrainz first, then the optional fallbacks ------------------------------------------
@@ -322,14 +322,14 @@ def test_the_installed_libraries_give_the_approved_mockups_forms():
     pytest.importorskip("cutlet")
     pytest.importorskip("pypinyin")
     module._cutlet.cache_clear()
-    assert track_transliterations(_tracks(["桜花抄", "想い出は遠くの日々", "Kiss", "カナエの気持ち", "Кино", "사랑"]),
+    assert track_transliterations(_tracks(["桜花抄", "想い出は遠くの日々", "Kiss", "カナエの気持ち", "Вокзал", "사랑"]),
                                   stored=JAPANESE) == {
         (1, 1): "Ouka shou", (1, 2): "Omoide wa tooku no hibi", (1, 4): "Kanae no kimochi"}
     assert fallback_transliteration("天门", reading="chinese") == "Tiān mén"
     # Latin letters cutlet does not know stay as written.
-    assert fallback_transliteration("Gianizm Tsū/Two (ジャイアニズム痛, Massacre)", reading="japanese") == (
-        "Gianizm Tsū/Two (jaianizumutsuu, Massacre)")
-    assert fallback_transliteration("Gianizm Shichi (ジャイアニズム叱, Scold)", reading="japanese") is None
+    assert fallback_transliteration("Moranizm Tsū/Two (モラニズム痛, Massacre)", reading="japanese") == (
+        "Moranizm Tsū/Two (moranizumutsuu, Massacre)")
+    assert fallback_transliteration("Moranizm Shichi (モラニズム叱, Scold)", reading="japanese") is None
 
 
 @pytest.mark.parametrize("title, latin", [
@@ -350,9 +350,9 @@ def test_a_japanese_middle_dot_reads_as_a_space(title, fallbacks):
 def test_other_scripts_show_only_musicbrainz_and_cyrillic_never_shows_anything(fallbacks):
     assert track_transliterations(_tracks(["사랑", "Αγάπη"])) == {}
     korean = {"match_quality": "order_exact", "pairing": {},
-              "media": [{"position": 1, "tracks": [{"position": 1, "title": "Sarang"}, {"position": 2, "title": "Kino"}]}]}
+              "media": [{"position": 1, "tracks": [{"position": 1, "title": "Sarang"}, {"position": 2, "title": "Vokzal"}]}]}
     # Even a stored Latin form never shows beside a Cyrillic title (1E).
-    assert track_transliterations(_tracks(["사랑", "Кино"]), stored=korean) == {(1, 1): "Sarang"}
+    assert track_transliterations(_tracks(["사랑", "Вокзал"]), stored=korean) == {(1, 1): "Sarang"}
 
 
 def test_an_answer_still_not_in_latin_script_is_never_shown(fallbacks, monkeypatch):
@@ -392,7 +392,7 @@ def test_only_the_japanese_runs_are_romanized_and_the_latin_text_stays_as_writte
 
 
 def test_a_run_cutlet_cannot_read_shows_no_latin_form_rather_than_a_question_mark(fallbacks):
-    assert fallback_transliteration("Gianizm Shichi (ジャイアニズム叱, Scold)", reading="japanese") is None
+    assert fallback_transliteration("Moranizm Shichi (モラニズム叱, Scold)", reading="japanese") is None
 
 
 # Album details payload --------------------------------------------------------------------
@@ -422,7 +422,7 @@ def test_album_details_rows_carry_the_latin_form_only_where_one_is_shown(no_fall
 
 def test_an_album_of_latin_and_cyrillic_titles_asks_the_database_nothing(no_fallbacks):
     connection = _Connection(None)
-    album = {"track_rows": _tracks(["Kiss", "Кино"])}
+    album = {"track_rows": _tracks(["Kiss", "Вокзал"])}
     apply_track_transliterations(connection, album, album_id=7)
     assert connection.queries == 0 and all("title_transliteration" not in row for row in album["track_rows"])
 
@@ -478,7 +478,7 @@ def test_a_release_linking_none_is_stored_as_none_after_one_ask():
 
 def test_a_release_whose_titles_need_no_latin_form_is_stored_without_asking():
     _result, stored, asked = _lane({"release_mbid": CASES["release_without_transliteration"],
-                                    "titles": ["Kiss", "Кино", "Song’s — Remix"]})
+                                    "titles": ["Kiss", "Вокзал", "Song’s — Remix"]})
     assert asked == [] and (stored[0]["transliteration_mbid"], stored[0]["language"]) == (None, "")
 
 

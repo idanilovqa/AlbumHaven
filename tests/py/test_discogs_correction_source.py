@@ -1,4 +1,4 @@
-"""Discogs-only albums (owner, 2026-12-14): a Discogs release is compared on the same path as a
+"""Discogs-only albums: a Discogs release is compared on the same path as a
 MusicBrainz one, and every proposal names Discogs as its source."""
 from __future__ import annotations
 

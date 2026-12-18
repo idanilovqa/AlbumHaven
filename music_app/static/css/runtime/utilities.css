@@ -304,6 +304,8 @@
 :is(#utility-modal, #app-form-modal, #musicbrainz-lookup-results-modal) .navigation-tree-item--wide:is(:hover, .is-selected) { border-color: var(--border); background: var(--appearance-item-hover, var(--panel-2)); }
 :is(#utility-modal, #app-form-modal, #musicbrainz-lookup-results-modal) .navigation-tree-item--wide.is-selected { background: var(--selection-body-background, var(--panel-2)); }
 :is(#utility-modal, #app-form-modal, #musicbrainz-lookup-results-modal) .navigation-tree-item--wide:focus-visible { outline: 2px solid var(--muted); outline-offset: -2px; }
+/* A virtualized list's rows come and go as it scrolls: none may anchor the scroll, or each mount moves it. */
+[data-problematic-virtual-axis] { overflow-anchor: none; }
 .problematic-virtual-spacer {
   flex: 0 0 auto;
   min-width: 0;
@@ -1717,6 +1719,33 @@
   letter-spacing: 0.04em;
 }
 .tag-editor-form label[hidden] { display: none; }
+/* MusicBrainz tag warnings (Delivery 2): the hint under a field, the panel's lines
+   starting at one left edge, and the footer note. */
+.tag-editor-musicbrainz-hint {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: -2px;
+  font-weight: 400;
+  font-size: 0.74rem;
+  line-height: 16px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.tag-editor-musicbrainz-hint__value { color: var(--text); }
+.tag-editor-musicbrainz-panel { grid-column: 1 / -1; margin: 2px 0 4px; }
+.musicbrainz-confirm-body { display: grid; gap: 6px; margin: 0 0 10px; }
+.musicbrainz-differs-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: max-content 14px 1fr;
+  column-gap: 6px;
+  row-gap: 2px;
+  align-items: center;
+}
+.musicbrainz-differs-list li { display: contents; }
 .tag-editor-form label[data-custom-collection-name-field][hidden] {
   display: flex;
   visibility: hidden;
@@ -2132,7 +2161,7 @@
 
 .musicbrainz-identity-line {
   display: grid;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
 }
 

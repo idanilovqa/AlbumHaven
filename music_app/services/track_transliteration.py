@@ -93,7 +93,7 @@ def _bracketed(text: object) -> tuple[str, list[str]]:
 
 def _reads_in_latin(title: object, latin: object) -> bool:
     """The title already gives its reading: Latin words with the original in brackets after
-    them ("Jinsei Game (人生ゲイム)"), or the original with that same Latin form in brackets
+    them ("Mirai Kaido (未来カイド)"), or the original with that same Latin form in brackets
     ("夜明け (Yoake)"). Other Latin words are none: "Hello 世界", "夜明け (Live)", and a
     bracket opening with Latin ("(feat. 初音ミク)", "(Live at 武道館)")."""
     outside, groups = _bracketed(title)
@@ -119,7 +119,7 @@ def _cutlet():
     except ImportError:
         return None
     try:
-        # The defaults the approved mockup was generated with (Hepburn, foreign spellings).
+        # The defaults: Hepburn, foreign spellings.
         katsu = cutlet.Cutlet()
         for word, latin in _LOANWORD_SPELLINGS.items():
             katsu.add_exception(word, latin)

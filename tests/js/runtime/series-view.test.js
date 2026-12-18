@@ -39,7 +39,7 @@ test('web album details read "Series: <name>"; the name links to its gallery; na
   const html = components().buildAlbumDetailsSeriesHtml(
     { musicbrainz_series: [{ ...SERIES, kind: 'series' }, { ...SERIES, mbid: 'b', name: 'Second Series', kind: 'series' }] },
     { inline: true });
-  assert.equal(html, `<div class="album-details-series album-details-series--inline" data-album-details-series="series"><span class="album-details-series__label">Series:</span> <span class="album-details-series__names"><button type="button" class="album-open-trigger album-title-button album-details-series__link" title="Show all albums in this series" data-open-series="${CENDREL}">Cendrel Projects</button><button type="button" class="album-open-trigger album-title-button album-details-series__link" title="Show all albums in this series" data-open-series="b">Second Series</button></span></div>`);
+  assert.equal(html, `<div class="album-details-series album-details-series--inline" data-album-details-series="series"><span class="album-details-series__label">Series:</span> <span class="album-details-series__names"><button type="button" class="ui-text-link album-details-series__link" title="Show all albums in this series" data-open-series="${CENDREL}">Cendrel Projects</button><button type="button" class="ui-text-link album-details-series__link" title="Show all albums in this series" data-open-series="b">Second Series</button></span></div>`);
   const featured = components().buildAlbumDetailsSeriesHtml(
     { musicbrainz_series: [{ mbid: 'c', name: 'Metal Albums', kind: 'featured_in' }] }, { inline: true });
   assert.match(featured, /<span class="album-details-series__label">Featured In:<\/span> <span class="album-details-series__names"><button[^>]*data-open-series="c">Metal Albums<\/button><\/span><\/div>$/);
@@ -49,7 +49,7 @@ test('4A: phone album details show a SERIES block naming each series as a link t
   const html = components().buildAlbumDetailsSeriesHtml({ musicbrainz_series: [{ ...SERIES, kind: 'series', number: '18' }] });
   assert.match(html, /^<div class="album-details-series" data-album-details-series="series">/);
   assert.match(html, /<div class="section-split-label">Series<\/div>/);
-  assert.match(html, new RegExp(`<button type="button" class="album-open-trigger album-title-button album-details-series__link" title="Show all albums in this series" data-open-series="${CENDREL}">Cendrel Projects</button>`));
+  assert.match(html, new RegExp(`<button type="button" class="ui-text-link album-details-series__link" title="Show all albums in this series" data-open-series="${CENDREL}">Cendrel Projects</button>`));
   assert.doesNotMatch(html, /Featured In/);
 });
 
@@ -84,9 +84,9 @@ test('2: the desktop Series header is the name and its i; "Album series • N al
     '<span class="gallery-bar__summary">Album series</span><span class="gallery-bar__artist-total">10 albums</span>');
 });
 
-test('4B: the phone Series header is exactly the band header, with no subheader', () => {
+test('the phone Series header reads like the artist header: the name, with its album count as the sub-line', () => {
   const content = components().resolveSeriesGalleryBarContent({ series: SERIES, albumCount: 1, mobile: true });
-  assert.deepEqual({ ...content }, { name: 'Cendrel Projects', inlineTotal: '1 album', metadataHtml: '', summary: '' });
+  assert.deepEqual({ ...content }, { name: 'Cendrel Projects', inlineTotal: '', metadataHtml: '', summary: '1 album' });
 });
 
 test('All series reads like the artist gallery: "Series" with its series and album totals', () => {
@@ -277,7 +277,7 @@ test('the Series view is part of the page and data URLs only without a search or
   }
 });
 
-// Owner 2026-12-14: Series is a library navigation mode, in both rails, never an ad hoc element.
+// Series is a library navigation mode, in both rails, never an ad hoc element.
 function navBlock(template, marker) {
   const at = template.indexOf(marker);
   return template.slice(at, template.indexOf('</nav>', at));
@@ -455,7 +455,7 @@ test('request capture: a Series view address opens its series once, and a shown 
 });
 
 test('request capture: a credited artist link opens that artist\'s gallery once, and the artist already shown stays', async () => {
-  // Owner, 2026-12-15 (mock6): a card's or Album Details' credited name opens that artist's gallery in the Artists tree.
+  // A card's or Album Details' credited name opens that artist's gallery in the Artists tree.
   const shown = seriesPage('http://localhost/albums?artist=Ada%20North', { selected_artist: 'Ada North' });
   shown.context.state.ui.libraryNavigationMode = 'series';
   assert.deepEqual(await seriesPass(shown, () => {

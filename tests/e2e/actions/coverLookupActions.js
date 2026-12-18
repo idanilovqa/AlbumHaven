@@ -7,6 +7,7 @@ import {
   isCoverLookupCancellationSettledBeforeArchiveWork,
   readCoverLookupProviderEvidence,
   resetCoverLookupProviderEvidence,
+  setCoverLookupCancelHeld,
   setCoverLookupCandidateImageGate,
   setCoverLookupLaterProviderGate,
   setCoverLookupProviderLatency,
@@ -1221,6 +1222,40 @@ export class CoverLookupActions {
     if (!response.ok() || payload?.ok !== true) {
       throw new Error(`Cover lookup cancel failed with HTTP ${response.status()}: ${JSON.stringify(payload)}`);
     }
+  }
+
+  /**
+   * Presses Stop lookup while the app holds the cancel, runs [endSearch] (the search ends meanwhile), then lets
+   * the cancel through. Returns the cancel's answer and the task's identity.
+   */
+  async cancelTaskThatEndsFirst(taskTitle, endSearch, options = {}) {
+    const button = this.coverLookup.taskCancelButtonByTitle(taskTitle);
+    const taskId = String(await button.getAttribute('data-cancel-cover-lookup-task') || '');
+    expect(taskId).not.toBe('');
+    await setCoverLookupCancelHeld(this.coverLookup.testInfo, true);
+    let released = false;
+    try {
+      const responsePromise = this.coverLookup.page.waitForResponse((response) => (
+        response.request().method() === 'POST'
+        && new URL(response.url()).pathname === `/utilities/cover-lookup/task/${encodeURIComponent(taskId)}/cancel`
+      ), { timeout: options.timeout || 60000 });
+      await button.click();
+      await endSearch(taskId);
+      await setCoverLookupCancelHeld(this.coverLookup.testInfo, false);
+      released = true;
+      const response = await responsePromise;
+      return { taskId, status: response.status(), payload: await response.json() };
+    } finally {
+      if (!released) await setCoverLookupCancelHeld(this.coverLookup.testInfo, false);
+    }
+  }
+
+  async waitForTaskEndedOnServer(taskId, expectedStatus, options = {}) {
+    await expect.poll(async () => String((await this.readTaskById(taskId))?.status || ''), {
+      message: `Expected cover search ${taskId} to end ${expectedStatus} on the server.`,
+      timeout: options.timeout || 30000,
+      intervals: [250, 500, 1000],
+    }).toBe(expectedStatus);
   }
 
   async clearTask(taskTitle) {

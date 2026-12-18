@@ -174,6 +174,113 @@ def test_matched_artists_albums_get_a_release_or_a_stated_reason_and_nothing_els
                                   " and state = 'queued'", (JOB_KIND,)).fetchone()["n"] == 1
 
 
+def test_gallery_cards_carry_every_release_group_genre_in_stored_order(monkeypatch):
+    from music_app.services.library_browse_postgres import _album_genre_sql
+
+    setup_url, repository, _ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: _outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    repository.enqueue(reason="test", observed_at=NOW)
+    while processor.process_next(worker_id="w").get("processed", True):
+        pass
+    genres = [{"name": f"genre {number:02d}", "count": 30 - number} for number in range(25)]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "update integration.musicbrainz_release_groups set genres = %s::jsonb",
+            (__import__("json").dumps([genres[0], {"name": " ", "count": 9}, *genres[1:]]),))
+        shown = {key: connection.execute(f"select {_album_genre_sql('%s::bigint')}", (albums[key],)).fetchone()["album_genres"]
+                 for key in ("cedar", "harbor")}
+    # Most-voted first as stored, blank names dropped, at most 20; an album without a group has none.
+    assert shown == {"cedar": [genre["name"] for genre in genres[:20]], "harbor": None}
+
+
+# A release group's other tags count as genres only where a stored, reviewed class says so (0412);
+# moods and junk tags never show. They follow its genres, by votes, under the genre they name, each name once.
+def test_gallery_cards_add_the_tags_classed_as_genres_after_the_release_groups_genres(monkeypatch):
+    from music_app.services.library_browse_postgres import _album_genre_sql
+
+    setup_url, repository, _ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: _outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    repository.enqueue(reason="test", observed_at=NOW)
+    while processor.process_next(worker_id="w").get("processed", True):
+        pass
+    tags = [{"name": "jazz", "count": 5}, {"name": "introspective", "count": 4}, {"name": "Fusion", "count": 2},
+            {"name": "prog", "count": 3}, {"name": "seen live", "count": 3}, {"name": "unheard of", "count": 6}]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update integration.musicbrainz_release_groups set genres = %s::jsonb, tags = %s::jsonb",
+                           (__import__("json").dumps([{"name": "jazz", "count": 5}]), __import__("json").dumps(tags)))
+        for tag, kind, genre in [("fusion", "genre", None), ("prog", "genre", "progressive rock"),
+                                 ("introspective", "mood", None), ("seen live", "junk", None)]:
+            connection.execute(
+                """insert into integration.musicbrainz_tag_classes (tag_normalized, computed_class, reviewed_class,
+                     reviewed_genre_name, classified_at) values (%s, 'unclassified', %s, %s, now())
+                   on conflict (tag_normalized) do update set reviewed_class = excluded.reviewed_class,
+                     reviewed_genre_name = excluded.reviewed_genre_name""", (tag, kind, genre))
+        shown = connection.execute(f"select {_album_genre_sql('%s::bigint')}", (albums["cedar"],)).fetchone()["album_genres"]
+    # "unheard of" was never reviewed: an unclassified tag is not shown.
+    assert shown == ["jazz", "progressive rock", "Fusion"]
+
+
+def test_a_version_scoped_to_uncertain_decisions_re_checks_only_them_unless_forced(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity_postgres as stored
+    # A bump to 8 that can change only uncertain decisions; 7 re-checked everything.
+    monkeypatch.setattr(stored, "RELEASE_MATCHER_SCOPES", {7: "all", 8: "uncertain"})
+    monkeypatch.setattr(stored, "RELEASE_MATCHER_VERSION", 8)
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
+        loose = connection.execute(
+            "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+            " values (%s, null, 'rel-loose', 'Loose Leaf', '{}'::jsonb) returning id", (library_id,)).fetchone()["id"]
+        for number in (1, 2):
+            connection.execute(
+                "insert into library.local_tracks (library_id, album_id, track_key, title, disc_number, track_number,"
+                " duration_seconds, metadata) values (%s, %s, %s, 'Leaf', 1, %s, 200, '{}'::jsonb)",
+                (library_id, loose, f"rel-loose-{number}", number))
+        # Every decision is current for 7: Amberline's and the loose album's are releases whose tracks
+        # pair in order; Other's pairs them out of order.
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Amber Cedar', %s) on conflict do nothing", (GROUP, NOW))
+        connection.execute(
+            "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, media,"
+            " refreshed_at) values (%s, %s, 'Amber Cedar', '[]'::jsonb, '[]'::jsonb, %s) on conflict do nothing",
+            (RELEASE, GROUP, NOW))
+        connection.execute(
+            "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+            " release_mbid, signals, decision_source, matcher_version, observed_at, match_quality, track_order_differs)"
+            " select library_id, album_key, 'release', %s, %s, '{track_list}', 'automatic', 7, %s,"
+            " case when album_key = 'rel-else' then 'reordered' else 'order_exact' end, album_key = 'rel-else'"
+            " from library.local_albums where album_key in ('rel-cedar', 'rel-harbor', 'rel-else', 'rel-loose')",
+            (GROUP, RELEASE, NOW))
+
+    def queued():
+        with isolatedPostgres._connect(setup_url) as connection:
+            rows = connection.execute(
+                "select local_artist_id, local_album_id from ops.metadata_enrichment_jobs"
+                " where job_kind = %s and state = 'queued'", (JOB_KIND,)).fetchall()
+            connection.execute("delete from ops.metadata_enrichment_jobs where job_kind = %s", (JOB_KIND,))
+        return {row["local_artist_id"] or ("album", row["local_album_id"]) for row in rows}
+
+    # Only the uncertain decision is due.
+    assert repository.enqueue(reason="test", observed_at=NOW) == 1
+    assert queued() == {ids["other"]}
+    # A decision older than the last version that re-checks everything is due however certain.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_releases set matcher_version = 6"
+                           " where album_key = 'rel-harbor'")
+    assert repository.enqueue(reason="test", observed_at=NOW) == 2
+    assert queued() == {ids["other"], ids["amber"]}
+    # A forced re-check queues every artist with an identity and every album without an artist.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_releases set matcher_version = 8")
+    assert repository.enqueue(reason="test", observed_at=NOW) == 0
+    assert repository.enqueue(reason="test", observed_at=NOW, force=True) == 3
+    assert queued() == {ids["other"], ids["amber"], ("album", loose)}
+
+
 def test_an_owners_manual_release_choice_is_never_replaced(monkeypatch):
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     from music_app.services import musicbrainz_release_identity as module
@@ -219,7 +326,7 @@ def test_a_manual_decision_keeps_its_choice_and_gets_its_own_groups_years(monkey
         row = connection.execute(
             "select state, release_group_mbid::text, release_mbid::text, decision_source, original_year, edition_year,"
             " edition_kind from library.local_album_musicbrainz_releases where album_key = 'rel-cedar'").fetchone()
-    # The owner's choice stands; only its years fill in, from the chosen group and the album's own title.
+    # The library owner's choice stands; only its years fill in, from the chosen group and the album's own title.
     assert (row["state"], row["release_group_mbid"], row["release_mbid"], row["decision_source"]) == (
         "release_group", chosen, None, "manual")
     assert (row["original_year"], row["edition_year"], row["edition_kind"]) == (1977, 2011, "remaster")
@@ -321,7 +428,7 @@ def test_a_reordered_release_proposes_its_track_order_per_album_until_the_files_
 
 
 def test_a_reordered_album_s_own_extra_track_is_proposed_after_the_whole_edition_as_an_extra(monkeypatch):
-    # Owner, 2026-12-16: local track 1 is not on the two-track edition; tracks 2 and 3 are its 1 and 2.
+    # Local track 1 is not on the two-track edition; tracks 2 and 3 are its 1 and 2.
     setup_url, repository, ids, albums = _seed(monkeypatch)
     from music_app.services import musicbrainz_release_identity as module
     with isolatedPostgres._connect(setup_url) as connection:
@@ -455,7 +562,7 @@ def test_album_details_name_the_last_main_disc_only_when_musicbrainz_decided(mon
 
 
 def test_album_details_link_the_musicbrainz_page_of_the_matched_release_or_group(monkeypatch):
-    """Acceptance 2026-12-13: the server never sent release links, so Album Details showed none."""
+    """Regression: the server never sent release links, so Album Details showed none."""
     from music_app.services.library_browse_postgres import _album_release_pages
 
     setup_url, repository, ids, albums = _seed(monkeypatch)
@@ -945,10 +1052,12 @@ def test_one_albums_flags_of_two_writers_coexist_and_each_writer_clears_only_its
 
     _record_with_media(monkeypatch, repository, _medium(200000, 200000))
 
+    # A release titled like Harbor Field whose tracks differ: never matched, flagged as no matching edition.
     assert _album_flags(setup_url) == [
         ("rel-cedar", "automatic", "musicbrainz_credit_differs"),
         ("rel-else", "automatic", "missing_from_musicbrainz"),
         ("rel-else", "automatic", "musicbrainz_credit_differs"),
+        ("rel-harbor", "automatic", "musicbrainz_no_matching_edition"),
     ]
 
 
@@ -1576,3 +1685,98 @@ def test_0410_requeues_copy_albums_once_and_a_change_of_copy_marks_its_artist_ag
         connection.commit()
         assert jobs(connection) == [("album", loose, "copy_album"), ("artist", ids["amber"], "copy_album"),
                                     ("artist", ids["unmatched"], "copy_album")], "never a manual choice"
+
+
+def test_a_less_than_certain_decision_stores_its_marker_and_a_certain_one_none(monkeypatch):
+    setup_url, repository, _ids, _albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+
+    def outcome(context, client=None):
+        result = _outcome(context)
+        for album in result["albums"]:
+            if album["local_title"] == "Amber Cedar":
+                album["signals"] = ["track_list", "durations", "incomplete", "partial_copy", "year"]
+        return result
+    monkeypatch.setattr(module, "resolve_album_releases", outcome)
+    repository.enqueue(reason="test", observed_at=NOW)
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    while processor.process_next(worker_id="w").get("processed", True):
+        pass
+    with isolatedPostgres._connect(setup_url) as connection:
+        rows = {row["album_key"]: (row["certainty_tier"], row["uncertain_evidence"]) for row in connection.execute(
+            "select album_key, certainty_tier, uncertain_evidence from library.local_album_musicbrainz_releases")}
+        assert rows["rel-cedar"] == ("cautious", ["incomplete", "partial_copy"])
+        assert rows["rel-harbor"] == (None, None) and rows["rel-else"] == (None, None)
+        # Read by tier through a partial index of only the marked decisions.
+        definition = connection.execute(
+            "select indexdef from pg_indexes where indexname = 'local_album_musicbrainz_releases_uncertain_idx'"
+        ).fetchone()["indexdef"]
+        assert "(library_id, certainty_tier, album_key)" in definition and "certainty_tier IS NOT NULL" in definition
+    # A partial copy is flagged for Problematic Files with its own label, in the summary item and its detail.
+    assert ("rel-cedar", "automatic", "musicbrainz_incomplete") in _album_flags(setup_url)
+    from music_app.services import musicbrainz_problem_labels as labels
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id, album_id = (lambda row: (row["library_id"], row["id"]))(connection.execute(
+            "select library_id, id from library.local_albums where album_key = 'rel-cedar'").fetchone())
+        album = _album_labels(connection, library_id, album_id)
+    item = labels.label_item({"problem_reasons": []}, album)
+    assert labels.PARTIAL_ALBUM_LABEL in item["problem_reasons"]
+    assert labels.PARTIAL_ALBUM_LABEL in labels.carry_labels(item, {"key": "x", "problem_reasons": []})["problem_reasons"]
+
+
+def test_a_flagged_folders_album_titled_as_the_artist_names_its_artist_to_the_matcher(monkeypatch):
+    """G-ROW-20: "Elsewhere" by "Other" shares a flagged folder with Amberline's album "Other";
+    the matcher reads "Amberline" as the folder's artist. An unflagged folder, or the same title
+    in another folder, names nobody."""
+    from psycopg.types.json import Jsonb
+
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    flagged = Jsonb({"scan_cache": {"stale": False, "file_entry": {
+        "local_album_membership_problem": "Mixed album metadata in one folder"}}})
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where id = %s",
+                                        (albums["cedar"],)).fetchone()["library_id"]
+        root_id = _music_root(connection, library_id)
+        named = connection.execute(
+            "insert into library.local_albums (library_id, artist_id, album_key, title, release_year, metadata)"
+            " values (%s, %s, 'rel-named', 'Other', 1993, '{}'::jsonb) returning id",
+            (library_id, ids["amber"])).fetchone()["id"]
+        connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, duration_seconds, metadata) values (%s, %s, %s, 'rel-named-1', 'Song', 1, 1, 200, '{}'::jsonb)",
+            (library_id, named, ids["amber"]))
+
+        def place(folder, *, flag):
+            for track_key, name in (("rel-named-1", "01.flac"), ("rel-else-1", "02.flac")):
+                connection.execute("delete from library.local_track_files where track_id ="
+                                   " (select id from library.local_tracks where track_key = %s)", (track_key,))
+                connection.execute(
+                    "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+                    " select id, %s, %s, %s from library.local_tracks where track_key = %s",
+                    (root_id, f"/music-root/{folder(track_key)}/{name}",
+                     flagged if flag else Jsonb({"scan_cache": {"stale": False}}), track_key))
+            connection.commit()
+
+    def folder_artist():
+        seen = {}
+
+        def outcome(context):
+            seen.update({album["title"]: album.get("folder_artist") for album in context["albums"]})
+            return _outcome(context)
+
+        monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: outcome(context))
+        repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["other"], force=True)
+        MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(),
+                                         now=lambda: NOW).process_next(worker_id="w")
+        return seen["Elsewhere"]
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        place(lambda _key: "Amberline/Other", flag=True)
+    assert folder_artist() == "Amberline"
+    with isolatedPostgres._connect(setup_url) as connection:
+        place(lambda _key: "Amberline/Other", flag=False)
+    assert folder_artist() is None
+    with isolatedPostgres._connect(setup_url) as connection:
+        place(lambda key: "Amberline/Other" if key == "rel-named-1" else "Loose", flag=True)
+    assert folder_artist() is None

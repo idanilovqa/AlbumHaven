@@ -332,14 +332,14 @@
   .mobile-page-header[data-inline-album-layout="true"][data-album-identity-in-body="true"] { visibility: hidden; pointer-events: none; }
   .mobile-album-overview { flex: 0 0 auto; display: grid; align-items: start; gap: 12px; min-width: 0; width: 100%; }
   .mobile-album-overview__rail { grid-column: 1; grid-row: 1; align-self: start; display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 32px; }
-  /* INT-040 (owner, 11-08 evening): Compact and Large cover pin the badges inside the art's bottom-left corner
-     (Compact smaller, and they never expand); Centered cover keeps them beside the art under Back, and a tapped
-     badge expands over the art to its right. */
+  /* INT-040 (owner, 12-14, replacing 11-08's bottom-left): Compact and Large cover pin the badges inside the art's
+     top-left corner, as the web does (Compact smaller, and they never expand); Centered cover keeps them beside the
+     art under Back, and a tapped badge expands over the art to its right. */
   #track-modal.is-mobile-page .track-modal-cover-shell > .album-details-cover-source-markers {
-    position: absolute; left: 8px; bottom: 8px; z-index: 2; display: flex; gap: 6px; min-height: 0; margin: 0;
+    position: absolute; left: 8px; top: 8px; z-index: 2; display: flex; gap: 6px; min-height: 0; margin: 0;
   }
   #track-modal.is-mobile-page[data-mobile-album-layout="stacked_bar"] .track-modal-cover-shell > .album-details-cover-source-markers {
-    left: 5px; bottom: 5px; gap: 4px;
+    left: 5px; top: 5px; gap: 4px;
   }
   .album-details-cover-source-markers[hidden] { display: none; }
   #track-modal.is-mobile-page[data-mobile-album-layout="stacked_bar"] .album-details-cover-source-markers .small-alert--badge { width: 22px; height: 22px; }
@@ -460,6 +460,8 @@
 @media (max-width: 900px) {
   :is(button, a, [role="button"], .album-track-table__row) { -webkit-tap-highlight-color: transparent; }
   .gallery-bar :is(.action-button, .gallery-action-button, .gallery-info-button) { display: inline-grid; place-items: center; box-sizing: border-box; margin-block: 0; padding: 0; line-height: 0; flex-shrink: 0; }
+  /* A header action the view leaves out (Artist Family outside an artist gallery) is not drawn. */
+  .gallery-bar .gallery-action-button[hidden] { display: none; }
   .gallery-bar .gallery-info-button { width: 40px; height: 40px; }
   .gallery-bar { align-items: flex-start; }
   .gallery-bar__title { min-height: 40px; margin: 0; align-items: center; }
@@ -704,8 +706,12 @@
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__artist-mobile-summary .gallery-bar__artist-genres { display: contents; }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__summary { display: none; }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__artist-mobile-summary .gallery-bar__artist-genres::before { margin-left: 0; }
-  [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"].is-controls-below > .gallery-bar__actions { grid-row: 2; block-size: auto; align-self: center; margin: 0; }
-  [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"].is-controls-below .gallery-bar__artist-mobile-summary { align-self: center; margin-top: 0; margin-inline-end: 4px; }
+  /* An artist or series name too long for its line keeps one line: the controls move down beside the sub-line, which
+     stays right under the name; both are top-aligned, never centred on the buttons. */
+  [data-gallery-bar-instance="gallery"][data-gallery-bar-layout="mobile-primary"].is-controls-below > .gallery-bar__actions {
+    grid-column: actions; grid-row: 2; block-size: auto; align-self: start; margin: 0; }
+  [data-gallery-bar-instance="gallery"][data-gallery-bar-layout="mobile-primary"].is-controls-below :is(.gallery-bar__summary, .gallery-bar__artist-mobile-summary) {
+    grid-row: 2; align-self: start; margin-inline-end: 4px; }
   /* Every phone header hamburger is the Gallery hamburger: no border, fill or ring, hovered or not. */
   :root .gallery-bar :is(#mobile-library-button, #mobile-page-library-button, #mobile-settings-button, [data-settings-nav-toggle]) {
     border: 0 !important; background: transparent !important; box-shadow: none !important;
@@ -754,7 +760,6 @@
 #utility-modal.is-mobile-page .utility-detail { overflow: visible; }
 .mobile-loop-count { display: block; }
 /* An album page's genre ends the header's second line; a long line clips the genre, never the artist or year. */
-.mobile-page-genre { flex: none; margin-left: 6px; }
 .mobile-page-romanized { display: block; color: var(--muted); }
 /* Stacked and Editorial show it in the body identity instead; their pinned bar keeps its two lines. */
 .mobile-page-header[data-inline-album-layout="true"] .mobile-page-romanized { display: none; }
@@ -874,10 +879,21 @@
   .album-card .rating-row::after { display: none; }
   .album-card .gallery-card-info > .album-meta-row { grid-column: 1 / -1; grid-row: 2; }
   .album-card .gallery-card-info > .chip-row { display: contents; }
-  /* The genre line at the bottom: a card's own row under tracks and length; a phone list row,
-     wide enough already, keeps its height with the pill at the right of its tracks line, left of the length. */
-  .album-card .gallery-card-info > .gallery-card__genre { grid-column: 1 / -1; margin-top: 0; }
-  .album-card[data-gallery-display="list"] .gallery-card-info > .gallery-card__genre { grid-column: 2; grid-row: 3; justify-self: end; max-width: 65%; }
+  /* A card's genres sit on its bottom line, left of the length, so a card with genres keeps the height of one
+     without (U17); the list takes only the room left, never the track count's, the length's or the icon's. A phone
+     list row puts them at the right of its tracks line. */
+  .album-card .gallery-card-info > .chip-row > .gallery-card__genre { min-width: 0; }
+  .album-card[data-gallery-display="list"] .gallery-card-info > .chip-row > .gallery-card__genre { grid-column: 2; grid-row: 3; justify-self: end; max-width: 65%; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info:has(> .chip-row > .gallery-card__genre) { grid-template-columns: auto auto minmax(0, 1fr) auto; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info > .chip-row > .gallery-card__genre { grid-column: 3; grid-row: 3; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info:has(> .chip-row > .gallery-card__genre) .album-length { grid-column: 4; }
+  /* Cards in a row keep their genres at the same level (row 32): the bottom line takes the card's spare height and
+     its items sit on its bottom edge. The genre box has no height of its own, its pills rising from that edge, so
+     a pill taller than the length never makes the line taller; nor does its width widen a column it spans. */
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info:has(> .chip-row > .gallery-card__genre) { grid-template-rows: auto 1fr auto; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info:has(> .chip-row > .gallery-card__genre) > .album-meta-row { align-self: start; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info:has(> .chip-row > .gallery-card__genre) :is(.track-count, .album-length, .gallery-card__status-group, .gallery-card__status-group > *) { align-self: end; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info > .chip-row > .gallery-card__genre { align-self: end; align-items: flex-end; height: 0; contain: inline-size; }
   .album-card .gallery-card-info .track-count { grid-column: 2; grid-row: 3; }
   .album-card .gallery-card-info .album-length { grid-column: 3; grid-row: 3; justify-self: end; }
   .album-card .gallery-card-info:not(:has(> .gallery-card__status-group > .rating-row:not([data-rating-value="0"]))) .track-count { grid-column: 1 / 3; }
@@ -891,6 +907,9 @@
     .album-card .gallery-card__status-group > .rating-row { grid-column: 1; grid-row: 3; }
     .album-card .gallery-card-info:not(:has(> .gallery-card__status-group > .rating-row:not([data-rating-value="0"]))) .track-count { grid-column: 1 / -1; }
     .album-card .gallery-card-info .album-length { grid-column: 1 / -1; grid-row: 4; }
+    .album-card:not([data-gallery-display="list"]) .gallery-card-info:has(> .chip-row > .gallery-card__genre) { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto 1fr auto auto; }
+    .album-card:not([data-gallery-display="list"]) .gallery-card-info > .chip-row > .gallery-card__genre { grid-column: 1 / 3; grid-row: 4; }
+    .album-card:not([data-gallery-display="list"]) .gallery-card-info:has(> .chip-row > .gallery-card__genre) .album-length { grid-column: 3; }
   }
 
   /* Keep gutter width stable; only its initial paint is hidden, for touch and mouse alike, until the first touch,

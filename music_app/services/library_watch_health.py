@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from hashlib import sha256
 from threading import Lock
@@ -53,7 +53,8 @@ set metadata = jsonb_set(
              jsonb_build_object(
                'state', %(state)s::text,
                'detected_at', %(detected_at_text)s::text,
-               'event_id', %(event_id)s::text
+               'event_id', %(event_id)s::text,
+               'observed_at', %(observed_at_text)s::text
              )
            ),
       true
@@ -67,10 +68,12 @@ where library.libraries.id = bootstrap_library.id
         #>> array['library_watch_health', %(root_id)s::text, 'detected_at'],
       ''
     ) is null
-    or (
+    or coalesce(
+      nullif(library.libraries.metadata
+        #>> array['library_watch_health', %(root_id)s::text, 'observed_at'], ''),
       library.libraries.metadata
         #>> array['library_watch_health', %(root_id)s::text, 'detected_at']
-    )::timestamptz <= %(detected_at)s::timestamptz
+    )::timestamptz <= %(observed_at)s::timestamptz
   );
 """
 
@@ -131,7 +134,8 @@ def guard_recovery_library_publication(
         problem = payload.get(str(root_id))
         if not isinstance(problem, Mapping):
             continue
-        detected_at = str(problem.get("detected_at") or "")
+        # A repeat keeps the warning's identity (detected_at) but records when it was last seen.
+        detected_at = str(problem.get("observed_at") or problem.get("detected_at") or "")
         try:
             normalized_detected_at = _normalized_cutoff(
                 detected_at,
@@ -175,7 +179,7 @@ set metadata = jsonb_set(
           where not (
             health_entry.key = any(%(root_ids)s::text[])
             and nullif(health_entry.value ->> 'detected_at', '') is not null
-            and (health_entry.value ->> 'detected_at')::timestamptz
+            and coalesce(nullif(health_entry.value ->> 'observed_at', ''), health_entry.value ->> 'detected_at')::timestamptz
               <= %(detected_before)s::timestamptz
           )
         ),
@@ -200,6 +204,13 @@ class LibraryWatchHealthProblem:
     state: str
     detected_at: str
     event_id: str = ""
+    # The latest time the problem was seen. Recovery cut-offs read it; the identity (detected_at, event_id), which
+    # an account's dismissal is keyed by, stays from the first time while the same problem continues.
+    observed_at: str = ""
+
+    @property
+    def last_observed(self) -> str:
+        return self.observed_at or self.detected_at
 
     @property
     def message(self) -> str:
@@ -234,9 +245,10 @@ class PostgresLibraryWatchHealthStore:
                 {
                     "root_id": problem.root_id,
                     "state": problem.state,
-                    "detected_at": problem.detected_at,
                     "detected_at_text": problem.detected_at,
                     "event_id": problem.event_id,
+                    "observed_at": problem.last_observed,
+                    "observed_at_text": problem.last_observed,
                 },
             )
             _commit_if_supported(connection)
@@ -261,6 +273,7 @@ class PostgresLibraryWatchHealthStore:
                         state=state,
                         detected_at=detected_at,
                         event_id=str(value.get("event_id") or "").strip(),
+                        observed_at=str(value.get("observed_at") or "").strip(),
                     )
                 )
         return sorted(problems, key=lambda problem: problem.root_id)
@@ -283,7 +296,7 @@ class PostgresLibraryWatchHealthStore:
         existing = {
             problem.root_id
             for problem in self.load()
-            if problem.detected_at <= detected_before
+            if problem.last_observed <= detected_before
         }
         with self._connect_to_database() as connection:
             connection.execute(
@@ -341,22 +354,31 @@ class LibraryWatchHealthService:
             return False
         with self._lock:
             recovery_generation = self._recovery_generation.get(root_id, 0)
-        problem = LibraryWatchHealthProblem(
-            root_id=root_id,
-            state=state,
-            detected_at=self._now().astimezone(timezone.utc).isoformat(),
-            event_id=str(uuid4()),
+            current = self._pending.get(root_id)
+        if current is None:
+            try:
+                current = next((problem for problem in self._store.load() if problem.root_id == root_id), None)
+            except Exception:
+                current = None  # A health-store outage records a new warning: it must never drop one.
+        observed_at = self._now().astimezone(timezone.utc).isoformat()
+        problem = (
+            # The same problem, continuing: it keeps its identity, so an account's dismissal of it stays.
+            replace(current, observed_at=observed_at) if current is not None and current.state == state
+            else LibraryWatchHealthProblem(
+                root_id=root_id, state=state, detected_at=observed_at, event_id=str(uuid4()), observed_at=observed_at,
+            )
         )
         with self._lock:
             # Wall-clock ticks can repeat. Only a recovery completed during
             # this record operation can make its captured warning obsolete.
-            if (
-                recovery_generation != self._recovery_generation.get(root_id, 0)
-                and problem.detected_at <= self._recovered_before.get(root_id, "")
-            ):
-                return True
+            if recovery_generation != self._recovery_generation.get(root_id, 0):
+                if problem.last_observed <= self._recovered_before.get(root_id, ""):
+                    return True
+                if problem.event_id == getattr(current, "event_id", None):
+                    # The problem it continued was cleared meanwhile: this is a new warning.
+                    problem = replace(problem, detected_at=observed_at, event_id=str(uuid4()))
             pending = self._pending.get(root_id)
-            if pending is None or pending.detected_at <= problem.detected_at:
+            if pending is None or pending.last_observed <= problem.last_observed:
                 self._pending[root_id] = problem
         # Publish pending health before waiting, so new warnings fail closed
         # while an earlier write or recovery owns the persistence boundary.
@@ -411,7 +433,7 @@ class LibraryWatchHealthService:
             roots = tuple(str(root_id) for root_id in root_ids)
             with self._lock:
                 if any(
-                    problem.detected_at > detected_before
+                    problem.last_observed > detected_before
                     and not _catch_up_may_publish_over(problem.state)
                     for root_id in roots
                     if (problem := self._pending.get(root_id)) is not None
@@ -484,7 +506,7 @@ class LibraryWatchHealthService:
                         detected_before, self._recovered_before.get(root_id, ""),
                     )
                     problem = self._pending.get(root_id)
-                    if problem is not None and problem.detected_at <= detected_before:
+                    if problem is not None and problem.last_observed <= detected_before:
                         self._pending.pop(root_id, None)
         return cleared
 

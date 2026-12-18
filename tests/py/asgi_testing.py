@@ -21,8 +21,10 @@ from tests.py.runtime_testing import configure_test_app_paths
 
 
 EVENT_LOOP_STALL_LIMIT_SECONDS = 0.25
-# The watchdog's own sampler: formatting a stack reads source lines (a stat
-# each), which is the observer's work, never the request's.
+# The watchdog's own sampler. It records where the loop thread is without
+# reading source lines: formatting a stack reads files and holds the GIL in
+# turns with the loop thread, which is the observer's work, never the
+# request's, so lines are read only for a stall that is reported.
 WATCHDOG_SAMPLER_THREAD_NAME = "asgi-event-loop-watchdog"
 _HEARTBEAT_SECONDS = 0.01
 _SAMPLE_SECONDS = 0.02
@@ -46,6 +48,19 @@ def _importing(frame) -> bool:
             return True
         frame = frame.f_back
     return False
+
+
+def _light_stack(frame) -> traceback.StackSummary:
+    """The stack's file, line and function names only, read from frame objects:
+    no file is stat'ed or read until the summary is formatted."""
+    entries = []
+    while frame is not None:
+        entries.append(traceback.FrameSummary(
+            frame.f_code.co_filename, frame.f_lineno, frame.f_code.co_name, lookup_line=False,
+        ))
+        frame = frame.f_back
+    entries.reverse()
+    return traceback.StackSummary.from_list(entries)
 
 
 class _StackSampler:
@@ -115,10 +130,10 @@ class EventLoopWatchdog:
         self._last_beat_collections = _LOOP_COLLECTIONS.totals(self._loop_thread)
         self._worst_stall = 0.0
         self._worst_stall_collection = 0.0
-        self._stack = ""
+        self._stack: traceback.StackSummary | None = None
         # The stacks sampled during each stall, keyed by the beat it started at,
         # each marked when it was inside import machinery.
-        self._samples: dict[float, list[tuple[str, bool]]] = {}
+        self._samples: dict[float, list[tuple[traceback.StackSummary, bool]]] = {}
         self._samples_lock = threading.Lock()
         self._heartbeat: asyncio.Task | None = None
 
@@ -143,7 +158,7 @@ class EventLoopWatchdog:
                 f"(limit {EVENT_LOOP_STALL_LIMIT_SECONDS * 1000:.0f} ms; "
                 f"{self._worst_stall_collection * 1000:.0f} ms of garbage collection on the loop thread "
                 f"not counted); loop thread stack while blocked:\n"
-                f"{self._stack or '<not sampled>'}"
+                f"{''.join(self._stack.format()) if self._stack else '<not sampled>'}"
             )
         return False
 
@@ -164,10 +179,7 @@ class EventLoopWatchdog:
         if stall > self._worst_stall:
             self._worst_stall = stall
             self._worst_stall_collection = collection_wall
-            self._stack = next((stack for stack, importing in reversed(samples) if not importing), "")
-            # TEMPORARY PR 80 stall diagnostics (remove before merge).
-            self._stack += (f"\nloop thread CPU during the stall: "
-                            f"{(now_cpu - self._last_beat_cpu - collection_cpu) * 1000:.0f} ms")
+            self._stack = next((stack for stack, importing in reversed(samples) if not importing), None)
         self._last_beat = now
         self._last_beat_cpu = now_cpu
         self._last_beat_collections = collections
@@ -177,16 +189,16 @@ class EventLoopWatchdog:
             self._observe()
             await asyncio.sleep(_HEARTBEAT_SECONDS)
 
-    def _sample(self, stacks: dict[int, tuple[str, bool] | None]) -> None:
+    def _sample(self, stacks: dict[int, tuple[traceback.StackSummary, bool] | None]) -> None:
         """Records the loop thread's stack if the heartbeat is overdue; `stacks`
-        shares one formatted stack per thread across a sampling pass."""
+        shares one stack per thread across a sampling pass."""
         beat = self._last_beat
         if time.monotonic() - beat < EVENT_LOOP_STALL_LIMIT_SECONDS / 2:
             return
         if self._loop_thread not in stacks:
             frame = sys._current_frames().get(self._loop_thread)
             stacks[self._loop_thread] = (
-                None if frame is None else ("".join(traceback.format_stack(frame)), _importing(frame))
+                None if frame is None else (_light_stack(frame), _importing(frame))
             )
         sample = stacks[self._loop_thread]
         if sample is not None:

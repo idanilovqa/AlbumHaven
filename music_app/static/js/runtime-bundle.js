@@ -33626,12 +33626,18 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}"${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
-// The credit's "feat." is its own span, so a phone can dim it while the names stay in ink (D2 row 20).
+// Every "feat." in a credit's markup is its own span, so a phone can dim it while the names stay in ink
+// (D2 row 20). The word "feat." at the start, after a space, comma or slash (the server's ", " and " / "
+// joins and MusicBrainz's "A feat. B") or right after a tag (a linked name); never inside a name
+// ("Defeat.") and never inside a tag, so a linked name's attributes keep their text.
+function dimAlbumTrackCreditFeat(html) {
+  return String(html || '').replace(/<[^>]*>|(^|[\s,/]|(?<=>))feat\. /g, (match, lead) => (lead === undefined
+    ? match : `${lead}<span class="album-track-table__credit-feat">feat.</span> `));
+}
+
 function buildAlbumTrackCreditHtml(credit) {
   if (!credit) return '';
-  // The word "feat." at the start or after a space, comma or slash: the server's ", " and " / " joins and
-  // MusicBrainz's "A feat. B"; never inside a name ("Defeat.").
-  const text = escapeHtml(credit).replace(/(^|[\s,/])feat\. /, '$1<span class="album-track-table__credit-feat">feat.</span> ');
+  const text = dimAlbumTrackCreditFeat(escapeHtml(credit));
   return `<span class="album-track-table__secondary" title="${escapeHtml(credit)}"><span>${text}</span></span>`;
 }
 

@@ -164,6 +164,20 @@ test('AlbumTrackTable composes CompactDataTable compact rows and preserves playb
   assert.match(html, /class="album-track-table__total"/);
 });
 
+test('every "feat." in a credit is dimmed in its text, after a link too, and never inside a tag', () => {
+  const context = loadTrackTable();
+  const dim = (html) => context.dimAlbumTrackCreditFeat(html);
+  const feat = '<span class="album-track-table__credit-feat">feat.</span>';
+  assert.equal(dim('A feat. B / feat. C'), `A ${feat} B / ${feat} C`);
+  assert.equal(dim('feat. B'), `${feat} B`);
+  assert.equal(dim('<button title="Show A">A</button>feat. B'), `<button title="Show A">A</button>${feat} B`);
+  // A linked name that itself contains "feat." keeps its attributes whole.
+  const link = '<button data-open-artist="Duo feat. Guest" title="Show Duo feat. Guest">Duo feat. Guest</button>';
+  assert.equal(dim(`X / ${link}`),
+    `X / <button data-open-artist="Duo feat. Guest" title="Show Duo feat. Guest">Duo ${feat} Guest</button>`);
+  assert.equal(dim('Defeat. Later'), 'Defeat. Later');
+});
+
 test('a title in another script shows its Latin form after a dot, dimmed; a title without one shows none (1A)', () => {
   const context = loadTrackTable();
   const title = (track) => context.buildAlbumTrackTableRow(track).cells.title.content;

@@ -52,6 +52,10 @@ _MIGRATION_OWNED_TABLES = frozenset(
         ("app", "deployment_mode_rules"),
         ("app", "e2e_problematic_file_fixture_seeds"),
         ("app", "generated_preview_storage"),
+        # 0412 seeds the genre catalog's singleton, its reviewed word map and its reviewed tag classes.
+        ("integration", "musicbrainz_genre_catalog_state"),
+        ("integration", "musicbrainz_tag_classes"),
+        ("integration", "musicbrainz_tag_words"),
         # 0189 seeds its singleton; the change-event readers need it.
         ("library", "change_event_watermark"),
         ("ops", "schema_migration_attestation_retirements"),

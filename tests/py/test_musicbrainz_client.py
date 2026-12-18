@@ -408,3 +408,17 @@ def test_list_genres_reports_a_failed_page():
                                    get_json=lambda *_args, **_kwargs: (None, {"status": "network", "http_status": 503}))
 
     assert client.list_genres(offset=0, limit=100)["classification"] != "complete"
+
+
+def test_the_release_browse_keeps_each_releases_group_first_release_date():
+    """The browse already includes each release's group: its first-release date dates the group, not
+    the release a title search happened to find."""
+    api = _client_api()
+    page = {"release-count": 1, "releases": [{
+        "id": "00000000-0000-4000-8000-0000000000a1", "title": "Harbour Lights", "date": "1986",
+        "release-group": {"id": "00000000-0000-4000-8000-0000000000b1", "first-release-date": "1967-09-01"},
+        "media": [{"position": 1, "track-count": 10}]}]}
+    client = api.MusicBrainzClient(base_url="https://mirror.test/ws/2", user_agent="AlbumHaven/Test",
+                                   get_json=lambda *_args, **_kwargs: (page, {"status": "network"}))
+    [release] = client.browse_release_discs(ARTIST_ID)["releases"]
+    assert (release["date"], release["release_group_first_release_date"]) == ("1986", "1967-09-01")

@@ -1041,8 +1041,10 @@ def _better_than(entry: dict[str, object], evidence: dict[str, object]) -> bool:
 
 
 def _as_group(release: dict[str, object]) -> dict[str, object]:
+    """The group of a release found by its own title, dated by the group's first release (the release
+    may be a reissue of another decade), else by the release's date."""
     return {"id": release.get("release_group_id"), "title": release.get("title"),
-            "first_release_date": release.get("date")}
+            "first_release_date": release.get("release_group_first_release_date") or release.get("date")}
 
 
 def _artist_releases(candidate, mirror) -> list[dict[str, object]] | None:
@@ -1057,10 +1059,11 @@ def _artist_releases(candidate, mirror) -> list[dict[str, object]] | None:
 
 
 def _release_evidence(album, release, title) -> dict[str, object]:
-    remote = {"first_release_date": release.get("date"),
+    group = _as_group(release)
+    remote = {"first_release_date": group["first_release_date"],
               "track_count": sum(int(disc.get("track_count") or 0) for disc in release.get("discs") or []) or None}
     signals = album_signals(album, remote)
-    return {"title": title, "group": _as_group(release), "remote": remote, "signals": signals, "level": album_level(title, signals),
+    return {"title": title, "group": group, "remote": remote, "signals": signals, "level": album_level(title, signals),
             "release_id": release.get("id"), "disc": None, "alternatives": []}
 
 
@@ -1322,6 +1325,9 @@ def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror)
             or not album.get("tracks") or evidence["remote"].get("tracks"):
         return False
     current, best, tried = evidence, None, []
+    # Every group whose closest release is compared below: each one's editions are searched after,
+    # whichever of them agreed best.
+    compared = [evidence]
     non_latin = has_non_latin_letters(album.get("title"), *(track.get("title") for track in album["tracks"]))
     while True:
         tracks = mirror.call("release_group_tracks", current["group"]["id"], track_count=len(album["tracks"]),
@@ -1355,13 +1361,15 @@ def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror)
         group, title = alternatives.pop(0)
         current, tried = {**evidence, "title": title, "group": group, "release_id": None,
                           "remote": {"first_release_date": group.get("first_release_date")}}, []
+        compared.append(current)
     if best is not None and not _CERTAIN_SIGNALS <= best["signals"]:
         # Every edition of the group, then of each other same-titled group ("X" and "X: Original
         # Motion Picture Soundtrack"), until one is certain in the album's year: a later cast or a
         # revival holding the same songs gives way to the album's own (the best certain one).
-        groups = [best] + [{**best, "title": title, "group": group, "release_id": None,
-                            "remote": {"first_release_date": group.get("first_release_date")}}
-                           for group, title in evidence.get("alternatives") or []]
+        groups = [best] + [trial for trial in compared if trial["group"].get("id") != best["group"].get("id")] \
+            + [{**best, "title": title, "group": group, "release_id": None,
+                "remote": {"first_release_date": group.get("first_release_date")}}
+               for group, title in evidence.get("alternatives") or []]
         chosen = None
         for trial in groups:
             if mirror.remaining <= _RETRY_RESERVE:

@@ -696,11 +696,13 @@ class MusicBrainzClient:
             for raw in payload.get("releases") or []:
                 if not isinstance(raw, dict) or not _valid_mbid(raw.get("id")):
                     continue
+                group = raw.get("release-group") if isinstance(raw.get("release-group"), dict) else {}
                 releases.append({
                     "id": _valid_mbid(raw.get("id")), "title": _text(raw.get("title")),
                     "date": _text(raw.get("date")) or None,
-                    "release_group_id": _valid_mbid((raw.get("release-group") or {}).get("id"))
-                    if isinstance(raw.get("release-group"), dict) else None,
+                    "release_group_id": _valid_mbid(group.get("id")),
+                    # The group's own first release, which dates the group (the release may be a reissue).
+                    "release_group_first_release_date": _text(group.get("first-release-date")) or None,
                     "discs": [{"position": _integer(medium.get("position")), "title": _text(medium.get("title")),
                                "format": _text(medium.get("format")), "track_count": _integer(medium.get("track-count"))}
                               for medium in raw.get("media") or [] if isinstance(medium, dict)],

@@ -1,4 +1,4 @@
-"""Row 11 (owner-approved 2026-12-17): an Edit Tags save that renames a matched album to a title found in
+"""Row 11: an Edit Tags save that renames a matched album to a title found in
 neither the band's MusicBrainz nor its Discogs releases asks first ("Saving makes a new album").
 
 The band's releases come first from what is stored for its matched albums (one keyed read, also the
@@ -121,7 +121,7 @@ NEW_ALBUM_FACTS_SQL = _active_library_cte() + """
 
 
 def load_new_album_facts(config: Mapping[str, object], album_key: str) -> dict[str, object] | None:
-    """The owner's library: one pooled lease, one statement."""
+    """The library owner's library: one pooled lease, one statement."""
     with pooled_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
         row = connection.execute(NEW_ALBUM_FACTS_SQL, {"album_key": album_key}).fetchone()
     return _row_mapping(row) if row else None

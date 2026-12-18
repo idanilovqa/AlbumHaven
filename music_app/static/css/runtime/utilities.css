@@ -1719,7 +1719,7 @@
   letter-spacing: 0.04em;
 }
 .tag-editor-form label[hidden] { display: none; }
-/* MusicBrainz tag warnings (Delivery 2, approved 2026-11-22): the hint under a field, the panel's lines
+/* MusicBrainz tag warnings (Delivery 2): the hint under a field, the panel's lines
    starting at one left edge, and the footer note. */
 .tag-editor-musicbrainz-hint {
   display: flex;

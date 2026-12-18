@@ -1,4 +1,4 @@
-"""The owner's MusicBrainz album labels in Problematic Files, stored in the persisted index (migration 0393).
+"""The library owner's MusicBrainz album labels in Problematic Files, stored in the persisted index (migration 0393).
 
 "MusicBrainz has no info" (an automatic album flag), "MBID: Extra local tracks" (a leftover song set MusicBrainz
 has on no release) and "Data Correction Needed" (an album in the stored "needed" correction group) are read here
@@ -130,12 +130,12 @@ LABELLED_ALBUM_IDS_SQL = f"""
                  where leftovers.library_id = albums.library_id and leftovers.album_key = albums.album_key
                    and leftovers.outcome = 'none'))
 """
-# The owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
+# The library owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
 # the stored totals, one row per group (0260).
 CORRECTION_ALBUM_COUNT_SQL = f"""(
     select coalesce(sum(counts.album_count), 0)::integer from library.musicbrainz_correction_group_counts counts
     where counts.library_id = ({{library}}) and counts.section = '{NEEDED_SECTION}')"""
-# Only the owner's pages list the items a label alone lists.
+# Only the library owner's pages list the items a label alone lists.
 PAGE_OWNER_FILTER = f"""
           and (%(musicbrainz_owner)s or items.item ->> 'entity_kind' is distinct from '{ALBUM_ENTITY_KIND}')"""
 

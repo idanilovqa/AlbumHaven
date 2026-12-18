@@ -12192,7 +12192,7 @@ def _album_track_credit_keys(album: Mapping[str, object]) -> list[str]:
 
 def _link_track_credits(album: dict[str, object] | None,
                         galleries: Mapping[str, object] | None) -> dict[str, object] | None:
-    """Each name on a track's credit line that has a gallery in the library opens it (owner, 2026-12-14); the
+    """Each name on a track's credit line that has a gallery in the library opens it; the
     galleries come with the album's MusicBrainz detail statement, so this reads nothing."""
     galleries = galleries or {}
     parts = [part for row in (album or {}).get("track_rows") or [] for part in row.get("secondary_credit") or []]
@@ -13268,7 +13268,7 @@ def _artist_musicbrainz_projection_joins_sql(
 def _album_genre_sql(album_id: str) -> str:
     """The gallery card's genre pills (A2): the matched MusicBrainz release group's genres,
     most-voted first (as stored), then its other tags that a stored class (0412) calls a genre, by votes, under
-    the genre they name (owner, 2026-12-15; moods, junk and unclassified tags never show); each name once, at most
+    the genre they name (moods, junk and unclassified tags never show); each name once, at most
     20. Else the album artist's first MusicBrainz genre. Keyed lookups per album (the classes by primary key); the
     artist lookup runs only when the release group has none."""
     return f"""(

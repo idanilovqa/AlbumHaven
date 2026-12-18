@@ -99,7 +99,7 @@ function dimAlbumTrackCreditFeat(html) {
 }
 
 // A track's credit line under its title. With its parts (Album Details), each credited name in the library links to
-// its gallery (owner, 2026-12-14); the line stays one text line, so it pans like plain text when it overflows.
+// its gallery; the line stays one text line, so it pans like plain text when it overflows.
 function buildAlbumTrackCreditHtml(credit, parts = null) {
   if (!credit) return '';
   const named = Array.isArray(parts) ? parts.filter((part) => part?.name) : [];
@@ -755,7 +755,7 @@ var TrackSelectionController = class {
     if (!path) return;
     const additive = Boolean(event.ctrlKey || event.metaKey);
     const mouse = String(event.pointerType || 'mouse') !== 'touch';
-    // A plain mouse press on a row's text starts a text selection (owner 2026-12-14: text in the app highlights
+    // A plain mouse press on a row's text starts a text selection (text in the app highlights
     // and copies); a press off the text, or with a modifier, keeps the row gestures and never paints a selection.
     const onText = mouse && !additive && !event.shiftKey && isPointOnSelectableText(row, event.clientX, event.clientY);
     if (mouse && !onText) event.preventDefault?.();

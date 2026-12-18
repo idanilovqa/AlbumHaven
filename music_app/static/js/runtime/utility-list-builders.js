@@ -4527,7 +4527,7 @@ function buildMusicBrainzAlbumProblemDetail(item) {
     ${buildMusicBrainzAlbumSectionsHtml(item)}`;
 }
 
-// A split name's album the evidence could not decide (owner-approved P1, P2): the favoured
+// A split name's album the evidence could not decide (rows P1, P2): the favoured
 // artist is proposed, and only Assign artist files the album.
 const MUSICBRAINZ_ARTIST_UNDECIDED_LABEL = 'MusicBrainz: artist undecided';
 const MUSICBRAINZ_ARTIST_COUNT_WORDS = ['', '', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];

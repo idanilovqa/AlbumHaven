@@ -1,4 +1,4 @@
-// The owner's manual MusicBrainz lookups (Delivery 2, S5). The album menu and Problematic
+// The library owner's manual MusicBrainz lookups (Delivery 2, S5). The album menu and Problematic
 // Files queue or search one artist or album; each batch is one "MusicBrainz lookup" card in
 // the notification drawer (the cover-lookup card component), and opening it shows the
 // results popup.

@@ -209,7 +209,7 @@ async def get_preview_storage(request: Request) -> Response:
     # The last album-folder cleanup of a move is kept by the worker that ran it (counts only, no paths).
     worker = getattr(request.app.state, "generated_preview_relocation", None)
     cleanup = getattr(worker, "cleanup_summary", None)
-    # A recorded failure needs the owner only while relocation runs (Retry does nothing otherwise); it stays in
+    # A recorded failure needs the library owner only while relocation runs (Retry does nothing otherwise); it stays in
     # the state either way, for diagnostics.
     return _preview_storage_response({
         **state,

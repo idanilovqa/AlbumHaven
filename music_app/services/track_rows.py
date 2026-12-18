@@ -129,7 +129,7 @@ def _secondary_artist_credit_parts(
     featured_artist_keys: set[str] | None = None,
     parse_leading_feat: bool = False,
 ) -> list[dict[str, str]]:
-    """A track's credit line as parts (owner, 2026-12-14): each name with the text before ("feat. ") and after it,
+    """A track's credit line as parts: each name with the text before ("feat. ") and after it,
     so Album Details can link each name. Ordinary credits first, then the featured ones under one "feat." marker."""
     credits: dict[str, tuple[str, bool]] = {}
     featured_keys = featured_artist_keys or set()

@@ -1346,7 +1346,7 @@ function openTrackModal(album, options = {}) {
 // opened from one still renders at once, and its keyed, shared /album-details request completes it
 // when it answers, if the album is still the one open:
 // - details with MusicBrainz or Discogs data draw the page again with them (it recomposes the phone
-//   page too; acceptance 2026-11-16), never with other tracks than the open album's: details cached
+//   page too), never with other tracks than the open album's: details cached
 //   before a move or split still list the old tracks;
 // - otherwise the track rows are added in place. The gallery copy can also predate a cover the
 //   server has applied since (an automatic provider cover): when the page shows no cover and the

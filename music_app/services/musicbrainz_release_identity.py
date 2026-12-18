@@ -15,7 +15,7 @@ Artists") has each album searched by its title instead; a certain release's arti
 then names the album's artists (Delivery 2, S2).
 
 Nothing here creates gallery entries or writes media tags: the results enrich local albums
-only, and are display data until the owner approves a correction.
+only, and are display data until the library owner approves a correction.
 """
 from __future__ import annotations
 
@@ -963,7 +963,7 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
         return _unresolved(album, "title_only")
     # An incomplete album (a few files of a longer release, each in its place) or an edition with
     # bonus files after or beside its own is certain without the release's track count.
-    # Every length in place beside the album's own title is the release, its titles corrected (owner).
+    # Every length in place beside the album's own title is the release, its titles corrected.
     lengths_proven = not near and evidence.get("title") == "exact" and {"lengths_proven", "track_count"} <= signals
     certain = level == "strong" and (_CERTAIN_SIGNALS <= signals or signals & EDITION_IN_ORDER_SIGNALS
                                      or lengths_proven) and evidence.get("release_id")
@@ -1119,7 +1119,7 @@ class MusicBrainzAlbumReleaseProcessor:
                                  local_artist_id=local_artist_id, force=True)
 
     def process_next(self, *, worker_id: str, min_priority: int | None = None) -> dict[str, object]:
-        """The next due job; with ``min_priority`` only the owner's manual lookups, and no sweep."""
+        """The next due job; with ``min_priority`` only the library owner's manual lookups, and no sweep."""
         observed_at = self._now()
         job = self._repository.claim_due_job(worker_id=worker_id, now=observed_at,
                                              lease_duration=self._lease_duration, min_priority=min_priority)

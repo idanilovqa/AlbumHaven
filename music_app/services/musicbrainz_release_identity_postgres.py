@@ -113,7 +113,7 @@ class EnrichmentJobQueue:
     def claim_due_job(self, *, worker_id: str, now: datetime, lease_duration: timedelta,
                       min_priority: int | None = None) -> dict[str, object] | None:
         """The next due job, highest priority first; ``min_priority`` claims only jobs at or
-        above it (the owner's manual lookups)."""
+        above it (the library owner's manual lookups)."""
         claimed_at = _aware_utc(now)
         params = {"worker_id": _bounded_text(worker_id, 128, required=True), "now": claimed_at,
                   "lease_expires_at": claimed_at + lease_duration, "job_kind": self.job_kind,
@@ -291,7 +291,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
 
     def record(self, *, job_id: int, worker_id: str, outcomes: list[dict[str, object]], observed_at: datetime) -> int:
         """Store the release groups and releases seen with the series each is part of, then
-        each compared album's decision. An owner's manual choice is kept; albums no longer
+        each compared album's decision. A library owner's manual choice is kept; albums no longer
         present simply have no row."""
         observed = _aware_utc(observed_at)
         groups, releases, albums, editions = {}, {}, [], {}
@@ -506,7 +506,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
 
     def repair_original_years(self, *, limit: int = 500, observed_at: datetime) -> dict[str, object] | None:
         """One keyed batch of the one-time original-year repair (0289): the library's automatic
-        album decisions (never one the owner kept an edit against) recomputed under the current
+        album decisions (never one the library owner kept an edit against) recomputed under the current
         year rule from the stored release groups and releases, with their original-year proposals, whose change marks the album for the
         corrections refresh; the artists of decisions the matcher would now make differently
         (``_decided_differently_now``) are queued once for the paced matcher. The batch and its
@@ -660,7 +660,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         """Series whose size can still decide their kind, never counted or last counted more
         than 30 days ago, and not failed in the last day; never counted first. A series its
         type or name already makes Featured In, one at the cutoff (a list only grows) and one
-        the owner has classified are never counted."""
+        the library owner has classified are never counted."""
         with self._connect(self._database_url) as connection:
             return [str(_row_mapping(row)["mbid"]) for row in connection.execute(
                 "select mbid::text from integration.musicbrainz_series"
@@ -673,7 +673,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
     def store_series_size(self, *, mbid: str, member_count: int | None, observed_at: datetime) -> None:
         """How many release groups and releases MusicBrainz lists in the series, counted up to
         the cutoff, and when; the computed kind follows. ``None``: the count failed, so the
-        series waits a day. An owner's choice of kind is untouched."""
+        series waits a day. A library owner's choice of kind is untouched."""
         with self._connect(self._database_url) as connection:
             if member_count is None:
                 connection.execute(
@@ -1112,7 +1112,7 @@ _REPLACE_TRACK_ORDER_PROPOSALS = """
 
 
 def _store_manual_years(connection, album_ids: list[int]) -> None:
-    """An owner's manual decision keeps its choice; only its years are filled, from the
+    """A library owner's manual decision keeps its choice; only its years are filled, from the
     release group and release it names, so the original year shows on every album."""
     if not album_ids:
         return
@@ -1298,7 +1298,7 @@ _CLAIM_YEAR_REPAIR = _active_library_cte() + """
 _YEAR_REPAIR_BATCH = """
     select decision.library_id, decision.album_key, albums.id as album_id, albums.title as album_title,
            albums.artist_id as local_artist_id, decision.state, decision.disc_position, decision.signals,
-           -- The owner kept an edit against this match in Problematic Files: never touched here.
+           -- The library owner kept an edit against this match in Problematic Files: never touched here.
            exists (select 1 from library.local_album_tag_exceptions kept
                    where kept.library_id = decision.library_id and kept.album_key = decision.album_key) as kept,
            releases.status as release_status, releases.media as release_media,

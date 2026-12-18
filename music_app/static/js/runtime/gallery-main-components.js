@@ -610,7 +610,7 @@ function buildGalleryRatingHtml(config = {}) {
   return `<div class="${escapeHtml(className)}" data-rating-value="${value}" data-rating-maximum="${maximum}"><div class="stars" role="${ratingRole}" aria-label="${escapeHtml(config.label || `Rated ${value} out of ${maximum}`)}">${points}</div>${value ? `<div class="rating-text">${value}/${maximum}</div>` : ''}</div>`;
 }
 
-// Credited names (owner, 2026-12-14/15): each one with a gallery in the library is a text link to it, a name not in
+// Credited names: each one with a gallery in the library is a text link to it, a name not in
 // the library is text with a tooltip; the text around them ("feat. ", the joins) stays text. tabStop: false keeps
 // the links out of the Tab order (a card's artbox trigger is its only stop, like its title button).
 function buildCreditPartsHtml(parts, { tabStop = true } = {}) {

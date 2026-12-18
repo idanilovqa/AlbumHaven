@@ -154,7 +154,7 @@ class MusicBrainzEnrichmentChain:
     repair while it runs, then the Discogs fallback
     for artists MusicBrainz lacks, then the Discogs lookups of single albums (each queued once its
     artist's albums are decided), then the Wikipedia introductions of the library's series,
-    in one enrichment queue. The owner's manual lookups (S5)
+    in one enrichment queue. The library owner's manual lookups (S5)
     go first: each step starts the due lookup queue and settles finished lookups, manual
     album jobs run before the artist backlog, and manual artist jobs lead it by priority."""
 

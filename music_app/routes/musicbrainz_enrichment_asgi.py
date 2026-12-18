@@ -509,7 +509,7 @@ def _unavailable() -> HTTPException:
     return HTTPException(503, _UNAVAILABLE)
 
 
-# The owner's manual MusicBrainz lookups (Delivery 2, S5): queue or search one artist or
+# The library owner's manual MusicBrainz lookups (Delivery 2, S5): queue or search one artist or
 # album, list the waiting queue and the batch notification cards, open and dismiss a batch.
 lookup_router = APIRouter(prefix="/api/musicbrainz/lookups")
 

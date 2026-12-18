@@ -2,7 +2,7 @@
 
 Each certainly matched album is compared with its edition (the release decision) in Python
 (musicbrainz_correction_kinds) and every difference is stored as a row with its kind and mode:
-trivial kinds apply automatically, the rest wait for the owner. Whatever changes an album's
+trivial kinds apply automatically, the rest wait for the library owner. Whatever changes an album's
 comparison marks that album (0260), so a refresh reads only those albums, and a tag signature
 recompares only those that differ; refreshes run when a release decision is recorded and in the
 background after Problematic Files is invalidated (tag edits, rescans, watcher). Each album's
@@ -163,7 +163,7 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
     where albums.id = any(%(album_ids)s::bigint[]) and {_COMPARED};
 """
 
-# The changes the owner approved, read per album key (the decisions' primary key leads with it).
+# The changes the library owner approved, read per album key (the decisions' primary key leads with it).
 _APPROVED_SQL = """
     select album_key, field, disc_number, track_number, current_value, proposed_value
     from library.local_album_musicbrainz_correction_decisions
@@ -303,7 +303,7 @@ _STORE_ROWS_SQL = """
       current_value text, proposed_value text, kind text, mode text, extra boolean);
 """
 
-# An album needs a correction in Problematic Files while a change waits for approval, or one the owner
+# An album needs a correction in Problematic Files while a change waits for approval, or one the library owner
 # undid still differs (so its tags can be fixed there); automatic changes alone stay in the Edits Queue.
 # The undone check reads the stored album's own rows (aliased ``stored``).
 _NEEDS_CORRECTION_SQL = f"""(stored.review_count > 0 or stored.review_whole or exists (
@@ -636,11 +636,11 @@ _CLEAR_DECISION_SQL = """
       returning decision.album_key
     )
 """ + _DECIDED_SQL
-# A row's state in the Edits Queue: _STATE_SQL's, with a waiting row the owner approved told apart.
+# A row's state in the Edits Queue: _STATE_SQL's, with a waiting row the library owner approved told apart.
 _QUEUE_STATE_SQL = f"""case when correction.mode = 'review' and exists (
       select 1 from library.local_album_musicbrainz_correction_decisions decision
       where {_DECISION_MATCH} and decision.decision = 'approved') then 'approved' else ({_STATE_SQL}) end"""
-# The rows the owner picked, each named by its change, in one of the given states; a row of an album's track
+# The rows the library owner picked, each named by its change, in one of the given states; a row of an album's track
 # order brings the whole order with it.
 _CHOSEN_ROWS_SQL = _active_library_cte() + f"""
     , picked as (

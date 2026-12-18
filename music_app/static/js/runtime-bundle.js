@@ -6965,7 +6965,7 @@ function buildGalleryRatingHtml(config = {}) {
   return `<div class="${escapeHtml(className)}" data-rating-value="${value}" data-rating-maximum="${maximum}"><div class="stars" role="${ratingRole}" aria-label="${escapeHtml(config.label || `Rated ${value} out of ${maximum}`)}">${points}</div>${value ? `<div class="rating-text">${value}/${maximum}</div>` : ''}</div>`;
 }
 
-// Credited names (owner, 2026-12-14/15): each one with a gallery in the library is a text link to it, a name not in
+// Credited names: each one with a gallery in the library is a text link to it, a name not in
 // the library is text with a tooltip; the text around them ("feat. ", the joins) stays text. tabStop: false keeps
 // the links out of the Tab order (a card's artbox trigger is its only stop, like its title button).
 function buildCreditPartsHtml(parts, { tabStop = true } = {}) {
@@ -22673,7 +22673,7 @@ function showArtistTreeContextMenu(x, y, artist) {
 }
 
 // Right-clicking a series in the Series tree (5B): Series or Featured In,
-// its current kind disabled; the MusicBrainz default comes back only after an owner's choice.
+// its current kind disabled; the MusicBrainz default comes back only after a library owner's choice.
 function showSeriesTreeContextMenu(x, y, mbid) {
   const series = (resolveSeriesTreeItems() || []).find((item) => item.mbid === mbid);
   if (!series) return false;
@@ -27445,7 +27445,7 @@ function openTrackModal(album, options = {}) {
 // opened from one still renders at once, and its keyed, shared /album-details request completes it
 // when it answers, if the album is still the one open:
 // - details with MusicBrainz or Discogs data draw the page again with them (it recomposes the phone
-//   page too; acceptance 2026-11-16), never with other tracks than the open album's: details cached
+//   page too), never with other tracks than the open album's: details cached
 //   before a move or split still list the old tracks;
 // - otherwise the track rows are added in place. The gallery copy can also predate a cover the
 //   server has applied since (an automatic provider cover): when the page shows no cover and the
@@ -33865,7 +33865,7 @@ function dimAlbumTrackCreditFeat(html) {
 }
 
 // A track's credit line under its title. With its parts (Album Details), each credited name in the library links to
-// its gallery (owner, 2026-12-14); the line stays one text line, so it pans like plain text when it overflows.
+// its gallery; the line stays one text line, so it pans like plain text when it overflows.
 function buildAlbumTrackCreditHtml(credit, parts = null) {
   if (!credit) return '';
   const named = Array.isArray(parts) ? parts.filter((part) => part?.name) : [];
@@ -34521,7 +34521,7 @@ var TrackSelectionController = class {
     if (!path) return;
     const additive = Boolean(event.ctrlKey || event.metaKey);
     const mouse = String(event.pointerType || 'mouse') !== 'touch';
-    // A plain mouse press on a row's text starts a text selection (owner 2026-12-14: text in the app highlights
+    // A plain mouse press on a row's text starts a text selection (text in the app highlights
     // and copies); a press off the text, or with a modifier, keeps the row gestures and never paints a selection.
     const onText = mouse && !additive && !event.shiftKey && isPointOnSelectableText(row, event.clientX, event.clientY);
     if (mouse && !onText) event.preventDefault?.();
@@ -39357,7 +39357,7 @@ function buildMusicBrainzAlbumProblemDetail(item) {
     ${buildMusicBrainzAlbumSectionsHtml(item)}`;
 }
 
-// A split name's album the evidence could not decide (owner-approved P1, P2): the favoured
+// A split name's album the evidence could not decide (rows P1, P2): the favoured
 // artist is proposed, and only Assign artist files the album.
 const MUSICBRAINZ_ARTIST_UNDECIDED_LABEL = 'MusicBrainz: artist undecided';
 const MUSICBRAINZ_ARTIST_COUNT_WORDS = ['', '', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
@@ -55830,7 +55830,7 @@ const previewMoveAttention = { notice: null, lastProgress: null, alerted: new Se
 
 // Why a move needs the owner, or null. A move that runs without progress for five minutes has stalled.
 // While the server's relocation is switched off nothing can be retried, resumed or canceled, so nothing needs
-// the owner; the recorded failure stays on Settings › Server.
+// the library owner; the recorded failure stays on Settings › Server.
 function getPreviewMoveAttention(storage, now = Date.now()) {
   if (!storage || typeof storage !== 'object' || storage.relocation_enabled === false) {
     previewMoveAttention.lastProgress = null;
@@ -56742,7 +56742,7 @@ function settleArtistTreeEdit(id, { failed = false } = {}) {
 
 // BEGIN js/runtime/musicbrainz-lookups.js
 
-// The owner's manual MusicBrainz lookups (Delivery 2, S5). The album menu and Problematic
+// The library owner's manual MusicBrainz lookups (Delivery 2, S5). The album menu and Problematic
 // Files queue or search one artist or album; each batch is one "MusicBrainz lookup" card in
 // the notification drawer (the cover-lookup card component), and opening it shows the
 // results popup.
@@ -58316,7 +58316,7 @@ function handleMusicBrainzCorrectionEvent(event) {
 
 // BEGIN js/runtime/tag-editor-musicbrainz-hints.js
 
-// Edit Tags against the album's MusicBrainz match (Delivery 2 tag warnings, approved 2026-11-21/22):
+// Edit Tags against the album's MusicBrainz match (Delivery 2 tag warnings):
 // a near spelling glows and shows "MusicBrainz: X (Use this)" under its field; a big difference glows
 // and is listed in one warning panel above the fields; a difference the editor opened with is explained
 // once in the footer. Each keystroke compares at most three fields against values album details already
@@ -58461,10 +58461,10 @@ function tagEditMayUnlink() {
   return window.AlbumHavenCapabilities?.allows?.('library.metadata_matches.review') === true;
 }
 
-// Row 11 (owner-approved 2026-12-17): Apply on a rename of a matched album, on every track, to a title found
+// Row 11: Apply on a rename of a matched album, on every track, to a title found
 // in neither the band's MusicBrainz nor its Discogs releases asks first. One action beside No: "Save anyway"
 // keeps the user's title; choosing a suggestion turns it into "Save", which takes that release's title.
-// When the rename also no longer matches MusicBrainz (rows 7–8), the two are one dialog (owner, 2026-12-17, "A"):
+// When the rename also no longer matches MusicBrainz (rows 7–8), the two are one dialog:
 // it lists what changes against the match and adds "Save anyway & Unlink" (with match review), and its answer goes
 // with the save. Returns false to stay in the editor with the edits kept, true to go on to the confirm as built, or
 // { musicbrainzChoice } to save at once with that answer ('' when a chosen suggestion leaves nothing to answer).

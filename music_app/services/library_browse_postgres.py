@@ -13239,6 +13239,9 @@ def _artist_musicbrainz_projection_columns_sql() -> str:
           coalesce(artist_country.country_name, artist_country.country_code)
             as artist_country,
           coalesce(artist_genres.names, array[]::text[]) as artist_genres,
+          discogs_identity.discogs_artist_id as artist_discogs_identity_id,
+          discogs_identity_artist.country as artist_discogs_country,
+          discogs_identity.genres as artist_discogs_genres,
     """.strip()
 
 
@@ -13260,6 +13263,14 @@ def _artist_musicbrainz_projection_joins_sql(
          and artist_match.artist_mbid is not null
         left join integration.musicbrainz_artists musicbrainz_artist
           on musicbrainz_artist.mbid = {artist_mbid}
+        -- An artist MusicBrainz lacks: its certain Discogs identity stands in (two primary-key reads).
+        left join library.local_artist_discogs_identities discogs_identity
+          on discogs_identity.library_id = {library_id}
+         and discogs_identity.local_artist_id = {artist_id}
+         and discogs_identity.state = 'found'
+         and discogs_identity.certainty_tier is null
+        left join integration.discogs_artists discogs_identity_artist
+          on discogs_identity_artist.id = discogs_identity.discogs_artist_id
         left join lateral (
           select
             (array_agg(countries.country_code order by countries.country_code))[1] as country_code,
@@ -15638,6 +15649,9 @@ def _search_preview_sql(
               null::jsonb as artist_collaboration,
               null::text as artist_country,
               array[]::text[] as artist_genres,
+              null::bigint as artist_discogs_identity_id,
+              null::text as artist_discogs_country,
+              null::text[] as artist_discogs_genres,
               null::jsonb as album_featured_artists,
               coalesce(missing_album_featured_artists.artist_names, array[]::text[])
                 as album_featured_artist_names,

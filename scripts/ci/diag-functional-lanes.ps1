@@ -37,6 +37,24 @@ $cases = @(foreach ($case in @($shard.invocations | ForEach-Object { $_.cases })
 }) | Sort-Object Seconds -Descending
 Write-Event @{ event = 'shard'; shard = $config.shard; cases = $cases.Count; caseSeconds = [math]::Round(($cases | Measure-Object Seconds -Sum).Sum, 1) }
 
+# Each setup step runs as its own process with a bound: never through a pipe (a server pg_ctl starts inherits
+# the pipe's handle and keeps it open), and a step that outlives its bound is stopped and fails the run.
+function Invoke-BoundedStep([string]$Step, [string]$File, [string[]]$Arguments, [int]$TimeoutSeconds) {
+    $started = Get-Date
+    $output = Join-Path $outRoot "setup-$Step"
+    $process = Start-Process -FilePath $File -ArgumentList $Arguments -NoNewWindow -PassThru `
+        -RedirectStandardOutput "$output.out" -RedirectStandardError "$output.err"
+    $null = $process.Handle
+    $seconds = { [math]::Round(((Get-Date) - $started).TotalSeconds, 1) }
+    if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+        & taskkill /PID $process.Id /T /F 2>&1 | Out-Null
+        Write-Event @{ event = 'setup-step'; step = $Step; status = 'timeout'; timeoutSeconds = $TimeoutSeconds; seconds = (& $seconds) }
+        throw "$Step did not finish within $TimeoutSeconds s."
+    }
+    Write-Event @{ event = 'setup-step'; step = $Step; status = 'done'; exitCode = $process.ExitCode; seconds = (& $seconds) }
+    if ($process.ExitCode -ne 0) { throw "$Step failed with exit code $($process.ExitCode)." }
+}
+
 # Lane servers: lane 1 uses the service on 5432; lane n > 1 a base backup of it on 55440 + n.
 # The runner image's disposable service password reaches pg_basebackup through the environment only.
 $env:PGPASSWORD = $env:POSTGRESQL_ADMIN_PASSWORD
@@ -47,11 +65,11 @@ for ($lane = 2; $lane -le $maxLanes; $lane++) {
     $root = Join-Path $env:RUNNER_TEMP "album-haven-diag-lane-postgres-$lane"
     New-Item -ItemType Directory -Force -Path $root | Out-Null
     $started = Get-Date
-    & (Join-Path $Pgbin 'pg_basebackup.exe') -h localhost -p 5432 -U postgres -w -D "$root\data" -X stream -c fast
-    if ($LASTEXITCODE -ne 0) { throw "pg_basebackup for lane $lane failed." }
-    & icacls "$root" /grant "${env:USERNAME}:(OI)(CI)F" /T /Q | Out-Null
-    & (Join-Path $Pgbin 'pg_ctl.exe') -D "$root\data" -l "$root\server.log" -o "-p $port -c listen_addresses=localhost" -w start | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "pg_ctl start for lane $lane failed." }
+    Invoke-BoundedStep "lane-$lane-basebackup" (Join-Path $Pgbin 'pg_basebackup.exe') `
+        @('-h', '127.0.0.1', '-p', '5432', '-U', 'postgres', '-w', '-D', "`"$root\data`"", '-X', 'stream', '-c', 'fast') 600
+    Invoke-BoundedStep "lane-$lane-grant" 'icacls.exe' @("`"$root`"", '/grant', "${env:USERNAME}:(OI)(CI)F", '/T', '/Q') 300
+    Invoke-BoundedStep "lane-$lane-start" (Join-Path $Pgbin 'pg_ctl.exe') `
+        @('-D', "`"$root\data`"", '-l', "`"$root\server.log`"", '-o', "`"-p $port -c listen_addresses=127.0.0.1`"", '-w', '-t', '120', 'start') 180
     $laneServers[$lane] = @{ Port = $port; DataDirectory = "$root\data" }
     Write-Event @{ event = 'lane-server'; lane = $lane; port = $port; seconds = [math]::Round(((Get-Date) - $started).TotalSeconds, 1) }
 }
@@ -91,8 +109,17 @@ try {
             $process = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-Command', $command) -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -NoNewWindow
             [pscustomobject]@{ Lane = $lane.Lane; Process = $process; Started = $started; Log = $log }
         })
+        # A round is bounded too: its lanes share one deadline, and a lane still running then is stopped.
+        $roundDeadline = (Get-Date).AddMinutes(100)
         foreach ($entry in $processes) {
-            $entry.Process.WaitForExit()
+            $null = $entry.Process.Handle
+            $remainingMs = [math]::Max(0, [int]($roundDeadline - (Get-Date)).TotalMilliseconds)
+            if (-not $entry.Process.WaitForExit($remainingMs)) {
+                & taskkill /PID $entry.Process.Id /T /F 2>&1 | Out-Null
+                Write-Event @{ event = 'lane-timeout'; lanes = $laneCount; lane = $entry.Lane; seconds = [math]::Round(((Get-Date) - $entry.Started).TotalSeconds, 1) }
+                $failed += "lanes=$laneCount lane=$($entry.Lane) timed out"
+                continue
+            }
             $exitCode = $entry.Process.ExitCode
             Write-Event @{ event = 'lane-end'; lanes = $laneCount; lane = $entry.Lane; exitCode = $exitCode; seconds = [math]::Round(((Get-Date) - $entry.Started).TotalSeconds, 1) }
             if ($exitCode -ne 0) { $failed += "lanes=$laneCount lane=$($entry.Lane) exit=$exitCode" }
@@ -103,7 +130,11 @@ try {
     Stop-Job $sampler -ErrorAction SilentlyContinue
     Remove-Job $sampler -Force -ErrorAction SilentlyContinue
     for ($lane = 2; $lane -le $maxLanes; $lane++) {
-        if ($laneServers[$lane]) { & (Join-Path $Pgbin 'pg_ctl.exe') -D $laneServers[$lane].DataDirectory -m fast -w stop | Out-Null }
+        if ($laneServers[$lane]) {
+            try {
+                Invoke-BoundedStep "lane-$lane-stop" (Join-Path $Pgbin 'pg_ctl.exe') @('-D', "`"$($laneServers[$lane].DataDirectory)`"", '-m', 'fast', '-w', 'stop') 120
+            } catch { Write-Host "::warning::$($_.Exception.Message)" }
+        }
     }
 }
 # Lane logs go into the step log too, so every first-attempt failure is readable there.

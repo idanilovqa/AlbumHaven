@@ -23,6 +23,7 @@
       "js/runtime/notification-ui-helpers.js",
       "js/runtime/render-markup-helpers.js",
       "js/runtime/alert-components.js",
+      "js/runtime/hover-label.js",
       "js/runtime/offline-notice.js",
       "js/runtime/album-artbox.js",
       "js/runtime/album-additional-artbox.js",
@@ -230,6 +231,19 @@
       ],
       "css": [
         "css/runtime/alert-components.css"
+      ],
+      "reads": []
+    },
+    "HoverLabel": {
+      "templates": [],
+      "modules": [
+        "js/runtime/hover-label.js"
+      ],
+      "selectors": [
+        "hover-label"
+      ],
+      "css": [
+        "css/runtime/hover-label.css"
       ],
       "reads": []
     },
@@ -770,6 +784,10 @@
         "js/button-component.js",
         "js/runtime/markup-format-helpers.js"
       ],
+      "hostReads": []
+    },
+    "js/runtime/hover-label.js": {
+      "requires": [],
       "hostReads": []
     },
     "js/runtime/offline-notice.js": {

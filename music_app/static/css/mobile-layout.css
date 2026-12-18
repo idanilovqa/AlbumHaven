@@ -151,9 +151,8 @@
   .album-card[data-gallery-display="cards"] .album-title { font-size: 12px; line-height: 1.3; margin: 0; }
   .album-card[data-gallery-display="cards"] .album-meta-row { font-size: 10px; gap: 3px; }
   .album-card[data-gallery-display="cards"] .album-subtitle { font-size: 10px; margin: 0; }
-  /* J3: the romanized artist name in parentheses right after the artist, on the same line, so rows
-     keep their height (approved D2 batch 3, 1D-3); in album details on its own line. */
-  .album-card .gallery-card__romanized { display: inline; }
+  /* A phone card's title has no Latin form in it: list rows show it on its own line, cards none (U2). */
+  .album-card .gallery-card__title-latin-inline { display: none; }
   /* The album title's Latin form, first in the meta row right under the title, small and dimmed;
      the row's line gaps tighten so the row keeps its height (approved b3-1d3). */
   .album-card[data-gallery-display="list"] .gallery-card__title-latin { display: block; grid-column: 1 / -1; font-size: 11px; line-height: 1.25; margin: 0 0 1px; }

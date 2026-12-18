@@ -26922,6 +26922,7 @@ function loadTrackModalAlbumDetails(albumKey, options = {}) {
       getTrackModalAlbumKeyAliases(normalizedAlbumKey, album).forEach((alias) => {
         trackModalAlbumDetailsLoads.set(alias, load);
       });
+      if (typeof refreshTagEditorMusicBrainzRelease === 'function') refreshTagEditorMusicBrainzRelease(normalizedAlbumKey, album);
       return album;
     })
     .finally(() => {
@@ -58783,8 +58784,26 @@ function handleMusicBrainzCorrectionEvent(event) {
 
 const TAG_EDITOR_MUSICBRAINZ_FIELDS = [['album_artist', 'Album artist'], ['album', 'Album'], ['title', 'Track name']];
 
+// Edit Tags can open from the gallery's copy of the album before Album Details has loaded it, and that copy
+// carries no match. The editor then reads the loaded details, settling the values once they are known.
 function tagEditorMusicBrainzValues() {
-  return state.tagEditor?.album?.musicbrainz_release?.tag_values || null;
+  const editor = state.tagEditor;
+  if (!editor) return null;
+  if (editor.musicbrainzRelease === undefined) {
+    const own = editor.album?.musicbrainz_release;
+    const loaded = own ? null : getCachedHydratedTrackModalAlbum(getAlbumRequestKey(editor.album));
+    if (own || loaded) editor.musicbrainzRelease = (own || loaded.musicbrainz_release)?.tag_values || null;
+  }
+  return editor.musicbrainzRelease || null;
+}
+
+// Album Details finished loading an album: an editor open on it without its match yet takes it now.
+function refreshTagEditorMusicBrainzRelease(albumKey, album) {
+  const editor = state.tagEditor;
+  if (!editor?.album || editor.musicbrainzRelease !== undefined
+    || String(getAlbumRequestKey(editor.album) || '') !== albumKey) return;
+  editor.musicbrainzRelease = album?.musicbrainz_release?.tag_values || null;
+  syncTagEditorMusicBrainzHints();
 }
 
 // The MusicBrainz value each compared field is checked against, for the tracks selected now. Album and
@@ -58800,12 +58819,15 @@ function tagEditorMusicBrainzExpected(release, selectedPaths) {
   }).filter((entry) => entry.expected);
 }
 
+// Measured on the tags the editor opened with: the match may arrive after the first keystrokes.
 function tagEditorOpenedWithMusicBrainzDifferences(release) {
   const differs = (field, value, expected) => Boolean(expected)
     && window.AlbumHavenTagWarnings.assess(field, value, expected).level !== 'same';
-  return Object.entries(state.tagEditor.values || {}).some(([path, values]) => (
-    differs('album', values.album, release.album) || differs('album_artist', values.album_artist, release.album_artist)
-    || differs('title', values.title, release.tracks?.[path])));
+  return (state.tagEditor.tracks || []).some((track) => {
+    const values = getTrackTagInitialValues(track, state.tagEditor.album);
+    return differs('album', values.album, release.album) || differs('album_artist', values.album_artist, release.album_artist)
+      || differs('title', values.title, release.tracks?.[getTagEditorTrackIdentity(track)]);
+  });
 }
 
 function tagEditorMusicBrainzSuggestion(field, expected) {
@@ -58820,8 +58842,8 @@ function syncTagEditorMusicBrainzHints() {
   const form = document.getElementById('tag-editor-form');
   if (!form || !state.tagEditor) return;
   const release = tagEditorMusicBrainzValues();
-  if (state.tagEditor.musicbrainzOpenedDifferent === undefined) {
-    state.tagEditor.musicbrainzOpenedDifferent = Boolean(release) && tagEditorOpenedWithMusicBrainzDifferences(release);
+  if (release && state.tagEditor.musicbrainzOpenedDifferent === undefined) {
+    state.tagEditor.musicbrainzOpenedDifferent = tagEditorOpenedWithMusicBrainzDifferences(release);
   }
   const note = document.getElementById('tag-editor-musicbrainz-note');
   if (note) note.hidden = !state.tagEditor.musicbrainzOpenedDifferent;
@@ -59223,6 +59245,7 @@ function applyCueSheetEditsToGallery(tagEditor, updates) {
   updateOpenTrackModalAfterTagEdit(source, reconciled, { tagEditMutationClaim });
   renderView({ preserveScroll: true, preserveAbsoluteScroll: true, preserveMountedGalleryChildren: true });
   tagEditor.album = optimistic[0];
+  delete tagEditor.musicbrainzRelease; // Read again from the saved album.
   return true;
 }
 

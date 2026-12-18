@@ -182,6 +182,36 @@ export class TagEditor extends BasePage {
     this.foldUncheckedNotice = page.locator('#toast-layer .toast').filter({ hasText: /fold couldn.t be checked/iu });
     // A save the server did not answer, kept on the device to be sent again.
     this.keptSaveNotice = page.locator('#toast-layer .toast').filter({ hasText: /tag edit is kept/iu });
+    // Delivery 2 tag warnings: the glowing fields, the hint under a field, the difference panel and the footer note.
+    this.glowingFields = this.form.locator('.ui-field-warning-glow');
+    this.musicbrainzHints = this.form.locator('.tag-editor-musicbrainz-hint');
+    this.musicbrainzPanel = this.form.locator('[data-tag-editor-musicbrainz-panel]');
+    this.musicbrainzPanelLines = this.musicbrainzPanel.locator('.musicbrainz-differs-list > li');
+    this.musicbrainzNote = this.overlay.locator('#tag-editor-musicbrainz-note');
+    // The confirm dialog in its MusicBrainz form (rows 7–8), named by its own title.
+    this.musicbrainzConfirmDialog = this.confirmOverlay.getByRole('dialog', {
+      name: 'This edit no longer matches MusicBrainz', exact: true,
+    });
+    this.musicbrainzConfirmDiffers = this.confirmOverlay.locator('#tag-edit-musicbrainz-differs');
+    this.musicbrainzConfirmNo = this.confirmOverlay.getByRole('button', { name: 'No', exact: true });
+    this.musicbrainzConfirmContinue = this.confirmOverlay.getByRole('button', { name: 'Continue', exact: true });
+    this.musicbrainzConfirmUnlink = this.confirmOverlay.getByRole('button', { name: 'Continue & Unlink', exact: true });
+    // "Saving makes a new album" (row 11, and with rows 7–8 the one combined dialog): the shared form dialog.
+    this.newAlbumOverlay = page.locator('#app-form-modal');
+    this.newAlbumDialog = this.newAlbumOverlay.getByRole('dialog', { name: 'Saving makes a new album', exact: true });
+    this.newAlbumSuggestions = this.newAlbumOverlay.locator('[data-new-album-suggestion]');
+    this.newAlbumDiffers = this.newAlbumOverlay.locator('.musicbrainz-differs-list > li');
+    this.newAlbumActions = this.newAlbumOverlay.locator('#app-form-cancel, #app-form-submit, #app-form-alternate');
+  }
+
+  // The hint line under one field (``album``, ``album_artist`` or ``title``).
+  musicbrainzHintFor(field) {
+    return this.form.locator(`input[data-tag-field="${field}"] + .tag-editor-musicbrainz-hint`);
+  }
+
+  // "Use this" for one field, in its hint line or its panel line.
+  musicbrainzUseThis(field) {
+    return this.form.locator(`[data-use-musicbrainz-value="${field}"]`);
   }
 
   // Owner-approved (2026-11-29): the library state a saved notification returns to is the one after the save's

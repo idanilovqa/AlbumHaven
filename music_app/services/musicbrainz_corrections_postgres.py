@@ -181,6 +181,7 @@ _COMPARE_SQL = f"""
                        'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,
                        'title', tracks.title, 'artist', track_artists.name,
                        'disc_subtitle', tracks.metadata ->> 'disc_subtitle',
+                       'total_discs', tracks.metadata ->> 'total_discs',
                        'duration_seconds', tracks.duration_seconds)
                        order by tracks.disc_number, tracks.track_number, tracks.id)
                      from library.local_tracks tracks

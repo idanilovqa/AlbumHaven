@@ -110,10 +110,11 @@ def test_the_artists_recheck_and_a_later_manual_choice_keep_their_own_rules(monk
     # A manual identity is never replaced by a later release decision.
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update library.local_album_artist_identities set artist_mbid = %s,"
-                           " decision_source = 'manual' where album_key = 'rel-else'", (SECOND,))
+                           " decision_source = 'manual', evidence = jsonb_build_object('method', 'manual_release')"
+                           " where album_key = 'rel-else'", (SECOND,))
         connection.commit()
     _run(monkeypatch, repository, ids, _found(OTHER), at=NOW + timedelta(days=1))
-    assert _state(setup_url)[1] == (SECOND, "manual", None)
+    assert _state(setup_url)[1] == (SECOND, "manual", "manual_release")
 
 
 def test_a_part_album_separated_from_a_split_album_is_filed_by_the_artists_its_name_was_suggested(monkeypatch):

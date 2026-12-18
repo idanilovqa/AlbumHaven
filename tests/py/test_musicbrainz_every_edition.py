@@ -297,3 +297,17 @@ def test_the_albums_own_group_keeps_its_every_edition_search_after_a_joined_grou
     assert _fetch_tracks(evidence, {**_local(), "year": 1972}, GroupsMirror()) is True
     assert (evidence["group"]["id"], evidence["release_id"]) == (GROUP, FITTING)
     assert {"track_list", "track_count"} <= evidence["signals"]
+
+
+def test_lengths_that_agree_only_at_another_speed_never_outrank_the_dated_edition():
+    # Two editions with the album's titles and count: an undated one whose lengths all fit at one other speed,
+    # and a dated one whose lengths fit at no single speed. Neither lists the files' lengths, so they fit
+    # equally and the dated (earliest) edition wins.
+    from music_app.services.musicbrainz_release_identity import preferred_release
+
+    album = _local(seconds=[round(length * 1.02, 1) for length in SECONDS])
+    undated = {"id": CLOSEST, "date": "", "title": "Vela", "media": [{"position": 1, "tracks": _tracks(TITLES)}]}
+    dated = {"id": FITTING, "date": "2003-07-01", "title": "Vela",
+             "media": [{"position": 1, "tracks": _tracks(TITLES, [241, 202, 305, 226, 267, 189])}]}
+    assert preferred_release(album, undated, [undated, dated], ("", "")) == dated
+    assert preferred_release(album, dated, [undated, dated], ("", "")) is None

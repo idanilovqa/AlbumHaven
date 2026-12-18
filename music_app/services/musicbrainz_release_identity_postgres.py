@@ -92,7 +92,9 @@ _ARTIST_WITH_IDENTITY_SQL = """
         on identities.library_id = albums.library_id and identities.album_key = albums.album_key
       where albums.library_id = artists.library_id and albums.artist_id = artists.id
         and (identities.artist_mbid is not null or (matches.state = 'matched' and matches.artist_mbid is not null)
-             or """ + _CREDITED_ONLY_SQL + """)
+             or """ + _CREDITED_ONLY_SQL + """
+             -- A split name's albums no identity files yet are decided by their own releases (matcher 11).
+             or matches.state = 'per_album')
         and exists (select 1 from library.local_tracks tracks
                     where tracks.library_id = albums.library_id and tracks.album_id = albums.id)
     )

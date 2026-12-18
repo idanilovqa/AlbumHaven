@@ -520,7 +520,7 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     track paired, then the local track order, then the files' own disc and number, then an edition listing exactly
     the files: no track missing, no file extra), then (fitting equally well) an edition of the
     group's ``original_year`` (the original year comes first, even one listing no
-    lengths), lengths that agree, the album's own title,
+    lengths), lengths that agree (not only at another speed), the album's own title,
     a credit naming the album artist as tagged and then as MusicBrainz names it, the tag's year,
     a title in the album title's script, the earliest release (the original edition, while
     ``EARLIEST_EDITION_STEP``) and the release first chosen. A closer title or credit never
@@ -557,7 +557,8 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
         return (paired["quality"] != "ambiguous", paired["quality"] == "order_exact", paired["aligned"], in_place,
                 not paired["missing"] and not paired["unpaired"],
                 bool(original_year) and year_of(candidate.get("date") or dates.get(candidate["id"])) == original_year,
-                "durations" in signals,
+                # Lengths that agree only at another speed are no better than lengths that do not.
+                "durations" in signals and "speed_shifted" not in signals,
                 _same_text_rank(album.get("title"), candidate.get("title")),
                 2 if credit and credit == tag_name else 1 if credit and credit == own_name else 0,
                 bool(tag_year) and year_of(candidate.get("date")) == tag_year,

@@ -1,0 +1,251 @@
+"""MusicBrainz data corrections, shown in place of tag values (Delivery 2, S4): every change,
+applied or waiting for approval, at once; approval decides only the write.
+
+Where a shown correction reaches a payload: album details and its track table, and gallery
+cards, get ``display_title`` and ``display_artist`` beside the unchanged tag fields, only where
+they differ, and an album's original year as its shown ``display_year`` (``year`` stays the tag).
+Beside the original year, a remaster or remix year is ``display_edition_year``, shown in
+parentheses after it: "1976 (2001)". It is never written.
+Album keys, sorting and the tag editor keep the real tags; search matches both
+(the corrected values are stored and indexed beside the tags, 0198).
+
+An album also keeps the name its release credits it to, shown as ``display_artist`` unless a
+correction is applied: the credited name, never the artist's main one.
+
+A listen (Last.fm now-playing and scrobbles, and each new listen history row, which the retry
+queue sends as stored) names its track as the player shows it: ``with_corrected_listen_names``.
+
+The same read gives gallery cards ``title_latin``, the stored Latin form of an album title in
+another script (0256), which phone album rows show under the title (approved b3-1d3); never
+beside a corrected title, which it was not made from.
+"""
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, MutableMapping
+from typing import Any
+
+from music_app.services.artist_credit_parts import collapsed_credit, credit_artists_sql
+from music_app.services.musicbrainz_correction_kinds import credited_album_artist
+from music_app.services.musicbrainz_corrections_postgres import album_display_rows
+from music_app.services.musicbrainz_enrichment_postgres import _connect, _row_mapping
+from music_app.services.tracklist_sections import local_disc_number, untagged_disc
+from music_app.services.track_transliteration import latin_form_language
+
+_TRACK_FIELDS = {"title": "display_title", "artist": "display_artist"}
+
+
+def _number(value: object, default: int = 0) -> int:
+    try:
+        return int(value or default)
+    except (TypeError, ValueError):
+        return default
+
+
+def credited_artist_name(credit: object) -> str | None:
+    """The name to show for a release: its own credit, joined as credited ("A & B’s Band"), or one
+    artist's credited name where it is not their main one. None for the main name itself, which
+    leaves the album as it is. Display only: the album artist tag keeps its general name."""
+    if isinstance(credit, str):
+        credit = json.loads(credit)
+    if not isinstance(credit, list) or not (credit := collapsed_credit(credit)):
+        return None
+    if len(credit) > 1:
+        return credited_album_artist(credit) or None
+    name, main = (str(credit[0].get(key) or "").strip() for key in ("name", "artist_name"))
+    return credited_album_artist(credit) if name and main and name != main else None
+
+
+def credit_links(credit: object, artists: object) -> list[dict[str, object]] | None:
+    """A credit of several artists: each credited name with the join phrase after it, and
+    the library artist whose gallery it opens (None when the artist is not in the library)."""
+    if isinstance(credit, str):
+        credit = json.loads(credit)
+    if isinstance(artists, str):
+        artists = json.loads(artists)
+    parts = collapsed_credit(credit if isinstance(credit, list) else [])
+    if len(parts) < 2:
+        return None
+    linked = artists if isinstance(artists, Mapping) else {}
+    return [{"name": str(part.get("name") or part.get("artist_name") or ""), "join": str(part.get("join_phrase") or ""),
+             "artist": linked.get(str(part.get("artist_mbid") or "")) or None} for part in parts]
+
+
+def _apply_edition_year(album: MutableMapping[str, object], original: object, edition: object) -> None:
+    """A remaster or remix year, only beside the original year it follows: not beside a tag year
+    shown because the year correction was undone."""
+    shown = str(album.get("display_year") or album.get("year") or "")
+    if edition and original and shown == str(original):
+        album["display_edition_year"] = str(edition)
+
+
+def _apply_credited_artist(album: MutableMapping[str, object]) -> None:
+    shown = (album.get("musicbrainz_release") or {}).get("credited_artist")
+    artist = album.get("musicbrainz_artist") or {}
+    # A split name's label ("Twin Name (Poland)") gives way only to a really different credit.
+    if shown and not (artist.get("group_label") and shown == artist.get("canonical_name")):
+        album["display_artist"] = shown
+
+
+def apply_correction_display(connection: Any, album: MutableMapping[str, object], *, album_id: object,
+                             shown: list[Mapping[str, object]] | None = None) -> None:
+    """Add the credited name and the shown corrections of the album (by its row id) to its
+    details payload. The credited name is added even when it equals the tag: details would
+    otherwise show the main name of a tag that differs from it. ``shown`` are the rows when the
+    caller read them already (album details' one MusicBrainz statement)."""
+    if not album_id:
+        return
+    _apply_credited_artist(album)
+    release = album.get("musicbrainz_release") or {}
+    _apply_shown_rows(album, album_display_rows(connection, album_id=album_id) if shown is None else shown)
+    _apply_edition_year(album, release.get("original_year"), release.get("edition_year"))
+    # The credit's links, while the album shows that credit (an applied correction shows another name).
+    if release.get("credit_links") and album.get("display_artist") == release.get("credited_artist"):
+        album["artist_credit_links"] = release["credit_links"]
+
+
+def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[str, object]]) -> None:
+    if not shown:
+        return
+    album_fields = {"album": ("name", "display_title"), "album_artist": ("album_artist", "display_artist"),
+                    "year": ("display_year", "display_year")}
+    listed = [track for track in album.get("tracks") or [] if isinstance(track, MutableMapping)]
+    untagged = untagged_disc(track.get("disc_number") for track in listed)
+    tracks = {(local_disc_number(track.get("disc_number"), untagged), _number(track.get("track_number"))): track
+              for track in listed}
+    for correction in shown:
+        field, proposed = correction["field"], correction["proposed_value"]
+        if field in album_fields:
+            tag_field, display_field = album_fields[field]
+            if str(album.get(tag_field) or "") != proposed:
+                album[display_field] = proposed
+            continue
+        if field not in _TRACK_FIELDS:
+            continue  # disc and track numbers have no display field
+        track = tracks.get((_number(correction["disc_number"]), _number(correction["track_number"])))
+        if track is not None and track.get(field) != proposed:
+            track[_TRACK_FIELDS[field]] = proposed
+
+
+_PAYLOAD_SQL = """
+    select albums.album_key, albums.corrected_title, albums.corrected_album_artist, albums.corrected_release_year,
+           latin.latin as title_latin, latin.reading_evidence as title_latin_evidence, releases.artist_credit, decision.original_year, decision.edition_year,
+           """ + credit_artists_sql("releases.artist_credit", "albums.library_id") + """ as credit_artists
+    from library.local_albums albums
+    left join library.local_album_musicbrainz_releases decision
+      on decision.library_id = albums.library_id and decision.album_key = albums.album_key
+     and decision.state <> 'unresolved'
+    left join integration.musicbrainz_releases releases
+      on releases.mbid = decision.release_mbid and decision.state = 'release'
+     and (jsonb_array_length(releases.artist_credit) > 1
+          or releases.artist_credit -> 0 ->> 'name' is distinct from releases.artist_credit -> 0 ->> 'artist_name')
+    left join library.local_album_latin_titles latin
+      on latin.album_id = albums.id and latin.source_title = albums.title and latin.latin is not null
+    where albums.album_key = any(%(album_keys)s::text[])
+      and (albums.corrected_title is not null or albums.corrected_album_artist is not null
+           or albums.corrected_release_year is not null
+           or latin.album_id is not null or releases.mbid is not null or decision.edition_year is not null);
+"""
+
+
+def project_correction_display(config: Mapping[str, object], payload: object, *, connect=None) -> object:
+    """Gallery cards: each album in a view payload gets ``display_title``, ``display_artist`` and
+    ``display_year`` from its stored corrected values, only when they differ from what it shows
+    (album keys, sorting and the tag fields are unchanged), ``display_edition_year`` beside the
+    original year, and ``title_latin`` (with ``title_latin_language``) when its tag title
+    shows and has a stored Latin form. One indexed read per response; a failure changes nothing."""
+    albums: list[MutableMapping[str, object]] = []
+
+    def visit(value: object) -> None:
+        if isinstance(value, MutableMapping):
+            if value.get("key") and "name" in value and "album_artist" in value:
+                albums.append(value)
+            for nested in tuple(value.values()):
+                visit(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                visit(nested)
+
+    visit(payload)
+    database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+    if not albums or not database_url:
+        return payload
+    try:
+        with (connect or _connect)(database_url) as connection:
+            rows = {str(row["album_key"]): row for row in map(_row_mapping, connection.execute(
+                _PAYLOAD_SQL, {"album_keys": sorted({str(album["key"]) for album in albums})}).fetchall())}
+    except Exception:
+        return payload
+    for album in albums:
+        row = rows.get(str(album["key"]))
+        if not row:
+            continue
+        if row.get("corrected_title") and row["corrected_title"] != album.get("name"):
+            album["display_title"] = row["corrected_title"]
+        elif row.get("title_latin"):
+            album["title_latin"] = row["title_latin"]
+            # D2 row 21: the language Settings "Exclude languages" hides it by.
+            album["title_latin_language"] = latin_form_language(album.get("name"),
+                                                                evidence=row.get("title_latin_evidence") or "")
+        credited = credited_artist_name(row.get("artist_credit"))
+        shown = row.get("corrected_album_artist") or credited
+        if shown and shown != album.get("album_artist"):
+            album["display_artist"] = shown
+        if credited and shown == credited and (links := credit_links(row.get("artist_credit"), row.get("credit_artists"))):
+            album["artist_credit_links"] = links
+        year = row.get("corrected_release_year")
+        if year and str(year) != str(album.get("display_year") or album.get("year") or ""):
+            album["display_year"] = str(year)
+        _apply_edition_year(album, row.get("original_year"), row.get("edition_year"))
+    return payload
+
+
+_LISTEN_SQL = """
+    select tracks.corrected_title as title, tracks.corrected_artist as artist, albums.corrected_title as album,
+           albums.corrected_album_artist as album_artist, releases.artist_credit
+    from library.local_tracks tracks
+    join library.local_albums albums on albums.id = tracks.album_id and albums.library_id = %(library_id)s
+    left join library.local_album_musicbrainz_releases decision
+      on decision.library_id = albums.library_id and decision.album_key = albums.album_key and decision.state = 'release'
+    left join integration.musicbrainz_releases releases
+      on releases.mbid = decision.release_mbid
+     and releases.artist_credit -> 0 ->> 'name' is distinct from releases.artist_credit -> 0 ->> 'artist_name'
+    where tracks.id = coalesce(%(track_id)s::bigint, (
+      select files.track_id from library.local_track_files files where files.private_path = %(path)s));
+"""
+
+
+def with_corrected_listen_names(config: Mapping[str, object], payload: dict, *, library_id: object,
+                                connect=None) -> dict:
+    """A listen write's payload with its track named as the player shows it: the shown (applied or
+    waiting) corrections of the track and its album, written to files or not, and the album's
+    credited name; the track artist follows the shown album artist where it is the album artist's
+    tag. A field nothing corrects, and an undone change, keep the tags the payload sent. The track
+    is the resolved ``path`` or CUE ``canonical_match``, read by key in ``library_id`` with one
+    indexed statement; a failure changes nothing."""
+    match = payload.get("canonical_match") if isinstance(payload.get("canonical_match"), Mapping) else {}
+    track_id = str(match.get("library_track_id") or "").strip()
+    path = str(payload.get("path") or "").strip()
+    database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+    if not (track_id.isdigit() or path) or not database_url or not library_id:
+        return payload
+    try:
+        with (connect or _connect)(database_url) as connection:
+            row = connection.execute(_LISTEN_SQL, {"library_id": library_id, "path": path or None,
+                                                   "track_id": int(track_id) if track_id.isdigit() else None}
+                                     ).fetchone()
+    except Exception:
+        return payload
+    if not row:
+        return payload
+    row = _row_mapping(row)
+    album_artist = row.get("album_artist") or credited_artist_name(row.get("artist_credit"))
+    tag_album_artist = str(payload.get("album_artist") or payload.get("albumArtist") or "").strip()
+    names = {key: row[key] for key in ("title", "album") if row.get(key)}
+    if album_artist:
+        names["album_artist"] = album_artist
+    if row.get("artist"):
+        names["artist"] = row["artist"]
+    elif album_artist and str(payload.get("artist") or "").strip() == tag_album_artist:
+        names["artist"] = album_artist
+    return {**payload, **names} if names else payload

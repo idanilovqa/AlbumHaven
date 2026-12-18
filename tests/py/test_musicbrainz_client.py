@@ -178,6 +178,8 @@ def test_artist_projection_is_bounded_normalized_and_keeps_all_review_tags_with_
         "artist_type": "Group",
         "disambiguation": None,
         "country_code": "SE",
+        "area_mbid": None,
+        "area_name": None,
         "preferred_native_name": "Änglagård",
         "source_url": f"https://musicbrainz.org/artist/{ARTIST_ID}",
         "aliases": [
@@ -196,6 +198,20 @@ def test_artist_projection_is_bounded_normalized_and_keeps_all_review_tags_with_
         ],
         "discogs_artist_id": None,
     }
+
+
+def test_an_artist_with_only_an_area_carries_its_name_and_mbid_for_the_split_label():
+    """0257: a city or region area stands in where MusicBrainz names no country."""
+    api = _client_api()
+    area_id = "00000000-0000-4000-8000-0000000000c1"
+    projected = api.project_artist({"id": ARTIST_ID, "name": "Avelok", "area": {"id": area_id, "name": " Crale ", "type": "City"}})
+    assert (projected["country_code"], projected["area_name"], projected["area_mbid"]) == (None, "Crale", area_id)
+    candidate = api._candidate({"id": ARTIST_ID, "name": "Avelok", "area": {"id": area_id, "name": "Crale"}})
+    assert (candidate["area_name"], candidate["area_mbid"]) == ("Crale", area_id)
+    # Negative: no area, or an area without a name, carries nothing; a malformed id is dropped.
+    assert api.project_artist({"id": ARTIST_ID, "name": "Avelok"})["area_name"] is None
+    assert "area_name" not in api._candidate({"id": ARTIST_ID, "name": "Avelok", "area": {"id": area_id}})
+    assert api.project_artist({"id": ARTIST_ID, "name": "Avelok", "area": {"id": "nope", "name": "Crale"}})["area_mbid"] is None
 
 
 def test_artist_projection_rejects_wrong_entity_shape():
@@ -274,3 +290,121 @@ def test_projected_artist_carries_the_discogs_artist_id():
         "relations": [_discogs("https://www.discogs.com/artist/82730")],
     })
     assert artist["discogs_artist_id"] == 82730
+
+
+@pytest.mark.parametrize("method,key", [
+    ("lookup_release", "release"), ("lookup_release_group", "release_group"), ("lookup_release_tracklist", "release"),
+])
+def test_a_merged_mbid_names_the_entity_it_now_points_to(method, key):
+    requested = "00000000-0000-4000-8000-0000000000a1"
+    target = "00000000-0000-4000-8000-0000000000a2"
+    client = _client_api().MusicBrainzClient(
+        base_url="http://127.0.0.1:5050/ws/2", user_agent="AlbumHaven/test",
+        get_json=lambda _url, _agent, **_kwargs: ({"id": target, "title": "Merged"}, {"status": "network"}))
+
+    found = getattr(client, method)(requested)[key]
+
+    # The matcher keys stored groups and releases by the id it asked for.
+    assert (found["id"], found["canonical_id"]) == (requested, target)
+
+
+def test_a_release_groups_credit_is_asked_for_only_when_wanted():
+    asked = []
+    credit = [{"name": "Band", "joinphrase": "", "artist": {"id": "00000000-0000-4000-8000-0000000000a3", "name": "Band"}}]
+    client = _client_api().MusicBrainzClient(
+        base_url="http://127.0.0.1:5050/ws/2", user_agent="AlbumHaven/test",
+        get_json=lambda url, _agent, **_kwargs: asked.append(url) or ({"title": "Album", "artist-credit": credit}, {}))
+    group = "00000000-0000-4000-8000-0000000000a1"
+
+    plain = client.lookup_release_group(group)["release_group"]
+    credited = client.lookup_release_group(group, artist_credit=True)["release_group"]
+
+    assert "artist-credits" not in asked[0] and "artist_credit" not in plain
+    assert "artist-credits" in asked[1]
+    assert credited["artist_credit"][0]["artist_name"] == "Band"
+
+
+def test_a_release_groups_tags_come_with_its_genres_in_the_same_lookup():
+    asked = []
+    payload = {"title": "Album", "genres": [{"name": "jazz", "count": 3}],
+               "tags": [{"name": "fusion", "count": 2}, {"name": "jazz", "count": 3}, {"name": "", "count": 9},
+                        {"name": "seen live", "count": 1}]}
+    client = _client_api().MusicBrainzClient(
+        base_url="http://127.0.0.1:5050/ws/2", user_agent="AlbumHaven/test",
+        get_json=lambda url, _agent, **_kwargs: asked.append(url) or (payload, {}))
+
+    group = client.lookup_release_group("00000000-0000-4000-8000-0000000000a1")["release_group"]
+
+    assert len(asked) == 1 and "inc=genres+tags+series-rels" in asked[0]
+    assert group["tags"] == [{"name": "jazz", "count": 3}, {"name": "fusion", "count": 2},
+                             {"name": "seen live", "count": 1}]
+    assert group["genres"] == [{"name": "jazz", "count": 3}]
+
+
+def test_a_disc_toc_from_track_lengths_is_looked_up_fuzzily_on_the_configured_mirror():
+    api = _client_api()
+    asked = []
+    payload = {"releases": [
+        {"id": "00000000-0000-4000-8000-00000000d001", "title": "Harbour Lights", "media": [
+            {"position": 1, "format": "CD", "track-count": 2, "tracks": [
+                {"position": 1, "title": "Opening", "length": 181000},
+                {"position": 2, "title": "[data track]", "length": 1000},
+                {"position": 3, "title": "Closing", "length": 240000}]}]},
+        {"id": "not-an-mbid", "title": "Broken"}]}
+    client = api.MusicBrainzClient(
+        base_url="http://127.0.0.1:5050/ws/2/", user_agent="AlbumHaven/Test",
+        get_json=lambda url, _agent, **_kwargs: asked.append(url) or (payload, {"status": "network"}))
+
+    result = client.lookup_disc_toc([181.0, 240.2])
+
+    url = urlparse(asked[0])
+    assert (url.netloc, url.path) == ("127.0.0.1:5050", "/ws/2/discid/-")
+    # 75 frames a second, the first track at frame 150, the lead-out after the last.
+    assert parse_qs(url.query)["toc"] == ["1+2+31740+150+13725"]
+    assert parse_qs(url.query)["inc"] == ["recordings"]
+    assert result == {"classification": "complete", "releases": [
+        {"id": "00000000-0000-4000-8000-00000000d001", "title": "Harbour Lights", "media": [
+            {"position": 1, "tracks": [{"position": 1, "title": "Opening", "length": 181000},
+                                       {"position": 2, "title": "Closing", "length": 240000}]}]}]}
+
+
+@pytest.mark.parametrize(("seconds", "transport", "classification"), [
+    ([], {}, "invalid_request"), ([181.0, 0], {}, "invalid_request"),
+    ([181.0], {"status": "network", "http_status": 503}, "provider_unavailable"),
+    ([181.0], {"status": "network", "http_status": 404}, "not_found"),
+])
+def test_a_disc_toc_without_lengths_or_answer_is_classified(seconds, transport, classification):
+    api = _client_api()
+    client = api.MusicBrainzClient(user_agent="AlbumHaven/Test", get_json=lambda *_a, **_k: (None, transport))
+    assert client.lookup_disc_toc(seconds)["classification"] == classification
+
+
+def test_list_genres_reads_one_page_of_the_official_genre_list():
+    api = _client_api()
+    calls = []
+
+    def get_json(url, _user_agent, **_kwargs):
+        calls.append(url)
+        return {"genre-count": 2, "genres": [
+            {"id": "18797864-41b0-4602-8241-adbee761774c", "name": "2 tone", "disambiguation": ""},
+            {"id": "not-an-mbid", "name": "broken"},
+            {"id": "db325bd7-ae64-40bd-966a-a3af3cef8bb9", "name": "2-step", "aliases": [{"name": "two-step"}]},
+        ]}, {"status": "network", "http_status": 200, "cache_hit": False}
+
+    client = api.MusicBrainzClient(base_url="https://mirror.test/ws/2", user_agent="AlbumHaven/Test", get_json=get_json)
+
+    result = client.list_genres(offset=100, limit=100)
+
+    assert calls == ["https://mirror.test/ws/2/genre/all?fmt=json&limit=100&offset=100"]
+    assert result == {"classification": "complete", "count": 2, "genres": [
+        {"id": "18797864-41b0-4602-8241-adbee761774c", "name": "2 tone", "disambiguation": "", "aliases": []},
+        {"id": "db325bd7-ae64-40bd-966a-a3af3cef8bb9", "name": "2-step", "disambiguation": "", "aliases": ["two-step"]},
+    ]}
+
+
+def test_list_genres_reports_a_failed_page():
+    api = _client_api()
+    client = api.MusicBrainzClient(user_agent="AlbumHaven/Test",
+                                   get_json=lambda *_args, **_kwargs: (None, {"status": "network", "http_status": 503}))
+
+    assert client.list_genres(offset=0, limit=100)["classification"] != "complete"

@@ -422,6 +422,8 @@ test('new cover run explicit zero discards previous completed count', () => {
     album_count: 4,
     artist_count: 0,
     query: '123',
+    selected_series: '',
+    series: null,
     playback_context: {
       kind: 'artist_page',
       end_behavior: 'stop',
@@ -726,6 +728,8 @@ test('new cover run explicit zero discards previous completed count', () => {
       album_count: 12,
       artist_count: 0,
       query: '',
+      selected_series: '',
+      series: null,
       search_filters: {
         genre: [],
         mood: [],

@@ -181,6 +181,98 @@ test('hover year omits unknown values and safely renders supplied release years'
   assert.match(cards, /<span class="gallery-card__year">2005<\/span><\/div>/);
 });
 
+// U17: the genres sit on the tracks line, between the track count and the length, so a card keeps its height.
+test('GalleryCardInfo shows the album\'s genres on its tracks line: compact pills, at most four, then "…" (A2)', () => {
+  const context = loadGalleryCard();
+  const genres = ['electronic', 'art pop', 'trip hop', 'downtempo', 'idm', 'leftfield'];
+  const html = context.buildGalleryCardInfoHtml({ title: 'Post', artist: 'Avlen', year: '1995', trackCount: 11, genres });
+  assert.match(html,
+    /<div class="album-meta-row"><div class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist"><span data-gallery-metadata-text>Avlen<\/span><\/span><span class="gallery-card__year">· 1995<\/span><\/div><\/div>/,
+    'artist and year keep their line');
+  const line = html.slice(html.indexOf('<div class="gallery-card__genre">'));
+  assert.match(html, /<div class="chip-row"><span class="track-count">11 tracks<\/span><div class="gallery-card__genre">/, 'after the track count');
+  assert.match(line, /^<div class="gallery-card__genre"><div class="ui-metadata-pill-list" data-metadata-pill-list data-metadata-pill-side="above" data-metadata-pill-tone="gold" data-metadata-pill-values="\[&quot;electronic&quot;,/);
+  assert.deepEqual([...line.matchAll(/<span class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--gold ui-metadata-pill--genre">([^<]*)<\/span>/g)].map((m) => m[1]),
+    genres.slice(0, 4), 'the first four, most-voted first');
+  assert.match(line, /<button type="button" class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--gold ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all 6 genres">…<\/button><\/div><\/div><span class="album-length"><\/span><\/div><\/div>$/);
+  const two = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['art pop', 'electronic'] });
+  assert.match(two, /data-metadata-pill-more aria-expanded="false" aria-label="Show all 2 genres" hidden>…<\/button>/, 'kept for the fit, hidden while all fit');
+  const one = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['art pop'] });
+  // A single genre keeps a hidden "…" for when the fit has to ellipsize it.
+  assert.match(one, /<button[^>]*data-metadata-pill-more[^>]*aria-label="Show all 1 genre" hidden>/);
+  assert.match(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['<b>'] }), /ui-metadata-pill--genre">&lt;b&gt;</);
+});
+
+test('album cards pass the payload genres and re-render when they change', () => {
+  const source = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'virtual-artist-grid.js'), 'utf8');
+  assert.match(source, /genres: album\?\.musicbrainz_genres,/);
+  assert.match(source, /Array\.isArray\(album\?\.musicbrainz_genres\) \? album\.musicbrainz_genres : \[\],/);
+  assert.doesNotMatch(source, /musicbrainz_genre\b/);
+  assert.match(source, /fitMetadataPillLists\(rootEl\)/, 'a rendered window fits its new pill lists');
+});
+
+test('1D-3: a card of an original-script artist reads "星門 (Seimon) · 2002" on phones, hover text only on desktop', () => {
+  const context = loadGalleryCard();
+  const html = context.buildGalleryCardInfoHtml({ title: 'Hoshi no Uta', artist: '星門', year: '2002', trackCount: 12, artistRomanized: 'Seimon <b>' });
+  assert.match(html, /<div class="album-subtitle gallery-card__metadata" title="Seimon &lt;b&gt;"><span class="gallery-card__artist"><span data-gallery-metadata-text>星門<span class="gallery-artist-romanized gallery-card__romanized"> \(Seimon &lt;b&gt;\)<\/span><\/span><\/span><span class="gallery-card__year">· 2002<\/span><\/div>/);
+  // Rows keep their height: no second line under artist and year any more.
+  assert.equal((html.match(/class="album-subtitle/g) || []).length, 1);
+  const noYear = context.buildGalleryCardInfoHtml({ title: 'X', artist: '星門', trackCount: 1, artistRomanized: 'Seimon' });
+  assert.match(noYear, /<span data-gallery-metadata-text>星門<span class="gallery-artist-romanized gallery-card__romanized"> \(Seimon\)<\/span><\/span><\/span><\/div>/);
+  const plain = context.buildGalleryCardInfoHtml({ title: 'Amber Cry', artist: 'Avlen', year: '1993', trackCount: 10 });
+  assert.doesNotMatch(plain, /title=|gallery-card__romanized/);
+  assert.match(plain, /<span data-gallery-metadata-text>Avlen<\/span><\/span><span class="gallery-card__year">· 1993<\/span>/);
+  assert.match(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'A <b>', year: '1' }), /<span data-gallery-metadata-text>A &lt;b&gt;<\/span><\/span><span class="gallery-card__year">· 1<\/span>/);
+  const css = (file) => fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', file), 'utf8');
+  assert.match(css('gallery-main.css'), /\.gallery-card-info \.gallery-card__romanized \{ display: none; \}/, 'desktop shows only the hover text');
+  const phone = css('mobile-layout.css');
+  const phoneBlock = phone.slice(phone.indexOf('@media (max-width: 900px)'));
+  assert.match(phoneBlock, /\.album-card \.gallery-card__romanized \{ display: inline; \}/);
+  assert.doesNotMatch(phone, /\.gallery-card__romanized \{ display: block/, 'never its own line');
+});
+
+test('1D-3: a phone album row shows the album title\'s Latin form under the title, rows no taller', () => {
+  const context = loadGalleryCard();
+  const html = context.buildGalleryCardInfoHtml({ title: '時速5キロメートル', titleLatin: 'Jisoku <5>', titleLatinLanguage: 'jpn', artist: '星門', year: '2007', trackCount: 11, artistRomanized: 'Seimon' });
+  // Its language (D2 row 21) lets Settings "Exclude languages" hide it at once.
+  assert.match(html, /<div class="album-meta-row"><div class="album-subtitle gallery-card__title-latin" data-latin-language="jpn"><span class="gallery-artist-romanized">\(Jisoku &lt;5&gt;\)<\/span><\/div><div class="album-subtitle gallery-card__metadata" title="Seimon">/,
+    'first in the meta row, right under the title, dimmed in parentheses');
+  for (const titleLatin of [undefined, null, '', '  ']) {
+    assert.doesNotMatch(context.buildGalleryCardInfoHtml({ title: 'Hoshi no Uta', titleLatin, artist: '星門', year: '2002' }), /gallery-card__title-latin/);
+  }
+  const css = (file) => fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', file), 'utf8');
+  assert.match(css('gallery-main.css'), /\.gallery-card-info \.gallery-card__title-latin \{ display: none; \}/, 'desktop shows nothing yet');
+  const phone = css('mobile-layout.css');
+  const phoneBlock = phone.slice(phone.indexOf('@media (max-width: 900px)'));
+  assert.match(phoneBlock, /\.album-card\[data-gallery-display="list"\] \.gallery-card__title-latin \{ display: block; grid-column: 1 \/ -1; font-size: 11px; line-height: 1\.25; margin: 0 0 1px; \}/);
+  assert.match(phoneBlock, /\.album-card:not\(\[data-gallery-display="list"\]\) \.gallery-card__title-latin \{ display: none; \}/, 'list rows only');
+  // The row keeps its height: only rows with the line tighten their gaps.
+  assert.match(phoneBlock, /\.gallery-card-info:has\(\.gallery-card__title-latin\) \{ row-gap: 2px; padding-block: 4px; \}/);
+  assert.match(phoneBlock, /\.gallery-card-info:has\(\.gallery-card__title-latin\) \.album-title \{ margin: 0 0 1px; \}/);
+  assert.match(phoneBlock, /\.gallery-card-info:has\(\.gallery-card__title-latin\) \.chip-row \{ margin-top: 2px; \}/);
+  assert.match(phone, /\.album-card\[data-gallery-display="list"\] \{[^}]*min-height: 88px;/, 'the row height itself is unchanged');
+});
+
+test('album cards pass the stored Latin title and re-render when it changes (0256)', () => {
+  const source = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'virtual-artist-grid.js'), 'utf8');
+  assert.match(source, /titleLatin: galleryLatinFormShown\(album\?\.title_latin_language\) \? album\?\.title_latin : '',/);
+  assert.match(source, /String\(album\?\.title_latin \|\| ''\),/);
+});
+
+test('album cards pass the romanized artist name and re-render when it arrives (J3)', () => {
+  const source = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'virtual-artist-grid.js'), 'utf8');
+  assert.match(source, /artistRomanized: galleryRomanizedArtistName\(album\.album_artist\)/);
+  assert.match(source, /galleryRomanizedArtistName\(album\?\.album_artist\),/);
+});
+
+test('a card without a genre shows no genre pill and no placeholder text', () => {
+  const context = loadGalleryCard();
+  for (const genres of [undefined, null, [], ['', '  '], '']) {
+    const html = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', year: '2000', trackCount: 1, genres });
+    assert.doesNotMatch(html, /ui-metadata-pill|gallery-card__genre|unavailable/i);
+  }
+});
+
 test('GalleryCard never highlights album or artist names (owner 2026-11-21: track names only)', () => {
   const context = loadGalleryCard();
   vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'markup-format-helpers.js'), 'utf8'), context);
@@ -350,4 +442,26 @@ test('a surface acting on an album card frames that card by key until it closes'
   assert.match(playerCss, /\.album-card\[data-album-surface-open\] \.cover::after\s*\{\s*border-color: var\(--gallery-artbox-hover-frame/);
   assert.match(css('gallery-main.css'), /\.album-card\[data-album-surface-open\] > \.gallery-card__hover-year/);
   for (const file of ['runtime/non-album-and-player.css', 'gallery-main.css']) assert.doesNotMatch(css(file), /data-context-menu-open/);
+});
+
+// A card credited to several artists links each one in the library to its gallery
+// with the shared text link; joins and an artist not in the library are text. Phones show the credit as text:
+// a tap anywhere on the card opens the album, and the links are in Album Details.
+const CREDIT = [{ name: 'Ada North', join: ' & ', artist: 'Ada North' }, { name: 'Ben Sol', join: ' with ', artist: 'Ben Sol' },
+  { name: 'Nobody Listed', join: '', artist: null }];
+
+test('GalleryCardInfo links each credited artist on desktop and shows plain text on phones', () => {
+  const context = loadGalleryCard();
+  context.ButtonComponent = require(path.join(repoRoot, 'music_app/static/js/button-component.js'));
+  context.usesMobilePageLayout = () => false;
+  const desktop = context.buildGalleryCardInfoHtml({ title: 'Album', artist: 'Ada North & Ben Sol with Nobody Listed', artistCredit: CREDIT, year: '2001' });
+  const text = desktop.replace(/<span class="ui-button__content">([^<]*)<\/span>/g, '$1');
+  assert.match(text, /<button[^>]*class="[^"]*ui-text-link[^"]*"[^>]*data-open-artist="Ada North"[^>]*>Ada North<\/button> &amp; <button[^>]*data-open-artist="Ben Sol"[^>]*>Ben Sol<\/button> with <span title="Not in your library">Nobody Listed<\/span>/);
+  assert.equal((desktop.match(/data-open-artist=/g) || []).length, 2, 'an artist not in the library is text, with a tooltip');
+  assert.equal((desktop.match(/data-open-artist="[^"]*" tabindex="-1"/g) || []).length, 2, 'the artbox stays the card\'s only Tab stop');
+
+  context.usesMobilePageLayout = () => true;
+  const phone = context.buildGalleryCardInfoHtml({ title: 'Album', artist: 'Ada North & Ben Sol with Nobody Listed', artistCredit: CREDIT, year: '2001' });
+  assert.doesNotMatch(phone, /data-open-artist|ui-text-link/);
+  assert.match(phone, /Ada North &amp; Ben Sol with Nobody Listed/);
 });

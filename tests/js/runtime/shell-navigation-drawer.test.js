@@ -6,6 +6,12 @@ const looseTracksPageKeySource = (() => {
   return source.slice(source.indexOf('const LOOSE_TRACKS_INTERVIEWS_KEY'), source.indexOf('function getVisibleNonAlbumTracks'));
 })();
 
+// The Series view rule is owned by the view-state module; run that exact function.
+const viewSeriesSource = (() => {
+  const source = fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime/view-state-helpers.js'), 'utf8');
+  const start = source.indexOf('function resolveViewSeries');
+  return source.slice(start, source.indexOf('\n}', start) + 2);
+})();
 const test = require('node:test');
 const vm = require('node:vm');
 
@@ -208,6 +214,7 @@ function loadHelper({ isMobile = false, artistTreeFolded = false, savedArtistTre
   vm.createContext(context);
   // The Interviews key and its helpers are owned by the Loose Tracks module; run that exact snippet.
   vm.runInContext(looseTracksPageKeySource, context);
+  vm.runInContext(viewSeriesSource, context);
   vm.runInContext(helperSource, context, { filename: helperPath });
   return {
     context,
@@ -705,6 +712,24 @@ test('drawer hamburger selects the mode of the tree already displayed', () => {
   assert.deepEqual(modes, ['artists', 'custom-collections']);
 });
 
+test('on a phone, a tree entry that opens a view closes the drawer; a folding group heading keeps it open', () => {
+  const linkSelector = '#sidebar-list a[data-navigation-tree-item]:not([aria-disabled="true"])';
+  for (const [entry, closes] of [['an artist, All artists, a series or a collection link', true], ['a group heading', false]]) {
+    const { context, drawerRail } = loadHelper({ isMobile: true });
+    context.state.ui.artistsDrawerOpen = true;
+    drawerRail.contains = () => true;
+    let prevented = false;
+    const handled = context.handleArtistsDrawerClick({
+      target: { closest: selector => (closes && selector === linkSelector ? {} : null) },
+      preventDefault() { prevented = true; },
+    });
+    // The entry's own handler still opens its view.
+    assert.equal(handled, false, entry);
+    assert.equal(prevented, false, entry);
+    assert.equal(context.state.ui.artistsDrawerOpen, !closes, entry);
+  }
+});
+
 // Owner 2026-11-18: the side bar follows the main panel, from one owner (syncLibraryNavigationToMainPanel).
 function openLibraryPage(context, { libraryWide = true, collectionName = '' } = {}) {
   let open = true;
@@ -1135,6 +1160,32 @@ for (const pendingArtist of ['', 'Latest Artist']) {
   frames.forEach((callback) => callback());
   assert.equal(documentElement.getAttribute('data-shell-motion'), null);
 }
+
+test('collapsing the side bar shows the tree of the page on screen, not one only browsed', () => {
+  // A tree the user opened without picking an item must not stay highlighted in the collapsed rail.
+  const cases = [
+    { name: 'Series browsed over an artist gallery', browsing: 'series', view: { selected_artist: 'Artist A' }, expected: ['artists'] },
+    { name: 'Custom Collections browsed over the gallery', browsing: 'custom-collections', view: { all_artists_active: true }, expected: ['artists'] },
+    { name: 'a series on screen keeps its tree', browsing: 'series', view: { series: 'series-1', selected_series: 'series-1' }, expected: [] },
+  ];
+  for (const { name, browsing, view, expected } of cases) {
+    const { context } = loadHelper({ isMobile: false });
+    context.scheduleBrowserAnimationFrame = (callback) => callback();
+    const modes = [];
+    context.setLibraryNavigationMode = async (mode) => { modes.push(mode); };
+    context.state.view = { ...context.state.view, ...view };
+    context.state.ui.libraryNavigationMode = browsing;
+    context.state.ui.artistTreeFolded = false;
+    context.syncArtistTreeFoldVisibility();
+
+    assert.equal(context.toggleArtistTreeFold({ instant: true }), true, name);
+    assert.deepEqual(modes, expected, name);
+
+    modes.length = 0;
+    context.toggleArtistTreeFold({ instant: true });
+    assert.deepEqual(modes, [], `${name}: expanding keeps the tree as it is`);
+  }
+});
 
 test('desktop Collapse button shares the "Artists" heading centre line', () => {
   // Owner 2026-11-16: "the back fold button in navigation tree is not aligned with Artists".
@@ -1606,6 +1657,160 @@ test('a catalog load asks for no artwork; the shown tree draws its rows first, t
   assert.equal(context.state.ui.artistsDrawerOpen, false);
 }
 
+// Series is the third library navigation mode, run as the artist and loose-track trees are: one mode value drives both rails, the heading, the fold label and the tree.
+function modeButton(mode, { id = '', fold = false } = {}) {
+  const button = createElement();
+  button.id = id;
+  button.setAttribute('data-library-navigation-mode', mode);
+  if (fold) button.setAttribute('data-toggle-artist-tree-fold', '1');
+  button.closest = (selector) => (selector === '[data-library-navigation-mode]'
+    || (fold && selector === '[data-toggle-artist-tree-fold="1"]') ? button : null);
+  return button;
+}
+
+function loadSeriesMode({ isMobile = false, artistTreeFolded = false, view = { selected_artist: 'Mavra', selected_series: '' } } = {}) {
+  const helper = loadHelper({ isMobile, artistTreeFolded });
+  const { context } = helper;
+  const expanded = ['artists', 'series', 'custom-collections'].map((mode) => modeButton(mode));
+  const compact = [modeButton('artists', { id: 'artist-tree-navigation-button', fold: true }),
+    modeButton('series', { fold: true }), modeButton('custom-collections', { fold: true })];
+  context.document.querySelectorAll = (selector) => (selector === '[data-library-navigation-mode]' ? [...expanded, ...compact] : []);
+  const calls = { fetchAndRender: [], renderSidebar: 0, fetch: [], pushState: 0 };
+  context.state.ui.libraryNavigationMode = 'artists';
+  context.state.view = { ...view, visible_library_categories: ['main_library', 'hoard'] };
+  context.state.status = { inventory_mutation_revision: 7 };
+  context.fetchAndRender = (...args) => calls.fetchAndRender.push(args);
+  context.renderSidebar = () => { calls.renderSidebar += 1; };
+  context.history = { pushState: () => { calls.pushState += 1; }, replaceState: () => { calls.pushState += 1; } };
+  context.URLSearchParams = URLSearchParams;
+  context.fetch = async (url) => {
+    calls.fetch.push(url);
+    return { ok: true, json: async () => ({ series_sidebar: [{ mbid: 's1', name: 'Cendrel Projects', kind: 'series' }] }) };
+  };
+  const pressed = (buttons) => buttons.map((button) => [button.getAttribute('aria-pressed'), button.classList.contains('is-active')]);
+  return { ...helper, calls, expanded, compact, pressed };
+}
+
+const ONLY_SERIES = [['false', false], ['true', true], ['false', false]];
+const ONLY_ARTISTS = [['true', true], ['false', false], ['false', false]];
+
+test('Series is a mode of both rails: its buttons alone are pressed, and the heading and fold label say Series', () => {
+  const { context, expanded, compact, pressed, navigationHeading, foldButton } = loadSeriesMode();
+  context.syncLibraryNavigationModePresentation('series');
+  assert.deepEqual(pressed(expanded), ONLY_SERIES);
+  assert.deepEqual(pressed(compact), ONLY_SERIES, 'the folded Artist Tree button is not selected while Series shows');
+  assert.equal(navigationHeading.textContent, 'Series');
+  assert.equal(foldButton.getAttribute('aria-label'), 'Collapse Series Tree');
+  context.syncLibraryNavigationModePresentation('artists');
+  assert.deepEqual(pressed(expanded), ONLY_ARTISTS);
+  assert.deepEqual(pressed(compact), ONLY_ARTISTS);
+  assert.equal(navigationHeading.textContent, 'Artists');
+  assert.equal(foldButton.getAttribute('aria-label'), 'Collapse Artist Tree');
+});
+
+test('the expanded rail\'s Series button switches only the tree, and reads it once per library revision', async () => {
+  const { context, calls, expanded, pressed, artistList } = loadSeriesMode();
+  const click = (button) => context.handleLibraryNavigationClick({ target: button, detail: 1, preventDefault() {} });
+  assert.equal(click(expanded[1]), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(context.state.ui.libraryNavigationMode, 'series');
+  assert.equal(artistList.dataset.navigationTree, 'series');
+  assert.deepEqual(pressed(expanded), ONLY_SERIES);
+  assert.deepEqual(calls.fetch, ['/series-tree?category=main_library&category=hoard']);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.state.ui.seriesTree)),
+    [{ mbid: 's1', name: 'Cendrel Projects', kind: 'series' }]);
+  // The gallery stays: no navigation, no history entry, the view untouched.
+  assert.deepEqual(calls.fetchAndRender, []);
+  assert.equal(calls.pushState, 0);
+  assert.equal(context.state.view.selected_artist, 'Mavra');
+  assert.ok(calls.renderSidebar >= 2, 'drawn at once, then with the loaded tree');
+
+  click(expanded[0]);
+  assert.equal(context.state.ui.libraryNavigationMode, 'artists');
+  assert.equal(artistList.dataset.navigationTree, 'artists');
+  click(expanded[1]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.fetch.length, 1, 'the same library shows the tree it already read');
+  context.state.status.inventory_mutation_revision = 8;
+  click(expanded[0]);
+  click(expanded[1]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.fetch.length, 2, 'a changed library reads the tree again');
+  assert.deepEqual(calls.fetchAndRender, []);
+});
+
+test('the folded rail\'s Series button opens the Series tree in place and unfolds it, as Custom Collections does', async () => {
+  const { context, calls, compact, pressed } = loadSeriesMode({ artistTreeFolded: true });
+  assert.equal(context.handleArtistsDrawerClick({ target: compact[1], preventDefault() {} }), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(context.state.ui.libraryNavigationMode, 'series');
+  assert.equal(context.state.ui.artistTreeFolded, false);
+  assert.deepEqual(pressed(compact), ONLY_SERIES);
+  assert.deepEqual(calls.fetchAndRender, []);
+});
+
+test('the tree follows a Series gallery like a collection page: a reload or link to a series opens the Series mode', () => {
+  const { context } = loadSeriesMode({ view: { selected_series: 's1', series_sidebar: [] } });
+  const modes = [];
+  context.setLibraryNavigationMode = async (mode) => { modes.push(mode); context.state.ui.libraryNavigationMode = mode; };
+  assert.equal(context.libraryNavigationModeForMainPanel(), 'series');
+  assert.equal(context.syncLibraryNavigationToMainPanel(), true);
+  assert.deepEqual(modes, ['series']);
+  // The rail may show another tree while the series stays on screen.
+  context.state.ui.libraryNavigationMode = 'artists';
+  assert.equal(context.syncLibraryNavigationToMainPanel(), false);
+  // An artist in the gallery brings the Artists tree back; the Series view itself is left alone.
+  context.state.ui.libraryNavigationMode = 'series';
+  context.state.view = { selected_artist: 'Mavra', selected_series: '' };
+  assert.equal(context.syncLibraryNavigationToMainPanel(), true);
+  assert.deepEqual(modes, ['series', 'artists']);
+});
+
+test('while the Series projection first fills, the tree shows its progress and asks again once, until it is ready', async () => {
+  const { context, calls, expanded, pendingTimers } = loadSeriesMode();
+  const answers = [{ series_sidebar: null, indexing: { done: 500, total: 2000 } },
+    { series_sidebar: [{ mbid: 's1', name: 'Cendrel Projects', kind: 'series' }] }];
+  context.fetch = async (url) => { calls.fetch.push(url); const body = answers.shift(); return { ok: true, json: async () => body }; };
+  context.handleLibraryNavigationClick({ target: expanded[1], detail: 1, preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(context.state.ui.seriesTree, undefined, 'no tree yet');
+  assert.deepEqual({ ...context.state.ui.seriesTreeIndexing }, { done: 500, total: 2000 });
+  const retries = [...pendingTimers].filter(([, callback]) => callback.delay === 3000);
+  assert.equal(retries.length, 1, 'one pending re-ask');
+  // Redraws while it waits ask nothing more.
+  await context.setLibraryNavigationMode('series');
+  assert.equal(calls.fetch.length, 1);
+  const [[retryId, retry]] = retries;
+  pendingTimers.delete(retryId);
+  retry();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.fetch.length, 2);
+  assert.equal(context.state.ui.seriesTreeIndexing, null);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.state.ui.seriesTree)), [{ mbid: 's1', name: 'Cendrel Projects', kind: 'series' }]);
+  assert.equal([...pendingTimers.values()].filter((callback) => callback.delay === 3000).length, 0);
+});
+
+test('a re-ask that comes after the Series mode closed asks nothing', async () => {
+  const { context, calls, expanded, pendingTimers } = loadSeriesMode();
+  context.fetch = async (url) => { calls.fetch.push(url); return { ok: true, json: async () => ({ series_sidebar: null, indexing: { done: 0, total: 0 } }) }; };
+  context.handleLibraryNavigationClick({ target: expanded[1], detail: 1, preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  context.handleLibraryNavigationClick({ target: expanded[0], detail: 1, preventDefault() {} });
+  [...pendingTimers.values()].filter((callback) => callback.delay === 3000).forEach((callback) => callback());
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.fetch.length, 1);
+});
+
+test('a phone\'s drawer shows the Series mode like the other two', async () => {
+  const { context, calls, expanded, pressed, navigationHeading } = loadSeriesMode({ isMobile: true });
+  context.handleLibraryNavigationClick({ target: expanded[1], detail: 0, preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(context.state.ui.libraryNavigationMode, 'series');
+  assert.equal(navigationHeading.textContent, 'Series');
+  assert.deepEqual(pressed(expanded), ONLY_SERIES);
+  assert.equal(calls.fetch.length, 1);
+});
+
 // Request-capture contract (tests/ci/bounded-interactions.json): the catalog URL is built from the view, so the
 // guard cannot read it statically. Any number of concurrent redraws asking for one view share a single request to
 // the dedicated catalog endpoint, and asking again once it is loaded sends nothing.
@@ -1681,6 +1886,39 @@ test('request capture: the first-paint collections catalog load sends one reques
       assert.deepEqual(sent.map(({ url }) => url), ['/library/custom-collections'],
         pass === 1 ? 'the background load, and no second request on open' : 'only the open after the library changed');
       return { requests: sent };
+    },
+  });
+});
+
+// Request-capture contract for the Series tree's re-ask while its projection first fills: any number of redraws
+// while it waits send nothing, and the one pending re-ask reads the finished tree.
+test('request capture: the Series tree asks once and re-asks once while its projection fills', async () => {
+  await measureInteractionContract('js:runtime/shell-navigation-drawer.js#retrySeriesTree', {
+    setup(calls) {
+      const mode = loadSeriesMode();
+      const requests = [];
+      mode.context.fetch = (url, options = {}) => {
+        requests.push({ url, method: options.method });
+        const ready = requests.length % 2 === 0;
+        return Promise.resolve({ ok: true, status: 200, json: async () => (ready
+          ? { series_sidebar: [{ mbid: 's1', name: 'Cendrel Projects', kind: 'series' }] }
+          : { series_sidebar: null, indexing: { done: 1, total: 2 } }) });
+      };
+      return { ...mode, requests, calls };
+    },
+    async act({ context, expanded, pendingTimers, requests, calls }, pass) {
+      const before = requests.length;
+      context.state.status.inventory_mutation_revision = pass;
+      context.handleLibraryNavigationClick({ target: expanded[1], detail: 1, preventDefault() {} });
+      await new Promise((resolve) => setImmediate(resolve));
+      for (let call = 0; call < calls; call += 1) await context.setLibraryNavigationMode('series');
+      const retries = [...pendingTimers].filter(([, callback]) => callback.delay === 3000);
+      assert.equal(retries.length, 1);
+      retries.forEach(([id, callback]) => { pendingTimers.delete(id); callback(); });
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(context.state.ui.seriesTree.length, 1, 'the re-ask reads the finished tree');
+      context.handleLibraryNavigationClick({ target: expanded[0], detail: 1, preventDefault() {} });
+      return { requests: requests.slice(before) };
     },
   });
 });

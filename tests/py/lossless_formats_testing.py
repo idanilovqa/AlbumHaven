@@ -47,6 +47,17 @@ def write_lossless_album(folder: Path, *, artist: str, album: str, year: int, se
     ]
 
 
+# A disc image wrapping a WavPack stream (an ".iso.wv" rip): zeros, an ISO 9660 volume descriptor at
+# 32768, and the stream from byte 51200. Synthetic, laid out like measured real images.
+ISO_WAVPACK_OFFSET = 51200
+
+
+def wrap_in_iso_image(stream: Path, image: Path) -> Path:
+    head = bytearray(ISO_WAVPACK_OFFSET)
+    head[32768:32774] = b"\x01CD001"
+    image.write_bytes(bytes(head) + stream.read_bytes())
+    return image
+
 def decodes_cleanly(path: Path) -> float:
     """The seconds of audio FFmpeg decodes from `path`; fails on any decode error."""
     ffmpeg = resolve_ffmpeg_executable()

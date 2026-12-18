@@ -69,14 +69,17 @@ function hideAlbumCardContextMenu() {
 }
 
 // The card the menu was opened from keeps its hover frame while the menu is open: the menu acts on it.
-function showAlbumCardContextMenu(x, y, album, card = null) {
-  if (isMobileClient() || usesMobilePageLayout()) { hideAlbumCardContextMenu(); return; }
-  const menu = ensureAlbumCardContextMenu();
-  menu.dataset.originCardKey = card?.getAttribute('data-gallery-card-key') || '';
-  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu', menu.dataset.originCardKey);
-  menu.dataset.albumKey = getAlbumIdentity(album);
-  menu.dataset.menuKind = 'album';
-  menu.albumContext = album || null;
+// D2 row 37: a phone's long press offers only "Go to artist", one entry per credited artist in the library
+// (the album artist when the credit names one artist). The desktop file and tag actions stay desktop-only.
+function buildAlbumGoToArtistItems(album) {
+  const credit = Array.isArray(album?.artist_credit_links) ? album.artist_credit_links.filter((part) => part?.artist) : [];
+  const albumArtist = String(album?.album_artist || '').trim();
+  const artists = credit.length ? credit.map((part) => [part.artist, part.name || part.artist])
+    : (albumArtist ? [[albumArtist, String(album.display_artist || albumArtist)]] : []);
+  return artists.map(([artist, name]) => `<button type="button" class="album-card-context-menu-item" data-album-card-action="go-to-artist" data-go-to-artist="${escapeHtml(artist)}">Go to artist: ${escapeHtml(name)}</button>`);
+}
+
+function buildAlbumDesktopMenuItems(album) {
   const albumKey = String(album?.key || '');
   const manualVersionLinks = state.view?.manual_version_links && typeof state.view.manual_version_links === 'object'
     ? state.view.manual_version_links
@@ -95,7 +98,7 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
       : `Separate release: ${release.tabLabel || release.name || 'Version'}`;
     return `<button type="button" class="album-card-context-menu-item" data-album-card-action="separate-release" data-separate-release-key="${escapeHtml(release.key)}">${escapeHtml(label)}</button>`;
   });
-  menu.innerHTML = [
+  return [
     '<button type="button" class="album-card-context-menu-item" data-album-card-action="open-explorer">Open in File Explorer</button>',
     `<button type="button" class="album-card-context-menu-item" data-album-card-action="edit-tags"${canEditTags ? '' : ' disabled aria-disabled="true"'}>Edit Tags</button>`,
     ...moveActions.map((item) => (
@@ -106,12 +109,29 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
       ? '<button type="button" class="album-card-context-menu-item" data-album-card-action="mark-version">Mark as a version</button>'
       : '',
     ...separateItems,
-  ].join('');
+    ...(typeof buildAlbumMenuMusicBrainzItems === 'function' ? buildAlbumMenuMusicBrainzItems() : []),
+  ];
+}
+
+function showAlbumCardContextMenu(x, y, album, card = null) {
+  const phone = isMobileClient() || usesMobilePageLayout();
+  const items = phone ? buildAlbumGoToArtistItems(album) : buildAlbumDesktopMenuItems(album);
+  if (!items.length) { hideAlbumCardContextMenu(); return; }
+  const menu = ensureAlbumCardContextMenu();
+  menu.dataset.originCardKey = card?.getAttribute('data-gallery-card-key') || '';
+  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu', menu.dataset.originCardKey);
+  menu.dataset.albumKey = getAlbumIdentity(album);
+  menu.dataset.menuKind = 'album';
+  menu.albumContext = album || null;
+  menu.innerHTML = items.join('');
   recordPointerMenuScrollOrigin(menu, x, y);
   menu.hidden = false;
   placePointerMenu(menu, x, y);
   if (typeof activateTriggerSurface === 'function') {
     activateTriggerSurface(menu, hideAlbumCardContextMenu);
+  }
+  if (!phone && typeof appendAlbumMenuMusicBrainzSearchItems === 'function') {
+    void appendAlbumMenuMusicBrainzSearchItems(menu, menu.dataset.albumKey);
   }
 }
 
@@ -135,7 +155,6 @@ function ensureArtistTreeContextMenu() {
   menu.id = 'artist-tree-context-menu';
   menu.className = 'album-card-context-menu';
   menu.hidden = true;
-  menu.innerHTML = '<button type="button" class="album-card-context-menu-item" data-artist-tree-action="scroll-to-artist">Scroll to this artist</button>';
   document.body.appendChild(menu);
   return menu;
 }
@@ -181,17 +200,36 @@ function hideArtistTreeContextMenu() {
   if (!menu) return;
   menu.hidden = true;
   menu.dataset.artist = '';
+  menu.dataset.series = '';
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
 
-function showArtistTreeContextMenu(x, y, artist) {
+// The tree's one context menu, for an artist or (Series tree) a series.
+function openTreeContextMenu(x, y, itemsHtml, { artist = '', series = '' } = {}) {
   const menu = ensureArtistTreeContextMenu();
+  menu.innerHTML = itemsHtml;
   menu.dataset.artist = String(artist || '');
+  menu.dataset.series = String(series || '');
   menu.hidden = false;
   placePointerMenu(menu, x, y);
   if (!state.ui?.artistsDrawerOpen && typeof activateTriggerSurface === 'function') {
     activateTriggerSurface(menu, hideArtistTreeContextMenu);
   }
+}
+
+function showArtistTreeContextMenu(x, y, artist) {
+  openTreeContextMenu(x, y, '<button type="button" class="album-card-context-menu-item" data-artist-tree-action="scroll-to-artist">Scroll to this artist</button>', { artist });
+}
+
+// Right-clicking a series in the Series tree (5B): Series or Featured In,
+// its current kind disabled; the MusicBrainz default comes back only after a library owner's choice.
+function showSeriesTreeContextMenu(x, y, mbid) {
+  const series = (resolveSeriesTreeItems() || []).find((item) => item.mbid === mbid);
+  if (!series) return false;
+  const choice = (kind, label) => `<button type="button" class="album-card-context-menu-item" data-series-tree-kind="${kind}"${series.kind === kind ? ' disabled aria-disabled="true"' : ''}>${label}</button>`;
+  openTreeContextMenu(x, y, choice('series', 'Mark as Series') + choice('featured_in', 'Mark as Featured In')
+    + (series.owner_kind ? choice('', 'Use MusicBrainz default') : ''), { series: mbid });
+  return true;
 }
 
 // Version identity ignores case, accents, punctuation and bracketed edition notes:
@@ -254,7 +292,7 @@ function buildVersionPickerListHtml(candidates, linkedKeys = new Set()) {
       key: String(item.key || ''),
       label,
       selected: linkedKeys.has(String(item.key || '')),
-      subtitle: [item.album_artist, item.edition].filter(Boolean).join(' · '),
+      subtitle: [item.display_artist || item.album_artist, item.edition].filter(Boolean).join(' · '),
       year: String(item.year || ''),
       artworkHtml: buildUtilityAlbumArtbox(item, { label: `Artwork for ${label}` }),
       count: trackCount ? `${trackCount} ${trackCount === 1 ? 'track' : 'tracks'}` : null,

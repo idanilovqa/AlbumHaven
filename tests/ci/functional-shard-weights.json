@@ -422,6 +422,12 @@
     "playwright.cover-rescan.config.js | cover-rescan | coverLookup.spec.js | FTC-COVERS-011 selected local art remains authoritative after rescan and app restart": 36.1,
     "playwright.cover-rescan.config.js | cover-rescan | coverLookup.spec.js | FTC-COVERS-035 persisted notification candidates remain visible and save after app restart": 22.9,
     "playwright.lastfm-auto-timezone.config.js | lastfm-auto-timezone | lastfmAutoTimezone.spec.js | FTC-PLAYBACK-LASTFM-015 browser timezone is auto-detected and persisted exactly once": 3.7,
-    "playwright.non-album-rescan.config.js | non-album-rescan | nonAlbumRarity.spec.js | FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and Album Details": 29.2
+    "playwright.non-album-rescan.config.js | non-album-rescan | nonAlbumRarity.spec.js | FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and Album Details": 29.2,
+    "playwright.config.js | functional | albumTrackCredits.spec.js | FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist's gallery from its name under the track title": 3.5,
+    "playwright.config.js | functional | coverLookup.spec.js | FTC-COVERS-040 failed accepted save restores prior art and keeps its notification": 20.3,
+    "playwright.config.js | functional | instantReturnBrowser.spec.js | FTC-IAR-W14 a navigation with no answer shows the saved library with the Offline line after 10 s, never sooner, and goes live in place when the answer comes": 21,
+    "playwright.config.js | functional | instantReturnHeldConnections.spec.js | FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Offline. Can't load the details, check your network or try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload": 13.4,
+    "playwright.config.js | functional | selectableText.functional.spec.js | FTC-TEXT-SELECT-001 gallery cards, Album Details and Loose Tracks rows highlight and copy their text while clicks, holds and row drags still work": 25,
+    "playwright.config.js | functional | editsQueueUnsavedEditTags.spec.js | FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as not saved yet, and Write to files writes it": 30.0
   }
 }

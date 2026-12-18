@@ -111,6 +111,10 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
   if (typeof handleMusicBrainzArtistProblemEvent === 'function' && handleMusicBrainzArtistProblemEvent(event)) return;
+  if (typeof handleMusicBrainzLookupEvent === 'function' && handleMusicBrainzLookupEvent(event)) return;
+  if (typeof handleMusicBrainzWriteCardEvent === 'function' && handleMusicBrainzWriteCardEvent(event)) return;
+  if (typeof handleMusicBrainzMatcherNoticeEvent === 'function' && handleMusicBrainzMatcherNoticeEvent(event)) return;
+  if (typeof handleMusicBrainzCorrectionEvent === 'function' && handleMusicBrainzCorrectionEvent(event)) return;
   const folderLoadButton = event.target.closest('[data-load-tag-editor-folder="1"]');
   if (folderLoadButton) {
     event.preventDefault();
@@ -227,6 +231,8 @@ async function handleUtilityBootstrapClick(event) {
       if (!state.utility.selectedIntegrationKey || state.utility.selectedIntegrationKey === 'library') {
         loadUtilityLibrarySettings(!state.utility.librarySettings?.loaded);
       }
+    } else if (state.utility.activeTab === 'edits-queue') {
+      loadUtilityEditsQueue(true);
     } else if (!['appearance', 'android'].includes(state.utility.activeTab)) {
       const navigationToken = {};
       state.utility.problematicNavigationActiveToken = navigationToken;
@@ -670,6 +676,20 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  // A Duplicate files row's copy link opens that copy in the Duplicate copies table and brings it into view.
+  const openDuplicateCopyLink = event.target.closest('[data-open-duplicate-copy]');
+  if (openDuplicateCopyLink) {
+    event.preventDefault();
+    const summary = document.getElementById(openDuplicateCopyLink.getAttribute('data-open-duplicate-copy') || '');
+    const copy = summary?.closest('details');
+    if (copy) {
+      copy.open = true;
+      summary.scrollIntoView({ block: 'nearest' });
+      summary.focus({ preventScroll: true });
+    }
+    return;
+  }
+
   const deleteDuplicateCopyButton = event.target.closest('[data-delete-duplicate-copy]');
   if (deleteDuplicateCopyButton) {
     event.preventDefault();
@@ -678,6 +698,25 @@ async function handleUtilityBootstrapClick(event) {
     const copyRef = deleteDuplicateCopyButton.getAttribute('data-copy-ref') || '';
     const copy = (album?.duplicate_copy_review || []).find(item => String(item?.copy_ref || '') === copyRef);
     if (copy) void performDuplicateCopyRemoval(album, copy);
+    return;
+  }
+
+  // Combine: the folder tables fold to one choosable row per folder; the chosen one keeps the album.
+  const albumCombineControl = event.target.closest('[data-album-combine-start], [data-album-combine-keep], [data-album-combine-cancel], [data-album-combine-confirm]');
+  if (albumCombineControl) {
+    if (albumCombineControl.disabled) return;
+    const album = getSelectedProblematicAlbum();
+    const albumKey = String(album?.key || '');
+    if (albumCombineControl.hasAttribute('data-album-combine-confirm')) {
+      const keepRef = state.utility.albumCombine?.albumKey === albumKey ? state.utility.albumCombine.keepRef : '';
+      const folder = (album?.folder_review || []).find(item => String(item?.copy_ref || '') === keepRef);
+      if (folder) void performAlbumFolderCombine(album, folder);
+      return;
+    }
+    state.utility.albumCombine = albumCombineControl.hasAttribute('data-album-combine-cancel') ? null : {
+      albumKey, keepRef: albumCombineControl.getAttribute('data-album-combine-keep') || '',
+    };
+    renderUtilityModalContent();
     return;
   }
 
@@ -697,6 +736,8 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  if (typeof handleTagEditorMusicBrainzHintClick === 'function' && handleTagEditorMusicBrainzHintClick(event)) return;
+
   const tagEditorCloseButton = event.target.closest('[data-close-tag-editor="1"]');
   if (tagEditorCloseButton) {
     event.preventDefault();
@@ -713,7 +754,7 @@ async function handleUtilityBootstrapClick(event) {
   const tagEditConfirmOpenButton = event.target.closest('[data-open-tag-edit-confirm="1"]');
   if (tagEditConfirmOpenButton) {
     event.preventDefault();
-    openTagEditConfirmModal();
+    void openTagEditConfirmAfterNewAlbumCheck();
     return;
   }
 
@@ -727,7 +768,7 @@ async function handleUtilityBootstrapClick(event) {
   const tagEditConfirmButton = event.target.closest('[data-confirm-tag-edit="1"]');
   if (tagEditConfirmButton) {
     event.preventDefault();
-    confirmManualTagEdit();
+    confirmManualTagEdit(tagEditConfirmButton.getAttribute('data-musicbrainz-choice') || '');
     return;
   }
 
@@ -891,6 +932,10 @@ async function handleUtilityBootstrapClick(event) {
   if (toggleCoverLookupDrawerButton) {
     event.preventDefault();
     toggleCoverLookupDrawer({ fromKeyboard: event.detail === 0 });
+    // Hosts without the MusicBrainz look ups (the drawer alone) open it with only their own cards.
+    if (state.coverLookup.drawerOpen && typeof refreshMusicBrainzLookupNotifications === 'function') {
+      void refreshMusicBrainzLookupNotifications({ force: true });
+    }
     return;
   }
 
@@ -1539,6 +1584,10 @@ function handleUtilityBootstrapKeyDown(event) {
   ) {
     return false;
   }
+  // The MusicBrainz results popup closes on Escape before the drawer it opened from.
+  if (typeof handleMusicBrainzLookupEvent === 'function' && handleMusicBrainzLookupEvent(event)) return true;
+  if (typeof handleMusicBrainzWriteCardEvent === 'function' && handleMusicBrainzWriteCardEvent(event)) return true;
+  if (typeof handleMusicBrainzMatcherNoticeEvent === 'function' && handleMusicBrainzMatcherNoticeEvent(event)) return true;
   if (typeof handleCoverLookupDrawerKeyDown === 'function' && handleCoverLookupDrawerKeyDown(event)) return true;
   const exceptionInput = event.target?.closest?.('#tag-editor-form [data-tag-field="exception_type"]');
   const exceptionOption = event.target?.closest?.('[data-tag-editor-exception-option]');

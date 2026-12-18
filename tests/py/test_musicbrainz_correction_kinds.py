@@ -1,0 +1,1015 @@
+"""Kinds of MusicBrainz data corrections, auto vs review, the guard and track pairing
+(Delivery 2, S4)."""
+from __future__ import annotations
+
+import pytest
+
+from music_app.services.musicbrainz_correction_kinds import (
+    AUTO_KINDS,
+    classify,
+    compare_album,
+    is_drastic,
+)
+
+
+@pytest.mark.parametrize("field,current,proposed,kind", [
+    ("title", "North End Of The Field", "North End of the Field", "case"),
+    ("title", "Depart  From Harbour", "Depart From Harbour", "spacing"),
+    ("title", "Depart From Harbour ", "Depart From Harbour", "spacing"),
+    ("title", "Garden Of The Lanterns  (New Version)", "Garden of the Lanterns (new version)", "case_spacing"),
+    ("title", "Variations IV. Repose", "Variations: IV. Repose", "punctuation"),
+    ("title", "Rosa al Borde del Jardin", "Rosa al borde del jardín", "accents"),
+    ("title", "Distant Harbou", "Distant Harbour", "small_edit"),
+    ("title", "Example Divide (Feat. Fixture Guest-Singer)", "Example Divide", "edition_suffix"),
+    ("title", "The Window", "Only at First Light", "track_title"),
+    ("album", "Lanterns/Rivers", "Lanterns", "album_title"),
+    ("artist", "FXB", "Fixture Example Band", "track_artist_renamed"),
+    ("artist", "Sam Fixture", "Sam Fixture & Alex Example", "track_artist_joined"),
+    ("album_artist", "The Paper Lamps", "The Lamps", "album_artist_renamed"),
+    ("album_artist", "Sample Ensemble", "Robin Example & Sample Ensemble", "album_artist_joined"),
+    ("artist", "The Paper Lamps", "Paper Lamps", "leading_the"),
+    ("album_artist", "Paper Lamps", "The Paper Lamps", "leading_the"),
+    ("artist", "the paper lamps", "Paper Lamps", "leading_the"),
+    ("artist", "The Paper Lamps", "Paper Lamp", "track_artist_renamed"),
+    ("artist", "Paper The Lamps", "Paper Lamps", "track_artist_renamed"),
+    ("album_artist", "Unknown Artist", "Fixture Band", "placeholder"),
+    ("artist", "", "Fixture Band", "placeholder"),
+    ("album", "", "Amber Cedar", "placeholder"),
+    ("title", "Track 01", "Sail Out", "placeholder"),
+    ("title", "track 4", "Sail Out", "placeholder"),
+    ("title", "Untitled", "Sail Out", "placeholder"),
+    # The matcher's own placeholders (filename_evidence.is_placeholder): one definition for both.
+    ("album_artist", "[unknown]", "Fixture Band", "placeholder"),
+    ("artist", "[Unknown Artist]", "Fixture Band", "placeholder"),
+    ("artist", "unknown", "Fixture Band", "placeholder"),
+    ("album", "Unknown Album", "Amber Cedar", "placeholder"),
+    ("title", "Audio Track 03", "Sail Out", "placeholder"),
+    ("artist", "Unknown Pleasures Band", "Fixture Band", "track_artist_renamed"),
+    ("title", "Track Of The Night", "Sail Out", "track_title"),
+])
+def test_each_kind(field, current, proposed, kind):
+    assert classify(field, current, proposed) == kind
+
+
+@pytest.mark.parametrize("current,proposed,valid", [
+    ("1994", "1977", True),
+    ("", "1977", True),  # a missing year filled from a confident match
+    ("1977", "1977", False),
+    ("1994", "77", False),
+    ("1994", "1977-05-01", False),
+    ("1994-05", "1977", False),
+    ("199x", "1977", False),
+    ("1994", "", False),
+])
+def test_an_original_year_is_a_four_digit_year_replacing_another_or_none(current, proposed, valid):
+    from music_app.services.musicbrainz_correction_kinds import is_year_change
+
+    assert is_year_change(current, proposed) is valid
+    if valid:
+        assert classify("year", current, proposed) == "original_year"
+
+
+def test_trivial_kinds_apply_automatically_and_the_rest_wait_for_the_owner():
+    assert AUTO_KINDS == {"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit", "leading_the",
+                          "placeholder", "sequence_title", "disc_split", "disc_track_number", "bonus_disc", "original_year"}
+
+
+def _album(tracks, remote, **extra):
+    return {"title": "Album", "artist_name": "Band", "release_title": "Album", "release_credit": "Band",
+            "media": [{"position": 1, "tracks": [{"position": index, "title": title,
+                                                  "artist_credit": [{"name": "Band"}]}
+                                                 for index, title in enumerate(remote, start=1)]}],
+            "tracks": [{"disc_number": 1, "track_number": index, "title": title, "artist": "Band"}
+                       for index, title in enumerate(tracks, start=1)], **extra}
+
+
+ORDER_EXACT = {"match_quality": "order_exact", "pairing": {}}
+
+
+@pytest.mark.parametrize("local,remote", [
+    ("Don't Wander", "Don’t Wander"),
+    ('The "Paper" Ones', "The “Paper” Ones"),
+    ("Track - One", "Track – One"),
+    ("Sail Out", "Sail Out"),
+])
+def test_curly_punctuation_and_identical_text_are_not_differences(local, remote):
+    assert compare_album(_album([local], [remote], pairing=ORDER_EXACT))["rows"] == []
+
+
+def test_trivial_rows_apply_automatically_on_an_ordinary_album():
+    result = compare_album(_album(["sail out", "New Shore", "Raise Your Lamp"],
+                                  ["Sail Out", "New Shore", "Raise Your Lamp"], pairing=ORDER_EXACT))
+
+    assert result["review_whole"] is False
+    assert [(row["kind"], row["mode"]) for row in result["rows"]] == [("case", "auto")]
+
+
+def test_a_half_changed_album_goes_to_review_whole_even_its_trivial_rows():
+    local = ["the painted ones", "The Window", "Lanterns Of The River", "Book Of Paper Boats", "Row Row Row"]
+    remote = ["The Painted Ones", "Only at First Light", "Book of Paper Boats", "The Sailor", "Row Row Row"]
+
+    result = compare_album(_album(local, remote, pairing=ORDER_EXACT))
+
+    assert result["review_whole"] is True
+    assert {row["mode"] for row in result["rows"]} == {"review"}
+    assert ("case", "review") in {(row["kind"], row["mode"]) for row in result["rows"]}
+
+
+def test_one_substantial_title_in_ten_stays_below_the_guard():
+    local = [f"Song {number}" for number in range(1, 10)] + ["Old Name"]
+    remote = [f"Song {number}" for number in range(1, 10)] + ["Completely Different"]
+
+    result = compare_album(_album(local, remote, pairing=ORDER_EXACT))
+
+    assert result["review_whole"] is False
+    assert [(row["kind"], row["mode"]) for row in result["rows"]] == [("track_title", "review")]
+
+
+def test_an_ambiguous_pairing_compares_no_tracks_and_goes_to_review_whole():
+    result = compare_album(_album(["a"], ["A"], title="album", pairing={"match_quality": "ambiguous", "pairing": {}}))
+
+    assert result["review_whole"] is True
+    assert [(row["field"], row["mode"]) for row in result["rows"]] == [("album", "review")]
+
+
+def test_a_reordered_album_pairs_tracks_by_the_stored_pairing_not_by_position():
+    pairing = {"match_quality": "reordered", "pairing": {(1, 1): (1, 2), (1, 2): (1, 1)}}
+
+    result = compare_album(_album(["second song", "First Song"], ["First Song", "Second Song"], pairing=pairing))
+
+    assert [(row["track_number"], row["current_value"], row["proposed_value"]) for row in result["rows"]] == [
+        (1, "second song", "Second Song")]
+
+
+def test_an_album_in_order_with_a_gap_pairs_tracks_by_the_stored_pairing_not_by_position():
+    # Local tracks 1 and 2 are the release's 1 and 3: its track 2 has no file.
+    pairing = {"match_quality": "order_exact", "pairing": {(1, 1): (1, 1), (1, 2): (1, 3)}}
+
+    result = compare_album(_album(["First Song", "third song"], ["First Song", "Second Song", "Third Song"],
+                                  pairing=pairing))
+
+    assert [(row["track_number"], row["current_value"], row["proposed_value"]) for row in result["rows"]] == [
+        (2, "third song", "Third Song")]
+
+
+def test_without_a_stored_pairing_tracks_pair_by_position_only_where_titles_agree():
+    result = compare_album(_album(["sail out", "The Window"], ["Sail Out", "Only at First Light"], pairing=None))
+
+    assert [(row["track_number"], row["kind"]) for row in result["rows"]] == [(1, "case")]
+
+
+# Classical albums: the composer comes first where MusicBrainz credits the composer first, with
+# the same review rules as any album; no special composer handling.
+COMPOSER_CREDIT = [{"name": "Tomáš Vzorník", "join_phrase": "; "}, {"name": "Pia Example"}]
+
+
+def _classical(local_artist):
+    return {"title": "Keyboard Pieces", "artist_name": local_artist, "release_title": "Keyboard Pieces",
+            "release_credit": "Tomáš Vzorník; Pia Example", "pairing": ORDER_EXACT,
+            "media": [{"position": 1, "tracks": [{"position": 1, "title": "Study",
+                                                  "artist_credit": COMPOSER_CREDIT}]}],
+            "tracks": [{"disc_number": 1, "track_number": 1, "title": "Study", "artist": local_artist}]}
+
+
+@pytest.mark.parametrize("local_artist", ["Pia Example", "Pia Example; Tomáš Vzorník"])
+def test_a_composer_first_credit_is_proposed_as_musicbrainz_orders_it_and_waits_for_the_owner(local_artist):
+    rows = compare_album(_classical(local_artist))["rows"]
+    assert {(row["field"], row["proposed_value"], row["kind"], row["mode"]) for row in rows} == {
+        ("album_artist", "Tomáš Vzorník; Pia Example", "album_artist_joined", "review"),
+        ("artist", "Tomáš Vzorník; Pia Example", "track_artist_joined", "review"),
+    }
+
+
+def test_a_classical_album_already_credited_as_musicbrainz_does_has_no_correction():
+    assert compare_album(_classical("Tomáš Vzorník; Pia Example"))["rows"] == []
+
+
+def test_two_copies_of_one_song_at_one_position_are_one_change():
+    album = _album(["sail out", "New Shore"], ["Sail Out", "New Shore"], pairing=ORDER_EXACT)
+    album["tracks"].append(dict(album["tracks"][0]))
+
+    rows = compare_album(album)["rows"]
+
+    assert [(row["field"], row["track_number"], row["proposed_value"]) for row in rows] == [("title", 1, "Sail Out")]
+
+
+def test_copies_of_a_song_do_not_weigh_twice_in_the_guard():
+    album = _album(["The Window", "Song 2", "Song 3", "Song 4"],
+                   ["Only at First Light", "Song 2", "Song 3", "Song 4"], pairing=ORDER_EXACT)
+    album["tracks"].append(dict(album["tracks"][0]))
+
+    assert compare_album(album)["review_whole"] is False, "one of four titles changes, not two of five"
+
+
+def test_a_leading_the_never_replaces_a_credited_album_artist_name():
+    # The credited name stays unless only punctuation or typography differs.
+    from music_app.services.musicbrainz_correction_kinds import credited_album_artist
+
+    credit = [{"name": "The Paper Lamps", "artist_name": "Paper Lamps", "join_phrase": ""}]
+    assert credited_album_artist(credit) == "The Paper Lamps"
+
+
+def test_matcher_kinds_apply_automatically_and_count_for_no_guard():
+    # Every title changes, yet no placeholder fill counts as a substantial change.
+    result = compare_album(_album(["Track 01", "Untitled"], ["Sail Out", "Raise Your Lamp"], pairing=ORDER_EXACT))
+    assert [row["kind"] for row in result["rows"]] == ["placeholder", "placeholder"]
+    assert result["review_whole"] is False
+    assert {row["mode"] for row in result["rows"]} == {"auto"}
+
+
+def test_edit_tags_pairs_tracks_exactly_as_data_correction_does():
+    from music_app.services.musicbrainz_correction_kinds import paired_tracks
+
+    local = [{"id": 1, "disc_number": 1, "track_number": 1, "title": "Second"},
+             {"id": 2, "disc_number": 1, "track_number": 2, "title": "First"}]
+    media = [{"position": 1, "tracks": [{"position": 1, "title": "First"}, {"position": 2, "title": "Second"}]}]
+
+    def pairs(pairing, tracks=local):
+        return [(track["id"], remote["title"])
+                for _disc, _number, track, remote in paired_tracks({"tracks": tracks, "media": media, "pairing": pairing})]
+
+    assert pairs({"match_quality": "order_exact"}) == [(1, "First"), (2, "Second")]
+    assert pairs({"match_quality": "reordered", "pairing": {(1, 1): (1, 2), (1, 2): (1, 1)}}) == [
+        (1, "Second"), (2, "First")]
+    # An ambiguous pairing hints at nothing; without a stored one only agreeing titles pair.
+    assert pairs({"match_quality": "ambiguous"}) == []
+    assert pairs(None) == []
+    assert pairs(None, [{**local[0], "title": "First"}]) == [(1, "First")]
+
+
+# The matcher's proposals (0281), merged into the comparison. A sent kind names what the values
+# alone can't show; it never makes a change automatic that the classifier sends for approval.
+def _proposal(field, current, proposed, kind=None, disc=0, track=0):
+    return {"field": field, "disc_number": disc, "track_number": track, "current_value": current,
+            "proposed_value": proposed, "kind": kind}
+
+
+def _rows(album):
+    return [(row["field"], row["track_number"], row["proposed_value"], row["kind"], row["mode"])
+            for row in compare_album(album)["rows"]]
+
+
+def test_a_track_order_proposal_always_waits_for_approval():
+    # The Edits Queue proposes the edition's track order per album, never automatically. A track that
+    # moves to another disc also has a disc number row at its place.
+    from music_app.services.musicbrainz_correction_kinds import AUTO_KINDS
+
+    album = _album(["Sail Out", "Low Tide"], ["Low Tide", "Sail Out"], pairing=ORDER_EXACT, proposals=[
+        _proposal("track_number", "1", "2", "track_order", disc=1, track=1),
+        _proposal("track_number", "2", "1", "track_order", disc=1, track=2),
+        _proposal("disc_number", "1", "2", "track_order", disc=1, track=2),
+        _proposal("title", "Sail Out", "Sail Out", "track_order", disc=1, track=1)])
+    assert sorted(row for row in _rows(album) if row[3] == "track_order") == [
+        ("disc_number", 2, "2", "track_order", "review"),
+        ("track_number", 1, "2", "track_order", "review"),
+        ("track_number", 2, "1", "track_order", "review")], "never a tag field"
+    assert "track_order" not in AUTO_KINDS
+
+
+
+def test_a_track_order_move_of_a_local_extra_keeps_its_extra_mark_and_every_other_row_has_none():
+    # The album's own tracks the edition lacks are shown as extras in the proposed order.
+    album = _album(["Sail Out", "Low Tide"], ["Low Tide", "Sail Out"], pairing=ORDER_EXACT, proposals=[
+        _proposal("track_number", "1", "2", "track_order", disc=1, track=1),
+        {**_proposal("track_number", "3", "4", "track_order", disc=1, track=3), "extra": True}])
+    marks = {(row["field"], row["track_number"], row["kind"]): row["extra"] for row in compare_album(album)["rows"]}
+    assert marks[("track_number", 3, "track_order")] is True
+    assert set(marks.values()) == {True, False} and list(marks.values()).count(True) == 1
+
+def test_an_original_year_proposal_applies_automatically():
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT,
+                   proposals=[_proposal("year", "", "1977", "original_year")])
+    assert _rows(album) == [("year", 0, "1977", "original_year", "auto")]
+
+
+@pytest.mark.parametrize("proposal", [
+    _proposal("year", "1994", "77", "original_year"),
+    _proposal("year", "1994", "1977", None),
+    _proposal("year", "1994", "1977", "sequence_title"),
+    _proposal("disc_number", "1", "2", None, disc=1, track=1),
+    _proposal("track_number", "1", "2", "original_year", disc=1, track=1),
+])
+def test_a_proposal_whose_kind_does_not_fit_its_field_is_left_out(proposal):
+    assert _rows(_album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, proposals=[proposal])) == []
+
+
+def test_a_matcher_kind_names_a_confident_change():
+    album = _album(["Track 01", "Song 2"], ["Track 01", "Song 2"], pairing=ORDER_EXACT, proposals=[
+        _proposal("title", "Track 01", "Sail Out", "sequence_title", disc=1, track=1),
+        _proposal("disc_number", "1", "2", "disc_split", disc=1, track=2)])
+    assert _rows(album) == [("title", 1, "Sail Out", "sequence_title", "auto"),
+                            ("disc_number", 2, "2", "disc_split", "auto")]
+
+
+@pytest.mark.parametrize("field,current,proposed,own", [
+    ("title", "The Window", "Only at First Light", "track_title"),
+    ("artist", "Sam Fixture", "Sam Fixture & Alex Example", "track_artist_joined"),
+    ("title", "Distant Harbour (Live)", "Distant Harbour", "edition_suffix"),
+])
+def test_a_sent_kind_never_makes_a_big_change_automatic(field, current, proposed, own):
+    album = _album(["Song 1", "Song 2", "Song 3", "Song 4"], ["Song 1", "Song 2", "Song 3", "Song 4"],
+                   pairing=ORDER_EXACT, proposals=[_proposal(field, current, proposed, "sequence_title", disc=1, track=1)])
+    assert _rows(album) == [(field, 1, proposed, own, "review")]
+
+
+def test_a_proposal_replaces_the_compared_change_at_its_place():
+    album = _album(["track 1"], ["Track One"], pairing=ORDER_EXACT,
+                   proposals=[_proposal("title", "track 1", "Opening", "sequence_title", disc=1, track=1)])
+    assert _rows(album) == [("title", 1, "Opening", "sequence_title", "auto")]
+
+
+def test_a_tag_exception_covers_a_proposal_too():
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, exceptions={("year", 0, 0, "1994", "1977"): "confirmed_edit"},
+                   proposals=[_proposal("year", "1994", "1977", "original_year")])
+    assert _rows(album) == []
+
+
+def test_an_album_sent_to_review_whole_still_gets_its_original_year_automatically():
+    # The year depends on the release group alone, not on how the tracks pair with the release.
+    album = _album(["Sail Out"], ["Sail Out"], pairing={"match_quality": "ambiguous"},
+                   proposals=[_proposal("year", "1994", "1977", "original_year")])
+    result = compare_album(album)
+    assert _rows(album) == [("year", 0, "1977", "original_year", "auto")]
+    assert result["review_whole"] is False, "nothing waits for review, so the album is not listed as needing it"
+
+
+def test_an_ambiguous_album_without_differences_waits_for_nothing():
+    result = compare_album(_album(["a"], ["a"], pairing={"match_quality": "ambiguous", "pairing": {}}))
+    assert result == {"rows": [], "review_whole": False}
+
+
+def test_an_original_year_later_than_the_tag_is_never_proposed():
+    # A compilation or two-in-one release group starts later than the album it collects.
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT,
+                   proposals=[_proposal("year", "1957", "2008", "original_year")])
+    assert _rows(album) == []
+
+
+@pytest.mark.parametrize("special", ["[untitled]", "[silence]", "[unknown]", "[data track]", "[no title]"])
+def test_a_musicbrainz_special_purpose_value_is_never_proposed(special):
+    # MusicBrainz writes "[untitled]" or "[silence]" where a track has no real title: not a value.
+    album = _album(["Untitled", "Track 11"], [special, special], pairing=ORDER_EXACT,
+                   release_title=special, release_credit=special,
+                   proposals=[_proposal("title", "Untitled", special, "sequence_title", disc=1, track=1)])
+    album["media"][0]["tracks"][0]["artist_credit"] = [{"name": special}]
+    assert _rows(album) == []
+
+
+def test_a_bracketed_part_of_a_real_title_is_still_compared():
+    album = _album(["Sail Out [Live]"], ["Sail Out [live]"], pairing=ORDER_EXACT)
+    assert _rows(album) == [("title", 1, "Sail Out [live]", "case", "auto")]
+
+
+@pytest.mark.parametrize("field,current,proposed", [
+    ("album", "Лесная дорога", "Lesnaya doroga"),
+    ("album_artist", "Пример", "Primer"),
+    ("title", "Тихая река", "Tikhaya reka"),
+    ("artist", "Пример", "Primer"),
+    ("album", "Δρόμος", "Dromos"),
+])
+def test_a_non_latin_value_is_never_replaced_by_a_latin_one(field, current, proposed):
+    # A transliterated pseudo-release or a foreign edition is not a correction of the original script.
+    album = _album([current if field in ("title", "artist") else "Sail Out"],
+                   [proposed if field == "title" else (current if field == "artist" else "Sail Out")],
+                   pairing=ORDER_EXACT)
+    if field == "album":
+        album.update(title=current, release_title=proposed)
+    elif field == "album_artist":
+        album.update(artist_name=current, release_credit=proposed)
+    elif field == "artist":
+        album["tracks"][0]["artist"] = current
+        album["media"][0]["tracks"][0]["artist_credit"] = [{"name": proposed}]
+    assert _rows(album) == []
+    assert _rows({**album, "proposals": [_proposal(field, current, proposed, "sequence_title", disc=1, track=1)]}) == []
+
+
+@pytest.mark.parametrize("current,proposed,kind", [
+    ("лесная дорога", "Лесная дорога", "case"),
+    ("Example feat Пример", "Пример & Example", "album_artist_joined"),
+])
+def test_a_change_that_keeps_the_original_script_is_still_compared(current, proposed, kind):
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT,
+                   **({"title": current, "release_title": proposed} if kind == "case"
+                      else {"artist_name": current, "release_credit": proposed}))
+    assert [row[3] for row in _rows(album)] == [kind]
+
+
+@pytest.mark.parametrize("field,current,proposed,proposable", [
+    ("year", "1994", "1977", True),
+    ("year", "", "1977", True),
+    ("year", "1969", "1983", False),
+    ("year", "1976", "1977", False),
+    ("title", "Untitled", "[untitled]", False),
+    ("title", "Тихая река", "Tikhaya reka", False),
+    ("title", "Tikhaya reka", "Тихая река", True),
+    # A bilingual title holding the tag's own Latin text: the tag is already its Latin half.
+    ("album", "Under Fire", "アンダー・ファイア = Under Fire (Original Motion Picture Sound Track)", False),
+    ("album", "under fire!", "アンダー・ファイア = Under Fire", False),
+    ("album", "Under Fire", "Under Fire (Original Motion Picture Soundtrack)", True),
+    ("album", "Unknown Album", "未知のアルバム = Unknown Album", True),
+    ("album", "", "アンダー・ファイア = Under Fire", True),
+])
+def test_what_may_replace_a_tag(field, current, proposed, proposable):
+    from music_app.services.musicbrainz_correction_kinds import is_proposable
+
+    assert is_proposable(field, current, proposed) is proposable
+
+
+@pytest.mark.parametrize("kept", ["approved", "removed_correction"])
+def test_a_change_the_owner_approved_or_kept_stays_under_the_new_rules(kept):
+    change = ("title", 1, 1, "Untitled", "[untitled]")
+    year = ("year", 0, 0, "1969", "1983")
+    album = _album(["Untitled"], ["[untitled]"], pairing=ORDER_EXACT,
+                   proposals=[_proposal("year", "1969", "1983", "original_year")],
+                   **({"approved": {change, year}} if kept == "approved"
+                      else {"exceptions": {change: "removed_correction", year: "removed_correction"}}))
+    assert {row[:3] for row in _rows(album)} == {("title", 1, "[untitled]"), ("year", 0, "1983")}
+
+
+@pytest.mark.parametrize("pairing", [None, ORDER_EXACT])
+def test_a_local_position_held_by_two_different_tracks_is_not_compared(pairing):
+    # A second disc tagged without its disc number repeats disc 1's track numbers. A row addresses a track by
+    # (disc, track), so neither track at a shared position can take another track's title.
+    album = _album(["Opening", "Second"], ["Opening", "Second Song"], pairing=pairing)
+    album["media"].append({"position": 2, "tracks": [{"position": 1, "title": "Score One", "artist_credit": [{"name": "Band"}]}]})
+    album["tracks"].append({"disc_number": 1, "track_number": 1, "title": "Score One", "artist": "Band"})
+    assert [(row[0], row[1], row[2]) for row in _rows(album)] == (
+        [("title", 2, "Second Song")] if pairing else [])
+
+
+def test_a_release_credited_to_another_artist_proposes_the_artist_tags_for_approval_only():
+    # The songs and lengths match a release credited to someone else: its artist waits for the library owner.
+    album = _album(["Sail Out", "Harbour Song"], ["Sail Out", "Harbour Song"], pairing=ORDER_EXACT,
+                   artist_name="Fixture Covers", release_credit="Robin Example")
+    for track in album["media"][0]["tracks"]:
+        track["artist_credit"] = [{"name": "Robin Example"}]
+    album["tracks"] = [{**track, "artist": "Fixture Covers"} for track in album["tracks"]]
+    proposals = [_proposal("album_artist", "Fixture Covers", "Robin Example", "sequence_title")]
+    for rows in (_rows(album), _rows({**album, "proposals": proposals})):
+        assert sorted(rows) == [("album_artist", 0, "Robin Example", "album_artist_renamed", "review"),
+                                ("artist", 1, "Robin Example", "track_artist_renamed", "review"),
+                                ("artist", 2, "Robin Example", "track_artist_renamed", "review")]
+
+
+@pytest.mark.parametrize("various", [
+    [{"name": "Various Artists", "artist_name": "Various Artists",
+      "artist_mbid": "89ad4ac3-39f7-470e-963a-56509c546377"}],
+    [{"name": "Various Artists"}],
+])
+def test_a_various_artists_release_gives_each_track_its_own_credit_and_never_various_artists(various):
+    """A "Various Artists" credit names no one. Each track takes its own MusicBrainz credit;
+    a track credited only to Various Artists keeps its tag."""
+    album = _album(["Sail Out", "Harbour Song", "Last Light"], ["Sail Out", "Harbour Song", "Last Light"],
+                   pairing=ORDER_EXACT, artist_name="Fixture Live Night", release_credit="Various Artists")
+    credits = [[{"name": "Robin Example", "join_phrase": " & "}, {"name": "Casey Sample"}],
+               [{"name": "Robin Example"}], various]
+    for track, credit in zip(album["media"][0]["tracks"], credits):
+        track["artist_credit"] = credit
+    album["tracks"] = [{**track, "artist": "Fixture Live Night"} for track in album["tracks"]]
+
+    track_rows = [row for row in _rows(album) if row[0] == "artist"]
+    # Another name, not a joined credit: the local name is none of the credited artists.
+    assert track_rows == [("artist", 1, "Robin Example & Casey Sample", "track_artist_renamed", "review"),
+                          ("artist", 2, "Robin Example", "track_artist_renamed", "review")]
+
+
+@pytest.mark.parametrize("pairing", [ORDER_EXACT, {"match_quality": "reordered", "pairing": {(1, 1): (1, 1), (1, 2): (1, 2), (1, 3): (1, 3)}}])
+def test_a_few_placeholder_titles_take_the_paired_release_titles_automatically(pairing):
+    # Paired by the matcher (lengths, sequence), "Track 2" and "Untitled" show the release's names at once;
+    # each is an applied row the library owner can undo in Edits Queue. Files change only through Bulk Correction.
+    album = _album(["Sail Out", "Track 2", "Untitled"], ["Sail Out", "Harbour Song", "Last Light"], pairing=pairing)
+    result = compare_album(album)
+    assert _rows(album) == [("title", 2, "Harbour Song", "placeholder", "auto"),
+                            ("title", 3, "Last Light", "placeholder", "auto")]
+    assert result["review_whole"] is False
+
+
+def test_placeholder_titles_without_a_stored_pairing_take_nothing():
+    # Unpaired, a placeholder can't be told apart from another song: nothing is proposed by position alone.
+    assert _rows(_album(["Sail Out", "Track 2"], ["Sail Out", "Harbour Song"])) == []
+
+
+def _beside_a_tagged_disc(pairing):
+    # Disc 1 is tagged; the second disc's tracks carry no disc tag (none, or 0) and repeat its track numbers.
+    album = _album(["Opening", "Second"], ["Opening", "Second"], pairing=pairing)
+    album["media"].append({"position": 2, "tracks": [{"position": index, "title": title, "artist_credit": [{"name": "Band"}]}
+                                                     for index, title in enumerate(["Score One", "Score Two"], start=1)]})
+    album["tracks"] += [{"disc_number": None, "track_number": 1, "title": "score one", "artist": "Band"},
+                        {"disc_number": 0, "track_number": 2, "title": "Score Two", "artist": "Band"}]
+    return album
+
+
+def _placed(album):
+    return sorted((row["field"], row["disc_number"], row["track_number"], row["proposed_value"], row["kind"])
+                  for row in compare_album(album)["rows"])
+
+
+@pytest.mark.parametrize("pairing", [
+    ORDER_EXACT,
+    {"match_quality": "reordered", "pairing": {(1, 1): (1, 1), (1, 2): (1, 2), (0, 1): (2, 1), (0, 2): (2, 2)}},
+])
+def test_untagged_tracks_beside_a_tagged_disc_are_disc_0_and_pair_with_the_next_medium(pairing):
+    # They take that medium's number too.
+    assert _placed(_beside_a_tagged_disc(pairing)) == [
+        ("disc_number", 0, 1, "2", "disc_split"), ("disc_number", 0, 2, "2", "disc_split"), ("title", 0, 1, "Score One", "case")]
+
+
+def test_untagged_tracks_of_an_album_without_disc_tags_stay_disc_1():
+    album = _album(["sail out", "Harbour Song"], ["Sail Out", "Harbour Song"], pairing=ORDER_EXACT)
+    for track in album["tracks"]:
+        track["disc_number"] = None
+    assert _placed(album) == [("title", 1, 1, "Sail Out", "case")]
+
+
+def test_a_disc_split_proposal_for_an_untagged_track_is_placed_at_disc_0():
+    album = _beside_a_tagged_disc(ORDER_EXACT)
+    album["proposals"] = [_proposal("disc_number", "", "2", "disc_split", disc=0, track=number) for number in (1, 2)]
+    assert [row for row in _placed(album) if row[0] == "disc_number"] == [
+        ("disc_number", 0, 1, "2", "disc_split"), ("disc_number", 0, 2, "2", "disc_split")]
+
+
+@pytest.mark.parametrize(("credit", "shown"), [
+    # MusicBrainz credits a leader beside the band named after them: the leader is said once.
+    ([{"name": "Robin Example", "join_phrase": " и "}, {"name": "Robin Example и Fixture Orchestra"}],
+     "Robin Example и Fixture Orchestra"),
+    ([{"name": "Robin Example", "join_phrase": " & "}, {"name": "Robin Example & Friends", "join_phrase": " feat. "},
+      {"name": "Casey Sample"}], "Robin Example & Friends feat. Casey Sample"),
+    # Every name a credit joins is kept, as credited, with its join phrases.
+    ([{"name": "Robin Example", "join_phrase": " & "}, {"name": "Casey Sample", "join_phrase": "’s "},
+      {"name": "Fixture Ensemble"}], "Robin Example & Casey Sample’s Fixture Ensemble"),
+    ([{"name": "Robin", "join_phrase": ""}, {"name": "Robinson"}], "RobinRobinson"),
+])
+def test_a_credit_never_builds_a_doubled_name(credit, shown):
+    from music_app.services.musicbrainz_release_identity import credit_text
+
+    assert credit_text(credit) == shown
+
+
+@pytest.mark.parametrize(("local", "proposed"), [("Fixture Live Night", True), ("", True)])
+def test_various_artists_is_proposed_for_the_album_artist_tag_even_over_one(local, proposed):
+    """A Various Artists release's album artist is proposed for review, over a
+    set tag too; its tracks keep their own artists."""
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, artist_name=local, release_credit="Various Artists")
+    album["tracks"] = [{**track, "artist": "Band"} for track in album["tracks"]]
+
+    assert [row[:3] for row in _rows(album) if row[0] == "album_artist"] == (
+        [("album_artist", 0, "Various Artists")] if proposed else [])
+
+
+@pytest.mark.parametrize(("credit", "shown"), [
+    ([{"name": "Fixture Ensemble", "artist_name": "Fixture Ensemble"}], None),
+    ([{"name": "Robin's Fixture Ensemble", "artist_name": "Fixture Ensemble"}], "Robin's Fixture Ensemble"),
+    # The release's own credit, joined as credited, is what the album shows.
+    ([{"name": "Robin Example", "artist_name": "Robin Example", "join_phrase": " & "},
+      {"name": "Casey Sample", "artist_name": "Casey Sample", "join_phrase": "’s "},
+      {"name": "Fixture Ensemble", "artist_name": "Fixture Ensemble"}], "Robin Example & Casey Sample’s Fixture Ensemble"),
+    ([{"name": "Robin Example", "artist_name": "Robin Example", "join_phrase": " и "},
+      {"name": "Robin Example и Fixture Orchestra", "artist_name": "Robin Example и Fixture Orchestra"}],
+     "Robin Example и Fixture Orchestra"),
+])
+def test_an_album_shows_its_releases_own_credit(credit, shown):
+    from music_app.services.musicbrainz_correction_display import credited_artist_name
+
+    assert credited_artist_name(credit) == shown
+
+
+@pytest.mark.parametrize(("local", "credit", "proposed"), [
+    # The local artist under another credited form is shown, never written.
+    ("Fixture Ensemble", [{"name": "Robin Example's Fixture Ensemble", "artist_name": "Fixture Ensemble"}], None),
+    ("Fixture Ensemble", [{"name": "Robin Example & Casey Sample’s Fixture Ensemble", "artist_name": "Fixture Ensemble"}],
+     None),
+    ("Robin Example & Fixture Ensemble",
+     [{"name": "Robin Example's Fixture Ensemble", "artist_name": "Fixture Ensemble"}], None),
+    # The artist's own name never gives way to an abbreviated credit of it.
+    ("Long Band Name", [{"name": "LBN", "artist_name": "Long Band Name"}], None),
+    # A credit that adds artists to the local one waits for the library owner as a tag change.
+    ("Fixture Ensemble", [{"name": "Robin Example", "artist_name": "Robin Example", "join_phrase": "; "},
+                          {"name": "Fixture Ensemble", "artist_name": "Fixture Ensemble"}],
+     "Robin Example; Fixture Ensemble"),
+    # Another artist's release is still proposed.
+    ("Fixture Ensemble", [{"name": "Casey's Band", "artist_name": "Casey Sample Band"}], "Casey's Band"),
+])
+def test_a_release_crediting_the_artist_under_another_form_shows_it_without_a_tag_change(local, credit, proposed):
+    from music_app.services.musicbrainz_correction_kinds import credited_album_artist
+
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, artist_name=local,
+                   release_credit=credited_album_artist(credit), release_credit_parts=credit)
+    album["tracks"] = [{**track, "artist": "Band"} for track in album["tracks"]]
+
+    rows = [row[2] for row in _rows(album) if row[0] == "album_artist"]
+    assert rows == ([proposed] if proposed else [])
+
+
+@pytest.mark.parametrize("credit", ["Фикстура & Струнные Киева", "Fixture Band & The Fixture Strings"])
+def test_a_release_credit_that_adds_an_artist_is_only_ever_proposed_for_review(credit):
+    """The release stays linked, but a credit that adds an artist to the local one is
+    a suggested tag change; no rule applies it on its own."""
+    local = credit.split(" & ")[0]
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, artist_name=local, release_credit=credit,
+                   release_credit_parts=[{"name": part, "artist_name": part} for part in credit.split(" & ")])
+    album["tracks"] = [{**track, "artist": local} for track in album["tracks"]]
+    album["media"][0]["tracks"][0]["artist_credit"] = [{"name": local, "join_phrase": " & "},
+                                                      {"name": credit.split(" & ")[1]}]
+
+    artist_rows = [row for row in _rows(album) if row[0] in ("album_artist", "artist")]
+
+    assert [(field, proposed, mode) for field, _track, proposed, _kind, mode in artist_rows] == [
+        ("album_artist", credit, "review"), ("artist", credit, "review")]
+
+
+@pytest.mark.parametrize("field,current,proposed,kind", [
+    # Joined: one side's artists are all on the other side, which adds or drops some.
+    ("album_artist", "Steve Example", "Steve Example with The Sample Orchestra", "album_artist_joined"),
+    ("album_artist", "Nick Example and the Sample Seeds", "Nick Example & the Sample Seeds", "album_artist_joined"),
+    ("artist", "Robin Example & Casey Sample", "Robin Example", "track_artist_joined"),
+    # Renamed: a collaboration given another name is not a joined credit, though one side has a join word.
+    ("album_artist", "Wierfix & Vogample", "Quaterna Exemplum", "album_artist_renamed"),
+    ("album_artist", "Mychael & Jeff Example", "Jeff & Mychael Example", "album_artist_renamed"),
+    ("artist", "Fixture Live Night", "Robin Example & Casey Sample", "track_artist_renamed"),
+])
+def test_joined_only_where_one_credit_holds_every_artist_of_the_other(field, current, proposed, kind):
+    assert classify(field, current, proposed) == kind
+
+
+@pytest.mark.parametrize("current,proposed", [
+    ("Mychael & Jeff Example", "Jeff & Mychael Example"),
+    ("Steve Example", "Steve Example with The Sample Orchestra"),
+    ("Nick Example and the Sample Seeds", "Nick Example & the Sample Seeds"),
+    ("Distant Harbou", "Distant Harbour"),
+    ("Sample Ensembel", "Sampel Ensemble"),
+    ("Пример", "Primer"),
+    ("Kino", "Кино"),
+    ("Dimitris Exampleakis", "Exampleakis, Dimitris"),
+])
+def test_a_proposal_sharing_a_name_word_or_close_spelling_is_similar(current, proposed):
+    assert not is_drastic(current, proposed)
+
+
+@pytest.mark.parametrize("current,proposed", [
+    ("Wierfix & Vogample", "Quaterna Exemplum"),
+    ("The Window", "Only at First Light"),
+    ("The Paper Lamps", "The Sample Orchestra"),
+    ("Sam & Alex", "Kim and Lee"),
+])
+def test_a_proposal_sharing_nothing_with_the_tag_is_drastic(current, proposed):
+    # Articles and join words are not shared names.
+    assert is_drastic(current, proposed)
+
+
+def test_a_track_credited_under_an_abbreviation_of_its_own_artist_keeps_its_tag():
+    """The own name, not the less intrusive credited form, stays on every track."""
+    credit = [{"name": "LBN", "artist_name": "Long Band Name"}]
+    album = _album(["Sail Out", "Harbour Song"], ["Sail Out", "Harbour Song"], pairing=ORDER_EXACT,
+                   artist_name="Long Band Name", release_credit="LBN", release_credit_parts=credit)
+    album["tracks"] = [{**track, "artist": "Long Band Name"} for track in album["tracks"]]
+    for track in album["media"][0]["tracks"]:
+        track["artist_credit"] = credit
+
+    assert [row for row in _rows(album) if row[0] in ("album_artist", "artist")] == []
+
+
+DECIDED = "00000000-0000-4000-8000-0000000000d0"
+
+
+def _release(index, title="Album", credit=(("Band", ""),), tracks=None):
+    """One entry of 0408's integration.musicbrainz_release_group_editions.releases."""
+    return {"release_mbid": DECIDED if index == 0 else f"00000000-0000-4000-8000-{index:012d}", "title": title,
+            "artist_credit": [{"name": name, "artist_mbid": None, "join_phrase": join} for name, join in credit],
+            "tracks": tracks or {}}
+
+
+def _wrapped(local, remote, group=None, **extra):
+    """``group``: the song's title on each other release of the group (None: that release lacks it)."""
+    album = _album([local, "Sail Out"], [remote, "Sail Out"], pairing=ORDER_EXACT, release_mbid=DECIDED, **extra)
+    if group is not None:
+        recording = "00000000-0000-4000-8000-0000000000a1"
+        album["group_releases"] = [_release(0, tracks={"1:1": [recording, remote]})] + [
+            _release(index, tracks={} if title is None else {"1:4": [recording, title]})
+            for index, title in enumerate(group, start=1)]
+    return [(row[2], row[3]) for row in _rows(album) if row[0] == "title"]
+
+
+@pytest.mark.parametrize("local,remote", [("Игра", "«Игра»"), ("Intro", "“Intro”"), ("Sail", "‹Sail›"),
+                                          ("«Экспресс»", "Экспресс"), ("(Intro)", "Intro")])
+def test_a_title_only_wrapped_or_unwrapped_is_proposed_where_every_release_of_the_group_has_it(local, remote):
+    """A wrapper on some releases only is no proposal; on every release it is. Another
+    release's track is found by its recording, wherever it sits."""
+    assert _wrapped(local, remote, group=[remote]) == [(remote, "punctuation")]
+    assert _wrapped(local, remote, group=[local]) == []
+    assert _wrapped(local, remote) == [], "the group not known yet: no proposal"
+    assert _wrapped(local, remote, group=[remote, None]) == [(remote, "punctuation")], "a release lacking the song"
+
+
+def test_another_release_without_the_recording_is_read_at_the_same_place():
+    album = _album(["Игра"], ["«Игра»"], pairing=ORDER_EXACT, release_mbid=DECIDED)
+    album["group_releases"] = [_release(0, tracks={"1:1": [None, "«Игра»"]}), _release(1, tracks={"1:1": [None, "Игра"]})]
+    assert [row[2] for row in _rows(album) if row[0] == "title"] == []
+    album["group_releases"][1]["tracks"]["1:1"][1] = "«Игра»"
+    assert [row[2] for row in _rows(album) if row[0] == "title"] == ["«Игра»"]
+
+
+def test_another_change_beside_a_wrapper_is_still_proposed():
+    assert _wrapped("Don-T Wander", "«Don't Wander»", group=["«Don't Wander»", "Don't Wander"]) == [
+        ("«Don't Wander»", "punctuation")]
+
+
+def test_an_approved_wrapper_change_stays_proposed():
+    album = _album(["Игра"], ["«Игра»"], pairing=ORDER_EXACT,
+                   approved={("title", 1, 1, "Игра", "«Игра»")})
+    assert [row[2] for row in _rows(album)] == ["«Игра»"]
+
+
+def _group_titles(*titles):
+    return [_release(index, title=title) for index, title in enumerate(titles)]
+
+
+def _group_credits(*credits):
+    return [_release(index, credit=parts) for index, parts in enumerate(credits)]
+
+
+def test_a_title_another_release_of_the_group_carries_is_never_changed():
+    """A reissue's own title (an a.k.a.) stays; MusicBrainz's group title is not proposed."""
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, title="1313", release_title="Fixture Zero")
+    assert [row[2] for row in _rows({**album, "group_releases": _group_titles("Fixture Zero", "1313 ")}) if row[0] == "album"] == []
+    assert [row[2] for row in _rows({**album, "group_releases": _group_titles("Fixture Zero")}) if row[0] == "album"] == ["Fixture Zero"]
+    assert [row[2] for row in _rows(album) if row[0] == "album"] == ["Fixture Zero"]
+
+
+def test_an_album_artist_another_release_of_the_group_credits_is_never_changed():
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, artist_name="Fixture Old Name",
+                   release_credit="Fixture New Name")
+    album["tracks"] = [{**track, "artist": "Band"} for track in album["tracks"]]
+    rows = lambda credits: [row[2] for row in _rows({**album, "group_releases": credits}) if row[0] == "album_artist"]
+    assert rows(_group_credits([("Fixture New Name", "")], [("fixture old name", "")])) == []
+    assert rows(_group_credits([("Fixture New Name", "")])) == ["Fixture New Name"]
+    album["artist_name"] = "Fixture Old & Fixture Other"
+    assert rows(_group_credits([("Fixture New Name", "")], [("Fixture Old", " & "), ("Fixture Other", "")])) == [], (
+        "a credit of several artists reads as its names and join phrases")
+
+
+def _titled(local, release):
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, title=local, release_title=release)
+    return [row[2] for row in _rows(album) if row[0] == "album"]
+
+
+def test_an_album_title_is_proposed_as_the_release_has_it_series_words_or_not():
+    """The series shows beside the album; the title is MusicBrainz's."""
+    assert _titled("A Rock Opera Episode 1: A Lamp Into Dreams' World", "Episode I: A Lamp Into Dreams' World") == [
+        "Episode I: A Lamp Into Dreams' World"]
+    assert _titled("A Rock Opera Episode 3: Harbor Lght", "Episode III: Harbor Light") == ["Episode III: Harbor Light"]
+
+
+@pytest.mark.parametrize("local,release", [("Volume 2", "Volume II"), ("Part IV", "Part 4"), ("Suite No. 3", "Suite No. III")])
+def test_a_roman_or_arabic_numeral_is_no_title_change(local, release):
+    assert _titled(local, release) == []
+
+
+def _featured(local_title, remote_title, credit, local_artist="Fixture Jukebox"):
+    album = _album([local_title], [remote_title], pairing=ORDER_EXACT, artist_name="Fixture Jukebox",
+                   release_credit="Fixture Jukebox")
+    album["tracks"][0]["artist"] = local_artist
+    album["media"][0]["tracks"][0]["artist_credit"] = credit
+    return {(row[0], row[2]) for row in _rows(album)}
+
+
+JUKEBOX_FEAT = [{"name": "Fixture Jukebox", "artist_name": "Fixture Jukebox", "join_phrase": " feat. "},
+                {"name": "Aubrey Example", "artist_name": "Aubrey Example"}]
+
+
+def test_a_title_dropping_feat_is_proposed_with_the_credit_that_names_the_featured_artist():
+    """The featured artist moves from the title to the track's credit, never lost."""
+    assert _featured("Ice Sample (feat. Aubrey Example)", "Ice Sample", JUKEBOX_FEAT) == {
+        ("title", "Ice Sample"), ("artist", "Fixture Jukebox feat. Aubrey Example")}
+    assert _featured("Ice Sample ft. Aubrey Example", "Ice Sample", JUKEBOX_FEAT,
+                     local_artist="Fixture Jukebox feat. Aubrey Example") == {("title", "Ice Sample")}
+
+
+def test_a_title_keeps_feat_when_the_track_credit_does_not_name_the_featured_artist():
+    credit = [{"name": "Fixture Jukebox", "artist_name": "Fixture Jukebox"}]
+    assert _featured("Ice Sample (feat. Aubrey Example)", "Ice Sample", credit) == set()
+    # Another change to the title is still proposed, keeping its "(feat. …)".
+    assert _featured("Ice Sampel (feat. Aubrey Example)", "Ice Sample", credit) == {
+        ("title", "Ice Sample (feat. Aubrey Example)")}
+
+
+def _versioned(local, remote, seconds, length_ms):
+    album = _album([local], [remote], pairing=ORDER_EXACT)
+    album["tracks"][0]["duration_seconds"] = seconds
+    if length_ms is not None:
+        album["media"][0]["tracks"][0]["length"] = length_ms
+    return [(row[2], row[3]) for row in _rows(album) if row[0] == "title"]
+
+
+def test_a_version_word_is_added_only_to_a_track_whose_length_agrees():
+    """The version words "(instrumental)", "(demo)", "(live)" are added where the release has them and the
+    track is that version: paired by title, its length agreeing."""
+    assert _versioned("Sail Out", "Sail Out (instrumental)", 241, 242_000) == [("Sail Out (instrumental)", "edition_suffix")]
+    assert _versioned("Sail Out", "Sail Out (demo)", 241, 300_000) == []
+    assert _versioned("Sail Out", "Sail Out (live)", 241, None) == []
+
+
+@pytest.mark.parametrize("local", [["Titania Part 1", "Titania Part 2"], ["Titania, Part I", "Titania, Part II"],
+                                   ["Titania: Pt. 1", "Titania: Pt. 2"], ["Titania (Part 1)", "Titania (Part 2)"]])
+def test_a_named_part_is_never_turned_into_a_bare_number(local):
+    # "Part 1" is the preferred way to show a part; MusicBrainz's "(1)" never replaces it.
+    assert _rows(_album(local, ["Titania (1)", "Titania (2)"], pairing=ORDER_EXACT)) == []
+
+
+def test_a_bare_number_of_another_part_or_title_is_still_proposed():
+    assert [row[2] for row in _rows(_album(["Titania Part 1", "Oberon Part 2"], ["Titania (2)", "Titania (2)"],
+                                           pairing=ORDER_EXACT))] == ["Titania (2)", "Titania (2)"]
+
+
+def test_a_release_numbering_a_suites_parts_bare_is_found_and_a_lone_second_take_is_not():
+    from music_app.services.musicbrainz_correction_kinds import numbers_parts_bare
+
+    def media(*titles):
+        return [{"position": 1, "tracks": [{"position": index, "title": title} for index, title in enumerate(titles, 1)]}]
+
+    assert numbers_parts_bare(media("Titania (1)", "Titania (2)", "Oberon"))
+    assert not numbers_parts_bare(media("Titania, Part 1", "Titania, Part 2"))
+    assert not numbers_parts_bare(media("Love Song", "Love Song (2)"))
+    assert not numbers_parts_bare(media("Titania (2)", "Titania (3)"))
+
+
+def test_an_album_that_is_one_disc_of_a_release_drops_its_disc_marker_and_takes_the_discs_number():
+    # An album title carries no CD number.
+    album = {**_album(["Overture", "March"], [], pairing=ORDER_EXACT, disc_position=2,
+                      title="Example Ballet Op.7 (CD2)", release_title="Example Ballet Op.7"),
+             "media": [{"position": 1, "tracks": [{"position": 1, "title": "Prologue", "artist_credit": [{"name": "Band"}]}]},
+                       {"position": 2, "tracks": [{"position": index, "title": title, "artist_credit": [{"name": "Band"}]}
+                                                  for index, title in enumerate(["Overture", "March"], start=1)]}]}
+    assert _rows(album) == [("album", 0, "Example Ballet Op.7", "edition_suffix", "review"),
+                            ("disc_number", 1, "2", "disc_split", "auto"), ("disc_number", 2, "2", "disc_split", "auto")]
+
+
+def test_a_disc_already_numbered_as_the_release_numbers_it_proposes_no_disc_number():
+    album = {**_album(["Overture"], [], pairing=ORDER_EXACT, disc_position=2),
+             "media": [{"position": 2, "tracks": [{"position": 1, "title": "Overture", "artist_credit": [{"name": "Band"}]}]}]}
+    album["tracks"][0]["disc_number"] = 2
+    assert _rows(album) == []
+
+
+def test_a_lone_disc_of_a_one_disc_release_cleans_its_disc_total():
+    # The disc total is cleaned too: "disc 1 of 2" on the one-disc edition.
+    album = _album(["Overture", "March"], ["Overture", "March"], pairing=ORDER_EXACT)
+    for track in album["tracks"]:
+        track["total_discs"] = 2
+    assert _rows(album) == [("disc_total", 1, "1", "disc_split", "auto"), ("disc_total", 2, "1", "disc_split", "auto")]
+    # Negatives: a total of one or none, and one disc of a larger release, keep the tag.
+    for total in (1, None):
+        for track in album["tracks"]:
+            track["total_discs"] = total
+        assert _rows(album) == []
+    two_discs = {**_album(["Overture"], [], pairing=ORDER_EXACT, disc_position=1),
+                 "media": [{"position": 1, "tracks": [{"position": 1, "title": "Overture", "artist_credit": [{"name": "Band"}]}]},
+                           {"position": 2, "tracks": [{"position": 1, "title": "Coda", "artist_credit": [{"name": "Band"}]}]}]}
+    two_discs["tracks"][0]["total_discs"] = 2
+    assert [row for row in _rows(two_discs) if row[0] == "disc_total"] == []
+
+
+def test_a_suites_parts_numbered_bare_are_proposed_as_named_parts_waiting_for_approval():
+    # "Titania (1)" becomes "Titania: Part 1", whatever MusicBrainz numbers.
+    suite = ["Titania (1)", "Titania (2)", "Oberon"]
+    for remote in (suite, ["Titania (1)", "Titania (2)", "Oberon"]):
+        assert _rows(_album(suite, remote, pairing=ORDER_EXACT)) == [
+            ("title", 1, "Titania: Part 1", "part_number", "review"), ("title", 2, "Titania: Part 2", "part_number", "review")]
+    # A release naming its parts is proposed as it writes them.
+    assert [row[2] for row in _rows(_album(suite[:2], ["Titania, Part 1", "Titania, Part 2"], pairing=ORDER_EXACT))] == [
+        "Titania, Part 1", "Titania, Part 2"]
+
+
+def test_a_lone_second_take_or_a_run_not_from_1_keeps_its_number():
+    assert _rows(_album(["Love Song", "Love Song (2)"], ["Love Song", "Love Song (2)"], pairing=ORDER_EXACT)) == []
+    assert _rows(_album(["Suite (2)", "Suite (3)"], ["Suite (2)", "Suite (3)"], pairing=ORDER_EXACT)) == []
+
+
+def test_an_album_holding_several_discs_on_one_level_takes_each_tracks_disc_number():
+    # Three CDs' tracks in one folder take the disc numbers of the release discs they pair with.
+    album = {**_album(["Act One", "Waltz", "Act Two", "Finale"], [], disc_position=None,
+                      pairing={"match_quality": "reordered",
+                               "pairing": {(1, 1): (1, 1), (1, 2): (1, 2), (1, 3): (2, 1), (1, 4): (2, 2)}}),
+             "media": [{"position": medium, "tracks": [{"position": index, "title": title, "artist_credit": [{"name": "Band"}]}
+                                                       for index, title in enumerate(titles, start=1)]}
+                       for medium, titles in ((1, ["Act One", "Waltz"]), (2, ["Act Two", "Finale"]))]}
+    assert [row for row in _rows(album) if row[0] == "disc_number"] == [
+        ("disc_number", 3, "2", "disc_split", "auto"), ("disc_number", 4, "2", "disc_split", "auto")]
+    # The matcher's own disc number at a place wins.
+    album["proposals"] = [{"field": "disc_number", "disc_number": 1, "track_number": 3, "current_value": "1",
+                           "proposed_value": "2", "kind": "track_order"}]
+    assert sorted((row[1], row[3]) for row in _rows(album) if row[0] == "disc_number") == [
+        (3, "track_order"), (4, "disc_split")]
+
+
+def test_a_release_naming_its_parts_is_proposed_in_its_own_form():
+    # Roman numerals and ", " where MusicBrainz writes them so; "Title: Part N" only
+    # where MusicBrainz numbers bare or names no part.
+    local = ["Sanctuary (1)", "Sanctuary (2)"]
+    assert [row[2:4] for row in _rows(_album(local, ["Sanctuary, Part I", "Sanctuary, Part II"], pairing=ORDER_EXACT))] == [
+        ("Sanctuary, Part I", "track_title"), ("Sanctuary, Part II", "track_title")]
+    assert _rows(_album(["Sanctuary, Part I", "Sanctuary, Part II"], ["Sanctuary, Part I", "Sanctuary, Part II"],
+                        pairing=ORDER_EXACT)) == []
+    assert [row[2:4] for row in _rows(_album(local, ["Sanctuary", "Sanctuary"], pairing=ORDER_EXACT))] == [
+        ("Sanctuary: Part 1", "part_number"), ("Sanctuary: Part 2", "part_number")]
+
+
+def test_a_flat_album_of_a_two_disc_release_takes_each_discs_number_track_numbers_and_names():
+    # A 2-CD release tagged flat 1-5 ("Verse" 1-3, "Chorus" 1-2): disc numbers, the second disc
+    # renumbered from 1, and both discs' names, all applied automatically. Applies to every such album.
+    pairing = {"match_quality": "reordered",
+               "pairing": {(1, number): (1 if number <= 3 else 2, number if number <= 3 else number - 3) for number in range(1, 6)}}
+    titles = ["One", "Two", "Three", "Four", "Five"]
+    album = {**_album(titles, [], pairing=pairing),
+             "media": [{"position": medium, "title": name,
+                        "tracks": [{"position": index, "title": title, "artist_credit": [{"name": "Band"}]}
+                                   for index, title in enumerate(songs, start=1)]}
+                       for medium, name, songs in ((1, "Verse", titles[:3]), (2, "Chorus", titles[3:]))]}
+    rows = sorted((row[0], row[1], row[2], row[3], row[4]) for row in _rows(album))
+    assert rows == sorted(
+        [("disc_number", 4, "2", "disc_split", "auto"), ("disc_number", 5, "2", "disc_split", "auto"),
+         ("track_number", 4, "1", "disc_track_number", "auto"), ("track_number", 5, "2", "disc_track_number", "auto")]
+        + [("disc_subtitle", number, "Verse", "disc_split", "auto") for number in (1, 2, 3)]
+        + [("disc_subtitle", number, "Chorus", "disc_split", "auto") for number in (4, 5)])
+    # Tags already written that way propose nothing more.
+    for track in album["tracks"]:
+        medium, position = pairing["pairing"][(1, track["track_number"])]
+        track.update(disc_number=medium, track_number=position, disc_subtitle=["Verse", "Chorus"][medium - 1])
+    album["pairing"] = ORDER_EXACT
+    assert _rows(album) == []
+
+
+def _flat_of(discs, *, untagged):
+    """A flat folder of a multi-disc release, as MBID Info stores it (2026-12-15): order_exact, every pair stored."""
+    pairing, media, tracks, number = {}, [], [], 0
+    for medium, (name, count) in enumerate(discs, start=1):
+        songs = []
+        for position in range(1, count + 1):
+            number += 1
+            pairing[(1, number)] = (medium, position)
+            songs.append({"position": position, "title": f"Song {number}", "artist_credit": [{"name": "Band"}]})
+            tracks.append({"disc_number": None if untagged else 1, "track_number": number, "title": f"Song {number}",
+                           "artist": "Band"})
+        media.append({"position": medium, "title": name, "tracks": songs})
+    return {"title": "Album", "artist_name": "Band", "release_title": "Album", "release_credit": "Band",
+            "media": media, "tracks": tracks,
+            "pairing": {"match_quality": "order_exact", "track_order_differs": False, "pairing": pairing}}
+
+
+@pytest.mark.parametrize("untagged", [True, False])
+@pytest.mark.parametrize("discs", [(("Verse", 13), ("Chorus", 10)), (("Act I", 9), ("Act II", 8), ("Act III", 12))])
+def test_a_flat_folder_stored_order_exact_takes_every_discs_number_name_and_track_numbers(discs, untagged):
+    # The Capture case (13 + 10) and a three-disc ballet, untagged or tagged disc 1.
+    rows = compare_album(_flat_of(discs, untagged=untagged))["rows"]
+    by_field = {}
+    for row in rows:
+        assert row["mode"] == "auto"
+        by_field.setdefault(row["field"], {})[row["track_number"]] = row["proposed_value"]
+    first = discs[0][1]
+    expected_discs, expected_numbers, expected_names, number = {}, {}, {}, 0
+    for medium, (name, count) in enumerate(discs, start=1):
+        for position in range(1, count + 1):
+            number += 1
+            expected_names[number] = name
+            if untagged or medium > 1:
+                expected_discs[number] = str(medium)
+            if medium > 1:
+                expected_numbers[number] = str(position)
+    assert by_field.get("disc_number") == expected_discs
+    assert by_field.get("track_number") == expected_numbers
+    assert by_field.get("disc_subtitle") == expected_names
+    assert by_field["track_number"][first + 1] == "1" and set(by_field) == {"disc_number", "track_number", "disc_subtitle"}
+
+
+def test_a_title_and_its_credit_are_separate_changes_and_the_credit_comes_from_musicbrainz():
+    # Each row is a change of its own. Writing the title without "(feat. …)" leaves the credit
+    # row proposing "A feat. B" from the release's credit, so the featured names are never lost.
+    credit = [{"name": "Band", "artist_name": "Band", "join_phrase": " feat. "},
+              {"name": "Guest Singer", "artist_name": "Guest Singer", "join_phrase": ""}]
+
+    def album(title):
+        built = _album([title], ["Song"], pairing=ORDER_EXACT)
+        built["media"][0]["tracks"][0]["artist_credit"] = credit
+        return built
+
+    before = {(row[0], row[2]) for row in _rows(album("Song (feat. Guest Singer)"))}
+    assert before == {("title", "Song"), ("artist", "Band feat. Guest Singer")}
+    after = {(row[0], row[2]) for row in _rows(album("Song"))}
+    assert after == {("artist", "Band feat. Guest Singer")}, "the title written alone: the credit row is unchanged"
+
+
+def test_a_lone_disc_tagged_disc_1_of_2_keeps_the_one_disc_edition_it_equals():
+    """G-ROW-23: the one-disc edition is the album, and its disc
+    total is then cleaned (above)."""
+    from music_app.services.musicbrainz_release_identity import preferred_release
+
+    songs = [(f"Harbour Song {number}", 180 + number) for number in range(1, 10)]
+    tracks = [{"title": title, "duration_seconds": seconds, "disc_number": 1, "track_number": number, "total_discs": 2}
+              for number, (title, seconds) in enumerate(songs, start=1)]
+    medium = lambda position, items: {"position": position, "tracks": [
+        {"position": number, "title": title, "length": seconds * 1000} for number, (title, seconds) in enumerate(items, start=1)]}
+    one_disc = {"id": "one", "title": "Harbour Lights", "date": "2001", "media": [medium(1, songs)]}
+    two_discs = {"id": "two", "title": "Harbour Lights", "date": "2000",
+                 "media": [medium(1, songs), medium(2, [(f"Evening {number}", 200) for number in range(1, 9)])]}
+    album = {"title": "Harbour Lights", "year": 2001, "tracks": tracks}
+    assert preferred_release(album, two_discs, [two_discs, one_disc], ("Example Band",)) == one_disc
+    assert preferred_release(album, one_disc, [two_discs, one_disc], ("Example Band",)) is None

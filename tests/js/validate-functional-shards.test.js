@@ -25,9 +25,9 @@ const {
 } = require('../../scripts/ci/pack-functional-shards.cjs');
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 163],
+  ['gallery-search-visual', 165],
   ['cover-providers', 73],
-  ['metadata-mutations', 64],
+  ['metadata-mutations', 73],
   ['playback-utilities', 122],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
@@ -191,7 +191,7 @@ function shardOfEachCase(shards) {
   ))));
 }
 
-test('functional shard contract is the stable packer assignment of all 422 cases', () => {
+test('functional shard contract is the stable packer assignment of all 433 cases', () => {
   const { contract, matrix, weights } = packingInputs();
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -211,7 +211,7 @@ test('functional shard contract is the stable packer assignment of all 422 cases
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 422);
+  assert.equal(cases.length, 433);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -699,8 +699,8 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
     const playwrightCalls = calls.filter(isTestInvocation);
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
-  const invocationCount = 62;
-  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 64);
+  const invocationCount = 71;
+  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 73);
     // The build, the started image's playback caches and freeze, a restore before every invocation, the started
     // image's restore and its cache check, the final restore, and the verify.
     assert.equal(checkpointCalls.length, invocationCount + 7);
@@ -905,7 +905,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     assert.ok(globalMutations.length <= 1);
     for (const ownedCase of cases) waveByCase.set(ownedCase.case, wave.wave);
   }
-  assert.equal(waveByCase.size, 64);
+  assert.equal(waveByCase.size, 73);
   for (const caseName of [
     'FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards',
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',
@@ -1035,7 +1035,7 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 80);
+  assert.equal(sharedReaderNames.length, 81);
   // Loose Tracks cases that need real loose tracks seed the looseTracks scenario on their own app: functional-core
   // has none, so a shared reader would find All Loose Tracks empty (CI #270).
   for (const looseCase of [

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Awaitable, Callable
 from music_app.services import playback_timing
 from music_app.services.child_process import ChildProcess, start_child_process
 from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
+from music_app.services.playback_own_lossless import ffmpeg_input, wavpack_length_seconds
 
 if TYPE_CHECKING:
     from music_app.services.mp3_gapless import Mp3GaplessInfo
@@ -97,6 +98,9 @@ def _audio_duration_seconds(path: Path) -> float:
     except Exception as error:
         raise RuntimeError("audio duration is unavailable for waveform analysis") from error
     duration = float(getattr(getattr(audio, "info", None), "length", 0.0) or 0.0)
+    if not duration and path.suffix.casefold() == ".wv":
+        # A WavPack stream inside a disc image: mutagen finds no stream there (playback_own_lossless does).
+        duration = wavpack_length_seconds(path) or 0.0
     if not math.isfinite(duration) or duration <= 0:
         raise RuntimeError("audio duration is unavailable for waveform analysis")
     return duration
@@ -265,7 +269,7 @@ async def _name_input(process: ChildProcess, path: Path) -> None:
     """Tell a waiting decoder which file to read; it reads the file itself."""
     stdin = process.stdin
     assert stdin is not None
-    quoted = path.as_posix().replace("'", "'\\''")
+    quoted = ffmpeg_input(path, name=path.as_posix()).replace("'", "'\\''")
     try:
         stdin.write(f"ffconcat version 1.0\nfile '{quoted}'\n".encode("utf-8"))
         await stdin.drain()
@@ -285,7 +289,7 @@ def _warm_decoder_command(executable: str) -> list[str]:
         "-safe",
         "0",
         "-protocol_whitelist",
-        "file,pipe",
+        "file,pipe,subfile",
         "-i",
         "pipe:0",
         "-af",
@@ -562,7 +566,7 @@ async def _build_segment_peak_bins(
             "error",
             *input_options,
             "-i",
-            str(path),
+            ffmpeg_input(path),
             "-af",
             aggregate_filter,
             "-f",

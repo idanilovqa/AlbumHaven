@@ -477,10 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-167:] == [
-        "0041_create_local_album_cover_candidate_snapshots.sql",
-        "0042_track_distinct_cover_improvement_alerts.sql",
-        "0043_create_local_track_waveform_peaks.sql",
+    assert migration_names[-233:] == [
         "0044_create_tag_edit_intents.sql",
         "0045_add_non_album_candidate_index.sql",
         "0046_add_local_auth_lifecycle.sql",
@@ -583,16 +580,52 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0187_index_physical_album_root.sql",
         "0188_create_problematic_files_index.sql",
         "0189_create_library_change_events.sql",
+        "0190_create_musicbrainz_release_identity.sql",
+        "0191_create_discogs_fallback_identity.sql",
+        "0192_create_musicbrainz_album_credits_and_artist_groups.sql",
+        "0193_create_musicbrainz_series.sql",
+        "0194_create_musicbrainz_lookup_queue.sql",
+        "0195_add_tracklist_sections.sql",
+        "0196_create_musicbrainz_data_correction_queue.sql",
+        "0197_add_musicbrainz_edition_track_order.sql",
+        "0198_add_musicbrainz_correction_rows_and_decisions.sql",
+        "0199_add_musicbrainz_series_size_checks.sql",
         "0200_create_cover_references.sql",
         "0201_backfill_cover_references.sql",
         "0202_create_playback_last_played.sql",
         "0203_create_track_references.sql",
         "0204_backfill_track_references.sql",
         "0210_create_schema_migration_attestations.sql",
+        "0252_create_musicbrainz_release_transliterations.sql",
+        "0253_create_musicbrainz_series_wikipedia.sql",
+        "0254_add_musicbrainz_corrected_album_search_indexes.sql",
+        "0255_add_track_latin_titles_and_release_language.sql",
+        "0256_add_album_latin_titles.sql",
+        "0257_add_musicbrainz_artist_area.sql",
+        "0258_invalidate_gallery_on_split_labels.sql",
+        "0259_create_album_artist_suggestions.sql",
+        "0260_bound_musicbrainz_correction_reads.sql",
         "0266_mark_problematic_albums_named_by_rule_keys.sql",
         "0267_trust_relation_publication_marker.sql",
         "0268_create_album_duplicate_results.sql",
         "0269_index_stray_decision_lookups.sql",
+        "0270_add_latin_title_reading_evidence.sql",
+        "0271_create_musicbrainz_tag_exceptions.sql",
+        "0272_create_album_discogs_lookups.sql",
+        "0275_index_credited_album_artist_names.sql",
+        "0277_add_artist_differs_release_diagnostic.sql",
+        "0278_add_automatic_musicbrainz_correction_kinds.sql",
+        "0279_create_album_disc_split_displays.sql",
+        "0280_add_album_original_years.sql",
+        "0281_create_musicbrainz_proposals.sql",
+        "0282_add_musicbrainz_original_year_corrections.sql",
+        "0283_extend_tag_exceptions_for_data_correction.sql",
+        "0284_create_musicbrainz_album_credit_matches.sql",
+        "0285_create_local_album_filename_evidence.sql",
+        "0286_mark_musicbrainz_corrections_for_proposable_values.sql",
+        "0287_widen_musicbrainz_series_list_names.sql",
+        "0288_create_album_musicbrainz_leftovers.sql",
+        "0289_create_musicbrainz_original_year_repair.sql",
         "0290_index_user_cover_choices.sql",
         "0292_index_local_cover_inventory_roots.sql",
         "0293_create_cover_provider_cache.sql",
@@ -645,6 +678,39 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0375_store_ordered_additional_album_artworks.sql",
         "0376_list_cue_sheets_without_album_in_problematic_files.sql",
         "0382_note_change_pending_once_per_transaction.sql",
+        "0390_mark_musicbrainz_corrections_for_untagged_discs.sql",
+        "0391_mark_musicbrainz_corrections_for_placeholder_tags.sql",
+        "0392_store_musicbrainz_corrections_to_write.sql",
+        "0393_mark_musicbrainz_labels_for_problematic_index.sql",
+        "0394_mark_musicbrainz_corrected_values_without_rows.sql",
+        "0395_allow_musicbrainz_track_order_kind.sql",
+        "0396_create_musicbrainz_track_order_backfill.sql",
+        "0397_settle_same_name_musicbrainz_album_credit_matches.sql",
+        "0398_create_series_tree_projection.sql",
+        "0399_store_musicbrainz_collaborations.sql",
+        "0400_store_discogs_credits_and_lookup_reasons.sql",
+        "0401_ask_discogs_about_unresolved_albums.sql",
+        "0402_compare_cyrillic_number_titles_again.sql",
+        "0403_queue_albums_without_an_artist.sql",
+        "0404_compare_discogs_only_albums.sql",
+        "0405_store_whole_discogs_releases.sql",
+        "0406_compare_album_releases_again.sql",
+        "0407_mark_musicbrainz_corrections_for_rules_version_8.sql",
+        "0408_store_musicbrainz_release_group_editions.sql",
+        "0410_decide_no_release_for_copy_albums.sql",
+        "0411_store_musicbrainz_release_group_tags.sql",
+        "0412_create_musicbrainz_genre_catalog.sql",
+        "0413_flag_musicbrainz_credits_repeating_an_artist.sql",
+        "0414_allow_musicbrainz_part_number_kind.sql",
+        "0415_create_copy_container_folders.sql",
+        "0417_mark_less_than_certain_musicbrainz_decisions.sql",
+        "0419_ask_discogs_about_discogs_only_artists_albums.sql",
+        "0420_record_discogs_artist_identity_provenance.sql",
+        "0421_store_approved_musicbrainz_corrections_to_write.sql",
+        "0422_create_album_separation_parts.sql",
+        "0423_create_musicbrainz_correction_notices.sql",
+        "0424_mark_split_label_albums_not_the_gallery.sql",
+        "0425_add_excluded_transliteration_languages.sql",
     ]
 
 
@@ -3828,6 +3894,33 @@ def test_schema_migration_attestations_are_append_only_and_owner_written():
     for statement in ("update ops.schema_migrations", "delete from ops.schema_migrations",
                       "insert into ops.schema_migrations", "truncate ops.schema_migrations"):
         assert statement not in sql
+
+
+SERIES_WIKIPEDIA_MIGRATION = MIGRATIONS_DIR / "0253_create_musicbrainz_series_wikipedia.sql"
+
+
+def test_series_wikipedia_migration_stores_only_a_found_link_with_its_capped_introduction():
+    """A series shows general information only from Wikipedia."""
+    text = SERIES_WIKIPEDIA_MIGRATION.read_text(encoding="utf-8")
+    assert text.splitlines()[0] == "-- depends on: 0193_create_musicbrainz_series.sql"
+    sql = _normalized_sql(text)
+    assert "create table if not exists integration.musicbrainz_series_wikipedia" in sql
+    assert "series_mbid uuid primary key references integration.musicbrainz_series(mbid) on delete cascade" in sql
+    # A row is a found link with its text: never a type, an edition or a count.
+    for column in ("language text not null", "title text not null", "url text not null",
+                   "extract text not null", "fetched_at timestamptz not null"):
+        assert column in sql
+    assert "char_length(extract) between 1 and 2000" in sql
+    assert "url ~ '^https://[a-z0-9-]+\.wikipedia\.org/wiki/.'" in sql
+    # The lookup state lives on the series: last success, failures and the next try.
+    for column in ("wikipedia_checked_at timestamptz", "wikipedia_failure_count integer not null default 0",
+                   "wikipedia_next_attempt_at timestamptz"):
+        assert f"add column if not exists {column}" in sql
+    assert "revoke all on table integration.musicbrainz_series_wikipedia from public" in sql
+    assert "grant select on table integration.musicbrainz_series_wikipedia to album_haven_readonly" in sql
+    for role in ("album_haven_app", "album_haven_migrator"):
+        assert f"grant select, insert, update, delete on table integration.musicbrainz_series_wikipedia to {role}" in sql
+    assert "drop " not in sql and "delete from" not in sql and "update integration" not in sql
 
 
 # Decision D5 (approved 2026-12-04): a migration that adds a jsonb column, or writes into

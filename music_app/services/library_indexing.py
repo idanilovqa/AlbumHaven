@@ -24,14 +24,18 @@ from music_app.services.library_roots import library_category_slug, root_definit
 from music_app.services.storage_devices import physical_disk_key
 from music_app.services.metadata import (
     entry_awaits_cue_album_tags,
+    external_sheet_playing,
     file_metadata_schema_is_current,
     read_metadata_for_file,
     schema_upgrade_requires_file_read,
+    sheet_image,
     stored_upgrade_changed_tags,
     upgrade_stored_file_entry,
     with_cue_album_fields,
 )
-from music_app.services.cue_program import CueProgram, decode_cue_text, parse_cue_program, resolve_cue_timeline
+from music_app.services.cue_program import (
+    CueProgram, bind_cue_program, decode_cue_text, parse_cue_program, resolve_cue_timeline,
+)
 
 
 _REMOTE_COVER_KEYS = (
@@ -96,6 +100,9 @@ def _cue_media_paths(
             continue
         if resolved not in media_paths:
             media_paths.append(resolved)
+    if not media_paths and (image := sheet_image(source_directory, program.files, supported_extensions)):
+        # A CUE sheet always wins: the folder's one image plays it, whatever its FILE line names.
+        return (image.resolve(strict=False),), bind_cue_program(program, image.name)
     return tuple(media_paths), replace(program, problems=tuple(dict.fromkeys(problems)))
 
 
@@ -140,7 +147,9 @@ def discover_cue_sources(
             sources.append(("external", relative_path.as_posix(), source_bytes, oversized))
         entry = metadata.get(str(path)) or metadata.get(str(resolved_path)) or {}
         embedded = entry.get("embedded_cue") if isinstance(entry, Mapping) else None
-        if isinstance(embedded, str) and embedded.strip():
+        # One image, one track set: an external sheet that plays the image wins over the cuesheet in its tags
+        # (``external_sheet_playing``), whichever paths this pass reads.
+        if isinstance(embedded, str) and embedded.strip() and external_sheet_playing(resolved_path) is None:
             source_bytes = embedded.encode("utf-8")
             sources.append((
                 "embedded", f"{relative_path.as_posix()}#embedded-cue", source_bytes,

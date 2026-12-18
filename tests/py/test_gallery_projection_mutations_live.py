@@ -917,6 +917,87 @@ def test_first_anchored_request_after_republish_ignores_stale_statistics(gallery
         assert buffers < 1000, f"a membership read read {buffers} buffers: {json.dumps(plan)[:400]}"
 
 
+def test_an_out_of_date_gallery_is_republished_once_and_a_current_one_is_left_alone(gallery_inventory):
+    """Live tree update: after a MusicBrainz pass the worker republishes a gallery
+    whose sources changed (as a split label does, 0258); a current gallery is neither rebuilt
+    nor reported. The lagging header catches up by key or in the background catch-up, whose
+    batches open pages pick up through the inventory revision."""
+    fixture = gallery_inventory
+    before = gallery.gallery_publication_revision()
+    assert not gallery.refresh_gallery_projection_if_out_of_date(fixture.config, connect=isolatedPostgres._connect)
+    assert gallery.gallery_publication_revision() == before
+
+    with isolatedPostgres._connect(fixture.setup_url) as writer:
+        assert writer.execute(MUTATIONS[0][1]).rowcount > 0
+    assert gallery.refresh_gallery_projection_if_out_of_date(fixture.config, connect=isolatedPostgres._connect)
+
+    def ready():
+        with isolatedPostgres._connect(fixture.runtime_url) as connection:
+            return gallery._ready_header(connection, gallery.gallery_projection_context(connection),
+                                         fixture.view_state) is not None
+
+    deadline = monotonic() + 30
+    while not ready() and monotonic() < deadline:
+        sleep(0.05)
+    assert ready(), "the out-of-date gallery was republished"
+
+    published = gallery.gallery_publication_revision()
+    assert not gallery.refresh_gallery_projection_if_out_of_date(fixture.config, connect=isolatedPostgres._connect)
+    sleep(0.2)
+    assert gallery.gallery_publication_revision() == published
+
+
+def _bump_builder(monkeypatch, *, servable_previous):
+    previous = gallery.BUILDER_VERSION
+    monkeypatch.setattr(gallery, "BUILDER_VERSION", f"{previous}-next")
+    monkeypatch.setattr(gallery, "SERVABLE_PREVIOUS_BUILDER_VERSIONS", (previous,) if servable_previous else ())
+    refreshes = []
+    monkeypatch.setattr(gallery, "_schedule_gallery_projection_refresh",
+                        lambda *args, **kwargs: refreshes.append(kwargs))
+    return refreshes
+
+
+def test_builder_bump_keeps_serving_the_previous_gallery_until_the_new_one_is_published(
+    gallery_inventory, monkeypatch,
+):
+    """A builder bump never answers 503 while
+    the new builder's first snapshot is prepared; the scope swaps when it is published."""
+    fixture = gallery_inventory
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    paged = {"gallery_page_size": "8"}
+    before = repository.build_root_startup_preview_payload(query_params=paged)
+    refreshes = _bump_builder(monkeypatch, servable_previous=True)
+
+    during = repository.build_root_startup_preview_payload(query_params=paged)
+    sidebar = repository.build_projected_root_sidebar_payload(query_params={})
+
+    assert during["gallery_page"]["projection_stale"] is True
+    assert during["gallery_page"]["revision"] == before["gallery_page"]["revision"]
+    assert [album["key"] for group in during["artist_groups"] for album in group["albums"]] == [
+        album["key"] for group in before["artist_groups"] for album in group["albums"]]
+    assert sidebar["artists_sidebar"] == before["artists_sidebar"]
+    # The scope's owners (startup, scans, the watcher, tag saves) build the new builder's scope (6.5).
+    assert refreshes == [], "a stale read never schedules a preparation"
+
+    assert gallery.ensure_gallery_projection_ready(fixture.config, connect=isolatedPostgres._connect)["built"] > 0
+    after = repository.build_root_startup_preview_payload(query_params=paged)
+    assert after["gallery_page"].get("projection_stale") is not True
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert gallery._ready_header(connection, fixture.context, fixture.view_state) is not None
+
+
+def test_builder_bump_without_a_servable_previous_gallery_is_pending_as_before(gallery_inventory, monkeypatch):
+    fixture = gallery_inventory
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    refreshes = _bump_builder(monkeypatch, servable_previous=False)
+
+    with pytest.raises(browse.GalleryProjectionPending):
+        repository.build_root_startup_preview_payload(query_params={"gallery_page_size": "8"})
+    with pytest.raises(browse.GalleryProjectionPending):
+        repository.build_projected_root_sidebar_payload(query_params={})
+    assert refreshes == []
+
+
 def test_a_cover_look_up_save_journals_one_album_and_its_owner_drains_it_alone(gallery_inventory, monkeypatch):
     """6.5 (option a), on real Postgres: a Cover Look Up save journals exactly its album; the owner it queues
     after the commit drains that album alone (affected set 1), with no browse request and no whole-scope

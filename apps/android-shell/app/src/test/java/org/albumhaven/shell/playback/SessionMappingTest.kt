@@ -17,6 +17,24 @@ class SessionMappingTest {
     private fun snapshot(state: NativePlaybackState, index: Int? = 1, revision: Long = 4, positionMs: Long = 2_500) =
         NativePlaybackSnapshot(TEST_CLIENT_ID, state, revision, index, positionMs, 120_000, items = items)
 
+    /**
+     * The notification and the lock screen name the artist as the web's card does; the tag stays the
+     * identity that claims and listens report.
+     */
+    @Test
+    fun theCardLineNamesTheShownArtistWhileClaimsAndListensKeepTheTag() {
+        val shown = items[1].copy(displayArtist = "Quillmere Duo")
+        val view = SessionMapping.view(snapshot(NativePlaybackState.PLAYING).copy(items = listOf(items[0], shown, items[2])), origin)
+        assertEquals("Quillmere Duo · Playback Ownership", view.items[1].artist)
+        assertEquals("Android Acceptance · Playback Ownership", view.items[0].artist)
+        assertEquals("Android Acceptance", shown.claimTrack().artist)
+        assertEquals("Android Acceptance", shown.listenTrack().artist)
+
+        val restored = RestorableItem("Signal B", "Android Acceptance", "Playback Ownership", null, 120_000, "2", "lk-b", 0, "rt1.b", displayArtist = "Quillmere Duo")
+        val queue = RestorableQueue(origin, TEST_CLIENT_ID, 4, 0, 0, listOf(restored))
+        assertEquals("Quillmere Duo · Playback Ownership", SessionMapping.restoredView(queue).items[0].artist)
+    }
+
     @Test
     fun nativeStatesMapToMedia3StatesAndPlayWhenReady() {
         val expected = mapOf(

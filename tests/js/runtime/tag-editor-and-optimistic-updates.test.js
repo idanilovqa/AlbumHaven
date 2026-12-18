@@ -261,6 +261,7 @@ test('pathless CUE metadata applies through database corrections instead of medi
 });
 const albumUiComponentSources = [
   'gallery-main-components.js',
+  'gallery-card-component.js',
   'alert-components.js',
   'album-artbox.js',
   'album-details-components.js',
@@ -544,6 +545,18 @@ test("buildPlayerTrackPayload carries the server's track reference into trackId,
   assert.equal('trackId' in context.buildPlayerTrackPayload({ path: 'C:/Music/One.flac' }), false);
 });
 
+test('a track with its own artist on a Various Artists album plays under its own artist', () => {
+  // "Various Artists" is shown on the album, never scrobbled for a track that has an artist.
+  const context = loadHelper([]);
+  const album = { name: 'Fixture Sampler', album_artist: 'Various Artists' };
+
+  const own = context.buildPlayerTrackPayload({ path: 'C:/Music/One.flac', title: 'One', artist: 'Fixture Band',
+    album_artist: 'Various Artists' }, album);
+
+  assert.equal(own.artist, 'Fixture Band');
+  assert.equal(own.albumArtist, 'Various Artists');
+});
+
 test('buildPlayerTrackPayload carries numeric duration_seconds into durationSeconds', () => {
   const context = loadHelper([]);
 
@@ -608,6 +621,178 @@ test('track modal play button exposes numeric duration seconds', () => {
   ]);
 
   assert.match(markup, /data-track-duration-seconds="180"/);
+});
+
+test('track modal hands each track row provider sub-section to the track table, never a tag', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const tracks = [8, 9].map((number) => ({
+    path: `C:/Music/${number}.flac`, title: `Track ${number}`, track_number: number, disc_number: 1,
+    duration_seconds: 180, section: 'From a tag',
+  }));
+  context.buildTrackListHtml(tracks, {
+    track_rows: [
+      { path: tracks[0].path, track_number: 8 },
+      { path: tracks[1].path, track_number: 9, section: 'Where Pale Lanterns Sleep' },
+    ],
+    // The album-level list no server sends is not read (one sub-section look).
+    track_sections: [{ first_track_path: tracks[0].path, title: 'Not a heading' }],
+  });
+
+  assert.deepEqual([...tableConfig.groups[0].tracks].map((track) => track.section), ['', 'Where Pale Lanterns Sleep']);
+  assert.ok([...tableConfig.groups[0].tracks].every((track) => !('sectionTitle' in track)));
+});
+
+test('Album Details lists LOCAL EXTRAS once, after the album\'s own songs, whatever their disc and number', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const track = (folder, number, disc) => ({ path: `C:/Music/${folder}/${number}.flac`, title: `${folder} ${number}`,
+    track_number: number, disc_number: disc, duration_seconds: 180 });
+  // The extras folder is tagged CD 1 and CD 3; the album itself is CD 1 and CD 2.
+  const tracks = [track('own', 1, 1), track('extra', 1, 1), track('own', 2, 1), track('extra', 2, 3),
+    track('own', 1, 2)];
+  const extra = (item) => ({ path: item.path, track_number: item.track_number, section: 'LOCAL EXTRAS', local_extra: true });
+  context.buildTrackListHtml(tracks, { track_rows: [extra(tracks[1]), extra(tracks[3])] });
+
+  const shown = [...tableConfig.groups].map((group) => [...group.tracks].map((item) => `${item.title}|${item.section}`));
+  assert.deepEqual(shown, [['own 1|', 'own 2|'], ['own 1|', 'extra 1|LOCAL EXTRAS', 'extra 2|LOCAL EXTRAS']]);
+  assert.equal(tableConfig.multiDisc, true);
+});
+
+test('Album Details shows a set found on another edition as that disc, in disc order, without the edition', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const track = (folder, number, disc) => ({ path: `C:/Music/${folder}/${number}.flac`, title: `${folder} ${number}`,
+    track_number: number, disc_number: disc, duration_seconds: 180 });
+  // One folder of the album's own songs, one of live songs that are disc 2 of another edition; none tagged a disc.
+  const tracks = [track('own', 1), track('live', 1), track('own', 2), track('live', 2), track('odd', 1)];
+  const live = (item) => ({ path: item.path, edition_disc: { number: 2, title: 'Live at the Harbour' } });
+  context.buildTrackListHtml(tracks, { track_rows: [live(tracks[1]), live(tracks[3]),
+    { path: tracks[4].path, section: 'LOCAL EXTRAS', local_extra: true }] });
+
+  const shown = [...tableConfig.groups].map((group) => [group.discLabel, [...group.tracks].map((item) => item.title)]);
+  assert.deepEqual(shown, [['', ['own 1', 'own 2']], ['CD 2 • Live at the Harbour', ['live 1', 'live 2', 'odd 1']]]);
+  assert.equal(tableConfig.multiDisc, true);
+});
+
+test('Album Details names each CD of the matched release, the first included, and splits a flat folder by it', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const track = (number, disc = null) => ({ path: `C:/Music/vela/${disc || 0}-${number}.flac`, title: `song ${number}`,
+    track_number: number, disc_number: disc, duration_seconds: 180 });
+  const named = (item, releaseDisc, name) => ({ path: item.path, release_disc: releaseDisc, disc_name: name });
+  // One untagged folder: songs 1-3 are the release's CD "Verse", 4-5 its CD "Chorus".
+  const flat = [1, 2, 3, 4, 5].map((number) => track(number));
+  context.buildTrackListHtml(flat, { track_rows: flat.map((item, index) => (
+    index < 3 ? named(item, 1, 'Verse') : named(item, 2, 'Chorus'))) });
+  let shown = [...tableConfig.groups].map((group) => [group.discLabel, group.tracks.length]);
+  assert.deepEqual(shown, [['CD 1 • Verse', 3], ['CD 2 • Chorus', 2]]);
+  assert.equal(tableConfig.multiDisc, true);
+
+  // Tagged CDs keep their own tracks and take the release's names.
+  const tagged = [track(1, 1), track(2, 1), track(1, 2)];
+  context.buildTrackListHtml(tagged, { track_rows: [named(tagged[0], 1, 'Verse'), named(tagged[1], 1, 'Verse'),
+    named(tagged[2], 2, 'Chorus')] });
+  shown = [...tableConfig.groups].map((group) => [group.discLabel, group.tracks.length]);
+  assert.deepEqual(shown, [['CD 1 • Verse', 2], ['CD 2 • Chorus', 1]]);
+
+  // A song set placed apart still closes the last CD under LOCAL EXTRAS.
+  const extra = track(6);
+  context.buildTrackListHtml([...flat, extra], { track_rows: [...flat.map((item, index) => (
+    index < 3 ? named(item, 1, 'Verse') : named(item, 2, 'Chorus'))),
+  { path: extra.path, section: 'LOCAL EXTRAS', local_extra: true }] });
+  shown = [...tableConfig.groups].map((group) => [group.discLabel, group.tracks.length]);
+  assert.deepEqual(shown, [['CD 1 • Verse', 3], ['CD 2 • Chorus', 3]]);
+
+  // The negative: rows without CD names keep the plain table.
+  context.buildTrackListHtml(flat, { track_rows: [] });
+  assert.deepEqual([...tableConfig.groups].map((group) => group.discLabel), ['']);
+});
+
+test('Album Details lists each set of another release under its own heading, then LOCAL EXTRAS, after the album', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const track = (folder, number) => ({ path: `C:/Music/${folder}/${number}.flac`, title: `${folder} ${number}`,
+    track_number: number, disc_number: 1, duration_seconds: 180 });
+  // Between releases the first song's place decides: the single's song 1 comes before the EP's songs 2 and 3.
+  const tracks = [track('own', 1), track('odd', 1), track('single', 1), track('own', 2), track('ep', 2),
+    track('ep', 3)];
+  const release = (item, section) => ({ path: item.path, section, release_set: true });
+  context.buildTrackListHtml(tracks, { track_rows: [
+    { path: tracks[1].path, section: 'LOCAL EXTRAS', local_extra: true },
+    release(tracks[2], 'Breathe • Single'), release(tracks[4], 'Harbour Nights • EP'),
+    release(tracks[5], 'Harbour Nights • EP')] });
+
+  assert.deepEqual([...tableConfig.groups[0].tracks].map((item) => `${item.title}|${item.section}`), [
+    'own 1|', 'own 2|', 'single 1|Breathe • Single', 'ep 2|Harbour Nights • EP', 'ep 3|Harbour Nights • EP',
+    'odd 1|LOCAL EXTRAS']);
+});
+
+test('track modal hands a track row Latin form to the track table only beside the title it was made for', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const tracks = [['夜明け', null], ['焦燥', 'A corrected title'], ['Kiss', null]].map(([title, display], index) => ({
+    path: `C:/Music/${index}.flac`, title, display_title: display, track_number: index + 1, disc_number: 1,
+    duration_seconds: 180,
+  }));
+  context.buildTrackListHtml(tracks, {
+    track_rows: [
+      { path: tracks[0].path, track_number: 1, title: '夜明け', title_transliteration: 'Yoake' },
+      { path: tracks[1].path, track_number: 2, title: '焦燥', title_transliteration: 'Shousou' },
+      { path: tracks[2].path, track_number: 3, title: 'Kiss' },
+    ],
+  });
+
+  assert.deepEqual([...tableConfig.groups[0].tracks].map((track) => [track.title, track.titleTransliteration]),
+    [['夜明け', 'Yoake'], ['A corrected title', ''], ['Kiss', '']]);
 });
 
 test('track modal playback refresh preserves generic Play track and Pause track accessible names', () => {
@@ -3880,6 +4065,57 @@ test('manual tag edit does not restore its previous snapshot after navigation du
   );
 });
 
+// Files that left the album are skipped; the rest is saved, in amber.
+test('a save that skipped files that left the album says so in amber with the saved count', () => {
+  const context = loadHelper([], {});
+  assert.equal(context.buildMovedFilesAlertMessage(3, ['02 - Moved.mp3']),
+    'Saved 3 files. These files are no longer in this album and were not changed: 02 - Moved.mp3. Reopen the album to edit them.');
+  assert.equal(context.buildMovedFilesAlertMessage(1, ['b.mp3', 'a.mp3']),
+    'Saved 1 file. These files are no longer in this album and were not changed: a.mp3, b.mp3. Reopen the album to edit them.');
+  const alert = { completionMessage: 'Saved changes to 4 tracks in “Album”.' };
+  assert.deepEqual({ ...context.buildTagEditCompletionAlert(alert, { warnings: [] }) },
+    { message: 'Saved changes to 4 tracks in “Album”.', severity: 'success', title: 'Tags updated' });
+  alert.movedMessage = context.buildMovedFilesAlertMessage(3, ['02 - Moved.mp3']);
+  const moved = context.buildTagEditCompletionAlert(alert, { warnings: [] });
+  assert.equal(moved.message, alert.movedMessage, 'the amber message replaces the plain completion');
+  assert.equal(moved.severity, 'warning');
+});
+
+test('a save whose every file left the album shows the server\'s reason', async () => {
+  const trackPath = 'C:\\Music\\Artist\\Album\\02 - Moved.flac';
+  const album = { key: 'artist::album', name: 'Album', album_artist: 'Artist',
+    tracks: [{ path: trackPath, album: 'Album' }] };
+  const error = 'These files are no longer in this album, so nothing was changed: 02 - Moved.flac. Reopen the album to edit them.';
+  const alerts = [];
+  const closedModal = { hidden: true };
+  const context = loadHelper([album], {
+    document: { body: { classList: { add() {}, remove() {} } }, getElementById() { return closedModal; } },
+    getTagEditConfirmElements() { return { overlay: closedModal }; },
+    getTagEditorElements() { return { overlay: closedModal }; },
+    buildChangedTagEditorUpdates() { return { [trackPath]: { album: 'Renamed' } }; },
+    buildOptimisticUpdatedAlbumsFromEdits() { return [{ ...album, name: 'Renamed' }]; },
+    deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+    applyUpdatedAlbumsToCurrentView() { return []; },
+    updateOpenTrackModalAfterTagEdit() {},
+    renderView() {},
+    showRepairAlert(...args) { alerts.push(args); },
+    claimTagEditViewMutation() { return { id: 'moved-claim' }; },
+    releaseFailedTagEditViewMutation() {},
+    restoreTagEditorDraftAfterFailedSave() {},
+    async fetch() {
+      return { ok: false, status: 409,
+        async json() { return { ok: false, error_code: 'tag_edit_files_moved', error }; } };
+    },
+  });
+  context.state.ui = { viewStateRevision: 5 };
+  context.state.tagEditor = { album, tracks: album.tracks, values: {} };
+
+  await context.confirmManualTagEdit();
+
+  assert.equal(alerts.at(-1)[0], error);
+  assert.equal(alerts.at(-1)[1], 'error');
+});
+
 test('a refused save re-reads the Gallery so an album an optimistic merge absorbed comes back', async () => {
   // Owner (2026-11-18): a refused Ремиксы2 → Ремиксы merge left one Ремиксы2 card and lost Ремиксы; the Gallery must
   // show both again at once, without a page reload.
@@ -6756,21 +6992,6 @@ test('details rule snapshot covers empty-shell opening until current rules arriv
   assert.deepEqual(Array.from(context.getAlbumReleaseSet(album).releases, item => item.key), [original.key, edition.key]);
 });
 
-test('Album Details names a tracklist section from album.track_sections on its first track (MusicBrainz contract)', () => {
-  // Contract with MusicBrainz Delivery 3: album.track_sections = [{ first_track_path, title }].
-  const { context } = createTrackModalCoverContext();
-  const track = (number, title) => ({ path: `C:/Music/Wallet Box/CD6/${number}.flac`, title, disc_number: 6, track_number: number });
-  const markup = context.buildTrackListHtml([track(1, 'Introducción'), track(2, 'Tema'), track(11, 'Libertango')], {
-    track_sections: [
-      { first_track_path: 'C:/Music/Wallet Box/CD6/1.flac', title: 'Suite Punta Del Este' },
-      { first_track_path: '', title: 'Ignored without a first track' },
-    ],
-  });
-  assert.equal((markup.match(/album-track-table__section-title">Suite Punta Del Este</g) || []).length, 1);
-  assert.ok(markup.indexOf('Suite Punta Del Este') < markup.indexOf('Introducción'), 'the name sits above its first track');
-  assert.doesNotMatch(markup, /Ignored without a first track/);
-});
-
 require('node:test')('same-name albums are versions only when the server found shared tracks (Helloween 1985 vs 2021)', () => {
   const candidates = [
     { key: 'helloween::1985', name: 'Helloween', album_artist: 'Helloween', year: 1985, shares_tracks: true },
@@ -6844,6 +7065,38 @@ test('Album Details matches a numbered second disc rating by its disc tag (All t
     Array.from(renderedConfig.groups, (group) => [group.discLabel, group.discRating]),
     [['CD 1', null], ['CD 2', 8]],
   );
+});
+
+// MusicBrainz Delivery 2: the matched release decides where the main
+// album ends; without that decision the local guess stays.
+const MAIN_THEN_UNNAMED_BONUS = [
+  { path: 'C:\Music\A\CD1\01.mp3', disc_number: 1, disc_number_raw: '1', track_number: 1, duration_seconds: 100 },
+  { path: 'C:\Music\A\CD2\01.mp3', disc_number: 2, disc_number_raw: '2', track_number: 1, duration_seconds: 60 },
+  { path: 'C:\Music\A\CD3\01.mp3', disc_number: 3, disc_number_raw: '3', track_number: 1, duration_seconds: 30 },
+];
+
+test('Album Details ends the main album after the disc MusicBrainz names', () => {
+  const context = loadHelper([]);
+  const grouped = context.groupAlbumTracks(MAIN_THEN_UNNAMED_BONUS, {
+    musicbrainz_release: { last_main_disc_number: 2 },
+  });
+  assert.deepEqual(Array.from(grouped.groups, (group) => group.isBonus), [false, false, true]);
+});
+
+test('Album Details keeps the local guess without a MusicBrainz main-album end', () => {
+  const context = loadHelper([]);
+  for (const album of [null, {}, { musicbrainz_release: { last_main_disc_number: null } }]) {
+    const grouped = context.groupAlbumTracks(MAIN_THEN_UNNAMED_BONUS, album);
+    assert.deepEqual(Array.from(grouped.groups, (group) => group.isBonus), [false, false, false]);
+  }
+});
+
+test('A named Bonus disc MusicBrainz counts as main album stays main', () => {
+  const context = loadHelper([]);
+  const tracks = MAIN_THEN_UNNAMED_BONUS.slice(0, 2).map((track, index) => (
+    index === 1 ? { ...track, disc_subtitle: 'Bonus' } : track));
+  const grouped = context.groupAlbumTracks(tracks, { musicbrainz_release: { last_main_disc_number: 2 } });
+  assert.deepEqual(Array.from(grouped.groups, (group) => group.isBonus), [false, false]);
 });
 
 // Request-capture contract (tests/ci/bounded-interactions.json): confirming a missing album's

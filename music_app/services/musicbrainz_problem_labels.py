@@ -1,0 +1,260 @@
+"""The library owner's MusicBrainz album labels in Problematic Files, stored in the persisted index (migration 0393).
+
+"MusicBrainz has no info" (an automatic album flag), "MBID: Extra local tracks" (a leftover song set MusicBrainz
+has on no release) and "Data Correction Needed" (an album in the stored "needed" correction group) are read here
+for the albums one index batch evaluates, and written into their items: a page reads them with its items and
+adds no statement. A flagged album with no other problem is listed by its labels alone. 0393's triggers mark an
+album whenever one of these inputs changes. Only the library owner sees them: ``owner_view`` takes them out of
+an item for anyone else, and ``PAGE_OWNER_FILTER`` keeps the label-only items off their pages.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+
+from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
+from music_app.services.musicbrainz_client import artist_url
+from music_app.services.musicbrainz_corrections import DATA_CORRECTION_LABEL
+from music_app.services.musicbrainz_corrections_postgres import NEEDED_SECTION
+from music_app.services.musicbrainz_enrichment_postgres import MUSICBRAINZ_HAS_NO_INFO_LABEL
+
+# MusicBrainz's own gap, not the local copy's: its decided release lacks track lengths.
+REMOTE_INFO_LABEL = "MBID: Remote info update needed"
+# The release matcher keeps the best-fit release, but the files both lack some of its tracks and hold others.
+NO_MATCHING_EDITION_LABEL = "MBID: No matching edition"
+# The release matcher decided an edition the files hold only part of, in order (a partial copy).
+PARTIAL_ALBUM_LABEL = "MBID: Local album holds fewer tracks than every MusicBrainz edition"
+LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
+                    NO_MATCHING_EDITION_LABEL, PARTIAL_ALBUM_LABEL})
+ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
+ALBUM_ENTITY_KIND = "musicbrainz_album"
+_LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths")
+_CORRECTION_FIELDS = ("correction_count", "auto_count", "review_count", "review_whole")
+
+# A flagged album's release tracks without a length (its compared disc, or every disc), each with the local track
+# at its place: a stored pairing's, or the file at an unconfirmed place (an unpaired release position that names
+# one), else the same disc and number. Read by key (the decision's and the release's
+# primary keys, the album's tracks); only for an album with the flag.
+_REMOTE_LENGTH_ROWS_SQL = """
+      select count(*)::integer as total,
+             coalesce(jsonb_agg(jsonb_build_object(
+               'disc_number', remote.disc, 'track_number', remote.position,
+               'title_here', local_track.title, 'length_here', local_track.duration_seconds,
+               'title_musicbrainz', remote.title) order by remote.disc, remote.position)
+               filter (where remote.missing), '[]'::jsonb) as rows
+      from library.local_album_musicbrainz_releases decisions
+      join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
+      cross join lateral (
+        select (media.medium ->> 'position')::integer as disc, (tracks.track ->> 'position')::integer as position,
+               tracks.track ->> 'title' as title,
+               coalesce((tracks.track ->> 'length')::numeric, 0) <= 0 as missing
+        from jsonb_array_elements(releases.media) media(medium)
+        cross join lateral jsonb_array_elements(coalesce(media.medium -> 'tracks', '[]'::jsonb)) tracks(track)
+        where decisions.disc_position is null or (media.medium ->> 'position')::integer = decisions.disc_position
+      ) remote
+      left join lateral (
+        select tracks.title, tracks.duration_seconds from library.local_tracks tracks
+        where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+          and (
+            exists (select 1 from jsonb_array_elements(decisions.track_pairing || decisions.unpaired_release_positions)
+                      pairs(pair)
+                    where (pairs.pair ->> 'release_disc')::integer = remote.disc
+                      and (pairs.pair ->> 'release_position')::integer = remote.position
+                      and (pairs.pair ->> 'disc_number')::integer = coalesce(nullif(tracks.disc_number, 0), 1)
+                      and (pairs.pair ->> 'track_number')::integer = tracks.track_number)
+            or (jsonb_array_length(decisions.track_pairing) = 0
+                and tracks.track_number = remote.position
+                and (decisions.disc_position is not null or coalesce(nullif(tracks.disc_number, 0), 1) = remote.disc)))
+        order by tracks.id limit 1
+      ) local_track on true
+      where decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
+        and decisions.state = 'release'
+        and exists (select 1 from library.musicbrainz_contribution_flags flags
+                    where flags.library_id = albums.library_id and flags.album_key = albums.album_key
+                      and flags.target_kind = 'album' and flags.source = 'automatic'
+                      and flags.reason = 'musicbrainz_track_length_missing')
+"""
+
+# The automatic album flags a label lists: "has no info", "no matching edition", and "remote info update needed"
+# for every other reason (MusicBrainz's own data needs the update: missing track lengths, and the Edits Queue's
+# credit naming one artist twice or suite parts numbered in another style).
+_LABEL_REASONS = ", ".join(f"'{reason}'" for reason in (
+    "missing_from_musicbrainz", "musicbrainz_no_matching_edition", "musicbrainz_incomplete",
+    "musicbrainz_track_length_missing", "credit_repeats_artist", "part_number_style"))
+
+# An album's labels, each read by key (0191's flag index, 0288's and 0196's primary keys).
+_ALBUM_LABELS_ROW_SQL = f"""
+    select albums.id as album_id, albums.album_key, albums.title as album_title, albums.release_year as year,
+           albums.cover_path, artists.id as local_artist_id, artists.name as artist_name,
+           exists (select 1 from library.local_tracks tracks
+                   where tracks.library_id = albums.library_id and tracks.album_id = albums.id) as has_tracks,
+           array(
+             select found.label from (
+               select case flags.reason when 'missing_from_musicbrainz' then %(no_info)s::text
+                        when 'musicbrainz_no_matching_edition' then %(edition)s::text
+                        when 'musicbrainz_incomplete' then %(partial)s::text
+                        else %(remote)s::text end as label,
+                      case flags.reason when 'missing_from_musicbrainz' then 0
+                        when 'musicbrainz_no_matching_edition' then 1
+                        when 'musicbrainz_incomplete' then 1 else 2 end as position
+               from library.musicbrainz_contribution_flags flags
+               where flags.library_id = albums.library_id and flags.album_key = albums.album_key
+                 and flags.target_kind = 'album' and flags.source = 'automatic'
+                 and flags.reason in ({_LABEL_REASONS})
+               union
+               select %(extra)s::text, 1
+               from library.local_album_musicbrainz_leftovers leftovers
+               where leftovers.library_id = albums.library_id and leftovers.album_key = albums.album_key
+                 and leftovers.outcome = 'none'
+             ) found order by found.position) as labels,
+           exists (select 1 from library.local_album_musicbrainz_correction_groups groups
+                   where groups.library_id = albums.library_id and groups.album_key = albums.album_key
+                     and groups.section = '{NEEDED_SECTION}') as needs_correction,
+           stored.correction_count, stored.auto_count, stored.review_count, stored.review_whole,
+           remote_lengths.rows as remote_length_rows, remote_lengths.total as remote_length_total
+    from library.local_albums albums
+    left join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
+    left join library.local_album_musicbrainz_corrections stored
+      on stored.library_id = albums.library_id and stored.album_key = albums.album_key
+    left join lateral ({_REMOTE_LENGTH_ROWS_SQL}) remote_lengths on true
+"""
+# For the index backfill (once, with its progress): the albums listed by a label alone.
+LABELLED_ALBUM_IDS_SQL = f"""
+    select albums.id as album_id
+    from library.local_albums albums
+    where albums.library_id = %(library_id)s and (
+      exists (select 1 from library.musicbrainz_contribution_flags flags
+              where flags.library_id = albums.library_id and flags.album_key = albums.album_key
+                and flags.target_kind = 'album' and flags.source = 'automatic'
+                and flags.reason in ({_LABEL_REASONS}))
+      or exists (select 1 from library.local_album_musicbrainz_leftovers leftovers
+                 where leftovers.library_id = albums.library_id and leftovers.album_key = albums.album_key
+                   and leftovers.outcome = 'none'))
+"""
+# The library owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
+# the stored totals, one row per group (0260).
+CORRECTION_ALBUM_COUNT_SQL = f"""(
+    select coalesce(sum(counts.album_count), 0)::integer from library.musicbrainz_correction_group_counts counts
+    where counts.library_id = ({{library}}) and counts.section = '{NEEDED_SECTION}')"""
+# Only the library owner's pages list the items a label alone lists.
+PAGE_OWNER_FILTER = f"""
+          and (%(musicbrainz_owner)s or items.item ->> 'entity_kind' is distinct from '{ALBUM_ENTITY_KIND}')"""
+
+
+# The parameters ``album_labels_column`` reads with.
+LABEL_PARAMETERS = {"no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL,
+                    "remote": REMOTE_INFO_LABEL, "edition": NO_MATCHING_EDITION_LABEL, "partial": PARTIAL_ALBUM_LABEL}
+
+
+def album_labels_column(*, library_id: str, album_id: str) -> str:
+    """A column of an index batch's own statement: the album's labels as one JSON object, null when it has none.
+    The batch adds no statement for them (the bounded maintenance contract)."""
+    return f"""(
+      select to_jsonb(labelled) from ({_ALBUM_LABELS_ROW_SQL}
+        where albums.library_id = {library_id} and albums.id = {album_id}) labelled
+      where cardinality(labelled.labels) > 0 or labelled.needs_correction)"""
+
+
+def labels_by_album(rows: Iterable[Mapping[str, object]], column: str = "musicbrainz_labels",
+                    ) -> dict[int, dict[str, object]]:
+    """The labelled albums of a batch's rows (``album_labels_column``), by album id."""
+    return {int(labels["album_id"]): dict(labels) for row in rows if isinstance(labels := row.get(column), Mapping)}
+
+
+def correction_payload(album: Mapping[str, object]) -> dict[str, object]:
+    """The correction a listed album carries: its key and counts (its rows come with the album's detail)."""
+    return {"album_key": str(album["album_key"]),
+            **{field: album.get(field) for field in _CORRECTION_FIELDS if field in album}}
+
+
+def label_item(item: dict[str, object], album: Mapping[str, object]) -> dict[str, object]:
+    """An album's item with its labels: the flags after its own problems, then a needed correction."""
+    reasons = list(item.get("problem_reasons") or [])
+    added = [*(album.get("labels") or ()), *((DATA_CORRECTION_LABEL,) if album.get("needs_correction") else ())]
+    labelled = {**item, "problem_reasons": [*reasons, *(label for label in added if label not in reasons)]}
+    if album.get("labels"):
+        labelled["musicbrainz_album_key"] = str(album["album_key"])
+    if remote := remote_lengths(album):
+        labelled["musicbrainz_remote_lengths"] = remote
+    if album.get("needs_correction"):
+        labelled["musicbrainz_correction"] = correction_payload(album)
+    return labelled
+
+
+def remote_lengths(album: Mapping[str, object]) -> dict[str, object] | None:
+    """The release's tracks without a length, of how many; none when the label has only other reasons."""
+    rows = list(album.get("remote_length_rows") or [])
+    if REMOTE_INFO_LABEL not in (album.get("labels") or ()) or not rows:
+        return None
+    return {"field": "track length", "missing": len(rows), "total": album.get("remote_length_total") or 0,
+            "rows": rows}
+
+
+def album_item(album: Mapping[str, object]) -> dict[str, object]:
+    """An album listed by its flags alone, as a summary row; its detail is the row itself."""
+    album_key = str(album["album_key"])
+    remote = remote_lengths(album)
+    return {
+        **({"musicbrainz_remote_lengths": remote} if remote else {}),
+        "key": f"{ALBUM_ITEM_KEY_PREFIX}{album_key}",
+        "entity_kind": ALBUM_ENTITY_KIND,
+        "musicbrainz_album_key": album_key,
+        "local_artist_id": album.get("local_artist_id"),
+        "name": str(album.get("album_title") or "").strip() or "Unknown Album",
+        "album_artist": str(album.get("artist_name") or "").strip() or "Unknown Artist",
+        "year": album.get("year"),
+        "cover_path": album.get("cover_path") or None,
+        "problem_reasons": list(album.get("labels") or [MUSICBRAINZ_HAS_NO_INFO_LABEL]),
+        "detail_loaded": False,
+        **({"musicbrainz_artist_undecided": artist_undecided(album_key, album)} if album.get("artist_undecided") else {}),
+    }
+
+
+def artist_undecided(album_key: str, album: Mapping[str, object]) -> dict[str, object]:
+    """"MusicBrainz: artist undecided": the album's candidate artists, the favoured one first."""
+    evidence = album["artist_undecided"]
+    return {
+        "album_key": album_key,
+        "artist_name": str(album.get("artist_name") or "").strip() or "Unknown Artist",
+        "track_count": evidence.get("track_count"),
+        "candidates": [{**candidate, "musicbrainz_url": artist_url(candidate.get("artist_mbid"))}
+                       for candidate in evidence.get("candidates") or []],
+    }
+
+
+def labelled_items(items: list[tuple[int | None, dict[str, object]]], albums: Mapping[int, Mapping[str, object]],
+                   ) -> list[tuple[int, dict[str, object]]]:
+    """``items`` (album id, item) with their albums' labels, and an item of its own for each flagged album
+    with tracks that has none."""
+    listed = set()
+    result = []
+    for album_id, item in items:
+        album = albums.get(album_id) if album_id is not None and item.get("entity_kind") is None else None
+        if album is not None:
+            listed.add(album_id)
+            item = label_item(item, album)
+        result.append((album_id, item))
+    result.extend((album_id, album_item(album)) for album_id, album in albums.items()
+                  if album_id not in listed and album.get("labels") and album.get("has_tracks"))
+    return result
+
+
+def owner_view(item: dict[str, object], owner: bool) -> dict[str, object]:
+    """``item`` as the actor may see it: without the labels unless the actor owns the library."""
+    if owner or not (LABELS & set(item.get("problem_reasons") or ()) or any(field in item for field in _LABEL_FIELDS)):
+        return item
+    return {**{key: value for key, value in item.items() if key not in _LABEL_FIELDS},
+            "problem_reasons": [reason for reason in item.get("problem_reasons") or () if reason not in LABELS]}
+
+
+def owner_reasons(reasons: Iterable[str], owner: bool) -> list[str]:
+    """The filter reasons the actor may see or ask for."""
+    return [reason for reason in reasons if owner or reason not in LABELS]
+
+
+def carry_labels(item: Mapping[str, object], detail: dict[str, object]) -> dict[str, object]:
+    """The opened first album's detail with its row's labels: the client spreads the detail over the row."""
+    reasons = list(detail.get("problem_reasons") or [])
+    carried = {**detail, "problem_reasons": [*reasons, *(label for label in item.get("problem_reasons") or ()
+                                                        if label in LABELS and label not in reasons)]}
+    carried.update({field: item[field] for field in _LABEL_FIELDS if field in item})
+    return carried

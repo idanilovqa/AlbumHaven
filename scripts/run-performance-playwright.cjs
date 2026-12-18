@@ -134,6 +134,7 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'paired-search-calibration',
     'scan-error',
     'notification-history',
+    'series-tree-navigation',
     'edit-tags-split-merge',
     'edit-tags-api-consecutive',
     'cold-start',
@@ -159,6 +160,7 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'search-browse',
     'artist-tree-scroll-navigation',
     'notification-history',
+    'series-tree-navigation',
   ],
   'idle-memory': [
     'idle-memory',
@@ -668,6 +670,24 @@ PERFORMANCE_TARGETS['notification-history'] = {
   aliasNames: ['notification-history', 'notifications-performance'],
   reportId: 'notificationHistoryLocal',
   casePattern: 'FTC-NOTIFICATIONS-001P',
+  env: {
+    ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+    ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
+  },
+};
+
+// The Series tree and a series gallery on the production-calibration library,
+// with series the spec seeds into its own isolated copy and removes afterwards.
+PERFORMANCE_TARGETS['series-tree-navigation'] = {
+  kind: 'synthetic',
+  fixtureProfile: 'synthetic-large-library',
+  fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
+  coverageClass: 'real-app-library-browse-load',
+  coverageDescription: 'PostgreSQL-backed Series tree open and series gallery navigation over the persisted Series tree projection, 3,000 decided albums in 410 series and lists.',
+  specPath: 'tests/e2e/syntheticLargeLibrary/seriesTreeNavigation.spec.js',
+  grep: 'FTC-SERIES-NAV-001P',
+  aliasNames: ['series-tree-navigation', 'series-tree'],
+  casePattern: 'FTC-SERIES-NAV-001P',
   env: {
     ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
     ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
@@ -3092,7 +3112,7 @@ function runSequentialPerformanceSuite(options) {
 
 function printUsage() {
   console.log('Usage: npm run test:e2e:performance -- [--group library-browse|idle-memory|playback-start|gapless-playback|real-app|scan] [--test <name-or-path>] [--repeat-count <n>] [--headed|--headless] [--browser chromium|chrome|edge] [--grep <pattern>]');
-  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error, notification-history, edit-tags-split-merge, edit-tags-api-consecutive, cold-start, loose-tracks-open, search-during-scan');
+  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error, notification-history, series-tree-navigation, edit-tags-split-merge, edit-tags-api-consecutive, cold-start, loose-tracks-open, search-during-scan');
   console.log('Known groups: library-browse, idle-memory, playback-start, gapless-playback, real-app, scan');
   console.log('Coverage classes: real-app-isolated-postgres-memory, real-app-isolated-postgres-playback, real-app-library-browse-load, scanner-index-cache.');
   console.log('The performance runner defaults to headless mode; pass --headed to keep the browser visible.');

@@ -6,6 +6,7 @@ import pytest
 
 from music_app.services.cue_program import (
     CueIndex,
+    index_one_frame,
     parse_cue_program,
     resolve_cue_timeline,
 )
@@ -125,25 +126,50 @@ FILE disc2.flac WAVE
     ]
 
 
-def test_resolve_projects_hidden_track_one_audio_as_track_zero():
-    parsed = parse_cue_program(
-        """TITLE "Album"
+_PREGAP_SHEET = """TITLE "Album"
 PERFORMER "Artist"
 FILE image.flac WAVE
   TRACK 01 AUDIO
     TITLE "First listed track"
     INDEX 00 00:00:00
-    INDEX 01 00:02:00
-""",
-        source_name="album.cue",
-    )
+    INDEX 01 {start}
+  TRACK 02 AUDIO
+    TITLE "Second"
+    INDEX 01 01:00:00
+  TRACK 03 AUDIO
+    TITLE "Third"
+    INDEX 01 02:00:00
+"""
 
-    resolved = resolve_cue_timeline(parsed, media_frames={"image.flac": 9_000})
 
-    hidden, first = resolved.tracks
+@pytest.mark.parametrize("start, frames", [("00:00:05", 5), ("00:02:00", 150), ("00:09:74", 749)])
+def test_resolve_plays_a_pregap_under_ten_seconds_as_the_start_of_track_one(start, frames):
+    """Conventional pregap handling: no hidden track, no pause added or removed."""
+    unfolded = parse_cue_program(_PREGAP_SHEET.format(start=start), source_name="album.cue")
+    assert unfolded.tracks[0].start_frame == frames
+
+    resolved = resolve_cue_timeline(unfolded, media_frames={"image.flac": 15_000})
+
+    assert [track.title for track in resolved.tracks] == ["First listed track", "Second", "Third"]
+    first, second, third = resolved.tracks
+    assert first.start_frame == 0, "track 1 starts at the image's first frame"
+    assert first.end_frame == second.start_frame == 4_500, "track 1 ends where it did"
+    assert second.end_frame == third.start_frame == 9_000
+    assert third.end_frame == 15_000
+    assert index_one_frame(first) == frames, "the sheet's own start is kept"
+
+
+@pytest.mark.parametrize("start, frames", [("00:10:00", 750), ("00:42:10", 3_160)])
+def test_resolve_keeps_a_pregap_of_ten_seconds_or_more_as_hidden_track_zero(start, frames):
+    parsed = parse_cue_program(_PREGAP_SHEET.format(start=start), source_name="album.cue")
+
+    resolved = resolve_cue_timeline(parsed, media_frames={"image.flac": 15_000})
+
+    hidden, first, second, third = resolved.tracks
     assert (hidden.number, hidden.title, hidden.performer) == (0, "Hidden Track One Audio", "Artist")
-    assert (hidden.start_frame, hidden.end_frame) == (0, 150)
-    assert (first.start_frame, first.end_frame) == (150, 9_000)
+    assert (hidden.start_frame, hidden.end_frame) == (0, frames)
+    assert (first.start_frame, first.end_frame) == (frames, 4_500)
+    assert second.end_frame == third.start_frame
 
 
 @pytest.mark.parametrize("timestamp", ["00:60:00", "00:00:75", "-1:00:00", "broken"])

@@ -280,8 +280,9 @@
 .utility-list-item[draggable="true"] {
   user-select: text;
 }
-/* Wide is an additive NavigationTree presentation, with the same shared identity, in Settings and shared dialogs. */
-:is(#utility-modal, #app-form-modal) .navigation-tree-item--wide {
+/* Wide is an additive NavigationTree presentation, with the same shared identity, in Settings and shared dialogs:
+   the Problematic Files list and the MusicBrainz lookup results use the same rows. */
+:is(#utility-modal, #app-form-modal, #musicbrainz-lookup-results-modal) .navigation-tree-item--wide {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -297,12 +298,14 @@
   color: var(--text);
   transition: background-color 150ms ease, border-color 150ms ease;
 }
-:is(#utility-modal, #app-form-modal) .navigation-tree-item--wide .navigation-tree-label { flex: 1; width: auto; text-align: left; }
-:is(#utility-modal, #app-form-modal) .navigation-tree-item--wide .utility-list-item-title { font-size: 0.88rem; font-weight: 500; overflow-wrap: anywhere; }
-:is(#utility-modal, #app-form-modal) .navigation-tree-item--wide .utility-list-item-meta { font-size: 0.75rem; font-weight: 400; overflow-wrap: anywhere; }
-:is(#utility-modal, #app-form-modal) .navigation-tree-item--wide:is(:hover, .is-selected) { border-color: var(--border); background: var(--appearance-item-hover, var(--panel-2)); }
-:is(#utility-modal, #app-form-modal) .navigation-tree-item--wide.is-selected { background: var(--selection-body-background, var(--panel-2)); }
-:is(#utility-modal, #app-form-modal) .navigation-tree-item--wide:focus-visible { outline: 2px solid var(--muted); outline-offset: -2px; }
+:is(#utility-modal, #app-form-modal, #musicbrainz-lookup-results-modal) .navigation-tree-item--wide .navigation-tree-label { flex: 1; width: auto; text-align: left; }
+:is(#utility-modal, #app-form-modal, #musicbrainz-lookup-results-modal) .navigation-tree-item--wide .utility-list-item-title { font-size: 0.88rem; font-weight: 500; overflow-wrap: anywhere; }
+:is(#utility-modal, #app-form-modal, #musicbrainz-lookup-results-modal) .navigation-tree-item--wide .utility-list-item-meta { font-size: 0.75rem; font-weight: 400; overflow-wrap: anywhere; }
+:is(#utility-modal, #app-form-modal, #musicbrainz-lookup-results-modal) .navigation-tree-item--wide:is(:hover, .is-selected) { border-color: var(--border); background: var(--appearance-item-hover, var(--panel-2)); }
+:is(#utility-modal, #app-form-modal, #musicbrainz-lookup-results-modal) .navigation-tree-item--wide.is-selected { background: var(--selection-body-background, var(--panel-2)); }
+:is(#utility-modal, #app-form-modal, #musicbrainz-lookup-results-modal) .navigation-tree-item--wide:focus-visible { outline: 2px solid var(--muted); outline-offset: -2px; }
+/* A virtualized list's rows come and go as it scrolls: none may anchor the scroll, or each mount moves it. */
+[data-problematic-virtual-axis] { overflow-anchor: none; }
 .problematic-virtual-spacer {
   flex: 0 0 auto;
   min-width: 0;
@@ -424,7 +427,7 @@
   flex: 0 0 auto;
   white-space: nowrap;
 }
-#utility-modal[data-active-tab="problematic-files"] .utility-list-item-year::before {
+:is(#utility-modal[data-active-tab="problematic-files"], #musicbrainz-lookup-results-modal) .utility-list-item-year::before {
   content: "\2022";
   margin-right: 4px;
   font-weight: 900;
@@ -673,9 +676,10 @@
   font-size: 0.78rem;
 }
 .utility-detail {
+  --utility-detail-inset-top: 14px;
   position: relative;
   overflow-y: auto;
-  padding: 14px 18px 18px;
+  padding: var(--utility-detail-inset-top) 18px 18px;
 }
 #utility-modal[data-active-tab="appearance"] .utility-detail {
   overflow-x: hidden;
@@ -1025,6 +1029,10 @@
   line-height: 1.5;
 }
 .duplicate-copy-review__track-title { display: block; }
+/* A Duplicate files row's other copies: "Same song in" Copy N (a text link) with its album and track below. */
+.duplicate-copy-links { display: grid; gap: 4px; font-size: 0.8125rem; }
+.duplicate-copy-link { display: block; }
+.duplicate-copy-link .utility-detail-meta { display: block; }
 .duplicate-copy-review__path { margin-top: 4px; }
 .duplicate-copy-review__delete {
   flex: 0 0 auto;
@@ -1711,6 +1719,33 @@
   letter-spacing: 0.04em;
 }
 .tag-editor-form label[hidden] { display: none; }
+/* MusicBrainz tag warnings (Delivery 2): the hint under a field, the panel's lines
+   starting at one left edge, and the footer note. */
+.tag-editor-musicbrainz-hint {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: -2px;
+  font-weight: 400;
+  font-size: 0.74rem;
+  line-height: 16px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.tag-editor-musicbrainz-hint__value { color: var(--text); }
+.tag-editor-musicbrainz-panel { grid-column: 1 / -1; margin: 2px 0 4px; }
+.musicbrainz-confirm-body { display: grid; gap: 6px; margin: 0 0 10px; }
+.musicbrainz-differs-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: max-content 14px 1fr;
+  column-gap: 6px;
+  row-gap: 2px;
+  align-items: center;
+}
+.musicbrainz-differs-list li { display: contents; }
 .tag-editor-form label[data-custom-collection-name-field][hidden] {
   display: flex;
   visibility: hidden;
@@ -2009,6 +2044,14 @@
   font-weight: 400;
 }
 #utility-modal .utility-detected-actions > .ui-button:disabled { opacity: .42; }
+/* A sticky action bar: its line stays at the top of its scroll area while the list
+   scrolls, on the list's own surface, flush with the area's edge (over the detail's top inset). */
+.utility-detected-actions--sticky {
+  position: sticky; top: calc(-1 * var(--utility-detail-inset-top, 0px)); z-index: 3; margin-top: 0; padding-block: 8px;
+  background: var(--appearance-panel-background, var(--panel));
+}
+/* Content after the bar scrolls into view (keyboard focus, find) below it, never under it. */
+.utility-detected-actions--sticky ~ * * { scroll-margin-top: 72px; }
 .utility-problem-suggestion { user-select: none; touch-action: pan-y; }
 #utility-modal .utility-detail-header { grid-template-columns: 88px minmax(0, 1fr) auto; }
 .utility-detail-summary { min-width: 0; overflow-wrap: anywhere; }
@@ -2070,6 +2113,7 @@
   #utility-modal.is-mobile-page .utility-detected-table { flex: none; height: auto; min-height: 0; overflow-x: auto; }
   #utility-modal.is-mobile-page .utility-detected-table .compact-data-table { height: auto; min-height: 0; align-content: start; }
   #utility-modal.is-mobile-page .utility-detected-actions { position: sticky; bottom: 0; z-index: 2; margin-top: 12px; padding: 10px 0 calc(10px + env(safe-area-inset-bottom, 0px)); background: color-mix(in srgb, var(--appearance-panel-background, var(--panel)) 94%, transparent); }
+  #utility-modal.is-mobile-page .utility-detected-actions--sticky { top: 0; bottom: auto; z-index: 3; margin-top: 0; padding: 8px 0; background: var(--appearance-panel-background, var(--panel)); }
 }
 /* Suggested edits are toggles: neutral until selected, explicit when active. */
 .utility-detected-table .utility-problem-suggestion:not([aria-pressed="true"]) {
@@ -2116,10 +2160,8 @@
 }
 
 .musicbrainz-identity-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px;
+  display: grid;
+  gap: 1px;
   min-width: 0;
 }
 
@@ -2182,3 +2224,25 @@
 .musicbrainz-retry-status dd {
   margin: 0;
 }
+
+/* Settings → Edits Queue (MusicBrainz Delivery 2, S4): one full-width page, no sidebar. */
+#utility-modal[data-active-tab="edits-queue"] .utility-modal-body { grid-template-columns: minmax(0, 1fr); }
+#utility-modal[data-active-tab="edits-queue"] .utility-sidebar { display: none; }
+.edits-queue-body { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; }
+/* Data Correction: the top Approve / Undo pair at the start, the switch and Write to files at the end. */
+.edits-queue-controls { justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
+.edits-queue-top-actions { display: inline-flex; align-items: center; gap: 8px; margin-right: auto; }
+.edits-queue-selected-count { color: var(--muted); }
+.edits-queue-sections { margin-top: 4px; }
+/* A kind's rows: actions side by side, stacked beside a phone's one-cell row; the field line muted. */
+.edits-queue-row-actions { display: inline-flex; gap: 8px; }
+.edits-queue-row-field { margin: 2px 0 4px; color: var(--muted); }
+.edits-queue-row--undone { opacity: .6; }
+.edits-queue-order__moves { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; }
+@media (max-width: 720px) {
+  .edits-queue-row-actions { flex-direction: column; align-items: stretch; }
+}
+.edits-queue-list { display: flex; flex-direction: column; gap: 8px; }
+.edits-queue-entry { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.edits-queue-entry-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.edits-queue-entry-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }

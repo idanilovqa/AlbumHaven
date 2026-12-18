@@ -792,15 +792,31 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/coverLookup.spec.js",
-              "case": "FTC-COVERS-074 Cancel on a cover search that has already finished shows how it ended",
-              "area": "cover-providers",
-              "suite": "cover-providers"
+              "test": "tests/e2e/specs/editsQueueUnsavedEditTags.spec.js",
+              "case": "FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as not saved yet, and Write to files writes it",
+              "area": "tag-edit",
+              "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/galleryHeaderLayout.functional.spec.js",
+              "case": "FTC-GALLERY-HDR-001 on a desktop artist and series headers keep one name line, the count under it and no Family button on a series",
+              "area": "series",
+              "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
+              "case": "FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place",
+              "area": "playback",
+              "suite": "playback-utilities"
             }
           ]
         }
       ],
-      "predictedSeconds": 2091.8
+      "predictedSeconds": 2181.5
     },
     {
       "name": "functional-3",
@@ -1282,10 +1298,26 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
-              "case": "FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place",
-              "area": "playback",
-              "suite": "playback-utilities"
+              "test": "tests/e2e/specs/selectableText.functional.spec.js",
+              "case": "FTC-TEXT-SELECT-001 gallery cards, Album Details and Loose Tracks rows highlight and copy their text while clicks, holds and row drags still work",
+              "area": "gallery-search",
+              "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/galleryHeaderLayout.functional.spec.js",
+              "case": "FTC-GALLERY-HDR-002 on a phone artist and series headers keep one name line, move the actions beside the count when long and show no Family button on a series",
+              "area": "series",
+              "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+              "case": "FTC-SERIES-NAV-003 on a desktop a tree marks only the entry for the view on screen",
+              "area": "series",
+              "suite": "metadata-mutations"
             }
           ]
         },
@@ -1308,7 +1340,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2102.9
+      "predictedSeconds": 2187.6
     },
     {
       "name": "functional-4",
@@ -2071,15 +2103,39 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/albumTagRename.spec.js",
+              "case": "FTC-TAGS-071 Edit Tags writes only the files still in the album",
+              "area": "tag-edit",
+              "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/genrePills.functional.spec.js",
+              "case": "FTC-GENRE-PILLS-002 on a phone cards keep their height with genres on the bottom line, and Album Details shows genres only under the cover",
+              "area": "gallery",
+              "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/instantReturnBrowser.spec.js",
               "case": "FTC-IAR-W17 a library page kept with New Arrivals alone shows the three Sources saved since, once the server answers",
               "area": "gallery-search",
+              "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/albumTrackCredits.spec.js",
+              "case": "FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist's gallery from its name under the track title",
+              "area": "album-details",
               "suite": "gallery-search-visual"
             }
           ]
         }
       ],
-      "predictedSeconds": 2104.9
+      "predictedSeconds": 2182.8
     },
     {
       "name": "functional-6",
@@ -2461,6 +2517,22 @@
               "case": "FTC-MOBILE-SHEET-001 phone Artist information slides up on open and slides down on X and on a backdrop tap",
               "area": "gallery-search",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/genrePills.functional.spec.js",
+              "case": "FTC-GENRE-PILLS-001 on a desktop cards and Album Details show four compact genre pills, then \"…\" opening the rest over the page",
+              "area": "gallery",
+              "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+              "case": "FTC-SERIES-NAV-004 on a desktop the collapsed side bar marks the tree of the page on screen, not a tree only opened",
+              "area": "series",
+              "suite": "metadata-mutations"
             }
           ]
         },
@@ -2483,7 +2555,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2113.3
+      "predictedSeconds": 2187.7
     },
     {
       "name": "functional-7",
@@ -3751,6 +3823,22 @@
               "case": "FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-family search narrow, alphabetical, and selected through full-tree restoration",
               "area": "gallery-search",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/coverLookup.spec.js",
+              "case": "FTC-COVERS-074 Cancel on a cover search that has already finished shows how it ended",
+              "area": "cover-providers",
+              "suite": "cover-providers"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+              "case": "FTC-SERIES-NAV-002 on a phone each tree tap opens its view, closes the tree and marks only that entry",
+              "area": "series",
+              "suite": "metadata-mutations"
             }
           ]
         },
@@ -3770,7 +3858,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2102.6
+      "predictedSeconds": 2177
     }
   ]
 }

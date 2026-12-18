@@ -14,7 +14,7 @@ const fitSource = source.slice(start, source.indexOf('\n}', start) + 2);
 const header = (name, genres) => `<main class="shell-main-surface" style="display:block">
   <header class="gallery-bar" data-gallery-bar data-gallery-bar-instance="gallery" data-gallery-bar-layout="mobile-primary" data-gallery-context-kind="artist">
     <button class="action-button mobile-bar-action" id="mobile-library-button" aria-label="Open library navigation"></button>
-    <div class="gallery-bar__context"><div class="gallery-bar__title"><span data-gallery-context-name>${name}</span><button class="gallery-info-button" data-artist-info-trigger="1" aria-label="Information">${renderIconSvg('info', { className: 'gallery-info-button__glyph ui-icon--info' })}</button><span class="gallery-bar__artist-metadata" data-gallery-context-metadata><span class="gallery-bar__artist-country"><span class="ui-metadata-pill ui-metadata-pill--country">Russia</span></span></span><span class="gallery-bar__artist-divider gallery-divider__line" hidden></span><span class="gallery-bar__artist-total" hidden></span></div><span class="gallery-bar__artist-mobile-summary" data-gallery-context-mobile-summary><span class="gallery-bar__summary-count">9 albums</span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--genre">${genres[0]}</span></span></span></span><span class="gallery-bar__summary" data-gallery-context-summary><span class="gallery-bar__summary-count">9 albums</span><span class="gallery-bar__artist-genres">${genres.map((genre) => `<span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--genre">${genre}</span></span>`).join('')}</span></span></div>
+    <div class="gallery-bar__context"><div class="gallery-bar__title"><span data-gallery-context-name>${name}</span><button class="gallery-info-button" data-artist-info-trigger="1" aria-label="Information">${renderIconSvg('info', { className: 'gallery-info-button__glyph ui-icon--info' })}</button><span class="gallery-bar__artist-metadata" data-gallery-context-metadata><span class="gallery-bar__artist-country"><span class="ui-metadata-pill ui-metadata-pill--country">Russia</span></span></span><span class="gallery-bar__artist-divider gallery-divider__line" hidden></span><span class="gallery-bar__artist-total" hidden></span></div><span class="gallery-bar__artist-mobile-summary" data-gallery-context-mobile-summary><span class="gallery-bar__summary-count">9 albums</span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">${genres[0]}</span></span></span></span><span class="gallery-bar__summary" data-gallery-context-summary><span class="gallery-bar__summary-count">9 albums</span><span class="gallery-bar__artist-genres">${genres.map((genre) => `<span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">${genre}</span></span>`).join('')}</span></span></div>
     <div class="gallery-bar__actions"><button class="gallery-action-button" aria-label="Artist family">F</button><button class="gallery-action-button" aria-label="View">V</button><button class="gallery-action-button" aria-label="Album types">T</button></div>
   </header></main>`;
 
@@ -80,7 +80,8 @@ test('an artist takeover keeps the album count below the aligned artist and info
   expect(layout.titleGridRow).toBe('1');
   expect(layout.titleAlignment).toBe('center');
   expect(Math.abs(layout.infoCenter - layout.nameCenter)).toBeLessThanOrEqual(1);
-  expect(layout.mobileSummaryTop).toBeGreaterThanOrEqual(layout.nameBottom);
+  // The count's line box tucks up to 4px under the name's, as on every phone header.
+  expect(layout.mobileSummaryTop).toBeGreaterThanOrEqual(layout.nameBottom - 4);
   expect(Math.abs(layout.desktopCountryCenter - layout.nameCenter)).toBeLessThanOrEqual(1);
   expect(layout.genreTops.every((top) => top >= layout.mobileSummaryTop)).toBe(true);
   expect(layout.labelOrder).toEqual(['9 albums', 'Rock']);
@@ -111,9 +112,8 @@ test('mobile never wraps the labels: a genre without room is dropped whole and t
   expect(layout.countryCut).toBe(false);
   expect(layout.countryRight).toBeLessThanOrEqual(layout.controlsBelow ? Infinity : layout.actionsLeft);
   expect(layout.genreRights.every((right) => right <= Math.min(layout.metadataRight, layout.controlsBelow ? layout.actionsLeft : Infinity) + 0.5)).toBe(true);
-  // The controls sit on line one or share line two with the count; never a third line.
-  const actionsCenter = (layout.actionsTop + layout.actionsBottom) / 2;
-  expect(layout.controlsBelow ? Math.abs(actionsCenter - layout.countCenter) <= 2 : layout.actionsTop < layout.nameBottom).toBe(true);
+  // The controls sit on line one or beside the count on line two, top-aligned with it; never a third line.
+  expect(layout.controlsBelow ? Math.abs(layout.actionsTop - layout.mobileSummaryTop) <= 4 : layout.actionsTop < layout.nameBottom).toBe(true);
   await expect(page.locator('[data-gallery-bar-instance="gallery"]')).toHaveScreenshot('gallery-header-mobile-two-lines-narrow.png', { animations: 'disabled' });
 });
 
@@ -123,7 +123,8 @@ test('artist controls move down before a fitting artist name is ellipsized on mo
   expect(layout.wrapping).toBe(false);
   expect(layout.nameFull).toBe(true);
   expect(layout.actionsTop).toBeGreaterThanOrEqual(layout.nameBottom - 1);
-  // Owner (ARTIST-HEADER-LABELS, 2026-11-24): the controls share line two with the count; the header stays two lines.
-  expect(layout.mobileSummaryTop).toBeGreaterThanOrEqual(layout.nameBottom);
-  expect(Math.abs((layout.actionsTop + layout.actionsBottom) / 2 - layout.countCenter)).toBeLessThanOrEqual(2);
+  // The controls share line two with the count, top-aligned beside it; the count sits right under the name (its line
+  // box tucks up to 4px under the name's) and the header stays two lines.
+  expect(layout.mobileSummaryTop).toBeGreaterThanOrEqual(layout.nameBottom - 4);
+  expect(Math.abs(layout.actionsTop - layout.mobileSummaryTop)).toBeLessThanOrEqual(4);
 });

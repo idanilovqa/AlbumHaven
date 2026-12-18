@@ -1,0 +1,12 @@
+{
+  "key": "musicbrainz-album:lantern",
+  "entity_kind": "musicbrainz_album",
+  "musicbrainz_album_key": "lantern",
+  "local_artist_id": 9,
+  "name": "…Фонарь Ветров…",
+  "album_artist": "K.L.(Кирилл Лунин)",
+  "year": 2004,
+  "cover_path": null,
+  "problem_reasons": ["MusicBrainz has no info"],
+  "detail_loaded": false
+}

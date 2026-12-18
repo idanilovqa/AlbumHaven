@@ -435,3 +435,12 @@ def test_a_local_mirror_request_that_runs_out_of_time_keeps_the_mirror_in_use(mo
     assert not musicbrainz_http.mirror_unavailable(mirror)
     assert musicbrainz_http.get_json(mirror, "AlbumHaven/Test")[0] == {"releases": []}
     assert calls == [mirror, mirror]
+
+
+def test_a_skipped_mirror_is_an_outage_to_retry_not_an_invalid_answer():
+    from music_app.services.musicbrainz_client import _transport_classification
+
+    assert _transport_classification({"status": "mirror_unavailable", "cache_hit": False, "attempt": 0}) == (
+        "provider_unavailable")
+    assert _transport_classification({"status": "mirror_unavailable"}, discovered_by_search=True) == (
+        "provider_unavailable")

@@ -11,6 +11,7 @@ per-process (`musicbrainz_http`) and web lookups share them; it moves once that 
 from __future__ import annotations
 
 from music_app.services.gallery_membership_catch_up import CATCH_UP_JOB_KIND, run_catch_up_job
+from music_app.services import series_tree_projection
 from music_app.services.library_scan_job import SCAN_JOB_KIND, run_scan_job
 from music_app.services.problematic_index import MAINTENANCE_JOB_KIND, run_maintenance_job
 from music_app.worker.runner import HostedService, JobKind, Registry
@@ -44,6 +45,9 @@ def register(registry: Registry) -> None:
     registry.add_kind(JobKind(CATCH_UP_JOB_KIND, "projections", run_catch_up_job))
     # The Problematic Files pass: the backfill when no ready index exists, then every marked album.
     registry.add_kind(JobKind(MAINTENANCE_JOB_KIND, "projections", run_maintenance_job))
+    # The Series tree pass (0398): its one-time backfill, then every marked album.
+    registry.add_kind(JobKind(series_tree_projection.JOB_KIND, "projections",
+                              series_tree_projection.run_maintenance_job))
     # Slice 4: library scans; the worker's own library state holds the file cache. A scan whose worker died runs
     # again when its lease expires (a scan is safe to repeat).
     registry.add_kind(JobKind(SCAN_JOB_KIND, "scan", run_scan_job))

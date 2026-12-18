@@ -526,6 +526,42 @@ def test_a_long_wavpack_or_tta_file_seeks_reading_only_near_the_target(tools, tm
     assert sum(read_bytes) <= 4 * 1024 * 1024 < source.stat().st_size * 0.81
 
 
+# An ".iso.wv" rip: a disc image whose WavPack stream starts at byte 51200. FFmpeg reads it from that
+# block (its subfile input), the client from its own bytes there; every path keeps every sample.
+@pytest.mark.parametrize("codecs, codec", [({"mp3", "flac", "wavpack"}, "wavpack"), ({"mp3", "flac"}, "flac")])
+@pytest.mark.parametrize("fraction", [0, 0.37])
+def test_a_wavpack_stream_in_a_disc_image_plays_and_seeks_keeping_every_sample(tools, tmp_path, codecs, codec, fraction):
+    from tests.py.lossless_formats_testing import wrap_in_iso_image
+
+    ffmpeg, _node = tools
+    stream_file = tmp_path / "stream.wv"
+    _generate_noise(ffmpeg, stream_file, 6, "-ac", "2", "-c:a", "wavpack")
+    source = wrap_in_iso_image(stream_file, tmp_path / "Concert.iso.wv")
+    reference = _reference(ffmpeg, stream_file)
+    start = int(len(reference) * fraction)
+    stream, payload = _read_stream(_open_command(source, start, 44_100), codecs=frozenset(codecs))
+    assert (stream.codec, stream.total_frames) == (codec, len(reference) - start)
+    if codec == "flac":
+        flac = tmp_path / "stream.flac"
+        flac.write_bytes(payload)
+        decoded = _reference(ffmpeg, flac)
+    else:
+        decoded = _web_decode(tools, codec, payload, tmp_path)
+    _assert_exact(decoded[stream.skip_frames:stream.skip_frames + stream.total_frames], reference[start:], codec)
+
+
+def test_a_wavpack_stream_in_a_disc_image_steps_down_to_mp3(tools, tmp_path):
+    from tests.py.lossless_formats_testing import wrap_in_iso_image
+
+    ffmpeg, _node = tools
+    stream_file = tmp_path / "stream.wv"
+    _generate_noise(ffmpeg, stream_file, 6, "-ac", "2", "-c:a", "wavpack")
+    source = wrap_in_iso_image(stream_file, tmp_path / "Concert.iso.wv")
+    stream, payload = _read_stream(
+        _open_command(source, 1000, 44_100), quality="128", codecs=frozenset({"mp3", "flac", "wavpack"}))
+    assert stream.codec == "mp3" and payload
+
+
 def test_a_wavpack_or_tta_file_streams_flac_to_a_client_without_its_decoder(tools, tmp_path):
     ffmpeg, _node = tools
     for suffix in ("wv", "tta"):

@@ -1,0 +1,1141 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const repoRoot = path.join(__dirname, '..', '..', '..');
+const read = (relative) => fs.readFileSync(path.join(repoRoot, relative), 'utf8');
+const ButtonComponent = require(path.join(repoRoot, 'music_app/static/js/button-component.js'));
+
+const CASE_ROW = { field: 'title', label: 'Track 1 title', disc_number: 1, track_number: 1, current_value: 'sail out',
+  proposed_value: 'Sail Out', kind: 'case', mode: 'auto', state: 'applied' };
+const ARTIST_ROW = { field: 'album_artist', label: 'Album artist', disc_number: 0, track_number: 0,
+  current_value: 'Fixture Singer', proposed_value: 'Fixture Band', kind: 'album_artist_renamed', mode: 'review', state: 'pending' };
+
+function correctionItem(overrides = {}) {
+  return {
+    key: 'musicbrainz-correction:lumor', entity_kind: 'musicbrainz_correction', name: 'Lumor Ïvel',
+    album_artist: 'Fixture Singer', year: 1974, problem_reasons: ['Data Correction Needed'],
+    musicbrainz_correction: { album_key: 'lumor', correction_count: 2, corrections: [CASE_ROW, ARTIST_ROW] },
+    detail_loaded: false, ...overrides,
+  };
+}
+
+function loadContext({ items = [], responses = {}, owner = true, activeTab = 'problematic-files' } = {}) {
+  const requests = [];
+  const toasts = [];
+  const renders = [];
+  const opened = [];
+  const detail = { innerHTML: '' };
+  const context = {
+    console,
+    ButtonComponent,
+    Date,
+    JSON,
+    state: { utility: { problematicFiles: items, activeTab } },
+    document: { querySelector: () => null,
+      getElementById: (id) => (id === 'navigation-tree-item-template' ? { textContent: read('music_app/templates/components/navigation-tree-item.html') } : null) },
+    showToast: (message, severity) => toasts.push([severity, message]),
+    renderProblematicFiles: () => renders.push('problematic-files'),
+    getUtilityModalElements: () => ({ overlay: {}, detail, list: { innerHTML: '' }, sidebarLabel: {} }),
+    buildAlbumArtboxHtml: ({ label }) => `<span class="album-artbox" aria-label="${label}"></span>`,
+    buildUtilityAlbumArtbox: (_album, { label }) => `<span class="album-artbox" aria-label="${label}"></span>`,
+    buildOnPageAlertHtml: ({ title }) => `<div class="on-page-alert">${title}</div>`,
+    buildGallerySwitchHtml: ({ id, label, checked, disabled }) => `<button id="${id}" role="switch" aria-checked="${checked}"${disabled ? ' disabled' : ''}>${label}</button>`,
+    openTrackModal: (album) => opened.push(['album', album]),
+    refreshMusicBrainzLookupNotifications: () => renders.push('notifications'),
+    renderCoverLookupDrawer: () => renders.push('drawer'),
+    timers: [],
+    setTimeout: (run) => { context.timers.push(run); return context.timers.length; },
+    buildNotificationTaskCardHtml: (card) => JSON.stringify(card),
+    formatCoverLookupTaskElapsedLabel: () => '',
+    fetch: async (url, options = {}) => {
+      const method = options.method || 'GET';
+      requests.push([method, url, options.body ? JSON.parse(options.body) : undefined]);
+      const response = responses[`${method} ${url}`] || { status: 200, body: {} };
+      return { ok: response.status < 400, status: response.status, json: async () => response.body };
+    },
+  };
+  context.window = { AlbumHavenCapabilities: { allows: (action) => owner && action === 'library.metadata_matches.review' } };
+  vm.createContext(context);
+  vm.runInContext(read('music_app/static/js/navigation-tree.js'), context);
+  for (const file of [
+    'music_app/static/js/runtime/markup-format-helpers.js',
+    'music_app/static/js/runtime/alert-components.js',
+    'music_app/static/js/runtime/compact-data-table.js',
+    'music_app/static/js/runtime/album-track-table.js',
+    'music_app/static/js/runtime/utility-list-builders.js',
+    'music_app/static/js/runtime/musicbrainz-corrections.js',
+  ]) {
+    vm.runInContext(read(file), context, { filename: file });
+  }
+  context.openMusicBrainzArtistProblem = async (key) => opened.push(['artist', key]);
+  return { context, requests, toasts, renders, opened, detail };
+}
+
+const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+
+test('a correction shows its label, what was applied and what waits, with no Add to queue and no Apply changes', () => {
+  const { context } = loadContext();
+  const html = context.buildMusicBrainzCorrectionProblemDetail(correctionItem());
+
+  assert.match(html, /alert-label--warning[^>]*>Data Correction Needed</);
+  assert.match(text(html), /1 change was applied automatically \(display only; your files are unchanged\)\. 1 change waits for your approval in Settings → Edits Queue\./);
+  assert.match(text(html), /Track 1 title sail out Sail Out Applied Album artist Fixture Singer Fixture Band Waiting for approval/);
+  assert.doesNotMatch(html, /Add to queue|Apply changes|data-queue-musicbrainz-correction/);
+});
+
+test('with Write in tags, the automatic changes say they wait to be written to the files', () => {
+  const { context } = loadContext();
+  const item = correctionItem();
+  item.musicbrainz_correction.writes_automatic = true;
+  const html = context.buildMusicBrainzCorrectionProblemDetail(item);
+
+  assert.match(text(html), /1 change was applied automatically and waits to be written to your files \(Write in tags\)\. 1 change waits for your approval/);
+  assert.doesNotMatch(text(html), /display only/i);
+});
+
+test('an album compared with Discogs names Discogs as the source of its proposals', () => {
+  const { context } = loadContext();
+  const discogs = (row) => ({ ...row, source: 'discogs' });
+  const html = context.buildMusicBrainzCorrectionProblemDetail(correctionItem({ musicbrainz_correction: {
+    album_key: 'lumor', review_whole: true, corrections: [discogs(CASE_ROW), discogs(ARTIST_ROW)] } }));
+
+  assert.match(html, /role="columnheader"[^>]*>Discogs</);
+  assert.doesNotMatch(html, />MusicBrainz</);
+  assert.match(text(html), /Many titles differ from Discogs/);
+});
+
+test('an album sent to review whole says nothing was applied', () => {
+  const { context } = loadContext();
+  const item = correctionItem({ musicbrainz_correction: { album_key: 'lumor', review_whole: true,
+    corrections: [{ ...CASE_ROW, mode: 'review', state: 'pending' }] } });
+
+  assert.match(text(context.buildMusicBrainzCorrectionProblemDetail(item)), /nothing was applied automatically: review the whole album/);
+});
+
+test('an album whose change was undone stays labelled, its row Undone, and says nothing was applied', () => {
+  const { context } = loadContext();
+  const item = correctionItem({ musicbrainz_correction: { album_key: 'lumor',
+    corrections: [{ ...CASE_ROW, mode: 'auto', state: 'undone' }] } });
+  const html = context.buildMusicBrainzCorrectionProblemDetail(item);
+
+  assert.match(text(html), /Data Correction Needed/);
+  assert.match(text(html), /Undone/);
+  assert.doesNotMatch(text(html), /applied automatically|waits? for your approval/);
+});
+
+test('an album with no corrections shows nothing', () => {
+  const { context } = loadContext();
+
+  assert.equal(context.buildMusicBrainzCorrectionHtml(correctionItem({ musicbrainz_correction: { corrections: [] } })), '');
+  assert.equal(context.buildMusicBrainzCorrectionHtml({ name: 'Plain' }), '');
+});
+
+test('a listed album shows the correction beneath its own detected problems', () => {
+  const { context } = loadContext();
+  const album = { key: 'lumor', name: 'Lumor Ïvel', album_artist: 'Fixture Singer', tracks: [], problem_reasons: ['Missing year', 'Data Correction Needed'],
+    album_problem_rows: [{ reason: 'Missing year', row_key: 'r' }], musicbrainz_correction: correctionItem().musicbrainz_correction };
+  context.state.utility.selectedProblemFilters = [];
+  context.getVisibleProblemSuggestions = () => [];
+  context.getAvailableAlbumMoveActions = () => [];
+  context.buildAlbumDisplayCoverUrl = () => '';
+  context.getProblematicAlbumDisplayValue = (value, field) => (field === 'album' ? value.name : value.album_artist);
+  context.getProblematicAlbumFileTypes = () => ['FLAC'];
+
+  const html = context.buildProblematicAlbumDetail(album);
+
+  assert.ok(html.indexOf('Missing year') < html.indexOf('Data Correction Needed'));
+  assert.doesNotMatch(html, /Add to queue/);
+});
+
+const APPLIED = { section: 'applied', kinds: [{ kind: 'case', albums: 1, rows: 1 }], write_count: 7,
+  settings: { auto_submit_bulks: false, next_run_at: null } };
+const REVIEW = { section: 'review', kinds: [{ kind: 'edition_suffix', albums: 3, rows: 5 }, { kind: 'album_artist_renamed', albums: 1, rows: 1 },
+  { kind: 'whole_album', albums: 1, rows: 6 }], write_count: 7, settings: { auto_submit_bulks: false, next_run_at: null } };
+const ALBUM = { album_key: 'lumor', album_title: 'Lumor Ïvel', artist_name: 'Fixture Singer', year: 1974, cover_ref: null };
+const LOOKUPS = { queued: [
+  { request_id: 9, target_kind: 'album', album_key: 'live', album_title: 'Live At Fixture Hall', artist_name: 'Fixture Theatre', year: 2004, requested_at: '2026-11-16T10:20:00Z' },
+  { request_id: 10, target_kind: 'artist', local_artist_id: 41, artist_name: 'Fixture Quartet', requested_at: '2026-11-16T10:22:00Z' }],
+queue_starts_at: '2026-11-16T11:20:00Z', batches: [] };
+
+// The first pages the queue's one read carries (GET /edits); a kind's next page is its own read.
+const FIRST_PAGES = {
+  applied: { case: { albums: [{ ...ALBUM, rows: [CASE_ROW] }], next_after: '["lumor","lumor"]' } },
+  review: {
+    edition_suffix: { albums: [{ ...ALBUM, rows: [{ ...ARTIST_ROW, field: 'album', current_value: 'Lumor (Live)', proposed_value: 'Lumor',
+      kind: 'edition_suffix', track_title: null }] }], next_after: null },
+    album_artist_renamed: { albums: [{ ...ALBUM, rows: [{ ...ARTIST_ROW, track_title: null }] }], next_after: null },
+    whole_album: { albums: [], next_after: null },
+  },
+};
+const countsOnlyUrl = (section, kinds) => `/api/musicbrainz/corrections/edits?section=${section}&collapsed=${encodeURIComponent(kinds.join(','))}`;
+
+// A kind's first page given as `GET /edits/<kind>?section=…&limit=50` arrives in the section's one read; each section
+// also answers its counts-only read (every kind collapsed), as a decision rereads them.
+function queueContext(extra = {}) {
+  const responses = {
+    'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: APPLIED },
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: REVIEW },
+    'GET /api/musicbrainz/corrections/edits/case?section=applied&after=%5B%22lumor%22%2C%22lumor%22%5D&limit=50': { status: 200,
+      body: { albums: [{ ...ALBUM, album_key: 'sample', album_title: 'The Sample', source: 'discogs', rows: [CASE_ROW] }], next_after: null } },
+    'GET /api/musicbrainz/lookups': { status: 200, body: LOOKUPS }, ...extra };
+  for (const section of ['applied', 'review']) {
+    const queue = responses[`GET /api/musicbrainz/corrections/edits?section=${section}`];
+    const pages = { ...FIRST_PAGES[section] };
+    for (const [key, page] of Object.entries(responses)) {
+      const first = key.match(new RegExp(`^GET /api/musicbrainz/corrections/edits/(\\w+)\\?section=${section}&limit=50$`));
+      if (first) pages[first[1]] = page.body;
+    }
+    const { pages: _given, ...counts } = queue.body;
+    responses[`GET ${countsOnlyUrl(section, (counts.kinds || []).map((group) => group.kind))}`] = { status: 200, body: counts };
+    queue.body = { ...counts, pages: queue.body.pages || pages };
+  }
+  return loadContext({ activeTab: 'edits-queue', responses });
+}
+
+// Clicks a tab of the Edits Queue and waits for its read.
+async function openEditsQueueTab(context, tab) {
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-tab': tab }), preventDefault() {} });
+  await vm.runInContext('editsQueue.loading', context);
+}
+
+const picked = (row, albumKey = 'lumor') => ({ album_key: albumKey, field: row.field, disc_number: row.disc_number,
+  track_number: row.track_number, current_value: row.current_value, proposed_value: row.proposed_value });
+
+test('Applied automatically shows a table per kind, each row with its album, track, field, old → new and Undo', async () => {
+  const { context, detail, requests } = queueContext();
+  await context.loadUtilityEditsQueue(true);
+
+  assert.match(detail.innerHTML, /data-edits-queue-section="applied"[^>]*>Applied automatically</);
+  assert.match(text(detail.innerHTML), /Case only 1 album, 1 change/);
+  assert.match(detail.innerHTML, /id="edits-queue-auto-submit" role="switch" aria-checked="false">Auto submit bulks/);
+  assert.match(text(detail.innerHTML), /Write to files \(7\)/);
+  assert.match(detail.innerHTML, /data-edits-queue-write-slot title="Writing to files is turned off on this server\."><button[^>]*data-edits-queue-write="1" disabled/,
+    'writing is off unless the server turns it on');
+  assert.match(text(detail.innerHTML), /Fixture Singer Lumor Ïvel 1 Title sail out → Sail Out .*Undo/);
+  assert.match(detail.innerHTML, /data-edits-queue-row-action="undo"/);
+
+  assert.doesNotMatch(text(detail.innerHTML), /Approve/, 'automatic rows are only undone');
+  assert.match(text(detail.innerHTML), /Undo all/);
+
+  await context.loadEditsQueueKindPage('case', { more: true });
+  assert.match(text(detail.innerHTML), /The Sample 1 Title sail out → Sail Out/);
+  assert.deepEqual(requests.map(([, url]) => url), ['/api/musicbrainz/corrections/edits?section=applied',
+    '/api/musicbrainz/corrections/edits/case?section=applied&after=%5B%22lumor%22%2C%22lumor%22%5D&limit=50'],
+    'the first page comes with the queue; only the next one is its own read');
+});
+
+const MATCHER_NOTICE = { raised_at: new Date(Date.now() - 2 * 60000).toISOString(), albums: 37 };
+const click = (selector, value = '1') => ({ type: 'click', preventDefault() {}, stopPropagation() {},
+  target: { closest: (wanted) => (wanted === `[${selector}]` ? { getAttribute: () => value } : null) } });
+
+test('the matcher notification: one card for a reviewer, counting the albums Data Correction Needed lists', () => {
+  const { context, renders } = loadContext();
+  assert.equal(context.getMusicBrainzMatcherNotices().length, 0);
+  context.applyMatcherNotice(MATCHER_NOTICE);
+  assert.equal(renders.at(-1), 'drawer');
+
+  const card = JSON.parse(context.getMusicBrainzMatcherNotices().map(context.buildMusicBrainzMatcherNoticeCardHtml)[0]);
+  assert.deepEqual([card.kind, card.byline, card.statusLabel, card.openLabel],
+    ['matcher_tags', '37 albums differ from MusicBrainz', 'Data Correction Needed',
+      'Open Problematic Files: Data Correction Needed']);
+  assert.match(card.elapsedHtml, />2 min ago</);
+  assert.match(card.actionsHtml, /data-dismiss-musicbrainz-matcher-notice="1"/);
+  assert.equal(JSON.parse(context.buildMusicBrainzMatcherNoticeCardHtml({ ...MATCHER_NOTICE, albums: 1 })).byline,
+    '1 album differs from MusicBrainz');
+
+  context.applyMatcherNotice(null);
+  assert.equal(context.getMusicBrainzMatcherNotices().length, 0);
+  const reader = loadContext({ owner: false }).context;
+  reader.applyMatcherNotice(MATCHER_NOTICE);
+  assert.equal(reader.getMusicBrainzMatcherNotices().length, 0, 'someone who cannot review gets none');
+});
+
+test('opening the matcher notification shows Problematic Files filtered to Data Correction Needed', () => {
+  const { context, opened } = loadContext();
+  context.state.coverLookup = { drawerOpen: true };
+  context.state.utility.selectedProblemFilters = ['Missing cover'];
+  context.setUtilityActiveTab = (tab) => opened.push(['tab', tab]);
+  context.openUtilityModal = (options) => { context.state.utility.selectedProblemFilters = []; opened.push(['modal', options]); };
+  context.applyMatcherNotice(MATCHER_NOTICE);
+
+  assert.equal(context.handleMusicBrainzMatcherNoticeEvent(click('data-open-musicbrainz-matcher-notice')), true);
+  assert.equal(context.state.coverLookup.drawerOpen, false);
+  assert.equal(JSON.stringify(opened), JSON.stringify([['tab', 'problematic-files'], ['modal', { resetSearch: true, resetSelection: true, forceLoad: true }]]));
+  assert.deepEqual([...context.state.utility.selectedProblemFilters], ['Data Correction Needed'], 'that filter alone');
+});
+
+test('deleting the matcher notification dismisses it on the server, and a failure brings it back', async () => {
+  const { context, requests, toasts } = loadContext({ responses: {
+    'POST /api/musicbrainz/corrections/notice/dismiss': { status: 503, body: { detail: 'unavailable' } } } });
+  context.applyMatcherNotice(MATCHER_NOTICE);
+  assert.equal(context.handleMusicBrainzMatcherNoticeEvent(click('data-dismiss-musicbrainz-matcher-notice')), true);
+  assert.equal(context.getMusicBrainzMatcherNotices().length, 0, 'gone at once');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests.at(-1), ['POST', '/api/musicbrainz/corrections/notice/dismiss', {}]);
+  assert.equal(context.getMusicBrainzMatcherNotices().length, 1);
+  assert.equal(toasts.at(-1)[0], 'error');
+});
+
+test('Write to files writes all as a background run: the button counts it, its card shows it, a toast ends it', async () => {
+  const running = { id: 'r1', rows: 7, written: 0, albums: 0, failed: 0, running: true, started_at: '2026-12-16T12:00:00Z',
+    finished_at: null, origin: 'request' };
+  const { context, detail, requests, toasts } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: { ...APPLIED, writes_enabled: true, write_run: null } },
+    'POST /api/musicbrainz/corrections/write': { status: 202, body: { run: running } },
+    'GET /api/musicbrainz/corrections/write': { status: 200, body: { writes_enabled: true,
+      write_run: { ...running, written: 7, albums: 2, running: false, finished_at: '2026-12-16T12:01:00Z' } } },
+  });
+  await context.loadUtilityEditsQueue(true);
+  assert.match(detail.innerHTML, /<button[^>]*data-edits-queue-write="1"><span class="ui-button__content">Write to files \(7\)/);
+
+  await context.startEditsQueueWrite();
+  assert.deepEqual(requests.at(-1), ['POST', '/api/musicbrainz/corrections/write', { all: true }]);
+  assert.match(detail.innerHTML, /data-edits-queue-write-slot title="Files are being written\."><button[^>]*disabled[^>]*>.*Writing… 0 of 7/);
+  const card = JSON.parse(context.getMusicBrainzWriteRuns().map(context.buildMusicBrainzWriteCardHtml)[0]);
+  assert.deepEqual([card.kind, card.statusLabel, card.byline, card.actionsHtml], ['musicbrainz_write', 'Writing', '0 of 7 changes', ''],
+    'no delete while it writes');
+
+  assert.equal(context.timers.length, 1, 'one poll while it writes');
+  await context.timers.shift()();
+  assert.deepEqual(toasts.at(-1), ['success', 'Wrote 7 changes to files.']);
+  assert.equal(context.timers.length, 0, 'no poll once it ended');
+  const done = JSON.parse(context.buildMusicBrainzWriteCardHtml(context.getMusicBrainzWriteRuns()[0]));
+  assert.equal(done.statusLabel, 'Written');
+  assert.match(done.actionsHtml, /data-dismiss-musicbrainz-write-run="r1"/);
+});
+
+test('bounded interaction: a poll while files are written reads the run once, keeps one timer and repaints only the button, however many rows are listed', async () => {
+  const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const poll = async (listedRows) => {
+    const counter = createInteractionCounter();
+    const rows = Array.from({ length: listedRows }, (_unused, index) => ({ ...CASE_ROW, track_number: index + 1,
+      current_value: `song ${index}`, proposed_value: `Song ${index}` }));
+    const run = (written) => ({ id: 'r1', rows: listedRows, written, albums: 0, failed: 0, running: true,
+      started_at: '2026-12-16T12:00:00Z', finished_at: null, origin: 'request' });
+    const { context, requests } = queueContext({
+      'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: { ...APPLIED,
+        kinds: [{ kind: 'case', albums: 1, rows: listedRows }], write_count: listedRows, writes_enabled: true, write_run: run(0) } },
+      'GET /api/musicbrainz/corrections/edits/case?section=applied&limit=50': { status: 200,
+        body: { albums: [{ ...ALBUM, rows }], next_after: null } },
+      'GET /api/musicbrainz/corrections/write': { status: 200, body: { writes_enabled: true, write_run: run(1) } },
+    });
+    await context.loadUtilityEditsQueue(true);
+    const detail = { querySelector: (selector) => {
+      counter.count('domQueries');
+      return selector === '[data-edits-queue-write-slot]'
+        ? { set outerHTML(markup) { counter.count('domMutations'); counter.count('markupBytes', markup.length); } } : null;
+    } };
+    context.getUtilityModalElements = () => ({ overlay: {}, detail, list: {}, sidebarLabel: {} });
+    context.renderCoverLookupDrawer = () => counter.count('renderCommits');
+    assert.equal(context.timers.length, 1, 'one poll is armed while it writes');
+    const sent = requests.length;
+    const measured = await counter.measure(async () => {
+      await context.timers.shift()();
+      counter.count('requests', requests.length - sent);
+      counter.count('timers', context.timers.length);
+    });
+    assert.match(requests.at(-1)[1], /^\/api\/musicbrainz\/corrections\/write$/);
+    return measured;
+  };
+  await measureScalePair({
+    id: 'js:runtime/musicbrainz-corrections.js#scheduleEditsQueueWritePoll',
+    small: 1,
+    large: 500,
+    run: poll,
+    budgets: { requests: 1, timers: 1, renderCommits: 1, domMutations: 1, domQueries: 1, markupBytes: 600 },
+    growth: { metric: 'markupBytes', largeMinusSmallMax: 8 },
+  });
+});
+
+test('Write to files writes only the selected rows it can write; selected rows still waiting are not sent', async () => {
+  const { context, requests, toasts } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: { ...APPLIED, writes_enabled: true } },
+    'POST /api/musicbrainz/corrections/write': { status: 202, body: { run: { id: 'r2', rows: 1, written: 0, running: true } } },
+  });
+  await context.loadUtilityEditsQueue(true);
+  const select = () => vm.runInContext('editsQueue.selected = new Set([editsQueueShownListedRows()[0].id])', context);
+  select();
+
+  await context.startEditsQueueWrite();
+  assert.deepEqual(requests.at(-1), ['POST', '/api/musicbrainz/corrections/write', { rows: [picked(CASE_ROW)] }]);
+
+  select();
+  vm.runInContext("editsQueueShownListedRows()[0].members.forEach((member) => { member.state = 'pending'; })", context);
+  const sent = requests.length;
+  await context.startEditsQueueWrite();
+  assert.equal(requests.length, sent);
+  assert.match(toasts.at(-1)[1], /approve them first/);
+});
+
+// An Edit Tags save the server never took, as the device keeps it (pending-tag-edits.js): its album with each
+// track's place and tags, and the new values by file.
+const UNSAVED = { id: 'save-1', state: 'waiting', album: { key: 'lumor', name: 'Lumor Ïvel', album_artist: 'Fixture Singer',
+  tracks: [{ path: 'C:/Fixture/Lumor/01.flac', disc_number: 1, track_number: 1, title: 'sail out', year: '1974' },
+    { path: 'C:/Fixture/Lumor/02.flac', disc_number: 1, track_number: 2, title: 'Harbour', year: '1974' }] },
+  updates: { 'C:/Fixture/Lumor/01.flac': { title: 'Sail Away', year: '1975' }, 'C:/Fixture/Lumor/02.flac': { year: '1975' } } };
+
+function withUnsavedSaves(context, saves) {
+  const sent = [];
+  context.unsavedListeners = [];
+  context.window.AlbumHavenPendingTagEdits = { unsaved: () => saves, resend: (ids) => sent.push([...ids]),
+    subscribe: (listener) => { context.unsavedListeners.push(listener); return () => {}; } };
+  return sent;
+}
+
+test('an Edit Tags save with no answer is listed under Waiting for approval as approved rows of its own kind, never with its file paths', async () => {
+  const { context, detail } = queueContext();
+  withUnsavedSaves(context, [UNSAVED]);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+
+  assert.match(text(detail.innerHTML), /Edit Tags: not saved yet 1 album, 3 changes/);
+  assert.match(text(detail.innerHTML), /Fixture Singer Lumor Ïvel 1 · sail out Title sail out → Sail Away/);
+  assert.match(text(detail.innerHTML), /Fixture Singer Lumor Ïvel all 2 tracks Year 1974 → 1975/);
+  const unsaved = vm.runInContext("editsQueueShownListedRows().filter((row) => row.kind === 'unsaved_edit')", context);
+  assert.deepEqual([...new Set(unsaved.flatMap((row) => row.members.map((member) => member.state)))], ['approved'],
+    'not saved yet: approved, waiting to be written');
+  assert.doesNotMatch(detail.innerHTML, /C:\/Fixture/, 'no file path reaches the page');
+  const kindTable = detail.innerHTML.slice(detail.innerHTML.indexOf('data-edits-queue-kind-group="unsaved_edit"'));
+  assert.doesNotMatch(kindTable.slice(0, kindTable.indexOf('</details>')), /data-edits-queue-row-action/,
+    'no Approve or Undo of its own: the next write sends it again');
+  assert.match(text(detail.innerHTML), /Write to files \(10\)/, 'Write to files counts them with the stored rows');
+});
+
+test('a save that settles while Waiting for approval is open leaves its rows at once, with no read', async () => {
+  const { context, detail, requests } = queueContext();
+  const saves = [UNSAVED];
+  withUnsavedSaves(context, saves);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  await context.loadUtilityEditsQueue(true);
+  assert.equal(context.unsavedListeners.length, 1, 'the queue listens once');
+  assert.match(text(detail.innerHTML), /not saved yet/);
+  const before = requests.length;
+  saves.length = 0;
+  context.unsavedListeners[0]();
+  assert.doesNotMatch(text(detail.innerHTML), /not saved yet/);
+  assert.match(text(detail.innerHTML), /Write to files \(7\)/);
+  assert.equal(requests.length, before);
+});
+
+test('a section with no unsaved Edit Tags saves lists no such kind, and Applied automatically never lists them', async () => {
+  const { context, detail } = queueContext();
+  withUnsavedSaves(context, [UNSAVED]);
+  await context.loadUtilityEditsQueue(true);
+  assert.doesNotMatch(text(detail.innerHTML), /not saved yet/);
+  withUnsavedSaves(context, []);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  assert.doesNotMatch(text(detail.innerHTML), /not saved yet/);
+});
+
+test('Write to files sends the unsaved Edit Tags saves again with the stored rows; picked ones alone when picked', async () => {
+  const { context, requests } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW, writes_enabled: true } },
+    'POST /api/musicbrainz/corrections/write': { status: 202, body: { run: { id: 'r3', rows: 7, written: 0, running: true } } },
+  });
+  const sent = withUnsavedSaves(context, [UNSAVED, { ...UNSAVED, id: 'save-2' }]);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+
+  await context.startEditsQueueWrite();
+  assert.deepEqual(sent, [['save-1', 'save-2']]);
+  assert.deepEqual(requests.at(-1), ['POST', '/api/musicbrainz/corrections/write', { all: true }]);
+
+  vm.runInContext("editsQueue.selected = new Set(editsQueueShownListedRows().filter((row) => row.save_id === 'save-2').map((row) => row.id))", context);
+  const before = requests.length;
+  await context.startEditsQueueWrite();
+  assert.deepEqual(sent.at(-1), ['save-2']);
+  assert.equal(requests.length, before, 'no stored row was picked: nothing else is written');
+});
+
+test('with writing turned off on the server, Write to files still sends the unsaved Edit Tags saves again, and only them', async () => {
+  const { context, detail, requests } = queueContext();
+  const sent = withUnsavedSaves(context, [UNSAVED]);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  assert.match(detail.innerHTML, /<span data-edits-queue-write-slot><button[^>]*data-edits-queue-write="1">/, 'usable');
+
+  const before = requests.length;
+  await context.startEditsQueueWrite();
+  assert.deepEqual(sent, [['save-1']]);
+  assert.equal(requests.length, before, 'no stored row is written while writing is off');
+});
+
+test('an unsaved Edit Tags save made since the queue was read is listed when it is shown again, with no read', async () => {
+  const { context, detail, requests } = queueContext();
+  const saves = [];
+  withUnsavedSaves(context, saves);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  saves.push(UNSAVED);
+  const before = requests.length;
+  await context.loadUtilityEditsQueue();
+  assert.match(text(detail.innerHTML), /Edit Tags: not saved yet 1 album, 3 changes/);
+  assert.equal(requests.length, before);
+});
+
+test('with the server out of reach, Waiting for approval still lists the unsaved Edit Tags saves under the alert, and the next open reads again', async () => {
+  const { context, detail, requests } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 503, body: { detail: 'Unavailable' } } });
+  const sent = withUnsavedSaves(context, [UNSAVED]);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  assert.match(text(detail.innerHTML), /Edits Queue unavailable/);
+  assert.match(text(detail.innerHTML), /Edit Tags: not saved yet 1 album, 3 changes/);
+  assert.doesNotMatch(text(detail.innerHTML), /Whole albums to review/, 'no stored kind is shown without its read');
+  assert.match(text(detail.innerHTML), /Write to files \(3\)/);
+  await context.startEditsQueueWrite();
+  assert.deepEqual(sent, [['save-1']]);
+
+  const before = requests.length;
+  await context.loadUtilityEditsQueue();
+  assert.equal(requests.length, before + 1, 'a failed read is not kept as the queue');
+});
+
+test('Applied automatically lists no unsaved Edit Tags saves under its alert', async () => {
+  const { context, detail } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=applied': { status: 503, body: { detail: 'Unavailable' } } });
+  withUnsavedSaves(context, [UNSAVED]);
+  await context.loadUtilityEditsQueue(true);
+  assert.match(text(detail.innerHTML), /Edits Queue unavailable/);
+  assert.doesNotMatch(text(detail.innerHTML), /not saved yet|Write to files/);
+});
+
+test('a decision on a selection of unsaved Edit Tags saves alone sends nothing', async () => {
+  const { context, requests } = queueContext();
+  withUnsavedSaves(context, [UNSAVED]);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  vm.runInContext("editsQueue.selected = new Set(editsQueueShownListedRows().filter((row) => row.kind === 'unsaved_edit').map((row) => row.id))", context);
+  const before = requests.length;
+  await context.decideEditsQueueTop('undo');
+  assert.equal(requests.length, before, 'never Undo all of the section in their place');
+});
+
+test('Waiting for approval: one top Approve all and Undo all, rows with hollow Approve and Undo, no buttons per kind', async () => {
+  const { context, detail } = queueContext();
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+
+  assert.equal((detail.innerHTML.match(/data-edits-queue-top-action="approve"/g) || []).length, 1);
+  assert.match(detail.innerHTML, /ui-button--tonal[^>]*data-edits-queue-top-action="approve"[^>]*aria-pressed="false"[^>]*>.*Approve all/s);
+  assert.match(text(detail.innerHTML), /Whole albums to review 1 album, 6 changes/);
+  assert.doesNotMatch(detail.innerHTML, /data-edits-queue-approve-kind|Approve kind/);
+  assert.match(text(detail.innerHTML), /Fixture Singer Lumor Ïvel Album title Lumor \(Live\) → Lumor .*Approve Undo/);
+  assert.doesNotMatch(text(detail.innerHTML), /Skip|Accept/, 'a change is approved or undone');
+});
+
+test('a row decision sends the row by its change, updates it in place and rereads only the counts', async () => {
+  const { context, detail, requests } = queueContext({
+    'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 1 } },
+    'POST /api/musicbrainz/corrections/rows/unapprove': { status: 200, body: { decided: 1 } },
+    'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 1 } } });
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  const before = requests.length;
+  const row = () => vm.runInContext("editsQueueListedRows().find((entry) => entry.kind === 'album_artist_renamed')", context);
+
+  await context.decideEditsQueueRows('approve', [row()]);
+  assert.equal(row().state, 'approved');
+  assert.match(detail.innerHTML, /ui-button--primary[^>]*data-edits-queue-row-action="approve"[^>]*aria-pressed="true"/);
+  await context.decideEditsQueueRows('unapprove', [row()]);
+  assert.equal(row().state, 'pending');
+  await context.decideEditsQueueRows('undo', [row()]);
+  assert.equal(row(), undefined, 'an undone waiting row leaves the queue');
+  const counts = countsOnlyUrl('review', ['edition_suffix', 'album_artist_renamed', 'whole_album']);
+
+  assert.deepEqual(requests.slice(before).map(([method, url, body]) => [method, url, body]), [
+    ['POST', '/api/musicbrainz/corrections/rows/approve', { section: 'review', rows: [picked(ARTIST_ROW)] }],
+    ['GET', counts, undefined],
+    ['POST', '/api/musicbrainz/corrections/rows/unapprove', { section: 'review', rows: [picked(ARTIST_ROW)] }],
+    ['GET', counts, undefined],
+    ['POST', '/api/musicbrainz/corrections/rows/undo', { section: 'review', rows: [picked(ARTIST_ROW)] }],
+    ['GET', counts, undefined],
+  ]);
+});
+
+test('a row of an album track order decides and updates the whole order, under its kind label', async () => {
+  // One proposal per album, decided from any of its rows with the existing row buttons.
+  const order = (track, from, to) => ({ field: 'track_number', disc_number: 1, track_number: track, current_value: from,
+    proposed_value: to, kind: 'track_order', mode: 'review', state: 'pending', track_title: `Song ${track}` });
+  const { context, detail, requests } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
+      kinds: [...REVIEW.kinds, { kind: 'track_order', albums: 1, rows: 2 }] } },
+    'GET /api/musicbrainz/corrections/edits/track_order?section=review&limit=50': { status: 200,
+      body: { albums: [{ ...ALBUM, rows: [order(1, '1', '2'), order(2, '2', '1')] }], next_after: null } },
+    'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 2 } } });
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  assert.match(text(detail.innerHTML), /MusicBrainz: track order differs 1 album, 2 changes/);
+  const rows = () => vm.runInContext("editsQueueListedRows().filter((entry) => entry.kind === 'track_order')", context);
+  const before = requests.length;
+
+  await context.decideEditsQueueRows('approve', [rows()[1]]);
+
+  assert.deepEqual(rows().map((row) => row.state), ['approved', 'approved']);
+  assert.deepEqual(requests[before].slice(0, 3), ['POST', '/api/musicbrainz/corrections/rows/approve',
+    { section: 'review', rows: [picked(order(2, '2', '1')), picked(order(1, '1', '2'))] }]);
+  assert.doesNotMatch(detail.innerHTML, /data-edits-queue-approve-kind|Approve kind/);
+});
+
+test('an album track order is one row with one Approve, its summary and an expandable old-to-new list', async () => {
+  // The whole order is the one change, so one row per album;
+  // its moves open from the row. Title and credit fixes of those tracks stay their own rows.
+  const order = (track, field, from, to, id) => ({ id, field, disc_number: 1, track_number: track, current_value: from,
+    proposed_value: to, kind: 'track_order', mode: 'review', state: 'pending', track_title: `Song ${track}`, track_count: 4 });
+  const moves = [order(1, 'track_number', '1', '3', 'm1'), order(2, 'track_number', '2', '1', 'm2'),
+    order(3, 'track_number', '3', '2', 'm3'), order(3, 'disc_number', '1', '2', 'm4')];
+  const { context, detail, requests } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
+      kinds: [...REVIEW.kinds, { kind: 'track_order', albums: 1, rows: 4 }] } },
+    'GET /api/musicbrainz/corrections/edits/track_order?section=review&limit=50': { status: 200,
+      body: { albums: [{ ...ALBUM, rows: moves }], next_after: null } },
+    'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 4 } } });
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML.slice(detail.innerHTML.indexOf('id="edits-queue-review-track_order"'));
+
+  assert.equal(html.match(/data-edits-queue-row="/g).length, 1);
+  assert.equal(html.match(/data-edits-queue-row-action="approve"/g).length, 1);
+  assert.match(text(html), /tracks 1–3 Track order 3 tracks move/);
+  assert.match(html, /<details(?![^>]* open)[^>]*><summary[^>]*>[\s\S]*?3 tracks move[\s\S]*?<\/summary>/);
+  // The desktop Change cell and the phone summary each carry the list.
+  assert.equal(html.match(/<details/g).length, 2);
+  assert.deepEqual([...html.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].slice(0, 4).map(([, item]) => text(item)), [
+    '1 · Song 1 Track number 1 → 3', '2 · Song 2 Track number 2 → 1', '3 · Song 3 Track number 3 → 2',
+    '3 · Song 3 Disc number 1 → 2']);
+
+  const row = vm.runInContext("editsQueueShownListedRows().find((entry) => entry.kind === 'track_order')", context);
+  const before = requests.length;
+  await context.decideEditsQueueRows('approve', row.members);
+  assert.deepEqual(requests[before][2].rows.map((picked) => [picked.field, picked.track_number]),
+    [['track_number', 1], ['track_number', 2], ['track_number', 3], ['disc_number', 3]]);
+});
+
+test('a selection larger than one request takes is sent in turns of 500 rows', async () => {
+  const { context, requests } = queueContext({
+    'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 500 } } });
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  const rows = Array.from({ length: 1001 }, (_, index) => ({ ...ARTIST_ROW, album_key: `album-${index}`, id: `row-${index}` }));
+
+  await context.decideEditsQueueRows('approve', rows);
+
+  assert.deepEqual(requests.filter(([method]) => method === 'POST').map(([, , body]) => body.rows.length), [500, 500, 1]);
+});
+
+test('the top pair decides the selection, else all of the section; a fully approved scope clears its approvals', async () => {
+  const { context, requests } = queueContext({
+    'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 2 } },
+    'POST /api/musicbrainz/corrections/rows/unapprove': { status: 200, body: { decided: 1 } },
+    'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 1 } } });
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  const posts = () => requests.filter(([method]) => method === 'POST').map(([, url, body]) => [url, body]);
+
+  await context.decideEditsQueueTop('approve');
+  vm.runInContext("editsQueue.selected = new Set([editsQueueListedRows().find((row) => row.kind === 'album_artist_renamed').id])", context);
+  await context.decideEditsQueueTop('approve');
+  vm.runInContext("editsQueue.selected = new Set([editsQueueListedRows().find((row) => row.kind === 'album_artist_renamed').id])", context);
+  await context.decideEditsQueueTop('approve');
+  await context.decideEditsQueueTop('undo');
+
+  assert.deepEqual(posts(), [
+    ['/api/musicbrainz/corrections/rows/approve', { section: 'review', all: true }],
+    ['/api/musicbrainz/corrections/rows/approve', { section: 'review', rows: [picked(ARTIST_ROW)] }],
+    ['/api/musicbrainz/corrections/rows/unapprove', { section: 'review', rows: [picked(ARTIST_ROW)] }],
+    ['/api/musicbrainz/corrections/rows/undo', { section: 'review', all: true }],
+  ]);
+});
+
+test('the MusicBrainz Look Up tab lists queued look ups with their start time', async () => {
+  const { context, detail, requests } = queueContext();
+  await context.loadUtilityEditsQueue(true);
+  assert.equal(requests.filter(([, url]) => url === '/api/musicbrainz/lookups').length, 0, 'look ups are read when their tab opens');
+  await openEditsQueueTab(context, 'musicbrainz-lookup');
+
+  assert.match(text(detail.innerHTML), /Live At Fixture Hall Release · Fixture Theatre · 2004 — queued .*, starts by itself at /);
+  assert.match(text(detail.innerHTML), /Fixture Quartet Artist — queued /);
+});
+
+// A click target whose closest() answers the given attributes, inside the Edits Queue.
+function closest(attributes, { disabled = false } = {}) {
+  return {
+    disabled,
+    closest(selector) {
+      if (selector === '.edits-queue') return {};
+      if (selector.startsWith('#')) return selector.slice(1) === attributes.id ? this : null;
+      const wanted = selector.split(',').map((part) => part.trim().replace(/^\[|\]$/g, ''));
+      return wanted.some((name) => name in attributes) ? this : null;
+    },
+    getAttribute: (name) => attributes[name] ?? null,
+    hasAttribute: (name) => name in attributes,
+  };
+}
+
+test('removing a look up deletes it and reloads the queue', async () => {
+  const { context, requests, renders } = queueContext({ 'DELETE /api/musicbrainz/lookups/9': { status: 200, body: { removed: true } } });
+  await context.loadUtilityEditsQueue(true);
+
+  await context.removeEditsQueueLookup('9');
+
+  assert.deepEqual(requests.filter(([method]) => method === 'DELETE').map(([, url]) => url), ['/api/musicbrainz/lookups/9']);
+  assert.ok(renders.includes('notifications'));
+});
+
+test('opening a look up opens the album, or the artist at its Problematic Files entry', async () => {
+  const { context, opened } = queueContext();
+  await openEditsQueueTab(context, 'musicbrainz-lookup');
+
+  context.openEditsQueueLookup('9');
+  context.openEditsQueueLookup('10');
+
+  assert.deepEqual(opened.map(([kind, value]) => (kind === 'album' ? value.key : value)), ['live', 'musicbrainz-artist:41']);
+});
+
+test('an unavailable queue shows an error instead of an empty list', async () => {
+  const { context, detail } = loadContext({ activeTab: 'edits-queue', responses: {
+    'GET /api/musicbrainz/corrections/edits?section=applied': { status: 503, body: {} } } });
+
+  await context.loadUtilityEditsQueue(true);
+
+  assert.match(detail.innerHTML, /Edits Queue unavailable/);
+});
+
+// MusicBrainz look ups need the enrichment service; Data Correction is served without it.
+test('unavailable look ups leave Data Correction usable and show the error only on their tab', async () => {
+  const { context, detail } = queueContext({ 'GET /api/musicbrainz/lookups': { status: 503, body: {} } });
+
+  await context.loadUtilityEditsQueue(true);
+
+  assert.match(text(detail.innerHTML), /Case only 1 album, 1 change/);
+  assert.doesNotMatch(detail.innerHTML, /Edits Queue unavailable/);
+  await openEditsQueueTab(context, 'musicbrainz-lookup');
+  assert.match(detail.innerHTML, /Edits Queue unavailable/);
+});
+
+test('album details show the applied value beside the tag, and the tag editor keeps the real tags', () => {
+  const context = { console, ButtonComponent };
+  vm.createContext(context);
+  for (const file of ['music_app/static/js/runtime/markup-format-helpers.js', 'music_app/static/js/runtime/alert-components.js',
+    'music_app/static/js/runtime/album-details-components.js']) vm.runInContext(read(file), context);
+  const loaders = read('music_app/static/js/runtime/utility-loaders-and-cover-lookup.js');
+  const start = loaders.indexOf('function getTrackTagInitialValues(');
+  vm.runInContext(`${loaders.slice(start).split(/\r?\n\}\r?\n/)[0]}\n}\nthis.getTrackTagInitialValues = getTrackTagInitialValues;`, context);
+  const album = { name: 'lumor ivel', display_title: 'Lumor Ïvel', album_artist: 'fixture singer', display_artist: 'Fixture Singer' };
+  const track = { title: 'tovarelimaan', display_title: 'Tovarêlimaan', artist: 'fixture singer', display_artist: 'Fixture Singer' };
+
+  assert.equal(context.albumDisplayArtist(album), 'Fixture Singer');
+  const values = context.getTrackTagInitialValues(track, album);
+  assert.equal(values.title, 'tovarelimaan');
+  assert.equal(values.artist, 'fixture singer');
+  assert.equal(values.album_artist, 'fixture singer');
+  assert.equal(values.album, 'lumor ivel');
+  const table = read('music_app/static/js/runtime/tag-editor-and-optimistic-updates.js');
+  assert.match(table, /const displayTitle = String\(track\.display_title \|\| trackRow\?\.title \|\| track\.title \|\| ''\)\.trim\(\);/);
+  assert.match(table, /playbackTitle: String\(track\.title \|\| ''\)\.trim\(\),/);
+});
+
+test('the album details header shows a.k.a. titles dimmed after the title and before the year', () => {
+  const context = { console, ButtonComponent };
+  vm.createContext(context);
+  for (const file of ['music_app/static/js/runtime/markup-format-helpers.js', 'music_app/static/js/runtime/alert-components.js',
+    'music_app/static/js/runtime/gallery-main-components.js', 'music_app/static/js/runtime/album-details-components.js']) vm.runInContext(read(file), context);
+
+  const html = context.buildAlbumDetailsHeaderHtml({ artist: 'Fixture Singer', album: 'Lumor Ïvel', year: '1974',
+    alternativeTitles: ['Other Fixture Title'] });
+  const plain = context.buildAlbumDetailsHeaderHtml({ artist: 'Fixture Singer', album: 'Lumor Ïvel', year: '1974', alternativeTitles: [] });
+
+  assert.match(html, /Lumor Ïvel <span class="album-details-header__aka">\(a\.k\.a\. Other Fixture Title\)<\/span> <span aria-hidden="true">•<\/span> 1974/);
+  assert.doesNotMatch(plain, /a\.k\.a\./);
+});
+
+test('phones list the Edits Queue only for whoever may review MusicBrainz corrections', () => {
+  const source = read('music_app/static/js/runtime/mobile-navigation.js');
+  const start = source.indexOf('const MOBILE_UTILITY_SECTIONS');
+  const end = source.indexOf('function mobileUtilitySubsectionAttribute');
+  const context = { window: {} };
+  vm.createContext(context);
+  vm.runInContext(`${source.slice(start, end)}\nthis.sections = MOBILE_UTILITY_SECTIONS; this.allowed = mobileUtilityTabAllowed;`, context);
+
+  assert.deepEqual({ ...context.sections['edits-queue'] }, { label: 'Edits Queue', action: 'library.metadata_matches.review' });
+  assert.deepEqual(Object.keys(context.sections).slice(0, 2), ['problematic-files', 'edits-queue']);
+  assert.equal(context.allowed('edits-queue', { 'library.metadata_matches.review': true }), true);
+  assert.equal(context.allowed('edits-queue', { 'library.problems.read': true }), false);
+});
+
+test('albums listed only for a correction show only under the Data Correction Needed filter', () => {
+  const { context } = loadContext();
+  const standalone = correctionItem();
+  const listed = { key: 'other', name: 'Other', problem_reasons: ['Missing year', 'Data Correction Needed'] };
+
+  assert.equal(context.isMusicBrainzCorrectionRowShown(standalone, []), false);
+  assert.equal(context.isMusicBrainzCorrectionRowShown(standalone, ['Missing year']), false);
+  assert.equal(context.isMusicBrainzCorrectionRowShown(standalone, ['Data Correction Needed']), true);
+  assert.equal(context.isMusicBrainzCorrectionRowShown(listed, []), true, 'a listed album keeps its row and label');
+  assert.match(read('music_app/static/js/runtime/musicbrainz-corrections.js'),
+    /^const MUSICBRAINZ_CORRECTION_ROWS_SHOWN_BY_DEFAULT = false;$/m);
+});
+
+test('an album listed only for a correction loads its stored rows when opened', async () => {
+  const item = correctionItem({ musicbrainz_correction: { album_key: 'lumor', correction_count: 2 } });
+  const { context, requests, renders } = loadContext({ items: [item], responses: {
+    'GET /api/musicbrainz/corrections?album_key=lumor': { status: 200, body: { correction: {
+      album_key: 'lumor', correction_count: 2, corrections: [CASE_ROW, ARTIST_ROW] } } } } });
+
+  assert.match(context.buildMusicBrainzCorrectionProblemDetail(item), /Loading the data correction/);
+  await context.loadMusicBrainzCorrectionDetail(item);
+
+  assert.deepEqual(requests, [['GET', '/api/musicbrainz/corrections?album_key=lumor', undefined]]);
+  assert.match(text(context.buildMusicBrainzCorrectionProblemDetail(item)), /Album artist Fixture Singer Fixture Band Waiting for approval/);
+  assert.deepEqual(renders, ['problematic-files']);
+});
+
+test('a correction that cannot load says so', async () => {
+  const item = correctionItem({ musicbrainz_correction: { album_key: 'lumor', correction_count: 2 } });
+  const { context } = loadContext({ items: [item], responses: {
+    'GET /api/musicbrainz/corrections?album_key=lumor': { status: 503, body: {} } } });
+
+  await context.loadMusicBrainzCorrectionDetail(item);
+
+  assert.match(context.buildMusicBrainzCorrectionProblemDetail(item), /Unable to load this data correction/);
+});
+
+function pageOf(offset, count, total) {
+  const items = Array.from({ length: count }, (_, index) => correctionItem({
+    key: `musicbrainz-correction:a${offset + index}`, name: `Album ${offset + index}`,
+    musicbrainz_correction: { album_key: `a${offset + index}`, correction_count: 1, queued_at: null } }));
+  return { status: 200, body: { items, total, next_offset: offset + count < total ? offset + count : null } };
+}
+
+function pagingContext() {
+  const listed = { key: 'a1', name: 'Album 1', problem_reasons: ['Missing year', 'Data Correction Needed'],
+    musicbrainz_correction: { album_key: 'a1', correction_count: 1 } };
+  const f = loadContext({ items: [listed], responses: {
+    'GET /api/musicbrainz/corrections/albums?offset=0&limit=100': pageOf(0, 100, 250),
+    'GET /api/musicbrainz/corrections/albums?offset=100&limit=100': pageOf(100, 100, 250) } });
+  f.context.state.utility.musicBrainzCorrectionAlbumCount = 250;
+  f.context.state.utility.selectedProblemFilters = [];
+  f.context.state.utility.problematicFilesComplete = true;
+  return f;
+}
+
+test('correction-only albums are not fetched until the Data Correction Needed filter is chosen', async () => {
+  const { context, requests } = pagingContext();
+
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  assert.deepEqual(requests, []);
+  assert.ok(context.getProblemReasonTypes().includes(context.normalizeProblemFilterReason('Data Correction Needed')),
+    'the filter is offered from the count alone');
+});
+
+const pagedKeys = (context) => context.getAllProblematicItems()
+  .filter((item) => item.entity_kind === 'musicbrainz_correction').map((item) => item.key);
+
+test('choosing the filter fetches page 1 only, and an already listed album keeps its own row', async () => {
+  const { context, requests } = pagingContext();
+  context.state.utility.selectedProblemFilters = ['Data Correction Needed'];
+
+  context.syncMusicBrainzCorrectionRows();
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+
+  assert.deepEqual(requests.map(([, url]) => url), ['/api/musicbrainz/corrections/albums?offset=0&limit=100']);
+  const keys = pagedKeys(context);
+  assert.equal(keys.length, 99, 'album a1 is listed already: 99 new rows beside it');
+  assert.equal(keys.filter((key) => key.endsWith(':a1')).length, 0);
+  assert.deepEqual(context.state.utility.problematicFiles.map((item) => item.key), ['a1'], 'the paged list stays its own');
+});
+
+test('correction-only rows page in while the paged Problematic Files list is still incomplete', async () => {
+  const { context, requests } = pagingContext();
+  context.state.utility.selectedProblemFilters = ['Data Correction Needed'];
+  context.state.utility.problematicFilesComplete = false;
+  context.state.utility.problematicHasMore = true;
+
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+
+  assert.deepEqual(requests.map(([, url]) => url), ['/api/musicbrainz/corrections/albums?offset=0&limit=100']);
+  assert.equal(pagedKeys(context).length, 99);
+});
+
+test('a page of the list, appended or restarted, keeps the correction rows and fetches nothing again', async () => {
+  const { context, requests } = pagingContext();
+  context.state.utility.selectedProblemFilters = ['Data Correction Needed'];
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+
+  // The next list page brings album a2 with its own labelled row: it is listed once.
+  context.state.utility.problematicFiles = [...context.state.utility.problematicFiles,
+    { key: 'a2', name: 'Album 2', problem_reasons: ['Data Correction Needed'], musicbrainz_correction: { album_key: 'a2' } }];
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  assert.equal(pagedKeys(context).length, 98);
+  assert.equal(context.getAllProblematicItems().filter((item) => item.key.endsWith('a2')).length, 1);
+
+  // A restarted cursor replaces the list's rows; the correction rows stay.
+  context.state.utility.problematicFiles = [{ key: 'b', name: 'B', problem_reasons: [] }];
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  assert.equal(pagedKeys(context).length, 100);
+  assert.equal(requests.length, 1);
+});
+
+test('scrolling near the end fetches the next page, and not before', async () => {
+  const { context, requests } = pagingContext();
+  context.state.utility.selectedProblemFilters = ['Data Correction Needed'];
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+
+  context.loadMoreMusicBrainzCorrectionRows(40, 100);
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  assert.equal(requests.length, 1);
+
+  context.loadMoreMusicBrainzCorrectionRows(85, 100);
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  assert.deepEqual(requests.map(([, url]) => url).at(-1), '/api/musicbrainz/corrections/albums?offset=100&limit=100');
+  assert.equal(pagedKeys(context).length, 199);
+});
+
+test('a reloaded list starts again from page 1 and replaces the rows it had', async () => {
+  const { context, requests } = pagingContext();
+  context.state.utility.selectedProblemFilters = ['Data Correction Needed'];
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  context.loadMoreMusicBrainzCorrectionRows(85, 100);
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+
+  context.state.utility.problematicSummaryRequestToken = Number(context.state.utility.problematicSummaryRequestToken || 0) + 1;
+  context.syncMusicBrainzCorrectionRows();
+  assert.equal(pagedKeys(context).length, 199, 'the rows stay until page 1 answers');
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+
+  assert.deepEqual(requests.map(([, url]) => url), ['/api/musicbrainz/corrections/albums?offset=0&limit=100',
+    '/api/musicbrainz/corrections/albums?offset=100&limit=100', '/api/musicbrainz/corrections/albums?offset=0&limit=100']);
+  assert.equal(pagedKeys(context).length, 99);
+});
+
+test('a page that fails is not asked for again by the render it causes, only by a reload', async () => {
+  const { context, requests } = pagingContext();
+  context.state.utility.selectedProblemFilters = ['Data Correction Needed'];
+  let renders = 0;
+  // Each answer renders the list, and a render syncs the rows (capped so a loop fails, not hangs).
+  context.renderProblematicFiles = () => { renders += 1; if (renders < 5) context.syncMusicBrainzCorrectionRows(); };
+  context.fetch = async (url) => { requests.push(['GET', url]); return { ok: false, status: 503, json: async () => ({}) }; };
+
+  context.syncMusicBrainzCorrectionRows();
+  for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests.length, 1);
+
+  context.state.utility.problematicSummaryRequestToken = Number(context.state.utility.problematicSummaryRequestToken || 0) + 1;
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  assert.equal(requests.length, 2);
+});
+
+test('a later page that fails is not asked for again by the render it causes', async () => {
+  const { context, requests } = pagingContext();
+  context.state.utility.selectedProblemFilters = ['Data Correction Needed'];
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  let renders = 0;
+  // The list renders each answer, and a render near its end asks for the next page (capped: a loop fails, not hangs).
+  context.renderProblematicFiles = () => { renders += 1; if (renders < 5) context.loadMoreMusicBrainzCorrectionRows(99, 99); };
+  context.fetch = async (url) => { requests.push(['GET', url]); return { ok: false, status: 503, json: async () => ({}) }; };
+
+  context.loadMoreMusicBrainzCorrectionRows(99, 99);
+  for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(requests.map(([, url]) => url).slice(1), ['/api/musicbrainz/corrections/albums?offset=100&limit=100']);
+  assert.equal(pagedKeys(context).length, 99, 'the rows already shown stay');
+});
+
+test('the virtual list reports each rendered range so the next page can follow', () => {
+  const source = read('music_app/static/js/runtime/problematic-files-virtual-list.js');
+  assert.match(source, /if \(typeof onRangeRendered === 'function'\) onRangeRendered\(range\.end, items\.length\);/);
+  assert.match(read('music_app/static/js/runtime/utility-renderers-and-actions.js'),
+    /onRangeRendered: \(end, count\) => \{\s+if \(typeof loadMoreMusicBrainzCorrectionRows === 'function'\) loadMoreMusicBrainzCorrectionRows\(end, count\);/);
+});
+
+test('gallery cards show the corrected title and artist; keys and the tag fields stay on the tags', () => {
+  const grid = read('music_app/static/js/runtime/virtual-artist-grid.js');
+
+  assert.match(grid, /const displayName = album\?\.display_title \|\| album\?\.display_name \|\| album\?\.name \|\| '';/);
+  assert.match(grid, /artist: album\.display_artist \|\| album\.album_artist,/);
+  assert.doesNotMatch(grid, /albumKey[^\n]*display_title/);
+});
+
+// Request-capture contracts (tests/ci/bounded-interactions.json): the Edits Queue's two
+// request helpers take their target at runtime; every target stays on the queue's own
+// endpoints, and the request count does not grow with how many albums wait.
+const { measureInteractionContract } = require('../helpers/request-capture');
+
+function queueOf(albumCount) {
+  const albums = Array.from({ length: albumCount }, (_, index) => ({ ...ALBUM, album_key: `album-${index}`, rows: [CASE_ROW] }));
+  return queueContext({
+    'GET /api/musicbrainz/corrections/edits/case?section=applied&limit=50': { status: 200,
+      body: { albums: albums.slice(0, 50), next_after: albumCount > 50 ? '["album","album-49"]' : null } },
+    'PUT /api/musicbrainz/corrections/settings': { status: 200, body: { settings: { auto_submit_bulks: true } } },
+    'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 1 } },
+    'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: albumCount } },
+    'DELETE /api/musicbrainz/lookups/9': { status: 200, body: { removed: true } },
+  });
+}
+
+test('request capture: the Edits Queue opens in one read of its queue endpoint, with the first page of each open kind', async () => {
+  const id = 'js:runtime/musicbrainz-corrections.js#readEditsQueueJson';
+  await measureInteractionContract(id, {
+    setup: queueOf,
+    act: async ({ context, requests }, pass) => {
+      const before = requests.length;
+      await context.loadUtilityEditsQueue(true);
+      const sent = requests.slice(before).map(([method, url]) => ({ method, url }));
+      if (pass === 1) {
+        assert.deepEqual(sent.map(({ url }) => url), ['/api/musicbrainz/corrections/edits?section=applied']);
+      }
+      return { requests: sent };
+    },
+  });
+});
+
+test('request capture: Edits Queue changes reach only their own endpoints, once per action', async () => {
+  const id = 'js:runtime/musicbrainz-corrections.js#sendEditsQueueChange';
+  await measureInteractionContract(id, {
+    setup: async (albumCount) => {
+      const queue = queueOf(albumCount);
+      await queue.context.loadUtilityEditsQueue(true);
+      return queue;
+    },
+    act: async ({ context, requests }, pass) => {
+      const before = requests.length;
+      await context.setEditsQueueAutoSubmit(true);
+      await context.decideEditsQueueRows('undo', [vm.runInContext('editsQueueListedRows()[0]', context)]);
+      vm.runInContext("editsQueue.section = 'review'", context);
+      await context.decideEditsQueueTop('approve');
+      vm.runInContext("editsQueue.section = 'applied'", context);
+      await context.removeEditsQueueLookup('9');
+      const sent = requests.slice(before).filter(([method]) => method !== 'GET').map(([method, url]) => ({ method, url }));
+      if (pass === 1) {
+        assert.deepEqual(sent.map(({ url }) => url), ['/api/musicbrainz/corrections/settings', '/api/musicbrainz/corrections/rows/undo',
+          '/api/musicbrainz/corrections/rows/approve', '/api/musicbrainz/lookups/9']);
+      }
+      return { requests: sent };
+    },
+  });
+});
+
+// Grouped and Flat views, one row per change shared by several tracks of an
+// album ("all 12 tracks", "tracks 1–3"), the release as an icon link in a Source column, and no Show more.
+const RELEASE_MBID = '00000000-0000-4000-8000-0000000000c2';
+const titleRow = (track, from, to) => ({ field: 'title', disc_number: 1, track_number: track, current_value: from,
+  proposed_value: to, kind: 'case', mode: 'auto', state: 'applied', track_title: from });
+const artistRow = (track) => ({ field: 'artist', disc_number: 1, track_number: track, current_value: 'The Fixture Machine',
+  proposed_value: 'Fixture Machine', kind: 'case', mode: 'auto', state: 'applied', track_title: `Song ${track}` });
+
+function reviewFiveContext(extra = {}) {
+  return queueContext({
+    'GET /api/musicbrainz/corrections/edits/case?section=applied&limit=50': { status: 200, body: { albums: [
+      { ...ALBUM, album_key: 'machine', album_title: 'Fixture Volume Two', artist_name: 'The Fixture Machine', source: 'musicbrainz',
+        release_mbid: RELEASE_MBID, discogs_release_id: null, track_count: 3, rows: [artistRow(1), artistRow(2), artistRow(3)] },
+      { ...ALBUM, album_key: 'night', album_title: 'Night Ferry', artist_name: 'Harbor Lights', source: 'discogs',
+        release_mbid: null, discogs_release_id: 4401, track_count: 9,
+        rows: [artistRow(1), artistRow(2), artistRow(3), titleRow(5, 'quay dusk', 'Quay Dusk')] }],
+      next_after: '["night","night"]' } },
+    ...extra });
+}
+
+test('a change shared by every track of an album is one row, a run of tracks one row, each deciding all its tracks', async () => {
+  const { context, detail, requests } = reviewFiveContext({
+    'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 3 } } });
+  await context.loadUtilityEditsQueue(true);
+
+  assert.match(text(detail.innerHTML), /The Fixture Machine Fixture Volume Two all 3 tracks Artist The Fixture Machine → Fixture Machine/);
+  assert.match(text(detail.innerHTML), /Harbor Lights Night Ferry tracks 1–3 Artist The Fixture Machine → Fixture Machine/);
+  assert.match(text(detail.innerHTML), /Harbor Lights Night Ferry 5 · quay dusk Title quay dusk → Quay Dusk/);
+  assert.equal((detail.innerHTML.match(/data-edits-queue-row-action="undo"/g) || []).length, 3);
+
+  const id = detail.innerHTML.match(/data-edits-queue-row-action="undo" data-edits-queue-row-id="([^"]+)"/)[1];
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'undo',
+    'data-edits-queue-row-id': id.replace(/&quot;/g, '"') }), preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  const post = requests.find(([method]) => method === 'POST');
+  assert.deepEqual(post[2].rows.map((row) => [row.album_key, row.track_number]), [['machine', 1], ['machine', 2], ['machine', 3]]);
+});
+
+test('the Source column links each release by its service icon alone, and no row names its source in text', async () => {
+  const { context, detail } = reviewFiveContext();
+  await context.loadUtilityEditsQueue(true);
+
+  assert.match(detail.innerHTML, new RegExp(`ui-external-link--musicbrainz ui-external-link--icon-only" href="https://musicbrainz.org/release/${RELEASE_MBID}"`));
+  assert.match(detail.innerHTML, /ui-external-link--discogs ui-external-link--icon-only" href="https:\/\/www\.discogs\.com\/release\/4401"/);
+  const tables = detail.innerHTML.slice(detail.innerHTML.indexOf('edits-queue-tables'));
+  assert.doesNotMatch(text(tables), /MusicBrainz|Discogs/, 'the service is named only by the icon\'s label and tooltip');
+});
+
+test('Grouped and Flat views: Flat lists every change in one table, without kind headers', async () => {
+  const { context, detail } = reviewFiveContext();
+  await context.loadUtilityEditsQueue(true);
+  assert.match(detail.innerHTML, /data-edits-queue-view="grouped" aria-pressed="true">Grouped/);
+  assert.match(text(detail.innerHTML), /Case only/);
+
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-view': 'flat' }), preventDefault() {} });
+  assert.match(detail.innerHTML, /data-edits-queue-view="flat" aria-pressed="true">Flat/);
+  assert.doesNotMatch(text(detail.innerHTML), /Case only/);
+  assert.match(text(detail.innerHTML), /3 changes/);
+  assert.equal((detail.innerHTML.match(/<table|role="table"/g) || []).length <= 1, true);
+});
+
+test('a kind reads its next page once at a time, with no Show more', async () => {
+  const { context, detail, requests } = reviewFiveContext({
+    'GET /api/musicbrainz/corrections/edits/case?section=applied&after=%5B%22night%22%2C%22night%22%5D&limit=50': { status: 200,
+      body: { albums: [], next_after: null } } });
+  await context.loadUtilityEditsQueue(true);
+  assert.doesNotMatch(text(detail.innerHTML), /Show more/);
+
+  await Promise.all([context.loadEditsQueueKindPage('case', { more: true }), context.loadEditsQueueKindPage('case', { more: true })]);
+  await context.loadEditsQueueKindPage('case', { more: true });
+  assert.equal(requests.filter(([, url]) => url.includes('after=')).length, 1, 'none is left after the last page');
+});
+
+test('a collapsed kind waits: the queue\'s read leaves out its rows, and opening it reads its first page once', async () => {
+  const { context, detail, requests } = queueContext({
+    'GET /api/musicbrainz/corrections/edits/case?section=applied&limit=50': { status: 200,
+      body: { albums: [{ ...ALBUM, album_key: 'sample', album_title: 'The Sample', rows: [CASE_ROW] }], next_after: null } } });
+  context.toggleEditsQueueKind('case', false);
+  await context.loadUtilityEditsQueue(true);
+
+  assert.deepEqual(requests.map(([, url]) => url), [countsOnlyUrl('applied', ['case'])]);
+  assert.match(detail.innerHTML, /<details(?![^>]* open)[^>]*data-edits-queue-kind-group="case"[^>]*><summary[^>]*aria-expanded="false"/);
+  assert.doesNotMatch(text(detail.innerHTML), /The Sample/);
+
+  await Promise.all([context.toggleEditsQueueKind('case', true), context.toggleEditsQueueKind('case', true)]);
+  await vm.runInContext("editsQueue.pageReads.get('applied:case')", context);
+  assert.deepEqual(requests.slice(1).map(([, url]) => url), ['/api/musicbrainz/corrections/edits/case?section=applied&limit=50']);
+  assert.match(text(detail.innerHTML), /The Sample 1 Title sail out → Sail Out/);
+  context.toggleEditsQueueKind('case', true);
+  assert.equal(requests.length, 2, 'a kind already read is not read again');
+});
+
+test('Flat lists changes by album and track, so a track\'s title and credit rows sit together, each its own row', async () => {
+  const feat = (field, from, to, kind) => ({ field, disc_number: 1, track_number: 4, current_value: from, proposed_value: to,
+    kind, mode: 'review', state: 'pending', track_title: 'Ice Sample (feat. Aubrey Example)' });
+  const { context, detail } = queueContext({
+    'GET /api/musicbrainz/corrections/edits/edition_suffix?section=review&limit=50': { status: 200, body: { albums: [
+      { ...ALBUM, album_key: 'juke', album_title: 'Jukebox Covers', artist_name: 'Fixture Jukebox',
+        rows: [feat('title', 'Ice Sample (feat. Aubrey Example)', 'Ice Sample', 'edition_suffix')] }], next_after: null } },
+    'GET /api/musicbrainz/corrections/edits/album_artist_renamed?section=review&limit=50': { status: 200, body: { albums: [
+      { ...ALBUM, album_key: 'juke', album_title: 'Jukebox Covers', artist_name: 'Fixture Jukebox',
+        rows: [feat('artist', 'Fixture Jukebox', 'Fixture Jukebox feat. Aubrey Example', 'album_artist_renamed')] }], next_after: null } } });
+  vm.runInContext("editsQueue.section = 'review'; editsQueue.view = 'flat'", context);
+  await context.loadUtilityEditsQueue(true);
+
+  assert.match(text(detail.innerHTML), /2 changes .*Artist Fixture Jukebox → Fixture Jukebox feat\. Aubrey Example.* Approve Undo .*Title Ice Sample \(feat\. Aubrey Example\) → Ice Sample.* Approve Undo$/);
+  assert.equal((detail.innerHTML.match(/data-edits-queue-row-action="approve"/g) || []).length, 2, 'each row its own Approve');
+  assert.doesNotMatch(text(detail.innerHTML), /Approve both|With the title above/);
+});

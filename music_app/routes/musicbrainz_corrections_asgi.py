@@ -1,0 +1,339 @@
+"""MusicBrainz data corrections in Problematic Files and the Edits Queue (Delivery 2, S4).
+
+Owner-only, like every MusicBrainz action.
+Problematic Files labels an album "Data Correction Needed" and shows its changes; Settings →
+Edits Queue lists the automatic ones ("Applied automatically", Undo) and those waiting for
+approval, decided row by row, as a selection or all at once. Write to files hands the applied and approved rows
+to the corrections writer (musicbrainz_corrections_writer_asgi), which writes only with its switch on.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Mapping
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
+
+from music_app.routes.musicbrainz_enrichment_asgi import (
+    _is_current_library_owner,
+    _problematic_album_key,
+    _request_object,
+    _require_current_library_owner,
+)
+from music_app.routes.musicbrainz_corrections_writer_asgi import WRITES_OFF, corrections_writer, file_writes_enabled
+from music_app.services.musicbrainz_corrections import (
+    DATA_CORRECTION_LABEL,
+    ROW_ACTIONS,
+    SECTIONS,
+    build_musicbrainz_correction_service,
+)
+from music_app.services.policy_asgi import allowed_actions_for_request
+
+router = APIRouter(prefix="/api/musicbrainz/corrections")
+
+_UNAVAILABLE = "MusicBrainz corrections are unavailable."
+_PAGE_LIMIT = 200
+_ROW_FIELDS = ("field", "label", "disc_number", "track_number", "current_value", "proposed_value", "kind", "mode",
+               "state", "source")
+# An Edits Queue row also names its track.
+_QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "track_title")
+# A picked row is named by its change; a decision names at most a page of them.
+_PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
+_PICKED_NUMBERS = ("disc_number", "track_number")
+_PICKED_LIMIT = 500
+_REVIEW = "library.metadata_matches.review"
+
+
+@router.get("")
+async def get_album_correction(album_key: str, request: Request):
+    """One album's full correction, compared now, for its Problematic Files detail."""
+    await _require_current_library_owner(request)
+    if not 0 < len(album_key.strip()) <= 1024:
+        raise HTTPException(400, "Invalid data correction request.")
+    album = await _call(request, "get_correction", album_key=album_key)
+    if not isinstance(album, Mapping):
+        raise HTTPException(404, "This album has no data correction.")
+    return {"correction": _correction_payload(album)}
+
+
+@router.get("/albums")
+async def list_correction_albums(request: Request, offset: int = 0, limit: int = 100):
+    """A page of Problematic Files rows for albums needing a correction, in title order,
+    for the "Data Correction Needed" filter."""
+    await _require_current_library_owner(request)
+    if offset < 0 or not 1 <= limit <= _PAGE_LIMIT:
+        raise HTTPException(400, "Invalid page.")
+    result = await _call(request, "list_correction_summaries", offset=offset, limit=limit)
+    if not isinstance(result, Mapping):
+        raise _unavailable()
+    items = [_problematic_correction_item(row) for row in result.get("items") or () if isinstance(row, Mapping)]
+    total = int(result.get("total") or 0)
+    return {"items": items, "total": total,
+            "next_offset": offset + len(items) if items and offset + len(items) < total else None}
+
+
+@router.get("/edits")
+async def get_edits_queue(request: Request, section: str = "applied", collapsed: str = ""):
+    """The Edits Queue's Data Correction tab in one read: each kind with its album and row counts, and the
+    first page of each kind not ``collapsed`` (comma-separated kinds; those load when opened)."""
+    await _require_current_library_owner(request)
+    hidden = frozenset(kind for kind in collapsed.split(",") if kind) if len(collapsed) <= 1024 else None
+    if section not in SECTIONS or hidden is None:
+        raise HTTPException(400, "Invalid Edits Queue section.")
+    result = await _call(request, "edits_queue", section=section, collapsed=hidden)
+    settings = result.get("settings") or {}
+    return {"section": section,
+            "kinds": [{field: row.get(field) for field in ("kind", "albums", "rows")} for row in result.get("kinds") or ()],
+            "write_count": int(result.get("write_count") or 0),
+            "settings": {"auto_submit_bulks": settings.get("auto_submit_bulks") is True,
+                         "next_run_at": settings.get("next_run_at")},
+            "pages": {kind: _queue_page(page) for kind, page in (result.get("pages") or {}).items()},
+            **_write_state(request)}
+
+
+def _write_state(request: Request) -> dict[str, object]:
+    """Whether Write to files can write here, and its latest run (the button's progress and its card)."""
+    writer = corrections_writer(request.app)
+    return {"writes_enabled": writer is not None and file_writes_enabled(request.app.state.config),
+            "write_run": writer.progress() if writer is not None else None}
+
+
+@router.post("/write")
+async def write_to_files(request: Request):
+    """Write to files: every applied and approved row ({"all": true}) or the picked ones ({"rows"}), one album
+    at a time in the background, as this owner. 202 with the run; refused while writing is off or a run goes."""
+    actor = await _require_current_library_owner(request)
+    body = await _request_object(request)
+    rows = _picked_rows(body.get("rows")) if isinstance(body, Mapping) and set(body) == {"rows"} else None
+    if rows is None and not (isinstance(body, Mapping) and body == {"all": True}):
+        raise HTTPException(400, "Invalid Write to files request.")
+    writer = corrections_writer(request.app)
+    if writer is None or not file_writes_enabled(request.app.state.config):
+        raise HTTPException(409, WRITES_OFF)
+    if rows is None:
+        total = await _call(request, "write_count")
+    else:
+        total = len(rows)
+    if not total:
+        raise HTTPException(409, "Nothing is waiting to be written.")
+    run = writer.start_run(actor_account_id=actor.account_id, rows=rows, total_rows=total)
+    if run is None:
+        raise HTTPException(409, "Files are already being written.")
+    return JSONResponse({"run": run}, status_code=202)
+
+
+@router.get("/write")
+async def get_write_run(request: Request):
+    await _require_current_library_owner(request)
+    return _write_state(request)
+
+
+@router.post("/write/{run_id}/dismiss")
+async def dismiss_write_run(run_id: str, request: Request):
+    await _require_current_library_owner(request)
+    writer = corrections_writer(request.app)
+    if writer is None or not writer.dismiss(run_id):
+        raise HTTPException(404, "This run was not found or is still writing.")
+    return {"dismissed": True}
+
+
+@router.post("/notice/dismiss")
+async def dismiss_matcher_notice(request: Request):
+    """The matcher's notification card's delete button: it stays away until a refresh finds a new change waiting."""
+    await _require_current_library_owner(request)
+    return {"dismissed": bool(await _call(request, "dismiss_matcher_notice"))}
+
+
+async def matcher_notice(request: Request) -> dict[str, object] | None:
+    """The matcher's notification for the Notifications drawer, to someone who reviews corrections. None when
+    there is none or it cannot be read: the drawer's other cards still load."""
+    if not allowed_actions_for_request(request, (_REVIEW,)).allows(_REVIEW):
+        return None
+    try:
+        notice = await run_in_threadpool(_service(request).matcher_notice)
+    except Exception:
+        _logger(request).warning("The MusicBrainz corrections notification could not be read.")
+        return None
+    return {"raised_at": notice["raised_at"].isoformat(), "albums": int(notice["albums"])} if notice else None
+
+
+@router.get("/edits/{kind}")
+async def get_edits_queue_page(kind: str, request: Request, section: str = "applied", after: str = "",
+                               limit: int = 50):
+    """A page of albums of one kind (at most ``limit``, ending at about 50 rows), each with its rows; ``after`` is
+    the previous page's ``next_after``."""
+    await _require_current_library_owner(request)
+    cursor = _page_cursor(after) if after else None
+    if section not in SECTIONS or not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None):
+        raise HTTPException(400, "Invalid page.")
+    return _queue_page(await _call(request, "edits_queue_page", section=section, kind=kind, after=cursor, limit=limit))
+
+
+def _queue_page(page: Mapping[str, object]) -> dict[str, object]:
+    """A kind's page: its albums, each with its rows, and the cursor of the next page (None at the end)."""
+    albums = list(page.get("albums") or ())
+    return {"albums": [{**{field: album.get(field) for field in ("album_key", "album_title", "artist_name", "year",
+                                                                  "cover_path", "source", "release_mbid",
+                                                                  "discogs_release_id", "track_count")},
+                        "rows": _rows(album.get("rows"), _QUEUE_ROW_FIELDS)} for album in albums],
+            "next_after": json.dumps([albums[-1]["sort_title"], albums[-1]["album_key"]], ensure_ascii=False)
+            if page.get("more") and albums else None}
+
+
+def _page_cursor(after: str) -> tuple[str, str] | None:
+    try:
+        value = json.loads(after) if len(after) <= 4096 else None
+    except ValueError:
+        return None
+    if isinstance(value, list) and len(value) == 2 and all(isinstance(part, str) and "\x00" not in part for part in value):
+        return value[0], value[1]
+    return None
+
+
+@router.post("/rows/{action}")
+async def decide_rows(action: str, request: Request):
+    """Approve, unapprove or undo the picked rows of one Edits Queue section ({"section", "rows"}), or
+    every row of it ({"section", "all": true}); remembered."""
+    actor = await _require_current_library_owner(request)
+    body = await _request_object(request)
+    section = body.get("section") if isinstance(body, Mapping) and isinstance(body.get("section"), str) else None
+    rows = _picked_rows(body.get("rows")) if isinstance(body, Mapping) and set(body) == {"section", "rows"} else None
+    everything = isinstance(body, Mapping) and set(body) == {"section", "all"} and body["all"] is True
+    if action not in ROW_ACTIONS or section not in ROW_ACTIONS[action][1] or (rows is None and not everything):
+        raise HTTPException(400, "Invalid data correction request.")
+    return {"decided": await _call(request, "decide_rows", action=action, section=section, rows=rows,
+                                   actor_account_id=actor.account_id)}
+
+
+def _picked_rows(value: object) -> list[dict[str, object]] | None:
+    if not isinstance(value, list) or not 0 < len(value) <= _PICKED_LIMIT:
+        return None
+    picked = []
+    for row in value:
+        if not isinstance(row, Mapping) or set(row) != {*_PICKED_TEXT, *_PICKED_NUMBERS} \
+                or not all(isinstance(row[name], str) and len(row[name]) <= 4096 and "\x00" not in row[name]
+                           for name in _PICKED_TEXT) \
+                or not all(type(row[name]) is int and 0 <= row[name] <= 9999 for name in _PICKED_NUMBERS) \
+                or not row["album_key"].strip():
+            return None
+        picked.append(dict(row))
+    return picked
+
+
+@router.put("/settings")
+async def save_correction_settings(request: Request):
+    actor = await _require_current_library_owner(request)
+    body = await _request_object(request)
+    if not isinstance(body, Mapping) or set(body) != {"auto_submit_bulks"} \
+            or not isinstance(body["auto_submit_bulks"], bool):
+        raise HTTPException(400, "Invalid Edits Queue settings.")
+    settings = await _call(request, "save_settings", auto_submit_bulks=body["auto_submit_bulks"],
+                           actor_account_id=actor.account_id)
+    if not isinstance(settings, Mapping):
+        raise _unavailable()
+    return {"settings": {"auto_submit_bulks": settings.get("auto_submit_bulks") is True,
+                         "next_run_at": settings.get("next_run_at")}}
+
+
+def project_correction_problems_into_problematic_files(request: Request, payload: object) -> object:
+    """Albums already listed gain the label from the stored counts, and the payload says how
+    many albums need a correction in all (the filter offers it). Albums listed only for a
+    correction are never part of this response: GET /api/musicbrainz/corrections/albums
+    pages them when the filter asks. Owner-only; a failure leaves the payload unchanged."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list) \
+            or not _is_current_library_owner(getattr(request.state, "current_actor", None)):
+        return payload
+    initial_detail = payload.get("initial_detail")
+    albums = [item for item in [*payload["items"], *([initial_detail] if isinstance(initial_detail, dict) else [])]
+              if item.get("entity_kind") is None]
+    try:
+        summaries = _service(request).list_correction_summaries(
+            album_keys=[_problematic_album_key(item.get("key")) for item in albums])
+    except Exception:
+        _logger(request).warning("MusicBrainz data corrections were unavailable for Problematic Files.")
+        return payload
+    by_key = {str(row["album_key"]): row for row in summaries.get("items") or () if isinstance(row, Mapping)}
+    for item in albums:
+        summary = by_key.get(_problematic_album_key(item.get("key")))
+        if summary is not None:
+            _label(item, _correction_payload(summary))
+    payload["musicbrainz_correction_album_count"] = int(summaries.get("total") or 0)
+    return payload
+
+
+def project_correction_into_problematic_detail(request: Request, payload: object) -> object:
+    """A loaded album detail carries its label and its stored rows when a change waits for
+    approval; automatic changes alone are listed in the Edits Queue only."""
+    if not isinstance(payload, dict) or not payload.get("key") \
+            or not _is_current_library_owner(getattr(request.state, "current_actor", None)):
+        return payload
+    try:
+        album = _service(request).get_correction(album_key=_problematic_album_key(payload["key"]))
+    except Exception:
+        _logger(request).warning("MusicBrainz data correction was unavailable for an album detail.")
+        return payload
+    if isinstance(album, Mapping) and any(isinstance(row, Mapping) and row.get("mode") == "review"
+                                          for row in album.get("corrections") or ()):
+        _label(payload, _correction_payload(album))
+    return payload
+
+
+def _label(item: dict[str, object], correction: dict[str, object]) -> None:
+    reasons = list(item.get("problem_reasons") or [])
+    if DATA_CORRECTION_LABEL not in reasons:
+        item["problem_reasons"] = [*reasons, DATA_CORRECTION_LABEL]
+    item["musicbrainz_correction"] = correction
+
+
+def _correction_payload(album: Mapping[str, object]) -> dict[str, object]:
+    """The correction a row carries: its counts always, its rows once the album is opened."""
+    payload = {"album_key": str(album["album_key"]),
+               **{field: album.get(field) for field in ("correction_count", "auto_count", "review_count",
+                                                        "review_whole", "writes_automatic") if field in album}}
+    if "corrections" in album:
+        payload["corrections"] = _rows(album.get("corrections"))
+        payload["correction_count"] = len(payload["corrections"])
+    return payload
+
+
+def _problematic_correction_item(album: Mapping[str, object]) -> dict[str, object]:
+    return {
+        "key": f"musicbrainz-correction:{album['album_key']}",
+        "entity_kind": "musicbrainz_correction",
+        "name": str(album.get("album_title") or "").strip() or "Unknown Album",
+        "album_artist": str(album.get("artist_name") or "").strip() or "Unknown Artist",
+        "year": album.get("year"),
+        "cover_path": album.get("cover_path") or None,
+        "problem_reasons": [DATA_CORRECTION_LABEL],
+        "musicbrainz_correction": _correction_payload(album),
+        # A summary row like every other; its correction loads when it is opened.
+        "detail_loaded": False,
+    }
+
+
+def _rows(value: object, fields: tuple[str, ...] = _ROW_FIELDS) -> list[dict[str, object]]:
+    return [{field: item.get(field) for field in fields}
+            for item in value or () if isinstance(item, Mapping)] if isinstance(value, (list, tuple)) else []
+
+
+def _service(request: Request):
+    service = getattr(request.app.state, "musicbrainz_correction_service", None)
+    return service if service is not None else build_musicbrainz_correction_service(request.app.state.config)
+
+
+async def _call(request: Request, method_name: str, **kwargs):
+    try:
+        return await run_in_threadpool(getattr(_service(request), method_name), **kwargs)
+    except Exception:
+        _logger(request).warning("MusicBrainz correction request failed safely.")
+        raise _unavailable() from None
+
+
+def _logger(request: Request) -> logging.Logger:
+    return getattr(request.app.state, "logger", logging.getLogger(__name__))
+
+
+def _unavailable() -> HTTPException:
+    return HTTPException(503, _UNAVAILABLE)

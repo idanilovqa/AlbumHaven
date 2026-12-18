@@ -21,6 +21,14 @@ export class MobileLayoutPage {
     this.homeLink = page.locator('[data-library-home="1"]');
     this.artistTreeEntries = page.locator('#sidebar-list [data-sidebar-artist]');
     this.galleryContextName = page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-name]');
+    this.galleryBar = page.locator('[data-gallery-bar-instance="gallery"]');
+    // The library trees' entries: All artists, every entry drawn or announced as selected, the marked artist.
+    this.allArtistsTreeEntry = page.locator('#sidebar-list [data-sidebar-all-artists="1"]');
+    this.selectedTreeEntries = page.locator('#sidebar-list [data-navigation-tree-item]:is([aria-current], .is-selected, .active)');
+    this.markedArtistTreeEntry = page.locator('#sidebar-list [data-sidebar-artist][aria-current="true"]');
+    // The collapsed side bar's view buttons (Artists, Series, Custom Collections).
+    this.collapsedRailViewButtons = page.locator('#shell-navigation-compact [data-library-navigation-mode]');
+    this.looseTracksPage = page.locator('#non-album-modal');
     // Owner-approved 2026-11-29: on a phone the drawer's pressed Artists mode button carries the "Artists" label (146e0d988).
     this.artistHeading = page.locator('#shell-navigation-rail :is(h2, .mobile-artists-mode-button[aria-pressed="true"]):visible');
     this.homeCards = this.home.locator('.album-card');
@@ -45,6 +53,8 @@ export class MobileLayoutPage {
     this.galleryAlbums = this.galleryCards.locator('[data-open-tracklist]');
     this.galleryCardTitles = this.galleryCards.locator('.album-title-button');
     this.galleryGrid = this.galleryCards.first().locator('..');
+    this.albumContextMenu = page.locator('#album-card-context-menu');
+    this.albumContextMenuItems = this.albumContextMenu.locator('.album-card-context-menu-item');
     this.albumIdentity = page.locator('.mobile-album-identity');
     this.albumIdentityCopy = this.albumIdentity.locator('.album-details-header__copy');
     this.albumIdentityTitle = this.albumIdentity.locator('.album-details-header__primary');
@@ -367,6 +377,19 @@ export class MobileLayoutPage {
     await this.artist(name).click();
     await expect(this.home).not.toBeVisible();
     await expect(this.galleryCards.first()).toBeVisible();
+  }
+
+  // Settings > Album page > Transliteration (D2 row 21).
+  get latinLanguagesButton() {
+    return this.page.locator('.appearance-album-page [data-account-menu-trigger]', { hasText: 'Choose languages' });
+  }
+
+  latinLanguageSwitch(label) {
+    return this.page.locator('.appearance-album-page [data-latin-language-switch]').filter({ hasText: label });
+  }
+
+  get latinLanguagePills() {
+    return this.page.locator('.appearance-album-page [data-latin-language-pills] .ui-metadata-pill--removable');
   }
 
   albumLayout(value) {
@@ -753,8 +776,9 @@ export class MobileLayoutPage {
     } finally { await cdp.detach(); }
   }
 
-  async longPressAlbum() {
-    const box = await this.galleryCards.first().boundingBox();
+  async longPressAlbum(title = null) {
+    const card = title ? this.galleryCards.filter({ has: this.page.getByRole('button', { name: title, exact: true }) }) : this.galleryCards.first();
+    const box = await card.boundingBox();
     const cdp = await this.page.context().newCDPSession(this.page);
     try {
       await cdp.send('Input.synthesizeTapGesture', {
@@ -762,6 +786,28 @@ export class MobileLayoutPage {
         duration: 1000, gestureSourceType: 'touch',
       });
     } finally { await cdp.detach(); }
+  }
+
+  async dismissAlbumContextMenu() {
+    await this.page.keyboard.press('Escape');
+    await expect(this.albumContextMenu).toBeHidden();
+  }
+
+  // The rendered lines of a gallery card title, for the two-line clamp (D2 U2).
+  async cardTitleLines(title) {
+    const button = this.galleryCards.getByRole('button', { name: title, exact: true });
+    // parity-check: allow-read-only-measurement-evaluate -- reads the rendered line boxes of a real card title.
+    return button.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node.querySelector('[data-gallery-metadata-text]'));
+      const rows = [];
+      for (const rect of range.getClientRects()) {
+        const row = rows.find((item) => Math.abs(item.top - rect.top) < 2);
+        if (row) row.right = Math.max(row.right, rect.right); else rows.push({ top: rect.top, left: rect.left, right: rect.right });
+      }
+      return { width: node.clientWidth, visible: rows.filter((row) => row.top < node.getBoundingClientRect().bottom - 2).map((row) => row.right - row.left),
+        clamped: node.classList.contains('gallery-card__title--clamped') };
+    });
   }
 
   async nativePinch(scale) {
@@ -997,4 +1043,41 @@ export class MobileLayoutPage {
     // parity-check: allow-read-only-measurement-evaluate -- measure rendered document width without changing application state.
     return this.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
   }
+
+  // The Gallery header's name, sub-line and actions as drawn: their boxes, the name's line count and whether it is cut,
+  // and whether the Artist Family button is drawn at all.
+  async readGalleryHeaderLayout() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the Gallery header's drawn name, sub-line and actions
+    return this.page.locator('[data-gallery-bar-instance="gallery"]').evaluate((bar) => {
+      const shown = (element) => Boolean(element && element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden');
+      const box = (element) => {
+        if (!shown(element)) return null;
+        const rect = element.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, height: rect.height };
+      };
+      const name = bar.querySelector('[data-gallery-context-name]');
+      const lineHeight = Number.parseFloat(getComputedStyle(name).lineHeight) || name.getBoundingClientRect().height;
+      const subLine = [...bar.querySelectorAll('[data-gallery-context-mobile-summary], [data-gallery-context-summary]')]
+        .find((element) => shown(element) && element.textContent.trim());
+      const family = bar.querySelector('[data-gallery-bar-action="artist-family"]');
+      return {
+        kind: bar.dataset.galleryContextKind,
+        controlsBelow: bar.classList.contains('is-controls-below'),
+        name: name.textContent,
+        nameBox: box(name),
+        nameLines: Math.round(name.getBoundingClientRect().height / lineHeight),
+        nameCut: name.scrollWidth > name.clientWidth + 1,
+        subLine: subLine?.textContent.replace(/\s+/gu, ' ').trim() || '',
+        subLineBox: box(subLine),
+        actionsBox: box(bar.querySelector('.gallery-bar__actions')),
+        familyDrawn: shown(family),
+      };
+    });
+  }
+
+
+  collapsedRailViewButton(mode) {
+    return this.page.locator(`#shell-navigation-compact [data-library-navigation-mode="${mode}"]`);
+  }
+
 }

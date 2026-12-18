@@ -1265,6 +1265,18 @@ function resolveMainGalleryCategorySelection(fallbackCategories = null) {
   );
 }
 
+// The Series view (MusicBrainz Delivery 2, S6) comes only with a series payload: any other
+// view the server sends clears it, while local patches of the current view keep it.
+function resolveRuntimeSeriesFields(source, base) {
+  const owns = (key) => Object.prototype.hasOwnProperty.call(source, key);
+  const replacesView = ['artist_groups', 'selected_artist', 'query'].some(owns);
+  const from = owns('selected_series') ? source : (replacesView ? {} : base);
+  return {
+    selected_series: normalizeRuntimeString(from.selected_series, ''),
+    series: isRuntimePlainObject(from.series) ? { ...from.series } : null,
+  };
+}
+
 function normalizeViewPayload(payload, fallbackView = null) {
   const defaults = typeof appBootstrap?.getInitialView === 'function'
     ? appBootstrap.getInitialView()
@@ -1394,6 +1406,7 @@ function normalizeViewPayload(payload, fallbackView = null) {
       initialViewPartialFallback,
     ),
     gallery_page: isRuntimePlainObject(source.gallery_page) ? { ...source.gallery_page } : null,
+    ...resolveRuntimeSeriesFields(source, base),
     ...(selectedArtistFamilyDisplayMode ? { selected_artist_family_display_mode: selectedArtistFamilyDisplayMode } : {}),
     ...(playbackContext ? { playback_context: playbackContext } : {}),
   };
@@ -2614,6 +2627,18 @@ function appendPlaylistStateParams(params, view, resolvedSurface) {
   }
 }
 
+// The Series view (MusicBrainz Delivery 2, S6) belongs to unsearched, artist-less browsing.
+function resolveViewSeries(view = {}) {
+  return view.query || view.selected_artist ? '' : String(view.selected_series || '').trim();
+}
+
+// Whether the gallery shown is All artists: the albums surface with no search, artist or series of its own. The
+// Artists tree marks its All artists row only then, never as a default for another tree's view.
+function isAllArtistsViewShown(view = {}) {
+  return resolveViewSurface(view) === 'albums' && !resolveViewSeries(view)
+    && Boolean(view.all_artists_active || (!String(view.query || '').trim() && !String(view.selected_artist || '').trim()));
+}
+
 function buildUrl(view) {
   const params = new URLSearchParams();
   const resolvedSurface = resolveViewSurface(view);
@@ -2627,6 +2652,7 @@ function buildUrl(view) {
   if (view.query) params.set('q', view.query);
   if (view.selected_artist) params.set('artist', view.selected_artist);
   if (view.all_artists_active) params.set('all_artists', '1');
+  if (resolveViewSeries(view)) params.set('series', resolveViewSeries(view));
   if (view.gallery_scope) params.set('gallery_scope', view.gallery_scope);
   const galleryDisplayMode = normalizeGalleryDisplayMode(view.gallery_display_mode);
   if (galleryDisplayMode !== 'cards') params.set('gallery_display', galleryDisplayMode);
@@ -2687,6 +2713,7 @@ function buildApiUrl(view, options = {}) {
   if (view.selected_artist) params.set('artist', view.selected_artist);
   else if (view.query && view.search_kept_artist) params.set('keep_artist', view.search_kept_artist);
   if (view.all_artists_active) params.set('all_artists', '1');
+  if (resolveViewSeries(view)) params.set('series', resolveViewSeries(view));
   const galleryScope = requestedSources ? 'all' : view.gallery_scope;
   if (galleryScope) params.set('gallery_scope', galleryScope);
   const galleryDisplayMode = normalizeGalleryDisplayMode(view.gallery_display_mode);
@@ -2700,6 +2727,8 @@ function buildApiUrl(view, options = {}) {
   (requestedSources || view.visible_library_categories || []).forEach((category) => {
     if (category) params.append('category', category);
   });
+  // A series is one bounded view: never paged, tiered, anchored or filtered like artists.
+  if (resolvedSurface === 'albums' && resolveViewSeries(view)) return `/view-data?${params.toString()}`;
   (view.related_filter_artists || []).forEach((artist) => {
     if (artist) params.append('related_artist', artist);
   });
@@ -2744,6 +2773,7 @@ function parseUrlStateFromUrl(url, baseOrigin) {
     playlist_id: u.searchParams.get('playlist_id') || '',
     query: u.searchParams.get('q') || '',
     selected_artist: u.searchParams.get('artist') || '',
+    selected_series: u.searchParams.get('series') || '',
     all_artists_active: ['1', 'true', 'yes', 'on'].includes((u.searchParams.get('all_artists') || '').toLowerCase()),
     gallery_scope: u.searchParams.get('gallery_scope') || 'all',
     gallery_display_mode: normalizeGalleryDisplayMode(u.searchParams.get('gallery_display')),
@@ -3073,6 +3103,7 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
   { class: 'preference', area: 'localStorage', name: 'albumhaven.galleryDisplayPreferences.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.galleryPlaybackPreferences.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.shellLayoutPreferences.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.seriesTreeCollapsedGroups.v1', bound: 'one-value' },
   {
     class: 'preference', area: 'localStorage', name: 'albumhaven.combineSimilarArtists.v1',
     bound: { limit: 'COMBINE_SIMILAR_ARTISTS_LIMIT', file: 'runtime/client-preferences-helpers.js' },
@@ -3290,6 +3321,8 @@ function showAppFormDialog(options = {}) {
   }
   const get = name => document.getElementById(`app-form-${name}`);
   const modal = get('modal'), title = get('title'), content = get('content'), error = get('error'), cancel = get('cancel'), submit = get('submit');
+  // A second action beside the submit (alternateLabel, its result from onAlternate): a host without the button has none.
+  const alternate = options.alternateLabel ? get('alternate') : null;
   if (!modal || !title || !content || !error || !cancel || !submit) return Promise.resolve(null);
   const previousFocus = document.activeElement;
   const anchor = options.anchor;
@@ -3304,6 +3337,9 @@ function showAppFormDialog(options = {}) {
   const controls = { setSubmitEnabled(value) {
     if (activeAppFormDialog !== owner) return;
     submitEnabled = Boolean(value); syncSubmit();
+  }, setSubmitLabel(label) {
+    // One action whose meaning follows a choice in the content (row 11: Save anyway / Save).
+    if (activeAppFormDialog === owner) submit.textContent = String(label || '');
   } };
   const finish = value => {
     if (activeAppFormDialog !== owner) return;
@@ -3312,15 +3348,16 @@ function showAppFormDialog(options = {}) {
     options.onClose?.(content);
     if (anchoredPanel) { clearTriggerAnchor(anchoredPanel); anchoredPanel.removeAttribute('style'); anchoredPanel.setAttribute('aria-modal', 'true'); modal.classList.remove('app-form-anchored'); }
     modal.classList?.remove('app-form-reading'); submit.hidden = false;
+    const alternateButton = get('alternate'); if (alternateButton) { alternateButton.hidden = true; alternateButton.textContent = ''; }
     modal.hidden = true; content.innerHTML = ''; activeAppFormDialog = null;
     resolve(value); previousFocus?.focus?.({ preventScroll: true });
   };
   owner.close = () => finish(null);
-  const apply = async event => {
+  const apply = async (event, handler = options.onSubmit) => {
     event?.preventDefault?.();
     if (submit.disabled || options.mode === 'reading') return;
     submitting = true; syncSubmit(); error.textContent = '';
-    try { const result = await options.onSubmit?.(content); if (activeAppFormDialog === owner) finish(result ?? true); }
+    try { const result = await handler?.(content); if (activeAppFormDialog === owner) finish(result ?? true); }
     catch (failure) { if (activeAppFormDialog === owner) error.textContent = failure.message || 'Unable to apply changes.'; }
     finally { submitting = false; syncSubmit(); }
   };
@@ -3330,6 +3367,7 @@ function showAppFormDialog(options = {}) {
   submit.textContent = options.submitLabel || 'Apply'; syncSubmit(); cancel.textContent = options.cancelLabel || 'Cancel';
   // A reading form closes from the title row's X alone (owner, 11-08: every dialog has our X).
   submit.hidden = options.mode === 'reading'; cancel.hidden = options.mode === 'reading';
+  if (alternate) { alternate.textContent = options.alternateLabel; alternate.hidden = false; }
   if (options.mode === 'reading') modal.classList?.add('app-form-reading');
   modal.hidden = false; modal.style.zIndex = '125';
   modal.querySelector?.('.confirm-modal-dialog')?.removeAttribute('hidden');
@@ -3376,12 +3414,13 @@ function showAppFormDialog(options = {}) {
   }
   if (typeof bindOverlayPointerOrigin === 'function') bindOverlayPointerOrigin(modal);
   listen(cancel, 'click', () => finish(null)); listen(submit, 'click', apply);
+  if (alternate) listen(alternate, 'click', event => apply(event, options.onAlternate));
   const closeButton = get('close');
   if (closeButton) listen(closeButton, 'click', () => finish(null));
   listen(modal, 'keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(null); return; }
     if (event.key !== 'Tab') return;
-    const controls = [get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit].filter(node => node && !node.disabled && !node.hidden);
+    const controls = [get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit, alternate].filter(node => node && !node.disabled && !node.hidden);
     const first = controls[0], last = controls[controls.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
@@ -4281,6 +4320,7 @@ function triggerMusicBrainzArtistSync() {
       const count = Math.max(0, Number(payload?.enqueued_count || 0));
       setMusicBrainzSyncFeedback('info', `MusicBrainz sync queued ${count} ${count === 1 ? 'artist' : 'artists'}.`);
       if (typeof refreshGalleryArtistMusicBrainzStatus === 'function') void refreshGalleryArtistMusicBrainzStatus({ force: true });
+      if (typeof refreshMusicBrainzLookupNotifications === 'function') void refreshMusicBrainzLookupNotifications({ force: true });
       return payload;
     })
     .catch((error) => {
@@ -4421,6 +4461,7 @@ function startStatusIndicatorImmediately(overrides = {}) {
 function updateStatusIndicator(data) {
   const normalizedStatus = applyStatusPayload(data);
   if (typeof refreshGalleryArtistMusicBrainzStatus === 'function') void refreshGalleryArtistMusicBrainzStatus();
+  if (typeof refreshMusicBrainzLookupNotifications === 'function') void refreshMusicBrainzLookupNotifications();
   const presentationSignature = stableStatusPresentationSignature(normalizedStatus);
   if (presentationSignature === lastStatusPresentationSignature) return;
   if (typeof syncLibraryWatcherWarning === 'function') syncLibraryWatcherWarning(data);
@@ -5027,17 +5068,6 @@ function resolveSidebarSelectedArtist(view = {}, options = {}) {
   return '';
 }
 
-function resolveSidebarSurface(view = {}) {
-  if (typeof resolveViewSurface === 'function') {
-    return resolveViewSurface(view);
-  }
-  const normalizedSurface = String(view?.surface?.active ?? '').trim().toLowerCase();
-  if (normalizedSurface === 'home' || normalizedSurface === 'albums' || normalizedSurface === 'playlists') {
-    return normalizedSurface;
-  }
-  return 'home';
-}
-
 function resolveSidebarArtistCount(view = {}, sidebarArtists = []) {
   const explicitArtistCount = Number(view?.artist_count);
   if (Number.isFinite(explicitArtistCount) && explicitArtistCount >= 0) {
@@ -5108,8 +5138,64 @@ function resolveSidebarVirtualWindow(sidebarArtists = [], options = {}) {
   };
 }
 
+// Romanized artist names (J3): the Latin form MusicBrainz gives an
+// original-script name, shown in parentheses beside it. Display only.
+let romanizedArtistNames = new Map();
+let romanizedArtistLanguages = new Map();
+// Bumped whenever either label map is replaced, so a drawn tree knows to redraw.
+let artistDisplayLabelsVersion = 0;
+
+// Settings "Exclude languages" (D2 row 21): applyTheme lists the excluded languages on the root.
+function excludedLatinLanguages() {
+  return String(document?.documentElement?.getAttribute?.('data-excluded-latin-languages') || '');
+}
+
+// Whether a Latin form from this language shows; a form with no language always does.
+function latinFormShown(language) {
+  const code = String(language || '').trim();
+  return !code || !excludedLatinLanguages().split(' ').includes(code);
+}
+
+function setRomanizedArtistNames(names = {}, languages = {}) {
+  romanizedArtistNames = new Map(Object.entries(names || {}).map(([name, latin]) => [String(name).trim(), String(latin || '').trim()]));
+  romanizedArtistLanguages = new Map(Object.entries(languages || {}).map(([name, language]) => [String(name).trim(), String(language || '')]));
+  artistDisplayLabelsVersion += 1;
+}
+
+// "Yoake" for "夜明け" (hover text); empty for every other name and for an excluded language.
+function romanizedArtistName(name) {
+  const key = String(name || '').trim();
+  const latin = romanizedArtistNames.get(key) || '';
+  return latin && latinFormShown(romanizedArtistLanguages.get(key)) ? latin : '';
+}
+
+// "(Yoake)" for "夜明け" (visible text); empty for every other name.
+function romanizedArtistLabel(name) {
+  const latin = romanizedArtistName(name);
+  return latin ? `(${latin})` : '';
+}
+
+// Same-name artists MusicBrainz splits per album: the server names
+// each group "Twin Name (Poland)" and lists its qualifier here, dimmed like a romanized name.
+let splitArtistQualifiers = new Map();
+
+function setSplitArtistQualifiers(qualifiers = {}) {
+  splitArtistQualifiers = new Map(Object.entries(qualifiers || {}).map(([label, qualifier]) => [String(label).trim(), String(qualifier || '').trim()]));
+  artistDisplayLabelsVersion += 1;
+}
+
+// The one way an artist name is drawn: { name: 'Twin Name', qualifier: '(Poland)', secondary:
+// the dimmed text after the name } for a split group label, which ends in " (qualifier)";
+// any other name is drawn whole, with its romanized form (if any) as the dimmed text.
+function artistDisplayParts(artist) {
+  const label = String(artist ?? '');
+  const qualifier = splitArtistQualifiers.get(label.trim());
+  if (!qualifier) return { name: label, qualifier: '', secondary: romanizedArtistLabel(label) };
+  const name = label.trim().slice(0, -(qualifier.length + 3));
+  return { name, qualifier: `(${qualifier})`, secondary: [romanizedArtistLabel(name), `(${qualifier})`].filter(Boolean).join(' ') };
+}
+
 function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
-  const activeSurface = resolveSidebarSurface(view);
   const showAllArtistsLink = Object.prototype.hasOwnProperty.call(options, 'showAllArtistsOverride')
     && options.showAllArtistsOverride !== null
     ? Boolean(options.showAllArtistsOverride)
@@ -5118,7 +5204,7 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
   const artistCount = resolveSidebarArtistCount(view, sidebarArtists);
   const allArtistsActive = Object.prototype.hasOwnProperty.call(options, 'allArtistsActiveOverride')
     ? Boolean(options.allArtistsActiveOverride)
-    : Boolean(activeSurface === 'albums' && (view.all_artists_active || (!view.query && !selectedArtist)));
+    : !selectedArtist && isAllArtistsViewShown(view);
   const renderItem = window.NavigationTree.renderItem;
   const virtualWindow = options.virtualWindow?.virtualized
     ? options.virtualWindow
@@ -5136,7 +5222,8 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
     html += `<div class="sidebar-virtual-spacer" data-sidebar-virtual-spacer="before" aria-hidden="true" style="height:${virtualWindow.before}px"></div>`;
   }
   html += visibleArtists.map((item, offset) => renderItem({
-    label: item.artist_display || item.artist, key: 'artist:' + item.artist,
+    label: artistDisplayParts(item.artist_display || item.artist).name,
+    secondaryLabel: artistDisplayParts(item.artist_display || item.artist).secondary, key: 'artist:' + item.artist,
     count: item.count, selected: item.artist === selectedArtist,
     href: buildUrl({
       ...view,
@@ -5155,6 +5242,46 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
     html += `<div class="sidebar-virtual-spacer" data-sidebar-virtual-spacer="after" aria-hidden="true" style="height:${virtualWindow.after}px"></div>`;
   }
   return html;
+}
+
+// The Series tree (one "Series" heading): the artist tree's own items,
+// the series directly under the panel's heading, then a separator (where NavigationTree draws one) and Featured In
+// under a collapsible heading made from the same item and never selected.
+// The tree is the Series mode's own read for every gallery, a series gallery included (null until it is read).
+function resolveSeriesTreeItems() {
+  return Array.isArray(state.ui?.seriesTree) ? state.ui.seriesTree : null;
+}
+
+function buildSeriesSidebarHtml(view = {}, collapsedGroups = state.ui?.seriesTreeCollapsedGroups || {}) {
+  const tree = window.NavigationTree;
+  const items = resolveSeriesTreeItems();
+  if (items === null) {
+    const indexing = state.ui?.seriesTreeIndexing;
+    const status = indexing?.total
+      ? `Preparing Series: ${Number(indexing.done).toLocaleString('en-US')} of ${Number(indexing.total).toLocaleString('en-US')} albums`
+      : (indexing ? 'Preparing Series…' : '');
+    return tree.renderSkeleton?.({ count: 4, status }) || '';
+  }
+  const selected = String(view.selected_series || '');
+  const browse = { surface_request: 'albums', visible_library_categories: view.visible_library_categories };
+  const rows = (members) => members.map((item) => tree.renderItem({
+    label: item.name, href: buildUrl({ ...browse, selected_series: item.mbid }), key: `series:${item.mbid}`,
+    count: item.count, selected: item.mbid === selected,
+    attributes: { 'data-nav': '1', 'data-sidebar-series': item.mbid },
+  })).join('');
+  const series = rows(items.filter((item) => item.kind !== 'featured_in'));
+  const featured = items.filter((item) => item.kind === 'featured_in');
+  if (!featured.length) return series;
+  const collapsed = collapsedGroups.featured_in === true;
+  // The artist tree's own fold arrow, turned to show whether the group is open.
+  const chevron = document.getElementById('artist-tree-fold-button')?.querySelector?.('svg')?.outerHTML || '';
+  const label = 'Featured In';
+  return series + (series && typeof tree.renderSeparator === 'function' ? tree.renderSeparator({ label }) : '')
+    + tree.renderItem({
+      label, key: 'series-group:featured_in', action: true, variant: 'panel', expanded: !collapsed,
+      className: 'navigation-tree-group-heading', attributes: { 'data-series-tree-group': 'featured_in' },
+      trailingHtml: chevron && `<span class="navigation-tree-group-heading__chevron">${chevron}</span>`,
+    }) + (collapsed ? '' : rows(featured));
 }
 
 // Sidebar artist lists are replaced, never edited in place, so each list's
@@ -5192,7 +5319,8 @@ function buildSidebarStructureSignature(sidebarArtists = [], options = {}) {
     : 'all';
   // An empty search answer shows "No match found", so whether a search is on is part of an empty tree's shape.
   const emptySearch = !sidebarArtists.length && String(options.view?.query || '').trim() ? '1' : '0';
-  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${virtualWindow}:${emptySearch}`;
+  // The dimmed text (romanized names, split qualifiers) arrives apart from the list.
+  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${artistDisplayLabelsVersion}:${excludedLatinLanguages()}:${virtualWindow}:${emptySearch}`;
 }
 
 function applySidebarSelectionMarkup(container, options = {}) {
@@ -5341,6 +5469,14 @@ function buildAlertLabelHtml(config = {}) {
   return `<button class="${escapeAlertHtml(classes)}" data-alert-label="${severity}" type="button"${attributes} aria-pressed="${pressed ? 'true' : 'false'}"${disabled ? ' aria-disabled="true" disabled' : ''}>${escapeAlertHtml(message)}</button>`;
 }
 
+// An edit on one center line: the old value muted, an arrow, then the new value as an AlertLabel.
+function buildAlertLabelChangeHtml(config = {}) {
+  return `<span class="alert-label-change"><span class="alert-label-change__from">${escapeAlertHtml(config.from)}</span>`
+    + '<span class="alert-label-change__arrow" aria-hidden="true">→</span>'
+    + `${buildAlertLabelHtml({ severity: config.severity || 'info', message: config.to,
+      attributes: { title: String(config.to ?? '').trim() } })}</span>`;
+}
+
 // Optional determinate progress below the actions: `{ value: 0-100, label }`.
 function buildAlertProgressHtml(progress) {
   if (!progress) return '';
@@ -5360,9 +5496,11 @@ function buildOnPageAlertHtml(config = {}) {
   ]
     .filter(Boolean).join(' ');
   const actionsHtml = String(config.actionsHtml || '');
+  // Trusted markup shown under the message, such as a list of the lines it summarises.
+  const detailsHtml = String(config.detailsHtml || '');
   const role = config.role === 'status' ? 'status' : 'alert';
   const messageId = config.messageId ? ` id="${escapeAlertHtml(String(config.messageId))}"` : '';
-  return `<section class="on-page-alert on-page-alert--${severity}${className ? ` ${escapeAlertHtml(className)}` : ''}" role="${role}" data-on-page-alert="${severity}"><span class="on-page-alert__icon">${buildAlertIconHtml(severity)}</span><div class="on-page-alert__content">${title ? `<strong class="on-page-alert__title">${escapeAlertHtml(title)}</strong>` : ''}<p class="on-page-alert__message"${messageId}>${escapeAlertHtml(message)}</p>${actionsHtml ? `<div class="on-page-alert__actions">${actionsHtml}</div>` : ''}${buildAlertProgressHtml(config.progress)}</div></section>`;
+  return `<section class="on-page-alert on-page-alert--${severity}${className ? ` ${escapeAlertHtml(className)}` : ''}" role="${role}" data-on-page-alert="${severity}"><span class="on-page-alert__icon">${buildAlertIconHtml(severity)}</span><div class="on-page-alert__content">${title ? `<strong class="on-page-alert__title">${escapeAlertHtml(title)}</strong>` : ''}<p class="on-page-alert__message"${messageId}>${escapeAlertHtml(message)}</p>${detailsHtml}${actionsHtml ? `<div class="on-page-alert__actions">${actionsHtml}</div>` : ''}${buildAlertProgressHtml(config.progress)}</div></section>`;
 }
 
 // StatusBadge: short, non-interactive state text. Consumers choose only its label and variant;
@@ -5375,10 +5513,10 @@ function buildStatusBadgeHtml(config = {}) {
 }
 
 if (typeof window !== 'undefined') {
-  window.AlertComponent = { normalizeAlertSeverity, buildSmallAlertHtml, buildAlertLabelHtml, buildOnPageAlertHtml, buildStatusBadgeHtml };
+  window.AlertComponent = { normalizeAlertSeverity, buildSmallAlertHtml, buildAlertLabelHtml, buildAlertLabelChangeHtml, buildOnPageAlertHtml, buildStatusBadgeHtml };
 }
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { normalizeAlertSeverity, buildSmallAlertHtml, buildAlertLabelHtml, buildOnPageAlertHtml, buildStatusBadgeHtml };
+  module.exports = { normalizeAlertSeverity, buildSmallAlertHtml, buildAlertLabelHtml, buildAlertLabelChangeHtml, buildOnPageAlertHtml, buildStatusBadgeHtml };
 }
 
 function toggleSmallAlertBadge(event) {
@@ -6221,10 +6359,7 @@ function galleryMainPlural(count, singular) {
 }
 
 function buildGallerySwitchHtml(config = {}) {
-  const checked = Boolean(config.checked);
-  return `<button class="gallery-switch" id="${escapeHtml(config.id || '')}" type="button" role="switch" aria-checked="${checked ? 'true' : 'false'}"${config.disabled ? ' disabled' : ''}${config.source ? ` data-gallery-source="${escapeHtml(config.source)}"` : ''}>
-    <span>${escapeHtml(config.label || '')}</span><span class="gallery-switch__track" aria-hidden="true"><span class="gallery-switch__knob"></span></span>
-  </button>`;
+  return ButtonComponent.renderSwitch(config);
 }
 
 function buildGalleryInfoGlyphHtml() {
@@ -6251,20 +6386,155 @@ function galleryArtistDisplayName(artist, artistMusicBrainz = null) {
   return credited && canonical ? canonical : String(artist || '');
 }
 
+// The romanized form of an original-script artist name (approved J3); see render-markup-helpers.
+function galleryRomanizedArtistName(name) {
+  return typeof romanizedArtistName === 'function' ? romanizedArtistName(name) : '';
+}
+
+// Whether Settings shows a Latin form from this language (D2 row 21); see render-markup-helpers.
+function galleryLatinFormShown(language) {
+  return typeof latinFormShown === 'function' ? latinFormShown(language) : true;
+}
+
+// The page's Gallery Bar is the server template (partials/gallery-bar.html), which has no
+// romanized slot; it gets one right after the name the first time it is needed.
+function galleryContextRomanizedElement(bar) {
+  const existing = bar?.querySelector?.('[data-gallery-context-romanized]');
+  if (existing) return existing;
+  const name = bar?.querySelector?.('[data-gallery-context-name]');
+  if (typeof name?.insertAdjacentHTML !== 'function') return null;
+  name.insertAdjacentHTML('afterend', '<span class="gallery-artist-romanized" data-gallery-context-romanized hidden></span>');
+  return bar.querySelector('[data-gallery-context-romanized]');
+}
+
+function galleryRomanizedArtistLabel(name) {
+  return typeof romanizedArtistLabel === 'function' ? romanizedArtistLabel(name) : '';
+}
+
+// The name and its dimmed text ("Twin Name" "(Poland)"; "星門" "(Seimon)"); see render-markup-helpers.
+function galleryArtistDisplayParts(name) {
+  return typeof artistDisplayParts === 'function'
+    ? artistDisplayParts(name)
+    : { name: String(name ?? ''), qualifier: '', secondary: galleryRomanizedArtistLabel(name) };
+}
+
 function galleryArtistCountryPillHtml(artistMusicBrainz) {
   const country = galleryCountryName(artistMusicBrainz?.country);
   return country ? `<span class="ui-metadata-pill ui-metadata-pill--country">${escapeHtml(country)}</span>` : '';
 }
 
+// No genre shows no pill: the server's "Genre unavailable" placeholder for a matched
+// artist without genres is not a genre.
 function galleryArtistGenrePillsHtml(artistMusicBrainz) {
   return (Array.isArray(artistMusicBrainz?.genres) ? artistMusicBrainz.genres : [])
     .map((genre) => String(genre || '').trim())
-    .filter(Boolean)
-    .map((genre) => (
-      genre === 'Genre unavailable'
-        ? '<span class="ui-metadata-pill ui-metadata-pill--genre ui-metadata-pill--genre-unavailable">Genre unavailable</span>'
-        : `<span class="ui-metadata-pill ui-metadata-pill--genre">${escapeHtml(genre)}</span>`
-    ));
+    .filter((genre) => genre && genre !== 'Genre unavailable')
+    .map((genre) => `<span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">${escapeHtml(genre)}</span>`);
+}
+
+// Metadata pill list (cards, Album Details): compact pills on one line, at most four whole ones, then a "…" pill
+// that opens the rest in a popover anchored to the list, over the surface, so nothing around it moves or grows.
+// The "…" pill is rendered whenever there is more than one value; fitMetadataPillLists hides what does not fit.
+const METADATA_PILL_LIST_MAX = 4;
+function metadataPillHtml(value, tone) {
+  return `<span class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--${escapeHtml(tone)} ui-metadata-pill--genre">${escapeHtml(value)}</span>`;
+}
+
+function buildMetadataPillListHtml(values, { side = 'above', className = '' } = {}) {
+  const names = (Array.isArray(values) ? values : []).map((value) => String(value ?? '').trim()).filter(Boolean);
+  if (!names.length) return '';
+  const tone = 'gold';
+  // Every list has its "…": the fit shows it for values the line leaves out, or for a first name it ellipsizes.
+  const more = `<button type="button" class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--${tone} ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all ${names.length} genre${names.length === 1 ? '' : 's'}"${names.length <= METADATA_PILL_LIST_MAX ? ' hidden' : ''}>…</button>`;
+  return `<div class="ui-metadata-pill-list${className ? ` ${escapeHtml(className)}` : ''}" data-metadata-pill-list data-metadata-pill-side="${side === 'below' ? 'below' : 'above'}" data-metadata-pill-tone="${tone}" data-metadata-pill-values="${escapeHtml(JSON.stringify(names))}">${names.slice(0, METADATA_PILL_LIST_MAX).map((name) => metadataPillHtml(name, tone)).join('')}${more}</div>`;
+}
+
+// Fits each newly rendered list once: every width is read before any pill is hidden, so a rendered window costs
+// one layout. A list keeps the largest run of whole pills that fits with its "…"; a lone first pill ellipsizes.
+// The narrowest ellipsized pill worth drawing: below it a line drops its pills.
+const METADATA_PILL_MIN_WIDTH = 28;
+function fitMetadataPillLists(root) {
+  if (!root?.querySelectorAll) return;
+  const plans = Array.from(root.querySelectorAll('[data-metadata-pill-list]:not([data-metadata-pill-shown])')).map((list) => {
+    // Fractional widths: a list sized to its own pills must still fit them all.
+    // A list not laid out yet is fitted later; one laid out in a line with no room left drops everything.
+    const width = list.getBoundingClientRect().width;
+    if (!width && !list.getClientRects().length) return null;
+    const pills = Array.from(list.children).filter((child) => child.classList.contains('ui-metadata-pill') && !child.hasAttribute('data-metadata-pill-more'));
+    const more = list.querySelector(':scope > [data-metadata-pill-more]');
+    const total = JSON.parse(list.dataset.metadataPillValues || '[]').length;
+    const gap = parseFloat(getComputedStyle(list).columnGap) || 0;
+    const moreWidth = more ? (more.hidden ? 0 : more.getBoundingClientRect().width) : 0;
+    const widths = pills.map((pill) => pill.getBoundingClientRect().width);
+    return { list, pills, more, total, gap, moreWidth: moreWidth || (more ? 18 : 0), widths, width };
+  }).filter(Boolean);
+  plans.forEach(({ list, pills, more, total, gap, moreWidth, widths, width }) => {
+    let shown = 1;
+    let used = widths[0] || 0;
+    for (let index = 1; index < widths.length; index += 1) {
+      used += gap + widths[index];
+      const restWidth = index + 1 < total ? gap + moreWidth : 0;
+      if (used + restWidth > width + 0.5) break;
+      shown = index + 1;
+    }
+    // A lone first pill wider than the line beside its "…" is ellipsized; "…" then lists its full name too. A line
+    // too narrow for a readable piece of it drops the pills (only "…" stays, when it fits): the list never draws
+    // past its line.
+    const truncated = shown === 1 && (widths[0] || 0) + (total > 1 ? gap + moreWidth : 0) > width + 0.5;
+    if (truncated && width - gap - moreWidth < METADATA_PILL_MIN_WIDTH) shown = 0;
+    pills.forEach((pill, index) => { pill.hidden = index >= shown; });
+    if (more) more.hidden = (shown >= total && !truncated) || (shown === 0 && moreWidth > width + 0.5);
+    if (truncated && shown) list.dataset.metadataPillTruncated = '';
+    list.dataset.metadataPillShown = String(shown);
+  });
+}
+
+function closeMetadataPillPopover(list) {
+  const popover = list?.querySelector?.(':scope > .ui-metadata-pill-popover');
+  if (!popover) return;
+  popover.remove();
+  list.querySelector(':scope > [data-metadata-pill-more]')?.setAttribute('aria-expanded', 'false');
+  if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(popover);
+}
+
+// "…" opens the values the line does not show; a second press, Escape or a press outside closes them.
+// The rest opens inside whatever clips the list (a card hides its overflow): it is never taller than the room between
+// the list and that edge, and scrolls when it holds more.
+function fitMetadataPillPopover(list, popover) {
+  let clip = list.parentElement;
+  while (clip && clip !== document.body && getComputedStyle(clip).overflowY === 'visible') clip = clip.parentElement;
+  const edge = clip && clip !== document.body ? clip.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+  const own = (popover.offsetParent || list).getBoundingClientRect();
+  const room = Math.floor(popover.dataset.side === 'below' ? edge.bottom - own.bottom - 8 : own.top - edge.top - 8);
+  if (popover.getBoundingClientRect().height > room) popover.style.maxHeight = `${Math.max(room, 24)}px`;
+}
+
+function toggleMetadataPillPopover(button) {
+  const list = button?.closest?.('[data-metadata-pill-list]');
+  if (!list) return;
+  if (list.querySelector(':scope > .ui-metadata-pill-popover')) { closeMetadataPillPopover(list); return; }
+  const values = JSON.parse(list.dataset.metadataPillValues || '[]');
+  const shown = list.querySelectorAll(':scope > .ui-metadata-pill:not([data-metadata-pill-more]):not([hidden])').length
+    - (list.hasAttribute('data-metadata-pill-truncated') ? 1 : 0);
+  const popover = document.createElement('div');
+  popover.className = 'ui-metadata-pill-popover';
+  popover.dataset.side = list.dataset.metadataPillSide || 'above';
+  popover.setAttribute('role', 'group');
+  popover.setAttribute('aria-label', 'More genres');
+  popover.innerHTML = values.slice(shown).map((value) => metadataPillHtml(value, list.dataset.metadataPillTone || 'gold')).join('');
+  list.append(popover);
+  fitMetadataPillPopover(list, popover);
+  button.setAttribute('aria-expanded', 'true');
+  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(popover, () => closeMetadataPillPopover(list), { anchor: button });
+}
+
+// Escape closes an open "…" list and returns focus to its "…"; true when one was open.
+function closeOpenMetadataPillPopover() {
+  const list = document.querySelector('[data-metadata-pill-list] > .ui-metadata-pill-popover')?.parentElement;
+  if (!list) return false;
+  closeMetadataPillPopover(list);
+  list.querySelector(':scope > [data-metadata-pill-more]')?.focus({ preventScroll: true });
+  return true;
 }
 
 // The gallery bar wraps each pill for its header fit.
@@ -6362,6 +6632,10 @@ function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
           JSON.stringify(previous.get(key) || null) !== JSON.stringify(next.get(key) || null)
         )))
         : new Set();
+      // A match that changed after the first read can bring a romanized name or split label.
+      if (galleryArtistMusicBrainzStatus.loadedAt > 0 && typeof refreshRomanizedArtistNames === 'function') {
+        void refreshRomanizedArtistNames();
+      }
       galleryArtistMusicBrainzStatus.signature = signature;
       galleryArtistMusicBrainzStatus.byArtist = next;
       galleryArtistMusicBrainzStatus.pending = [...next.values()].some((value) => value.state === 'pending');
@@ -6401,6 +6675,41 @@ function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
       galleryArtistMusicBrainzStatus.promise = null;
     });
   return galleryArtistMusicBrainzStatus.promise;
+}
+
+// Romanized artist names change only when MusicBrainz matches an artist: the gallery loads
+// them at start, and a changed artist status asks again, at most every ten minutes. A
+// change redraws the tree and the gallery.
+const ROMANIZED_ARTIST_NAMES_REFRESH_MS = 600000;
+const romanizedArtistNamesLoad = { loadedAt: 0, signature: '{}{}{}', promise: null };
+
+function refreshRomanizedArtistNames() {
+  if (romanizedArtistNamesLoad.promise) return romanizedArtistNamesLoad.promise;
+  if (romanizedArtistNamesLoad.loadedAt && Date.now() - romanizedArtistNamesLoad.loadedAt < ROMANIZED_ARTIST_NAMES_REFRESH_MS) {
+    return Promise.resolve(false);
+  }
+  romanizedArtistNamesLoad.promise = fetch('/api/musicbrainz/artists/romanized-names', { headers: { Accept: 'application/json' } })
+    .then((response) => (response.ok ? response.json() : null))
+    .then((payload) => {
+      const names = payload?.names && typeof payload.names === 'object' ? payload.names : null;
+      // Split same-name groups' qualifiers ride along (D2 S2); absent when nothing is split.
+      const splitArtists = payload?.split_artists && typeof payload.split_artists === 'object' ? payload.split_artists : {};
+      const signature = JSON.stringify(names) + JSON.stringify(payload?.languages || {}) + JSON.stringify(splitArtists);
+      if (!names || signature === romanizedArtistNamesLoad.signature) return false;
+      romanizedArtistNamesLoad.signature = signature;
+      setRomanizedArtistNames(names, payload?.languages);
+      if (typeof setSplitArtistQualifiers === 'function') setSplitArtistQualifiers(splitArtists);
+      if (typeof renderSidebar === 'function') renderSidebar();
+      if (typeof virtualGrid !== 'undefined') virtualGrid?.render?.(true);
+      if (typeof updateGalleryMainChrome === 'function') updateGalleryMainChrome();
+      return true;
+    })
+    .catch(() => false)
+    .finally(() => {
+      romanizedArtistNamesLoad.loadedAt = Date.now();
+      romanizedArtistNamesLoad.promise = null;
+    });
+  return romanizedArtistNamesLoad.promise;
 }
 
 function buildGalleryArtistStatusHtml(config = {}) {
@@ -6538,6 +6847,9 @@ function buildGalleryBarHtml(config = {}) {
   const summary = isArtist
     ? galleryMainPlural(config.albumCount, 'album')
     : `${galleryMainPlural(config.artistCount, 'artist')} · ${galleryMainPlural(config.albumCount, 'album')}`;
+  const display = isArtist ? galleryArtistDisplayParts(title) : { name: title, secondary: '' };
+  const romanized = display.secondary;
+  const romanizedHtml = `<span class="gallery-artist-romanized" data-gallery-context-romanized${romanized ? '' : ' hidden'}>${escapeHtml(romanized)}</span>`;
   const info = isArtist ? `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(config.artist || '')}" aria-label="Information about ${escapeHtml(config.artist || '')}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>` : '';
   const pills = isArtist ? buildGalleryArtistMetadataHtml(config.artist_musicbrainz) : '';
   const summaryHtml = isArtist ? buildGalleryArtistSummaryHtml(config.albumCount, config.artist_musicbrainz) : escapeHtml(summary);
@@ -6549,13 +6861,34 @@ function buildGalleryBarHtml(config = {}) {
       <div class="gallery-view-cluster unfolding-action-button" id="gallery-view-cluster-options" data-gallery-view-cluster><button class="gallery-view-choice action-button unfolding-action-button__action" type="button" tabindex="-1" data-gallery-view-choice="list" aria-label="Rows" title="Rows"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M9 3v7M9 14v7"/></svg></button><button class="gallery-view-choice action-button unfolding-action-button__action" type="button" tabindex="-1" data-gallery-view-choice="covers" aria-label="No info" title="No info"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m5 17 5-5 3 3 2-2 4 4"/></svg></button><button class="gallery-view-choice action-button unfolding-action-button__action is-active" type="button" data-gallery-bar-action="view" data-gallery-view-choice="cards" aria-label="Cards" title="Cards" aria-controls="gallery-view-cluster-options" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 15h18M7 18h6"/></svg></button></div>
       <button class="gallery-action-button" type="button" data-gallery-bar-action="album-types" aria-label="Album types" aria-controls="gallery-album-types-menu" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17H4a2 2 0 0 1-2-2V6a2 2 0 0 1 1.5-1.94l8-2A2 2 0 0 1 14 4v1"/><path d="M8 20H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v1"/><rect x="8" y="8" width="14" height="14" rx="2"/><path fill="currentColor" fill-rule="evenodd" stroke="none" d="M19 15a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-3 0a1 1 0 1 0-2 0 1 1 0 0 0 2 0Z"/></svg></button>`;
   return buildGalleryBarContentsHtml({
-    titleHtml: `<span data-gallery-context-name>${escapeHtml(title)}</span>${info}<span class="gallery-bar__artist-metadata" data-gallery-context-metadata${isArtist ? '' : ' hidden'}>${pills}</span><span class="gallery-bar__artist-divider gallery-divider__line" data-gallery-context-artist-divider hidden></span><span class="gallery-bar__artist-total" data-gallery-context-inline-total hidden></span>`,
+    titleHtml: `<span data-gallery-context-name>${escapeHtml(display.name)}</span>${romanizedHtml}${info}<span class="gallery-bar__artist-metadata" data-gallery-context-metadata${isArtist ? '' : ' hidden'}>${pills}</span><span class="gallery-bar__artist-divider gallery-divider__line" data-gallery-context-artist-divider hidden></span><span class="gallery-bar__artist-total" data-gallery-context-inline-total hidden></span>`,
     summaryHtml,
     mobileSummaryHtml,
     mobileSummaryHidden: !isArtist,
     dynamicContext: true,
     actionsHtml,
   });
+}
+
+// The Series view's Gallery Bar (approved 2 and 4B). One series: its name and i, then
+// "Album series • N albums" under it; a phone keeps the band header's "• N albums" and no
+// subheader. All series: "Series" with its totals, like the artist gallery.
+// One series' edit icon, on the name line after its i, opens the Series or Featured In
+// menu, for whoever may change a series' type.
+function resolveSeriesGalleryBarContent({ series = null, seriesCount = 0, albumCount = 0, mobile = false, canEditKind = false } = {}) {
+  if (!series) {
+    return { name: 'Series', inlineTotal: '', metadataHtml: '', summary: `${Math.max(0, Number(seriesCount || 0))} series · ${galleryMainPlural(albumCount, 'album')}`, kindEditHtml: '' };
+  }
+  const total = galleryMainPlural(albumCount, 'album');
+  const kindEditHtml = canEditKind && series.mbid ? ButtonComponent.renderActionButton({
+    icon: 'edit', size: 'small', presentation: 'bare', className: 'series-kind-edit',
+    ariaLabel: `Change the type of ${series.name || 'this series'}`, title: 'Series or Featured In',
+    attributes: { 'data-series-kind-edit': series.mbid },
+  }) : '';
+  return mobile
+    ? { name: series.name || '', inlineTotal: '', metadataHtml: '', summary: total, kindEditHtml }
+    : { name: series.name || '', inlineTotal: '', summary: '', kindEditHtml,
+      metadataHtml: `<span class="gallery-bar__summary">${escapeHtml(series.type_label || 'Series')}</span><span class="gallery-bar__artist-total">${escapeHtml(total)}</span>` };
 }
 
 function buildArtistFamilyPanelHtml(config = {}) {
@@ -6588,10 +6921,33 @@ function buildGalleryDividerHtml(config = {}) {
   return `<div class="gallery-divider"><span>${escapeHtml(config.label || 'Family')}</span><span class="gallery-divider__line"></span><span>${escapeHtml(galleryMainPlural(config.albumCount, 'album'))}</span></div>`;
 }
 
+// Every series has an i, as every artist does: its MusicBrainz facts, and its Wikipedia
+// introduction when one is stored.
+function gallerySeriesHasInfo(series) {
+  return Boolean(series);
+}
+
+// The artist names a group's cards show (each album's credited name, else its tag), in card order: one name, or
+// every spelling of one artist as "A / B". Read once per group's album list.
+const galleryGroupCardArtistNamesCache = new WeakMap();
+function galleryGroupCardArtistNames(group = {}) {
+  // A series section names the series, not the artists of its albums.
+  if (group?.series) return '';
+  const albums = Array.isArray(group?.albums) ? group.albums : [];
+  if (galleryGroupCardArtistNamesCache.has(albums)) return galleryGroupCardArtistNamesCache.get(albums);
+  const names = [...new Set(albums.map((album) => String(album?.display_artist || album?.album_artist || '').trim()).filter(Boolean))].join(' / ');
+  galleryGroupCardArtistNamesCache.set(albums, names);
+  return names;
+}
+
 function buildFamilyArtistHeaderHtml(config = {}) {
+  // The header reads the names its cards show (displayName); it still scrolls to and opens information for the
+  // tagged artist.
+  const display = galleryArtistDisplayParts(config.displayName || config.artist || '');
+  const romanized = display.secondary;
   const status = buildGalleryArtistStatusHtml(config);
-  const info = `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(config.infoArtist || config.artist || '')}" aria-label="Information about ${escapeHtml(config.infoArtist || config.artist || '')}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>`;
-  return `<div class="family-artist-header" data-scroll-artist="${escapeHtml(config.artist || '')}" data-gallery-album-count="${Math.max(0, Number(config.albumCount || 0))}"><h2 class="artist-name">${escapeHtml(config.artist || '')}</h2>${info}<span class="artist-musicbrainz-status">${status}</span><span class="gallery-divider__line"></span><span>${escapeHtml(galleryMainPlural(config.albumCount, 'album'))}</span></div>`;
+  const info = config.series && !gallerySeriesHasInfo(config.series) ? '' : `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(config.infoArtist || config.artist || '')}" aria-label="Information about ${escapeHtml(config.infoArtist || config.artist || '')}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>`;
+  return `<div class="family-artist-header" data-scroll-artist="${escapeHtml(config.artist || '')}" data-gallery-album-count="${Math.max(0, Number(config.albumCount || 0))}"><h2 class="artist-name">${escapeHtml(display.name)}${romanized ? ` <span class="gallery-artist-romanized">${escapeHtml(romanized)}</span>` : ''}</h2>${info}<span class="artist-musicbrainz-status">${status}</span><span class="gallery-divider__line"></span><span>${escapeHtml(galleryMainPlural(config.albumCount, 'album'))}</span></div>`;
 }
 
 function buildGalleryRatingHtml(config = {}) {
@@ -6616,16 +6972,45 @@ function buildGalleryRatingHtml(config = {}) {
   return `<div class="${escapeHtml(className)}" data-rating-value="${value}" data-rating-maximum="${maximum}"><div class="stars" role="${ratingRole}" aria-label="${escapeHtml(config.label || `Rated ${value} out of ${maximum}`)}">${points}</div>${value ? `<div class="rating-text">${value}/${maximum}</div>` : ''}</div>`;
 }
 
+// Credited names: each one with a gallery in the library is a text link to it, a name not in
+// the library is text with a tooltip; the text around them ("feat. ", the joins) stays text. tabStop: false keeps
+// the links out of the Tab order (a card's artbox trigger is its only stop, like its title button).
+function buildCreditPartsHtml(parts, { tabStop = true } = {}) {
+  return parts.map((part) => `${escapeHtml(part.lead || '')}${part.artist
+    ? ButtonComponent.renderButton({ label: part.name, className: 'ui-text-link', title: `Show ${part.artist}`,
+      attributes: { 'data-open-artist': part.artist, ...(tabStop ? {} : { tabindex: '-1' }) } })
+    : `<span title="Not in your library">${escapeHtml(part.name)}</span>`}${escapeHtml(part.join || '')}`).join('');
+}
+
+// A credit naming several artists links each one. Cards on phones pass links: false (a tap opens the album;
+// Album Details has the links).
+function buildArtistCreditHtml(artist, credit, { links = true, tabStop = true } = {}) {
+  const parts = Array.isArray(credit) ? credit.filter((part) => part?.name) : [];
+  if (parts.length < 2 || !links || typeof ButtonComponent === 'undefined') return escapeHtml(artist);
+  return buildCreditPartsHtml(parts, { tabStop });
+}
+
 function buildGalleryCardInfoHtml(config = {}) {
   const count = Math.max(0, Number(config.trackCount || 0));
+  // J3: the artist's romanized name is hover text on desktop. On phones
+  // it reads "星門 (Seimon) · 2007", dimmed in parentheses right after the artist, so the row
+  // keeps its height (mobile-layout.css shows it).
+  const romanized = String(config.artistRomanized || '').trim();
   const artist = String(config.artist ?? '').trim();
   const year = String(config.year ?? '').trim();
-  const metadata = `${artist ? `<span class="gallery-card__artist"><span data-gallery-metadata-text>${escapeHtml(artist)}</span></span>` : ''}${year ? `<span class="gallery-card__year">${artist ? '· ' : ''}${escapeHtml(year)}</span>` : ''}`;
+  const romanizedHtml = romanized && artist ? `<span class="gallery-artist-romanized gallery-card__romanized"> (${escapeHtml(romanized)})</span>` : '';
+  const metadata = `${artist ? `<span class="gallery-card__artist"><span data-gallery-metadata-text>${buildArtistCreditHtml(artist, config.artistCredit, { links: !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()), tabStop: false })}${romanizedHtml}</span></span>` : ''}${year ? `<span class="gallery-card__year">${artist ? '· ' : ''}${escapeHtml(year)}</span>` : ''}`;
+  // The album's MusicBrainz genres (approved A2) on the card's bottom line, under tracks and length, where they cut
+  // neither the title nor artist and year short: at most four, then "…" opens the rest over the card.
+  const genresHtml = buildMetadataPillListHtml(config.genres);
+  // An album title's Latin form (0256): on phones a small dimmed line in parentheses under
+  // the title, inside the same row height (approved b3-1d3); desktop shows nothing yet.
+  const titleLatin = String(config.titleLatin || '').trim();
   const statusHtml = `${String(config.sourceActionsHtml || '')}${String(config.ratingHtml || '')}`;
   const title = config.openAttributes
     ? `<button class="album-open-trigger album-title-button" type="button" tabindex="-1" aria-label="${escapeHtml(config.title || '')}" ${config.openAttributes}><span data-gallery-metadata-text>${escapeHtml(config.title || '')}</span></button>`
     : escapeHtml(config.title || '');
-  return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row"><div class="album-subtitle gallery-card__metadata">${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span><span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div></div>`;
+  return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row">${titleLatin ? `<div class="album-subtitle gallery-card__title-latin" data-latin-language="${escapeHtml(config.titleLatinLanguage || '')}"><span class="gallery-artist-romanized">(${escapeHtml(titleLatin)})</span></div>` : ''}<div class="album-subtitle gallery-card__metadata"${romanized ? ` title="${escapeHtml(romanized)}"` : ''}>${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span>${genresHtml ? `<div class="gallery-card__genre">${genresHtml}</div>` : ''}<span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div></div>`;
 }
 
 // END js/runtime/gallery-main-components.js
@@ -6974,6 +7359,13 @@ function setAlbumCardSurface(surface, cardKey = '') {
     .forEach((card) => card.setAttribute('data-album-surface-open', ''));
 }
 
+// The year an album shows: its original year (a MusicBrainz correction, else the tag), then a
+// remaster or remix year in parentheses, "1976 (2001)". Display only; cards and Album Details.
+function albumShownYear(album) {
+  const year = String(album?.display_year || album?.year || '');
+  return year && album?.display_edition_year ? `${year} (${album.display_edition_year})` : year;
+}
+
 function buildGalleryCardHtml(config = {}) {
   const displayMode = ['list', 'cards', 'covers'].includes(config.displayMode) ? config.displayMode : 'cards';
   const releaseYear = displayMode === 'covers' ? String(config.year ?? '').trim() : '';
@@ -7033,6 +7425,15 @@ function buildGalleryCardHtml(config = {}) {
 }
 
 let galleryCardMetadataMotion = null;
+// A cards-mode title cut at its two lines breaks inside words so both lines fill (D2 U2); a title that fits keeps
+// whole words. Measured with word wrapping for the dirty titles only: all writes, then all reads, then all writes.
+const CLAMPED_TITLE_SELECTOR = '.album-card[data-gallery-display="cards"] .album-title-button';
+function syncClampedTitles(titles) {
+  if (!titles.length) return;
+  titles.forEach((title) => title.classList.remove('gallery-card__title--clamped'));
+  const clamped = titles.map((title) => title.scrollHeight > title.clientHeight + 1);
+  titles.forEach((title, index) => title.classList.toggle('gallery-card__title--clamped', clamped[index]));
+}
 function syncGalleryCardMetadataMotion(root) {
   const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
   if (!mobile) { galleryCardMetadataMotion?.dispose(); galleryCardMetadataMotion = null; return; }
@@ -7053,6 +7454,7 @@ function syncGalleryCardMetadataMotion(root) {
         row.classList.toggle('is-card-text-overflowing', motion.overflowing);
         applyRunningLineMotion(row, motion);
       }
+      syncClampedTitles([...dirty].filter((row) => row.isConnected && row.matches(CLAMPED_TITLE_SELECTOR)));
       dirty.clear();
     };
     const schedule = () => { if (!disposed && !frame) frame = requestAnimationFrame(refresh); };
@@ -7098,21 +7500,41 @@ function normalizeAlbumDetailsLayout(value) {
 }
 
 // The MusicBrainz artist an album certainly belongs to replaces a tag that names someone
-// else. Display only: the tag itself changes only through an approved tag edit.
-function albumDisplayArtist(album) {
+// else, unless the album's release credits another name (display_artist wins, below).
+// Display only: the tag itself changes only through an approved tag edit.
+function albumIdentityArtist(album) {
   const tagged = album?.album_artist || album?.artist || '';
   const identity = album?.musicbrainz_artist;
   return identity?.tag_differs && identity.canonical_name ? identity.canonical_name : tagged;
 }
 
-function albumTaggedArtistNote(album) {
-  const tagged = album?.album_artist || album?.artist || '';
-  if (albumDisplayArtist(album) !== tagged && tagged) return `Tagged as ${tagged}`;
-  // A name shared by several MusicBrainz artists (Amarok): say which one this album is.
-  const identity = album?.musicbrainz_artist;
-  return identity?.split && identity.canonical_name
-    ? `MusicBrainz: ${[identity.canonical_name, identity.disambiguation ? `(${identity.disambiguation})` : ''].filter(Boolean).join(' ')}`
-    : '';
+// An applied MusicBrainz data correction (S4), else the name the album's release credits
+// shows in place of the album artist tag; a split
+// same-name artist's album shows its group, "Twin Name (Poland)" (D2 S2).
+function albumDisplayArtist(album) {
+  return album?.display_artist || album?.musicbrainz_artist?.group_label || albumIdentityArtist(album);
+}
+
+// The shown artist's credit, each credited artist with its library gallery: the server
+// sends it only while the shown artist is the release's credit.
+function albumDetailsArtistCredit(album) {
+  return album?.artist_credit_links || null;
+}
+
+// The romanized form of the album's original-script artist name (J3), or empty.
+function albumDetailsRomanizedArtist(album) {
+  return typeof romanizedArtistName === 'function' ? romanizedArtistName(albumDisplayArtist(album)) : '';
+}
+
+// J3: hover text on desktop; on phones its own line, shown by mobile-layout.css.
+function buildAlbumDetailsRomanizedArtistHtml(romanized) {
+  const latin = String(romanized || '').trim();
+  return latin ? `<div class="album-details-header__romanized">(${escapeHtml(latin)})</div>` : '';
+}
+
+// MusicBrainz's release type ("Live", "EP • Live") wins over the local tag.
+function albumDetailsReleaseType(album) {
+  return album?.musicbrainz_release?.type_label || album?.release_type || 'ALBUM';
 }
 
 // The duplicate copy a card stands for (owner 2026-12-07): every card of a duplicated album lists the same copies,
@@ -7132,7 +7554,28 @@ function albumOwnDuplicateSourceIndex(album, duplicateSources) {
 // small folder icon that opens its folder and the Problematic Files "!" that opens its entry there. Three sibling
 // buttons, so neither icon switches the tab. Folders open only from a browser on the computer running Album Haven;
 // elsewhere the icon stays, disabled, so every copy still names its folder.
+// Each copy's rating is the album rating its files carry (its first rated file), or null when unrated; it matches
+// duplicate_copy_ratings in library_browse_postgres.py, which flags "Different ratings" in Problematic Files.
+function duplicateCopyRatings(duplicateSources) {
+  return (Array.isArray(duplicateSources) ? duplicateSources : []).map((source) => (
+    (Array.isArray(source?.tracks) ? source.tracks : [])
+      .map((track) => Number(track?.album_rating))
+      .find((rating) => Number.isInteger(rating) && rating >= 1 && rating <= 10) ?? null
+  ));
+}
+
+// The duplicates alert, and beside it a second one when the copies carry different ratings.
+function buildDuplicateCopyAlertsHtml(duplicateSources) {
+  const ratings = new Set(duplicateCopyRatings(duplicateSources).filter((rating) => rating !== null));
+  return buildOnPageAlertHtml({
+    severity: 'warning', title: 'Duplicate album files', message: 'Album seems to have duplicate files:',
+  }) + (ratings.size > 1 ? buildOnPageAlertHtml({
+    severity: 'warning', title: 'Different ratings', message: 'Duplicate copies have different ratings',
+  }) : '');
+}
+
 function buildDuplicateCopyTabsHtml(duplicateSources, { activeIndex = 0, albumKey = '', canOpenFolders = true } = {}) {
+  const ratings = duplicateCopyRatings(duplicateSources);
   return duplicateSources.map((source, index) => {
     const copyName = `Copy ${index + 1}`;
     const folder = String(source.folder_path || source.folder_name || `Location ${index + 1}`);
@@ -7158,7 +7601,7 @@ function buildDuplicateCopyTabsHtml(duplicateSources, { activeIndex = 0, albumKe
       ariaLabel: `Open ${copyName} in Problematic Files`,
       compact: true,
     });
-    const label = `${copyName}${source.copy_format ? ` · ${source.copy_format}` : ''}`;
+    const label = `${copyName}${source.copy_format ? ` · ${source.copy_format}` : ''}${ratings[index] !== null ? ` · ${ratings[index]}/10` : ''}`;
     return `<span class="track-modal-duplicate-copy${activeClass}"><button class="track-modal-duplicate-tab${activeClass}" type="button" data-track-duplicate-source-index="${index}" title="${escapeHtml(folder)}">${escapeHtml(label)}</button>${folderHtml}${problemHtml}</span>`;
   }).join('');
 }
@@ -7660,11 +8103,27 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   if (variant === 'copy') {
     const title = escapeHtml(config.title || '');
     const subtitle = escapeHtml(config.subtitle || '');
-    const eyebrow = escapeHtml(config.eyebrow || '');
-    return `<header class="album-details-header" data-album-details-layout="classic_bar" data-album-details-variant="copy"><div class="album-details-header__identity"><div class="album-details-header__copy">${eyebrow ? `<div class="album-details-header__eyebrow">${eyebrow}</div>` : ''}<div class="album-details-header__primary-row">${leadingHtml}<h3 class="album-details-header__primary" id="${titleId}">${title}</h3></div><div class="album-details-header__secondary" id="${subtitleId}">${subtitle}</div></div></div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}</header>`;
+    const eyebrowText = String(config.eyebrow || '');
+    // The phone identity's artist is its credit, each credited artist a link.
+    const eyebrow = config.artistCredit && config.artist && eyebrowText.startsWith(config.artist)
+      ? `${buildArtistCreditHtml(config.artist, config.artistCredit)}${escapeHtml(eyebrowText.slice(config.artist.length))}`
+      : escapeHtml(eyebrowText);
+    return `<header class="album-details-header" data-album-details-layout="classic_bar" data-album-details-variant="copy"><div class="album-details-header__identity"><div class="album-details-header__copy">${eyebrow ? `<div class="album-details-header__eyebrow">${eyebrow}</div>${buildAlbumDetailsRomanizedArtistHtml(config.eyebrowRomanized)}` : ''}<div class="album-details-header__primary-row">${leadingHtml}<h3 class="album-details-header__primary" id="${titleId}">${title}</h3></div><div class="album-details-header__secondary" id="${subtitleId}">${subtitle}</div></div></div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}</header>`;
   }
-  const artist = escapeHtml(config.artist || '');
-  const album = escapeHtml(config.album || 'Album');
+  const artistRomanized = String(config.artistRomanized || '').trim();
+  // A split group's qualifier is dimmed after the name: "Twin Name (Poland)".
+  const artistParts = typeof artistDisplayParts === 'function' ? artistDisplayParts(config.artist || '') : { name: config.artist || '', qualifier: '' };
+  const artistName = artistRomanized && config.artist
+    ? `<span title="${escapeHtml(artistRomanized)}">${escapeHtml(artistParts.name)}</span>`
+    : escapeHtml(artistParts.name);
+  const credited = Array.isArray(config.artistCredit) && config.artistCredit.length > 1;
+  const artist = credited ? buildArtistCreditHtml(config.artist, config.artistCredit) : (artistParts.qualifier
+    ? `${artistName} <span class="album-details-header__aka">${escapeHtml(artistParts.qualifier)}</span>`
+    : artistName);
+  // "Title (a.k.a. Other title)", dimmed, after the title and before the year.
+  const alternatives = Array.isArray(config.alternativeTitles) ? config.alternativeTitles.filter(Boolean) : [];
+  const album = `${escapeHtml(config.album || 'Album')}${alternatives.length
+    ? ` <span class="album-details-header__aka">(a.k.a. ${escapeHtml(alternatives.join(', '))})</span>` : ''}`;
   const year = escapeHtml(config.year || '');
   const releaseType = escapeHtml(config.releaseType || 'ALBUM');
   const tags = Array.isArray(config.tags) ? config.tags.filter(Boolean) : [];
@@ -7674,6 +8133,8 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     return `<span class="album-details-header__tag${missingClass}">${escapeHtml(label)}</span>`;
   });
   const sourceMarkersHtml = String(config.sourceMarkersHtml || '');
+  // The album's genres (the gallery card's values) beside its type on one line: at most four, then "…".
+  const genreHtml = buildMetadataPillListHtml(config.genres, { side: 'below', className: 'album-details-header__genres' });
   const tagHtml = sourceMarkersHtml + tagParts.join('');
   const compactIdentity = [artist, album, year].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
   const stackedPrimary = [artist, album].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
@@ -7683,9 +8144,9 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   const secondaryParts = secondaryValues
     .filter((part) => part.value)
     .map((part) => `<span${part.releaseType ? ' class="album-details-header__release-type"' : ''}>${part.value}</span>`);
-  const secondaryHtml = [...secondaryParts, sourceMarkersHtml, ...tagParts].join('');
+  const secondaryHtml = [...secondaryParts, genreHtml, sourceMarkersHtml, ...tagParts].join('');
   const primary = layout === 'classic_bar' ? compactIdentity : (layout === 'editorial_canvas' ? album : stackedPrimary);
-  return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${primary}</h3></div>${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
+  return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${primary}</h3></div>${buildAlbumDetailsRomanizedArtistHtml(artistRomanized)}${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${genreHtml}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
 }
 
 // UI-ARTQ: the poor-art warning sits on the album art's top-right corner (desktop) or the album page
@@ -7860,6 +8321,49 @@ function buildMissingAlbumDetailsHtml(config = {}) {
   });
 }
 
+// The MusicBrainz series the album is part of: a Series line for real series and a Featured
+// In line for the lists, awards and collections that name the album.
+// Each shows only when it has an entry; every name is a link to that series' gallery.
+// Web and phone: the label on its own line, each series under it, indented, never comma-separated (X5, 4A).
+// Each name is the shared text link: plain text, underlined only on hover.
+function buildAlbumDetailsSeriesHtml(album, { inline = false } = {}) {
+  const series = Array.isArray(album?.musicbrainz_series) ? album.musicbrainz_series.filter((item) => item?.mbid) : [];
+  return [['series', 'Series'], ['featured_in', 'Featured In']].map(([kind, label]) => {
+    const links = series.filter((item) => (item.kind === 'featured_in' ? 'featured_in' : 'series') === kind)
+      .map((item) => `<button type="button" class="ui-text-link album-details-series__link" title="Show all albums in this series" data-open-series="${escapeHtml(item.mbid)}">${escapeHtml(item.name || '')}</button>`);
+    if (!links.length) return '';
+    return inline
+      ? `<div class="album-details-series album-details-series--inline" data-album-details-series="${kind}"><span class="album-details-series__label">${label}:</span> <span class="album-details-series__names">${links.join('')}</span></div>`
+      : `<div class="album-details-series" data-album-details-series="${kind}"><div class="section-split-label">${label}</div>${links.join('')}</div>`;
+  }).join('');
+}
+
+// Web: under the cover. Phone: below the track table; the header never grows.
+function syncAlbumDetailsSeries(album, { cover, list, mobile } = {}) {
+  document.querySelectorAll('#track-modal [data-album-details-series]').forEach((block) => block.remove());
+  const html = buildAlbumDetailsSeriesHtml(album, { inline: !mobile });
+  if (!html) return;
+  if (mobile) list?.insertAdjacentHTML('afterend', html);
+  else cover?.insertAdjacentHTML('beforeend', html);
+}
+
+// Phone: the album's genres under the cover (at most four, then "…"); the page header carries none.
+function buildAlbumDetailsGenresHtml(album) {
+  const list = buildMetadataPillListHtml(album?.musicbrainz_genres, { side: 'below' });
+  return list ? `<div class="album-details-genres" data-album-details-genres>${list}</div>` : '';
+}
+
+// A re-render with the same genres keeps the block, so a "…" list the user opened stays open.
+function syncAlbumDetailsGenres(album, { cover, mobile } = {}) {
+  const html = mobile ? buildAlbumDetailsGenresHtml(album) : '';
+  const blocks = [...document.querySelectorAll('#track-modal [data-album-details-genres]')];
+  const values = (block) => block.querySelector('[data-metadata-pill-list]')?.dataset.metadataPillValues;
+  const kept = blocks.find((block) => html && block.parentElement === cover
+    && values(block) === JSON.stringify((album?.musicbrainz_genres || []).map((value) => String(value ?? '').trim()).filter(Boolean)));
+  blocks.filter((block) => block !== kept).forEach((block) => block.remove());
+  if (html && !kept) cover?.insertAdjacentHTML('beforeend', html);
+}
+
 // A Re-scan that found the album says so where the missing alert stood.
 function buildMissingAlbumRescanFoundHtml(message) {
   return buildOnPageAlertHtml({ severity: 'success', message, role: 'status', className: 'missing-album-rescan-result' });
@@ -7933,9 +8437,11 @@ function syncMobileAlbumComposition(album) {
       const artist = albumDisplayArtist(album);
       identity.innerHTML = buildAlbumDetailsHeaderHtml({
         variant: 'copy', titleId: 'mobile-album-identity-title', subtitleId: 'mobile-album-identity-summary',
-        title: album.display_name || album.name || 'Album',
-        eyebrow: centered ? [artist, album.display_year || album.year].filter(Boolean).join(' • ') : artist,
-        subtitle: centered ? '' : [album.display_year || album.year, album.total_duration_display].filter(Boolean).join(' • '),
+        artist, artistCredit: albumDetailsArtistCredit(album),
+        title: album.display_title || album.display_name || album.name || 'Album',
+        eyebrow: centered ? [artist, albumShownYear(album)].filter(Boolean).join(' • ') : artist,
+        eyebrowRomanized: albumDetailsRomanizedArtist(album),
+        subtitle: centered ? '' : [albumShownYear(album), album.total_duration_display].filter(Boolean).join(' • '),
       });
       // B has exactly two visible lines. Keep the shared header builder unchanged.
       identity.querySelector('.album-details-header__secondary').hidden = centered;
@@ -7966,6 +8472,11 @@ function syncMobileAlbumComposition(album) {
     if (identity) overview.before(identity);
     overview.remove();
   }
+  // Here rather than at render time: album details render before the phone page is presented,
+  // and this also runs after presentation and on every breakpoint change (approved 1B / 4A).
+  syncAlbumDetailsSeries(album, { cover, list: document.getElementById('track-modal-list'), mobile });
+  syncAlbumDetailsGenres(album, { cover, mobile });
+  if (typeof fitMetadataPillLists === 'function') fitMetadataPillLists(overlay);
   if (mobile) {
     const descriptor = mobilePageState.pages.find(page => page.kind === 'album');
     if (descriptor) Object.assign(descriptor, mobilePageDescriptor('album', album));
@@ -8569,6 +9080,17 @@ function holdSearchPendingRail(searching) {
   }
 }
 
+// The Series mode's tree (the tree switches, the gallery stays).
+function renderSeriesSidebar(el, view) {
+  const html = buildSeriesSidebarHtml(view);
+  if (el.dataset.sidebarStructureSignature !== html) {
+    el.innerHTML = html;
+    // The artist tree rebuilds from scratch when it returns.
+    el.dataset.sidebarStructureSignature = html;
+    el.albumHavenSidebarVirtualWindow = null;
+  }
+}
+
 function renderSidebar() {
   const el = document.getElementById('sidebar-list');
   const v = state.view;
@@ -8584,6 +9106,11 @@ function renderSidebar() {
         && el.dataset.customCollectionsSearch !== customCollectionCatalogUrl().search) {
       void setLibraryNavigationMode('custom-collections');
     }
+    return;
+  }
+  if (state.ui.libraryNavigationMode === 'series') {
+    renderSeriesSidebar(el, v);
+    if (!state.ui?.pendingGallerySearch) releaseSearchPendingRail();
     return;
   }
   const sidebarOverride = Array.isArray(state.gallery.sidebarArtistsOverride) ? state.gallery.sidebarArtistsOverride : null;
@@ -8613,20 +9140,12 @@ function renderSidebar() {
     ? {
       ...v,
       selected_artist: pendingSidebarSelectedArtist,
+      // The pending tap leaves any series gallery, so the tree marks what was tapped at once.
+      selected_series: '',
       all_artists_active: Boolean(state.ui.pendingSidebarAllArtistsActive),
     }
     : v;
-  const effectiveSurface = typeof resolveViewSurface === 'function'
-    ? resolveViewSurface(effectiveView)
-    : String(effectiveView?.surface?.active || '').trim().toLowerCase();
-  const effectiveAllArtistsActive = Boolean(
-    !selectionSuppressed
-    && effectiveSurface === 'albums'
-    && (
-      effectiveView.all_artists_active
-      || (!String(effectiveView.query || '').trim() && !String(effectiveView.selected_artist || '').trim())
-    )
-  );
+  const effectiveAllArtistsActive = !selectionSuppressed && isAllArtistsViewShown(effectiveView);
   const scrollContainer = resolveSidebarScrollContainer(el);
   if (!el.albumHavenSidebarVirtualWindow && !effectiveAllArtistsActive) {
     // Keep the initial selection pending when startup has only a sidebar subset.
@@ -10651,6 +11170,9 @@ function buildGalleryMainRootPageGroups(groups) {
 
 function renderGalleryMainContext(bar, context) {
   const name = bar.querySelector('[data-gallery-context-name]');
+  const romanized = galleryContextRomanizedElement(bar);
+  // The info button follows the romanized name, which follows the name (approved J3).
+  const infoAnchor = romanized || name;
   const summary = bar.querySelector('[data-gallery-context-summary]');
   const metadata = bar.querySelector('[data-gallery-context-metadata]');
   const mobileSummary = bar.querySelector('[data-gallery-context-mobile-summary]');
@@ -10658,8 +11180,18 @@ function renderGalleryMainContext(bar, context) {
   const inlineDivider = bar.querySelector('[data-gallery-context-artist-divider]');
   const inlineTotal = bar.querySelector('[data-gallery-context-inline-total]');
   const mobileHome = typeof shouldShowMobileHome === 'function' && shouldShowMobileHome();
-  if (bar.dataset) bar.dataset.galleryContextKind = mobileHome ? 'home' : context.kind;
+  const series = state.view.series || null;
+  // One series owns its header while scrolling; All series follows the artist gallery.
+  const seriesHeader = !mobileHome && Boolean(String(state.view.selected_series || '').trim())
+    && Boolean(series || context.kind === 'gallery');
+  if (bar.dataset) bar.dataset.galleryContextKind = mobileHome ? 'home' : (seriesHeader ? 'series' : context.kind);
+  const oldKindEdit = bar.querySelector('[data-series-kind-edit]');
+  if (!seriesHeader) oldKindEdit?.remove();
   summary.hidden = false;
+  if (romanized) {
+    romanized.hidden = true;
+    romanized.textContent = '';
+  }
   if (metadata) {
     metadata.hidden = true;
     metadata.innerHTML = '';
@@ -10677,6 +11209,35 @@ function renderGalleryMainContext(bar, context) {
     name.textContent = document.getElementById('mobile-home')?.dataset.accountName || 'My music';
     summary.textContent = '';
     oldInfo?.remove();
+  } else if (seriesHeader) {
+    // The view's totals, also while a scrolled section names the header.
+    const totals = galleryMainChromeInputs?.context || context;
+    const content = resolveSeriesGalleryBarContent({
+      series, seriesCount: totals.artistCount, albumCount: totals.albumCount,
+      mobile: typeof usesMobilePageLayout === 'function' && usesMobilePageLayout(),
+      canEditKind: typeof canReviewMusicBrainzCorrections === 'function' && canReviewMusicBrainzCorrections(),
+    });
+    name.textContent = content.name;
+    // The bar's metadata sits on the title line: the series' kind and total are the line under it.
+    const summaryHtml = content.metadataHtml || escapeHtml(content.summary);
+    summary.hidden = !summaryHtml;
+    summary.innerHTML = summaryHtml;
+    if (inlineTotal) {
+      inlineTotal.hidden = !content.inlineTotal;
+      inlineTotal.textContent = content.inlineTotal;
+    }
+    if (!gallerySeriesHasInfo(series)) oldInfo?.remove();
+    else if (!oldInfo) infoAnchor.insertAdjacentHTML('afterend', `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(series.name)}" aria-label="Information about ${escapeHtml(series.name)}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>`);
+    else {
+      oldInfo.dataset.artist = series.name;
+      oldInfo.setAttribute('aria-label', `Information about ${series.name}`);
+    }
+    // A scroll re-render keeps the same series' edit icon (and its focus); another series gets its own.
+    if (oldKindEdit && oldKindEdit.getAttribute('data-series-kind-edit') !== series?.mbid) oldKindEdit.remove();
+    if (!content.kindEditHtml) bar.querySelector('[data-series-kind-edit]')?.remove();
+    else if (!bar.querySelector('[data-series-kind-edit]')) {
+      (bar.querySelector('[data-artist-info-trigger]') || infoAnchor).insertAdjacentHTML('afterend', content.kindEditHtml);
+    }
   } else if (context.kind === 'gallery' || context.kind === 'family') {
     name.textContent = context.kind === 'gallery' ? 'Gallery' : `${context.primaryArtist} family`;
     summary.textContent = context.artistCount == null || context.albumCount == null
@@ -10684,7 +11245,13 @@ function renderGalleryMainContext(bar, context) {
       : `${galleryMainPlural(context.artistCount, 'artist')} · ${galleryMainPlural(context.albumCount, 'album')}`;
     oldInfo?.remove();
   } else {
-    name.textContent = galleryArtistDisplayName(context.artist, context.artist_musicbrainz);
+    // Artist: the name and its romanized form or split qualifier, the count and genres under it.
+    const display = galleryArtistDisplayParts(galleryArtistDisplayName(context.artist, context.artist_musicbrainz));
+    name.textContent = display.name;
+    if (romanized) {
+      romanized.textContent = display.secondary;
+      romanized.hidden = !romanized.textContent;
+    }
     summary.innerHTML = buildGalleryArtistSummaryHtml(context.albumCount, context.artist_musicbrainz);
     if (metadata) {
       metadata.hidden = false;
@@ -10694,7 +11261,7 @@ function renderGalleryMainContext(bar, context) {
       mobileSummary.hidden = false;
       mobileSummary.innerHTML = buildGalleryArtistMobileSummaryHtml(context.albumCount, context.artist_musicbrainz);
     }
-    if (!oldInfo) name.insertAdjacentHTML('afterend', `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(context.artist)}" aria-label="Information about ${escapeHtml(context.artist)}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>`);
+    if (!oldInfo) infoAnchor.insertAdjacentHTML('afterend', `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(context.artist)}" aria-label="Information about ${escapeHtml(context.artist)}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>`);
     else {
       oldInfo.dataset.artist = context.artist;
       oldInfo.setAttribute('aria-label', `Information about ${context.artist}`);
@@ -10836,7 +11403,21 @@ function buildGalleryArtistExternalLinksHtml(artistMusicBrainz, artist) {
 
 // A local name whose albums belong to several MusicBrainz artists (Amarok) lists each
 // with its albums and its own MusicBrainz link.
+// A settled collaboration lists each credited member, in credit order with
+// its join phrase, with its own MusicBrainz link.
+function buildGalleryArtistCollaborationHtml(members) {
+  const items = members.map((member) => {
+    const link = ButtonComponent.renderExternalServiceLink({
+      service: 'musicbrainz', href: member.musicbrainz_url, subject: member.name,
+    });
+    return `<li class="artist-info-overlay__identity"><span>${escapeHtml(`${member.name}${member.join_phrase || ''}`.trim())}</span>${link}</li>`;
+  }).join('');
+  return `<div class="artist-info-overlay__identities" data-artist-info-identities><p class="artist-info-overlay__source">MusicBrainz credits this name as:</p><ul>${items}</ul></div>`;
+}
+
 function buildGalleryArtistIdentitiesHtml(artistMusicBrainz) {
+  const members = Array.isArray(artistMusicBrainz?.collaboration) ? artistMusicBrainz.collaboration : [];
+  if (members.length) return buildGalleryArtistCollaborationHtml(members);
   const identities = Array.isArray(artistMusicBrainz?.identities) ? artistMusicBrainz.identities : [];
   if (!identities.length) return '';
   const items = identities.map((identity) => {
@@ -10851,27 +11432,42 @@ function buildGalleryArtistIdentitiesHtml(artistMusicBrainz) {
   return `<div class="artist-info-overlay__identities" data-artist-info-identities><p class="artist-info-overlay__source">${heading}</p><ul>${items}</ul></div>`;
 }
 
+// A series' i: its kind and name; MusicBrainz's disambiguation and "You have X of Y" (the
+// album count when the size is unknown or below it); the stored Wikipedia introduction when
+// there is one; then the MusicBrainz and Wikipedia links. A series has no picture of its own,
+// so there is no art box. Everything is stored; opening it asks no service.
+function renderGallerySeriesInfo(overlay, series) {
+  const closeAction = ButtonComponent.renderActionButton({ icon: 'close', ariaLabel: 'Close series information', presentation: 'bare', className: 'mobile-artist-info-close', attributes: { 'data-close-mobile-artist-info': '' } });
+  const owned = Number(series.album_count || 0);
+  const size = Number(series.member_count || 0);
+  const count = size >= owned && size > 0 ? `You have ${owned} of ${size}` : galleryMainPlural(owned, 'album');
+  const facts = [series.disambiguation, count].filter(Boolean).map(escapeHtml).join(' · ');
+  const summary = series.wikipedia?.extract ? `<p data-series-info-summary>${escapeHtml(series.wikipedia.extract)}</p>` : '';
+  const links = ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', href: series.musicbrainz_url, subject: series.name })
+    + ButtonComponent.renderExternalServiceLink({ service: 'wikipedia', href: series.wikipedia?.url });
+  overlay.setAttribute('aria-label', `Information about ${series.name}`);
+  overlay.innerHTML = `${closeAction}<header><div><span>${escapeHtml(series.type_label || 'Series')}</span><h2>${escapeHtml(series.name)}</h2></div></header><div class="artist-info-overlay__body gallery-scrollbar"><p class="artist-info-overlay__source" data-series-info-facts>${facts}</p>${summary}${links ? `<div class="artist-info-overlay__links"><div class="ui-external-link-list">${links}</div></div>` : ''}</div>`;
+  return overlay;
+}
+
 function renderGalleryArtistInfo(anchor) {
   if (!anchor) return null;
   const artist = String(anchor.dataset.artist || '').trim();
   const group = findGalleryMainGroup(artist) || {};
   const overlay = document.querySelector('[data-artist-info-overlay]');
   if (!overlay) return null;
+  if (group.series) return renderGallerySeriesInfo(overlay, group.series);
   const { summary, imageUrl, wikipediaUrl, isLongBiography } = resolveGalleryArtistInfo(group, artist);
   overlay.setAttribute('aria-label', `Information about ${artist}`);
   // The text always ends with the full-page control; it stays disabled until artist pages exist.
   const fullPage = `<button type="button" class="artist-info-overlay__full-page" aria-disabled="true" disabled title="Artist pages are not available yet">${GALLERY_ARTIST_FULL_PAGE_LABEL}</button>`;
   const links = buildGalleryArtistExternalLinksHtml(group.artist_musicbrainz, artist);
   const metadata = buildGalleryArtistInfoMetadataHtml(group.artist_musicbrainz);
-  // Matched under another name ("3 Crows" on Chris Buck): the MusicBrainz name is the
-  // title, and the tag is named beside the links (display only).
+  // Matched under another name: the MusicBrainz name is the title.
   const displayName = galleryArtistDisplayName(artist, group.artist_musicbrainz);
-  const credit = displayName !== artist
-    ? `<p class="artist-info-overlay__source" data-artist-info-credit>Tagged as ${escapeHtml(artist)} in your files.</p>`
-    : '';
   const identities = buildGalleryArtistIdentitiesHtml(group.artist_musicbrainz);
   const closeAction = ButtonComponent.renderActionButton({ icon: 'close', ariaLabel: 'Close artist information', presentation: 'bare', className: 'mobile-artist-info-close', attributes: { 'data-close-mobile-artist-info': '' } });
-  overlay.innerHTML = `${closeAction}<header>${imageUrl ? `<img class="artist-info-overlay__image" src="${escapeHtml(imageUrl)}" alt="" width="176" height="176" decoding="async" fetchpriority="high">` : '<div class="artist-info-overlay__image artist-info-overlay__image--empty" aria-hidden="true">♪</div>'}<div><span>Artist</span><h2>${escapeHtml(displayName)}</h2>${metadata ? `<div class="artist-info-overlay__metadata">${metadata}</div>` : ''}</div></header><div class="artist-info-overlay__body gallery-scrollbar"><p data-artist-info-summary${isLongBiography ? ' data-artist-info-long' : ''}>${escapeHtml(summary)} ${fullPage}</p>${links ? `<div class="artist-info-overlay__links">${links}</div>` : ''}${identities}${credit}${artist === 'Neal Morse' ? '<p class="artist-info-overlay__source">Biography adapted from Wikipedia.</p>' : ''}</div>`;
+  overlay.innerHTML = `${closeAction}<header>${imageUrl ? `<img class="artist-info-overlay__image" src="${escapeHtml(imageUrl)}" alt="" width="176" height="176" decoding="async" fetchpriority="high">` : '<div class="artist-info-overlay__image artist-info-overlay__image--empty" aria-hidden="true">♪</div>'}<div><span>Artist</span><h2>${escapeHtml(displayName)}</h2>${metadata ? `<div class="artist-info-overlay__metadata">${metadata}</div>` : ''}</div></header><div class="artist-info-overlay__body gallery-scrollbar"><p data-artist-info-summary${isLongBiography ? ' data-artist-info-long' : ''}>${escapeHtml(summary)} ${fullPage}</p>${links ? `<div class="artist-info-overlay__links">${links}</div>` : ''}${identities}${artist === 'Neal Morse' ? '<p class="artist-info-overlay__source">Biography adapted from Wikipedia.</p>' : ''}</div>`;
   // A long biography that still fits in five lines needs no clamp or fade.
   const summaryElement = overlay.querySelector('[data-artist-info-long]');
   if (summaryElement && summaryElement.scrollHeight <= summaryElement.clientHeight + 1) summaryElement.removeAttribute('data-artist-info-long');
@@ -10951,6 +11547,65 @@ function openGalleryArtistInfo(anchor) {
   if (overlay) openGalleryMainSurface(`artist:${artist}`, anchor, overlay, 'left');
 }
 
+// A link to a gallery from album details or a card: the gallery opens, closing Album Details first, and the
+// side bar follows it into its tree. The gallery already shown stays: only its tree is brought up.
+function openLinkedGallery({ tree, shown, request }) {
+  const navigate = () => {
+    const view = state.view || {};
+    if (resolveViewSurface(view) === 'albums' && shown(view) && isMountedViewSettled()) {
+      void setLibraryNavigationMode(tree);
+      return;
+    }
+    fetchAndRender(buildUrl({
+      surface_request: 'albums',
+      visible_library_categories: view.visible_library_categories || [],
+      ...request,
+    }), true);
+  };
+  if (document.getElementById('track-modal')?.hidden === false) {
+    closeTrackModal();
+    // A phone's album page closes through history: open the gallery once it has.
+    if (typeof hasActiveMobilePage === 'function' && hasActiveMobilePage()) {
+      window.addEventListener('popstate', () => setTimeout(navigate, 0), { once: true });
+      return;
+    }
+  }
+  navigate();
+}
+
+// A SERIES or FEATURED IN link in album details opens that series' gallery (approved 1B, 4A); the side bar follows
+// it into the Series mode.
+function openSeriesGallery(mbid) {
+  openLinkedGallery({ tree: 'series', shown: (view) => resolveViewSeries(view) === mbid, request: { selected_series: mbid } });
+}
+
+// A credited artist's name opens that artist's gallery, in the Artists tree.
+function openArtistGallery(artist) {
+  openLinkedGallery({ tree: 'artists',
+    shown: (view) => !view.query && String(view.selected_artist || '') === artist,
+    request: { selected_artist: artist, all_artists_active: false } });
+}
+
+// The Series tree menu's choice (5B): Series, Featured In, or null for the
+// MusicBrainz default. Once saved the tree is read again and regroups in place; a Series view
+// also reloads (its header names the kind), any other gallery stays.
+async function saveSeriesKind(mbid, kind) {
+  try {
+    const response = await fetch(`/api/musicbrainz/series/${encodeURIComponent(mbid)}/kind`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ kind }),
+    });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({})))?.detail || '');
+  } catch (error) {
+    showToast(error?.message || 'The series could not be saved.', 'error', 3200);
+    return false;
+  }
+  const tree = loadSeriesTree({ fresh: true });
+  if (!String(state.view?.selected_series || '')) return tree;
+  const [, reloaded] = await Promise.all([tree, refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true })]);
+  return reloaded;
+}
+
 // A click or drag release on the track picks the nearest position; elsewhere on the row it steps right, wrapping.
 // Owner (11-08): every click, on the knob, the track or the label, moves to the next position in the cycle
 // Show -> Separate -> Hide -> Show, so three clicks visit every position once.
@@ -10971,6 +11626,10 @@ function handleSplitAlbumsSwitchKeydown(event) {
 }
 
 function handleGalleryMainClick(event) {
+  const seriesLink = event.target.closest?.('[data-open-series]');
+  if (seriesLink) { event.preventDefault(); openSeriesGallery(seriesLink.dataset.openSeries); return true; }
+  const artistLink = event.target.closest?.('[data-open-artist]');
+  if (artistLink) { event.preventDefault(); event.stopPropagation?.(); openArtistGallery(artistLink.dataset.openArtist); return true; }
   if (event.target.closest?.('[data-close-mobile-artist-info]')) { event.preventDefault(); closeGalleryMainSurface(true); return true; }
   const source = event.target.closest?.('[data-gallery-source]');
   if (source) { event.preventDefault(); transitionGalleryMain({ type: 'toggle-source', source: source.dataset.gallerySource }); return true; }
@@ -11182,6 +11841,10 @@ function initGalleryMain() {
   }
   document.addEventListener('keydown', (event) => {
     if (handleSplitAlbumsSwitchKeydown(event)) return;
+    if (event.key === 'Escape' && typeof closeOpenMetadataPillPopover === 'function' && closeOpenMetadataPillPopover()) {
+      event.preventDefault();
+      return;
+    }
     if (event.key === 'Escape' && galleryMainSurfaceController?.current?.()) {
       event.preventDefault();
       closeGalleryMainSurface(true);
@@ -11190,6 +11853,18 @@ function initGalleryMain() {
   const recentSearch = document.getElementById('recent-search-popover');
   if (recentSearch) recentSearch.dataset.anchoredSurface = 'search-suggestions';
   updateGalleryMainChrome();
+  // Romanized names and split qualifiers load once here; a changed artist status reloads them.
+  if (typeof refreshRomanizedArtistNames === 'function') void refreshRomanizedArtistNames();
+  openSeriesViewFromLocation();
+}
+
+// The page renders unsearched browsing first; a Series view URL (reload, shared link)
+// then opens its series, unless a series is already shown.
+function openSeriesViewFromLocation() {
+  const locationState = typeof parseBrowserUrlState === 'function' ? parseBrowserUrlState(window.location.href) : {};
+  if (typeof resolveViewSeries === 'function' && resolveViewSeries(locationState) && !state.view.selected_series) {
+    void fetchAndRender(buildUrl(locationState), false);
+  }
 }
 
 function createGalleryFamilyPaintController(toggle) {
@@ -11236,6 +11911,11 @@ function syncGalleryBarNameFit(bar, name) {
   bar.dataset.galleryNameFitKey = key;
   bar.classList.remove('is-name-wrapping');
   bar.classList.remove('is-controls-below');
+  // A series header is fitted as an artist header is: one name line, and the controls move below before it is cut.
+  if (contextKind === 'series') {
+    if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('is-controls-below');
+    return;
+  }
   if (contextKind === 'artist' || contextKind === 'single-artist') {
     if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('is-controls-below');
     const fittedLabels = '.gallery-bar__summary .gallery-bar__artist-genre, '
@@ -17338,10 +18018,25 @@ function installMobileLibraryModeRailGestures() {
   }, { passive: true });
 }
 
+// The library navigation modes: each names its tree's heading (MusicBrainz Series, D2 S6, is the third).
+const LIBRARY_NAVIGATION_MODE_HEADINGS = { artists: 'Artists', series: 'Series', 'custom-collections': 'Custom Collections' };
+
+function normalizeLibraryNavigationMode(mode) {
+  return Object.hasOwn(LIBRARY_NAVIGATION_MODE_HEADINGS, mode) ? mode : 'artists';
+}
+
+function libraryNavigationFoldLabel(mode = state.ui?.libraryNavigationMode) {
+  return mode === 'series' ? 'Collapse Series Tree' : 'Collapse Artist Tree';
+}
+
 function syncLibraryNavigationModePresentation(mode) {
-  const normalized = mode === 'custom-collections' ? mode : 'artists';
+  const normalized = normalizeLibraryNavigationMode(mode);
   const heading = document.getElementById('library-navigation-heading');
-  if (heading) heading.textContent = normalized === 'custom-collections' ? 'Custom Collections' : 'Artists';
+  if (heading) heading.textContent = LIBRARY_NAVIGATION_MODE_HEADINGS[normalized];
+  const fold = document.getElementById('artist-tree-fold-button');
+  const foldLabel = libraryNavigationFoldLabel(normalized);
+  fold?.setAttribute('aria-label', foldLabel);
+  fold?.setAttribute('title', foldLabel);
   document.querySelectorAll?.('[data-library-navigation-mode]').forEach((button) => {
     const selected = button.getAttribute('data-library-navigation-mode') === normalized;
     button.setAttribute('aria-pressed', selected ? 'true' : 'false');
@@ -17358,7 +18053,7 @@ const customCollectionCatalogs = new Map();
 const customCollectionCatalogRequests = new Map();
 let customCollectionCatalogGeneration = 0;
 
-function customCollectionInventoryRevision() {
+function libraryInventoryRevision() {
   const revision = Number(state.status?.inventory_mutation_revision);
   return Number.isSafeInteger(revision) ? revision : null;
 }
@@ -17551,7 +18246,7 @@ function loadCustomCollectionCatalog({ fresh = false, view = state.view || {} } 
   const cached = customCollectionCatalogs.get(key);
   if (!fresh && cached) return Promise.resolve(cached.collections);
   const generation = customCollectionCatalogGeneration;
-  const revision = customCollectionInventoryRevision();
+  const revision = libraryInventoryRevision();
   const promise = (async () => {
     let payload = null;
     // A search's tree waits while the server is still building the stored Loose Tracks list (owner 2026-11-21):
@@ -17596,19 +18291,23 @@ function libraryLooseTracksPageOpen() {
 }
 
 // Owner 2026-11-18: the side bar follows the main panel, from this one place. A Loose Tracks or collection page on
-// screen means the Custom Collections tree with that row selected (the Artists tree then selects nothing); the
-// gallery means the Artists tree with the gallery's artist selected. A search that found no artist keeps the tree
+// screen means the Custom Collections tree with that row selected (the Artists tree then selects nothing); a Series
+// gallery means the Series tree with that series selected; any other gallery means the Artists tree with the
+// gallery's artist selected. A search that found no artist keeps the tree
 // shown, because its best match may be a collection, which opens next. It acts only when the main panel changes,
 // so the rail buttons can still show the other tree until then.
 function libraryNavigationMainPanelKey(view = state.view || {}) {
   if (libraryLooseTracksPageOpen()) {
     return `page:${String(state.ui?.nonAlbumCollectionName || '').trim()}|${String(view.query || '').trim()}`;
   }
+  const series = resolveViewSeries(view);
+  if (series) return `series:${series}`;
   return `gallery:${String(view.query || '').trim()}|${String(view.selected_artist || '').trim()}|${view.all_artists_active ? 1 : 0}`;
 }
 
 function libraryNavigationModeForMainPanel(view = state.view || {}) {
   if (libraryLooseTracksPageOpen()) return 'custom-collections';
+  if (resolveViewSeries(view)) return 'series';
   const searchWithoutArtist = String(view.query || '').trim()
     && !String(view.selected_artist || '').trim()
     && !(Array.isArray(view.artists_sidebar) && view.artists_sidebar.length);
@@ -17723,14 +18422,20 @@ function renderCustomCollectionNavigation(collections, { failure = '' } = {}) {
 }
 
 async function setLibraryNavigationMode(mode) {
-  const normalized = mode === 'custom-collections' ? mode : 'artists';
+  const normalized = normalizeLibraryNavigationMode(mode);
   const switched = state.ui.libraryNavigationMode !== normalized;
   state.ui.libraryNavigationMode = normalized;
   syncLibraryNavigationModePresentation(normalized);
-  if (normalized === 'artists') {
+  if (normalized !== 'custom-collections') {
     const list = document.getElementById('sidebar-list');
-    if (list) list.dataset.navigationTree = 'artists';
+    if (list) list.dataset.navigationTree = normalized;
     renderSidebar();
+    // Like Custom Collections, only a switch shows the auto-hidden view rail, and the Series tree is read again only
+    // for other categories or a changed library.
+    if (normalized === 'series') {
+      if (switched) setDesktopLibraryModeRailVisible(true);
+      if (state.ui.seriesTreeKey !== seriesTreeKey()) await loadSeriesTree();
+    }
     return normalized;
   }
   const key = customCollectionCatalogUrl().search;
@@ -17739,7 +18444,7 @@ async function setLibraryNavigationMode(mode) {
   // Only a switch to this tree shows the auto-hidden view rail; redraws leave it as it is (audit 2026-11-18).
   if (switched) setDesktopLibraryModeRailVisible(true);
   // The server is asked again only when this search has no catalog or the library changed since it was loaded.
-  if (cached && cached.revision === customCollectionInventoryRevision()) {
+  if (cached && cached.revision === libraryInventoryRevision()) {
     prefetchShownCustomCollectionArtwork(cached.collections);
     return normalized;
   }
@@ -17908,8 +18613,9 @@ function syncArtistTreeFoldVisibility(options = {}) {
   if (button) {
     button.hidden = !canFold || isFolded;
     button.setAttribute('aria-expanded', isFolded ? 'false' : 'true');
-    button.setAttribute('aria-label', 'Collapse Artist Tree');
-    button.setAttribute('title', 'Collapse Artist Tree');
+    const label = libraryNavigationFoldLabel();
+    button.setAttribute('aria-label', label);
+    button.setAttribute('title', label);
   }
   if (navigationButton) {
     navigationButton.hidden = !(isFolded || isExpanding);
@@ -18034,6 +18740,61 @@ function scheduleArtistTreeResizeAfterTransition(onSettled = null) {
   cancelPendingArtistTreeResize = cleanup;
 }
 
+// The Series mode's tree, the same for every gallery: read for the shown categories and kept until they or the
+// library change.
+function seriesTreeParams() {
+  const params = new URLSearchParams();
+  (state.view?.visible_library_categories || []).forEach((category) => params.append('category', category));
+  return params;
+}
+
+function seriesTreeKey() {
+  return `${seriesTreeParams()}|${libraryInventoryRevision()}`;
+}
+
+// Redraws asking for the same tree share one request; `fresh` (a saved series kind) always asks again.
+let seriesTreeRequest = null;
+// While the server first fills the Series tree it answers with progress; one pending re-ask follows while the
+// Series mode shows, and redraws meanwhile ask nothing.
+const SERIES_TREE_RETRY_MS = 3000;
+let seriesTreeRetry = null;
+
+function retrySeriesTree() {
+  if (seriesTreeRetry !== null) return;
+  seriesTreeRetry = setTimeout(() => {
+    seriesTreeRetry = null;
+    if (state.ui.libraryNavigationMode === 'series') loadSeriesTree();
+  }, SERIES_TREE_RETRY_MS);
+}
+
+function loadSeriesTree({ fresh = false } = {}) {
+  const key = seriesTreeKey();
+  if (!fresh && seriesTreeRequest?.key === key) return seriesTreeRequest.promise;
+  if (!fresh && seriesTreeRetry !== null) return Promise.resolve(false);
+  const promise = (async () => {
+    try {
+      const response = await fetch(`/series-tree?${seriesTreeParams()}`, { headers: { Accept: 'application/json' } });
+      if (!response.ok) return false;
+      const body = await response.json();
+      state.ui.seriesTreeIndexing = body.series_sidebar ? null : (body.indexing || null);
+      if (state.ui.seriesTreeIndexing) {
+        retrySeriesTree();
+      } else {
+        state.ui.seriesTree = body.series_sidebar || [];
+        state.ui.seriesTreeKey = key;
+      }
+    } catch (_error) {
+      return false;
+    } finally {
+      if (seriesTreeRequest?.promise === promise) seriesTreeRequest = null;
+    }
+    if (state.ui.libraryNavigationMode === 'series') renderSidebar();
+    return true;
+  })();
+  seriesTreeRequest = { key, promise };
+  return promise;
+}
+
 // `instant` skips the rail animation: a search that opens the tree must not render its
 // first results at the folded width and then shift them while the rail grows.
 function toggleArtistTreeFold({ instant = false } = {}) {
@@ -18069,6 +18830,9 @@ function toggleArtistTreeFold({ instant = false } = {}) {
     artistTreeFolded: state.ui.artistTreeFolded,
   };
   if (typeof persistShellLayoutPreferences === 'function') persistShellLayoutPreferences();
+  // The collapsed rail marks the page on screen: a tree only browsed, with no item picked, is put back.
+  const mainPanelMode = libraryNavigationModeForMainPanel();
+  if (nextFolded && normalizeLibraryNavigationMode(state.ui.libraryNavigationMode) !== mainPanelMode) void setLibraryNavigationMode(mainPanelMode);
   if (instant) root?.setAttribute?.('data-shell-motion', 'instant');
   const isFolded = syncArtistTreeFoldVisibility({ transitioning: !instant });
   const { compactNavigation, expandedTree } = getArtistTreeFoldElements();
@@ -18176,6 +18940,14 @@ function handleArtistsDrawerClick(event) {
   if (event.target.closest('#artist-tree-context-menu')) return false;
 
   if (!state.ui.artistsDrawerOpen || !isArtistsDrawerMobileViewport()) {
+    return false;
+  }
+
+  // A tree entry that opens a view (a link: All artists, an artist, a series) closes the phone drawer so the view
+  // it opens is seen; a folding group heading keeps it open. Collection rows close it in their own handler. The
+  // entry's own handler still runs.
+  if (event.target.closest('#sidebar-list a[data-navigation-tree-item]:not([aria-disabled="true"])')) {
+    closeArtistsDrawer({ restoreFocus: false });
     return false;
   }
 
@@ -18323,6 +19095,7 @@ const GALLERY_DISPLAY_PREFERENCES_STORAGE_KEY = 'albumhaven.galleryDisplayPrefer
 const GALLERY_PLAYBACK_PREFERENCES_STORAGE_KEY = 'albumhaven.galleryPlaybackPreferences.v1';
 const ALBUM_OPEN_MODE_STORAGE_KEY = 'albumhaven.albumOpenMode.v1';
 const SHELL_LAYOUT_PREFERENCES_STORAGE_KEY = 'albumhaven.shellLayoutPreferences.v1';
+const SERIES_TREE_COLLAPSED_GROUPS_STORAGE_KEY = 'albumhaven.seriesTreeCollapsedGroups.v1';
 
 function loadPersistedJsonObject(key) {
   try {
@@ -18485,6 +19258,23 @@ function loadShellLayoutPreferences() {
   );
 }
 
+// The Series tree's collapsed groups (4B), kept per account and client
+// like the artist tree's fold.
+function loadSeriesTreeCollapsedGroups() {
+  const saved = loadPersistedJsonObject(SERIES_TREE_COLLAPSED_GROUPS_STORAGE_KEY);
+  return { series: saved.series === true, featured_in: saved.featured_in === true };
+}
+
+function toggleSeriesTreeGroup(kind) {
+  const current = state.ui.seriesTreeCollapsedGroups || {};
+  const groups = { series: current.series === true, featured_in: current.featured_in === true };
+  if (!Object.hasOwn(groups, kind)) return false;
+  groups[kind] = !groups[kind];
+  state.ui.seriesTreeCollapsedGroups = groups;
+  setLocalStorageItem(SERIES_TREE_COLLAPSED_GROUPS_STORAGE_KEY, JSON.stringify(groups));
+  return true;
+}
+
 function loadAlbumOpenMode() {
   return normalizeAlbumOpenMode(getLocalStorageItem(ALBUM_OPEN_MODE_STORAGE_KEY));
 }
@@ -18616,6 +19406,7 @@ function restorePersistedClientPreferences() {
     state.ui = {};
   }
   state.ui.shellLayoutPreferences = loadShellLayoutPreferences();
+  state.ui.seriesTreeCollapsedGroups = loadSeriesTreeCollapsedGroups();
   restorePlayerAppearance();
 }
 
@@ -19031,6 +19822,7 @@ const ANDROID_BRIDGE_POLICY = /* android-bridge-policy */ {
     "playback.media_session.v1": "optional",
     "playback.resumption.v1": "optional",
     "playback.album_details.v1": "optional",
+    "playback.display_artist.v1": "optional",
     "playback.takeover.v1": "optional",
     "sandbox.select.v1": "optional",
     "updates.manual.v1": "optional",
@@ -19297,6 +20089,9 @@ const ANDROID_NATIVE_ATTACHMENT_STORAGE_KEY = 'albumhaven.androidNativeQueue.v2'
 // after the session, the process or the device restarted (playback.resumption.v1).
 const ANDROID_NATIVE_RESUMPTION_CAPABILITY = 'playback.resumption.v1';
 const ANDROID_NATIVE_ALBUM_DETAILS_CAPABILITY = 'playback.album_details.v1';
+// Queue items may carry `displayArtist`, the card's name for the artist, which Android's notification
+// and lock screen show; `artist` stays the tag that claims, scrobbles and listens report.
+const ANDROID_NATIVE_DISPLAY_ARTIST_CAPABILITY = 'playback.display_artist.v1';
 // `loadQueue` may carry `takeover`. A shell without it refuses that key, so its page never takes
 // playback over: it fails closed before anything is asked of the server.
 const ANDROID_NATIVE_TAKEOVER_CAPABILITY = 'playback.takeover.v1';
@@ -19373,15 +20168,18 @@ function androidNativeText(value) {
 // The album queue `track` plays in, from its first track so Android's previous reaches what the
 // web's previous does (`playCompactQueueOffset`), then the albums the web's own queue continues
 // into (`resolveNextPlaybackContextQueue`), so Android plays album to album gaplessly. Each album is
-// one `queueGroup`: Android's previous and next stay inside it, as the web's do.
+// one `queueGroup`: Android's previous and next stay inside it, as the web's do. `artists` names
+// each item as its own album's card does.
 function androidNativeQueueWindow(track) {
   let queue = state.player.playbackQueue;
+  const shownArtist = (item, album) => (typeof albumTrackShownArtist === 'function'
+    ? albumTrackShownArtist(item, album) : String(item?.artist || ''));
   const tracks = (Array.isArray(queue?.tracks) ? queue.tracks : [])
     .filter(item => androidNativeReferenceIdentity(item));
   const start = tracks.findIndex(
     item => androidNativeReferenceIdentity(item) === androidNativeReferenceIdentity(track),
   );
-  if (start < 0) return { items: [track], groups: [0], currentIndex: 0 };
+  if (start < 0) return { items: [track], groups: [0], artists: [shownArtist(track, queue?.albumSnapshot)], currentIndex: 0 };
   const following = tracks.slice(start + 1, start + ANDROID_NATIVE_QUEUE_LIMIT);
   // Following tracks keep their place first; earlier ones fill what the limit leaves.
   const earlier = tracks.slice(Math.max(0, start - (ANDROID_NATIVE_QUEUE_LIMIT - 1 - following.length)), start);
@@ -19389,6 +20187,7 @@ function androidNativeQueueWindow(track) {
   const current = track.year || !tracks[start].year ? track : { ...track, year: tracks[start].year };
   const items = [...earlier, current, ...following];
   const groups = items.map(() => 0);
+  const artists = items.map(item => shownArtist(item, queue?.albumSnapshot));
   const albums = new Set([String(queue?.albumRef || '')]);
   while (items.length < ANDROID_NATIVE_QUEUE_LIMIT && typeof resolveNextPlaybackContextQueue === 'function') {
     queue = resolveNextPlaybackContextQueue(queue);
@@ -19400,8 +20199,9 @@ function androidNativeQueueWindow(track) {
       .slice(0, ANDROID_NATIVE_QUEUE_LIMIT - items.length);
     items.push(...next);
     groups.push(...next.map(() => albums.size - 1));
+    artists.push(...next.map(item => shownArtist(item, queue.albumSnapshot)));
   }
-  return { items, groups, currentIndex: earlier.length };
+  return { items, groups, artists, currentIndex: earlier.length };
 }
 
 function cachedAndroidNativePlaybackRef(path) {
@@ -19482,6 +20282,8 @@ function androidNativeListenKey(item) {
 function buildAndroidNativeQueuePayload(revision, queueWindow, refs, startSeconds, autoplay, keepCurrent = false) {
   const resumable = hasAndroidCapability(ANDROID_NATIVE_RESUMPTION_CAPABILITY);
   const albumDetails = hasAndroidCapability(ANDROID_NATIVE_ALBUM_DETAILS_CAPABILITY);
+  const displayArtists = hasAndroidCapability(ANDROID_NATIVE_DISPLAY_ARTIST_CAPABILITY);
+  const shownArtist = index => androidNativeText(queueWindow.artists?.[index]);
   const payload = {
     queueRevision: revision,
     items: queueWindow.items.map((item, index) => ({
@@ -19497,6 +20299,8 @@ function buildAndroidNativeQueuePayload(revision, queueWindow, refs, startSecond
       queueGroup: queueWindow.groups[index],
       ...(resumable && refs[index].resumeToken ? { resumeToken: refs[index].resumeToken } : {}),
       ...(albumDetails && androidNativeText(item.year) ? { year: androidNativeText(item.year).slice(0, 32) } : {}),
+      ...(displayArtists && shownArtist(index) && shownArtist(index) !== androidNativeText(item.artist)
+        ? { displayArtist: shownArtist(index) } : {}),
     })),
     currentIndex: queueWindow.currentIndex,
     positionMs: Math.max(0, Math.round((Number(startSeconds) || 0) * 1000)),
@@ -21753,14 +22557,17 @@ function hideAlbumCardContextMenu() {
 }
 
 // The card the menu was opened from keeps its hover frame while the menu is open: the menu acts on it.
-function showAlbumCardContextMenu(x, y, album, card = null) {
-  if (isMobileClient() || usesMobilePageLayout()) { hideAlbumCardContextMenu(); return; }
-  const menu = ensureAlbumCardContextMenu();
-  menu.dataset.originCardKey = card?.getAttribute('data-gallery-card-key') || '';
-  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu', menu.dataset.originCardKey);
-  menu.dataset.albumKey = getAlbumIdentity(album);
-  menu.dataset.menuKind = 'album';
-  menu.albumContext = album || null;
+// D2 row 37: a phone's long press offers only "Go to artist", one entry per credited artist in the library
+// (the album artist when the credit names one artist). The desktop file and tag actions stay desktop-only.
+function buildAlbumGoToArtistItems(album) {
+  const credit = Array.isArray(album?.artist_credit_links) ? album.artist_credit_links.filter((part) => part?.artist) : [];
+  const albumArtist = String(album?.album_artist || '').trim();
+  const artists = credit.length ? credit.map((part) => [part.artist, part.name || part.artist])
+    : (albumArtist ? [[albumArtist, String(album.display_artist || albumArtist)]] : []);
+  return artists.map(([artist, name]) => `<button type="button" class="album-card-context-menu-item" data-album-card-action="go-to-artist" data-go-to-artist="${escapeHtml(artist)}">Go to artist: ${escapeHtml(name)}</button>`);
+}
+
+function buildAlbumDesktopMenuItems(album) {
   const albumKey = String(album?.key || '');
   const manualVersionLinks = state.view?.manual_version_links && typeof state.view.manual_version_links === 'object'
     ? state.view.manual_version_links
@@ -21779,7 +22586,7 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
       : `Separate release: ${release.tabLabel || release.name || 'Version'}`;
     return `<button type="button" class="album-card-context-menu-item" data-album-card-action="separate-release" data-separate-release-key="${escapeHtml(release.key)}">${escapeHtml(label)}</button>`;
   });
-  menu.innerHTML = [
+  return [
     '<button type="button" class="album-card-context-menu-item" data-album-card-action="open-explorer">Open in File Explorer</button>',
     `<button type="button" class="album-card-context-menu-item" data-album-card-action="edit-tags"${canEditTags ? '' : ' disabled aria-disabled="true"'}>Edit Tags</button>`,
     ...moveActions.map((item) => (
@@ -21790,12 +22597,29 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
       ? '<button type="button" class="album-card-context-menu-item" data-album-card-action="mark-version">Mark as a version</button>'
       : '',
     ...separateItems,
-  ].join('');
+    ...(typeof buildAlbumMenuMusicBrainzItems === 'function' ? buildAlbumMenuMusicBrainzItems() : []),
+  ];
+}
+
+function showAlbumCardContextMenu(x, y, album, card = null) {
+  const phone = isMobileClient() || usesMobilePageLayout();
+  const items = phone ? buildAlbumGoToArtistItems(album) : buildAlbumDesktopMenuItems(album);
+  if (!items.length) { hideAlbumCardContextMenu(); return; }
+  const menu = ensureAlbumCardContextMenu();
+  menu.dataset.originCardKey = card?.getAttribute('data-gallery-card-key') || '';
+  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu', menu.dataset.originCardKey);
+  menu.dataset.albumKey = getAlbumIdentity(album);
+  menu.dataset.menuKind = 'album';
+  menu.albumContext = album || null;
+  menu.innerHTML = items.join('');
   recordPointerMenuScrollOrigin(menu, x, y);
   menu.hidden = false;
   placePointerMenu(menu, x, y);
   if (typeof activateTriggerSurface === 'function') {
     activateTriggerSurface(menu, hideAlbumCardContextMenu);
+  }
+  if (!phone && typeof appendAlbumMenuMusicBrainzSearchItems === 'function') {
+    void appendAlbumMenuMusicBrainzSearchItems(menu, menu.dataset.albumKey);
   }
 }
 
@@ -21819,7 +22643,6 @@ function ensureArtistTreeContextMenu() {
   menu.id = 'artist-tree-context-menu';
   menu.className = 'album-card-context-menu';
   menu.hidden = true;
-  menu.innerHTML = '<button type="button" class="album-card-context-menu-item" data-artist-tree-action="scroll-to-artist">Scroll to this artist</button>';
   document.body.appendChild(menu);
   return menu;
 }
@@ -21865,17 +22688,36 @@ function hideArtistTreeContextMenu() {
   if (!menu) return;
   menu.hidden = true;
   menu.dataset.artist = '';
+  menu.dataset.series = '';
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
 
-function showArtistTreeContextMenu(x, y, artist) {
+// The tree's one context menu, for an artist or (Series tree) a series.
+function openTreeContextMenu(x, y, itemsHtml, { artist = '', series = '' } = {}) {
   const menu = ensureArtistTreeContextMenu();
+  menu.innerHTML = itemsHtml;
   menu.dataset.artist = String(artist || '');
+  menu.dataset.series = String(series || '');
   menu.hidden = false;
   placePointerMenu(menu, x, y);
   if (!state.ui?.artistsDrawerOpen && typeof activateTriggerSurface === 'function') {
     activateTriggerSurface(menu, hideArtistTreeContextMenu);
   }
+}
+
+function showArtistTreeContextMenu(x, y, artist) {
+  openTreeContextMenu(x, y, '<button type="button" class="album-card-context-menu-item" data-artist-tree-action="scroll-to-artist">Scroll to this artist</button>', { artist });
+}
+
+// Right-clicking a series in the Series tree (5B): Series or Featured In,
+// its current kind disabled; the MusicBrainz default comes back only after a library owner's choice.
+function showSeriesTreeContextMenu(x, y, mbid) {
+  const series = (resolveSeriesTreeItems() || []).find((item) => item.mbid === mbid);
+  if (!series) return false;
+  const choice = (kind, label) => `<button type="button" class="album-card-context-menu-item" data-series-tree-kind="${kind}"${series.kind === kind ? ' disabled aria-disabled="true"' : ''}>${label}</button>`;
+  openTreeContextMenu(x, y, choice('series', 'Mark as Series') + choice('featured_in', 'Mark as Featured In')
+    + (series.owner_kind ? choice('', 'Use MusicBrainz default') : ''), { series: mbid });
+  return true;
 }
 
 // Version identity ignores case, accents, punctuation and bracketed edition notes:
@@ -21938,7 +22780,7 @@ function buildVersionPickerListHtml(candidates, linkedKeys = new Set()) {
       key: String(item.key || ''),
       label,
       selected: linkedKeys.has(String(item.key || '')),
-      subtitle: [item.album_artist, item.edition].filter(Boolean).join(' · '),
+      subtitle: [item.display_artist || item.album_artist, item.edition].filter(Boolean).join(' · '),
       year: String(item.year || ''),
       artworkHtml: buildUtilityAlbumArtbox(item, { label: `Artwork for ${label}` }),
       count: trackCount ? `${trackCount} ${trackCount === 1 ? 'track' : 'tracks'}` : null,
@@ -25332,6 +26174,23 @@ function albumRequiresHydration(album) {
   return declaredTrackCounts.length > 0 && !declaredTrackCounts.includes(tracks.length);
 }
 
+// The details request returns what only album details carry (MusicBrainz type, Series and
+// Featured In, a.k.a. titles); gallery payloads never do, even with every track.
+function albumHasLoadedDetails(album) {
+  return album?.album_details_loaded === true;
+}
+
+// MusicBrainz or Discogs data on album details (a provider type, series, a.k.a. titles, a correction, a
+// track's sub-section or Latin title) that the gallery copy never carries, so the page shows it only
+// when drawn again.
+function albumDetailsCarryProviderData(album) {
+  const present = (value) => Boolean(value) && !(Array.isArray(value) && !value.length);
+  return Object.entries(album || {}).some(([field, value]) => /^(musicbrainz|discogs)_/.test(field) && present(value))
+    || Boolean(album?.display_title || album?.display_artist)
+    || (Array.isArray(album?.track_rows) ? album.track_rows : []).some((row) => row?.section || row?.title_transliteration)
+    || (Array.isArray(album?.tracks) ? album.tracks : []).some((track) => track?.display_title || track?.display_artist);
+}
+
 function renderTrackModalLoadingState(album) {
   let els = getTrackModalElements();
   if (!els.overlay || !album) return;
@@ -25340,7 +26199,7 @@ function renderTrackModalLoadingState(album) {
     els.header.innerHTML = buildTrackModalHeaderHtml(album);
     els = getTrackModalElements();
   } else {
-    els.title.textContent = [album.album_artist || '', album.name || 'Album', album.year || ''].filter(Boolean).join(' - ');
+    els.title.textContent = [album.display_artist || album.album_artist || '', album.name || 'Album', album.year || ''].filter(Boolean).join(' - ');
   }
   els.subtitle.textContent = 'Loading album details...';
   if (els.folder) {
@@ -25910,11 +26769,20 @@ async function fetchTrackModalAlbumDetails(albumKey, options = {}) {
     if (Array.isArray(payload?.current_releases)) error.currentReleases = payload.current_releases;
     throw error;
   }
+  // Marked on the parsed response itself, which the details caches keep by identity.
+  payload.album.album_details_loaded = true;
   // Owner (2026-11-23): a save still finishing shows its values in the track table too.
   const pendingTagEdits = typeof window !== 'undefined' ? window.AlbumHavenPendingTagEdits : null;
   const album = pendingTagEdits?.overlayAlbumDetails ? pendingTagEdits.overlayAlbumDetails(payload.album) : payload.album;
   if (typeof noteAlbumDetailsAnswerEtag === 'function') noteAlbumDetailsAnswerEtag(album, response.headers?.get?.('ETag'));
   return album;
+}
+
+function sameAlbumTrackPaths(first, second) {
+  const paths = (album) => (Array.isArray(album?.tracks) ? album.tracks : [])
+    .map((track) => String(track?.path || '')).sort();
+  const [left, right] = [paths(first), paths(second)];
+  return left.length === right.length && left.every((path, index) => path === right[index]);
 }
 
 // The album an open modal shows was split or merged meanwhile. The refreshed gallery shows every
@@ -26605,37 +27473,54 @@ function openTrackModal(album, options = {}) {
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(albumWithPlaybackContext);
   revealTrackModalSearchDisc(getAlbumRequestKey(albumWithPlaybackContext));
   attachSharedPlayer();
-  completeTrackModalTrackRows(albumWithPlaybackContext);
+  completeOpenTrackModalAlbumDetails(albumWithPlaybackContext);
 }
 
 // INT-036: gallery copies leave out track rows (display titles and featured credits) to keep the
-// gallery payload small. An album opened from one still renders at once, and its keyed, shared
-// /album-details request adds the rows in place when it answers. The gallery copy can also predate a
-// cover the server has applied since (an automatic provider cover): when the page shows no cover and the
-// server's details have one, the page is drawn again with it (FTC-COVERS-018). Details from the device
-// copy, or a held copy, never replace a cover the page already shows.
-function completeTrackModalTrackRows(album) {
-  if (Array.isArray(album?.track_rows)) return;
+// gallery payload small, and every gallery copy lacks what only album details carry (MusicBrainz
+// type, Series and Featured In, a.k.a. titles, sub-sections, Latin titles, corrections). An album
+// opened from one still renders at once, and its keyed, shared /album-details request completes it
+// when it answers, if the album is still the one open:
+// - details with MusicBrainz or Discogs data draw the page again with them (it recomposes the phone
+//   page too), never with other tracks than the open album's: details cached
+//   before a move or split still list the old tracks;
+// - otherwise the track rows are added in place. The gallery copy can also predate a cover the
+//   server has applied since (an automatic provider cover): when the page shows no cover and the
+//   server's details have one, the page is drawn again with it (FTC-COVERS-018).
+// Details from the device copy, or a held copy, never replace a cover the page already shows.
+function completeOpenTrackModalAlbumDetails(album) {
   const albumKey = String(getAlbumRequestKey(album) || '').trim();
   // A shared key alone can name several releases: only a copy that carries its own album id asks.
   const albumId = Number(album?.album_id || album?.id || 0);
   if (!albumKey || !Number.isInteger(albumId) || albumId <= 0) return;
+  if (albumHasLoadedDetails(album) || album.inventory_status === 'missing') return;
+  const generation = trackModalCleanupGeneration;
   const detailsAtOnce = trackModalAlbumDetailsAtOnce(albumKey, albumId);
   (detailsAtOnce ? Promise.resolve(detailsAtOnce) : loadTrackModalAlbumDetails(albumKey, { albumId })).then((details) => {
     const els = getTrackModalElements();
     const openAlbum = state.modalReleases?.[state.modalReleaseIndex];
-    if (!Array.isArray(details?.track_rows) || els.overlay?.hidden
+    if (generation !== trackModalCleanupGeneration || !els.overlay || els.overlay.hidden
       || String(getAlbumRequestKey(openAlbum) || '').trim() !== albumKey) return;
     const coverArrived = !details.fromDeviceCopy && !albumHasDisplayCover(openAlbum) && albumHasDisplayCover(details);
-    const coverFields = coverArrived
-      ? Object.fromEntries(Object.entries(details).filter(([field]) => field.includes('cover')))
-      : {};
-    const updated = { ...openAlbum, ...coverFields, track_rows: details.track_rows };
+    const coverFieldsOf = (source) => Object.fromEntries(Object.entries(source).filter(([field]) => field.includes('cover')));
+    if (albumHasLoadedDetails(details) && !albumRequiresHydration(details)
+      && sameAlbumTrackPaths(details, openAlbum) && albumDetailsCarryProviderData(details)) {
+      const withContext = attachGalleryPlaybackContextToAlbum(coverArrived ? details : { ...details, ...coverFieldsOf(openAlbum) });
+      // An edition tab keeps its label.
+      const completed = openAlbum.tabLabel === undefined ? withContext : { ...withContext, tabLabel: openAlbum.tabLabel };
+      state.modalReleases[state.modalReleaseIndex] = completed;
+      renderTrackModalRelease(completed);
+      rememberShownTrackModalAlbumDetails(completed);
+      return;
+    }
+    if (!Array.isArray(details?.track_rows) || Array.isArray(album?.track_rows)) return;
+    const updated = { ...openAlbum, ...(coverArrived ? coverFieldsOf(details) : {}), track_rows: details.track_rows };
     state.modalReleases[state.modalReleaseIndex] = updated;
     if (coverArrived) renderTrackModalRelease(updated);
     if (typeof applyAlbumTrackRows === 'function') applyAlbumTrackRows(getTrackModalElements().list, details.track_rows);
     rememberShownTrackModalAlbumDetails(updated);
   }).catch((error) => {
+    // The album stays as the gallery showed it; opening it again retries.
     console.error('[AlbumHaven][AlbumDetails] Failed to load track credits.', error);
   });
 }
@@ -31386,6 +32271,7 @@ async function pollStatus() {
     'inventory_mutation_revision',
   );
   const knownInventoryRevision = Number(knownStatus.inventory_mutation_revision || 0);
+  const knownGalleryRevision = knownStatus.gallery_publication_revision;
   const knownBusy = Boolean(
     knownStatus.scan_in_progress
     || knownStatus.relations_in_progress
@@ -31460,6 +32346,13 @@ async function pollStatus() {
       state.ui.appliedArtistTreeRevision = statusTreeRevision;
     } else if (statusTreeRevision ? statusTreeRevision !== state.ui.appliedArtistTreeRevision : inventoryAdvanced) {
       state.ui.pendingArtistTreeRefresh = true;
+    }
+    // A republished gallery (a MusicBrainz label for a split name, say) reloads the tree once.
+    // Any change counts: the server's count restarts with its process.
+    if (Number.isSafeInteger(knownGalleryRevision)
+      && Number.isSafeInteger(normalizedStatus.gallery_publication_revision)
+      && normalizedStatus.gallery_publication_revision !== knownGalleryRevision) {
+      state.ui.pendingInventoryMutationViewRefresh = true;
     }
     const utility = state.utility;
     const healthChanged = knownWatcherHealth !== null
@@ -31651,6 +32544,8 @@ async function pollStatus() {
       && inventoryRefreshAllowed
       && !coverBusyNow
       && !state.busy
+      // The reload would cancel a gallery page in flight: a later poll runs it.
+      && !isRootGalleryPageRequestLoading()
       && !hasPendingSidebarNavigation()
     ) {
       state.ui.pendingInventoryMutationViewRefresh = false;
@@ -32902,6 +33797,14 @@ function buildCompactDataTableDisclosure(config = {}) {
   return `<details${className ? ` class="${className}"` : ''}${config.open ? ' open' : ''}${attributes}><summary class="utility-section-toggle${summaryClassName ? ` ${summaryClassName}` : ''}"${summaryAttributes}><svg class="utility-section-chevron" viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="m5 4 6 4-6 4z"/></svg>${config.summaryHtml || ''}</summary><div${contentClassName ? ` class="${contentClassName}"` : ''}>${config.contentHtml || ''}</div></details>`;
 }
 
+// One choice of a single-selection table: a native radio (keyboard and form state) drawn as the app's blue
+// selection check, the cover picker's mark, beside the row's label. `attributes` go on the radio.
+function buildCompactDataTableChoice({ name, value, checked = false, labelHtml = '', ariaLabel = '', attributes = {} } = {}) {
+  const extra = Object.entries(attributes).map(([key, attribute]) => (
+    /^[a-z0-9-]+$/.test(key) ? ` ${key}="${escapeHtml(attribute ?? '')}"` : '')).join('');
+  return `<label class="compact-data-table-choice"><input class="compact-data-table-choice__input" type="radio" name="${escapeHtml(name)}" value="${escapeHtml(value)}"${checked ? ' checked' : ''}${ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : ''}${extra}><span class="compact-data-table-check" aria-hidden="true">&#10003;</span><span class="compact-data-table-choice__label">${labelHtml}</span></label>`;
+}
+
 // END js/runtime/compact-data-table.js
 
 // BEGIN js/runtime/album-track-table.js
@@ -32997,8 +33900,23 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}"${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
-function buildAlbumTrackCreditHtml(credit) {
-  return credit ? `<span class="album-track-table__secondary" title="${escapeHtml(credit)}"><span>${escapeHtml(credit)}</span></span>` : '';
+// Every "feat." in a credit's markup is its own span, so a phone can dim it while the names stay in ink
+// (D2 row 20). The word "feat." at the start, after a space, comma or slash (the server's ", " and " / "
+// joins and MusicBrainz's "A feat. B") or right after a tag (a linked name); never inside a name
+// ("Defeat.") and never inside a tag, so a linked name's attributes keep their text.
+function dimAlbumTrackCreditFeat(html) {
+  return String(html || '').replace(/<[^>]*>|(^|[\s,/]|(?<=>))feat\. /g, (match, lead) => (lead === undefined
+    ? match : `${lead}<span class="album-track-table__credit-feat">feat.</span> `));
+}
+
+// A track's credit line under its title. With its parts (Album Details), each credited name in the library links to
+// its gallery; the line stays one text line, so it pans like plain text when it overflows.
+function buildAlbumTrackCreditHtml(credit, parts = null) {
+  if (!credit) return '';
+  const named = Array.isArray(parts) ? parts.filter((part) => part?.name) : [];
+  const linked = named.length > 0 && typeof buildCreditPartsHtml === 'function' && typeof ButtonComponent !== 'undefined';
+  const text = dimAlbumTrackCreditFeat(linked ? buildCreditPartsHtml(named) : escapeHtml(credit));
+  return `<span class="album-track-table__secondary"${linked ? '' : ` title="${escapeHtml(credit)}"`}><span>${text}</span></span>`;
 }
 
 // Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
@@ -33016,7 +33934,7 @@ function applyAlbumTrackRows(root, trackRows) {
     if (displayTitle && title.firstChild?.nodeType === 3) title.firstChild.nodeValue = displayTitle;
     const credit = String(trackRow.secondary_artist || '').trim();
     if (!credit) continue;
-    title.insertAdjacentHTML('beforeend', buildAlbumTrackCreditHtml(credit));
+    title.insertAdjacentHTML('beforeend', buildAlbumTrackCreditHtml(credit, trackRow.secondary_credit));
     row.classList.add('album-track-table__row--secondary');
     credited = true;
   }
@@ -33046,12 +33964,18 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   if (track.isPlaying && config.playingAnimation !== false) classes.push('album-track-table__row--animated');
   const secondary = String(track.secondaryArtist || track.secondary_artist || '').trim();
   if (secondary) classes.push('album-track-table__row--secondary');
+  // A title in another script than Latin or Cyrillic: its Latin form after a dot (1A); a phone gives it a line.
+  const latin = String(track.titleTransliteration || '').trim();
+  if (latin) classes.push('album-track-table__row--latin');
+  const latinHtml = latin
+    ? `<span class="album-track-table__transliteration" data-latin-language="${escapeHtml(track.titleTransliterationLanguage || '')}"><span aria-hidden="true">•</span>${escapeHtml(latin)}</span>`
+    : '';
   const mobileTitleSupplement = typeof config.mobileTitleSupplement === 'function'
     ? String(config.mobileTitleSupplement(track, index) || '')
     : '';
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${latinHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.
@@ -33133,7 +34057,7 @@ function buildDiscRatingHtml(group, groupIndex, albumRating) {
 
 // One section's table, as buildAlbumTrackTableHtml writes it. A section's rows may start at `group.rowOffset`
 // when a long table appends them after its first paint (buildAlbumTrackTableSectionRowsHtml,
-// renderAlbumTrackTableProgressively).
+// renderAlbumTrackTableProgressively); `group.sectionBefore` is then the sub-section of the row before them.
 function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
   const showPath = Boolean(config.showPath);
   const ariaLabel = String(config.ariaLabel || 'Album tracks').trim() || 'Album tracks';
@@ -33183,15 +34107,17 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
       ...(hasProblemColumn ? [{ key: 'problem', label: 'Problem', header: 'absent', action: true }] : []),
       { key: 'duration', label: 'Length', action: true },
     ],
-    // A named section (provider tracklist heading) is a shaded full-span row before its first track.
+    // A provider sub-section ("Bonus EP", S8) is a shaded full-span row where its tracks start, inside
+    // the disc's one table; only a real disc starts another table.
     rows: group?.loadingRows ? Array.from({ length: Number(group.loadingRows) }, (_, index) => buildAlbumTrackTableSkeletonRow(index)) : tracks.flatMap((track, index) => {
       const row = buildAlbumTrackTableRow(track, rowOffset + index, rowConfig);
-      const sectionTitle = String(track?.sectionTitle || '').trim();
-      return sectionTitle ? [{
+      const section = String(track?.section || '').trim();
+      const before = String((index ? tracks[index - 1]?.section : group?.sectionBefore) || '').trim();
+      return section && section !== before ? [{
         key: `section:${row.key}`,
         className: 'album-track-table__section-row',
-        ariaLabel: sectionTitle,
-        fullSpanContent: `<span class="album-track-table__section-title">${escapeHtml(sectionTitle)}</span>`,
+        ariaLabel: section,
+        fullSpanContent: `<span class="album-track-table__section-title">${escapeHtml(section)}</span>`,
       }, row] : [row];
     }),
     density: config.density === 'default' ? 'default' : 'compact',
@@ -33215,6 +34141,26 @@ function albumTrackTableHasProblemColumn(config, groups) {
 function buildAlbumTrackTableSectionRowsHtml(config, groupIndex, group) {
   const groups = Array.isArray(config.groups) ? config.groups : [];
   return buildCompactDataTableRowsHtml(albumTrackSectionTableConfig(config, groups, group, groupIndex));
+}
+
+// A collapsible section: its super-header (title and muted count) over its own table. Album Details and the Edits
+// Queue (one section per kind, each a table of its own) draw the same section.
+function buildAlbumTrackCollapsibleSectionHtml({ headingHtml = '', bodyHtml = '', attributes = '', open = true } = {}) {
+  return `<details class="album-track-table__disc album-track-table__disc--collapsible"${attributes}${open ? ' open' : ''}><summary class="album-track-table__disc-heading" aria-expanded="${open}">${headingHtml}</summary>${bodyHtml}</details>`;
+}
+
+function buildAlbumTrackSectionHeadingHtml(title, count = '') {
+  return `<span class="album-track-table__disc-title">${escapeHtml(title)}</span>${count ? `<span class="album-track-table__disc-count">${escapeHtml(count)}</span>` : ''}`;
+}
+
+// Sections that each bring their own table, in the track table's frame: { title, count, bodyHtml, attributes, open }
+// (open unless open is false).
+function buildAlbumTrackSectionsHtml(sections = []) {
+  const attributes = (values = {}) => Object.entries(values).map(([name, value]) => (
+    /^data-[a-z0-9-]+$/.test(name) ? ` ${name}="${escapeHtml(value)}"` : '')).join('');
+  return `<div class="album-track-table" data-density="compact"><div class="album-track-table__frame">${sections.map((section) => (
+    buildAlbumTrackCollapsibleSectionHtml({ headingHtml: buildAlbumTrackSectionHeadingHtml(section.title, section.count),
+      bodyHtml: section.bodyHtml, attributes: attributes(section.attributes), open: section.open !== false }))).join('')}</div></div>`;
 }
 
 function buildAlbumTrackTableHtml(config = {}) {
@@ -33276,11 +34222,11 @@ function buildAlbumTrackTableHtml(config = {}) {
       ? `<section class="album-track-table__disc">${mainSummaryHtml}</section>` : '';
     if (collapsibleGroups && (showLabel || group?.loadingRows)) {
       // Section super-header: title and muted count. Its length is in the totals below the table (owner, 11-29).
-      const count = String(group?.countLabel || '').trim();
-      const headingContent = group?.loadingRows
+      const headingHtml = group?.loadingRows
         ? '<span class="album-track-table__skeleton album-track-table__skeleton--heading"></span>'
-        : `<span class="album-track-table__disc-title">${escapeHtml(label)}</span>${count ? `<span class="album-track-table__disc-count">${escapeHtml(count)}</span>` : ''}`;
-      return `<details class="album-track-table__disc album-track-table__disc--collapsible"${searchMatchAttribute} open><summary class="album-track-table__disc-heading" aria-expanded="true">${headingContent}</summary>${table}${summaryHtml}</details>${mainSummarySectionHtml}`;
+        : buildAlbumTrackSectionHeadingHtml(label, String(group?.countLabel || '').trim());
+      return `${buildAlbumTrackCollapsibleSectionHtml({ headingHtml, bodyHtml: `${table}${summaryHtml}`,
+        attributes: searchMatchAttribute })}${mainSummarySectionHtml}`;
     }
     const headingHtml = showLabel
       ? `<h4 class="album-track-table__disc-heading">${escapeHtml(label)}</h4>`
@@ -33318,8 +34264,10 @@ function renderAlbumTrackTableProgressively(container, config = {}, options = {}
     // A group keeps at least one row so its table, header and empty state are built normally.
     const shown = Math.max(1, budget);
     budget = 0;
-    pending.push({ group, groupIndex, next: shown });
-    return { ...group, tracks: tracks.slice(0, shown) };
+    const first = tracks.slice(0, shown);
+    // The sub-section a later batch continues, from rows already read.
+    pending.push({ group, groupIndex, next: shown, sectionBefore: first.at(-1)?.section });
+    return { ...group, tracks: first };
   });
   const render = {};
   container.albumTrackTableRender = render;
@@ -33329,11 +34277,13 @@ function renderAlbumTrackTableProgressively(container, config = {}, options = {}
     const target = pending[0];
     const tracks = target.group.tracks.slice(target.next, target.next + batchRows);
     const sectionConfig = albumTrackSectionTableConfig(
-      tableConfig, groups, { ...target.group, tracks, rowOffset: target.next }, target.groupIndex,
+      tableConfig, groups, { ...target.group, tracks, rowOffset: target.next, sectionBefore: target.sectionBefore },
+      target.groupIndex,
     );
     container.querySelector(`#${sectionConfig.id} .compact-data-table-body`)
       ?.insertAdjacentHTML('beforeend', buildCompactDataTableRowsHtml(sectionConfig));
     target.next += tracks.length;
+    target.sectionBefore = tracks.at(-1)?.section;
     if (target.next >= target.group.tracks.length) pending.shift();
     onBatch({ complete: !pending.length });
     if (pending.length) scheduleBrowserAnimationFrame(appendBatch);
@@ -33439,9 +34389,32 @@ function revealAlbumTrackTableDisc(disc) {
   }
 }
 
+// Whether (x, y) is on a glyph of selectable text inside `container`: one hit test and one text node's boxes.
+function isPointOnSelectableText(container, x, y) {
+  const doc = container?.ownerDocument;
+  const caret = doc?.caretPositionFromPoint?.(x, y);
+  const node = caret ? caret.offsetNode : doc?.caretRangeFromPoint?.(x, y)?.startContainer;
+  if (node?.nodeType !== 3 || !node.data.trim() || !container.contains(node)) return false;
+  if (node.parentElement?.closest?.('button, a, input, textarea, select')) return false;
+  if (doc.defaultView?.getComputedStyle?.(node.parentElement).userSelect === 'none') return false;
+  const range = doc.createRange();
+  range.selectNodeContents(node);
+  return Array.from(range.getClientRects()).some(box => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom);
+}
+
+function hasTextSelectionIn(container) {
+  const selection = container?.ownerDocument?.getSelection?.();
+  return Boolean(selection && !selection.isCollapsed && String(selection).trim()
+    && (container.contains(selection.anchorNode) || container.contains(selection.focusNode)));
+}
+
 var TrackSelectionController = class {
+  // options.rowKey names the rows' dataset key (default trackRowPath: data-track-row-path); the Edits Queue
+  // selects its change rows (editsQueueRow) the same way.
   constructor(root, options = {}) {
     this.root = root;
+    this.rowKey = /^[a-z][a-zA-Z]*$/.test(options.rowKey || '') ? options.rowKey : 'trackRowPath';
+    this.rowSelector = `[data-${this.rowKey.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}]`;
     this.onChange = typeof options.onChange === 'function' ? options.onChange : () => {};
     this.onCountChange = typeof options.onCountChange === 'function' ? options.onCountChange : () => {};
     this.scrollTarget = options.scrollTarget || root?.closest?.('.non-album-modal-table-wrap') || root;
@@ -33451,7 +34424,7 @@ var TrackSelectionController = class {
     this.holdTimer = 0;
     this.suppressClick = false;
     this.pointerReleaseTarget = root?.ownerDocument || globalThis.document;
-    this.rowList = Array.from(this.root?.querySelectorAll?.('[data-track-row-path]') || []);
+    this.rowList = Array.from(this.root?.querySelectorAll?.(this.rowSelector) || []);
     this.pathList = this.rowList.map(row => this.pathForRow(row)).filter(Boolean);
     this.rowByPath = new Map(this.rowList.map(row => [this.pathForRow(row), row]).filter(([path]) => path));
     this.indexByPath = new Map(this.pathList.map((path, index) => [path, index]));
@@ -33482,7 +34455,7 @@ var TrackSelectionController = class {
 
   // Rows appended after construction (progressive rendering) join selection and keyboard order.
   refreshRows() {
-    this.rowList = Array.from(this.root?.querySelectorAll?.('[data-track-row-path]') || []);
+    this.rowList = Array.from(this.root?.querySelectorAll?.(this.rowSelector) || []);
     this.pathList = this.rowList.map(row => this.pathForRow(row)).filter(Boolean);
     this.rowByPath = new Map(this.rowList.map(row => [this.pathForRow(row), row]).filter(([path]) => path));
     this.indexByPath = new Map(this.pathList.map((path, index) => [path, index]));
@@ -33491,12 +34464,12 @@ var TrackSelectionController = class {
 
   rowFromEvent(event) {
     if (event?.target?.closest?.('button, a, input, textarea, select, [contenteditable=true]')) return null;
-    const row = event?.target?.closest?.('[data-track-row-path]');
+    const row = event?.target?.closest?.(this.rowSelector);
     return row && this.root?.querySelectorAll ? row : null;
   }
 
   pathForRow(row) {
-    return String(row?.dataset?.trackRowPath || '').trim();
+    return String(row?.dataset?.[this.rowKey] || '').trim();
   }
 
   getSelectedPaths() {
@@ -33591,11 +34564,15 @@ var TrackSelectionController = class {
     const row = this.rowFromEvent(event);
     const path = this.pathForRow(row);
     if (!path) return;
-    if (String(event.pointerType || 'mouse') !== 'touch') event.preventDefault?.();
+    const additive = Boolean(event.ctrlKey || event.metaKey);
+    const mouse = String(event.pointerType || 'mouse') !== 'touch';
+    // A plain mouse press on a row's text starts a text selection (text in the app highlights
+    // and copies); a press off the text, or with a modifier, keeps the row gestures and never paints a selection.
+    const onText = mouse && !additive && !event.shiftKey && isPointOnSelectableText(row, event.clientX, event.clientY);
+    if (mouse && !onText) event.preventDefault?.();
     this.suppressClick = false;
     this.clearHold();
     const startSelected = this.selectedPaths.has(path);
-    const additive = Boolean(event.ctrlKey || event.metaKey);
     this.gesture = {
       pointerId: event.pointerId,
       pointerType: String(event.pointerType || 'mouse'),
@@ -33613,6 +34590,7 @@ var TrackSelectionController = class {
       dragging: false,
       held: false,
       cancelled: false,
+      onText,
     };
     // Holding a row selects it, with a mouse too and without moving (owner 2026-11-21); touch always could.
     if (!this.gesture.selectionWasActive && !additive && !this.gesture.shift) {
@@ -33647,6 +34625,14 @@ var TrackSelectionController = class {
       event.preventDefault?.();
       return;
     }
+    if (gesture.onText) {
+      // Moving the press selects text, not the row a hold would select.
+      if (!gesture.held && Math.hypot(Number(event.clientX || 0) - gesture.startX, Number(event.clientY || 0) - gesture.startY) > 4) {
+        gesture.cancelled = true;
+        this.clearHold();
+      }
+      return;
+    }
     const path = this.pathForRow(this.rowFromEvent(event));
     if (!path || path === gesture.path) return;
     // A drag selects its range instead; a hold that already fired stays part of it.
@@ -33665,6 +34651,11 @@ var TrackSelectionController = class {
     this.gesture = null;
     if (gesture.dragging) {
       this.onChange(this.getSelectedPaths());
+      return;
+    }
+    if (gesture.onText && hasTextSelectionIn(this.root)) {
+      // The release of a text selection is not a click on its row.
+      this.suppressClick = true;
       return;
     }
     if (gesture.cancelled || gesture.held) return;
@@ -33763,7 +34754,7 @@ function triggerAlbumTrackPlayActivation(button) {
 
 const albumTrackRowTaps = new WeakMap();
 function handleAlbumTrackRowClick(event) {
-  if (event.defaultPrevented) return;
+  if (event.defaultPrevented || hasTextSelectionIn(event.currentTarget)) return;
   if (typeof usesMobilePageLayout !== 'function' || !usesMobilePageLayout()) return;
   if (event.target.closest?.('button, a, input, textarea, select, [contenteditable=true]')) return;
   const now = Date.now(), last = albumTrackRowTaps.get(event.currentTarget);
@@ -34344,7 +35335,7 @@ function buildUtilityCollapsibleSection(sectionKey, title, contentHtml) {
   `;
 }
 
-function buildDetectedProblemsHtml(album) {
+function buildDetectedProblemsHtml(album, musicBrainzHtml = '') {
   const albumMissing = String(album?.inventory_status || '').trim().toLowerCase() === 'missing';
   if (albumMissing) {
     const canRemove = Boolean(album?.allowed_actions?.['library.inventory.manage']);
@@ -34363,6 +35354,7 @@ function buildDetectedProblemsHtml(album) {
         rescanMessage: typeof getMissingAlbumRescanResult === 'function' ? getMissingAlbumRescanResult(album.key)?.message : '',
         rescanRunning: typeof isMissingAlbumRescanRunning === 'function' && isMissingAlbumRescanRunning(album.key),
       })}
+      ${musicBrainzHtml}
     `;
   }
   const rows = (Array.isArray(album?.track_problem_rows) ? album.track_problem_rows : []).map(row => ({ ...row }));
@@ -34392,7 +35384,7 @@ function buildDetectedProblemsHtml(album) {
       className: 'utility-problem-exclusion-pill',
       attributes: { 'data-album-problem-type': normalizeProblemFilterReason(item.reason), 'data-problem-exclusion-reason': item.reason },
     });
-  }).join('');
+  }).join('') + buildMusicBrainzLabelRowHtml(album, albumRows.map(item => item.reason));
   const tableRows = rows.map((row, rowIndex) => {
     const track = row.folderNeighbor
       ? { title: row.track_title, track_number: row.track_number, artist: row.album_title }
@@ -34429,7 +35421,8 @@ function buildDetectedProblemsHtml(album) {
           ? `<span class="utility-suggestion-labels">${neighborSuggestions.map(proposal => buildAlertLabelHtml({
             severity: 'info', message: formatProblemSuggestionLabel(proposal),
           })).join('')}</span>`
-          : buildProblemCurrentValuesHtml(row.folderNeighbor ? row.current_values : (row.current_values || []).map(item => {
+          : !row.folderNeighbor && reasons.includes('Duplicate files') && buildDuplicateOtherCopiesHtml(album, row)
+          || buildProblemCurrentValuesHtml(row.folderNeighbor ? row.current_values : (row.current_values || []).map(item => {
             const repair = repairFor(row.path, item?.field);
             return repair && showConverted ? { ...item, value: `${repair.original} → ${repair.repaired}` } : item;
           })),
@@ -34452,7 +35445,9 @@ function buildDetectedProblemsHtml(album) {
   const selected = Object.values(state.utility.proposalSelections || {}).some(Boolean);
   return `<div class="sr-only" data-problem-exclusion-status role="status" tabindex="-1"></div>
     <div class="utility-album-problem-labels">${albumProblems}</div>
-    ${table ? `<h4 class="utility-detail-section-title">Detected problems</h4><div class="utility-detected-table">${table}</div>` : ''}
+    ${table || musicBrainzHtml ? '<h4 class="utility-detail-section-title">Detected problems</h4>' : ''}
+    ${table ? `<div class="utility-detected-table">${table}</div>` : ''}
+    ${musicBrainzHtml}
     ${albumProblems || tableRows.length || separateActions || getIgnoredRepairRowKeys().length ? `<div class="utility-detected-actions">
       ${separateActions}
       ${ButtonComponent.renderButton({ label: 'Create Exception', variant: 'primary', className: 'utility-exception-action', disabled: !getIgnoredRepairRowKeys().length || !album.allowed_actions?.['library.rules.manage'], attributes: { 'data-open-exclusion-confirm': '1' } })}
@@ -34460,10 +35455,33 @@ function buildDetectedProblemsHtml(album) {
     </div>` : ''}`;
 }
 
-function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-review') {
+// A Duplicate files row names its song's other copies: the same disc, track number and title
+// in another copy of the Duplicate copies table, each a text link that opens that copy.
+function buildDuplicateOtherCopiesHtml(album, row, idPrefix = 'problematic-duplicate-review') {
   const copies = Array.isArray(album?.duplicate_copy_review) ? album.duplicate_copy_review : [];
+  const tracksOf = copy => (Array.isArray(copy?.tracks) ? copy.tracks : []);
+  const fileName = String(row?.filename || '');
+  const own = copies.flatMap(copy => tracksOf(copy).map(track => ({ copy, track })))
+    .find(({ track }) => (track.path && track.path === row?.path) || (!track.path && track.file_name === fileName));
+  if (!own || own.track.track_number == null) return '';
+  const songKey = track => [track.disc_number || 1, track.track_number, String(track.title || '').trim().toLocaleLowerCase()].join('|');
+  const key = songKey(own.track);
+  const links = copies.filter(copy => copy !== own.copy).flatMap(copy => tracksOf(copy)
+    .filter(track => track.track_number != null && songKey(track) === key)
+    .slice(0, 1)
+    .map(track => `<span class="duplicate-copy-link"><button class="ui-text-link" type="button" data-open-duplicate-copy="${escapeHtml(`${idPrefix}-${copies.indexOf(copy) + 1}`)}">Copy ${escapeHtml(copy.copy_number)}</button><span class="utility-detail-meta">${escapeHtml([copy.album_title || copy.folder_name, `${track.track_number}. ${track.title || track.file_name || ''}`].filter(Boolean).join(' · '))}</span></span>`));
+  return links.length ? `<span class="duplicate-copy-links" data-duplicate-other-copies>Same song in ${links.join('')}</span>` : '';
+}
+
+// `options` lists other folder sets in the same tables (an album's folders, for Combine): their copies, the
+// section title, each copy's label, whether a copy may be deleted, and actions above the tables.
+function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-review', {
+  copies: listed = album?.duplicate_copy_review, title = 'Duplicate copies',
+  labelOf = copy => `Copy ${copy.copy_number}`, deletable = true, actionsHtml = '',
+} = {}) {
+  const copies = Array.isArray(listed) ? listed : [];
   if (copies.length < 2) return '';
-  const canDelete = album?.allowed_actions?.['library.inventory.manage'] === true
+  const canDelete = deletable && album?.allowed_actions?.['library.inventory.manage'] === true
     && album?.allowed_actions?.['library.covers.delete'] === true;
   const lengthLabel = (seconds) => {
     if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return 'Unknown';
@@ -34484,7 +35502,7 @@ function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-r
     { key: 'mobile-technical', label: 'Technical / length', visibility: 'mobile' },
   ]);
   const content = copies.map((copy, copyIndex) => {
-    const copyLabel = `Copy ${copy.copy_number}`;
+    const copyLabel = labelOf(copy);
     const deleteButton = canDelete && copy.copy_ref
       ? ButtonComponent.renderActionButton({
         icon: 'delete',
@@ -34544,11 +35562,50 @@ function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-r
         ...(copy.copy_ref ? { 'data-copy-ref': copy.copy_ref } : {}),
       },
       summaryAttributes: { id },
-      summaryHtml: `<span class="duplicate-copy-review__summary"><span><strong>${escapeHtml(copyLabel)}</strong> · ${escapeHtml(copy.track_count)} ${copy.track_count === 1 ? 'track' : 'tracks'} · ${escapeHtml(lengthLabel(copy.total_duration_seconds))}</span>${meta(copy.folder_path || copy.folder_name || 'Unknown folder')}</span>${deleteButton}`,
+      summaryHtml: `<span class="duplicate-copy-review__summary"><span><strong>${escapeHtml(copyLabel)}</strong>${copy.album_title ? ` · ${escapeHtml(copy.album_title)}` : ''} · ${escapeHtml(copy.track_count)} ${copy.track_count === 1 ? 'track' : 'tracks'} · ${escapeHtml(lengthLabel(copy.total_duration_seconds))}</span>${meta(copy.folder_path || copy.folder_name || 'Unknown folder')}</span>${deleteButton}`,
       contentHtml: table,
     });
   }).join('');
-  return `<section class="utility-detail-section duplicate-copy-review"><h4 class="utility-detail-section-title">Duplicate copies</h4>${content}</section>`;
+  return `<section class="utility-detail-section duplicate-copy-review"><h4 class="utility-detail-section-title">${escapeHtml(title)}</h4>${actionsHtml}${content}</section>`;
+}
+
+// One album in several album folders lists each folder like a copy. Combine, above the tables, folds them to
+// one choosable row per folder; the chosen folder keeps the album and the others' music files move into it.
+function buildAlbumFolderReviewHtml(album) {
+  const folders = Array.isArray(album?.folder_review) ? album.folder_review : [];
+  if (folders.length < 2) return '';
+  const albumKey = String(album?.key || '');
+  const combine = state.utility.albumCombine?.albumKey === albumKey ? state.utility.albumCombine : null;
+  const labelOf = folder => `Folder ${folder.copy_number}`;
+  const canCombine = album?.allowed_actions?.['library.inventory.manage'] === true
+    && album?.allowed_actions?.['library.files.edit_tags'] === true;
+  const actions = (...buttons) => `<div class="utility-detected-actions">${buttons.join('')}</div>`;
+  if (!combine) {
+    return buildDuplicateCopyReviewHtml(album, 'problematic-folder-review', {
+      copies: folders, title: 'Album folders', labelOf, deletable: false,
+      actionsHtml: actions(ButtonComponent.renderButton({ label: 'Combine', variant: 'primary', disabled: !canCombine || Boolean(state.utility.albumCombinePending), attributes: { 'data-album-combine-start': '1' } })),
+    });
+  }
+  const table = buildUtilityCompactTable({
+    id: 'problematic-folder-combine', ariaLabel: 'Choose the folder to keep',
+    headers: 'visible', density: 'compact', frame: 'outline', overflow: 'none', selection: 'single',
+    columns: 'minmax(0,1fr)', columnsConfig: [{ key: 'folder', label: 'Choose the folder to keep' }],
+    rows: folders.map(folder => {
+      const ref = String(folder.copy_ref || '');
+      const count = Number(folder.track_count || 0);
+      return { key: ref || String(folder.copy_number), ariaSelected: Boolean(ref) && combine.keepRef === ref, cells: {
+        folder: buildCompactDataTableChoice({
+          name: 'album-combine-keep', value: ref, checked: Boolean(ref) && combine.keepRef === ref,
+          ariaLabel: `Keep ${labelOf(folder)}`, attributes: { 'data-album-combine-keep': ref },
+          labelHtml: `<span><strong>${escapeHtml(labelOf(folder))}</strong> · ${escapeHtml(count)} ${count === 1 ? 'track' : 'tracks'}</span><span class="duplicate-copy-review__meta">${escapeHtml(folder.folder_path || folder.folder_name || 'Unknown folder')}</span>`,
+        }),
+      } };
+    }),
+  });
+  return `<section class="utility-detail-section duplicate-copy-review" data-album-combine><h4 class="utility-detail-section-title">Album folders</h4>${actions(
+    ButtonComponent.renderButton({ label: 'Combine into this folder', variant: 'primary', disabled: !combine.keepRef || Boolean(state.utility.albumCombinePending), attributes: { 'data-album-combine-confirm': '1' } }),
+    ButtonComponent.renderButton({ label: 'Cancel', variant: 'secondary', attributes: { 'data-album-combine-cancel': '1' } }),
+  )}${table}</section>`;
 }
 
 // Open In File Explorer for the selected entry (an album, or a CUE sheet without album).
@@ -34642,8 +35699,10 @@ function buildProblematicAlbumDetail(album) {
       </div>
     </div>
     ${moveActionsHtml ? buildUtilityCollapsibleSection('moves', 'Move Album', moveActionsHtml) : ''}
-    ${buildDetectedProblemsHtml(album)}
     ${buildDuplicateCopyReviewHtml(album)}
+    ${buildAlbumFolderReviewHtml(album)}
+    ${buildDetectedProblemsHtml(album, buildMusicBrainzAlbumSectionsHtml(album))}
+    ${album.musicbrainz_correction ? buildMusicBrainzCorrectionHtml(album) : ''}
   `;
 }
 
@@ -36654,19 +37713,16 @@ async function watchSaveTask(taskId, context = {}) {
         // refetch below still runs and corrects the cards.
         if ((completionMessage || unsaved) && !completionAnnounced) {
           completionAnnounced = true;
-          const completionWarnings = (Array.isArray(data.warnings) ? data.warnings : [])
-            .map((warning) => String(warning || '').trim())
-            .filter(Boolean);
-          const hasCompletionWarning = completionWarnings.length > 0;
-          if (unsaved) showRepairAlert([unsaved.message, ...completionWarnings].join(' '), 'warning', null, unsaved.options);
-          else showRepairAlert(
-            [completionMessage, ...completionWarnings].join(' '),
-            hasCompletionWarning ? 'warning' : 'success',
-            hasCompletionWarning ? 8000 : 2000,
-            {
-              title: hasCompletionWarning ? 'Tags saved with warning' : 'Tags updated',
-            },
-          );
+          if (unsaved) {
+            const completionWarnings = (Array.isArray(data.warnings) ? data.warnings : [])
+              .map((warning) => String(warning || '').trim())
+              .filter(Boolean);
+            showRepairAlert([unsaved.message, ...completionWarnings].join(' '), 'warning', null, unsaved.options);
+          } else {
+            const completion = buildTagEditCompletionAlert(context.tagEditAlert, data);
+            showRepairAlert(completion.message, completion.severity,
+              completion.severity === 'warning' ? 8000 : 2000, { title: completion.title });
+          }
         }
         viewRequestIdAtCompletion ??= latestViewRequestId();
         const committedInventoryMutationRevision = Number(data.inventory_mutation_revision);
@@ -37471,8 +38527,20 @@ function getCommittedProblematicList(name, sources) {
   return list;
 }
 
+// Albums listed only for a MusicBrainz correction page in beside the list (musicbrainz-corrections.js).
+// Without them the source is one shared empty array, so the committed lists stay cached.
+const NO_PROBLEMATIC_CORRECTION_ITEMS = Object.freeze([]);
+function problematicCorrectionItems() {
+  return typeof musicBrainzCorrectionListItems === 'function'
+    ? musicBrainzCorrectionListItems() : NO_PROBLEMATIC_CORRECTION_ITEMS;
+}
+
 function getProblematicBaseList() {
-  return getCommittedProblematicList('base', [state.utility.problematicFiles, state.utility.problematicArtistItems]);
+  return getCommittedProblematicList('base', [
+    state.utility.problematicFiles,
+    state.utility.problematicArtistItems,
+    problematicCorrectionItems(),
+  ]);
 }
 
 function getAllProblematicList() {
@@ -37480,6 +38548,7 @@ function getAllProblematicList() {
     state.utility.problematicFiles,
     state.utility.problematicArtistItems,
     state.utility.problematicServerSearchItems,
+    problematicCorrectionItems(),
   ]);
 }
 
@@ -37534,15 +38603,21 @@ function getProblemReasonTypes() {
     list.reasonTypes = Array.from(reasons).sort((a, b) => a.localeCompare(b));
   }
   const current = list.reasonTypes;
+  let types;
   if (state.utility.problematicFilesComplete === true) {
     state.utility.completeProblemReasonTypes = Array.from(new Set([
       ...(state.utility.completeProblemReasonTypes || []),
       ...current,
     ])).sort((a, b) => a.localeCompare(b));
-    return state.utility.completeProblemReasonTypes;
+    types = state.utility.completeProblemReasonTypes;
+  } else {
+    types = Array.from(new Set([...(state.utility.completeProblemReasonTypes || []), ...current]))
+      .sort((a, b) => a.localeCompare(b));
   }
-  return Array.from(new Set([...(state.utility.completeProblemReasonTypes || []), ...current]))
-    .sort((a, b) => a.localeCompare(b));
+  // Albums needing a MusicBrainz correction load only through this filter.
+  const correction = Number(state.utility.musicBrainzCorrectionAlbumCount) > 0 && typeof MUSICBRAINZ_DATA_CORRECTION_LABEL === 'string'
+    ? normalizeProblemFilterReason(MUSICBRAINZ_DATA_CORRECTION_LABEL) : '';
+  return correction && !types.includes(correction) ? [...types, correction].sort((a, b) => a.localeCompare(b)) : types;
 }
 
 function albumMatchesProblemFilters(album, selectedFilters = state.utility.selectedProblemFilters || []) {
@@ -37654,7 +38729,10 @@ function getFilteredProblematicAlbums() {
   if (serverKey && !settled && state.utility.problematicServerSearchPendingQuery === serverKey) return [];
   const list = settled ? getAllProblematicList() : getProblematicBaseList();
   const selectedFilters = state.utility.selectedProblemFilters || [];
-  if (!query && !selectedFilters.length) return list.items;
+  // Correction-only rows (paged in through their filter) stay hidden once it is cleared.
+  const hidesCorrectionRows = Number(state.utility.musicBrainzCorrectionAlbumCount) > 0
+    && typeof musicBrainzCorrectionRowsWanted === 'function' && !musicBrainzCorrectionRowsWanted(selectedFilters);
+  if (!query && !selectedFilters.length && !hidesCorrectionRows) return list.items;
   // A view is filtered once per committed list, query and selected problem types.
   const viewKey = JSON.stringify([query, selectedFilters]);
   if (list.filtered?.key !== viewKey) {
@@ -37666,6 +38744,7 @@ function getFilteredProblematicAlbums() {
 function filterProblematicAlbums(items, query) {
   const filtered = items.filter((album) => {
     if (!albumMatchesProblemFilters(album)) return false;
+    if (typeof isMusicBrainzCorrectionRowShown === 'function' && !isMusicBrainzCorrectionRowShown(album)) return false;
     if (!query) return true;
     const repairRows = Array.isArray(album.repair_preview_rows) ? album.repair_preview_rows : [];
     const trackTitles = Array.isArray(album.tracks) ? album.tracks.map((track) => String(track.title || '')) : [];
@@ -38083,10 +39162,18 @@ function getMusicBrainzArtistProblemView(detail = {}) {
   return 'provider';
 }
 
+// A match its albums' release credits made: matched, yet still to confirm.
+function hasMusicBrainzUnconfirmedCurrentMatch(detail = {}) {
+  return getMusicBrainzArtistProblemView(detail) === 'multiple' && detail.match_state === 'matched'
+    && Boolean(detail.artist_mbid);
+}
+
 function getMusicBrainzArtistProblemIdentityRows(detail = {}) {
   const view = getMusicBrainzArtistProblemView(detail);
   const candidates = Array.isArray(detail.candidates) ? detail.candidates : [];
-  if (view !== 'conflict' || !detail.artist_mbid) return candidates.map((candidate) => ({ ...candidate, role: 'candidate' }));
+  if ((view !== 'conflict' && !hasMusicBrainzUnconfirmedCurrentMatch(detail)) || !detail.artist_mbid) {
+    return candidates.map((candidate) => ({ ...candidate, role: 'candidate' }));
+  }
   const current = {
     artist_mbid: detail.artist_mbid,
     canonical_name: detail.canonical_name || detail.local_artist_name,
@@ -38128,37 +39215,53 @@ function buildMusicBrainzExternalLinkHtml(url, label, { disabled = false, classN
   });
 }
 
-function buildMusicBrainzIdentityTableHtml(detail, ui) {
-  const view = getMusicBrainzArtistProblemView(detail);
-  const rows = getMusicBrainzArtistProblemIdentityRows(detail);
+// The shared identity table (X4: name, details and MBID each on their own line). It draws
+// only the rows and selection it is given. A row: mbid, name, prefix, facts, evidence, url.
+function buildMusicBrainzIdentityTableHtml({ rows, selectedMbid, ariaLabel, targetLabel, emptyHtml = '' }) {
   const tableRows = rows.map((row) => {
-    const selected = ui.selectedMbid === row.artist_mbid;
-    const prefix = row.role === 'current' ? 'Currently assigned: ' : row.role === 'suggested' ? 'Suggested: ' : '';
-    const facts = [row.country, row.artist_kind, row.disambiguation].filter(Boolean).join(' · ');
-    const name = `${prefix}${row.canonical_name || 'Unknown artist'}`;
+    const selected = selectedMbid === row.mbid;
+    const name = `${row.prefix || ''}${row.name}`;
     return {
-      key: row.artist_mbid,
+      key: row.mbid,
       ariaSelected: selected,
       className: selected ? 'is-selected' : '',
       cells: {
-        target: `<label class="musicbrainz-identity-choice"><input class="musicbrainz-identity-radio" type="radio" name="musicbrainz-artist-identity" value="${escapeHtml(row.artist_mbid)}" data-musicbrainz-select-identity="${escapeHtml(row.artist_mbid)}"${selected ? ' checked' : ''} aria-label="Select ${escapeHtml(name)}"><span class="musicbrainz-identity-copy"><span class="musicbrainz-identity-line"><strong>${escapeHtml(name)}</strong>${facts ? `<small>${escapeHtml(facts)}</small>` : ''}</span><span class="musicbrainz-identity-mbid">${escapeHtml(row.artist_mbid)}</span></span></label>`,
-        reason: `<span class="musicbrainz-identity-evidence">${escapeHtml(row.evidence_summary || 'Name only')}</span>`,
-        action: buildMusicBrainzExternalLinkHtml(row.musicbrainz_url, `Open ${row.canonical_name || 'artist'} on MusicBrainz`),
+        target: `<label class="musicbrainz-identity-choice"><input class="musicbrainz-identity-radio" type="radio" name="musicbrainz-artist-identity" value="${escapeHtml(row.mbid)}" data-musicbrainz-select-identity="${escapeHtml(row.mbid)}"${selected ? ' checked' : ''} aria-label="Select ${escapeHtml(name)}"><span class="musicbrainz-identity-copy"><span class="musicbrainz-identity-line"><strong>${escapeHtml(name)}</strong>${row.facts ? `<small>${escapeHtml(row.facts)}</small>` : ''}</span><span class="musicbrainz-identity-mbid">${escapeHtml(row.mbid)}</span></span></label>`,
+        reason: `<span class="musicbrainz-identity-evidence">${escapeHtml(row.evidence || '')}</span>`,
+        action: buildMusicBrainzExternalLinkHtml(row.url, `Open ${row.name} on MusicBrainz`),
       },
     };
   });
   return buildUtilityCompactTable({
     id: 'musicbrainz-artist-identities',
-    ariaLabel: view === 'conflict' ? 'MusicBrainz identity comparison' : 'MusicBrainz artist candidates',
+    ariaLabel,
     columns: 'minmax(220px,1.4fr) minmax(160px,1fr) 44px',
     actionTrackWidth: '44px',
     columnsConfig: [
-      { key: 'target', label: view === 'conflict' ? 'Artist identity / MBID' : 'Candidate artist / MBID' },
+      { key: 'target', label: targetLabel },
       { key: 'reason', label: 'Local evidence' },
       { key: 'action', label: 'Actions', action: true, header: 'screen-reader' },
     ],
     headers: 'visible', density: 'compact', overflow: 'local', mobile: 'preserve', frame: 'outline',
     selection: 'single', rows: tableRows,
+    emptyHtml,
+  });
+}
+
+function buildMusicBrainzArtistProblemTableHtml(detail, ui) {
+  const conflict = getMusicBrainzArtistProblemView(detail) === 'conflict';
+  return buildMusicBrainzIdentityTableHtml({
+    rows: getMusicBrainzArtistProblemIdentityRows(detail).map((row) => ({
+      mbid: row.artist_mbid,
+      name: row.canonical_name || 'Unknown artist',
+      prefix: row.role === 'current' ? 'Currently assigned: ' : row.role === 'suggested' ? 'Suggested: ' : '',
+      facts: [row.country, row.artist_kind, row.disambiguation].filter(Boolean).join(' · '),
+      evidence: row.evidence_summary || 'Name only',
+      url: row.musicbrainz_url,
+    })),
+    selectedMbid: ui.selectedMbid,
+    ariaLabel: conflict ? 'MusicBrainz identity comparison' : 'MusicBrainz artist candidates',
+    targetLabel: conflict ? 'Artist identity / MBID' : 'Candidate artist / MBID',
     emptyHtml: '<p class="utility-detail-meta">No candidate artists are stored yet. Retry to search again.</p>',
   });
 }
@@ -38177,8 +39280,12 @@ function buildMusicBrainzManualResolutionHtml(detail, ui) {
       <p class="utility-detail-meta">Find the correct artist on MusicBrainz, then paste the artist page URL or bare artist MBID here. Album Haven verifies the entity before assignment.</p>
       <label class="musicbrainz-manual-field-label" for="musicbrainz-manual-artist">MusicBrainz artist URL or MBID</label>
       <div class="musicbrainz-manual-field-row">
-        <input id="musicbrainz-manual-artist" class="musicbrainz-manual-field" type="text" autocomplete="off" spellcheck="false" placeholder="Paste artist URL or MBID" value="${escapeHtml(ui.manualValue || '')}" data-musicbrainz-manual-artist="1"${actionsAvailable ? '' : ' disabled'}>
-        ${buildMusicBrainzExternalLinkHtml(mbid ? `https://musicbrainz.org/artist/${mbid}` : '', 'Open entered artist on MusicBrainz', { disabled: !mbid })}
+        <div class="search-field musicbrainz-manual-field">
+          <div class="search-field-control ui-input-action">
+            <input id="musicbrainz-manual-artist" type="search" autocomplete="off" spellcheck="false" placeholder="Paste artist URL or MBID" value="${escapeHtml(ui.manualValue || '')}" data-musicbrainz-manual-artist="1"${actionsAvailable ? '' : ' disabled'}>
+            <span class="search-field-action">${buildMusicBrainzExternalLinkHtml(mbid ? `https://musicbrainz.org/artist/${mbid}` : '', 'Open entered artist on MusicBrainz', { disabled: !mbid, className: 'search-field-button' })}</span>
+          </div>
+        </div>
         ${ButtonComponent.renderButton({ label: 'Find manually', attributes: { 'data-open-musicbrainz-url': searchUrl } })}
       </div>
       <div class="musicbrainz-manual-helper${ui.validationError ? ' is-error' : ''}" role="status" aria-live="polite">${escapeHtml(helper)}</div>
@@ -38204,6 +39311,9 @@ function buildMusicBrainzProviderStatusHtml(detail, view) {
     <p class="utility-detail-meta">${escapeHtml(guidance)}</p>`;
 }
 
+// An artist MusicBrainz lacks (C2); the server adds it to problem_reasons.
+const MUSICBRAINZ_HAS_NO_INFO_LABEL = 'MusicBrainz has no info';
+
 function buildMusicBrainzArtistProblemDetail(item) {
   const detail = item?.musicbrainz_detail;
   if (item?.musicbrainz_detail_failed) {
@@ -38214,6 +39324,7 @@ function buildMusicBrainzArtistProblemDetail(item) {
   const actionsAvailable = detail.actions_available !== false;
   const view = getMusicBrainzArtistProblemView(detail);
   const label = String(detail.unresolved_reason || item.problem_reasons?.[0] || '');
+  const hasNoInfo = Boolean(item.problem_reasons?.includes(MUSICBRAINZ_HAS_NO_INFO_LABEL));
   const albumCount = Number(detail.local_album_count || item.local_album_count || 0);
   const lastChecked = formatMusicBrainzAttemptTime(detail.last_checked_at);
   const artwork = buildAlbumArtboxHtml({ state: 'missing', label: `Artist ${detail.local_artist_name || ''}` });
@@ -38224,14 +39335,18 @@ function buildMusicBrainzArtistProblemDetail(item) {
     actions = ButtonComponent.renderButton({ label: 'Assign MBID', variant: 'primary', disabled: !actionsAvailable || !ui.validated || ui.busy, attributes: { 'data-musicbrainz-assign': '1' } });
   } else if (view === 'multiple' || view === 'conflict') {
     body = `<h4 class="utility-detail-section-title">${view === 'conflict' ? 'Identity comparison' : 'Candidate artists'}</h4>
-      <div class="utility-detected-table">${buildMusicBrainzIdentityTableHtml(detail, ui)}</div>`;
-    const canAssign = Boolean(ui.selectedMbid) && ui.selectedMbid !== (view === 'conflict' ? detail.artist_mbid : null);
-    actions = `${view === 'conflict' && detail.artist_mbid ? ButtonComponent.renderButton({ label: 'Keep current MBID', disabled: !actionsAvailable || ui.busy, attributes: { 'data-musicbrainz-keep-current': '1' } }) : ''}
+      <div class="utility-detected-table">${buildMusicBrainzArtistProblemTableHtml(detail, ui)}</div>`;
+    const hasCurrent = view === 'conflict' || hasMusicBrainzUnconfirmedCurrentMatch(detail);
+    const canAssign = Boolean(ui.selectedMbid) && ui.selectedMbid !== (hasCurrent ? detail.artist_mbid : null);
+    actions = `${hasCurrent && detail.artist_mbid ? ButtonComponent.renderButton({ label: 'Keep current MBID', disabled: !actionsAvailable || ui.busy, attributes: { 'data-musicbrainz-keep-current': '1' } }) : ''}
       ${ButtonComponent.renderButton({ label: 'Assign MBID', variant: 'primary', disabled: !actionsAvailable || !canAssign || ui.busy, attributes: { 'data-musicbrainz-assign': '1' } })}`;
   } else {
     body = buildMusicBrainzProviderStatusHtml(detail, view);
     actions = ButtonComponent.renderButton({ label: 'Retry now', variant: 'primary', disabled: !actionsAvailable || ui.busy, attributes: { 'data-musicbrainz-retry': '1' } });
   }
+  actions = `${actionsAvailable ? buildMusicBrainzLookupButtonsHtml({
+    subject: 'artist', hasMbid: Boolean(detail.artist_mbid), disabled: ui.busy,
+  }) : ''}${actions}`;
   const pendingDots = view === 'pending'
     ? '<span class="artist-musicbrainz-pending" aria-hidden="true"><span data-pending-dot>.</span><span data-pending-dot>.</span><span data-pending-dot>.</span></span>'
     : '';
@@ -38242,12 +39357,191 @@ function buildMusicBrainzArtistProblemDetail(item) {
         <div class="utility-detail-meta">Artist</div>
         <div class="utility-detail-meta">${escapeHtml(`${albumCount} local album${albumCount === 1 ? '' : 's'}`)}</div>
         ${lastChecked ? `<div class="utility-detail-meta">Last checked: ${escapeHtml(lastChecked)}</div>` : ''}
-        <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: view === 'pending' ? 'info' : 'warning', message: label })}${pendingDots}</div>
+        <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: view === 'pending' ? 'info' : 'warning', message: label })}${pendingDots}${hasNoInfo ? buildAlertLabelHtml({ severity: 'info', message: MUSICBRAINZ_HAS_NO_INFO_LABEL }) : ''}</div>
       </div>
     </div>
     ${body}
     ${ui.error ? buildOnPageAlertHtml({ severity: 'error', title: 'MusicBrainz action failed', message: ui.error }) : ''}
     <div class="utility-detected-actions">${actions}</div>`;
+}
+
+// G: the album menu's lookups for an artist or album entry: queue it, or search now while it
+// has no MBID.
+function buildMusicBrainzLookupButtonsHtml({ subject, hasMbid = false, disabled = false, attributes = {} }) {
+  if (typeof canRequestMusicBrainzLookups !== 'function' || !canRequestMusicBrainzLookups()) return '';
+  const button = (mode, label) => ButtonComponent.renderButton({
+    label, disabled, attributes: { ...attributes, 'data-musicbrainz-lookup': mode },
+  });
+  return `${hasMbid ? '' : button('search', `Search MusicBrainz for the ${subject}`)}${button('queue', `Queue MusicBrainz lookup for the ${subject}`)}`;
+}
+
+function isMusicBrainzAlbumProblem(item) {
+  return item?.entity_kind === 'musicbrainz_album';
+}
+
+// An album MusicBrainz has no info on (S5): its label and lookups. A listed album shows
+// them beneath its detected problems; an album listed only for this has this detail.
+// MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
+const MUSICBRAINZ_ALBUM_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Extra local tracks', 'MBID: No matching edition',
+  'MBID: Local album holds fewer tracks than every MusicBrainz edition', 'MBID: Remote info update needed'];
+function buildMusicBrainzLabelRowHtml(album, shown = []) {
+  return (Array.isArray(album?.problem_reasons) ? album.problem_reasons : [])
+    .filter(reason => MUSICBRAINZ_ALBUM_LABELS.includes(reason) && !shown.includes(reason))
+    .map(reason => buildAlertLabelHtml({ severity: 'info', message: reason })).join('')
+    + (album?.musicbrainz_artist_undecided && !shown.includes(MUSICBRAINZ_ARTIST_UNDECIDED_LABEL)
+      ? buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_ARTIST_UNDECIDED_LABEL }) : '');
+}
+
+function buildMusicBrainzAlbumSectionsHtml(album) {
+  const reasons = Array.isArray(album?.problem_reasons) ? album.problem_reasons : [];
+  return [
+    album?.musicbrainz_artist_undecided ? buildMusicBrainzArtistUndecidedBodyHtml(album) : '',
+    album?.musicbrainz_album_key && reasons.includes(MUSICBRAINZ_HAS_NO_INFO_LABEL) ? buildMusicBrainzAlbumLookupHtml(album) : '',
+    album?.musicbrainz_remote_lengths ? buildMusicBrainzRemoteLengthsHtml(album.musicbrainz_remote_lengths) : '',
+  ].join('');
+}
+
+// "MBID: Remote info update needed" names the field MusicBrainz lacks; a missing value is a problem label.
+function buildMusicBrainzRemoteLengthsHtml(remote) {
+  const rows = Array.isArray(remote?.rows) ? remote.rows : [];
+  const lengthLabel = seconds => (typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0
+    ? `${Math.floor(Math.round(seconds) / 60)}:${String(Math.round(seconds) % 60).padStart(2, '0')}` : '—');
+  const table = buildUtilityCompactTable({
+    id: 'problematic-musicbrainz-remote-lengths', ariaLabel: 'Tracks without a length on MusicBrainz',
+    columns: '56px minmax(0,1.2fr) minmax(0,1.2fr) 80px minmax(110px,0.8fr)',
+    columnsConfig: [{ key: 'track', label: 'Track' }, { key: 'here', label: 'Title here' },
+      { key: 'remote', label: 'Title on MusicBrainz' }, { key: 'length', label: 'Length here' },
+      { key: 'remoteLength', label: 'On MusicBrainz' }],
+    headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline',
+    rows: rows.map(row => ({ key: `${row.disc_number}.${row.track_number}`, cells: {
+      track: escapeHtml(row.track_number ?? '—'), here: escapeHtml(row.title_here || '—'),
+      remote: escapeHtml(row.title_musicbrainz || '—'), length: escapeHtml(lengthLabel(row.length_here)),
+      remoteLength: buildAlertLabelHtml({ severity: 'info', message: 'No length' }),
+    } })),
+  });
+  return `<p class="utility-detail-meta">MusicBrainz has no ${escapeHtml(remote.field || 'track length')} for ${escapeHtml(remote.missing)} of this release's ${escapeHtml(remote.total)} tracks. Missing on MusicBrainz: ${escapeHtml(remote.field || 'track length')}. Adding them on MusicBrainz clears this; the app's own MusicBrainz editor will offer it later.</p>
+    <div class="utility-detected-table">${table}</div>`;
+}
+
+function buildMusicBrainzAlbumLookupHtml(album) {
+  return `<p class="utility-detail-meta">No release of this artist on MusicBrainz has this album's title. Search MusicBrainz again after fixing its tags, or queue it for the next MusicBrainz sync.</p>
+    <div class="utility-detected-actions">${buildMusicBrainzLookupButtonsHtml({
+      subject: 'album', attributes: { 'data-musicbrainz-lookup-album': album.musicbrainz_album_key },
+    })}</div>`;
+}
+
+function buildMusicBrainzAlbumProblemDetail(item) {
+  const title = String(item.name || 'Unknown Album');
+  const undecided = item.musicbrainz_artist_undecided;
+  return `<div class="utility-detail-header">
+      <div class="utility-detail-cover">${buildUtilityAlbumArtbox(item, { label: `Album cover for ${title}` })}</div>
+      <div class="utility-detail-summary">
+        <h3 class="utility-detail-title">${escapeHtml(title)}</h3>
+        <div class="utility-detail-meta">${escapeHtml(item.album_artist || 'Unknown Artist')}</div>
+        <div class="utility-detail-meta">Year: ${escapeHtml(item.year ?? 'Unknown')}</div>
+        ${undecided?.track_count ? `<div class="utility-detail-meta">Tracks: ${escapeHtml(undecided.track_count)}</div>` : ''}
+      </div>
+    </div>
+    <div class="utility-album-problem-labels">${buildMusicBrainzLabelRowHtml(item)}</div>
+    <h4 class="utility-detail-section-title">Detected problems</h4>
+    ${buildMusicBrainzAlbumSectionsHtml(item)}`;
+}
+
+// A split name's album the evidence could not decide (rows P1, P2): the favoured
+// artist is proposed, and only Assign artist files the album.
+const MUSICBRAINZ_ARTIST_UNDECIDED_LABEL = 'MusicBrainz: artist undecided';
+const MUSICBRAINZ_ARTIST_COUNT_WORDS = ['', '', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
+
+function canAssignMusicBrainzAlbumArtist() {
+  return window.AlbumHavenCapabilities?.allows?.('library.metadata_matches.review') === true;
+}
+
+function getMusicBrainzArtistUndecidedSelection(item) {
+  const chosen = item.musicbrainz_undecided_ui?.selectedMbid;
+  return chosen || item.musicbrainz_artist_undecided.candidates.find((artist) => artist.favoured)?.artist_mbid || null;
+}
+
+function describeMusicBrainzArtistUndecided({ artist_name: name, candidates }) {
+  const count = MUSICBRAINZ_ARTIST_COUNT_WORDS[candidates.length] || String(candidates.length);
+  const onEvery = candidates.every((artist) => Number(artist.found) > 0);
+  const why = onEvery
+    ? `this album’s recordings appear on releases of ${candidates.length === 2 ? 'both' : 'each'}`
+    : 'no release proves which one made this album';
+  return `${count} MusicBrainz artists are named ${name}, and ${why}. Choose the artist to file it under; nothing changes until you do.`;
+}
+
+function buildMusicBrainzArtistUndecidedBodyHtml(item) {
+  const undecided = item.musicbrainz_artist_undecided;
+  const ui = item.musicbrainz_undecided_ui || {};
+  const selectedMbid = getMusicBrainzArtistUndecidedSelection(item);
+  const rows = undecided.candidates.map((artist) => ({
+    mbid: artist.artist_mbid,
+    name: artist.canonical_name || 'Unknown artist',
+    prefix: artist.favoured ? 'Suggested: ' : '',
+    facts: artist.disambiguation || [artist.country, artist.artist_kind].filter(Boolean).join(' · '),
+    evidence: [
+      Number(artist.found) > 0 ? `${artist.found} of ${artist.sampled} sampled recordings` : 'No sampled recordings',
+      artist.folder_album ? `same folder as ${artist.folder_album}` : '',
+    ].filter(Boolean).join('; '),
+    url: artist.musicbrainz_url,
+  }));
+  const table = buildMusicBrainzIdentityTableHtml({
+    rows, selectedMbid, ariaLabel: 'MusicBrainz artist candidates', targetLabel: 'Candidate artist / MBID',
+  });
+  const assign = ButtonComponent.renderButton({
+    label: 'Assign artist', variant: 'primary',
+    disabled: !selectedMbid || ui.busy || !canAssignMusicBrainzAlbumArtist(),
+    attributes: { 'data-musicbrainz-assign-album-artist': '1' },
+  });
+  return `<p class="utility-detail-meta">${escapeHtml(describeMusicBrainzArtistUndecided(undecided))}</p>
+    <h4 class="utility-detail-section-title">Candidate artists</h4>
+    <div class="utility-detected-table">${table}</div>
+    ${ui.error ? buildOnPageAlertHtml({ severity: 'error', title: 'MusicBrainz action failed', message: ui.error }) : ''}
+    <div class="utility-detected-actions">${assign}</div>`;
+}
+
+async function assignMusicBrainzAlbumArtist(item) {
+  const artistMbid = getMusicBrainzArtistUndecidedSelection(item);
+  const ui = item.musicbrainz_undecided_ui || (item.musicbrainz_undecided_ui = {});
+  if (!artistMbid || ui.busy || !canAssignMusicBrainzAlbumArtist()) return;
+  ui.busy = true;
+  ui.error = '';
+  renderProblematicFiles({ preserveProblematicTree: true });
+  try {
+    const response = await fetch('/api/musicbrainz/albums/artist', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ album_key: item.musicbrainz_artist_undecided.album_key, artist_mbid: artistMbid }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload?.detail || 'MusicBrainz action failed.');
+    if (typeof showToast === 'function') showToast('Artist assigned.', 'info', 2600);
+    await loadProblematicFiles(true);
+    void refreshGalleryArtistMusicBrainzStatus({ force: true });
+  } catch (error) {
+    ui.error = error?.message || 'MusicBrainz action failed.';
+  } finally {
+    ui.busy = false;
+    renderProblematicFiles({ preserveProblematicTree: true });
+  }
+}
+
+function handleMusicBrainzArtistUndecidedEvent(event) {
+  const choosing = event.type === 'change' && event.target?.matches?.('[data-musicbrainz-select-identity]');
+  const assigning = event.type === 'click' && event.target?.closest?.('[data-musicbrainz-assign-album-artist]');
+  // Utility clicks and keystrokes all pass here: only this entry's own look up the selection.
+  if (!choosing && !assigning) return false;
+  const item = getSelectedProblematicAlbum();
+  if (!item?.musicbrainz_artist_undecided) return false;
+  if (choosing) {
+    const ui = item.musicbrainz_undecided_ui || (item.musicbrainz_undecided_ui = {});
+    ui.selectedMbid = event.target.value;
+    renderProblematicFiles({ preserveProblematicTree: true });
+    return true;
+  }
+  event.preventDefault();
+  void assignMusicBrainzAlbumArtist(item);
+  return true;
 }
 
 async function loadMusicBrainzArtistProblemDetail(item, { force = false, render = true } = {}) {
@@ -38391,6 +39685,7 @@ function handleMusicBrainzArtistProblemEvent(event) {
     if (url && /^https:\/\/musicbrainz\.org\//.test(url)) window.open(url, '_blank', 'noopener,noreferrer');
     return true;
   }
+  if (handleMusicBrainzArtistUndecidedEvent(event)) return true;
   const item = getSelectedMusicBrainzArtistProblem();
   if (!item) return false;
   const ui = item.musicbrainz_ui || (item.musicbrainz_ui = {});
@@ -38422,6 +39717,14 @@ function handleMusicBrainzArtistProblemEvent(event) {
       'MusicBrainz retry queued.',
       { refreshSurvivingDetail: true },
     );
+    return true;
+  }
+  const lookup = target?.closest?.('[data-musicbrainz-lookup]');
+  if (lookup) {
+    event.preventDefault();
+    void requestMusicBrainzLookup({
+      targetKind: 'artist', mode: lookup.dataset.musicbrainzLookup, localArtistId: item.local_artist_id,
+    });
     return true;
   }
   if (target?.closest?.('[data-musicbrainz-keep-current]')) {
@@ -40202,6 +41505,8 @@ function mountAlertsAppearanceEditor(detail) {
     onNearEnd,
     rowStride = DEFAULT_ROW_STRIDE,
     overscan = DEFAULT_OVERSCAN,
+    // Called after each render with the rendered end and the row count (paging ahead).
+    onRangeRendered = null,
   }) {
     if (!list || typeof renderRow !== 'function') {
       throw new TypeError('Problematic Files virtualization requires a list and row renderer.');
@@ -40328,6 +41633,7 @@ function mountAlertsAppearanceEditor(detail) {
           return;
         }
       }
+      if (typeof onRangeRendered === 'function') onRangeRendered(range.end, items.length);
       if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.();
     };
 
@@ -40744,6 +42050,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     : globalThis.ProblematicFilesVirtualList;
   const mountedRows = preserveProblematicTree && !virtualListApi?.create
     ? Array.from(els.list.querySelectorAll?.('[data-problematic-album-key]') || []) : [];
+  if (typeof syncMusicBrainzCorrectionRows === 'function') syncMusicBrainzCorrectionRows();
   const albumsByKey = getProblematicItemsByKey();
   const mountedItems = mountedRows.map(row => albumsByKey.get(row.getAttribute('data-problematic-album-key')));
   const retainTree = mountedRows.length > 0 && mountedItems.every(Boolean);
@@ -40763,6 +42070,9 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
           void loadNextProblematicFilesPage();
           void loadNextProblematicArtistPage();
         },
+        onRangeRendered: (end, count) => {
+          if (typeof loadMoreMusicBrainzCorrectionRows === 'function') loadMoreMusicBrainzCorrectionRows(end, count);
+        },
       });
     }
     if (problematicFilesVirtualList) {
@@ -40772,6 +42082,8 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     } else if (!retainTree) {
       replaceListContents(items.map(album => buildProblematicAlbumListItem(album, album.key === selectedKey)).join('')
         + (moreToLoad ? `<div class="utility-empty-state compact" data-problematic-list-footer>${PROBLEMATIC_LOADING_MORE_TEXT}</div>` : ''));
+      // Without virtualization every row is rendered: the next page follows.
+      if (typeof loadMoreMusicBrainzCorrectionRows === 'function') loadMoreMusicBrainzCorrectionRows(items.length, items.length);
     }
     Array.from(els.list.querySelectorAll?.('[data-problematic-album-key]') || []).forEach(row => {
       const album = albumsByKey.get(row.getAttribute('data-problematic-album-key'));
@@ -40938,12 +42250,25 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     els.list.querySelector?.('.utility-list-item.is-active')
       ?.scrollIntoView?.({ block: 'nearest' });
   }
-  // An entry that is not an album shows its own detail (one read of its kind per render).
+  // An entry that is not an album shows its own detail. Its kind is read once: every read of the album counts
+  // against the list's render budget.
   const selectedEntityKind = selectedAlbum?.entity_kind;
+  const entryKind = { entity_kind: selectedEntityKind };
   if (selectedEntityKind === 'artist') {
     els.detail.innerHTML = buildMusicBrainzArtistProblemDetail(selectedAlbum);
     if (!selectedAlbum.musicbrainz_detail && !selectedAlbum.musicbrainz_detail_failed) {
       void loadMusicBrainzArtistProblemDetail(selectedAlbum);
+    }
+    return;
+  }
+  if (typeof isMusicBrainzAlbumProblem === 'function' && isMusicBrainzAlbumProblem(entryKind)) {
+    els.detail.innerHTML = buildMusicBrainzAlbumProblemDetail(selectedAlbum);
+    return;
+  }
+  if (typeof isMusicBrainzCorrectionProblem === 'function' && isMusicBrainzCorrectionProblem(entryKind)) {
+    els.detail.innerHTML = buildMusicBrainzCorrectionProblemDetail(selectedAlbum);
+    if (!selectedAlbum.musicbrainz_correction?.corrections && !selectedAlbum.musicbrainz_correction_failed) {
+      void loadMusicBrainzCorrectionDetail(selectedAlbum);
     }
     return;
   }
@@ -41839,6 +43164,8 @@ function renderUtilityModalContent(options = {}) {
     renderUtilityAppearance();
   } else if (activeTab === 'android') {
     renderUtilityAndroid();
+  } else if (activeTab === 'edits-queue') {
+    renderUtilityEditsQueue();
   } else {
     renderProblematicFiles(options);
   }
@@ -43357,6 +44684,7 @@ async function loadProblematicFiles(force = false, options = {}) {
           return item === selectedSummary ? selectedDetail : item;
         }).concat(pinnedAlbum ? [pinnedAlbum] : []);
         state.utility.libraryWatchHealthProblems = operationalItems;
+        state.utility.musicBrainzCorrectionAlbumCount = Number(data.musicbrainz_correction_album_count || 0);
         state.utility.detailLoadPromises = selectedPendingDetail
           ? { [selectedKey]: selectedPendingDetail } : {};
         previousSummaryItems = summaryItems.map(item => ({ ...item }));
@@ -43731,9 +45059,15 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
   if (currentAlbum?.detail_loaded === true && !force) {
     return currentAlbum;
   }
-  // MusicBrainz artist rows load their own detail from the MusicBrainz API; a CUE sheet without album is its own.
-  if ((typeof isMusicBrainzArtistProblem === 'function' && isMusicBrainzArtistProblem(currentAlbum))
+  // MusicBrainz artist rows load their own detail from the MusicBrainz API; an album row
+  // listed only because MusicBrainz has no info on it is its own detail, and so is a CUE sheet without album.
+  if ((typeof isMusicBrainzArtistProblem === 'function'
+      && (isMusicBrainzArtistProblem(currentAlbum) || isMusicBrainzAlbumProblem(currentAlbum)))
     || (typeof isCueSheetProblem === 'function' && isCueSheetProblem(currentAlbum))) {
+    return currentAlbum;
+  }
+  // An album listed only for its data correction is its own detail.
+  if (typeof isMusicBrainzCorrectionProblem === 'function' && isMusicBrainzCorrectionProblem(currentAlbum)) {
     return currentAlbum;
   }
   if (currentAlbum?.detail_load_failed === true && !force) {
@@ -44123,9 +45457,31 @@ async function performDuplicateCopyRemoval(album, copy) {
     const counting = !counted && preview.folder_counting
       ? ` Other files are still being counted (${Number(preview.folder_counting.folders_counted || 0)} folders so far).`
       : '';
+    // A copy holding songs the remaining copy lacks offers to copy those music files first.
+    const extraFiles = Array.isArray(preview.extra_files) ? preview.extra_files.map(String) : [];
+    const extraTarget = String(preview.extra_target_folder || '').trim();
+    let copyExtraFiles = false;
+    if (extraFiles.length) {
+      const many = extraFiles.length > 1;
+      copyExtraFiles = await showAppFormDialog({
+        title: `Copy the extra ${many ? 'files' : 'file'} to the remaining folder?`,
+        description: `The remaining copy is in "${extraTarget}".`,
+        contentHtml: buildUtilityCompactTable({
+          id: 'duplicate-copy-extra-files', ariaLabel: 'Extra music files',
+          headers: 'screen-reader', density: 'compact', frame: 'outline', overflow: 'none',
+          columns: 'minmax(0,1fr)', columnsConfig: [{ key: 'file', label: 'File' }],
+          rows: extraFiles.map((name, index) => ({ key: String(index + 1), cells: { file: escapeHtml(name) } })),
+        }),
+        submitLabel: 'Yes',
+        cancelLabel: 'No',
+      }) === true;
+    }
+    const copied = copyExtraFiles
+      ? ` ${extraFiles.length} extra music ${extraFiles.length === 1 ? 'file is' : 'files are'} copied to "${extraTarget}" first.`
+      : '';
     const confirmed = await showAppConfirmDialog({
       title: 'Delete duplicate copy?',
-      message: `Delete the folder "${folderName}" with its ${contents}? This cannot be undone; ${survivingCopies} other ${survivingCopies === 1 ? 'copy remains' : 'copies remain'}.${counting}`,
+      message: `Delete the folder "${folderName}" with its ${contents}? This cannot be undone; ${survivingCopies} other ${survivingCopies === 1 ? 'copy remains' : 'copies remain'}.${counting}${copied}`,
       cancelLabel: 'Cancel',
       acceptLabel: 'Delete copy',
       danger: true,
@@ -44149,6 +45505,7 @@ async function performDuplicateCopyRemoval(album, copy) {
         copy_ref: copyRef,
         confirmation_ref: String(preview.confirmation_ref || ''),
         confirmed: true,
+        ...(extraFiles.length ? { copy_extra_files: copyExtraFiles } : {}),
       }),
     });
     const payload = await response.json().catch(() => ({}));
@@ -44185,6 +45542,50 @@ async function performDuplicateCopyRemoval(album, copy) {
     return false;
   } finally {
     duplicateCopyRemovalBusy = false;
+  }
+}
+
+// Combine: the other folders' music files move into the kept folder, named like its files, and folders left
+// empty go. The server re-reads the album's folders and moves nothing when they changed or a name is taken.
+async function performAlbumFolderCombine(album, keptFolder) {
+  const albumKey = String(album?.key || '').trim();
+  const keepRef = String(keptFolder?.copy_ref || '').trim();
+  if (!albumKey || !keepRef || state.utility.albumCombinePending) return false;
+  const others = (album.folder_review || []).filter(folder => folder !== keptFolder);
+  const files = others.reduce((total, folder) => total + Number(folder.track_count || 0), 0);
+  const keptPath = String(keptFolder.folder_path || keptFolder.folder_name || '').trim();
+  const confirmed = await showAppConfirmDialog({
+    title: 'Combine album folders?',
+    message: `Move ${files} music ${files === 1 ? 'file' : 'files'} from ${others.length} other ${others.length === 1 ? 'folder' : 'folders'} into "${keptPath}" and rename ${files === 1 ? 'it' : 'them'} like its files? Folders left empty are removed.`,
+    cancelLabel: 'Cancel',
+    acceptLabel: 'Combine',
+  });
+  if (!confirmed) return false;
+  state.utility.albumCombinePending = { albumKey };
+  if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+  try {
+    const response = await fetch('/utilities/problematic-files/album-combine', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ album_key: albumKey, keep_ref: keepRef, confirmed: true }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload.ok) throw new Error(payload.error || 'Unable to combine the album folders.');
+    state.utility.albumCombine = null;
+    state.utility.albumCombinePending = null;
+    await loadProblematicFiles(true);
+    if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+    const kept = Number(payload.kept_folder_count || 0);
+    showToast(`Album folders combined.${kept ? ` ${kept} ${kept === 1 ? 'folder still holds' : 'folders still hold'} other files.` : ''}`, 'success', 4000);
+    // The gallery catches up in the background; the result never waits for it.
+    void Promise.resolve(fetchAndRender(buildApiUrl(state.view), true)).catch(() => {});
+    return true;
+  } catch (error) {
+    console.error('[AlbumHaven][Utilities] Failed to combine album folders.', error);
+    state.utility.albumCombinePending = null;
+    if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+    showToast(error.message || 'Unable to combine the album folders.', 'error', 4000);
+    return false;
   }
 }
 
@@ -44965,6 +46366,7 @@ function loadActiveUtilityTab(force = false) {
     renderUtilityModalContent();
     return null;
   }
+  if (state.utility.activeTab === 'edits-queue') return loadUtilityEditsQueue(force);
   const freshPrefetch = state.utility.loaded
     && Date.now() - Number(state.utility.problematicPrefetchedAt || 0) < PROBLEMATIC_PREFETCH_FRESH_MS;
   return loadProblematicFiles(force && !freshPrefetch);
@@ -46224,6 +47626,7 @@ function syncTagEditorPendingChanges() {
       marker.remove();
     }
   });
+  if (typeof syncTagEditorMusicBrainzHints === 'function') syncTagEditorMusicBrainzHints();
   return pending;
 }
 
@@ -47677,9 +49080,10 @@ function getCoverLookupDeleteConfirmElements() {
 
 function buildCoverLookupAlbumSubtitleHtml(album) {
   if (!album) return '';
+  const artist = album.display_artist || album.album_artist;
   return [
-    album.album_artist
-      ? `<span class="cover-lookup-modal-subtitle-meta">${escapeHtml(album.album_artist)}</span>` : '',
+    artist
+      ? `<span class="cover-lookup-modal-subtitle-meta">${escapeHtml(artist)}</span>` : '',
     album.name
       ? `<button class="ui-text-link cover-lookup-modal-album-link" type="button" data-open-cover-lookup-album-details="1">${escapeHtml(album.name)}</button>` : '',
     album.year
@@ -50181,6 +51585,8 @@ function rebuildCoverLookupDrawerMarkup(body, markup, taskIds = []) {
   });
 }
 
+let renderedMusicBrainzCardMarkup = '';
+
 function renderCoverLookupDrawer({
   preserveInteraction = true,
   taskIds = [],
@@ -50194,6 +51600,11 @@ function renderCoverLookupDrawer({
   const summary = document.getElementById('cover-lookup-drawer-summary');
   if (!drawer || !body || !button || !badge) return;
   const tasks = Array.isArray(state.coverLookup.tasks) ? state.coverLookup.tasks : [];
+  const musicBrainzBatches = typeof getMusicBrainzLookupBatches === 'function' ? getMusicBrainzLookupBatches() : [];
+  // Edits Queue Write to files runs share the MusicBrainz cards' place.
+  const musicBrainzWrites = typeof getMusicBrainzWriteRuns === 'function' ? getMusicBrainzWriteRuns() : [];
+  // So does the matcher's notification for changes waiting for approval, first.
+  const matcherNotices = typeof getMusicBrainzMatcherNotices === 'function' ? getMusicBrainzMatcherNotices() : [];
   if (state.coverLookup.drawerOpen && typeof activateTriggerSurface === 'function' && !drawer.classList.contains('is-open')) {
     activateTriggerSurface(drawer, () => {
       state.coverLookup.drawerOpen = false;
@@ -50217,17 +51628,21 @@ function renderCoverLookupDrawer({
   const loadedActionedCount = tasks.filter((task) => isActionedCoverLookupNotification(task)).length;
   const counts = state.coverLookup.notificationCounts;
   const hasAuthoritativeCounts = Number.isFinite(Number(counts?.total_count));
-  const activeCount = hasAuthoritativeCounts
+  const musicBrainzActiveCount = musicBrainzBatches.filter((batch) => !batch.finished_at).length
+    + musicBrainzWrites.filter((run) => run.running).length;
+  const activeCount = (hasAuthoritativeCounts
     ? Math.max(Number(counts.active_count || 0), loadedActiveCount)
-    : loadedActiveCount;
-  const terminalCount = hasAuthoritativeCounts
+    : loadedActiveCount) + musicBrainzActiveCount;
+  const terminalCount = (hasAuthoritativeCounts
     ? Math.max(Number(counts.finished_count || 0), loadedTerminalCount)
-    : loadedTerminalCount;
+    : loadedTerminalCount) + musicBrainzBatches.length + musicBrainzWrites.length + matcherNotices.length
+    - musicBrainzActiveCount;
   // A preview move that needs the server owner counts as one more notification (owner, 11-10).
   const attentionCount = typeof getPreviewMoveAttentionCount === 'function' ? getPreviewMoveAttentionCount() : 0;
   const badgeCount = (hasAuthoritativeCounts
     ? Math.max(Number(counts.total_count || 0), tasks.length)
-    : tasks.length) + attentionCount;
+    : tasks.length) + attentionCount + musicBrainzBatches.length + musicBrainzWrites.length + matcherNotices.length;
+  const musicBrainzCards = document.getElementById('musicbrainz-lookup-cards');
   if (summary) {
     summary.textContent = [
       attentionCount ? 'Needs your attention' : '',
@@ -50248,6 +51663,18 @@ function renderCoverLookupDrawer({
     body.classList?.toggle('is-clearing', clearInProgress);
     body.setAttribute?.('aria-busy', String(clearInProgress));
     body.inert = clearInProgress;
+  }
+  if (musicBrainzCards) {
+    musicBrainzCards.hidden = !state.coverLookup.drawerOpen
+      || !(musicBrainzBatches.length + musicBrainzWrites.length + matcherNotices.length);
+    // Repainted only when a card changed, so a pressed or focused card survives cover polling.
+    const markup = musicBrainzCards.hidden ? '' : matcherNotices.map(buildMusicBrainzMatcherNoticeCardHtml).join('')
+      + musicBrainzWrites.map(buildMusicBrainzWriteCardHtml).join('')
+      + musicBrainzBatches.map(buildMusicBrainzLookupCardHtml).join('');
+    if (renderedMusicBrainzCardMarkup !== markup) {
+      musicBrainzCards.innerHTML = markup;
+      renderedMusicBrainzCardMarkup = markup;
+    }
   }
   if (!state.coverLookup.drawerOpen) {
     body.innerHTML = '';
@@ -50281,7 +51708,9 @@ function renderCoverLookupDrawer({
                 <span class="cover-lookup-task-loading-line"></span>
               </span>
             </div>`
-          : '<div class="cover-lookup-drawer-empty">You\'re not looking for anything at the moment. Search for specific album art to see notifications.</div>';
+          : musicBrainzBatches.length
+            ? ''
+            : '<div class="cover-lookup-drawer-empty">You\'re not looking for anything at the moment. Search for specific album art to see notifications.</div>';
       state.coverLookup.drawerRenderedTerminalSignatures = {};
     }
     syncCoverLookupElapsedTimer();
@@ -50403,20 +51832,18 @@ function renderCoverLookupDrawerTaskWindow(body, tasks, taskIds = [], capturedAn
     const coverMarkup = coverUrl
       ? `<img class="cover-lookup-task-cover" data-gallery-cover-src="${escapeHtml(coverUrl)}" data-production-cover-src="${escapeHtml(coverUrl)}"${fallbackUrl ? ` data-cover-fallback-src="${escapeHtml(fallbackUrl)}"` : ''} alt="" decoding="async" onload="handleAlbumDisplayCoverImageLoad(this)" onerror="handleCoverLookupTaskCoverError(this)">`
       : buildCoverLookupTaskCoverPlaceholder();
-    return `
-      <div class="cover-lookup-task-card ${taskStateClass}">
-        <div class="cover-lookup-task-open" role="button" tabindex="0" aria-label="${escapeHtml(openLabel)}" data-open-cover-lookup-task="${escapeHtml(task.id || '')}">
-          ${coverMarkup}
-          <span class="cover-lookup-task-copy">
-            <span class="cover-lookup-task-title">${escapeHtml(albumTitle)}</span>
-            <span class="cover-lookup-task-byline">${escapeHtml(albumByline)}</span>
-            <span class="cover-lookup-task-meta">
-              <span class="cover-lookup-task-status-label ${taskStateClass}">${escapeHtml(statusLabel)}</span>
-              <span class="cover-lookup-task-elapsed ${elapsedStateClass}" data-cover-lookup-task-elapsed="${escapeHtml(task.id || '')}" ${elapsedLabel ? '' : 'hidden'}>${escapeHtml(elapsedLabel)}</span>
-            </span>
-          </span>
-        </div>
-      <div class="cover-lookup-task-actions">
+    return buildNotificationTaskCardHtml({
+      kind: 'cover',
+      stateClass: taskStateClass,
+      openAttributes: `data-open-cover-lookup-task="${escapeHtml(task.id || '')}"`,
+      openLabel,
+      coverHtml: coverMarkup,
+      subject: albumTitle,
+      byline: albumByline,
+      statusLabel,
+      elapsedHtml: `<span class="cover-lookup-task-elapsed ${elapsedStateClass}" data-cover-lookup-task-elapsed="${escapeHtml(task.id || '')}" ${elapsedLabel ? '' : 'hidden'}>${escapeHtml(elapsedLabel)}</span>`,
+      progress,
+      actionsHtml: `
         ${status === 'failed' && task?.album_payload
           ? ButtonComponent.renderActionButton({
             icon: 'refresh',
@@ -50445,10 +51872,8 @@ function renderCoverLookupDrawerTaskWindow(body, tasks, taskIds = [], capturedAn
               attributes: { 'data-clear-cover-lookup-task': task.id || '' },
             })
             : ''}
-      </div>
-      <div class="cover-lookup-task-progress" aria-hidden="true"><span style="width:${progress}%"></span></div>
-      </div>
-    `;
+      `,
+    });
   }).join('');
   const topSpacerHeight = renderWindow.start * renderWindow.rowHeight;
   const bottomSpacerHeight = (tasks.length - renderWindow.end) * renderWindow.rowHeight;
@@ -50485,6 +51910,32 @@ function renderCoverLookupDrawerScrollWindow(capturedAnchor) {
     state.coverLookup.drawerRenderedTerminalSignatures || {},
     buildCoverLookupDrawerTerminalSignatures(visibleTasks),
   );
+}
+
+// One notification card for every kind: its kind is its title, and the
+// second line names what it is about (the album) before the rest of its byline.
+const NOTIFICATION_CARD_TITLES = {
+  cover: 'Cover lookups', musicbrainz: 'MusicBrainz lookup', musicbrainz_write: 'Write to files',
+  matcher_tags: 'Matcher found inconsistent tags',
+};
+
+function buildNotificationTaskCardHtml({
+  kind, stateClass, openAttributes, openLabel, coverHtml, subject = '', byline = '', statusLabel, elapsedHtml,
+  actionsHtml, progress,
+}) {
+  const title = NOTIFICATION_CARD_TITLES[kind];
+  const secondLine = [subject, byline].filter(Boolean).join(' · ');
+  // No indentation inside the markup: the drawer repaints up to 60 cards per frame.
+  return `<div class="cover-lookup-task-card ${stateClass}">`
+    + `<div class="cover-lookup-task-open" role="button" tabindex="0" aria-label="${escapeHtml(openLabel)}" ${openAttributes}>`
+    + `${coverHtml}<span class="cover-lookup-task-copy">`
+    + `<span class="cover-lookup-task-title">${escapeHtml(title)}</span>`
+    + `<span class="cover-lookup-task-byline">${escapeHtml(secondLine)}</span>`
+    + `<span class="cover-lookup-task-meta"><span class="cover-lookup-task-status-label ${stateClass}">${escapeHtml(statusLabel)}</span>${elapsedHtml}</span>`
+    + '</span></div>'
+    + `<div class="cover-lookup-task-actions">${actionsHtml}</div>`
+    + `<div class="cover-lookup-task-progress" aria-hidden="true"><span style="width:${progress}%"></span></div>`
+    + '</div>';
 }
 
 async function clearCompletedCoverLookupTasks() {
@@ -53109,7 +54560,8 @@ function buildCoverLookupSplitReleaseItemsHtml(releases) {
       action: true,
       key: String(release.album_id || release.key || ''),
       label,
-      subtitle: [release.album_artist, release.edition].filter(Boolean).join(' · '),
+      // The artist as the card names it (D2): an applied correction, else the credited name.
+      subtitle: [release.display_artist || release.album_artist, release.edition].filter(Boolean).join(' · '),
       year: String(release.year || ''),
       artworkHtml: buildUtilityAlbumArtbox(album, { label: `Artwork for ${label}` }),
       count: `${Number(release.track_count || 0)} ${Number(release.track_count) === 1 ? 'track' : 'tracks'}`,
@@ -54534,8 +55986,13 @@ const PREVIEW_MOVE_POLL_MS = { idle: 60 * 1000, active: 15 * 1000 };
 const previewMoveAttention = { notice: null, lastProgress: null, alerted: new Set(), timer: 0, started: false };
 
 // Why a move needs the owner, or null. A move that runs without progress for five minutes has stalled.
+// While the server's relocation is switched off nothing can be retried, resumed or canceled, so nothing needs
+// the library owner; the recorded failure stays on Settings › Server.
 function getPreviewMoveAttention(storage, now = Date.now()) {
-  if (!storage || typeof storage !== 'object') return null;
+  if (!storage || typeof storage !== 'object' || storage.relocation_enabled === false) {
+    previewMoveAttention.lastProgress = null;
+    return null;
+  }
   const operationState = String(storage.operation_state || 'idle');
   const operationId = String(storage.operation_id || '');
   const failed = Number(storage.failed_count || 0);
@@ -54975,6 +56432,22 @@ const pendingTagEdits = (() => {
       if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
         void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
       }
+    },
+    // Saves the server has not taken (waiting, being sent again, or refused) with their album and edits: the
+    // Edits Queue lists them as data corrections not yet written. A finishing save the server already holds.
+    unsaved() {
+      return entries.filter((entry) => entry.state !== 'finishing')
+        .map((entry) => ({ id: entry.id, state: entry.state, album: entry.payload.album || entry.album, updates: entry.payload.updates || {} }));
+    },
+    // The next write (Write to files) sends these saves again at once, refused ones included.
+    resend(ids) {
+      const wanted = new Set(ids);
+      entries.forEach((entry) => {
+        if (wanted.has(entry.id) && entry.state !== 'finishing') Object.assign(entry, { state: 'waiting', last_error: '' });
+      });
+      delayMs = PENDING_TAG_EDIT_FIRST_DELAY_MS;
+      publish();
+      schedule(0);
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -55423,6 +56896,1809 @@ function settleArtistTreeEdit(id, { failed = false } = {}) {
 }
 
 // END js/runtime/optimistic-artist-tree.js
+
+// BEGIN js/runtime/musicbrainz-lookups.js
+
+// The library owner's manual MusicBrainz lookups (Delivery 2, S5). The album menu and Problematic
+// Files queue or search one artist or album; each batch is one "MusicBrainz lookup" card in
+// the notification drawer (the cover-lookup card component), and opening it shows the
+// results popup.
+const MUSICBRAINZ_LOOKUP_REFRESH_MS = { running: 10000, queued: 60000, idle: 300000 };
+const musicBrainzLookups = { batches: [], queuedCount: 0, signature: '', loadedAt: 0, promise: null, queueAvailable: false };
+
+function mayRequestMusicBrainzLookups() {
+  return state.status?.allowed_actions?.['catalogue.enrichment.request'] === true;
+}
+
+// Queue and search items appear only once the server says a lookup can run (not while enrichment is off).
+function canRequestMusicBrainzLookups() {
+  return mayRequestMusicBrainzLookups() && musicBrainzLookups.queueAvailable;
+}
+
+function getMusicBrainzLookupBatches() {
+  return musicBrainzLookups.batches;
+}
+
+// Piggybacks on the status poll: soon while a batch runs, every minute while lookups wait.
+function refreshMusicBrainzLookupNotifications({ force = false } = {}) {
+  if (!mayRequestMusicBrainzLookups()) return Promise.resolve(false);
+  if (musicBrainzLookups.promise) return musicBrainzLookups.promise;
+  const interval = musicBrainzLookups.batches.some((batch) => !batch.finished_at)
+    ? MUSICBRAINZ_LOOKUP_REFRESH_MS.running
+    : musicBrainzLookups.queuedCount ? MUSICBRAINZ_LOOKUP_REFRESH_MS.queued : MUSICBRAINZ_LOOKUP_REFRESH_MS.idle;
+  if (!force && Date.now() - musicBrainzLookups.loadedAt < interval) return Promise.resolve(false);
+  musicBrainzLookups.promise = fetch('/api/musicbrainz/lookups', { headers: { Accept: 'application/json' } })
+    .then(async (response) => {
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) return false;
+      musicBrainzLookups.queueAvailable = payload.queue_available !== false;
+      const batches = Array.isArray(payload.batches) ? payload.batches : [];
+      musicBrainzLookups.queuedCount = Array.isArray(payload.queued) ? payload.queued.length : 0;
+      if (typeof applyEditsQueueWriteState === 'function') applyEditsQueueWriteState({ write_run: payload.write_run ?? null });
+      if (typeof applyMatcherNotice === 'function') applyMatcherNotice(payload.matcher_notice ?? null);
+      const signature = JSON.stringify(batches);
+      if (signature === musicBrainzLookups.signature) return false;
+      musicBrainzLookups.signature = signature;
+      musicBrainzLookups.batches = batches;
+      if (typeof renderCoverLookupDrawer === 'function') renderCoverLookupDrawer();
+      return true;
+    })
+    .catch(() => false)
+    .finally(() => {
+      musicBrainzLookups.loadedAt = Date.now();
+      musicBrainzLookups.promise = null;
+    });
+  return musicBrainzLookups.promise;
+}
+
+async function requestMusicBrainzLookup({ targetKind, mode, albumKey = '', localArtistId = null }) {
+  const target = albumKey ? { album_key: String(albumKey) } : { local_artist_id: Number(localArtistId) };
+  try {
+    const response = await fetch('/api/musicbrainz/lookups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ target_kind: targetKind, mode, ...target }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload?.detail || 'MusicBrainz lookup failed. Try again shortly.');
+    const subject = targetKind === 'artist' ? 'artist' : 'album';
+    showToast(mode === 'search'
+      ? `Searching MusicBrainz for the ${subject}. The result appears in notifications.`
+      : `MusicBrainz lookup for the ${subject} queued. It starts within an hour, or with the next MusicBrainz sync.`,
+    'info', 3200);
+    void refreshMusicBrainzLookupNotifications({ force: true });
+    return payload;
+  } catch (error) {
+    showToast(error?.message || 'MusicBrainz lookup failed. Try again shortly.', 'error', 3200);
+    return null;
+  }
+}
+
+// Album menu (F): the queue items always; "Search …" only for what has no MBID yet, once
+// the server says so. The menu is the shared album-card menu.
+function buildAlbumMenuMusicBrainzItems() {
+  if (!canRequestMusicBrainzLookups()) return [];
+  return [
+    '<div class="account-menu-separator" role="separator"></div>',
+    '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-queue-artist">Queue MusicBrainz lookup for the artist</button>',
+    '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-queue-album">Queue MusicBrainz lookup for the album</button>',
+  ];
+}
+
+async function appendAlbumMenuMusicBrainzSearchItems(menu, albumKey) {
+  if (!canRequestMusicBrainzLookups() || !albumKey) return;
+  try {
+    const response = await fetch(`/api/musicbrainz/lookups/target?album_key=${encodeURIComponent(albumKey)}`,
+      { headers: { Accept: 'application/json' } });
+    const target = response.ok ? (await response.json())?.target : null;
+    if (!target || menu.hidden || menu.dataset.albumKey !== albumKey) return;
+    const items = [
+      target.artist_has_mbid ? '' : '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-artist">Search MusicBrainz for the artist</button>',
+      target.album_has_mbid ? '' : '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-album">Search MusicBrainz for the album</button>',
+    ].join('');
+    if (items) menu.insertAdjacentHTML('beforeend', items);
+  } catch {
+    // Without the status the menu keeps its queue items.
+  }
+}
+
+const ALBUM_MENU_MUSICBRAINZ_ACTIONS = {
+  'musicbrainz-queue-artist': ['artist', 'queue'],
+  'musicbrainz-queue-album': ['album', 'queue'],
+  'musicbrainz-search-artist': ['artist', 'search'],
+  'musicbrainz-search-album': ['album', 'search'],
+};
+
+function runAlbumMenuMusicBrainzAction(action, album) {
+  const request = ALBUM_MENU_MUSICBRAINZ_ACTIONS[action];
+  if (!request) return false;
+  if (album?.key) void requestMusicBrainzLookup({ targetKind: request[0], mode: request[1], albumKey: album.key });
+  return true;
+}
+
+// Notification card (H1): the shared card; its kind is its title.
+function buildMusicBrainzLookupCardHtml(batch) {
+  const total = Math.max(0, Number(batch.total || 0));
+  const matched = Math.max(0, Number(batch.matched || 0));
+  const notMatched = Math.max(0, Number(batch.not_matched || 0));
+  const running = !batch.finished_at;
+  const single = total === 1;
+  const noun = Number(batch.albums) === total ? 'releases ' : Number(batch.artists) === total ? 'artists ' : '';
+  const byline = single
+    ? [batch.single_title, batch.single_target_kind === 'album' ? batch.single_artist_name : 'Artist'].filter(Boolean).join(' · ')
+    : `${matched} ${noun}matched, ${notMatched} not matched`;
+  const singleMissed = single && batch.single_outcome === 'not_matched';
+  const statusLabel = running
+    ? `Looking up${single ? '' : ` ${matched + notMatched} of ${total}`}`
+    : single ? (singleMissed ? (batch.single_problem_label || 'Not matched') : 'MBID found') : `${total} looked up`;
+  const stateClass = running ? 'is-running' : singleMissed ? 'is-failed' : 'is-completed';
+  const elapsed = formatCoverLookupTaskElapsedLabel({
+    status: running ? 'running' : 'completed', created_at: batch.started_at, finished_at: batch.finished_at,
+  });
+  return buildNotificationTaskCardHtml({
+    kind: 'musicbrainz',
+    stateClass,
+    openAttributes: `data-open-musicbrainz-lookup-batch="${escapeHtml(batch.batch_id)}"`,
+    openLabel: `Open ${NOTIFICATION_CARD_TITLES.musicbrainz} results: ${byline}`,
+    coverHtml: '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>',
+    byline,
+    statusLabel,
+    elapsedHtml: elapsed ? `<span class="cover-lookup-task-elapsed ${running ? 'is-active' : stateClass}">${escapeHtml(elapsed)}</span>` : '',
+    actionsHtml: running ? '' : ButtonComponent.renderActionButton({
+      icon: 'delete', semantic: 'destructive', ariaLabel: 'Delete notification', title: 'Delete notification',
+      className: 'cover-lookup-task-clear', attributes: { 'data-dismiss-musicbrainz-lookup-batch': String(batch.batch_id) },
+    }),
+    progress: running ? Math.round(((matched + notMatched) / Math.max(1, total)) * 100) : 100,
+  });
+}
+
+async function dismissMusicBrainzLookupBatch(batchId) {
+  const previous = musicBrainzLookups.batches;
+  musicBrainzLookups.batches = previous.filter((batch) => String(batch.batch_id) !== String(batchId));
+  renderCoverLookupDrawer({ preserveInteraction: false });
+  try {
+    const response = await fetch(`/api/musicbrainz/lookups/batches/${encodeURIComponent(batchId)}/dismiss`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: '{}',
+    });
+    if (!response.ok) throw new Error('Failed to delete notification.');
+    musicBrainzLookups.signature = '';
+  } catch (error) {
+    musicBrainzLookups.batches = previous;
+    renderCoverLookupDrawer({ preserveInteraction: false });
+    showToast(error.message, 'error', 2800);
+  }
+}
+
+// Results popup (H2): the app's modal header and close button; rows are navigation-tree
+// items, as in Problematic Files.
+function buildMusicBrainzLookupResultRowHtml(item) {
+  const isAlbum = item.target_kind === 'album';
+  const title = (isAlbum ? item.album_title : item.artist_name) || 'Unknown';
+  const loadedAlbum = isAlbum && typeof getIndexedAlbum === 'function' ? getIndexedAlbum(item.album_key) : null;
+  const artworkLabel = isAlbum ? `Artwork for ${title}` : `Artist ${title}`;
+  const artworkHtml = loadedAlbum
+    ? buildUtilityAlbumArtbox(loadedAlbum, { label: artworkLabel })
+    : buildAlbumArtboxHtml({ state: 'missing', label: artworkLabel });
+  const mbid = String(item.result_mbid || '');
+  const result = item.outcome === 'matched'
+    ? `<span class="musicbrainz-lookup-result-mbid">${mbid ? `MBID ${escapeHtml(`${mbid.slice(0, 8)}…${mbid.slice(-4)}`)}` : 'MBID per album'}</span>`
+    : item.outcome === 'not_matched'
+      ? buildAlertLabelHtml({ severity: 'warning', message: item.problem_label || 'Not matched' })
+      : '<span class="musicbrainz-lookup-result-mbid">Looking up…</span>';
+  const attributes = item.outcome === 'matched' && mbid
+    ? { 'data-open-musicbrainz-url': `https://musicbrainz.org/${item.result_entity || 'artist'}/${mbid}` }
+    : item.outcome === 'not_matched'
+      ? { 'data-open-musicbrainz-lookup-problem': String(item.problem_occurrence_id || '') }
+      : {};
+  return window.NavigationTree.renderItem({
+    variant: 'wide', action: true, key: String(item.request_id), label: title,
+    subtitle: isAlbum ? item.artist_name || '' : 'Artist', year: isAlbum && item.year ? String(item.year) : '',
+    artworkHtml, artworkLabel, count: null, attributes,
+    className: 'musicbrainz-lookup-result', trailingHtml: `<span class="musicbrainz-lookup-result-detail">${result}</span>`,
+  });
+}
+
+function renderMusicBrainzLookupResults(batch) {
+  const modal = document.getElementById('musicbrainz-lookup-results-modal');
+  if (!modal) return;
+  const matched = Number(batch.matched || 0);
+  const notMatched = Number(batch.not_matched || 0);
+  modal.querySelector('#musicbrainz-lookup-results-summary').textContent = [
+    `${matched} matched, ${notMatched} not matched.`,
+    notMatched ? 'Not matched items are in Problematic Files.' : '',
+    batch.finished_at ? '' : 'Still looking up…',
+  ].filter(Boolean).join(' ');
+  modal.querySelector('#musicbrainz-lookup-results-list').innerHTML = (batch.items || [])
+    .map(buildMusicBrainzLookupResultRowHtml).join('');
+}
+
+async function openMusicBrainzLookupResults(batchId) {
+  const modal = document.getElementById('musicbrainz-lookup-results-modal');
+  if (!modal) return;
+  try {
+    const response = await fetch(`/api/musicbrainz/lookups/batches/${encodeURIComponent(batchId)}`,
+      { headers: { Accept: 'application/json' } });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload?.batch) throw new Error(payload?.detail || 'Lookup results are unavailable.');
+    renderMusicBrainzLookupResults(payload.batch);
+    bindOverlayPointerOrigin(modal);
+    modal.hidden = false;
+    document.body.classList.add('modal-open');
+    modal.querySelector('[data-close-musicbrainz-lookup-results]')?.focus?.();
+  } catch (error) {
+    showToast(error.message, 'error', 2800);
+  }
+}
+
+function closeMusicBrainzLookupResults() {
+  const modal = document.getElementById('musicbrainz-lookup-results-modal');
+  if (!modal || modal.hidden) return false;
+  modal.hidden = true;
+  const otherModalOpen = ['track-modal', 'utility-modal', 'image-lightbox']
+    .some((id) => document.getElementById(id)?.hidden === false);
+  if (!otherModalOpen) document.body.classList.remove('modal-open');
+  return true;
+}
+
+function openProblematicFilesFromMusicBrainzLookup(occurrenceId = '') {
+  closeMusicBrainzLookupResults();
+  state.coverLookup.drawerOpen = false;
+  renderCoverLookupDrawer();
+  if (occurrenceId) {
+    void openMusicBrainzArtistProblem(occurrenceId);
+    return;
+  }
+  setUtilityActiveTab('problematic-files');
+  openUtilityModal({ resetSearch: true, resetSelection: false, forceLoad: true });
+}
+
+function handleMusicBrainzLookupEvent(event) {
+  const target = event.target;
+  if (event.type === 'keydown') {
+    if (event.key === 'Escape' && closeMusicBrainzLookupResults()) {
+      event.preventDefault();
+      return true;
+    }
+    if (event.key !== 'Enter' && event.key !== ' ') return false;
+  } else if (event.type !== 'click') {
+    return false;
+  }
+  const albumLookup = target?.closest?.('[data-musicbrainz-lookup-album]');
+  if (albumLookup && event.type === 'click') {
+    event.preventDefault();
+    void requestMusicBrainzLookup({
+      targetKind: 'album', mode: albumLookup.dataset.musicbrainzLookup,
+      albumKey: albumLookup.dataset.musicbrainzLookupAlbum,
+    });
+    return true;
+  }
+  const dismiss = target?.closest?.('[data-dismiss-musicbrainz-lookup-batch]');
+  if (dismiss && event.type === 'click') {
+    event.preventDefault();
+    event.stopPropagation();
+    void dismissMusicBrainzLookupBatch(dismiss.getAttribute('data-dismiss-musicbrainz-lookup-batch'));
+    return true;
+  }
+  const open = target?.closest?.('[data-open-musicbrainz-lookup-batch]');
+  if (open) {
+    event.preventDefault();
+    void openMusicBrainzLookupResults(open.getAttribute('data-open-musicbrainz-lookup-batch'));
+    return true;
+  }
+  if (event.type !== 'click') return false;
+  const modal = document.getElementById('musicbrainz-lookup-results-modal');
+  if (target?.closest?.('[data-close-musicbrainz-lookup-results]')
+      || (modal && typeof overlayClickStartedOnOverlay === 'function' && overlayClickStartedOnOverlay(modal, event))) {
+    event.preventDefault();
+    closeMusicBrainzLookupResults();
+    return true;
+  }
+  const problem = target?.closest?.('[data-open-musicbrainz-lookup-problem]');
+  if (problem || target?.closest?.('[data-open-problematic-files-from-lookup]')) {
+    event.preventDefault();
+    openProblematicFilesFromMusicBrainzLookup(problem?.getAttribute('data-open-musicbrainz-lookup-problem') || '');
+    return true;
+  }
+  return false;
+}
+
+// END js/runtime/musicbrainz-lookups.js
+
+// BEGIN js/runtime/musicbrainz-corrections.js
+
+// MusicBrainz data corrections and Settings → Edits Queue (Delivery 2, S4).
+// Problematic Files shows an album's "Data Correction Needed" label and
+// its changes. Trivial ones apply to the display automatically ("Applied automatically", Undo); the rest wait
+// for approval. The library's Data Corrections setting decides what Write to files writes: Display only the
+// approved changes alone; Write in tags the automatic ones too.
+const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
+const EDITS_QUEUE_TABS = { 'data-correction': 'Data Correction', 'musicbrainz-lookup': 'MusicBrainz Look Up' };
+const editsQueue = { tab: 'data-correction', section: 'applied', view: 'grouped', kinds: null, pages: {}, writeCount: 0,
+  selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, failed: false,
+  lookupsFailed: false, busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map() };
+
+// Albums listed only for a correction show only under the "Data Correction
+// Needed" filter; true shows them by default.
+const MUSICBRAINZ_CORRECTION_ROWS_SHOWN_BY_DEFAULT = false;
+
+function isMusicBrainzCorrectionProblem(item) {
+  return item?.entity_kind === 'musicbrainz_correction';
+}
+
+function musicBrainzCorrectionRowsWanted(selectedFilters = state.utility.selectedProblemFilters || []) {
+  const normalize = typeof normalizeProblemFilterReason === 'function' ? normalizeProblemFilterReason : (reason) => reason;
+  return MUSICBRAINZ_CORRECTION_ROWS_SHOWN_BY_DEFAULT
+    || selectedFilters.some((reason) => normalize(reason) === normalize(MUSICBRAINZ_DATA_CORRECTION_LABEL));
+}
+
+function isMusicBrainzCorrectionRowShown(item, selectedFilters = state.utility.selectedProblemFilters || []) {
+  return !isMusicBrainzCorrectionProblem(item) || musicBrainzCorrectionRowsWanted(selectedFilters);
+}
+
+// Albums listed only for a correction are not in the Problematic Files response; they come
+// in pages from /api/musicbrainz/corrections/albums once they are wanted, the next page as
+// the list scrolls near its end. They are a list source of their own, so a page, a restarted
+// cursor or a refresh of the paged Problematic Files list neither drops nor waits for them.
+// A reloaded list (a new summary request) reads page 1 again and replaces them when it answers.
+const MUSICBRAINZ_CORRECTION_PAGE_SIZE = 100;
+const MUSICBRAINZ_CORRECTION_PAGE_AHEAD = 20;
+const musicBrainzCorrectionPages = { items: [], nextOffset: 0, loading: null, token: 0, failed: null, shown: null };
+
+function syncMusicBrainzCorrectionRows() {
+  const pages = musicBrainzCorrectionPages;
+  const token = Number(state.utility.problematicSummaryRequestToken || 0);
+  if (pages.token !== token && !pages.loading) {
+    pages.token = token;
+    pages.nextOffset = 0;
+  }
+  if (pages.nextOffset === 0) void loadNextMusicBrainzCorrectionPage();
+}
+
+function loadMoreMusicBrainzCorrectionRows(renderedEnd, count) {
+  if (renderedEnd >= count - MUSICBRAINZ_CORRECTION_PAGE_AHEAD) void loadNextMusicBrainzCorrectionPage();
+}
+
+// The correction-only rows as a list source: an album the list already shows keeps its own
+// row, labelled. The same array is returned while its inputs are unchanged.
+function musicBrainzCorrectionListItems() {
+  const pages = musicBrainzCorrectionPages;
+  if (!pages.items.length) return pages.items;
+  const listed = state.utility.problematicFiles || [];
+  const found = state.utility.problematicServerSearchItems || [];
+  const shown = pages.shown;
+  if (shown && shown.items === pages.items && shown.listed === listed && shown.listedLength === listed.length
+      && shown.found === found && shown.foundLength === found.length) return shown.rows;
+  const keys = new Set([...listed, ...found].map((item) => item?.musicbrainz_correction?.album_key || '').filter(Boolean));
+  const rows = keys.size ? pages.items.filter((row) => !keys.has(row.musicbrainz_correction?.album_key)) : pages.items;
+  pages.shown = { items: pages.items, listed, listedLength: listed.length, found, foundLength: found.length, rows };
+  return rows;
+}
+
+function loadNextMusicBrainzCorrectionPage() {
+  const pages = musicBrainzCorrectionPages;
+  // A page that failed waits for the next reload; the render its failure causes never asks again.
+  if (pages.loading || pages.nextOffset === null || pages.failed === pages.token
+      || !musicBrainzCorrectionRowsWanted() || !(Number(state.utility.musicBrainzCorrectionAlbumCount) > 0)) {
+    return pages.loading || Promise.resolve(false);
+  }
+  const offset = pages.nextOffset;
+  const token = pages.token;
+  pages.loading = fetch(`/api/musicbrainz/corrections/albums?offset=${offset}&limit=${MUSICBRAINZ_CORRECTION_PAGE_SIZE}`,
+    { headers: { Accept: 'application/json' } })
+    .then(async (response) => {
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !Array.isArray(payload.items)) throw new Error('unavailable');
+      pages.failed = null;
+      pages.items = offset === 0 ? payload.items : [...pages.items, ...payload.items];
+      pages.nextOffset = payload.next_offset ?? null;
+      return true;
+    })
+    .catch(() => {
+      pages.failed = token;
+      return false;
+    })
+    .finally(() => {
+      pages.loading = null;
+      if (state.utility.activeTab === 'problematic-files') renderProblematicFiles({ preserveProblematicTree: true });
+    });
+  return pages.loading;
+}
+
+function canReviewMusicBrainzCorrections() {
+  return window.AlbumHavenCapabilities?.allows?.('library.metadata_matches.review') === true;
+}
+
+// The kinds and how they are named.
+const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
+  case: 'Case only', spacing: 'Spacing only', case_spacing: 'Case and spacing', punctuation: 'Punctuation and symbols',
+  accents: 'Accents', small_edit: 'Small edit (2 letters or fewer)', edition_suffix: 'Edition or version suffix',
+  track_title: 'Track title: substantial change', album_title: 'Album title: substantial change',
+  track_artist_renamed: 'Track artist: a different name', track_artist_joined: 'Track artist: featured or joined credit',
+  album_artist_renamed: 'Album artist: a different name', album_artist_joined: 'Album artist: featured or joined credit',
+  leading_the: 'Artist: a leading "The"', placeholder: 'Placeholder filled in', sequence_title: 'Title from the track list',
+  disc_split: 'Disc of a split album', bonus_disc: 'Bonus disc of the edition', original_year: 'Original release year',
+  // One proposal per album, decided from any of its rows.
+  track_order: 'MusicBrainz: track order differs',
+  part_number: 'Part number named',
+  disc_track_number: 'Track number on its disc',
+  whole_album: 'Whole albums to review',
+  unsaved_edit: 'Edit Tags: not saved yet',
+});
+const MUSICBRAINZ_ROW_STATES = Object.freeze({
+  applied: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
+
+// Where an album's proposals came from: MusicBrainz, or Discogs where MusicBrainz has no release.
+function musicBrainzCorrectionSource(rows) {
+  return rows.some((row) => row.source === 'discogs') ? 'Discogs' : 'MusicBrainz';
+}
+
+function describeMusicBrainzCorrection(correction, source = 'MusicBrainz') {
+  const auto = Number(correction.auto_count || 0);
+  const review = Number(correction.review_count || 0);
+  if (correction.review_whole) {
+    return `Many titles differ from ${source}, so nothing was applied automatically: review the whole album in Settings → Edits Queue.`;
+  }
+  return [
+    auto ? `${auto} change${auto === 1 ? ' was' : 's were'} applied automatically ${correction.writes_automatic
+      ? `and wait${auto === 1 ? 's' : ''} to be written to your files (Write in tags).`
+      : '(display only; your files are unchanged).'}` : '',
+    review ? `${review} change${review === 1 ? ' waits' : 's wait'} for your approval in Settings → Edits Queue.` : '',
+  ].filter(Boolean).join(' ');
+}
+
+function buildMusicBrainzCorrectionTableHtml(rows, id = 'musicbrainz-data-correction') {
+  return buildUtilityCompactTable({
+    id,
+    ariaLabel: 'Data correction',
+    columns: 'minmax(140px,.8fr) minmax(160px,1fr) minmax(160px,1fr) minmax(110px,.6fr)',
+    columnsConfig: [
+      { key: 'tag', label: 'Tag' }, { key: 'now', label: 'In your files' }, { key: 'mb', label: musicBrainzCorrectionSource(rows) },
+      { key: 'state', label: 'Status' },
+    ],
+    headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline', selection: 'none',
+    rows: rows.map((row, index) => ({
+      key: `${row.field}-${row.disc_number}-${row.track_number}-${index}`,
+      cells: {
+        tag: escapeHtml(row.label),
+        now: escapeHtml(row.current_value),
+        mb: buildAlertLabelHtml({ severity: 'info', message: row.proposed_value }),
+        state: escapeHtml(MUSICBRAINZ_ROW_STATES[row.state] || ''),
+      },
+    })),
+  });
+}
+
+// The label, what happened, and the rows. Problematic Files has no action of its own: changes
+// apply automatically or wait in Settings → Edits Queue (no "Add to queue").
+function buildMusicBrainzCorrectionHtml(album, { heading = false } = {}) {
+  const correction = album.musicbrainz_correction;
+  const rows = Array.isArray(correction?.corrections) ? correction.corrections : [];
+  if (!rows.length) return '';
+  // An undone change is listed with its row Undone, and counts as neither applied nor waiting.
+  const shown = rows.filter((row) => row.state !== 'undone');
+  const summary = { ...correction, auto_count: shown.filter((row) => row.mode === 'auto').length,
+    review_count: shown.filter((row) => row.mode === 'review').length };
+  return `<div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_DATA_CORRECTION_LABEL })}</div>
+    ${heading ? '<h4 class="utility-detail-section-title">Detected problems</h4>' : ''}
+    <p class="utility-detail-meta">${escapeHtml(describeMusicBrainzCorrection(summary, musicBrainzCorrectionSource(rows)))}</p>
+    <div class="utility-detected-table">${buildMusicBrainzCorrectionTableHtml(rows)}</div>`;
+}
+
+// An album listed only because it needs a correction: the row's facts, then its stored rows,
+// loaded when it is opened.
+function buildMusicBrainzCorrectionProblemDetail(item) {
+  if (item.musicbrainz_correction_failed) {
+    return buildOnPageAlertHtml({ severity: 'error', title: 'Album details unavailable', message: 'Unable to load this data correction.' });
+  }
+  if (!Array.isArray(item.musicbrainz_correction?.corrections)) {
+    return '<div class="utility-empty-state">Loading the data correction…</div>';
+  }
+  const title = String(item.name || 'Unknown Album');
+  return `<div class="utility-detail-header">
+      <div class="utility-detail-cover">${buildUtilityAlbumArtbox(item, { label: `Album cover for ${title}` })}</div>
+      <div class="utility-detail-summary">
+        <h3 class="utility-detail-title">${escapeHtml(title)}</h3>
+        <div class="utility-detail-meta">${escapeHtml(item.album_artist || 'Unknown Artist')}</div>
+        <div class="utility-detail-meta">Year: ${escapeHtml(item.year ?? 'Unknown')}</div>
+      </div>
+    </div>
+    ${buildMusicBrainzCorrectionHtml(item, { heading: true })}`;
+}
+
+async function loadMusicBrainzCorrectionDetail(item) {
+  if (!isMusicBrainzCorrectionProblem(item) || item.musicbrainz_correction_loading) return;
+  item.musicbrainz_correction_loading = true;
+  try {
+    const response = await fetch(`/api/musicbrainz/corrections?album_key=${encodeURIComponent(item.musicbrainz_correction.album_key)}`,
+      { headers: { Accept: 'application/json' } });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload?.correction) throw new Error('unavailable');
+    Object.assign(item, { musicbrainz_correction: { ...item.musicbrainz_correction, ...payload.correction },
+      musicbrainz_correction_failed: false });
+  } catch {
+    item.musicbrainz_correction_failed = true;
+  } finally {
+    item.musicbrainz_correction_loading = false;
+  }
+  if (state.utility.activeTab === 'problematic-files') renderProblematicFiles({ preserveProblematicTree: true });
+}
+
+function formatEditsQueueTime(value) {
+  const date = value ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) return '';
+  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return date.toDateString() === new Date().toDateString()
+    ? `today ${time}` : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+// An Edits Queue entry (E1/E2): the shared wide NavigationTree item (cover, name, one line), which opens it, then
+// the entry's own actions and, below, its changes.
+function buildEditsQueueEntryHtml({ key, title, subtitle, album = null, attributes = {}, openAttributes, actionsHtml = '', bodyHtml = '' }) {
+  const label = `Artwork for ${title}`;
+  // Responses name covers by reference (cover_ref), never by path.
+  const artworkHtml = album?.cover_ref ? buildUtilityAlbumArtbox(album, { label }) : buildAlbumArtboxHtml({ state: 'missing', label });
+  const item = window.NavigationTree.renderItem({ variant: 'wide', action: true, key, label: title, subtitle, artworkHtml,
+    attributes: openAttributes });
+  return `<div class="edits-queue-entry" ${Object.entries(attributes).map(([name, value]) => `${name}="${escapeHtml(value)}"`).join(' ')}>
+    <div class="edits-queue-entry-head">${item}<span class="edits-queue-entry-actions">${actionsHtml}</span></div>
+    ${bodyHtml}
+  </div>`;
+}
+
+// Data Correction: a table per kind under the track table's section headers. Each row
+// names its artist, album and track, the Change cell old → new. Rows are decided one by one, as a selection (hold a
+// row, then click others, as in the track tables), or all at once. An approved row waits, its Approve solid, until
+// Write to files writes it.
+const EDITS_QUEUE_ROW_KEYS = ['album_key', 'field', 'disc_number', 'track_number', 'current_value', 'proposed_value'];
+const editsQueueRowId = (row) => JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) => row[key]));
+const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
+  disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
+  total_discs: 'Disc total', genre: 'Genre' };
+
+function editsQueueListedRows() {
+  return (editsQueue.kinds || []).flatMap((group) => editsQueue.pages[`${editsQueue.section}:${group.kind}`]?.rows || []);
+}
+
+// One shown row per change: the same change on several tracks of an album is one row,
+// "all 12 tracks" when it is every track, else "tracks 1–6" for a run; its decisions decide every track's row.
+function editsQueueTrackRange(numbers) {
+  const runs = [];
+  for (const number of numbers) {
+    const last = runs[runs.length - 1];
+    if (last && number === last[1] + 1) last[1] = number;
+    else runs.push([number, number]);
+  }
+  return runs.map(([from, to]) => (from === to ? `${from}` : `${from}–${to}`)).join(', ');
+}
+
+function editsQueueShownRows(rows) {
+  const shown = [];
+  const groups = new Map();
+  for (const row of rows) {
+    if (!row.track_number) {
+      shown.push({ ...row, members: [row] });
+      continue;
+    }
+    // An album's track order is one change: all its moves are one row.
+    const key = row.kind === 'track_order' ? JSON.stringify([row.album_key, row.kind])
+      : JSON.stringify([row.album_key, row.kind, row.field, row.disc_number, row.current_value, row.proposed_value, row.state, row.save_id]);
+    if (!groups.has(key)) {
+      const group = { ...row, members: [] };
+      groups.set(key, group);
+      shown.push(group);
+    }
+    groups.get(key).members.push(row);
+  }
+  return shown.map((row) => {
+    if (row.members.length === 1 && row.kind !== 'track_order') return { ...row, id: row.members[0].id };
+    const numbers = [...new Set(row.members.map((member) => Number(member.track_number)))].sort((a, b) => a - b);
+    const tracks = Number(row.track_count) === numbers.length ? `all ${numbers.length} tracks` : `tracks ${editsQueueTrackRange(numbers)}`;
+    return { ...row, id: `tracks:${row.members.map((member) => member.id).join('|')}`, tracksLabel: tracks };
+  });
+}
+
+function editsQueueShownListedRows() {
+  return (editsQueue.kinds || []).flatMap((group) => editsQueueShownRows(editsQueue.pages[`${editsQueue.section}:${group.kind}`]?.rows || []));
+}
+
+function editsQueueSelectedRows() {
+  return editsQueueShownListedRows().filter((row) => editsQueue.selected.has(row.id)).flatMap((row) => row.members);
+}
+
+// Every row of the section is listed and approved: Approve all shows solid, and clicking it clears the approvals.
+function editsQueueAllApproved() {
+  const groups = editsQueue.kinds || [];
+  return groups.length > 0 && groups.every((group) => {
+    const page = editsQueue.pages[`${editsQueue.section}:${group.kind}`];
+    return page && page.nextAfter === null && page.rows.length === group.rows
+      && page.rows.every((row) => row.state === 'approved');
+  });
+}
+
+function buildEditsQueueApproveHtml(label, approved, attributes) {
+  return ButtonComponent.renderButton({ label, variant: approved ? 'primary' : 'tonal', size: 'small',
+    disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(), attributes: { ...attributes, 'aria-pressed': String(approved) } });
+}
+
+// The one Approve / Undo pair: all of the section, or the selection with its count and a reset.
+function buildEditsQueueTopActionsHtml() {
+  if (!(editsQueue.kinds || []).length) return '';
+  const picked = editsQueueSelectedRows();
+  const scope = picked.length ? 'selected' : 'all';
+  const approved = picked.length ? picked.every((row) => row.state === 'approved') : editsQueueAllApproved();
+  return `${picked.length ? `<span class="edits-queue-selected-count">${picked.length} selected</span>` : ''}${
+    editsQueue.section === 'review' ? buildEditsQueueApproveHtml(`Approve ${scope}`, approved, { 'data-edits-queue-top-action': 'approve' }) : ''}${
+    ButtonComponent.renderButton({ label: `Undo ${scope}`, size: 'small', disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(),
+      attributes: { 'data-edits-queue-top-action': 'undo' } })}${
+    picked.length ? ButtonComponent.renderActionButton({ ariaLabel: 'Clear selection', title: 'Clear selection', icon: 'close',
+      size: 'small', presentation: 'bare', attributes: { 'data-edits-queue-clear-selection': '1' } }) : ''}`;
+}
+
+function buildEditsQueueRowActionsHtml(row) {
+  if (row.state === 'undone' || row.kind === EDITS_QUEUE_UNSAVED_KIND) return '';
+  const approve = editsQueue.section === 'review' ? buildEditsQueueApproveHtml('Approve', row.state === 'approved',
+    { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id }) : '';
+  return `<span class="edits-queue-row-actions">${approve}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
+    disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(),
+    attributes: { 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id } })}</span>`;
+}
+
+// The release each row comes from, as its service's icon linking to it, with no service name.
+function buildEditsQueueSourceHtml(row) {
+  const links = [
+    row.release_mbid && ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this release',
+      href: `https://musicbrainz.org/release/${row.release_mbid}` }),
+    row.discogs_release_id && ButtonComponent.renderExternalServiceLink({ service: 'discogs', variant: 'icon', subject: 'this release',
+      href: `https://www.discogs.com/release/${row.discogs_release_id}` }),
+  ].filter(Boolean);
+  return links.length ? `<span class="ui-external-link-list">${links.join('')}</span>` : '';
+}
+
+// An album's proposed order: how many tracks move, opening to each move from old to new (collapsed at first).
+function buildEditsQueueOrderHtml(row) {
+  const moved = new Set(row.members.map((member) => `${member.disc_number}:${member.track_number}`)).size;
+  const moves = row.members.map((member) => `<li>${escapeHtml([member.track_number, member.track_title].filter(Boolean).join(' · '))} `
+    + `${escapeHtml(EDITS_QUEUE_FIELDS[member.field] || member.field)} `
+    + `${window.AlertComponent.buildAlertLabelChangeHtml({ from: member.current_value, to: member.proposed_value })}</li>`).join('');
+  return buildCompactDataTableDisclosure({ className: 'edits-queue-order',
+    summaryHtml: `${moved} track${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''}`,
+    contentHtml: `<ul class="edits-queue-order__moves">${moves}</ul>` });
+}
+
+// Phones (Problematic Files' grouped tables): one cell holds the row's lines, the actions beside it.
+const EDITS_QUEUE_TABLE = {
+  columns: 'minmax(96px,.65fr) minmax(120px,.95fr) minmax(104px,.7fr) minmax(84px,.45fr) minmax(300px,2.1fr) 64px 150px',
+  columnsConfig: [{ key: 'artist', label: 'Artist', visibility: 'desktop' }, { key: 'album', label: 'Album', visibility: 'desktop' },
+    { key: 'track', label: 'Track', visibility: 'desktop' }, { key: 'field', label: 'Field', visibility: 'desktop' },
+    { key: 'change', label: 'Change', visibility: 'desktop' }, { key: 'source', label: 'Source', visibility: 'desktop' },
+    { key: 'summary', label: 'Change', visibility: 'mobile' },
+    { key: 'actions', label: '', header: 'absent', action: true }],
+  headers: 'visible', density: 'compact', overflow: 'local', mobile: 'grouped', mobileColumns: 'minmax(0,1fr) auto',
+  frame: 'outline',
+};
+
+function editsQueueTableRow(row) {
+  const change = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
+    : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
+  const selected = editsQueue.selected.has(row.id);
+  const track = row.tracksLabel || (row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ') : '');
+  const field = row.kind === 'track_order' ? 'Track order' : EDITS_QUEUE_FIELDS[row.field] || row.field;
+  const source = buildEditsQueueSourceHtml(row);
+  return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
+    className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
+    cells: { artist: escapeHtml(row.artist_name || ''), album: escapeHtml(row.album_title || ''), track: escapeHtml(track),
+      field: escapeHtml(field), change, source,
+      summary: `<div>${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</div>`
+        + `<div class="edits-queue-row-field">${escapeHtml(field)}</div>${change}${source ? `<div>${source}</div>` : ''}`,
+      actions: buildEditsQueueRowActionsHtml(row) } };
+}
+
+// Long lists mount only the rows near the screen (the shared virtualized list); without it every row is written.
+const editsQueueVirtualList = () => window.ProblematicFilesVirtualList || null;
+
+function buildEditsQueueTableHtml(id, ariaLabel, rows) {
+  return buildCompactDataTable({ ...EDITS_QUEUE_TABLE, id, ariaLabel,
+    rows: editsQueueVirtualList() ? [] : rows.map(editsQueueTableRow) });
+}
+
+// A kind's rows: its table, or while its first page is on its way (or it is collapsed and not yet read) a line.
+function buildEditsQueueKindTableHtml(section, group) {
+  const page = editsQueue.pages[`${section}:${group.kind}`];
+  const body = page ? buildEditsQueueTableHtml(`edits-queue-${section}-${group.kind}`,
+    MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind, editsQueueShownRows(page.rows))
+    : '<div class="utility-empty-state">Loading…</div>';
+  return `<div data-edits-queue-kind-body="${escapeHtml(group.kind)}">${body}</div>`;
+}
+
+// Flat lists every change by album, then track, so a track's changes sit together (a title losing its
+// "feat. …" beside the credit naming them), each still its own row.
+const editsQueueFlatOrder = (row) => [row.artist_name || '', row.album_title || '', row.album_key,
+  Number(row.disc_number || 0), Number(row.members?.[0]?.track_number || row.track_number || 0), row.field];
+
+function compareEditsQueueFlat(left, right) {
+  const a = editsQueueFlatOrder(left), b = editsQueueFlatOrder(right);
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] < b[index]) return -1;
+    if (a[index] > b[index]) return 1;
+  }
+  return 0;
+}
+
+const editsQueueChangeCount = (count) => `${count} change${count === 1 ? '' : 's'}`;
+
+function buildEditsQueueFlatHtml(section) {
+  const rows = editsQueueShownListedRows().sort(compareEditsQueueFlat);
+  return `<div class="utility-detail-meta" data-edits-queue-flat-count>${editsQueueChangeCount(rows.length)}</div>`
+    + buildEditsQueueTableHtml(`edits-queue-${section}-flat`, 'Changes', rows);
+}
+
+function buildEditsQueueCorrectionsHtml() {
+  const settings = editsQueue.settings || {};
+  const nextRun = settings.auto_submit_bulks ? formatEditsQueueTime(settings.next_run_at) : '';
+  const section = editsQueue.section;
+  const groups = editsQueue.kinds || [];
+  const reviewer = canReviewMusicBrainzCorrections();
+  const sections = `<div class="in-page-tabs edits-queue-sections" role="tablist" aria-label="Data Correction">${[
+    ['applied', 'Applied automatically'], ['review', 'Waiting for approval']]
+    .map(([key, label]) => `<button type="button" role="tab" aria-selected="${key === section}" data-edits-queue-section="${key}">${label}</button>`).join('')}</div>`;
+  const autoSubmit = settings.auto_submit_bulks ? `Runs every hour${nextRun ? `. Next run: ${nextRun}` : ''}.`
+    : 'Off: files are written only when you click Write to files.';
+  return `${sections}
+    <div class="utility-detected-actions utility-detected-actions--sticky edits-queue-controls">
+      ${groups.length ? ButtonComponent.renderTextSwitch({ label: 'View', attribute: 'data-edits-queue-view', choice: true, onLabel: 'Grouped',
+    offLabel: 'Flat', onValue: 'grouped', offValue: 'flat', on: editsQueue.view !== 'flat' }) : ''}
+      <span class="edits-queue-top-actions" data-edits-queue-top>${buildEditsQueueTopActionsHtml()}</span>
+      <span title="${escapeHtml(autoSubmit)}">${buildGallerySwitchHtml({ id: 'edits-queue-auto-submit',
+    label: 'Auto submit bulks', inline: true, checked: settings.auto_submit_bulks === true, disabled: editsQueue.busy || !reviewer })}</span>
+      ${buildEditsQueueWriteButtonHtml(reviewer)}
+    </div>
+    ${groups.length ? `<div class="edits-queue-tables">${editsQueue.view === 'flat' ? buildEditsQueueFlatHtml(section) : buildAlbumTrackSectionsHtml(groups.map((group) => ({
+    title: MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind,
+    count: `${group.albums} album${group.albums === 1 ? '' : 's'}, ${editsQueueChangeCount(group.rows)}`,
+    open: editsQueueKindOpen(group.kind),
+    bodyHtml: buildEditsQueueKindTableHtml(section, group), attributes: { 'data-edits-queue-kind-group': group.kind } })))}</div>`
+    : `<div class="utility-empty-state">${section === 'applied' ? 'Nothing has been applied automatically.' : 'Nothing is waiting for approval.'}</div>`}`;
+}
+
+function buildEditsQueueLookupsHtml() {
+  const items = editsQueue.lookups || [];
+  const startsAt = formatEditsQueueTime(editsQueue.queueStartsAt);
+  const intro = editsQueue.queueAvailable === false
+    ? 'MusicBrainz look ups are not running, so none can be queued.'
+    : items.length
+      ? 'Queued look ups start together an hour after the oldest was added. When you run Library → MusicBrainz sync, they go first.'
+      : 'No MusicBrainz look ups are waiting. Queue one from an album’s menu or from Problematic Files.';
+  return `<p class="utility-detail-meta">${escapeHtml(intro)}</p>
+    <div class="navigation-tree edits-queue-list">${items.map((item) => {
+    const album = item.target_kind === 'album';
+    const facts = album ? ['Release', item.artist_name, item.year] : ['Artist'];
+    const when = [`queued ${formatEditsQueueTime(item.requested_at)}`, startsAt ? `starts by itself at ${startsAt}` : '']
+      .filter(Boolean).join(', ');
+    const cover = album && typeof getIndexedAlbum === 'function' ? getIndexedAlbum(item.album_key) : null;
+    const title = (album ? item.album_title : item.artist_name) || 'Unknown';
+    const entry = { 'data-edits-queue-lookup': String(item.request_id) };
+    return buildEditsQueueEntryHtml({
+      key: String(item.request_id), title, album: cover, subtitle: `${facts.filter(Boolean).join(' · ')} — ${when}`,
+      attributes: entry, openAttributes: { ...entry, 'data-open-edits-queue-lookup': '1' },
+      actionsHtml: `${ButtonComponent.renderActionButton({ ariaLabel: `Open ${title}`, title: 'Open', icon: 'external',
+        presentation: 'bare', attributes: { ...entry, 'data-open-edits-queue-lookup': '1' } })}
+        ${ButtonComponent.renderActionButton({ ariaLabel: `Remove ${title} from the queue`, title: 'Remove from queue',
+        icon: 'delete', semantic: 'destructive', disabled: editsQueue.busy,
+        attributes: { ...entry, 'data-remove-edits-queue-lookup': '1' } })}`,
+    });
+  }).join('')}</div>`;
+}
+
+function buildEditsQueueHtml() {
+  const tabs = `<div class="in-page-tabs" role="tablist" aria-label="Edits Queue">${Object.entries(EDITS_QUEUE_TABS)
+    .map(([key, label]) => `<button type="button" role="tab" aria-selected="${key === editsQueue.tab}" data-edits-queue-tab="${key}">${escapeHtml(label)}</button>`)
+    .join('')}</div>`;
+  // Each tab stands alone: MusicBrainz look ups need the enrichment service, data corrections do not.
+  const corrections = editsQueue.tab === 'data-correction';
+  let body;
+  if (corrections ? editsQueue.failed : editsQueue.lookupsFailed) {
+    body = buildOnPageAlertHtml({ severity: 'error', title: 'Edits Queue unavailable', message: 'Unable to load the Edits Queue. Try again shortly.' });
+    // The device's unsaved Edit Tags saves need no server: Waiting for approval still lists them.
+    if (corrections && editsQueue.kinds?.length) body += buildEditsQueueCorrectionsHtml();
+  } else if (!(corrections ? editsQueue.kinds : editsQueue.lookups)) {
+    body = '<div class="utility-empty-state">Loading the Edits Queue…</div>';
+  } else {
+    body = corrections ? buildEditsQueueCorrectionsHtml() : buildEditsQueueLookupsHtml();
+  }
+  return `<div class="edits-queue">${tabs}<div class="edits-queue-body">${body}</div></div>`;
+}
+
+function disposeEditsQueueLists() {
+  editsQueue.lists.forEach((list) => list.dispose());
+  editsQueue.lists.clear();
+}
+
+function renderUtilityEditsQueue() {
+  const els = getUtilityModalElements();
+  if (!els.overlay || !els.detail) return;
+  if (els.sidebarLabel) els.sidebarLabel.textContent = 'Edits Queue';
+  if (els.list) els.list.innerHTML = '';
+  editsQueue.selection?.destroy();
+  editsQueue.selection = null;
+  disposeEditsQueueLists();
+  els.detail.innerHTML = buildEditsQueueHtml();
+  const tables = els.detail.querySelector?.('.edits-queue-tables');
+  if (!tables) return;
+  installEditsQueueSelection(tables);
+  if (typeof syncAlbumTrackTableSections === 'function') syncAlbumTrackTableSections(tables);
+  tables.querySelectorAll?.('[data-edits-queue-kind-group]').forEach((section) => {
+    section.addEventListener('toggle', () => toggleEditsQueueKind(section.getAttribute('data-edits-queue-kind-group'), section.open));
+  });
+  if (editsQueue.view === 'flat') mountEditsQueueList('flat');
+  else (editsQueue.kinds || []).forEach((group) => mountEditsQueueList(group.kind));
+}
+
+// A collapsed kind's rows are measured and mounted when it opens.
+const editsQueueKindOpen = (kind) => !editsQueue.collapsed.has(`${editsQueue.section}:${kind}`);
+
+// A kind's (or the flat view's) rows in the shared virtualized list: its rows near the screen are mounted, and
+// the end of its rows near the screen reads its next page (the flat view: every kind's with more).
+function mountEditsQueueList(key) {
+  const api = editsQueueVirtualList();
+  const page = key === 'flat' ? null : editsQueue.pages[`${editsQueue.section}:${key}`];
+  const table = getUtilityModalElements().detail?.querySelector?.(
+    `#${key === 'flat' ? `edits-queue-${editsQueue.section}-flat` : `edits-queue-${editsQueue.section}-${key}`}`);
+  const body = table?.querySelector?.('.compact-data-table-body');
+  if (!api || !body || editsQueue.lists.has(key) || (key !== 'flat' && (!page || !editsQueueKindOpen(key)))) return;
+  const tableId = table.id;
+  const items = editsQueueListRows(key);
+  const renderRow = (row) => buildCompactDataTableRowsHtml({ ...EDITS_QUEUE_TABLE, id: tableId, rows: [editsQueueTableRow(row)] });
+  // The list's stride is its first row's height in this layout, so its spacers hold the unmounted rows' place.
+  body.insertAdjacentHTML('beforeend', items.length ? renderRow(items[0]) : '');
+  const rowStride = body.lastElementChild?.getBoundingClientRect().height || undefined;
+  body.lastElementChild?.remove();
+  const list = api.create({
+    list: body,
+    rowStride,
+    renderRow,
+    onRangeRendered: () => editsQueue.selection?.refreshRows(),
+    onNearEnd: () => {
+      // A list still below the screen reads on once it scrolls into view.
+      if (body.getBoundingClientRect().top > window.innerHeight) return;
+      const kinds = key === 'flat' ? (editsQueue.kinds || []).map((group) => group.kind) : [key];
+      kinds.forEach((kind) => { void loadEditsQueueKindPage(kind, { more: true }); });
+    },
+  });
+  editsQueue.lists.set(key, list);
+  list.render(items, '');
+}
+
+function editsQueueListRows(key) {
+  const rows = key === 'flat' ? editsQueueShownListedRows().sort(compareEditsQueueFlat)
+    : editsQueueShownRows(editsQueue.pages[`${editsQueue.section}:${key}`]?.rows || []);
+  return rows.map((row) => ({ ...row, key: row.id }));
+}
+
+// A page arrived: only its kind's rows change (in the flat view, the one list and its count).
+function renderEditsQueueKind(kind) {
+  if (state.utility.activeTab !== 'edits-queue') return;
+  const detail = getUtilityModalElements().detail;
+  const key = editsQueue.view === 'flat' ? 'flat' : kind;
+  const list = editsQueue.lists.get(key);
+  if (list) {
+    list.render(editsQueueListRows(key), '');
+    const count = key === 'flat' ? detail?.querySelector?.('[data-edits-queue-flat-count]') : null;
+    if (count) count.textContent = editsQueueChangeCount(editsQueueShownListedRows().length);
+    return;
+  }
+  const group = (editsQueue.kinds || []).find((entry) => entry.kind === kind);
+  const slot = key === 'flat' || !group || !editsQueueVirtualList() ? null
+    : detail?.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(kind)}"]`);
+  if (!slot) {
+    renderUtilityEditsQueue();
+    return;
+  }
+  slot.outerHTML = buildEditsQueueKindTableHtml(editsQueue.section, group);
+  mountEditsQueueList(kind);
+  editsQueue.selection?.refreshRows();
+}
+
+// Opening a collapsed kind mounts its rows, reading its first page once; collapsing one leaves it out of the next
+// first read.
+function toggleEditsQueueKind(kind, open) {
+  const key = `${editsQueue.section}:${kind}`;
+  if (!open) {
+    editsQueue.collapsed.add(key);
+    return null;
+  }
+  editsQueue.collapsed.delete(key);
+  mountEditsQueueList(kind);
+  return loadEditsQueueKindPage(kind);
+}
+
+// The track tables' selection over every kind's rows; a selection change relabels the top pair in place.
+function installEditsQueueSelection(root) {
+  if (!root || typeof TrackSelectionController !== 'function') return;
+  const listed = new Set(editsQueueListedRows().map((row) => row.id));
+  editsQueue.selected = new Set([...editsQueue.selected].filter((id) => listed.has(id)));
+  const selection = new TrackSelectionController(root, { rowKey: 'editsQueueRow', onChange: (ids) => {
+    if (editsQueue.selection !== selection) return;
+    editsQueue.selected = new Set(ids);
+    const top = getUtilityModalElements().detail?.querySelector?.('[data-edits-queue-top]');
+    if (top) top.innerHTML = buildEditsQueueTopActionsHtml();
+  } });
+  selection.sync([...editsQueue.selected]);
+  editsQueue.selection = selection;
+}
+
+const readEditsQueueJson = (url) => fetch(url, { headers: { Accept: 'application/json' } }).then(async (response) => {
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload?.detail || 'Unavailable');
+  return payload;
+});
+
+// The section's address: its collapsed kinds' first pages wait until they are opened.
+function editsQueueSectionUrl(collapsedKinds) {
+  const collapsed = collapsedKinds.length ? `&collapsed=${encodeURIComponent(collapsedKinds.join(','))}` : '';
+  return `/api/musicbrainz/corrections/edits?section=${editsQueue.section}${collapsed}`;
+}
+
+// The open tab in one read: Data Correction its counts with each open kind's first page, Look Up its list.
+async function loadUtilityEditsQueue(force = false) {
+  if (editsQueue.loading) return editsQueue.loading;
+  watchEditsQueueUnsavedSaves();
+  const corrections = editsQueue.tab === 'data-correction';
+  if (!force && !(corrections ? editsQueue.failed : editsQueue.lookupsFailed) && (corrections ? editsQueue.kinds : editsQueue.lookups)) {
+    if (corrections) applyEditsQueueUnsavedKind();
+    renderUtilityEditsQueue();
+    return null;
+  }
+  renderUtilityEditsQueue();
+  const collapsed = [...editsQueue.collapsed].filter((key) => key.startsWith(`${editsQueue.section}:`))
+    .map((key) => key.slice(editsQueue.section.length + 1)).filter((kind) => kind !== EDITS_QUEUE_UNSAVED_KIND);
+  editsQueue.loading = (corrections ? readEditsQueueJson(editsQueueSectionUrl(collapsed)) : readEditsQueueJson('/api/musicbrainz/lookups'))
+    .then((payload) => {
+      if (corrections) {
+        editsQueue.failed = false;
+        applyEditsQueueCounts(payload);
+      } else {
+        editsQueue.lookupsFailed = false;
+        editsQueue.lookups = Array.isArray(payload.queued) ? payload.queued : [];
+        editsQueue.queueStartsAt = payload.queue_starts_at || null;
+        editsQueue.queueAvailable = payload.queue_available !== false;
+      }
+    })
+    .catch(() => {
+      if (corrections) {
+        // Nothing stored is shown without its read; only the device's own unsaved saves.
+        Object.assign(editsQueue, { failed: true, kinds: [], pages: {}, writeCount: 0 });
+        applyEditsQueueUnsavedKind();
+      } else editsQueue.lookupsFailed = true;
+    })
+    .finally(() => {
+      editsQueue.loading = null;
+      if (state.utility.activeTab === 'edits-queue') renderUtilityEditsQueue();
+    });
+  return editsQueue.loading;
+}
+
+function applyEditsQueueCounts(payload) {
+  editsQueue.kinds = Array.isArray(payload.kinds) ? payload.kinds : [];
+  editsQueue.writeCount = Number(payload.write_count || 0);
+  editsQueue.settings = payload.settings || {};
+  editsQueue.pages = {};
+  Object.entries(payload.pages || {}).forEach(([kind, page]) => {
+    editsQueue.pages[`${editsQueue.section}:${kind}`] = { rows: editsQueuePageRows(page), nextAfter: page.next_after ?? null };
+  });
+  applyEditsQueueUnsavedKind();
+  applyEditsQueueWriteState(payload);
+}
+
+// A page's albums' rows, each with its album's context and its own id.
+function editsQueuePageRows(page) {
+  return (page.albums || []).flatMap((album) => (album.rows || []).map((row) => {
+    const listed = { ...row, album_key: album.album_key, album_title: album.album_title, artist_name: album.artist_name,
+      source: album.source, release_mbid: album.release_mbid, discogs_release_id: album.discogs_release_id,
+      track_count: album.track_count };
+    return { ...listed, id: editsQueueRowId(listed) };
+  }));
+}
+
+// Edit Tags saves the server never took (pending-tag-edits.js) are data corrections not yet written: listed under
+// Waiting for approval as approved rows of their own kind, with no decision of their own. Write to files sends them
+// again. Their file paths stay on the device: each row names its track by place and title.
+const EDITS_QUEUE_UNSAVED_KIND = 'unsaved_edit';
+const editsQueueUnsavedSaves = () => window.AlbumHavenPendingTagEdits?.unsaved?.() || [];
+
+function editsQueueUnsavedRows(saves) {
+  return saves.flatMap((save) => {
+    const album = save.album || {};
+    const tracks = Array.isArray(album.tracks) ? album.tracks : [];
+    return Object.entries(save.updates || {}).flatMap(([path, fields]) => {
+      const track = tracks.find((item) => item?.path === path) || {};
+      // The values the tag editor started from (utility-loaders-and-cover-lookup.js).
+      const before = typeof getTrackTagInitialValues === 'function' ? getTrackTagInitialValues(track, album) : track;
+      return Object.entries(fields || {}).map(([field, value]) => {
+        const row = { kind: EDITS_QUEUE_UNSAVED_KIND, save_id: save.id, state: 'approved', album_key: String(album.key || ''),
+          album_title: String(album.name || ''), artist_name: String(album.album_artist || ''), track_count: tracks.length,
+          field, disc_number: Number(track.disc_number || 0), track_number: Number(track.track_number || 0),
+          track_title: String(track.title || ''), current_value: String(before[field] ?? ''),
+          proposed_value: String(value ?? '') };
+        return { ...row, id: `unsaved:${save.id}:${editsQueueRowId(row)}` };
+      });
+    });
+  });
+}
+
+// Waiting for approval lists the unsaved saves first, as one kind read on the device; no section reads them.
+function applyEditsQueueUnsavedKind() {
+  const key = `review:${EDITS_QUEUE_UNSAVED_KIND}`;
+  delete editsQueue.pages[key];
+  editsQueue.kinds = (editsQueue.kinds || []).filter((group) => group.kind !== EDITS_QUEUE_UNSAVED_KIND);
+  const rows = editsQueue.section === 'review' ? editsQueueUnsavedRows(editsQueueUnsavedSaves()) : [];
+  if (!rows.length) return;
+  editsQueue.pages[key] = { rows, nextAfter: null };
+  editsQueue.kinds.unshift({ kind: EDITS_QUEUE_UNSAVED_KIND, albums: new Set(rows.map((row) => row.album_key)).size, rows: rows.length });
+}
+
+// A save that settles or is kept again while Waiting for approval is shown updates its rows in place.
+function watchEditsQueueUnsavedSaves() {
+  if (editsQueue.unsavedWatch) return;
+  editsQueue.unsavedWatch = window.AlbumHavenPendingTagEdits?.subscribe?.(() => {
+    if (state.utility.activeTab !== 'edits-queue' || editsQueue.tab !== 'data-correction'
+      || editsQueue.section !== 'review' || !editsQueue.kinds) return;
+    applyEditsQueueUnsavedKind();
+    renderUtilityEditsQueue();
+  }) || null;
+}
+
+// Write to files: the applied and approved rows, or the selected ones, are written one album at
+// a time in the background. While a run goes the button counts it ("Writing… n of N") and its notification card
+// shows it; a toast says when it ends. With writing turned off on the server the button stays, disabled, saying so.
+const EDITS_QUEUE_WRITE_POLL_MS = 2000;
+const editsQueueWrite = { enabled: false, run: null, timer: null };
+
+function applyEditsQueueWriteState(payload) {
+  if (typeof payload?.writes_enabled === 'boolean') editsQueueWrite.enabled = payload.writes_enabled;
+  if (payload && 'write_run' in payload) setEditsQueueWriteRun(payload.write_run);
+}
+
+function getMusicBrainzWriteRuns() {
+  return editsQueueWrite.run ? [editsQueueWrite.run] : [];
+}
+
+function setEditsQueueWriteRun(run) {
+  if (run?.running) scheduleEditsQueueWritePoll();
+  if (JSON.stringify(run || null) === JSON.stringify(editsQueueWrite.run)) return;
+  const wasRunning = editsQueueWrite.run?.running === true;
+  editsQueueWrite.run = run || null;
+  if (wasRunning && editsQueueWrite.run && !editsQueueWrite.run.running) {
+    const { written, rows, failed } = editsQueueWrite.run;
+    showToast(failed ? `Wrote ${written} of ${rows} changes to files. ${failed} album${failed === 1 ? '' : 's'} could not be written.`
+      : `Wrote ${written} change${written === 1 ? '' : 's'} to files.`, failed ? 'warning' : 'success', 4000);
+    if (state.utility.activeTab === 'edits-queue') void loadUtilityEditsQueue(true);
+  }
+  if (typeof renderCoverLookupDrawer === 'function') renderCoverLookupDrawer();
+}
+
+function scheduleEditsQueueWritePoll() {
+  if (editsQueueWrite.timer) return;
+  editsQueueWrite.timer = setTimeout(pollEditsQueueWriteRun, EDITS_QUEUE_WRITE_POLL_MS);
+}
+
+async function pollEditsQueueWriteRun() {
+  editsQueueWrite.timer = null;
+  try {
+    const response = await fetch('/api/musicbrainz/corrections/write', { headers: { Accept: 'application/json' } });
+    if (response.ok) applyEditsQueueWriteState(await response.json());
+    else scheduleEditsQueueWritePoll();
+  } catch {
+    scheduleEditsQueueWritePoll();
+  }
+  // Only the button repaints while it writes; the listed rows stay as they are.
+  const slot = getUtilityModalElements().detail?.querySelector?.('[data-edits-queue-write-slot]');
+  if (slot && state.utility.activeTab === 'edits-queue') slot.outerHTML = buildEditsQueueWriteButtonHtml(canReviewMusicBrainzCorrections());
+}
+
+function buildEditsQueueWriteButtonHtml(reviewer) {
+  const run = editsQueueWrite.run;
+  const writing = run?.running === true;
+  // Unsaved Edit Tags saves go again through Edit Tags, which this server's MusicBrainz writing does not gate.
+  const unsaved = editsQueueUnsavedRows(editsQueueUnsavedSaves()).length;
+  const count = editsQueue.writeCount + unsaved;
+  const label = writing ? `Writing… ${run.written} of ${run.rows}` : `Write to files (${count})`;
+  const reason = !editsQueueWrite.enabled && !unsaved ? 'Writing to files is turned off on this server.'
+    : writing ? 'Files are being written.' : !count ? 'Nothing is waiting to be written.' : '';
+  const button = ButtonComponent.renderButton({ label, variant: 'primary',
+    disabled: Boolean(reason) || editsQueue.busy || !reviewer, attributes: { 'data-edits-queue-write': '1' } });
+  return `<span data-edits-queue-write-slot${reason ? ` title="${escapeHtml(reason)}"` : ''}>${button}</span>`;
+}
+
+// The selected rows that Write to files writes (applied or approved), else every one.
+async function startEditsQueueWrite() {
+  const chosen = editsQueueSelectedRows();
+  // The unsaved Edit Tags saves go again through their own path (picked ones, else all), before the stored rows.
+  const unsaved = chosen.length ? chosen.filter((row) => row.kind === EDITS_QUEUE_UNSAVED_KIND)
+    : editsQueueUnsavedRows(editsQueueUnsavedSaves());
+  const saveIds = [...new Set(unsaved.map((row) => row.save_id))];
+  if (saveIds.length) window.AlbumHavenPendingTagEdits?.resend?.(saveIds);
+  const stored = chosen.filter((row) => row.kind !== EDITS_QUEUE_UNSAVED_KIND);
+  if (saveIds.length && (!editsQueueWrite.enabled || (chosen.length ? !stored.length : !editsQueue.writeCount))) {
+    renderUtilityEditsQueue();
+    return;
+  }
+  const picked = stored.filter((row) => row.state === 'applied' || row.state === 'approved');
+  if (picked.length > EDITS_QUEUE_PICK_LIMIT) {
+    showToast(`Select at most ${EDITS_QUEUE_PICK_LIMIT} changes to write, or clear the selection to write them all.`, 'warning', 3200);
+    return;
+  }
+  const body = stored.length
+    ? { rows: picked.map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]]))) }
+    : { all: true };
+  if (body.rows && !body.rows.length) {
+    showToast('The selected changes wait for approval: approve them first.', 'warning', 3200);
+    return;
+  }
+  const payload = await sendEditsQueueChange('/api/musicbrainz/corrections/write', { method: 'POST', body: JSON.stringify(body) },
+    'Writing to files could not start.');
+  if (payload?.run) setEditsQueueWriteRun(payload.run);
+  renderUtilityEditsQueue();
+}
+
+// The run's notification card: the shared card, dismissed once the run ends.
+function buildMusicBrainzWriteCardHtml(run) {
+  const running = run.running === true;
+  const stateClass = running ? 'is-running' : run.failed ? 'is-failed' : 'is-completed';
+  const byline = running ? `${run.written} of ${run.rows} changes`
+    : `${run.written} of ${run.rows} changes written${run.failed ? `, ${run.failed} album${run.failed === 1 ? '' : 's'} not written` : ''}`;
+  const elapsed = formatCoverLookupTaskElapsedLabel({
+    status: running ? 'running' : 'completed', created_at: run.started_at, finished_at: run.finished_at,
+  });
+  return buildNotificationTaskCardHtml({
+    kind: 'musicbrainz_write', stateClass,
+    openAttributes: 'data-open-musicbrainz-write-run="1"', openLabel: `Open the Edits Queue: ${byline}`,
+    coverHtml: '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>',
+    byline, statusLabel: running ? 'Writing' : 'Written',
+    elapsedHtml: elapsed ? `<span class="cover-lookup-task-elapsed ${running ? 'is-active' : stateClass}">${escapeHtml(elapsed)}</span>` : '',
+    actionsHtml: running ? '' : ButtonComponent.renderActionButton({
+      icon: 'delete', semantic: 'destructive', ariaLabel: 'Delete notification', title: 'Delete notification',
+      className: 'cover-lookup-task-clear', attributes: { 'data-dismiss-musicbrainz-write-run': String(run.id) },
+    }),
+    progress: running ? Math.round((run.written / Math.max(1, run.rows)) * 100) : 100,
+  });
+}
+
+// The write run's card in the notification drawer: its delete button, and opening it shows the Edits Queue.
+function handleMusicBrainzWriteCardEvent(event) {
+  const target = event.target;
+  const dismiss = target?.closest?.('[data-dismiss-musicbrainz-write-run]');
+  if (dismiss && event.type === 'click') {
+    event.preventDefault();
+    event.stopPropagation();
+    void dismissMusicBrainzWriteRun(dismiss.getAttribute('data-dismiss-musicbrainz-write-run'));
+    return true;
+  }
+  const open = target?.closest?.('[data-open-musicbrainz-write-run]');
+  if (!open || (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ')) return false;
+  if (event.type !== 'click' && event.type !== 'keydown') return false;
+  event.preventDefault();
+  state.coverLookup.drawerOpen = false;
+  renderCoverLookupDrawer();
+  setUtilityActiveTab('edits-queue');
+  openUtilityModal({ resetSearch: true, resetSelection: false, forceLoad: true });
+  return true;
+}
+
+async function dismissMusicBrainzWriteRun(runId) {
+  const previous = editsQueueWrite.run;
+  editsQueueWrite.run = null;
+  renderCoverLookupDrawer({ preserveInteraction: false });
+  try {
+    const response = await fetch(`/api/musicbrainz/corrections/write/${encodeURIComponent(runId)}/dismiss`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: '{}',
+    });
+    if (!response.ok) throw new Error('Failed to delete notification.');
+  } catch (error) {
+    editsQueueWrite.run = previous;
+    renderCoverLookupDrawer({ preserveInteraction: false });
+    showToast(error.message, 'error', 2800);
+  }
+}
+
+// The matcher's notification: albums with a change waiting for approval, brought to a reviewer by the drawer's
+// lookups read. Opening it shows Problematic Files filtered to Data Correction Needed; delete dismisses it until a
+// refresh finds a new change waiting.
+const matcherNotice = { notice: null };
+
+function applyMatcherNotice(notice) {
+  const next = notice && Number(notice.albums) > 0 && canReviewMusicBrainzCorrections() ? notice : null;
+  if (JSON.stringify(next) === JSON.stringify(matcherNotice.notice)) return;
+  matcherNotice.notice = next;
+  if (typeof renderCoverLookupDrawer === 'function') renderCoverLookupDrawer();
+}
+
+function getMusicBrainzMatcherNotices() {
+  return matcherNotice.notice ? [matcherNotice.notice] : [];
+}
+
+function formatMatcherNoticeAge(raisedAt, nowMs = Date.now()) {
+  const minutes = Math.floor(Math.max(0, nowMs - Date.parse(raisedAt)) / 60000);
+  if (!Number.isFinite(minutes)) return '';
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  return minutes < 1440 ? `${Math.floor(minutes / 60)} h ago` : `${Math.floor(minutes / 1440)} d ago`;
+}
+
+function buildMusicBrainzMatcherNoticeCardHtml(notice) {
+  const albums = Number(notice.albums) || 0;
+  const age = formatMatcherNoticeAge(notice.raised_at);
+  return buildNotificationTaskCardHtml({
+    kind: 'matcher_tags', stateClass: 'is-completed',
+    openAttributes: 'data-open-musicbrainz-matcher-notice="1"',
+    openLabel: `Open Problematic Files: ${MUSICBRAINZ_DATA_CORRECTION_LABEL}`,
+    coverHtml: '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>',
+    byline: `${albums} album${albums === 1 ? ' differs' : 's differ'} from MusicBrainz`,
+    statusLabel: MUSICBRAINZ_DATA_CORRECTION_LABEL,
+    elapsedHtml: age ? `<span class="cover-lookup-task-elapsed is-completed">${escapeHtml(age)}</span>` : '',
+    actionsHtml: ButtonComponent.renderActionButton({
+      icon: 'delete', semantic: 'destructive', ariaLabel: 'Delete notification', title: 'Delete notification',
+      className: 'cover-lookup-task-clear', attributes: { 'data-dismiss-musicbrainz-matcher-notice': '1' },
+    }),
+    progress: 100,
+  });
+}
+
+function handleMusicBrainzMatcherNoticeEvent(event) {
+  const target = event.target;
+  if (target?.closest?.('[data-dismiss-musicbrainz-matcher-notice]') && event.type === 'click') {
+    event.preventDefault();
+    event.stopPropagation();
+    void dismissMusicBrainzMatcherNotice();
+    return true;
+  }
+  if (!target?.closest?.('[data-open-musicbrainz-matcher-notice]')) return false;
+  if (event.type !== 'click' && !(event.type === 'keydown' && (event.key === 'Enter' || event.key === ' '))) return false;
+  event.preventDefault();
+  state.coverLookup.drawerOpen = false;
+  renderCoverLookupDrawer();
+  setUtilityActiveTab('problematic-files');
+  openUtilityModal({ resetSearch: true, resetSelection: true, forceLoad: true });
+  // After the reset, before the load it schedules: the albums waiting for approval alone.
+  state.utility.selectedProblemFilters = [normalizeProblemFilterReason(MUSICBRAINZ_DATA_CORRECTION_LABEL)];
+  return true;
+}
+
+async function dismissMusicBrainzMatcherNotice() {
+  const previous = matcherNotice.notice;
+  matcherNotice.notice = null;
+  renderCoverLookupDrawer({ preserveInteraction: false });
+  try {
+    const response = await fetch('/api/musicbrainz/corrections/notice/dismiss', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: '{}',
+    });
+    if (!response.ok) throw new Error('Failed to delete notification.');
+  } catch (error) {
+    matcherNotice.notice = previous;
+    renderCoverLookupDrawer({ preserveInteraction: false });
+    showToast(error.message, 'error', 2800);
+  }
+}
+
+const EDITS_QUEUE_PAGE_SIZE = 50;
+
+function loadEditsQueueKindPage(kind, { more = false } = {}) {
+  const key = `${editsQueue.section}:${kind}`;
+  const previous = editsQueue.pages[key] || null;
+  // One read at a time per kind; a kind with no page left (or, opening, one already here) asks nothing.
+  if (editsQueue.pageReads.has(key)) return editsQueue.pageReads.get(key);
+  if (more ? !previous || previous.nextAfter === null : previous) return Promise.resolve();
+  const after = more ? `&after=${encodeURIComponent(previous.nextAfter)}` : '';
+  const read = readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${editsQueue.section}${after}&limit=${EDITS_QUEUE_PAGE_SIZE}`)
+    .then((payload) => {
+      // A reload while it was on its way replaced the kind's rows: this page no longer follows them.
+      if ((editsQueue.pages[key] || null) !== previous) return;
+      editsQueue.pages[key] = { rows: [...(previous?.rows || []), ...editsQueuePageRows(payload)], nextAfter: payload.next_after ?? null };
+      renderEditsQueueKind(kind);
+    }, (error) => showToast(error?.message || 'Unable to load these changes.', 'error', 3200))
+    .finally(() => editsQueue.pageReads.delete(key));
+  editsQueue.pageReads.set(key, read);
+  return read;
+}
+
+async function sendEditsQueueChange(url, options, failure) {
+  editsQueue.busy = true;
+  renderUtilityEditsQueue();
+  try {
+    const response = await fetch(url, { ...options, headers: { 'Content-Type': 'application/json', Accept: 'application/json' } });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload?.detail || failure);
+    return payload;
+  } catch (error) {
+    showToast(error?.message || failure, 'error', 3200);
+    return null;
+  } finally {
+    editsQueue.busy = false;
+  }
+}
+
+async function setEditsQueueAutoSubmit(on) {
+  const payload = await sendEditsQueueChange('/api/musicbrainz/corrections/settings',
+    { method: 'PUT', body: JSON.stringify({ auto_submit_bulks: on }) }, 'Auto submit bulks could not be saved.');
+  if (payload?.settings) editsQueue.settings = payload.settings;
+  renderUtilityEditsQueue();
+}
+
+// Approve (or, on a solid Approve, clear the approval) or undo rows: the given ones, or with none all of the
+// section. Remembered. A decision on given rows updates them in place and rereads only the counts; all of a
+// section reloads it.
+// The route takes at most EDITS_QUEUE_PICK_LIMIT rows a request; a larger selection goes in turns.
+const EDITS_QUEUE_PICK_LIMIT = 500;
+
+// A row of an album's track order stands for the whole order: its listed rows go and update together.
+function editsQueueWithWholeOrders(rows) {
+  const orders = new Set(rows.filter((row) => row.kind === 'track_order').map((row) => row.album_key));
+  if (!orders.size) return rows;
+  const ids = new Set(rows.map((row) => row.id));
+  return [...rows, ...editsQueueListedRows().filter((row) => row.kind === 'track_order'
+    && orders.has(row.album_key) && !ids.has(row.id))];
+}
+
+async function decideEditsQueueRows(action, picked = null) {
+  const rows = picked && editsQueueWithWholeOrders(picked);
+  const bodies = [];
+  for (let start = 0; rows && start < rows.length; start += EDITS_QUEUE_PICK_LIMIT) {
+    bodies.push({ rows: rows.slice(start, start + EDITS_QUEUE_PICK_LIMIT)
+      .map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]]))) });
+  }
+  let sent = 0;
+  for (const body of rows ? bodies : [{ all: true }]) {
+    if (!await sendEditsQueueChange(`/api/musicbrainz/corrections/rows/${action}`, { method: 'POST',
+      body: JSON.stringify({ section: editsQueue.section, ...body }) }, 'The change could not be saved.')) {
+      // Turns already sent are saved: show what is stored.
+      if (sent) await loadUtilityEditsQueue(true);
+      else renderUtilityEditsQueue();
+      return;
+    }
+    sent += 1;
+  }
+  editsQueue.selected = new Set();
+  if (!rows) {
+    await loadUtilityEditsQueue(true);
+    return;
+  }
+  const ids = new Set(rows.map((row) => row.id));
+  const next = { approve: 'approved', unapprove: 'pending', undo: 'undone' }[action];
+  Object.values(editsQueue.pages).forEach((page) => {
+    page.rows = page.rows.flatMap((row) => {
+      if (!ids.has(row.id)) return [row];
+      // An undone waiting row leaves the queue; an undone automatic one stays in its history.
+      return next === 'undone' && editsQueue.section === 'review' ? [] : [{ ...row, state: next }];
+    });
+  });
+  try {
+    // Counts only: every listed kind's first page is already here.
+    const counts = await readEditsQueueJson(editsQueueSectionUrl((editsQueue.kinds || []).map((group) => group.kind)
+      .filter((kind) => kind !== EDITS_QUEUE_UNSAVED_KIND)));
+    editsQueue.kinds = Array.isArray(counts.kinds) ? counts.kinds : [];
+    editsQueue.writeCount = Number(counts.write_count || 0);
+    applyEditsQueueUnsavedKind();
+  } catch (error) {
+    showToast(error?.message || 'Unable to load the Edits Queue.', 'error', 3200);
+  }
+  renderUtilityEditsQueue();
+}
+
+// The top pair: the selection, or all of the section. Approve on a fully approved scope clears the approvals.
+function decideEditsQueueTop(action) {
+  const chosen = editsQueueSelectedRows();
+  const picked = chosen.filter((row) => row.kind !== EDITS_QUEUE_UNSAVED_KIND);
+  // Unsaved Edit Tags saves have no decision: a selection of them alone never stands for all of the section.
+  if (chosen.length && !picked.length) return Promise.resolve();
+  const approved = picked.length ? picked.every((row) => row.state === 'approved') : editsQueueAllApproved();
+  const decided = action === 'approve' && approved ? 'unapprove' : action;
+  return decideEditsQueueRows(decided, picked.length ? picked : null);
+}
+
+async function removeEditsQueueLookup(id) {
+  const removed = await sendEditsQueueChange(`/api/musicbrainz/lookups/${encodeURIComponent(id)}`,
+    { method: 'DELETE' }, 'The entry could not be removed.');
+  if (removed && typeof refreshMusicBrainzLookupNotifications === 'function') {
+    void refreshMusicBrainzLookupNotifications({ force: true });
+  }
+  await loadUtilityEditsQueue(true);
+}
+
+// Open: an album in album details; an artist at its Problematic Files entry.
+// Edit Tags' footer note: Edits Queue opened on Data Correction.
+function openEditsQueueDataCorrection() {
+  editsQueue.tab = 'data-correction';
+  setUtilityActiveTab('edits-queue');
+  openUtilityModal({ resetSearch: true, resetSelection: false, forceLoad: true });
+}
+
+function openEditsQueueLookup(id) {
+  const item = (editsQueue.lookups || []).find((entry) => String(entry.request_id) === String(id));
+  if (!item) return;
+  if (item.target_kind === 'album') {
+    openTrackModal({ key: item.album_key, name: item.album_title, album_artist: item.artist_name, year: item.year, preview_only: true, tracks: [] });
+  } else if (typeof openMusicBrainzArtistProblem === 'function') {
+    void openMusicBrainzArtistProblem(`musicbrainz-artist:${item.local_artist_id}`);
+  }
+}
+
+function handleMusicBrainzCorrectionEvent(event) {
+  const target = event.target;
+  if (!target?.closest?.('.edits-queue')) return false;
+  const control = (selector) => target.closest(selector);
+  const actions = [
+    ['[data-edits-queue-tab]', (node) => { editsQueue.tab = node.getAttribute('data-edits-queue-tab'); void loadUtilityEditsQueue(); }],
+    ['[data-edits-queue-section]', (node) => {
+      editsQueue.section = node.getAttribute('data-edits-queue-section');
+      editsQueue.selected = new Set();
+      void loadUtilityEditsQueue(true);
+    }],
+    ['#edits-queue-auto-submit', (node) => { if (!node.disabled) void setEditsQueueAutoSubmit(node.getAttribute('aria-checked') !== 'true'); }],
+    ['[data-edits-queue-view]', (node) => { editsQueue.view = node.getAttribute('data-edits-queue-view') === 'flat' ? 'flat' : 'grouped'; renderUtilityEditsQueue(); }],
+    ['[data-edits-queue-write]', (node) => { if (!node.disabled) void startEditsQueueWrite(); }],
+    ['[data-edits-queue-top-action]', (node) => { if (!node.disabled) void decideEditsQueueTop(node.getAttribute('data-edits-queue-top-action')); }],
+    ['[data-edits-queue-clear-selection]', () => editsQueue.selection?.clear()],
+    ['[data-edits-queue-row-action]', (node) => {
+      const row = editsQueueShownListedRows().find((entry) => entry.id === node.getAttribute('data-edits-queue-row-id'));
+      const action = node.getAttribute('data-edits-queue-row-action');
+      if (row && !node.disabled) void decideEditsQueueRows(action === 'approve' && row.state === 'approved' ? 'unapprove' : action, row.members);
+    }],
+    ['[data-remove-edits-queue-lookup]', (node) => { if (!node.disabled) void removeEditsQueueLookup(node.getAttribute('data-edits-queue-lookup')); }],
+    ['[data-open-edits-queue-lookup]', (node) => openEditsQueueLookup(node.getAttribute('data-edits-queue-lookup'))],
+  ];
+  for (const [selector, run] of actions) {
+    const node = control(selector);
+    if (node) {
+      event.preventDefault();
+      run(node);
+      return true;
+    }
+  }
+  return false;
+}
+
+// END js/runtime/musicbrainz-corrections.js
+
+// BEGIN js/runtime/musicbrainz-tag-warnings.js
+
+// How far an edit goes against MusicBrainz, for each keystroke in Edit Tags (Delivery 2,
+// three levels for artist names). The server's answer is musicbrainz_tag_warnings.py;
+// tests/fixtures/musicbrainz/tag-warning-cases.json holds the two together. No request, and
+// work linear in the length of the one value being typed.
+(function (scope) {
+  'use strict';
+
+  const MAX_LETTERS = 3;
+  const TITLE_EDITS = 2;
+  const SUFFIX = /\s*([([][^)\]]*[)\]]|\s-\s.*)$/;
+
+  const comparable = (value) => String(value ?? '').normalize('NFC')
+    .replace(/[’‘ʼ`´]/g, "'")
+    .replace(/[“”„]/g, '"')
+    .replace(/[–—‐‑]/g, '-')
+    .replace(/…/g, '...');
+  const unaccented = (text) => text.normalize('NFKD').replace(/\p{M}/gu, '');
+  const folded = (text) => text.toLowerCase().replace(/ß/g, 'ss');
+  const plainLetters = (text) => folded(unaccented(text)).replace(/[^\p{L}\p{N}]+/gu, '');
+
+  // The edits between two texts, or limit + 1 once they are further apart than that.
+  function editDistance(left, right, limit) {
+    const a = [...left];
+    const b = [...right];
+    const beyond = limit + 1;
+    if (Math.abs(a.length - b.length) > limit) return beyond;
+    let previous = new Map();
+    for (let column = 0; column <= Math.min(b.length, limit); column += 1) previous.set(column, column);
+    for (let row = 1; row <= a.length; row += 1) {
+      const current = new Map();
+      let best = beyond;
+      for (let column = Math.max(0, row - limit); column <= Math.min(b.length, row + limit); column += 1) {
+        const cost = column === 0 ? row : Math.min(
+          beyond,
+          (previous.get(column) ?? beyond) + 1,
+          (current.get(column - 1) ?? beyond) + 1,
+          (previous.get(column - 1) ?? beyond) + (a[row - 1] === b[column - 1] ? 0 : 1),
+        );
+        current.set(column, cost);
+        best = Math.min(best, cost);
+      }
+      if (best > limit) return beyond;
+      previous = current;
+    }
+    return previous.get(b.length) ?? beyond;
+  }
+
+  function withoutSuffixes(text) {
+    let previous = null;
+    let result = text;
+    while (previous !== result) {
+      previous = result;
+      result = result.replace(SUFFIX, '').trim();
+    }
+    return result;
+  }
+
+  function titleKind(mine, theirs) {
+    if (folded(mine) === folded(theirs) || plainLetters(mine) === plainLetters(theirs)) return 'near';
+    const stripped = withoutSuffixes(mine);
+    if (stripped && folded(stripped) === folded(withoutSuffixes(theirs))) return 'edition';
+    return editDistance(plainLetters(mine), plainLetters(theirs), TITLE_EDITS) <= TITLE_EDITS ? 'near' : 'different';
+  }
+
+  // Letters between two artist names that are near; null when they are not.
+  function artistLetters(mine, theirs) {
+    const left = plainLetters(mine);
+    const right = plainLetters(theirs);
+    if (left === right) return 0;
+    const words = (text) => unaccented(text).split(/\s+/).map(plainLetters).filter(Boolean);
+    const myWords = words(mine);
+    const theirWords = words(theirs);
+    if (myWords.length !== theirWords.length) return null;
+    for (let index = 0; index < theirWords.length; index += 1) {
+      const allowed = Math.max(1, Math.min(MAX_LETTERS, Math.floor([...theirWords[index]].length / 2)));
+      if (editDistance(myWords[index], theirWords[index], allowed) > allowed) return null;
+    }
+    const letters = editDistance(left, right, MAX_LETTERS);
+    return letters <= 1 || (letters <= MAX_LETTERS && letters * 2 <= [...right].length) ? letters : null;
+  }
+
+  function assess(field, value, musicbrainz) {
+    const mine = comparable(value);
+    const theirs = comparable(musicbrainz);
+    if (!theirs.trim() || mine === theirs) return { level: 'same', confirm: false };
+    // Symbols alone have no letters to be near on.
+    if (!plainLetters(mine) && !plainLetters(theirs)) {
+      return { level: 'panel', confirm: field === 'album' || field === 'album_artist' };
+    }
+    if (field === 'album' || field === 'title') {
+      const kind = titleKind(mine, theirs);
+      return { level: kind === 'near' ? 'hint' : 'panel', confirm: field === 'album' && kind === 'different' };
+    }
+    const letters = artistLetters(mine, theirs);
+    return {
+      level: letters === null ? 'panel' : 'hint',
+      confirm: field === 'album_artist' && (letters === null || letters > 1),
+    };
+  }
+
+  const api = Object.freeze({
+    assess,
+    warningLevel: (field, value, musicbrainz) => assess(field, value, musicbrainz).level,
+    asksFirst: (field, value, musicbrainz) => assess(field, value, musicbrainz).confirm,
+  });
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else scope.AlbumHavenTagWarnings = api;
+}(typeof window === 'undefined' ? globalThis : window));
+
+// END js/runtime/musicbrainz-tag-warnings.js
+
+// BEGIN js/runtime/tag-editor-musicbrainz-hints.js
+
+// Edit Tags against the album's MusicBrainz match (Delivery 2 tag warnings):
+// a near spelling glows and shows "MusicBrainz: X (Use this)" under its field; a big difference glows
+// and is listed in one warning panel above the fields; a difference the editor opened with is explained
+// once in the footer. Each keystroke compares at most three fields against values album details already
+// carries (musicbrainz_release.tag_values); opening compares each of the album's tracks once.
+
+const TAG_EDITOR_MUSICBRAINZ_FIELDS = [['album_artist', 'Album artist'], ['album', 'Album'], ['title', 'Track name']];
+
+function tagEditorMusicBrainzValues() {
+  return state.tagEditor?.album?.musicbrainz_release?.tag_values || null;
+}
+
+// The MusicBrainz value each compared field is checked against, for the tracks selected now. Album and
+// album artist are compared while every selected track holds one value; a title while one track is selected.
+function tagEditorMusicBrainzExpected(release, selectedPaths) {
+  return TAG_EDITOR_MUSICBRAINZ_FIELDS.map(([field, label]) => {
+    if (field === 'title') {
+      const expected = selectedPaths.length === 1 ? release.tracks?.[selectedPaths[0]] : '';
+      return { field, label, expected: expected || '', value: String(state.tagEditor.values?.[selectedPaths[0]]?.title ?? '') };
+    }
+    const shown = getTagEditorFieldDisplayValue(field, selectedPaths);
+    return { field, label, expected: shown.mixed ? '' : String(release[field] || ''), value: String(shown.value ?? '') };
+  }).filter((entry) => entry.expected);
+}
+
+function tagEditorOpenedWithMusicBrainzDifferences(release) {
+  const differs = (field, value, expected) => Boolean(expected)
+    && window.AlbumHavenTagWarnings.assess(field, value, expected).level !== 'same';
+  return Object.entries(state.tagEditor.values || {}).some(([path, values]) => (
+    differs('album', values.album, release.album) || differs('album_artist', values.album_artist, release.album_artist)
+    || differs('title', values.title, release.tracks?.[path])));
+}
+
+function tagEditorMusicBrainzSuggestion(field, expected) {
+  const button = ButtonComponent.renderButton({ label: 'Use this', className: 'ui-text-link ui-text-link--underlined',
+    attributes: { 'data-use-musicbrainz-value': field } });
+  return `<span class="ui-external-link__icon ui-external-link__icon--small ui-external-link--musicbrainz" aria-hidden="true"></span><span>MusicBrainz: <span class="tag-editor-musicbrainz-hint__value">${escapeHtml(expected)}</span> (${button})</span>`;
+}
+
+function syncTagEditorMusicBrainzHints() {
+  const form = document.getElementById('tag-editor-form');
+  if (!form || !state.tagEditor) return;
+  form.querySelectorAll('.tag-editor-musicbrainz-hint, [data-tag-editor-musicbrainz-panel]').forEach((node) => node.remove());
+  form.querySelectorAll('.ui-field-warning-glow').forEach((input) => input.classList.remove('ui-field-warning-glow'));
+  const release = tagEditorMusicBrainzValues();
+  if (state.tagEditor.musicbrainzOpenedDifferent === undefined) {
+    state.tagEditor.musicbrainzOpenedDifferent = Boolean(release) && tagEditorOpenedWithMusicBrainzDifferences(release);
+  }
+  const note = document.getElementById('tag-editor-musicbrainz-note');
+  if (note) note.hidden = !state.tagEditor.musicbrainzOpenedDifferent;
+  if (!release) return;
+  const panelLines = [];
+  tagEditorMusicBrainzExpected(release, getSelectedTagEditorPaths(state.tagEditor.tracks || [])).forEach((entry) => {
+    const { level } = window.AlbumHavenTagWarnings.assess(entry.field, entry.value, entry.expected);
+    if (level === 'same') return;
+    const input = form.querySelector(`[data-tag-field="${entry.field}"]`);
+    input?.classList.add('ui-field-warning-glow');
+    if (level === 'hint') {
+      input?.insertAdjacentHTML('afterend', `<span class="tag-editor-musicbrainz-hint">${tagEditorMusicBrainzSuggestion(entry.field, entry.expected)}</span>`);
+    } else {
+      panelLines.push(`<li>${escapeHtml(entry.label)}: ${tagEditorMusicBrainzSuggestion(entry.field, entry.expected)}</li>`);
+    }
+  });
+  if (!panelLines.length) return;
+  const panel = AlertComponent.buildOnPageAlertHtml({ severity: 'warning', title: 'Tags differ significantly from MusicBrainz match',
+    message: `This album is matched to ${release.release}.`, className: 'tag-editor-musicbrainz-panel',
+    detailsHtml: `<ul class="musicbrainz-differs-list">${panelLines.join('')}</ul>` });
+  const anchor = document.getElementById('tag-editor-artwork');
+  if (anchor?.parentElement === form) anchor.insertAdjacentHTML('afterend', panel);
+  else form.insertAdjacentHTML('afterbegin', panel);
+  form.querySelector('.tag-editor-musicbrainz-panel')?.setAttribute('data-tag-editor-musicbrainz-panel', '1');
+}
+
+// "Use this" types the MusicBrainz value into its field through the field's own input path.
+function handleTagEditorMusicBrainzHintClick(event) {
+  const use = event.target.closest?.('#tag-editor-form [data-use-musicbrainz-value]');
+  if (use) {
+    event.preventDefault();
+    const field = use.getAttribute('data-use-musicbrainz-value');
+    const entry = tagEditorMusicBrainzExpected(tagEditorMusicBrainzValues() || {},
+      getSelectedTagEditorPaths(state.tagEditor.tracks || [])).find((item) => item.field === field);
+    const input = document.querySelector(`#tag-editor-form [data-tag-field="${field}"]`);
+    if (!entry || !input) return true;
+    input.value = entry.expected;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+    return true;
+  }
+  if (!event.target.closest?.('[data-open-edits-queue-data-correction]')) return false;
+  event.preventDefault();
+  closeTagEditor();
+  openEditsQueueDataCorrection();
+  return true;
+}
+
+// Rows 7-8 (approved E5): Apply on an edit that moves the album away from its match asks first. Only the
+// album and album artist, edited on every track or on a one-track album, and only a difference that asks
+// (never a near spelling or an artist one letter away). True when the confirm is in MusicBrainz mode.
+const TAG_EDIT_CONFIRM_PLAIN = { title: 'Apply tag edits', text: 'Are you sure?', cancel: 'Cancel' };
+const TAG_EDIT_CONFIRM_MUSICBRAINZ = { title: 'This edit no longer matches MusicBrainz',
+  text: 'Are you sure to apply these tag edits?', cancel: 'No' };
+
+function tagEditMusicBrainzDifferences(updates) {
+  const release = tagEditorMusicBrainzValues();
+  const edited = Object.values(updates || {});
+  const tracks = state.tagEditor?.tracks || [];
+  if (!release || !edited.length || (edited.length === 1 && tracks.length > 1)) return [];
+  return TAG_EDITOR_MUSICBRAINZ_FIELDS.filter(([field]) => field !== 'title').flatMap(([field, label]) => {
+    const values = new Set(edited.map((changes) => changes?.[field]));
+    const [value] = values;
+    if (values.size !== 1 || value === undefined || !release[field]) return [];
+    return window.AlbumHavenTagWarnings.assess(field, value, release[field]).confirm
+      ? [{ field, label, value: String(value), musicbrainz: String(release[field]) }] : [];
+  });
+}
+
+function syncTagEditConfirmMusicBrainz(updates) {
+  const modal = document.getElementById('tag-edit-confirm-modal');
+  if (!modal) return false;
+  const differences = tagEditMusicBrainzDifferences(updates);
+  const asking = differences.length > 0;
+  const copy = asking ? TAG_EDIT_CONFIRM_MUSICBRAINZ : TAG_EDIT_CONFIRM_PLAIN;
+  modal.querySelector('#tag-edit-confirm-title').textContent = copy.title;
+  modal.querySelector('#tag-edit-confirm-text').textContent = copy.text;
+  modal.querySelector('[data-close-tag-edit-confirm]').textContent = copy.cancel;
+  const body = modal.querySelector('#tag-edit-musicbrainz-differs');
+  body.hidden = !asking;
+  body.innerHTML = asking ? tagEditMusicBrainzDifferencesHtml(differences) : '';
+  modal.querySelector('[data-confirm-tag-edit]:not([data-musicbrainz-choice])').hidden = asking;
+  modal.querySelector('[data-musicbrainz-choice="continue"]').hidden = !asking;
+  modal.querySelector('[data-musicbrainz-choice="unlink"]').hidden = !asking || !tagEditMayUnlink();
+  return asking;
+}
+
+// The matched release and each field the edit takes away from it.
+function tagEditMusicBrainzDifferencesHtml(differences) {
+  return `<p class="tag-editor-musicbrainz-hint"><span class="ui-external-link__icon ui-external-link__icon--small ui-external-link--musicbrainz" aria-hidden="true"></span><span>MusicBrainz: <span class="tag-editor-musicbrainz-hint__value">${escapeHtml(tagEditorMusicBrainzValues().release)}</span></span></p>
+    <ul class="musicbrainz-differs-list">${differences.map((line) => `<li>${escapeHtml(line.label)}: <span class="ui-external-link__icon ui-external-link__icon--small ui-external-link--musicbrainz" aria-hidden="true"></span><span>MusicBrainz: <strong>${escapeHtml(line.musicbrainz)}</strong> → <strong>${escapeHtml(line.value)}</strong></span></li>`).join('')}</ul>`;
+}
+
+// Unlinking also needs match review (row 10).
+function tagEditMayUnlink() {
+  return window.AlbumHavenCapabilities?.allows?.('library.metadata_matches.review') === true;
+}
+
+// Row 11: Apply on a rename of a matched album, on every track, to a title found
+// in neither the band's MusicBrainz nor its Discogs releases asks first. One action beside No: "Save anyway"
+// keeps the user's title; choosing a suggestion turns it into "Save", which takes that release's title.
+// When the rename also no longer matches MusicBrainz (rows 7–8), the two are one dialog:
+// it lists what changes against the match and adds "Save anyway & Unlink" (with match review), and its answer goes
+// with the save. Returns false to stay in the editor with the edits kept, true to go on to the confirm as built, or
+// { musicbrainzChoice } to save at once with that answer ('' when a chosen suggestion leaves nothing to answer).
+async function askBeforeNewAlbum() {
+  const release = tagEditorMusicBrainzValues();
+  const updates = buildChangedTagEditorUpdates(state.tagEditor.album, state.tagEditor.tracks || [], state.tagEditor.values || {});
+  const edited = Object.entries(updates);
+  const titles = new Set(edited.map(([, changes]) => changes?.album));
+  const [title] = titles;
+  if (!release?.album_key || !edited.length || titles.size !== 1 || title === undefined
+    || (edited.length === 1 && (state.tagEditor.tracks || []).length > 1)) return true;
+  let answer;
+  try {
+    const query = new URLSearchParams({ album_key: release.album_key, title: String(title) });
+    const response = await fetch(`/api/musicbrainz/albums/new-album-check?${query}`, { headers: { Accept: 'application/json' } });
+    // A check that cannot run never blocks a save.
+    if (!response.ok) return true;
+    answer = await response.json();
+  } catch (_error) {
+    return true;
+  }
+  if (answer?.new_album !== true) return true;
+  const suggestions = Array.isArray(answer.suggestions) ? answer.suggestions : [];
+  const rows = suggestions.map((item, index) => window.NavigationTree.renderItem({
+    variant: 'wide', action: true, key: String(index), label: String(item.title || ''),
+    subtitle: String(answer.artist_name || ''), year: String(item.year || ''),
+    attributes: { 'data-new-album-suggestion': String(index) } })).join('');
+  const differences = tagEditMusicBrainzDifferences(updates);
+  const unlink = differences.length > 0 && tagEditMayUnlink();
+  let chosen = -1;
+  const result = await showAppFormDialog({
+    title: 'Saving makes a new album',
+    contentHtml: `<p class="confirm-modal-text">No MusicBrainz or Discogs release of ${escapeHtml(answer.artist_name)} is titled “${escapeHtml(answer.title)}”. Saving makes a new local album with no MusicBrainz/Discogs match.</p>${differences.length
+      ? tagEditMusicBrainzDifferencesHtml(differences) : ''}${rows
+      ? `<p class="confirm-modal-text">Suggested:</p><nav class="navigation-tree navigation-tree--choice" aria-label="Suggested releases">${rows}</nav>` : ''}`,
+    submitLabel: 'Save anyway',
+    cancelLabel: 'No',
+    ...(unlink ? { alternateLabel: 'Save anyway & Unlink',
+      onAlternate: () => (chosen < 0 ? 'anyway' : `suggestion:${chosen}`) + '|unlink' } : {}),
+    onMount: (content, dialog) => {
+      content.addEventListener('click', (event) => {
+        const item = event.target.closest('[data-new-album-suggestion]');
+        if (!item) return;
+        event.preventDefault();
+        const index = Number(item.getAttribute('data-new-album-suggestion'));
+        chosen = chosen === index ? -1 : index;
+        content.querySelectorAll('[data-new-album-suggestion]').forEach((node) => (
+          window.NavigationTree.setItemSelected(node, Number(node.getAttribute('data-new-album-suggestion')) === chosen)));
+        dialog?.setSubmitLabel(chosen < 0 ? 'Save anyway' : 'Save');
+      });
+    },
+    onSubmit: () => (chosen < 0 ? 'anyway' : `suggestion:${chosen}`),
+  });
+  if (!result) return false;
+  const [answered, choice = 'continue'] = String(result).split('|');
+  if (answered !== 'anyway') {
+    const picked = String(suggestions[Number(answered.slice('suggestion:'.length))]?.title || title);
+    edited.forEach(([path]) => { state.tagEditor.values[path] = { ...(state.tagEditor.values[path] || {}), album: picked }; });
+    const input = document.querySelector('#tag-editor-form [data-tag-field="album"]');
+    if (input) input.value = picked;
+    syncTagEditorMusicBrainzHints();
+  }
+  if (!differences.length) return true;
+  // A chosen suggestion may match MusicBrainz again: then there is nothing left to answer.
+  const remaining = tagEditMusicBrainzDifferences(
+    buildChangedTagEditorUpdates(state.tagEditor.album, state.tagEditor.tracks || [], state.tagEditor.values || {}));
+  return { musicbrainzChoice: choice === 'unlink' || remaining.length ? choice : '' };
+}
+
+async function openTagEditConfirmAfterNewAlbumCheck() {
+  if (typeof tagEditorReadyToSave === 'function' && !tagEditorReadyToSave()) return;
+  const answer = await askBeforeNewAlbum();
+  if (answer === true) openTagEditConfirmModal();
+  else if (answer) confirmManualTagEdit(answer.musicbrainzChoice);
+}
+
+// END js/runtime/tag-editor-musicbrainz-hints.js
 
 // BEGIN js/runtime/tag-editor-and-optimistic-updates.js
 
@@ -55932,6 +59208,27 @@ function scheduleTagEditorRenderAfterPaint(tagEditor, els) {
   scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(render));
 }
 
+// Files that left the album since it was opened are skipped and left
+// untouched; the save says so in amber, with the files it did write.
+function buildMovedFilesAlertMessage(savedCount, movedFiles) {
+  const count = Math.max(0, Number(savedCount) || 0);
+  return `Saved ${count} ${count === 1 ? 'file' : 'files'}. These files are no longer in this album and were not changed: `
+    + `${[...movedFiles].sort().join(', ')}. Reopen the album to edit them.`;
+}
+
+function buildTagEditCompletionAlert(tagEditAlert, data) {
+  const warnings = (Array.isArray(data?.warnings) ? data.warnings : [])
+    .map((warning) => String(warning || '').trim())
+    .filter(Boolean);
+  const moved = String(tagEditAlert?.movedMessage || '').trim();
+  const hasWarning = Boolean(moved) || warnings.length > 0;
+  return {
+    message: [moved || String(tagEditAlert?.completionMessage || '').trim(), ...warnings].filter(Boolean).join(' '),
+    severity: hasWarning ? 'warning' : 'success',
+    title: hasWarning ? 'Tags saved with warning' : 'Tags updated',
+  };
+}
+
 function openTagEditor(album, options = {}) {
   const els = getTagEditorElements();
   if (!els.overlay || !album) return;
@@ -56101,16 +59398,19 @@ function closeTagEditor() {
   }
 }
 
+// The editor's own checks before any confirm: a custom Collection needs its name.
+function tagEditorReadyToSave() {
+  if (typeof syncTagEditorCollectionFields === 'function' && !syncTagEditorCollectionFields()) {
+    showRepairAlert('Custom Collection name is required.', 'error');
+    return false;
+  }
+  return true;
+}
+
 function openTagEditConfirmModal() {
   const els = getTagEditConfirmElements();
   if (!els.overlay) return;
-  if (
-    typeof syncTagEditorCollectionFields === 'function'
-    && !syncTagEditorCollectionFields()
-  ) {
-    showRepairAlert('Custom Collection name is required.', 'error');
-    return;
-  }
+  if (!tagEditorReadyToSave()) return;
   const album = state.tagEditor.album;
   const updates = buildChangedTagEditorUpdates(
     album,
@@ -56120,6 +59420,7 @@ function openTagEditConfirmModal() {
   if (els.nonAlbumWarning) {
     els.nonAlbumWarning.hidden = !nonAlbumRarityWarningFingerprint(album, updates);
   }
+  if (typeof syncTagEditConfirmMusicBrainz === 'function') syncTagEditConfirmMusicBrainz(updates);
   const galleryScroll = document.getElementById('albums-scroll');
   state.tagEditor.originGalleryScrollPosition = galleryScroll
     && Number.isFinite(Number(galleryScroll.scrollTop))
@@ -56490,7 +59791,8 @@ function buildUnsavedTracksAlertMessage(album, editedTrackCount, unsavedTracks) 
   return `Saved changes to ${editedTrackCount - unsavedTracks.length} of ${editedTrackCount} tracks in “${albumName}”. Not saved: ${named}.`;
 }
 
-async function confirmManualTagEdit() {
+// musicbrainzChoice: the E5 answer, 'continue' or 'unlink', when the confirm asked (rows 7-8).
+async function confirmManualTagEdit(musicbrainzChoice = '') {
   const tagEditorDraft = state.tagEditor;
   const album = tagEditorDraft.album;
   const updates = buildChangedTagEditorUpdates(album, state.tagEditor.tracks || [], state.tagEditor.values || {});
@@ -56611,6 +59913,7 @@ async function confirmManualTagEdit() {
     updates,
     ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
     ...(problematicMutationOriginKey ? { problematic_files_origin: true } : {}),
+    ...(musicbrainzChoice ? { musicbrainz_choice: musicbrainzChoice } : {}),
   };
   if (typeof rememberLocallyEditedAlbum === 'function') {
     [album, ...reconciledOptimisticAlbums].forEach(rememberLocallyEditedAlbum);
@@ -56646,6 +59949,8 @@ async function confirmManualTagEdit() {
       ) {
         failedSaveTaskError = String(data.error || '').trim();
       }
+      // Every edited file left this album since it was opened: nothing was changed; say which.
+      if (data.error_code === 'tag_edit_files_moved') failedSaveTaskError = String(data.error || '').trim();
       if (data.log_entry) {
         failedLogHistoryEntryId = String(data.log_entry.id || '');
         try {
@@ -56660,6 +59965,8 @@ async function confirmManualTagEdit() {
       if (data.code === 'tracks_not_in_library') failedRefusalText = String(data.error || '').trim();
       throw new Error(data.error || 'Failed to apply tag edits');
     }
+    const movedFiles = (Array.isArray(data.moved_files) ? data.moved_files : []).map(String).filter(Boolean);
+    if (movedFiles.length) tagEditAlert.movedMessage = buildMovedFilesAlertMessage(editedPaths.length - movedFiles.length, movedFiles);
     const updatedAlbums = Array.isArray(data.updated_albums)
       ? data.updated_albums
       : [data.updated_album].filter(Boolean);
@@ -56831,11 +60138,10 @@ async function confirmManualTagEdit() {
       applyRepairResultToProblematicFiles(album, data.updated_problematic_album);
     }
     if (responseIsTerminal && !terminalResponseNeedsCanonicalRefresh) {
-      const completionWarnings = (Array.isArray(data.warnings) ? data.warnings : [])
-        .map((warning) => String(warning || '').trim())
-        .filter(Boolean);
-      const hasCompletionWarning = completionWarnings.length > 0;
       if (completionAlert.unsaved) {
+        const completionWarnings = (Array.isArray(data.warnings) ? data.warnings : [])
+          .map((warning) => String(warning || '').trim())
+          .filter(Boolean);
         showRepairAlert(
           [completionAlert.unsaved.message, ...completionWarnings].join(' '),
           'warning',
@@ -56843,14 +60149,8 @@ async function confirmManualTagEdit() {
           completionAlert.unsaved.options,
         );
       } else {
-        showRepairAlert(
-          [tagEditAlert.completionMessage, ...completionWarnings].join(' '),
-          hasCompletionWarning ? 'warning' : 'success',
-          8000,
-          {
-            title: hasCompletionWarning ? 'Tags saved with warning' : 'Tags updated',
-          },
-        );
+        const completion = buildTagEditCompletionAlert(tagEditAlert, data);
+        showRepairAlert(completion.message, completion.severity, 8000, { title: completion.title });
       }
       // The saved collections replace the tree's counts from the edit (owner 2026-11-18).
       if (typeof syncCustomCollectionsAfterTagEdit === 'function') syncCustomCollectionsAfterTagEdit({ fresh: true });
@@ -58084,11 +61384,15 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
   return buildAlbumDetailsHeaderHtml({
     layout: String(document.documentElement?.getAttribute('data-album-details-layout') || 'classic_bar').trim().toLowerCase(),
     artist: albumDisplayArtist(album),
-    album: album.display_name || album.name || 'Album',
-    year: album.display_year || album.year || '',
-    releaseType: album.release_type || 'ALBUM',
+    artistCredit: albumDetailsArtistCredit(album),
+    artistRomanized: albumDetailsRomanizedArtist(album),
+    album: album.display_title || album.display_name || album.name || 'Album',
+    alternativeTitles: album.musicbrainz_release?.alternative_titles,
+    year: albumShownYear(album),
+    releaseType: albumDetailsReleaseType(album),
+    genres: album.musicbrainz_genres,
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
-    tags: [versionTabs ? '' : album.edition || '', albumTaggedArtistNote(album), missing ? 'Missing' : ''].filter(Boolean),
+    tags: [versionTabs ? '' : album.edition || '', missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
     actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing }),
   });
@@ -58498,7 +61802,7 @@ function renderTrackModalRelease(album) {
   const tracks = Array.isArray(activeDuplicateSource?.tracks)
     ? activeDuplicateSource.tracks
     : (Array.isArray(album.tracks) ? album.tracks : []);
-  const grouped = groupAlbumTracks(tracks);
+  const grouped = groupAlbumTracks(tracks, album);
   const bonusGroups = grouped.groups.filter((group) => group.isBonus);
   const mainGroups = grouped.groups.filter((group) => !group.isBonus);
   const mainSeconds = mainGroups.reduce((sum, group) => sum + group.tracks.reduce((inner, track) => inner + (Number(track.duration_seconds) || 0), 0), 0);
@@ -58511,9 +61815,7 @@ function renderTrackModalRelease(album) {
       const capabilities = typeof window === 'undefined' ? null : window.AlbumHavenCapabilities;
       els.duplicateWarning.hidden = false;
       // Each copy's folder opens from its own tab (owner, 2026-12-07); the alert only names the problem.
-      els.duplicateWarning.innerHTML = buildOnPageAlertHtml({
-        severity: 'warning', title: 'Duplicate album files', message: 'Album seems to have duplicate files:',
-      });
+      els.duplicateWarning.innerHTML = buildDuplicateCopyAlertsHtml(duplicateSources);
       els.duplicateTabs.hidden = false;
       els.duplicateTabs.innerHTML = buildDuplicateCopyTabsHtml(duplicateSources, {
         activeIndex: duplicateSourceIndex,
@@ -58528,10 +61830,8 @@ function renderTrackModalRelease(album) {
     }
   }
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(album);
-  const duplicateReview = !albumMissing && duplicateSources.length < 2 && album.duplicate_copy_review?.length > 1
-    ? buildDuplicateCopyReviewHtml(album, 'album-duplicate-review')
-    : '';
-  els.list.innerHTML = albumMissing ? '' : buildTrackListHtml(tracks, album, totalLength) + duplicateReview;
+  // Duplicate copies show as the alert and copy tabs only; their review table lives in Problematic Files.
+  els.list.innerHTML = albumMissing ? '' : buildTrackListHtml(tracks, album, totalLength);
   if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(els.list);
   if (!albumMissing && typeof requestSearchHighlights === 'function') {
     refreshAlbumTrackSearchHighlights(els.list, tracks, album);
@@ -58600,8 +61900,11 @@ function isBonusDiscTrack(track) {
 }
 
 
-function groupAlbumTracks(tracks) {
+function groupAlbumTracks(tracks, album = null) {
   const safeTracks = orderAlbumTracks(tracks);
+  // The matched MusicBrainz release decides where the main album ends; without it the
+  // disc labels and tags are the local guess.
+  const lastMainDisc = Number(album?.musicbrainz_release?.last_main_disc_number) || 0;
 
   const explicitDiscs = Array.from(new Set(
     safeTracks
@@ -58686,7 +61989,9 @@ function groupAlbumTracks(tracks) {
       discNumber: groups.get(key).discNumber,
       discLabel: groups.get(key).discLabel,
       discSubtitle: groups.get(key).discSubtitle,
-      isBonus: Boolean(groups.get(key).isBonus),
+      isBonus: lastMainDisc
+        ? (groups.get(key).discNumber || 1) > lastMainDisc
+        : Boolean(groups.get(key).isBonus),
       tracks: groups.get(key).tracks,
     })),
   };
@@ -58718,8 +62023,71 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
   }).catch(() => {});
 }
 
+// Song sets the album's matched release lacks, as the server marks their rows: a set on another edition
+// (edition_disc) is that edition's disc, placed in disc order and never naming the edition; a set that is another
+// release (release_set) follows the album's songs under that release's heading, one heading per release; a set
+// found nowhere (local_extra) closes the last disc under "LOCAL EXTRAS". All leave the disc their tags name.
+function placeLeftoverSets(groups, trackRowByPath) {
+  const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
+  const isLocalExtra = (track) => Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set);
+  const editionDisc = (track) => Number(rowOf(track)?.edition_disc?.number) || 0;
+  const moved = (track) => isLocalExtra(track) || editionDisc(track) > 0;
+  const tracks = groups.flatMap((group) => group.tracks);
+  if (!tracks.some(moved)) return groups;
+  let placed = groups.map((group) => ({ ...group, tracks: group.tracks.filter((track) => !moved(track)) }))
+    .filter((group) => group.tracks.length);
+  const editionDiscs = new Map();
+  tracks.filter((track) => !isLocalExtra(track) && editionDisc(track)).forEach((track) => {
+    const number = editionDisc(track);
+    if (!editionDiscs.has(number)) {
+      editionDiscs.set(number, { discNumber: number, discLabel: `CD${number}`, isBonus: true, tracks: [],
+        discSubtitle: String(rowOf(track).edition_disc.title || '').trim() });
+    }
+    editionDiscs.get(number).tracks.push(track);
+  });
+  [...editionDiscs.values()].sort((left, right) => left.discNumber - right.discNumber).forEach((disc) => {
+    const at = placed.findIndex((group) => (group.discNumber || 0) > disc.discNumber);
+    placed = at < 0 ? [...placed, disc] : [...placed.slice(0, at), disc, ...placed.slice(at)];
+  });
+  // Release sets first, each release's songs together in its first song's place; LOCAL EXTRAS last.
+  const headingRank = new Map();
+  const extras = tracks.filter(isLocalExtra).map((track, index) => {
+    const row = rowOf(track);
+    const heading = row.local_extra ? '' : String(row.section || '');
+    if (!headingRank.has(heading)) headingRank.set(heading, row.local_extra ? Infinity : index);
+    return { track, rank: headingRank.get(heading), index };
+  }).sort((left, right) => left.rank - right.rank || left.index - right.index).map((item) => item.track);
+  if (!extras.length) return placed;
+  if (!placed.length) return [{ ...groups[0], tracks: extras }];
+  const last = placed[placed.length - 1];
+  return [...placed.slice(0, -1), { ...last, tracks: [...last.tracks, ...extras] }];
+}
+
+// The matched release's CD names, as the server marks each row (release_disc, disc_name): a CD's
+// name, never a sub-section. A disc whose songs sit on one release CD takes that CD's name
+// (a tag's own disc subtitle wins); one folder holding several release CDs is shown as those CDs.
+function nameReleaseDiscs(groups, trackRowByPath) {
+  const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
+  const releaseDisc = (track) => Number(rowOf(track)?.release_disc) || 0;
+  const discName = (track) => String(rowOf(track)?.disc_name || '').trim();
+  // A song set placed apart (placeLeftoverSets) has no release CD and never decides one.
+  const placedApart = (track) => Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set || rowOf(track)?.edition_disc);
+  return groups.flatMap((group) => {
+    const own = group.tracks.filter((track) => !placedApart(track));
+    const discs = [...new Set(own.map(releaseDisc))].sort((left, right) => left - right);
+    if (!own.length || discs.includes(0) || (discs.length > 1 && groups.length > 1)) return [group];
+    if (discs.length === 1) return [{ ...group, discSubtitle: group.discSubtitle || discName(own[0]) }];
+    const apart = group.tracks.filter(placedApart);
+    return discs.map((number, index) => {
+      const tracks = own.filter((track) => releaseDisc(track) === number);
+      return { ...group, tracks: index ? tracks : [...tracks, ...apart], discNumber: number, discLabel: `CD${number}`,
+        discSubtitle: discName(tracks[0]) };
+    });
+  });
+}
+
 function buildTrackListHtml(tracks, album = null, totalLength = null) {
-  const grouped = groupAlbumTracks(tracks);
+  const grouped = groupAlbumTracks(tracks, album);
   const playback = getPlayerPlaybackSnapshot();
   const currentTrackPath = String(state.player.current?.path || '');
   const trackRows = Array.isArray(album?.track_rows) ? album.track_rows : [];
@@ -58733,9 +62101,6 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
   );
 
   const query = String(state.view?.query || '').trim().toLocaleLowerCase();
-  const sectionTitleByFirstTrack = new Map((Array.isArray(album?.track_sections) ? album.track_sections : [])
-    .map((section) => [String(section?.first_track_path || '').trim(), String(section?.title || '').trim()])
-    .filter(([path, title]) => path && title));
   const albumPreference = album?.album_preference || {};
   // The literal search's own matcher marks rows; without it, the typed query matches title or shown artist.
   const rowMatchesSearch = typeof searchMatchesTrackRow === 'function'
@@ -58745,7 +62110,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     (Array.isArray(albumPreference.disc_ratings) ? albumPreference.disc_ratings : [])
       .map((discRating) => [discRating?.disc_key, discRating?.rating])
   );
-  const componentGroups = grouped.groups.map((group) => {
+  const discGroups = placeLeftoverSets(nameReleaseDiscs(grouped.groups, trackRowByPath), trackRowByPath);
+  const componentGroups = discGroups.map((group) => {
     let discLabel = String(group.discLabel || '').trim();
     if (!discLabel && Number.isInteger(group.discNumber) && group.discNumber > 0) {
       discLabel = `CD ${group.discNumber}`;
@@ -58770,12 +62136,14 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         : duration;
       const trackValue = getAlbumTrackDisplayNumber(track, index);
       const trackRow = trackRowByPath.get(trackPath) || null;
-      const displayTitle = String(trackRow?.title || track.title || '').trim();
+      // An applied MusicBrainz data correction (S4) shows in place of the tag; the tag stays.
+      const displayTitle = String(track.display_title || trackRow?.title || track.title || '').trim();
       // Owner (2026-11-29, TRACK-ARTIST-FEATURED): a track without the server's row (an edited credit not yet read
       // back) still shows its own artist when that artist is not the album's.
-      const secondaryArtist = trackRow
+      const taggedSecondary = trackRow
         ? String(trackRow.secondary_artist || '').trim()
         : fallbackTrackSecondaryArtist(track, album);
+      const secondaryArtist = taggedSecondary && track.display_artist ? String(track.display_artist) : taggedSecondary;
       return {
         path: trackPath,
         ...(cueSegmentRef ? { cueSegmentRef } : {}),
@@ -58794,6 +62162,16 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         originalDuration: duration,
         trackNumber: trackValue,
         secondaryArtist,
+        // The line's names, each linked to its gallery, while the line is the server's (not a corrected artist).
+        secondaryCredit: trackRow && secondaryArtist === String(trackRow.secondary_artist || '').trim() ? trackRow.secondary_credit || null : null,
+        // The tag title's Latin form (S7); none beside a corrected title it was not made for.
+        // Not when Settings excludes its language (D2 row 21).
+        titleTransliteration: displayTitle === String(trackRow?.title || '').trim()
+          && (typeof latinFormShown !== 'function' || latinFormShown(trackRow?.title_transliteration_language))
+          ? String(trackRow?.title_transliteration || '').trim() : '',
+        titleTransliterationLanguage: String(trackRow?.title_transliteration_language || ''),
+        // The matched release's sub-section heading (S8); never a tag.
+        section: String(trackRow?.section || '').trim(),
         isCurrent: Boolean(isCurrentTrack),
         isPlaying: Boolean(isActivelyPlaying),
         isProblematic: Boolean(track.is_problematic),
@@ -58802,7 +62180,6 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         // A track whose title or shown artist the search matched is marked as a whole row, never its letters;
         // so is every track of a CD whose name the search matched.
         isSearchMatch: discMatchesSearch || rowMatchesSearch(displayTitle, secondaryArtist),
-        sectionTitle: sectionTitleByFirstTrack.get(trackPath) || '',
       };
     });
     const discSeconds = componentTracks.reduce((seconds, track) => (
@@ -58837,7 +62214,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     groups: componentGroups,
     albumRating: albumPreference.rating ?? null,
 
-    multiDisc: grouped.multiDisc,
+    multiDisc: discGroups.length > 1,
     perDiscLengths: hasNamedLaterDisc,
     totalLength: totalLength ?? (album?.total_duration_display || formatAlbumDuration(album?.total_duration_seconds)),
     mainLength: hasMainAndBonusDiscs && durationForGroups(false) > 0 ? (formatTrackDuration(durationForGroups(false)) || formatAlbumDuration(durationForGroups(false))) : '',
@@ -62512,8 +65889,9 @@ function getAlbumCardVersionKey(album) {
 }
 
 function albumCardHtml(album, options = {}) {
-  const displayName = album?.display_name || album?.name || '';
-  const displayYear = album?.display_year || album?.year || '';
+  // An applied MusicBrainz data correction (display_title, S4) shows in place of the tag.
+  const displayName = album?.display_title || album?.display_name || album?.name || '';
+  const displayYear = albumShownYear(album);
   const albumMissing = String(album?.inventory_status || '').trim().toLowerCase() === 'missing';
   const summary = getAlbumCardSummary(album);
   const rating = getAlbumCardRating(album);
@@ -62586,8 +65964,13 @@ function albumCardHtml(album, options = {}) {
     albumFallback,
     openLabel: `Open ${displayName} tracklist${albumMissing ? '. Album not found' : ''}`,
     title: displayName,
-    artist: album.album_artist,
+    titleLatin: galleryLatinFormShown(album?.title_latin_language) ? album?.title_latin : '',
+    titleLatinLanguage: album?.title_latin_language,
+    artist: album.display_artist || album.album_artist,
+    artistCredit: album.artist_credit_links,
     year: displayYear,
+    genres: album?.musicbrainz_genres,
+    artistRomanized: galleryRomanizedArtistName(album.album_artist),
     ratingHtml: ratingMarkup,
     trackCount: summary.trackCount,
     lengthDisplay: summary.lengthDisplay,
@@ -62637,6 +66020,10 @@ function getAlbumCardRenderKey(album) {
     String(album?.album_artist || ''),
     String(album?.year || ''),
     String(album?.display_year || ''),
+    String(album?.display_edition_year || ''),
+    Array.isArray(album?.musicbrainz_genres) ? album.musicbrainz_genres : [],
+    String(album?.title_latin || ''),
+    galleryRomanizedArtistName(album?.album_artist),
     getAlbumCardRating(album),
     Number(summary.trackCount || 0),
     String(summary.lengthDisplay || ''),
@@ -65718,6 +69105,7 @@ class VirtualArtistGrid {
 
   activateGalleryCoverImages(rootEl = this.containerEl) {
     if (typeof syncGalleryCardMetadataMotion === 'function') syncGalleryCardMetadataMotion(rootEl);
+    if (typeof fitMetadataPillLists === 'function') fitMetadataPillLists(rootEl);
     if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
     const images = Array.from(rootEl.querySelectorAll('img[data-gallery-cover-src]'));
     images.sort((left, right) => (
@@ -66434,7 +69822,7 @@ class VirtualArtistGrid {
 
     return `
       <section class="artist-section ${section.sectionType}">
-        ${this.sectionHeaderHeight > 0 ? buildFamilyArtistHeaderHtml({ artist: group.artist_display || group.artist, infoArtist: group.artist, albumCount: group.albums.length, artistMusicBrainzProblem: getGalleryArtistMusicBrainzStatus(group).problem, artistMusicBrainzState: getGalleryArtistMusicBrainzStatus(group).state }) : ''}
+        ${this.sectionHeaderHeight > 0 ? buildFamilyArtistHeaderHtml({ artist: group.artist_display || group.artist, infoArtist: group.artist, series: group.series, displayName: galleryGroupCardArtistNames(group), albumCount: group.albums.length, artistMusicBrainzProblem: getGalleryArtistMusicBrainzStatus(group).problem, artistMusicBrainzState: getGalleryArtistMusicBrainzStatus(group).state }) : ''}
         <div class="artist-rows">${topSpacer}${rowBlocks}${bottomSpacer}</div>
       </section>
     `;
@@ -66480,7 +69868,7 @@ function buildArtistSectionHtml(
   const showHeader = virtualGrid.showArtistSectionHeaders;
   return `
     <section class="artist-section ${sectionType}">
-      ${showHeader ? buildFamilyArtistHeaderHtml({ artist: safeGroup.artist_display || safeGroup.artist || 'Artist', infoArtist: safeGroup.artist, albumCount: albums.length, artistMusicBrainzProblem: getGalleryArtistMusicBrainzStatus(safeGroup).problem, artistMusicBrainzState: getGalleryArtistMusicBrainzStatus(safeGroup).state }) : ''}
+      ${showHeader ? buildFamilyArtistHeaderHtml({ artist: safeGroup.artist_display || safeGroup.artist || 'Artist', infoArtist: safeGroup.artist, series: safeGroup.series, displayName: galleryGroupCardArtistNames(safeGroup), albumCount: albums.length, artistMusicBrainzProblem: getGalleryArtistMusicBrainzStatus(safeGroup).problem, artistMusicBrainzState: getGalleryArtistMusicBrainzStatus(safeGroup).state }) : ''}
       <div class="artist-rows">${buildArtistSectionRowsHtml(albums, columns, layoutConfig, cardTrackWidth)}</div>
     </section>
   `;
@@ -66607,7 +69995,10 @@ function renderArtistGroups(options = {}) {
   if (virtualGrid) virtualGrid.emptyStateHtml = emptyStateHtml;
   const renderOptions = {
     ...options,
-    showArtistSectionHeaders: !String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily(),
+    // A series shows its albums alone; All series heads each series like an artist.
+    showArtistSectionHeaders: String(state.view.selected_series || '').trim()
+      ? state.view.selected_series === 'all'
+      : !String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily(),
   };
   modeConfig.renderer(
     { primaryGroups: model.primaryGroups, familyGroups: model.familyGroups },
@@ -66693,6 +70084,23 @@ function syncGlobalPlayerMetadataMotion(els, mobile) {
   rows.forEach(row => globalPlayerMetadataMotion.update(row));
 }
 
+// The artist a queued track of `album` is named by, as the card does: the track's applied correction,
+// else the album's display_artist in place of its tag. Display only: the track, scrobbles and
+// identities keep the tag. The player and Android's notification (android-bridge-client.js) use it.
+function albumTrackShownArtist(track, album) {
+  const artist = track?.artist || '';
+  const albumTrack = Array.isArray(album?.tracks)
+    ? album.tracks.find((item) => item?.path === track?.path)
+    : null;
+  if (!albumTrack) return artist;
+  return albumTrack.display_artist
+    || (album.display_artist && artist === album.album_artist ? album.display_artist : artist);
+}
+
+function playerShownArtist(track) {
+  return albumTrackShownArtist(track, typeof state === 'undefined' ? null : state.player?.playbackQueue?.albumSnapshot);
+}
+
 function renderGlobalPlayerMetadata(els, track) {
   const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
   const setText = (row, text) => {
@@ -66703,9 +70111,9 @@ function renderGlobalPlayerMetadata(els, track) {
   };
   if (els.artist) {
     els.artist.hidden = !mobile || !track;
-    setText(els.artist, track?.artist || '');
+    setText(els.artist, playerShownArtist(track));
   }
-  const parts = (mobile ? [track?.title] : [track?.artist, track?.title]).filter(Boolean);
+  const parts = (mobile ? [track?.title] : [playerShownArtist(track), track?.title]).filter(Boolean);
   setText(els.title, parts.length ? `${parts.join(' - ')}${!mobile && track?.album ? ' /' : ''}` : '');
   if (els.albumLink) {
     setText(els.albumLink, track?.album || '');
@@ -69183,6 +72591,10 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
   if (typeof handleMusicBrainzArtistProblemEvent === 'function' && handleMusicBrainzArtistProblemEvent(event)) return;
+  if (typeof handleMusicBrainzLookupEvent === 'function' && handleMusicBrainzLookupEvent(event)) return;
+  if (typeof handleMusicBrainzWriteCardEvent === 'function' && handleMusicBrainzWriteCardEvent(event)) return;
+  if (typeof handleMusicBrainzMatcherNoticeEvent === 'function' && handleMusicBrainzMatcherNoticeEvent(event)) return;
+  if (typeof handleMusicBrainzCorrectionEvent === 'function' && handleMusicBrainzCorrectionEvent(event)) return;
   const folderLoadButton = event.target.closest('[data-load-tag-editor-folder="1"]');
   if (folderLoadButton) {
     event.preventDefault();
@@ -69299,6 +72711,8 @@ async function handleUtilityBootstrapClick(event) {
       if (!state.utility.selectedIntegrationKey || state.utility.selectedIntegrationKey === 'library') {
         loadUtilityLibrarySettings(!state.utility.librarySettings?.loaded);
       }
+    } else if (state.utility.activeTab === 'edits-queue') {
+      loadUtilityEditsQueue(true);
     } else if (!['appearance', 'android'].includes(state.utility.activeTab)) {
       const navigationToken = {};
       state.utility.problematicNavigationActiveToken = navigationToken;
@@ -69742,6 +73156,20 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  // A Duplicate files row's copy link opens that copy in the Duplicate copies table and brings it into view.
+  const openDuplicateCopyLink = event.target.closest('[data-open-duplicate-copy]');
+  if (openDuplicateCopyLink) {
+    event.preventDefault();
+    const summary = document.getElementById(openDuplicateCopyLink.getAttribute('data-open-duplicate-copy') || '');
+    const copy = summary?.closest('details');
+    if (copy) {
+      copy.open = true;
+      summary.scrollIntoView({ block: 'nearest' });
+      summary.focus({ preventScroll: true });
+    }
+    return;
+  }
+
   const deleteDuplicateCopyButton = event.target.closest('[data-delete-duplicate-copy]');
   if (deleteDuplicateCopyButton) {
     event.preventDefault();
@@ -69750,6 +73178,25 @@ async function handleUtilityBootstrapClick(event) {
     const copyRef = deleteDuplicateCopyButton.getAttribute('data-copy-ref') || '';
     const copy = (album?.duplicate_copy_review || []).find(item => String(item?.copy_ref || '') === copyRef);
     if (copy) void performDuplicateCopyRemoval(album, copy);
+    return;
+  }
+
+  // Combine: the folder tables fold to one choosable row per folder; the chosen one keeps the album.
+  const albumCombineControl = event.target.closest('[data-album-combine-start], [data-album-combine-keep], [data-album-combine-cancel], [data-album-combine-confirm]');
+  if (albumCombineControl) {
+    if (albumCombineControl.disabled) return;
+    const album = getSelectedProblematicAlbum();
+    const albumKey = String(album?.key || '');
+    if (albumCombineControl.hasAttribute('data-album-combine-confirm')) {
+      const keepRef = state.utility.albumCombine?.albumKey === albumKey ? state.utility.albumCombine.keepRef : '';
+      const folder = (album?.folder_review || []).find(item => String(item?.copy_ref || '') === keepRef);
+      if (folder) void performAlbumFolderCombine(album, folder);
+      return;
+    }
+    state.utility.albumCombine = albumCombineControl.hasAttribute('data-album-combine-cancel') ? null : {
+      albumKey, keepRef: albumCombineControl.getAttribute('data-album-combine-keep') || '',
+    };
+    renderUtilityModalContent();
     return;
   }
 
@@ -69769,6 +73216,8 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  if (typeof handleTagEditorMusicBrainzHintClick === 'function' && handleTagEditorMusicBrainzHintClick(event)) return;
+
   const tagEditorCloseButton = event.target.closest('[data-close-tag-editor="1"]');
   if (tagEditorCloseButton) {
     event.preventDefault();
@@ -69785,7 +73234,7 @@ async function handleUtilityBootstrapClick(event) {
   const tagEditConfirmOpenButton = event.target.closest('[data-open-tag-edit-confirm="1"]');
   if (tagEditConfirmOpenButton) {
     event.preventDefault();
-    openTagEditConfirmModal();
+    void openTagEditConfirmAfterNewAlbumCheck();
     return;
   }
 
@@ -69799,7 +73248,7 @@ async function handleUtilityBootstrapClick(event) {
   const tagEditConfirmButton = event.target.closest('[data-confirm-tag-edit="1"]');
   if (tagEditConfirmButton) {
     event.preventDefault();
-    confirmManualTagEdit();
+    confirmManualTagEdit(tagEditConfirmButton.getAttribute('data-musicbrainz-choice') || '');
     return;
   }
 
@@ -69963,6 +73412,10 @@ async function handleUtilityBootstrapClick(event) {
   if (toggleCoverLookupDrawerButton) {
     event.preventDefault();
     toggleCoverLookupDrawer({ fromKeyboard: event.detail === 0 });
+    // Hosts without the MusicBrainz look ups (the drawer alone) open it with only their own cards.
+    if (state.coverLookup.drawerOpen && typeof refreshMusicBrainzLookupNotifications === 'function') {
+      void refreshMusicBrainzLookupNotifications({ force: true });
+    }
     return;
   }
 
@@ -70611,6 +74064,10 @@ function handleUtilityBootstrapKeyDown(event) {
   ) {
     return false;
   }
+  // The MusicBrainz results popup closes on Escape before the drawer it opened from.
+  if (typeof handleMusicBrainzLookupEvent === 'function' && handleMusicBrainzLookupEvent(event)) return true;
+  if (typeof handleMusicBrainzWriteCardEvent === 'function' && handleMusicBrainzWriteCardEvent(event)) return true;
+  if (typeof handleMusicBrainzMatcherNoticeEvent === 'function' && handleMusicBrainzMatcherNoticeEvent(event)) return true;
   if (typeof handleCoverLookupDrawerKeyDown === 'function' && handleCoverLookupDrawerKeyDown(event)) return true;
   const exceptionInput = event.target?.closest?.('#tag-editor-form [data-tag-field="exception_type"]');
   const exceptionOption = event.target?.closest?.('[data-tag-editor-exception-option]');
@@ -70906,6 +74363,14 @@ function toggleUtilityLoopGroupCollapse(groupKey) {
 function handleGalleryBootstrapClick(event) {
   if (typeof handleGalleryMainClick === 'function' && handleGalleryMainClick(event)) return;
   if (typeof handleLibraryNavigationClick === 'function' && handleLibraryNavigationClick(event)) return;
+  // A genre list's "…" opens the rest over the card or header; neither it nor the open list opens the album.
+  const morePills = event.target.closest('[data-metadata-pill-more]');
+  if (morePills) {
+    event.preventDefault();
+    toggleMetadataPillPopover(morePills);
+    return;
+  }
+  if (event.target.closest('.ui-metadata-pill-popover')) return;
   const artistTreeAction = event.target.closest('[data-artist-tree-action="scroll-to-artist"]');
   if (artistTreeAction) {
     event.preventDefault();
@@ -70914,6 +74379,32 @@ function handleGalleryBootstrapClick(event) {
     hideArtistTreeContextMenu();
     closeArtistsDrawer({ restoreFocus: false });
     void scrollRootGalleryToArtist(artist);
+    return;
+  }
+  const seriesKind = event.target.closest('#artist-tree-context-menu [data-series-tree-kind]');
+  if (seriesKind) {
+    event.preventDefault();
+    const mbid = seriesKind.closest('#artist-tree-context-menu').dataset.series || '';
+    hideArtistTreeContextMenu();
+    void saveSeriesKind(mbid, seriesKind.getAttribute('data-series-tree-kind') || null);
+    return;
+  }
+  // The series header's edit icon opens the same Series or Featured In menu, under the icon.
+  const seriesKindEdit = event.target.closest('[data-series-kind-edit]');
+  if (seriesKindEdit) {
+    event.preventDefault();
+    const rect = seriesKindEdit.getBoundingClientRect();
+    showSeriesTreeContextMenu(rect.left, rect.bottom, seriesKindEdit.getAttribute('data-series-kind-edit') || '');
+    return;
+  }
+  const seriesGroup = event.target.closest('[data-series-tree-group]');
+  if (seriesGroup) {
+    event.preventDefault();
+    const kind = seriesGroup.getAttribute('data-series-tree-group');
+    if (toggleSeriesTreeGroup(kind)) {
+      renderSidebar();
+      document.querySelector(`[data-series-tree-group="${kind}"]`)?.focus({ preventScroll: true });
+    }
     return;
   }
   const keepMissingAlbumButton = event.target.closest('[data-keep-missing-album="1"]');
@@ -71065,6 +74556,11 @@ function handleGalleryBootstrapClick(event) {
       return;
     }
 
+    if (action === 'go-to-artist') {
+      openArtistGallery(albumAction.getAttribute('data-go-to-artist') || '');
+      return;
+    }
+
     if (action === 'open-explorer') {
       openAlbumInExplorer(album);
       return;
@@ -71086,6 +74582,8 @@ function handleGalleryBootstrapClick(event) {
       void openVersionPickerModal(album);
       return;
     }
+
+    if (typeof runAlbumMenuMusicBrainzAction === 'function') runAlbumMenuMusicBrainzAction(action, album);
 
     return;
   }
@@ -71281,6 +74779,7 @@ function handleGalleryBootstrapClick(event) {
       && resolveViewSurface(state.view || {}) === 'albums'
       && !String(state.view?.query || '').trim()
       && !String(state.view?.selected_artist || '').trim()
+      && !String(state.view?.selected_series || '').trim()
       && !(Array.isArray(state.view?.related_filter_artists) && state.view.related_filter_artists.length)
       && !Boolean(state.view?.primary_filter_active)
       && !Boolean(state.view?.gallery_page?.has_previous)
@@ -71345,6 +74844,9 @@ function handleGalleryBootstrapClick(event) {
       } : {}),
       query: activeSearchQuery,
       selected_artist: '',
+      // A series gallery is left too: a view that keeps its series resolves to that series again.
+      selected_series: '',
+      series: null,
       all_artists_active: !opensMobileHome,
       related_filter_artists: [],
       primary_filter_active: false,
@@ -71527,7 +75029,9 @@ function stabilizeRootGalleryArtistAlignment(artist) {
     );
     const aligned = Boolean(scroll && rows)
       && Math.abs(rows.getBoundingClientRect().top - scroll.getBoundingClientRect().top) <= 1
-      && String(chromeName?.textContent || '').trim() === targetArtist;
+      // A split group's chrome shows "Twin Name" with the "(Poland)" beside it.
+      && String(chromeName?.textContent || '').trim() === (typeof galleryArtistDisplayParts === 'function'
+        ? galleryArtistDisplayParts(targetArtist).name.trim() : targetArtist);
     if (aligned) stableFrames += 1;
     else {
       stableFrames = 0;
@@ -73917,6 +77421,13 @@ function syncSearchClear() {
   if (!normalizedQuery.trim()) closeRecentSearchPopover();
 }
 
+// The view on screen can stand in for a navigation toward it: it is complete and none is replacing it.
+function isMountedViewSettled() {
+  if (state.ui?.activeViewRequestController || state.ui?.pendingViewRequest) return false;
+  if (state.view?.initial_view_partial) return false;
+  return String(state.view?.payload_tier || '').trim().toLowerCase() !== 'sidebar';
+}
+
 // The library's whole Artists tree for a view without a search, keeping the mounted gallery of that view. An artist
 // page's own request carries no tree: the library's tree comes with the library view, a search's with the search.
 // The tree request names only the view's sources and display: the root sidebar request rejects (400) the gallery's
@@ -73970,9 +77481,7 @@ function showHistoryStepSearch(href) {
 // A history step onto the address of the view already shown (a duplicate history entry) keeps
 // that view: reloading it is navigation that changes nothing (owner, 11-18).
 function historyStepShowsCurrentView(href) {
-  if (state.ui?.activeViewRequestController || state.ui?.pendingViewRequest) return false;
-  if (state.view?.initial_view_partial) return false;
-  if (String(state.view?.payload_tier || '').trim().toLowerCase() === 'sidebar') return false;
+  if (!isMountedViewSettled()) return false;
   return buildUrl(parseBrowserUrlState(href)) === buildUrl(state.view || {});
 }
 
@@ -74022,12 +77531,15 @@ function currentClientProfile() { return window.AlbumHavenDevicePreferences?.pro
 function mobileUtilityPageTitle() { return MOBILE_UTILITY_SECTIONS[state.utility.activeTab]?.label || 'Settings'; }
 function mobilePageDescriptor(kind, album = null, options = {}) {
   const albumKey = album ? mobileHistoryAlbumKey(album) : '';
-  const subtitle = album ? [kind === 'cover-lookup' ? album.name : '', album.album_artist || album.artist, album.year, album.total_duration_display].filter(Boolean).join(' · ') : '';
+  const subtitle = album ? [kind === 'cover-lookup' ? album.name : '', album.display_artist || album.album_artist || album.artist, album.year, album.total_duration_display].filter(Boolean).join(' · ') : '';
   return { kind, albumKey, title: kind === 'utilities' ? mobileUtilityPageTitle() : kind === 'cover-lookup' ? 'Cover Art Look Up' : kind === 'non-album' ? 'Loose Tracks' : String(album?.name || 'Album'),
     libraryWide: kind === 'non-album' && options.libraryWide === true,
     collectionName: kind === 'non-album' ? String(options.collectionName || '').trim() : '',
     navigationSource: kind === 'non-album' && options.navigationSource === 'library-tree' ? 'library-tree' : 'artist',
-    subtitle, coverSrc: album && typeof albumHasDisplayCover === 'function' && albumHasDisplayCover(album) ? buildAlbumDisplayCoverUrl(album) : '', tab: kind === 'utilities' ? state.utility.activeTab : '' };
+    subtitle,
+    // J3: the artist's romanized name on its own line under the album page header.
+    romanized: kind === 'album' && album && typeof albumDetailsRomanizedArtist === 'function' ? albumDetailsRomanizedArtist(album) : '',
+    coverSrc: album && typeof albumHasDisplayCover === 'function' && albumHasDisplayCover(album) ? buildAlbumDisplayCoverUrl(album) : '', tab: kind === 'utilities' ? state.utility.activeTab : '' };
 }
 // An entry an earlier build wrote may name an album by its track paths: the one being loaded is rewritten
 // without them, in its address and its state. Other entries already in the browser's history cannot be.
@@ -74079,6 +77591,7 @@ function syncMobilePageShell() {
     document.getElementById('mobile-page-title').textContent = active.title;
     const summary = document.getElementById('mobile-page-summary');
     summary.textContent = active.subtitle;
+    if (active.romanized) { const romanized = document.createElement('span'); romanized.className = 'mobile-page-romanized'; romanized.textContent = `(${active.romanized})`; summary.appendChild(romanized); }
     if (active.loopCount) { const count = document.createElement('span'); count.className = 'mobile-loop-count'; count.textContent = active.loopCount; summary.appendChild(count); }
   }
   syncAlbumHavenDocumentTitle();
@@ -74990,6 +78503,8 @@ function initMobileNavigation() {
 
 const MOBILE_UTILITY_SECTIONS = Object.freeze({
   'problematic-files': { label: 'Problematic Files', action: 'library.problems.read' },
+  // Phones too.
+  'edits-queue': { label: 'Edits Queue', action: 'library.metadata_matches.review' },
   rules: { label: 'Rules', action: 'library.rules.read' },
   loops: { label: 'Loops', action: 'library.loops.read' },
   'log-history': { label: 'Log History', action: 'library.logs.read' },
@@ -75699,6 +79214,7 @@ function shouldShowMobileHome() {
   return usesMobilePageLayout() && new URL(window.location.href).searchParams.get('all_artists') !== '1'
     && !state.ui?.pendingViewTransition
     && !state.view.all_artists_active && !String(state.view.query || '').trim() && !String(state.view.selected_artist || '').trim()
+    && !String(state.view.selected_series || '').trim()
     && state.view?.shell_layout?.slots?.main_content?.content_kind !== 'discovery_center_page';
 }
 function renderMobileHome() {
@@ -76154,6 +79670,9 @@ updateStatusIndicator({
   ...(Number.isSafeInteger(bootstrap.inventoryMutationRevision)
     ? { inventory_mutation_revision: bootstrap.inventoryMutationRevision }
     : {}),
+  ...(Number.isSafeInteger(bootstrap.galleryPublicationRevision)
+    ? { gallery_publication_revision: bootstrap.galleryPublicationRevision }
+    : {}),
 });
 state.wasPollingBusy = Boolean(bootstrap.scanInProgress || bootstrap.relationsInProgress);
 if (typeof startLibraryLiveEvents === 'function') startLibraryLiveEvents(bootstrap.liveEventsHead);
@@ -76267,6 +79786,12 @@ if (window.AlbumHavenAppCopy?.viewMissing) {
 }
 
 document.addEventListener('contextmenu', (event) => {
+  const sidebarSeries = event.target.closest('[data-sidebar-series]');
+  if (sidebarSeries && typeof canReviewMusicBrainzCorrections === 'function' && canReviewMusicBrainzCorrections()
+      && showSeriesTreeContextMenu(event.clientX, event.clientY, sidebarSeries.getAttribute('data-sidebar-series') || '')) {
+    event.preventDefault();
+    return;
+  }
   if (event.target.closest('#non-album-modal [data-track-row-path]') && showLooseTracksContextMenu(event)) {
     event.preventDefault();
     return;
@@ -76450,6 +79975,7 @@ if (tagEditorFooter) {
     // Owner 2026-11-17: the CUE notice lives in the footer as a compact alert that expands, where alerts go.
     leadingElement: [
       document.getElementById('tag-editor-cue-alert'),
+      document.getElementById('tag-editor-musicbrainz-note'),
       document.getElementById('tag-editor-auto-number-controls'),
     ],
     secondary: { label: 'Cancel', attributes: { 'data-close-tag-editor': '1' } },

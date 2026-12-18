@@ -1,0 +1,1452 @@
+"""MusicBrainz data corrections and the Edits Queue on real isolated PostgreSQL (Delivery 2, S4).
+
+Each test owns a freshly migrated isolated database. Nothing calls MusicBrainz: releases and
+decisions are stored as a recorded release lookup would store them.
+"""
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+
+import pytest
+
+from music_app.services.musicbrainz_correction_display import apply_correction_display
+from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
+from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+from music_app.services.musicbrainz_lookup_queue_postgres import MusicBrainzLookupQueuePostgresRepository
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, RELEASE, _seed
+
+BOX = "00000000-0000-4000-8000-0000000000c2"
+
+
+def _credit(*names):
+    return [{"name": name, "artist_name": name, "join_phrase": " & " if index < len(names) - 1 else ""}
+            for index, name in enumerate(names)]
+
+
+def _medium(position, *tracks):
+    return {"position": position, "tracks": [
+        {"position": index, "title": title, "artist_credit": _credit(*artists)}
+        for index, (title, *artists) in enumerate(tracks, start=1)]}
+
+
+def _store_release(connection, mbid, title, credit, media):
+    connection.execute(
+        "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, media,"
+        " refreshed_at) values (%s, %s, %s, %s, %s, %s)",
+        (mbid, GROUP, title, json.dumps(credit), json.dumps(media), NOW))
+
+
+def _decide(connection, album_key, *, state="release", release=RELEASE, disc_position=None, signals=()):
+    connection.execute(
+        "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+        " release_mbid, disc_position, matcher_version, observed_at, match_quality, signals)"
+        " select library_id, album_key, %s, %s, %s, %s, 4, %s, %s, %s from library.local_albums where album_key = %s",
+        (state, GROUP, release if state == "release" else None, disc_position, NOW,
+         "order_exact" if state == "release" else None, list(signals), album_key))
+
+
+# The rows one Edits Queue action decides, as album details reads them: approved rows read "applied".
+_PICKABLE = {("approve", "review"): {("review", "pending")},
+             ("undo", "review"): {("review", "pending"), ("review", "applied")},
+             ("undo", "applied"): {("auto", "applied")}}
+
+
+def decide_album(service, action, album_key, section):
+    """The Edits Queue's per-row action on every row of one album, picked as the page lists them."""
+    picked = [{name: row[name] for name in ("field", "disc_number", "track_number", "current_value", "proposed_value")}
+              | {"album_key": album_key}
+              for row in service._repository.album_rows(album_key=album_key)
+              if (row["mode"], row["state"]) in _PICKABLE[(action, section)]]
+    return service.decide_rows(action=action, section=section, rows=picked, actor_account_id=None) if picked else 0
+
+
+def _corrections(monkeypatch):
+    setup_url, _repository, ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
+            (GROUP, NOW))
+        # The first track differs by a typographic apostrophe (no difference) and by case (applied
+        # automatically); the second track's artist credit waits for the library owner.
+        connection.execute("update library.local_tracks set title = 'don''t wander' where track_key = 'rel-cedar-1'")
+        _store_release(connection, RELEASE, "Amber Cedar", _credit("Amberline"),
+                       [_medium(1, ("Don’t Wander", "Amberline"), ("Song 2", "Amberline", "Guest Singer"))])
+        _decide(connection, "rel-cedar")
+        # One disc of a box set: local disc 1 is the release's second medium.
+        _store_release(connection, BOX, "Harbor Field Box", _credit("Amberline"),
+                       [_medium(1, ("Wrong", "Amberline")), _medium(2, ("Song 1", "Amberline"), ("Song 2", "Amberline"))])
+        _decide(connection, "rel-harbor", release=BOX, disc_position=2)
+        # A release group alone proposes nothing.
+        _decide(connection, "rel-else", state="release_group")
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    return setup_url, repository, ids
+
+
+def test_another_artists_release_with_the_same_recordings_proposes_its_artist_shown_at_once_written_on_approval(
+        monkeypatch):
+    # MBID Info matches the album to another artist's release with every song and length the same, and
+    # flags the decision "artist_differs": the album needs a data correction, its artist tags show the
+    # credited artist at once, and they wait for approval before anything may write them.
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
+            (GROUP, NOW))
+        titles = [row["title"] for row in connection.execute(
+            "select tracks.title from library.local_tracks tracks join library.local_albums albums"
+            " on albums.id = tracks.album_id where albums.album_key = 'rel-cedar' order by tracks.track_number")]
+        album = connection.execute("select title from library.local_albums where album_key = 'rel-cedar'").fetchone()
+        _store_release(connection, RELEASE, album["title"], _credit("Robin Example"),
+                       [_medium(1, *((title, "Robin Example") for title in titles))])
+        _decide(connection, "rel-cedar", signals=("artist_differs",))
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+
+    assert repository.refresh(observed_at=NOW) == 1
+
+    rows = _rows(repository, "rel-cedar")
+    assert {(row[0], row[2], row[3], row[4], row[5]) for row in rows} == {
+        ("album_artist", "Robin Example", "album_artist_renamed", "review", "pending"),
+        ("artist", "Robin Example", "track_artist_renamed", "review", "pending")}
+    assert [item["album_key"] for item in repository.list_summaries()["items"]] == ["rel-cedar"], \
+        "listed as Data Correction Needed"
+    with isolatedPostgres._connect(setup_url) as connection:
+        shown = connection.execute("select corrected_album_artist from library.local_albums"
+                                   " where album_key = 'rel-cedar'").fetchone()
+    assert shown["corrected_album_artist"] == "Robin Example", "shown at once"
+    assert service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None) == len(rows), \
+        "Approve all approves artist changes too"
+    assert {row[-1] for row in _rows(repository, "rel-cedar")} == {"applied"}, "written only once approved"
+
+
+def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_change_is_undone(monkeypatch):
+    # Rule: scrobbles and listen history carry the corrected names, written to files or not. A waiting
+    # "artist renamed" change shows at once; once undone, the listen goes back to its tags.
+    from music_app.services.musicbrainz_correction_display import with_corrected_listen_names
+
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
+            (GROUP, NOW))
+        tracks = connection.execute(
+            "select tracks.id, tracks.title, tracks.library_id, artists.name as artist, albums.title as album"
+            " from library.local_tracks tracks join library.local_albums albums on albums.id = tracks.album_id"
+            " join library.local_artists artists on artists.id = albums.artist_id"
+            " where albums.album_key = 'rel-cedar' order by tracks.track_number").fetchall()
+        _store_release(connection, RELEASE, tracks[0]["album"], _credit("Robin Example"),
+                       [_medium(1, *((track["title"], "Robin Example") for track in tracks))])
+        _decide(connection, "rel-cedar", signals=("artist_differs",))
+        root_id = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+            " values (%s, 'C:\\fixture\\Listen', 'main_library', true) returning id",
+            (tracks[0]["library_id"],)).fetchone()["id"]
+        path = "C:\\fixture\\Listen\\Amber Cedar\\01.mp3"
+        connection.execute("insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+                           " values (%s, %s, %s, '{}'::jsonb)", (tracks[0]["id"], root_id, path))
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+    first, library_id = tracks[0], tracks[0]["library_id"]
+    tagged = {"title": first["title"], "artist": first["artist"], "album": first["album"],
+              "album_artist": first["artist"], "duration_seconds": 200}
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}
+    connect = lambda _url: isolatedPostgres._connect(setup_url)
+
+    def named(**track):
+        return with_corrected_listen_names(config, {**tagged, **track}, library_id=library_id, connect=connect)
+
+    shown = {**tagged, "artist": "Robin Example", "album_artist": "Robin Example"}
+    assert named(path=path) == {**shown, "path": path}
+    assert named(canonical_match={"library_track_id": str(first["id"])}) == {
+        **shown, "canonical_match": {"library_track_id": str(first["id"])}}
+    assert named(path=path, title="Edited Elsewhere")["title"] == "Edited Elsewhere", "no title correction: as sent"
+    assert with_corrected_listen_names(config, {**tagged, "path": path}, library_id=library_id + 1,
+                                       connect=connect) == {**tagged, "path": path}, "another library's track"
+
+    # The album artist and each of its two tracks' artists.
+    assert service.decide_rows(action="undo", section="review", rows=None, actor_account_id=None) == 3
+
+    assert named(path=path) == {**tagged, "path": path}, "an undone change sends the tag it was undone to"
+
+
+def test_an_untagged_album_matched_by_file_names_fills_its_placeholder_artists_automatically(monkeypatch):
+    # No artist tags: the album artist is empty and one track says "[unknown]". MBID Info matched the album by
+    # its file names ("file_names", which is not "artist_differs"). The release's artist fills the placeholders
+    # automatically, on this album alone, and Problematic Files lists nothing.
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
+            (GROUP, NOW))
+        unknown = connection.execute(
+            "insert into library.local_artists (library_id, artist_key, name, metadata)"
+            " select library_id, 'rel-unknown', '[unknown]', '{}'::jsonb from library.local_albums"
+            " where album_key = 'rel-cedar' returning id").fetchone()["id"]
+        connection.execute("update library.local_albums set artist_id = null where album_key = 'rel-cedar'")
+        connection.execute("update library.local_tracks set artist_id = case when track_key = 'rel-cedar-1' then %s end"
+                           " where track_key like 'rel-cedar-%%'", (unknown,))
+        titles = [row["title"] for row in connection.execute(
+            "select tracks.title from library.local_tracks tracks join library.local_albums albums"
+            " on albums.id = tracks.album_id where albums.album_key = 'rel-cedar' order by tracks.track_number")]
+        album = connection.execute("select title from library.local_albums where album_key = 'rel-cedar'").fetchone()
+        _store_release(connection, RELEASE, album["title"], _credit("Amberline"),
+                       [_medium(1, *((title, "Amberline") for title in titles))])
+        _decide(connection, "rel-cedar", signals=("file_names",))
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+    assert repository.refresh(observed_at=NOW) == 1
+
+    rows = _rows(repository, "rel-cedar")
+    assert {(row[0], row[2], row[3], row[4], row[5]) for row in rows} == {
+        ("album_artist", "Amberline", "placeholder", "auto", "applied"),
+        ("artist", "Amberline", "placeholder", "auto", "applied")}
+    assert len([row for row in rows if row[0] == "artist"]) == len(titles), "every track artist, [unknown] or empty"
+    assert repository.list_summaries() == {"items": [], "total": 0}, "automatic: not a data correction"
+    with isolatedPostgres._connect(setup_url) as connection:
+        shown = connection.execute("select corrected_album_artist from library.local_albums"
+                                   " where album_key = 'rel-cedar'").fetchone()
+    assert shown["corrected_album_artist"] == "Amberline"
+
+    # 0391 marks the album with placeholder artists, not a compared album whose tags are all real.
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0391_mark_musicbrainz_corrections_for_placeholder_tags.sql").read_text(encoding="utf-8")
+    with isolatedPostgres._connect(setup_url) as connection:
+        _decide(connection, "rel-harbor")
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(sql)
+        marked = {row["album_key"] for row in connection.execute(
+            "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+            " join library.local_albums albums on albums.id = marks.album_id")}
+    assert marked == {"rel-cedar"}
+
+
+def test_an_untagged_track_beside_a_tagged_disc_is_disc_0_compared_with_the_next_medium_and_shown(monkeypatch):
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
+            (GROUP, NOW))
+        # Track 1 keeps its disc 1 tag; the other track has no disc tag and repeats track number 1.
+        connection.execute("update library.local_tracks set disc_number = 1 where track_key = 'rel-cedar-1'")
+        connection.execute("update library.local_tracks set disc_number = null, track_number = 1, title = 'score one'"
+                           " where track_key = 'rel-cedar-2'")
+        first = connection.execute("select title from library.local_tracks where track_key = 'rel-cedar-1'").fetchone()
+        album = connection.execute("select title from library.local_albums where album_key = 'rel-cedar'").fetchone()
+        _store_release(connection, RELEASE, album["title"], _credit("Amberline"),
+                       [_medium(1, (first["title"], "Amberline")), _medium(2, ("Score One", "Amberline"))])
+        _decide(connection, "rel-cedar")
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+    assert repository.refresh(observed_at=NOW) == 1
+
+    assert [(row["field"], row["disc_number"], row["track_number"], row["proposed_value"], row["state"])
+            for row in repository.album_rows(album_key="rel-cedar")] == [
+                # The untagged track is on the release's second disc (disc numbers applied).
+                ("disc_number", 0, 1, "2", "applied"), ("title", 0, 1, "Score One", "applied")]
+    with isolatedPostgres._connect(setup_url) as connection:
+        shown = {row["track_key"]: row["corrected_title"] for row in connection.execute(
+            "select track_key, corrected_title from library.local_tracks where track_key like 'rel-cedar-%'")}
+    assert shown == {"rel-cedar-1": None, "rel-cedar-2": "Score One"}
+
+    # 0390 marks only compared albums with both tagged and untagged tracks, or with an undone change.
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0390_mark_musicbrainz_corrections_for_untagged_discs.sql").read_text(encoding="utf-8")
+    with isolatedPostgres._connect(setup_url) as connection:
+        _decide(connection, "rel-harbor")
+        connection.execute("update library.local_tracks set disc_number = null where track_key like 'rel-harbor-%'")
+        _decide(connection, "rel-else")
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field,"
+            " disc_number, track_number, current_value, proposed_value, decision, decided_at)"
+            " select library_id, album_key, 'album', 0, 0, title, 'Elsewhere', 'skipped', now()"
+            " from library.local_albums where album_key = 'rel-else'")
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(sql)
+        marked = {row["album_key"] for row in connection.execute(
+            "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+            " join library.local_albums albums on albums.id = marks.album_id")}
+    assert marked == {"rel-cedar", "rel-else"}
+
+
+def test_an_undone_album_stays_in_problematic_files_until_its_tags_match_the_release(monkeypatch):
+    # Only an automatic change differs, so the album is not listed; once the library owner undoes it, it is
+    # listed as Data Correction Needed with its row Undone, and it leaves by itself once the tags match.
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
+            (GROUP, NOW))
+        connection.execute("update library.local_tracks set title = 'don''t wander' where track_key = 'rel-cedar-1'")
+        second = connection.execute("select title from library.local_tracks where track_key = 'rel-cedar-2'").fetchone()
+        album = connection.execute("select title from library.local_albums where album_key = 'rel-cedar'").fetchone()
+        _store_release(connection, RELEASE, album["title"], _credit("Amberline"),
+                       [_medium(1, ("Don’t Wander", "Amberline"), (second["title"], "Amberline"))])
+        _decide(connection, "rel-cedar")
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+
+    def listed():
+        summaries = repository.list_summaries()
+        return [item["album_key"] for item in summaries["items"]], summaries["total"]
+
+    repository.refresh(observed_at=NOW)
+    assert listed() == ([], 0), "an automatic change alone stays in the Edits Queue"
+
+    assert decide_album(service, "undo", "rel-cedar", "applied") == 1
+    assert listed() == (["rel-cedar"], 1)
+    assert repository.list_summaries(album_keys=["rel-cedar"])["items"][0]["album_key"] == "rel-cedar"
+    assert [row[-1] for row in _rows(repository, "rel-cedar")] == ["undone"]
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set title = 'Don’t Wander' where track_key = 'rel-cedar-1'")
+    repository.refresh(observed_at=NOW)
+    assert listed() == ([], 0), "the tags match the release: nothing left to correct"
+
+
+def _rows(repository, album_key):
+    return [(row["field"], row["current_value"], row["proposed_value"], row["kind"], row["mode"], row["state"])
+            for row in repository.album_rows(album_key=album_key)]
+
+
+def test_refresh_stores_each_difference_with_its_kind_and_mode(monkeypatch):
+    _setup_url, repository, _ids = _corrections(monkeypatch)
+
+    assert repository.refresh(observed_at=NOW) == 2
+
+    assert _rows(repository, "rel-cedar") == [
+        ("title", "don't wander", "Don’t Wander", "case", "auto", "applied"),
+        ("artist", "Amberline", "Amberline & Guest Singer", "track_artist_joined", "review", "pending")]
+    # Disc 2 of the box set takes its disc number on each track.
+    assert _rows(repository, "rel-harbor") == [
+        ("album", "Harbor Field", "Harbor Field Box", "album_title", "review", "pending"),
+        ("disc_number", "1", "2", "disc_split", "auto", "applied"), ("disc_number", "1", "2", "disc_split", "auto", "applied")]
+    summaries = {row["album_key"]: row for row in repository.list_summaries()["items"]}
+    assert (summaries["rel-cedar"]["auto_count"], summaries["rel-cedar"]["review_count"]) == (1, 1)
+    assert repository.refresh(observed_at=NOW) == 0, "nothing changed: nothing is compared again"
+
+
+def _waiting_and_automatic(monkeypatch):
+    """rel-harbor's album title waits for approval; rel-cedar's only change, a case difference, is applied
+    automatically; rel-else has no release."""
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
+            (GROUP, NOW))
+        # Only a case difference: applied automatically, nothing waits.
+        connection.execute("update library.local_tracks set title = 'don''t wander' where track_key = 'rel-cedar-1'")
+        _store_release(connection, RELEASE, "Amber Cedar", _credit("Amberline"),
+                       [_medium(1, ("Don’t Wander", "Amberline"), ("Song 2", "Amberline"))])
+        _decide(connection, "rel-cedar")
+        # The box set's album title waits for approval beside its automatic disc numbers.
+        _store_release(connection, BOX, "Harbor Field Box", _credit("Amberline"),
+                       [_medium(1, ("Wrong", "Amberline")), _medium(2, ("Song 1", "Amberline"), ("Song 2", "Amberline"))])
+        _decide(connection, "rel-harbor", release=BOX, disc_position=2)
+        _decide(connection, "rel-else", state="release_group")
+    return setup_url, MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+
+def test_every_album_with_a_change_waiting_for_approval_is_labelled_data_correction_needed_and_no_other(monkeypatch):
+    # The matcher's notification counts the albums with a change waiting for approval and opens Problematic Files
+    # filtered to "Data Correction Needed": each of those albums carries the label in the persisted index, and an
+    # album whose changes were all applied automatically carries none.
+    from music_app.services import musicbrainz_problem_labels as labels
+
+    setup_url, repository = _waiting_and_automatic(monkeypatch)
+    repository.refresh(observed_at=NOW)
+
+    keys = ("rel-cedar", "rel-harbor", "rel-else")
+    rows = {key: repository.album_rows(album_key=key) for key in keys}
+    waiting = {key for key, found in rows.items() if any((row["mode"], row["state"]) == ("review", "pending") for row in found)}
+    automatic = {key for key, found in rows.items() if found} - waiting
+    assert (waiting, automatic) == ({"rel-harbor"}, {"rel-cedar"})
+    with isolatedPostgres._connect(setup_url) as connection:
+        # Each album's labels as the Problematic Files index reads them; an album with none has no row.
+        found = labels.labels_by_album(connection.execute(
+            "select albums.album_key, " + labels.album_labels_column(library_id="albums.library_id", album_id="albums.id")
+            + " as musicbrainz_labels from library.local_albums albums where albums.album_key = any(%(keys)s)",
+            {"keys": list(keys), **labels.LABEL_PARAMETERS}).fetchall())
+    labelled = {album["album_key"] for album in found.values()
+                if labels.DATA_CORRECTION_LABEL in labels.label_item({"problem_reasons": []}, album)["problem_reasons"]}
+    assert labelled == waiting
+    assert repository.list_summaries()["total"] == len(waiting), "the filter's count is the albums waiting"
+
+
+def test_a_refresh_that_finds_a_new_change_waiting_for_approval_raises_one_notification(monkeypatch):
+    # One notification when a refresh finds albums with a new change waiting for approval; none for automatic
+    # fixes alone, none when nothing is new, one for several albums, and the reviewer's own decisions raise none.
+    setup_url, repository = _waiting_and_automatic(monkeypatch)
+    later, latest = NOW + timedelta(minutes=5), NOW + timedelta(minutes=9)
+    assert repository.matcher_notice() is None
+
+    repository.refresh(observed_at=NOW)
+    assert repository.matcher_notice() == {"raised_at": NOW, "albums": 1}, "rel-harbor waits; rel-cedar is automatic"
+    assert repository.dismiss_matcher_notice(observed_at=later) is True
+    assert repository.matcher_notice() is None
+    assert repository.dismiss_matcher_notice(observed_at=later) is False, "nothing left to dismiss"
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        # Compared again with nothing new: rel-harbor still waits, as before.
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'stale'")
+        ids = [row["id"] for row in connection.execute(
+            "select id from library.local_albums where album_key in ('rel-harbor', 'rel-cedar')").fetchall()]
+    assert repository.refresh(album_ids=ids, observed_at=later) == 2
+    assert repository.matcher_notice() is None, "a refresh that finds nothing new sends none"
+
+    service = MusicBrainzCorrectionService(repository, now=lambda: later)
+    assert decide_album(service, "undo", "rel-cedar", "applied") == 1
+    assert repository.matcher_notice() is None, "the reviewer's own undo raises none"
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        # Both albums are new to the comparison: rel-harbor waits again, and rel-cedar now holds an undone change.
+        connection.execute("delete from library.local_album_musicbrainz_corrections")
+    repository.refresh(album_ids=ids, observed_at=latest)
+    assert repository.matcher_notice() == {"raised_at": latest, "albums": 2}, "one notification for several albums"
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select count(*) as n from ops.musicbrainz_correction_notices").fetchone()["n"] == 1
+
+
+def test_0423_raises_no_notification_for_changes_that_were_already_waiting(monkeypatch):
+    # The migration infers nothing from existing data: corrections waiting before it never raise a notification,
+    # also when a later refresh compares their albums again.
+    setup_url, repository = _waiting_and_automatic(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0423_create_musicbrainz_correction_notices.sql").read_text(encoding="utf-8")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("drop table ops.musicbrainz_correction_notices")  # the database before 0423
+        connection.execute(sql)
+        assert connection.execute("select count(*) as n from ops.musicbrainz_correction_notices").fetchone()["n"] == 0
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'stale'")
+        ids = [row["id"] for row in connection.execute(
+            "select id from library.local_albums where album_key in ('rel-harbor', 'rel-cedar')").fetchall()]
+
+    assert repository.refresh(album_ids=ids, observed_at=NOW + timedelta(minutes=1)) == 2
+    assert repository.matcher_notice() is None
+
+
+def test_undo_is_remembered_and_a_refresh_never_reapplies_it(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+
+    assert decide_album(service, "undo", "rel-cedar", "applied") == 1
+    with isolatedPostgres._connect(setup_url) as connection:
+        # A tag edit elsewhere on the album makes the refresh compare it again.
+        connection.execute("update library.local_tracks set title = 'song 2' where track_key = 'rel-cedar-2'")
+    assert repository.refresh(observed_at=NOW) == 1
+
+    assert _rows(repository, "rel-cedar")[0][-1] == "undone"
+    with isolatedPostgres._connect(setup_url) as connection:
+        tracks = connection.execute("select title from library.local_tracks where track_key = 'rel-cedar-1'").fetchall()
+    assert [row["title"] for row in tracks] == ["don't wander"], "nothing writes tags"
+
+
+def _touched_albums(repository):
+    """The albums each decision stores again, as the repository names them."""
+    touched = []
+    store = repository._store_derived
+    repository._store_derived = lambda connection, album_keys: (touched.append(tuple(album_keys)),
+                                                               store(connection, album_keys))[1]
+    return touched
+
+
+def library_writes_tags(setup_url, on: bool) -> None:
+    """Store the library's Data Corrections setting: "Write in tags" (on) or Display only."""
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.library_root_settings (library_id, settings_payload)"
+            " select id, jsonb_build_object('metadata_corrections', %s::text) from library.libraries"
+            " where library_kind = 'local' and name = 'Local Library'"
+            " on conflict (library_id) do update set settings_payload = library.library_root_settings.settings_payload"
+            "   || excluded.settings_payload", ("write_tags" if on else "display_only",))
+
+
+def _decided_albums(setup_url):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return {row["album_key"] for row in connection.execute(
+            "select distinct album_key from library.local_album_musicbrainz_correction_decisions").fetchall()}
+
+
+def test_approve_all_approves_every_waiting_row_and_touches_only_the_albums_it_approves(monkeypatch):
+    # Approve all covers every waiting row, artist changes and albums under review whole
+    # included, and reads and writes only the albums it approves, nothing else in the library.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+    touched = _touched_albums(repository)
+
+    assert service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None) == 2, \
+        "Approve all approves the album title and the artist change"
+
+    assert touched == [("rel-cedar", "rel-harbor")], "only the two albums with a waiting row are stored again"
+    assert _decided_albums(setup_url) == {"rel-cedar", "rel-harbor"}, "and only they get decisions"
+    assert {row[3]: row[-1] for row in _rows(repository, "rel-cedar")} == {"case": "applied",
+                                                                           "track_artist_joined": "applied"}
+    assert _rows(repository, "rel-harbor")[0][-1] == "applied", "an album shows its approved rows as applied"
+
+
+def test_undoing_a_waiting_change_is_remembered_and_a_refresh_keeps_it(monkeypatch):
+    _setup_url, repository, _ids = _corrections(monkeypatch)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+
+    assert decide_album(service, "undo", "rel-cedar", "review") == 1
+    repository.refresh(observed_at=NOW)
+
+    assert {row[3]: row[-1] for row in _rows(repository, "rel-cedar")} == {"case": "applied", "track_artist_joined": "undone"}
+    assert "track_artist_joined" not in {group["kind"] for group in service.edits_queue(section="review")["kinds"]}
+
+
+def _queue(service, section, kind):
+    return {(row["field"], row["track_number"], row["track_title"]): row["state"]
+            for album in service.edits_queue_page(section=section, kind=kind, after=None, limit=50)["albums"]
+            for row in album["rows"]}
+
+
+def test_an_approved_row_waits_solid_until_written_counts_toward_write_and_approval_can_be_cleared(monkeypatch):
+    # Approve keeps the row under "Waiting for approval", marked approved, and Write to files counts it
+    # with the automatic rows ("Write in tags"); clicking Approve again clears the approval; Undo all of a section
+    # undoes its rows.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    library_writes_tags(setup_url, True)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+    queue = service.edits_queue(section="review")
+    waiting = {group["kind"]: group["rows"] for group in queue["kinds"]}
+    assert waiting == {"album_title": 1, "track_artist_joined": 1} and queue["write_count"] == 3, \
+        "the automatic case and disc number rows are written; nothing waiting is yet"
+    artist = {"album_key": "rel-cedar", "field": "artist", "disc_number": 1, "track_number": 2,
+              "current_value": "Amberline", "proposed_value": "Amberline & Guest Singer"}
+    assert _queue(service, "review", "track_artist_joined") == {("artist", 2, "Song 2"): "pending"}, \
+        "a track row names its track by its tag title"
+
+    assert service.decide_rows(action="approve", section="review", rows=[artist], actor_account_id=None) == 1
+    assert _queue(service, "review", "track_artist_joined") == {("artist", 2, "Song 2"): "approved"}
+    assert service.edits_queue(section="review")["write_count"] == 4
+    assert service.decide_rows(action="approve", section="review", rows=[artist], actor_account_id=None) == 0, \
+        "an approved row is not approved twice"
+
+    assert service.decide_rows(action="unapprove", section="review", rows=[artist], actor_account_id=None) == 1
+    assert _queue(service, "review", "track_artist_joined") == {("artist", 2, "Song 2"): "pending"}
+    assert service.edits_queue(section="review")["write_count"] == 3
+
+    assert service.decide_rows(action="undo", section="applied", rows=None, actor_account_id=None) == 3
+    assert service.edits_queue(section="applied")["write_count"] == 0
+    assert set(_queue(service, "applied", "case").values()) == {"undone"}, \
+        "undone automatic rows stay listed in the history"
+    assert service.decide_rows(action="undo", section="review", rows=None, actor_account_id=None) == 2
+    assert service.edits_queue(section="review")["kinds"] == []
+
+
+def test_the_guard_sends_an_album_to_review_whole_and_ambiguous_pairing_compares_no_tracks(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        # Half the titles change substantially.
+        connection.execute("update library.local_tracks set title = 'The Window' where track_key = 'rel-harbor-1'")
+        connection.execute("update library.local_albums set title = 'amber cedar' where album_key = 'rel-cedar'")
+        connection.execute("update library.local_album_musicbrainz_releases set match_quality = 'ambiguous',"
+                           " track_order_differs = true where album_key = 'rel-cedar'")
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+
+    summaries = {row["album_key"]: row for row in repository.list_summaries()["items"]}
+    assert summaries["rel-harbor"]["review_whole"] is True and summaries["rel-harbor"]["auto_count"] == 0
+    assert {row[4] for row in _rows(repository, "rel-harbor")} == {"review"}
+    assert summaries["rel-cedar"]["review_whole"] is True
+    assert _rows(repository, "rel-cedar") == [("album", "amber cedar", "Amber Cedar", "case", "review", "pending")]
+    assert "whole_album" in {group["kind"] for group in service.edits_queue(section="review")["kinds"]}
+    touched = _touched_albums(repository)
+    assert service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None) == \
+        len(_rows(repository, "rel-harbor")) + 1, "Approve all approves albums under review whole too"
+    assert touched == [("rel-cedar", "rel-harbor")]
+    assert {row[-1] for key in ("rel-cedar", "rel-harbor") for row in _rows(repository, key)} == {"applied"}, \
+        "an album shows its approved rows as applied"
+
+
+def test_an_ambiguous_album_without_differences_refreshes_and_needs_no_correction(monkeypatch):
+    # A stored "needed" group counts the album's rows, and a group never has none.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set title = 'Harbor Field Box' where album_key = 'rel-harbor'")
+        connection.execute("update library.local_album_musicbrainz_releases set match_quality = 'ambiguous',"
+                           " track_order_differs = true where album_key = 'rel-harbor'")
+
+    repository.refresh(observed_at=NOW)
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select count(*) as n from library.musicbrainz_correction_refresh_marks"
+                                  ).fetchone()["n"] == 0, "no album's refresh failed"
+    assert "rel-harbor" not in {row["album_key"] for row in repository.list_summaries()["items"]}
+    assert _rows(repository, "rel-harbor") == []
+
+
+def test_without_substantial_title_changes_the_guard_stays_off_and_trivial_rows_apply(monkeypatch):
+    _setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+
+    summaries = {row["album_key"]: row for row in repository.list_summaries()["items"]}
+    assert summaries["rel-cedar"]["review_whole"] is False
+    assert _rows(repository, "rel-cedar")[0][4:] == ("auto", "applied")
+
+
+def test_album_details_show_corrected_values_beside_the_unchanged_tags(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    album = {"name": "Amber Cedar", "album_artist": "Amberline",
+             "tracks": [{"disc_number": 1, "track_number": 1, "title": "don't wander", "artist": "Amberline"},
+                        {"disc_number": 1, "track_number": 2, "title": "Song 2", "artist": "Amberline"}]}
+    with isolatedPostgres._connect(setup_url) as connection:
+        album_id = connection.execute("select id from library.local_albums where album_key = 'rel-cedar'").fetchone()["id"]
+        apply_correction_display(connection, album, album_id=album_id)
+
+    first, second = album["tracks"]
+    assert (first["title"], first["display_title"]) == ("don't wander", "Don’t Wander")
+    # A change waiting for approval is shown at once too; only its write waits.
+    assert (second["artist"], second["display_artist"]) == ("Amberline", "Amberline & Guest Singer")
+    assert "display_title" not in second, "no field when nothing differs"
+    assert "display_title" not in album and "display_artist" not in album, "no field when nothing differs"
+
+
+def test_a_waiting_change_is_shown_at_once_and_undo_clears_it(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+
+    def shown():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return connection.execute(
+                "select artists.name as artist, tracks.corrected_artist from library.local_tracks tracks"
+                " join library.local_artists artists on artists.id = tracks.artist_id"
+                " where tracks.track_key = 'rel-cedar-2'").fetchone()
+
+    assert (shown()["artist"], shown()["corrected_artist"]) == ("Amberline", "Amberline & Guest Singer")
+    assert _rows(repository, "rel-cedar")[1][-1] == "pending", "shown, still waiting for approval"
+    assert decide_album(service, "undo", "rel-cedar", "review") == 1
+    assert shown()["corrected_artist"] is None
+    assert _rows(repository, "rel-cedar")[0][-1] == "applied", "undoing the waiting change leaves the applied one"
+    repository.refresh(observed_at=NOW)
+    assert shown()["corrected_artist"] is None, "an undo is remembered after a refresh"
+
+
+def test_a_skip_recorded_before_skip_was_removed_reads_as_undone(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field,"
+            " disc_number, track_number, current_value, proposed_value, decision, decided_at)"
+            " select library_id, album_key, field, disc_number, track_number, current_value, proposed_value,"
+            " 'skipped', now() from library.local_album_musicbrainz_correction_rows"
+            " where album_key = 'rel-cedar' and mode = 'review'")
+        connection.execute("update library.local_tracks set title = 'song 2' where track_key = 'rel-cedar-2'")
+    assert repository.refresh(observed_at=NOW) == 1
+
+    assert {row[3]: row[-1] for row in _rows(repository, "rel-cedar")} == {"case": "applied", "track_artist_joined": "undone"}
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_artist from library.local_tracks"
+                                  " where track_key = 'rel-cedar-2'").fetchone()["corrected_artist"] is None
+
+
+def test_stored_counts_follow_tag_changes_and_an_album_that_loses_its_match(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set title = 'Don''t Wander' where track_key = 'rel-cedar-1'")
+        connection.execute("update library.local_album_musicbrainz_releases set state = 'release_group',"
+                           " release_mbid = null, match_quality = null, track_order_differs = false"
+                           " where album_key = 'rel-harbor'")
+
+    repository.refresh(observed_at=NOW)
+
+    assert {row["album_key"]: row["correction_count"] for row in repository.list_summaries()["items"]} == {"rel-cedar": 1}
+    assert _rows(repository, "rel-harbor") == []
+
+
+def test_only_albums_with_a_change_waiting_for_approval_need_a_correction(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        # The artist credit is already in the tags: only the automatic case change is left.
+        guest_id = connection.execute(
+            "insert into library.local_artists (library_id, artist_key, name, metadata)"
+            " select library_id, 'rel-amber-guest', 'Amberline & Guest Singer', '{}'::jsonb"
+            " from library.local_tracks where track_key = 'rel-cedar-2' returning id").fetchone()["id"]
+        connection.execute("update library.local_tracks set artist_id = %s where track_key = 'rel-cedar-2'",
+                           (guest_id,))
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+
+    assert _rows(repository, "rel-cedar") == [("title", "don't wander", "Don’t Wander", "case", "auto", "applied")]
+    summaries = repository.list_summaries()
+    assert [row["album_key"] for row in summaries["items"]] == ["rel-harbor"]
+    assert summaries["total"] == 1
+    assert repository.list_summaries(album_keys=["rel-cedar", "rel-harbor"])["items"][0]["album_key"] == "rel-harbor"
+    assert len(repository.list_summaries(album_keys=["rel-cedar", "rel-harbor"])["items"]) == 1
+    # Still listed as applied automatically, with Undo.
+    assert "case" in {group["kind"] for group in service.edits_queue(section="applied")["kinds"]}
+
+
+def test_opening_the_problematic_files_list_never_runs_the_comparison(monkeypatch):
+    from types import SimpleNamespace
+
+    from music_app.routes.musicbrainz_corrections_asgi import project_correction_problems_into_problematic_files
+
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    statements = []
+
+    class Recording:
+        def __init__(self, connection):
+            self._connection = connection
+
+        def __enter__(self):
+            self._inner = self._connection.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self._connection.__exit__(*args)
+
+        def execute(self, sql, *args, **kwargs):
+            statements.append(str(sql))
+            return self._inner.execute(sql, *args, **kwargs)
+
+    recording = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
+        connect=lambda _url: Recording(isolatedPostgres._connect(setup_url)))
+    actor = SimpleNamespace(account_id=1, current_library_id=1,
+                            library_relationships=(SimpleNamespace(library_id=1, is_primary_owner=True),))
+    request = SimpleNamespace(state=SimpleNamespace(current_actor=actor), app=SimpleNamespace(state=SimpleNamespace(
+        musicbrainz_correction_service=MusicBrainzCorrectionService(recording), config={})))
+    payload = {"items": [{"key": "rel-cedar", "name": "Amber Cedar", "problem_reasons": []},
+                         {"key": "rel-none", "name": "Nothing", "problem_reasons": []}], "count": 2}
+
+    project_correction_problems_into_problematic_files(request, payload)
+
+    assert [item["problem_reasons"] for item in payload["items"]] == [["Data Correction Needed"], []]
+    assert (payload["count"], payload["musicbrainz_correction_album_count"]) == (2, 2)
+    assert len(statements) == 2, "the listed albums' stored counts and the total; no comparison"
+    assert not any("media" in sql for sql in statements)
+
+
+def test_only_a_waiting_lookup_can_be_removed(monkeypatch):
+    setup_url, _repository, ids = _corrections(monkeypatch)
+    lookups = MusicBrainzLookupQueuePostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    waiting = lookups.request(target_kind="album", mode="queue", album_key="rel-cedar", actor_account_id=None,
+                              observed_at=NOW)
+    running = lookups.request(target_kind="artist", mode="search", local_artist_id=ids["other"],
+                              actor_account_id=None, observed_at=NOW)
+
+    assert lookups.remove_queued(request_id=running["request_id"]) is False
+    assert lookups.remove_queued(request_id=waiting["request_id"]) is True
+    assert lookups.list_lookups()["queued"] == []
+
+
+def _search(setup_url, query):
+    from music_app.services.library_browse_postgres import _search_preview_sql
+
+    params = {"query_like": f"%{query}%", "query_latin_like": None, "category_count": 0, "visible_categories": [],
+              "include_missing": True, "search_artist_keys": []}
+    with isolatedPostgres._connect(setup_url) as connection:
+        return {row["album_key"] for row in connection.execute(_search_preview_sql(), params).fetchall()}
+
+
+def test_search_finds_an_applied_correction_and_after_undo_only_the_tag(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    changed = []
+    repository._on_change = changed.append
+    with isolatedPostgres._connect(setup_url) as connection:
+        # Search lists only albums with files on disk.
+        connection.execute("insert into library.local_track_files (track_id, private_path, metadata)"
+                           " select id, 'C:/Music/' || track_key || '.flac', '{}'::jsonb from library.local_tracks")
+        # A small edit (a typo) applies automatically.
+        connection.execute("update library.local_tracks set title = 'Harvsting' where track_key = 'rel-cedar-1'")
+        connection.execute("update integration.musicbrainz_releases set media = %s where mbid = %s", (json.dumps(
+            [_medium(1, ("Harvesting", "Amberline"), ("Song 2", "Amberline"))]), RELEASE))
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        stored = connection.execute("select title, corrected_title from library.local_tracks"
+                                    " where track_key = 'rel-cedar-1'").fetchone()
+    assert (stored["title"], stored["corrected_title"]) == ("Harvsting", "Harvesting"), "the tag value stays"
+    assert "rel-cedar" in _search(setup_url, "Harvesting") and "rel-cedar" in _search(setup_url, "Harvsting")
+    assert changed and "rel-cedar" in changed[-1], "search, gallery and Problematic Files caches are invalidated"
+
+    decide_album(service, "undo", "rel-cedar", "applied")
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_title from library.local_tracks"
+                                  " where track_key = 'rel-cedar-1'").fetchone()["corrected_title"] is None
+    assert "rel-cedar" not in _search(setup_url, "Harvesting")
+    assert "rel-cedar" in _search(setup_url, "Harvsting")
+    assert "rel-cedar" in changed[-1]
+
+
+def test_copies_of_a_song_at_one_position_never_fail_the_refresh_or_a_decision(monkeypatch):
+    # One such album used to fail the whole refresh, which then stored nothing.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        for key, title in (("same", "don't wander"), ("other-case", "DON'T WANDER")):
+            connection.execute(
+                "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+                " track_number, metadata) select library_id, album_id, artist_id, %s, %s, 1, 1, '{}'::jsonb"
+                " from library.local_tracks where track_key = 'rel-cedar-1'", (f"rel-cedar-1-{key}", title))
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+
+    assert repository.refresh(observed_at=NOW) == 2
+    with isolatedPostgres._connect(setup_url) as connection:
+        shown = connection.execute("select corrected_title from library.local_tracks"
+                                   " where track_key like 'rel-cedar-1%%'", ()).fetchall()
+    assert [row["corrected_title"] for row in shown] == ["Don’t Wander"] * 3
+    assert decide_album(service, "undo", "rel-cedar", "applied") == 2, "one row per distinct tag value"
+
+
+def test_new_comparison_rules_recompare_only_marked_albums(monkeypatch):
+    # A rules bump changes every signature, yet only marked albums are compared again: nothing at
+    # startup, on a request or from the watcher walks the library.
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        before = connection.execute("select album_key, signature, computed_at"
+                                    " from library.local_album_musicbrainz_corrections order by album_key").fetchall()
+    monkeypatch.setattr(store, "_SIGNATURES_SQL", store._SIGNATURES_SQL.replace(
+        f"'rules-{store.COMPARE_RULES_VERSION}'", f"'rules-{store.COMPARE_RULES_VERSION + 1}'"))
+
+    assert repository.refresh(observed_at=NOW) == 0, "no album is marked"
+    with isolatedPostgres._connect(setup_url) as connection:
+        after = connection.execute("select album_key, signature, computed_at"
+                                   " from library.local_album_musicbrainz_corrections order by album_key").fetchall()
+        album_id = connection.execute("select id from library.local_albums where album_key = 'rel-cedar'").fetchone()["id"]
+        connection.execute("insert into library.musicbrainz_correction_refresh_marks (album_id) values (%s)", (album_id,))
+    assert after == before, "unmarked albums are untouched"
+    assert repository.refresh(observed_at=NOW) == 1, "a marked album is compared under the new rules"
+
+
+def test_the_matcher_kinds_and_disc_fields_can_be_stored(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        for field, kind in (("artist", "leading_the"), ("album_artist", "placeholder"), ("title", "sequence_title"),
+                            ("disc_number", "disc_split"), ("disc_total", "disc_split"),
+                            ("track_number", "sequence_title"), ("disc_number", "bonus_disc")):
+            connection.execute(
+                "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field,"
+                " disc_number, track_number, current_value, proposed_value, kind, mode)"
+                " select library_id, album_key, %s, 1, 2, '1', '2', %s, 'auto' from library.local_albums"
+                " where album_key = 'rel-harbor'", (field, kind))
+    album = {"name": "Harbor Field", "album_artist": "Amberline",
+             "tracks": [{"disc_number": 1, "track_number": 2, "title": "Song 2", "artist": "Amberline"}]}
+    with isolatedPostgres._connect(setup_url) as connection:
+        album_id = connection.execute("select id from library.local_albums where album_key = 'rel-harbor'").fetchone()["id"]
+        # Disc fields have no display field yet: they never break album details.
+        apply_correction_display(connection, album, album_id=album_id)
+    assert album["tracks"][0]["display_artist"] == "2"
+
+
+def test_an_original_year_is_stored_shown_at_once_and_kept_beside_the_tag_year(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field,"
+            " disc_number, track_number, current_value, proposed_value, kind, mode)"
+            " select library_id, album_key, 'year', 0, 0, '1994', '1977', 'original_year', 'auto'"
+            " from library.local_albums where album_key = 'rel-harbor'")
+        changed = repository._store_derived(connection, ["rel-harbor"])
+        stored = connection.execute("select release_year, corrected_release_year from library.local_albums"
+                                    " where album_key = 'rel-harbor'").fetchone()
+        album_id = connection.execute("select id from library.local_albums where album_key = 'rel-harbor'").fetchone()["id"]
+        album = {"name": "Harbor Field", "album_artist": "Amberline", "year": 1994, "display_year": "1994", "tracks": []}
+        apply_correction_display(connection, album, album_id=album_id)
+
+    assert changed == ("rel-harbor",), "a changed year publishes its album like any corrected value"
+    assert stored["corrected_release_year"] == 1977 and stored["release_year"] != 1977, "the tag year is unchanged"
+    assert (album["year"], album["display_year"]) == (1994, "1977")
+
+
+def test_a_matcher_proposal_marks_its_album_and_the_refresh_stores_it(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_album_musicbrainz_proposals (library_id, album_key, field, current_value,"
+            " proposed_value, kind, observed_at)"
+            " select library_id, album_key, 'year', '', '1977', 'original_year', %s from library.local_albums"
+            " where album_key = 'rel-cedar'", (NOW,))
+
+    assert repository.refresh(observed_at=NOW) == 1, "the proposal marked its album, and only it"
+
+    assert ("year", "", "1977", "original_year", "auto", "applied") in _rows(repository, "rel-cedar")
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_release_year from library.local_albums"
+                                  " where album_key = 'rel-cedar'").fetchone()["corrected_release_year"] == 1977
+        connection.execute("delete from library.local_album_musicbrainz_proposals where album_key = 'rel-cedar'")
+    assert repository.refresh(observed_at=NOW) == 1
+    assert not [row for row in _rows(repository, "rel-cedar") if row[0] == "year"], "a withdrawn proposal goes"
+
+
+def _propose(connection, album_key, field, current, proposed, kind, track=0):
+    connection.execute(
+        "insert into library.local_album_musicbrainz_proposals (library_id, album_key, field, disc_number,"
+        " track_number, current_value, proposed_value, kind, observed_at)"
+        " select library_id, album_key, %s, %s, %s, %s, %s, %s, %s from library.local_albums where album_key = %s",
+        (field, 1 if track else 0, track, current, proposed, kind, NOW, album_key))
+
+
+def test_the_track_order_is_one_proposal_for_the_album_decided_from_any_of_its_rows(monkeypatch):
+    # A moved order waits for approval, and approving or undoing any of its rows decides the album's
+    # whole order, never its other changes. Rows name the song (T1).
+    _setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(_setup_url) as connection:
+        _propose(connection, "rel-cedar", "track_number", "1", "2", "track_order", track=1)
+        _propose(connection, "rel-cedar", "track_number", "2", "1", "track_order", track=2)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+
+    order = [row for row in repository.album_rows(album_key="rel-cedar") if row["kind"] == "track_order"]
+    assert [(row["track_number"], row["proposed_value"], row["mode"], row["state"]) for row in order] == [
+        (1, "2", "review", "pending"), (2, "1", "review", "pending")]
+    labels = {row["track_number"]: row["label"] for row in service.get_correction(album_key="rel-cedar")["corrections"]
+              if row["kind"] == "track_order"}
+    with isolatedPostgres._connect(_setup_url) as connection:
+        titles = {row["track_number"]: row["title"] for row in connection.execute(
+            "select track_number, title from library.local_tracks where track_key like 'rel-cedar-%'").fetchall()}
+    assert labels == titles
+    one = {key: order[1][key] for key in ("field", "disc_number", "track_number", "current_value", "proposed_value")}
+
+    assert service.decide_rows(action="approve", section="review", rows=[{**one, "album_key": "rel-cedar"}],
+                               actor_account_id=None) == 2
+    states = {(row["kind"], row["track_number"]): row["state"] for row in repository.album_rows(album_key="rel-cedar")}
+    assert states[("track_order", 1)] == states[("track_order", 2)] == "applied", "approved as one"
+    assert states[("track_artist_joined", 2)] == "pending", "the album's other changes stay as they were"
+
+    assert service.decide_rows(action="undo", section="review", rows=[{**one, "album_key": "rel-cedar"}],
+                               actor_account_id=None) == 2
+    assert {row["state"] for row in repository.album_rows(album_key="rel-cedar") if row["kind"] == "track_order"} == {
+        "undone"}
+
+
+def test_a_page_of_track_orders_holds_each_album_s_every_move_and_one_move_decides_them_all(monkeypatch):
+    # The Edits Queue shows an album's order as one row: a page is cut between albums, never inside one, so
+    # the row always holds every move; and a decision named by any move writes all of them.
+    _setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(_setup_url) as connection:
+        for album_key, count in (("rel-cedar", 3), ("rel-harbor", 2)):
+            for track in range(1, count + 1):
+                _propose(connection, album_key, "track_number", str(track), str(track % count + 1), "track_order",
+                         track=track)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+
+    first = _kind_page(repository, section="review", kind="track_order", after=None, limit=1)
+    second = _kind_page(repository, section="review", kind="track_order",
+                        after=(first[0]["sort_title"], first[0]["album_key"]), limit=1)
+    moves = {page[0]["album_key"]: [(row["track_number"], row["proposed_value"]) for row in page[0]["rows"]]
+             for page in (first, second)}
+    assert moves == {"rel-cedar": [(1, "2"), (2, "3"), (3, "1")], "rel-harbor": [(1, "2"), (2, "1")]}
+    assert _kind_page(repository, section="review", kind="track_order",
+                      after=(second[0]["sort_title"], second[0]["album_key"]), limit=1) == []
+
+    last = {key: first[0]["rows"][-1][key] for key in ("field", "disc_number", "track_number", "current_value",
+                                                        "proposed_value")}
+    assert service.decide_rows(action="approve", section="review",
+                               rows=[{**last, "album_key": first[0]["album_key"]}], actor_account_id=None) == len(
+        first[0]["rows"])
+    states = {key: {row["state"] for row in repository.album_rows(album_key=key) if row["kind"] == "track_order"}
+              for key in moves}
+    assert states == {key: {"applied" if key == first[0]["album_key"] else "pending"} for key in moves}
+
+
+
+def _kind_page(repository, *, section, kind, after, limit):
+    """One kind's albums of one page, not capped by rows."""
+    return repository.kind_pages(section=section, kinds=[kind], after=after, limit=limit, rows=10_000)[kind]["albums"]
+
+
+def test_an_extra_track_s_move_reads_as_extra_in_the_album_s_order_row(monkeypatch):
+    # The album's own tracks the edition lacks show as extras in the proposed order.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _propose(connection, "rel-cedar", "track_number", "1", "2", "track_order", track=1)
+        _propose(connection, "rel-cedar", "track_number", "2", "3", "track_order", track=2)
+        connection.execute("update library.local_album_musicbrainz_proposals set extra = true"
+                           " where album_key = 'rel-cedar' and track_number = 2")
+    repository.refresh(observed_at=NOW)
+
+    (page,) = _kind_page(repository, section="review", kind="track_order", after=None, limit=5)
+    assert [(row["track_number"], row["extra"]) for row in page["rows"]] == [(1, False), (2, True)]
+    assert {row["track_number"]: row["extra"] for row in repository.album_rows(album_key="rel-cedar")
+            if row["kind"] == "track_order"} == {1: False, 2: True}
+
+def test_a_release_group_match_gets_its_original_year_and_nothing_else(monkeypatch):
+    # The original year depends on the release group alone; every other field needs the release.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    assert _rows(repository, "rel-else") == []
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set release_year = 1994 where album_key = 'rel-else'")
+        _propose(connection, "rel-else", "year", "1994", "1977", "original_year")
+        _propose(connection, "rel-else", "title", "Track 01", "Opening", "sequence_title", track=1)
+
+    repository.refresh(observed_at=NOW)
+
+    assert _rows(repository, "rel-else") == [("year", "1994", "1977", "original_year", "auto", "applied")]
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_release_year from library.local_albums"
+                                  " where album_key = 'rel-else'").fetchone()["corrected_release_year"] == 1977
+
+
+def test_a_release_group_year_row_goes_once_the_tag_year_matches(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set release_year = 1994 where album_key = 'rel-else'")
+        _propose(connection, "rel-else", "year", "1994", "1977", "original_year")
+    repository.refresh(observed_at=NOW)
+    assert _rows(repository, "rel-else") != []
+    with isolatedPostgres._connect(setup_url) as connection:
+        # The tags now carry the original year; the matcher's next pass withdraws its proposal.
+        connection.execute("update library.local_albums set release_year = 1977 where album_key = 'rel-else'")
+        connection.execute("delete from library.local_album_musicbrainz_proposals where album_key = 'rel-else'")
+
+    repository.refresh(observed_at=NOW)
+
+    assert _rows(repository, "rel-else") == []
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_release_year from library.local_albums"
+                                  " where album_key = 'rel-else'").fetchone()["corrected_release_year"] is None
+        assert connection.execute("select count(*) as n from library.local_album_musicbrainz_corrections"
+                                  " where album_key = 'rel-else'").fetchone()["n"] == 0
+
+
+def test_an_album_that_loses_its_proposal_in_a_batch_where_another_changed_drops_its_shown_value(monkeypatch):
+    # One refresh batch: rel-else (a release group match) loses its year proposal, so no comparison returns it,
+    # while rel-cedar's signature changes. rel-else's shown year must go all the same.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set release_year = 1994 where album_key = 'rel-else'")
+        _propose(connection, "rel-else", "year", "1994", "1977", "original_year")
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_release_year from library.local_albums"
+                                  " where album_key = 'rel-else'").fetchone()["corrected_release_year"] == 1977
+        connection.execute("delete from library.local_album_musicbrainz_proposals where album_key = 'rel-else'")
+        connection.execute("update library.local_tracks set title = 'song 2' where track_key = 'rel-cedar-2'")
+
+    assert repository.refresh(observed_at=NOW) >= 1, "rel-cedar was compared again in the same batch"
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_release_year from library.local_albums"
+                                  " where album_key = 'rel-else'").fetchone()["corrected_release_year"] is None
+
+
+def test_0394_marks_an_album_showing_a_value_no_row_backs_and_the_refresh_clears_it(monkeypatch):
+    # The value an earlier refresh left behind: rel-else shows a year with no stored row; rel-cedar's shown title
+    # is backed by its own row and stays.
+    from pathlib import Path
+
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set title = 'don''t wander' where track_key = 'rel-cedar-1'")
+    repository.refresh(observed_at=NOW)
+    migration = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+                 / "0394_mark_musicbrainz_corrected_values_without_rows.sql").read_text(encoding="utf-8")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set corrected_release_year = 1983 where album_key = 'rel-else'")
+        shown = connection.execute("select corrected_title from library.local_tracks"
+                                   " where track_key = 'rel-cedar-1'").fetchone()["corrected_title"]
+        assert shown, "rel-cedar-1 shows its corrected title"
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(migration)
+        marked = {row["album_key"] for row in connection.execute(
+            "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+            " join library.local_albums albums on albums.id = marks.album_id").fetchall()}
+    assert marked == {"rel-else"}, "only the album whose shown value no row backs"
+
+    repository.refresh(observed_at=NOW)
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_release_year from library.local_albums"
+                                  " where album_key = 'rel-else'").fetchone()["corrected_release_year"] is None
+        assert connection.execute("select corrected_title from library.local_tracks"
+                                  " where track_key = 'rel-cedar-1'").fetchone()["corrected_title"] == shown
+
+
+def test_a_main_name_row_stored_before_the_credited_name_rule_is_dropped_on_the_next_refresh(monkeypatch):
+    # An album keeps its credited name, although its artist's main name is another. Invented names.
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_artists set name = 'Fixture Duo' where artist_key = 'rel-amber'")
+        connection.execute("update integration.musicbrainz_releases set artist_credit = %s", (json.dumps(
+            [{"name": "Fixture Duo", "artist_name": "Fixture Folk Band", "join_phrase": ""}]),))
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        album_id = connection.execute("select id from library.local_albums where album_key = 'rel-cedar'").fetchone()["id"]
+        # As code from before the rule stored it: the same tags and release, so the same signature without the rules.
+        before_rule = connection.execute(
+            store._SIGNATURES_SQL.replace(f"'rules-{store.COMPARE_RULES_VERSION}', ", ""),
+            {"album_ids": [album_id]}).fetchone()["signature"]
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, current_value,"
+            " proposed_value, kind, mode) select library_id, album_key, 'album_artist', 'Fixture Duo', 'Fixture Folk Band',"
+            " 'album_artist_renamed', 'review' from library.local_albums where id = %s", (album_id,))
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = %s"
+                           " where album_key = 'rel-cedar'", (before_rule,))
+        connection.execute("insert into library.musicbrainz_correction_refresh_marks (album_id) values (%s)", (album_id,))
+
+    repository.refresh(observed_at=NOW)
+
+    assert "album_artist" not in {row[0] for row in _rows(repository, "rel-cedar")}
+
+
+def test_0286_marks_and_the_refresh_withdraw_what_rules_4_no_longer_propose_and_keep_what_was_approved(monkeypatch):
+    # Stored under rules 3: a later original year applied automatically, and a special purpose title the
+    # owner approved. After 0286 and one refresh, the automatic year is withdrawn and the tag shows again;
+    # the approved title stays. Invented names.
+    from pathlib import Path
+
+    from music_app.services import musicbrainz_correction_kinds as kinds
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set release_year = 1969 where album_key = 'rel-else'")
+        _propose(connection, "rel-else", "year", "1969", "1983", "original_year")
+        connection.execute("update library.local_tracks set title = 'Untitled' where track_key = 'rel-cedar-1'")
+        connection.execute("update integration.musicbrainz_releases set media = %s where mbid = %s", (json.dumps(
+            [_medium(1, ("[untitled]", "Amberline"), ("Song 2", "Amberline", "Guest Singer"))]), RELEASE))
+    with monkeypatch.context() as old_rules:
+        old_rules.setattr(kinds, "is_proposable", lambda *_args: True)
+        # Rules 3 withheld nothing: a wrapper-only title was proposed whatever the release group held.
+        old_rules.setattr(kinds, "_withheld", lambda *_args: False)
+        repository.refresh(observed_at=NOW)
+    assert ("year", "1969", "1983", "original_year", "auto", "applied") in _rows(repository, "rel-else")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field, disc_number,"
+            " track_number, current_value, proposed_value, decision, decided_at) select library_id, album_key, 'title',"
+            " 1, 1, 'Untitled', '[untitled]', 'approved', %s from library.local_albums where album_key = 'rel-cedar'", (NOW,))
+        album_ids = [row["id"] for row in connection.execute(
+            "select id from library.local_albums where album_key in ('rel-else', 'rel-cedar')").fetchall()]
+        old_signatures = store._SIGNATURES_SQL.replace(f"'rules-{store.COMPARE_RULES_VERSION}'", "'rules-3'")
+        for signed in connection.execute(old_signatures, {"album_ids": album_ids}).fetchall():
+            connection.execute("update library.local_album_musicbrainz_corrections corrections set signature = %s"
+                               " from library.local_albums albums where albums.id = %s"
+                               " and corrections.library_id = albums.library_id and corrections.album_key = albums.album_key",
+                               (signed["signature"], signed["album_id"]))
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute((Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+                            / "0286_mark_musicbrainz_corrections_for_proposable_values.sql").read_text(encoding="utf-8"))
+        marked = {row["album_key"] for row in connection.execute(
+            "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+            " join library.local_albums albums on albums.id = marks.album_id").fetchall()}
+    assert marked == {"rel-else", "rel-cedar"}, "only albums holding a value rules 4 no longer propose"
+
+    assert repository.refresh(observed_at=NOW) == 2
+
+    assert _rows(repository, "rel-else") == [], "the automatic later year is withdrawn"
+    assert ("title", "Untitled", "[untitled]", "placeholder", "auto", "applied") in _rows(repository, "rel-cedar")
+    with isolatedPostgres._connect(setup_url) as connection:
+        years = connection.execute("select release_year, corrected_release_year from library.local_albums"
+                                   " where album_key = 'rel-else'").fetchone()
+        title = connection.execute("select corrected_title from library.local_tracks"
+                                   " where track_key = 'rel-cedar-1'").fetchone()["corrected_title"]
+    assert (years["release_year"], years["corrected_release_year"]) == (1969, None), "the tag year shows again"
+    assert title == "[untitled]", "an approved change stays shown"
+
+
+
+def test_a_credit_repeating_its_artist_is_read_once_flagged_for_a_remote_update_and_unflagged_once_fixed(monkeypatch):
+    # The release and its tracks credit one artist twice, joined by " > ": MusicBrainz's data error.
+    # Nothing is proposed from it, and 0413 marks the album to be compared again.
+    from pathlib import Path
+
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    artist = "00000000-0000-4000-8000-0000000000d1"
+    once = [{"name": "Amberline", "artist_mbid": artist, "artist_name": "Amberline", "join_phrase": ""}]
+    twice = [{**once[0], "join_phrase": " > "}, once[0]]
+
+    def credit_release(credit):
+        # As a release lookup stores it: a new answer is a new refresh time.
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(
+                "update integration.musicbrainz_releases set artist_credit = %s, media = %s,"
+                " refreshed_at = refreshed_at + interval '1 minute' where mbid = %s",
+                (json.dumps(credit), json.dumps([{"position": 1, "tracks": [
+                    {"position": 1, "title": "Don’t Wander", "artist_credit": credit},
+                    {"position": 2, "title": "Song 2", "artist_credit": credit}]}]), RELEASE))
+
+    def flags():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return [tuple(row.values()) for row in connection.execute(
+                "select album_key, source, reason from library.musicbrainz_contribution_flags"
+                " where target_kind = 'album' order by album_key").fetchall()]
+
+    credit_release(twice)
+    repository.refresh(observed_at=NOW)
+
+    assert {row[0] for row in _rows(repository, "rel-cedar")} == {"title"}
+    assert flags() == [("rel-cedar", "automatic", "credit_repeats_artist")]
+
+    migration = Path("migrations/postgres/0413_flag_musicbrainz_credits_repeating_an_artist.sql").read_text(encoding="utf-8")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(migration[migration.index("insert into library.musicbrainz_correction_refresh_marks"):])
+        assert [row["album_key"] for row in connection.execute(
+            "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+            " join library.local_albums albums on albums.id = marks.album_id").fetchall()] == ["rel-cedar"]
+
+    credit_release(once)
+    repository.refresh(observed_at=NOW)
+
+    assert flags() == []
+
+
+def test_a_suite_numbered_bare_flags_its_album_beside_mbid_infos_own_reason(monkeypatch):
+    # -- needs Tag warnings' 0415: one flag row per (album, source, reason).
+    # MusicBrainz should name a suite's parts "Part 1", not "(1)".
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    suite = [_medium(1, ("Suite (1)", "Amberline"), ("Suite (2)", "Amberline"))]
+
+    def flags():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return [tuple(row.values()) for row in connection.execute(
+                "select album_key, reason from library.musicbrainz_contribution_flags where target_kind = 'album'"
+                " order by album_key, reason").fetchall()]
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update integration.musicbrainz_releases set media = %s,"
+                           " refreshed_at = refreshed_at + interval '1 minute' where mbid = %s",
+                           (json.dumps(suite), RELEASE))
+    repository.refresh(observed_at=NOW)
+    assert flags() == [("rel-cedar", "part_number_style")]
+
+    # MBID Info's reason is its own row: the comparison adds and clears only its own reasons beside it.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source,"
+                           " reason, created_at, updated_at) select library_id, 'album', album_key, 'automatic',"
+                           " 'musicbrainz_tracklist_malformed', now(), now() from library.musicbrainz_contribution_flags")
+        connection.execute("update integration.musicbrainz_releases set title = 'Amber Cedar Suite',"
+                           " refreshed_at = refreshed_at + interval '2 minutes' where mbid = %s", (RELEASE,))
+    repository.refresh(observed_at=NOW)
+    assert flags() == [("rel-cedar", "musicbrainz_tracklist_malformed"), ("rel-cedar", "part_number_style")]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update integration.musicbrainz_releases set media = %s,"
+                           " refreshed_at = refreshed_at + interval '3 minutes' where mbid = %s",
+                           (json.dumps([_medium(1, ("Suite Part 1", "Amberline"), ("Suite Part 2", "Amberline"))]), RELEASE))
+    repository.refresh(observed_at=NOW)
+    assert flags() == [("rel-cedar", "musicbrainz_tracklist_malformed")]
+
+
+def test_a_suites_parts_numbered_bare_in_the_tags_are_stored_as_named_parts(monkeypatch):
+    # "Suite (1)" is proposed as "Suite: Part 1", kind part_number.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set title = 'Suite (' || track_number || ')'"
+                           " where album_id = (select id from library.local_albums where album_key = 'rel-cedar')")
+        connection.execute("update integration.musicbrainz_releases set media = %s,"
+                           " refreshed_at = refreshed_at + interval '1 minute' where mbid = %s",
+                           (json.dumps([_medium(1, ("Suite (1)", "Amberline"), ("Suite (2)", "Amberline"))]), RELEASE))
+    repository.refresh(observed_at=NOW)
+
+    assert {row for row in _rows(repository, "rel-cedar") if row[0] == "title"} == {
+        ("title", "Suite (1)", "Suite: Part 1", "part_number", "review", "pending"),
+        ("title", "Suite (2)", "Suite: Part 2", "part_number", "review", "pending")}
+
+
+def test_a_flat_album_of_a_two_disc_release_stores_disc_numbers_track_numbers_and_disc_names(monkeypatch):
+    # CD names, CD2 renumbered from 1, applied automatically; a written disc name is compared again.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    media = [{**_medium(1, ("Don't Wander", "Amberline")), "title": "Verse"},
+             {**_medium(2, ("Song 2", "Amberline")), "title": "Chorus"}]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update integration.musicbrainz_releases set media = %s,"
+                           " refreshed_at = refreshed_at + interval '1 minute' where mbid = %s", (json.dumps(media), RELEASE))
+        connection.execute("update library.local_album_musicbrainz_releases set match_quality = 'reordered',"
+                           " track_order_differs = true, track_pairing = %s where album_key = 'rel-cedar'",
+                           (json.dumps([{"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 1},
+                                       {"disc_number": 1, "track_number": 2, "release_disc": 2, "release_position": 1}]),))
+    repository.refresh(observed_at=NOW)
+    disc_rows = lambda: {row for row in _rows(repository, "rel-cedar") if row[0].startswith(("disc", "track_number"))}
+    assert disc_rows() == {
+        ("disc_subtitle", "", "Verse", "disc_split", "auto", "applied"), ("disc_subtitle", "", "Chorus", "disc_split", "auto", "applied"),
+        ("disc_number", "1", "2", "disc_split", "auto", "applied"),
+        ("track_number", "2", "1", "disc_track_number", "auto", "applied")}
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set metadata = coalesce(metadata, '{}'::jsonb)"
+                           " || '{\"disc_subtitle\": \"Verse\"}' where track_key = 'rel-cedar-1'")
+    repository.refresh(observed_at=NOW)
+    assert ("disc_subtitle", "", "Verse", "disc_split", "auto", "applied") not in disc_rows()
+
+
+def test_a_title_and_its_credit_row_are_decided_each_on_its_own(monkeypatch):
+    # Each row is a separate change; undoing or approving one never touches the other.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set title = 'Song 2 (feat. Guest Singer)' where track_key = 'rel-cedar-2'")
+    repository.refresh(observed_at=NOW)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    track_two = lambda: {row[0]: row[5] for row in _rows(repository, "rel-cedar") if row[0] in ("title", "artist")
+                         and row[1] in ("Song 2 (feat. Guest Singer)", "Amberline")}
+    assert track_two() == {"title": "pending", "artist": "pending"}
+    title = {"album_key": "rel-cedar", "field": "title", "disc_number": 1, "track_number": 2,
+             "current_value": "Song 2 (feat. Guest Singer)", "proposed_value": "Song 2"}
+    artist = {"album_key": "rel-cedar", "field": "artist", "disc_number": 1, "track_number": 2,
+              "current_value": "Amberline", "proposed_value": "Amberline & Guest Singer"}
+
+    assert service.decide_rows(action="approve", section="review", rows=[title], actor_account_id=None) == 1
+    # An approved row reads as applied in the album's rows (its write waits for Bulk Correction).
+    assert track_two() == {"title": "applied", "artist": "pending"}
+    assert service.decide_rows(action="undo", section="review", rows=[artist], actor_account_id=None) == 1
+    assert track_two() == {"title": "applied", "artist": "undone"}
+    assert service.decide_rows(action="undo", section="review", rows=[title], actor_account_id=None) == 1
+    assert track_two() == {"title": "undone", "artist": "undone"}
+
+
+def test_an_album_moved_from_a_disc_to_its_own_release_withdraws_the_disc_proposals_and_keeps_approvals(monkeypatch):
+    # Decided as disc 2 of a combined release, the album is proposed the combined title and credit; the
+    # user approves the title. Its own release then decides it (rule O): the normal refresh withdraws
+    # what the combined release proposed and proposes the own release's credit, and the user's
+    # approval stays recorded as it was. Invented names.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    standalone = "00000000-0000-4000-8000-0000000000d3"
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update integration.musicbrainz_releases set artist_credit = %s where mbid = %s",
+                           (json.dumps(_credit("Amberline", "Shade Project")), BOX))
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+    before = _rows(repository, "rel-harbor")
+    assert ("album", "Harbor Field", "Harbor Field Box", "album_title", "review", "pending") in before
+    assert any(row[0] == "album_artist" and row[2] == "Amberline & Shade Project" for row in before)
+    picked = [{"album_key": "rel-harbor", "field": "album", "disc_number": row["disc_number"],
+               "track_number": row["track_number"], "current_value": "Harbor Field", "proposed_value": "Harbor Field Box"}
+              for row in repository.album_rows(album_key="rel-harbor") if row["field"] == "album"]
+    assert service.decide_rows(action="approve", section="review", rows=picked, actor_account_id=None) == 1
+    with isolatedPostgres._connect(setup_url) as connection:
+        approvals = connection.execute(
+            "select field, current_value, proposed_value, decision, decided_at"
+            " from library.local_album_musicbrainz_correction_decisions where album_key = 'rel-harbor'").fetchall()
+        _store_release(connection, standalone, "Harbor Field", _credit("Shade Project"),
+                       [_medium(1, ("Song 1", "Shade Project"), ("Song 2", "Shade Project"))])
+        connection.execute(
+            "update library.local_album_musicbrainz_releases set release_mbid = %s, disc_position = null,"
+            " signals = '{artist_differs,track_count,track_list}' where album_key = 'rel-harbor'", (standalone,))
+
+    repository.refresh(observed_at=NOW)
+
+    after = _rows(repository, "rel-harbor")
+    assert not any(row[2] in {"Harbor Field Box", "Amberline & Shade Project"} for row in after), "withdrawn"
+    assert any(row[0] == "album_artist" and row[2] == "Shade Project" for row in after), "the own release's credit"
+    with isolatedPostgres._connect(setup_url) as connection:
+        kept = connection.execute(
+            "select field, current_value, proposed_value, decision, decided_at"
+            " from library.local_album_musicbrainz_correction_decisions where album_key = 'rel-harbor'").fetchall()
+    assert kept == approvals, "the user's approval is never touched"
+
+
+def test_write_to_files_reads_each_albums_applied_and_approved_rows_with_their_files(monkeypatch):
+    # The writer pages the albums holding rows to write, then reads one album's rows (applied automatically, or
+    # approved) and its compared tracks' files; Auto submit names whoever switched it on and whether that
+    # account still owns the library.
+    from datetime import timedelta
+
+    from music_app.services.musicbrainz_corrections_write import album_updates
+
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        # Each track's current file: the rows are written into these.
+        connection.execute("insert into library.local_track_files (track_id, private_path, metadata)"
+                           " select id, 'C:/Music/' || track_key || '.flac', '{\"scan_cache\": {\"stale\": false}}'::jsonb"
+                           " from library.local_tracks")
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+    browsing = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url, "SHARED_LIBRARY_BROWSE_ONLY": True},
+        connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+    # Display only (nothing stored yet): nothing is approved, so nothing is written; the album says so.
+    assert repository.write_albums(after=None, limit=5) == [] and service.write_count() == 0
+    assert repository.album_write(album_key="rel-cedar")["rows"] == []
+    assert service.get_correction(album_key="rel-cedar")["writes_automatic"] is False
+    # Picked rows are the user's own choice: every row the user may pick is read.
+    assert [row["field"] for row in repository.album_write(album_key="rel-cedar", picked=True)["rows"]] == ["title"]
+
+    # "Write in tags": the automatic changes are written too, read with the next statement.
+    library_writes_tags(setup_url, True)
+    assert service.get_correction(album_key="rel-cedar")["writes_automatic"] is True
+    listed = repository.write_albums(after=None, limit=1)
+    rest = repository.write_albums(after=(listed[0]["sort_title"], listed[0]["album_key"]), limit=5)
+    assert sorted(album["album_key"] for album in listed + rest) == ["rel-cedar", "rel-harbor"]
+    assert sum(album["row_count"] for album in listed + rest) == service.write_count() == 3
+    assert browsing.kinds(section="applied")[1] == 0, "a process that only browses a shared library writes nothing"
+
+    cedar = repository.album_write(album_key="rel-cedar")
+    assert [(row["field"], row["track_number"]) for row in cedar["rows"]] == [("title", 1)], \
+        "the automatic case change; the artist change still waits"
+    assert all(track["path"] for track in cedar["tracks"]) and cedar["album_id"] and cedar["library_id"]
+    updates, count = album_updates(cedar)
+    assert count == 1 and list(updates.values()) == [{"title": "Don’t Wander"}]
+
+    artist = {"album_key": "rel-cedar", "field": "artist", "disc_number": 1, "track_number": 2,
+              "current_value": "Amberline", "proposed_value": "Amberline & Guest Singer"}
+    service.decide_rows(action="approve", section="review", rows=[artist], actor_account_id=None)
+    written = lambda: [(row["field"], row["track_number"])  # noqa: E731
+                       for row in repository.album_write(album_key="rel-cedar")["rows"]]
+    assert written() == [("title", 1), ("artist", 2)] and service.write_count() == 4
+    library_writes_tags(setup_url, False)
+    assert written() == [("artist", 2)], "Display only writes the approved change alone"
+    assert [album["album_key"] for album in repository.write_albums(after=None, limit=5)] == ["rel-cedar"]
+    assert service.write_count() == 1
+    assert repository.album_write(album_key="rel-else") == {
+        "library_id": None, "album_id": None, "rows": [], "tracks": []}
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        owner_id = connection.execute("select owner_account_id from library.libraries limit 1").fetchone()[
+            "owner_account_id"]
+    service.save_settings(auto_submit_bulks=True, actor_account_id=owner_id)
+    settings = repository.auto_submit()
+    assert (settings["auto_submit_bulks"], settings["changed_by_account_id"], settings["changed_by_owner"]) == (
+        True, owner_id, True)
+    assert settings["changed_at"] <= NOW + timedelta(seconds=1)
+
+
+def test_0421_marks_only_albums_with_an_approved_decision_once(monkeypatch):
+    # The approved rows' write group is stored by the background refresh: 0421 marks the albums holding an
+    # approval, never one with only an undone row or automatic rows, and a second run marks nothing more.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+    artist = {"album_key": "rel-cedar", "field": "artist", "disc_number": 1, "track_number": 2,
+              "current_value": "Amberline", "proposed_value": "Amberline & Guest Singer"}
+    service.decide_rows(action="approve", section="review", rows=[artist], actor_account_id=None)
+    harbor = [row for row in repository.album_rows(album_key="rel-harbor") if row["mode"] == "auto"][:1]
+    assert harbor, "rel-harbor holds an automatic row"
+    service.decide_rows(action="undo", section="applied", rows=[{"album_key": "rel-harbor", **{
+        field: harbor[0][field] for field in ("field", "disc_number", "track_number", "current_value", "proposed_value")}}],
+        actor_account_id=None)
+
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0421_store_approved_musicbrainz_corrections_to_write.sql").read_text(encoding="utf-8")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(sql)
+        connection.execute(sql)
+        marked = [row["album_key"] for row in connection.execute(
+            "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+            " join library.local_albums albums on albums.id = marks.album_id")]
+    assert marked == ["rel-cedar"]

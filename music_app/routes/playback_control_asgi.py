@@ -27,6 +27,7 @@ from music_app.services.listen_history import (
     update_listen_history_entry,
 )
 from music_app.services.mp3_stream_map import prepare_mp3_stream_maps
+from music_app.services.musicbrainz_correction_display import with_corrected_listen_names
 from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService
 from music_app.services.playback_claims_postgres import PostgresPlaybackClaims, validate_taker
 from music_app.services.playback_handover import GONE
@@ -556,6 +557,15 @@ async def require_playback_claim(request, payload):
 
 
 async def resolve_listen_track(request, payload, *, replay=False):
+    """The listen write's track, named as the player shows it (its shown MusicBrainz corrections, so
+    Last.fm, the stored listen and the retry queue all carry them; see `_resolve_listen_reference`)."""
+    resolved = await _resolve_listen_reference(request, payload, replay=replay)
+    library_id = getattr(getattr(request.state, "current_actor", None), "current_library_id", None)
+    return await run_in_threadpool(with_corrected_listen_names, playback_config(request), resolved,
+                                   library_id=library_id)
+
+
+async def _resolve_listen_reference(request, payload, *, replay=False):
     """A listen write names its track by the browser's `path` or by a native `playbackRef`, never both;
     a replayed native listen may instead name it by its `resumeToken`, which outlives a reference.
 

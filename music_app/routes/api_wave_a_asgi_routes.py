@@ -79,6 +79,7 @@ from music_app.services.metadata import build_text_repairs_for_entry, normalize_
 from music_app.services.stray_fold_decision import decide_committed_folds, decide_stray_folds_for_save
 from music_app.services.tag_editor_folder import load_tag_editor_folder_files
 from music_app.services.move_executor import AlbumMoveError, execute_album_move
+from music_app.services.album_folder_combine import AlbumCombineConflict, album_combine_service
 from music_app.services.duplicate_copy_removal import (
     DuplicateCopyRemovalCleanupPending,
     DuplicateCopyRemovalConflict,
@@ -102,6 +103,7 @@ from music_app.services.save_tasks import (
     update_save_task,
 )
 from music_app.services.separate_releases import load_separate_release_keys, save_separate_release_keys
+from music_app.services.musicbrainz_tag_edit_choice import CHOICES as MATCH_CHOICES
 from music_app.services.tag_edit_intents_postgres import (
     PostgresTagEditIntentRepository,
     normalize_client_request_id,
@@ -522,6 +524,40 @@ def _authoritative_tag_editor_track_paths(
     return authoritative_paths
 
 
+def _file_names(paths: list[str]) -> list[str]:
+    """What a message may show of local files: their names, never their paths."""
+    return [Path(path).name for path in paths]
+
+
+def _edit_tags_files_outside_album(
+    album: Mapping[str, object],
+    edited_paths: set[str],
+    current_albums: list[Mapping[str, object]],
+) -> list[str]:
+    """Edited files (sorted paths) that are now in another album than the one the editor was
+    opened for: an album shown from details loaded before a move or split still lists them.
+
+    ``current_albums`` are grouped the way the gallery groups them, so an album made of
+    several stored rows keeps all its files. The opened album is found by its key, then by
+    its id (an optimistic album can carry its source's id under its own key). An album that
+    no longer exists, or a file outside every album, is left to the save's own checks."""
+    album_key = str(album.get("key") or album.get("album_key") or "").strip()
+    album_id = str(album.get("album_id") or album.get("id") or "").strip()
+    if not edited_paths or not (album_key or album_id):
+        return []
+    # Every album that answers to the key (or, without one, the id) counts as the opened one.
+    opened = [candidate for candidate in current_albums
+              if album_key and str(candidate.get("key") or "") == album_key] or [
+        candidate for candidate in current_albums
+        if album_id and str(candidate.get("album_id") or "") == album_id]
+    if not opened:
+        return []
+    in_opened = set().union(*(_album_track_paths(candidate) for candidate in opened))
+    elsewhere = set().union(*(_album_track_paths(candidate) for candidate in current_albums
+                              if not any(candidate is match for match in opened)))
+    return sorted(path for path in edited_paths if path not in in_opened and path in elsewhere)
+
+
 def _json_response(value: ResponseValue) -> JSONResponse:
     if isinstance(value, tuple):
         payload, status_code = value
@@ -669,6 +705,19 @@ def _bridge_queue_finalize_save_task(**kwargs: Any) -> None:
         catch_up_verified_save=intent.catch_up,
         **kwargs,
     )
+
+
+def _tag_edit_match_choice(request: Request, choice: object):
+    """Rows 7–8: the answer to "This edit no longer matches MusicBrainz", with who gave it. Continue & Unlink
+    removes a match, so it takes the right to review matches; an answer the page could not have sent is refused."""
+    if choice in (None, ""):
+        return None, None
+    if choice not in MATCH_CHOICES:
+        return None, ({"ok": False, "error": "Invalid MusicBrainz choice."}, 400)
+    if choice == "unlink" and not allowed_actions_for_request(
+            request, ("library.metadata_matches.review",)).allows("library.metadata_matches.review"):
+        return None, ({"ok": False, "error": "You can't remove this album's MusicBrainz match."}, 403)
+    return (choice, request.state.current_actor.account_id), None
 
 
 class _TagEditIntentFinalizer:
@@ -1481,7 +1530,10 @@ def _edit_tags_entries_for_marked_missing(
 def _postgres_exception_only_edit_state(
     request: Request,
     payload: Mapping[str, object],
+    moved_out: list[str] | None = None,
 ) -> dict[str, object]:
+    """``moved_out``, when given, receives the edited files that are now in another album
+    than the one the editor was opened for (the save skips them)."""
     requested_paths = {
         str(path or "").strip()
         for path in (payload.get("updates") or {})
@@ -1491,8 +1543,16 @@ def _postgres_exception_only_edit_state(
     repository = PostgresLibraryBrowseRepository(_app_config(request))
     inventory_paths = set(requested_paths)
     if _has_edit_tags_media_write_fields(payload):
+        opened = payload.get("album") if isinstance(payload.get("album"), Mapping) else {}
+        checks_membership = moved_out is not None and not payload.get("problematic_files_origin")
+        # The opened album's own tracks come along, so a stale album is found even when only
+        # a moved file is edited; for a current album they are the same rows.
+        current_albums = repository.build_album_payloads_by_track_paths(
+            requested_paths | (_album_track_paths(opened) if checks_membership else set()))
+        if checks_membership:
+            moved_out.extend(_edit_tags_files_outside_album(opened, requested_paths, current_albums))
         # Blank Album inference needs sibling evidence from the selected albums.
-        for album in repository.build_album_payloads_by_track_paths(requested_paths):
+        for album in current_albums:
             inventory_paths.update(
                 str(track.get("path") or "").strip()
                 for track in album.get("tracks", [])
@@ -2023,8 +2083,11 @@ async def utilities_remove_duplicate_copy(request: Request) -> JSONResponse:
         or not 1 <= len(values["copy_ref"]) <= 128
         or not isinstance(values["confirmation_ref"], str)
         or not 1 <= len(values["confirmation_ref"]) <= 128
+        or not isinstance(payload.get("copy_extra_files", False), bool)
     ):
         return _json_response(_invalid_payload_response("Invalid duplicate-copy removal request"))
+    # Yes to "Copy the extra file to the remaining folder?": the copy's own songs move to the kept copy.
+    values["copy_extra_files"] = payload.get("copy_extra_files", False)
     try:
         removal = DuplicateCopyRemovalService({
             **_app_config(request),
@@ -2059,6 +2122,37 @@ async def utilities_remove_duplicate_copy(request: Request) -> JSONResponse:
         {"ok": True, "result": result},
         headers={"Cache-Control": "private, no-store"},
     )
+
+
+@router.post("/utilities/problematic-files/album-combine")
+async def utilities_combine_album_folders(request: Request) -> JSONResponse:
+    """Combine: the album's other folders' music files move into the kept folder."""
+    # Moving music (capability.move) is not available yet, so Combine
+    # asks what deleting a copy asks, plus Edit Tags for the renames.
+    await require_action("library.inventory.manage", refresh_actor=True)(request)
+    await require_action("library.files.edit_tags")(request)
+    payload = await _json_payload(request)
+    if payload is None or payload.get("confirmed") is not True:
+        return _json_response(_invalid_payload_response("Combine was not confirmed"))
+    album_key, keep_ref = payload.get("album_key"), payload.get("keep_ref")
+    if (not isinstance(album_key, str) or not 1 <= len(album_key) <= 2048
+            or not isinstance(keep_ref, str) or not 1 <= len(keep_ref) <= 128):
+        return _json_response(_invalid_payload_response("Invalid combine request"))
+    config = _app_config(request)
+    try:
+        # Built in the worker thread too: it reads the library roots.
+        result = await run_in_threadpool(
+            lambda: album_combine_service(config, request.app.state.auth_policy_config).combine(
+                library_id=request.state.current_actor.current_library_id, album_key=album_key, keep_ref=keep_ref),
+        )
+    except AlbumCombineConflict as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    await run_in_threadpool(
+        log_app_event, config, _asgi_logger(request), "Album folders combined", level="info",
+        album_key=album_key, moved_file_count=int(result.get("moved") or 0),
+    )
+    return JSONResponse({"ok": True, "moved": result["moved"], "kept_folder_count": len(result["kept_folders"])},
+                        headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/utilities/save-task/{task_id}")
@@ -2313,6 +2407,9 @@ async def _run_edit_tags_payload(
         return album_error
     if not isinstance(updates, dict) or not updates:
         return ({"ok": False, "error": "No tag edits were provided"}, 400)
+    match_choice, choice_error = _tag_edit_match_choice(request, payload.get("musicbrainz_choice"))
+    if choice_error is not None:
+        return choice_error
     # Owner (2026-11-17): a save the page got no answer for is kept and sent again with the same id;
     # the server never applies it twice, so a save it already received is refused before any work.
     client_request_id = normalize_client_request_id(payload.get("client_request_id"))
@@ -2396,17 +2493,35 @@ async def _run_edit_tags_payload(
     )
     reservation_wait_ms = (perf_counter() - reservation_started) * 1000.0
     reservation_kept = False
+    moved_paths: list[str] = []
     try:
         if needs_postgres_edit_state and "proposal_ids" not in payload:
             try:
                 postgres_edit_state = await run_in_threadpool(
-                    _postgres_exception_only_edit_state, request, payload
+                    _postgres_exception_only_edit_state, request, payload, moved_paths
                 )
             except EditTagsTracksNotInLibrary as exc:
                 return ({"ok": False, "code": "tracks_not_in_library", "error": str(exc)}, 409)
             except ValueError as exc:
                 return ({"ok": False, "error": str(exc)}, 400)
             get_state = lambda: postgres_edit_state
+        # Files that left the album since it was opened are skipped and left
+        # untouched; the rest of the save goes ahead.
+        moved_file_names = _file_names(moved_paths)
+        if moved_paths:
+            skipped = set(moved_paths)
+            updates = {path: edits for path, edits in updates.items() if str(path or "").strip() not in skipped}
+            if not updates:
+                return ({
+                    "ok": False, "error_code": "tag_edit_files_moved", "moved_files": moved_file_names,
+                    # The approved wording.
+                    "error": ("These files are no longer in this album, so nothing was changed: "
+                              + ", ".join(moved_file_names) + ". Reopen the album to edit them."),
+                }, 409)
+            album = {**album, "tracks": [track for track in album.get("tracks", [])
+                                         if str((track or {}).get("path") or "").strip() not in skipped]}
+            requested_track_paths -= skipped
+            payload = {**payload, "album": album, "updates": updates}
         reservation_kept = True
     finally:
         if not reservation_kept and structural_tag_edit_reservation is not None:
@@ -2458,6 +2573,7 @@ async def _run_edit_tags_payload(
         "prepare_tag_edit_intent": (
             lambda *, changes: intent_lease.prepare_intent(
                 library_root_identity=library_root_cache_identity(config),
+                **({"match_choice": match_choice} if match_choice else {}),
                 changes=[
                     {**change, "text_correction_write": text_correction_writes[change["path"]]}
                     if text_correction_writes and change["path"] in text_correction_writes
@@ -2570,6 +2686,8 @@ async def _run_edit_tags_payload(
         result = await _with_committed_folds(request, payload, result)
     if isinstance(payload.get("proposal_ids"), list):
         result = _with_problem_suggestion_outcomes(result, payload["proposal_ids"])
+    if moved_file_names and isinstance(result, dict):
+        result = {**result, "moved_files": moved_file_names}
     if path_refs:
         result = _project_collection_tag_edit_result(result, path_refs)
     return result

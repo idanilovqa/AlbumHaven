@@ -603,6 +603,7 @@ test('artist info stays open and follows its header while the gallery scrolls', 
   // A scroll updates only the bar's context (c343b0786); the virtual header is replaced by then.
   context.updateGalleryMainScrollContext = () => { if (anchor) anchor.isConnected = false; };
   context.focusGalleryMainSurface = () => {};
+  context.refreshRomanizedArtistNames = () => Promise.resolve(false);
   context.initGalleryMain();
   anchor = {
     isConnected: true,
@@ -694,6 +695,8 @@ test('artist info transfers between the gallery header and visible family separa
     },
     window: { addEventListener() {}, innerHeight: 800, innerWidth: 1000 },
     requestAnimationFrame: callback => { frames.push(callback); return frames.length; },
+    // The gallery start loads the romanized artist names; none are stored here.
+    fetch: async () => ({ ok: true, json: async () => ({ names: {} }) }),
   });
   context.ensureGalleryMainState = () => ({});
   context.observeArtistFamilyPanelBounds = () => null;
@@ -837,6 +840,24 @@ test('reusable GalleryBar, switch, panel, divider, and artist heading render acc
   const artistHeading = buildFamilyArtistHeaderHtml({ artist: 'Flying Colors', albumCount: 4 });
   assert.match(artistHeading, /class="artist-name"[^>]*>Flying Colors</);
   assert.match(artistHeading, /Flying Colors[\s\S]*4 albums/);
+  // A section header reads the names its cards show: one name, or every spelling of one artist as "A / B", while
+  // it still scrolls to and opens information for the tagged artist.
+  const corrected = buildFamilyArtistHeaderHtml({ artist: 'A&Z', infoArtist: 'A&Z', albumCount: 2, displayName: 'A-Z' });
+  assert.match(corrected, /<h2 class="artist-name">A-Z<\/h2>/);
+  assert.match(corrected, /data-scroll-artist="A&amp;Z"/);
+  assert.match(corrected, /data-artist="A&amp;Z"/);
+  const groupNames = requireContract(context, 'galleryGroupCardArtistNames');
+  assert.equal(groupNames({ artist: 'A&Z', albums: [{ album_artist: 'A&Z', display_artist: 'A-Z' }, { album_artist: 'A&Z', display_artist: 'A-Z' }] }), 'A-Z');
+  assert.equal(groupNames({ artist: 'Nick Cave', albums: [{ album_artist: 'Nick Cave', display_artist: 'Nick Cave & Co' }, { album_artist: 'Nick Cave' }] }), 'Nick Cave & Co / Nick Cave');
+  assert.equal(groupNames({ artist: 'Solo', albums: [] }), '');
+  assert.equal(groupNames({ artist: 'List', series: { name: 'List' }, albums: [{ album_artist: 'One' }, { album_artist: 'Two' }] }), '');
+});
+
+test('virtual gallery section headers name each group by the names its cards show', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'virtual-artist-grid.js'), 'utf8');
+  const calls = source.match(/buildFamilyArtistHeaderHtml\(\{[^}]*\}/gu) || [];
+  assert.ok(calls.length >= 2);
+  for (const call of calls) assert.match(call, /displayName: galleryGroupCardArtistNames\(\w+\)/u);
 });
 
 test('current GalleryBar owner keeps desktop and mobile metadata to two lines without running under the controls', () => {
@@ -874,7 +895,12 @@ test('current GalleryBar owner keeps desktop and mobile metadata to two lines wi
   assert.match(galleryMainInteractionsSource, /buildGalleryArtistInfoMetadataHtml\(group\.artist_musicbrainz\)/);
 
   assert.match(buttonComponentCssSource, /\.ui-metadata-pill\s*\{[^}]*display:\s*inline-flex/s);
-  assert.match(buttonComponentCssSource, /\.ui-metadata-pill--genre\s*\{[^}]*background:\s*#11202a[^}]*border[^;]*#4199c3[^}]*color:\s*#8bd9ff/is);
+  // Genre pills take the shared gold option; the genre class only marks them and has no colour.
+  assert.doesNotMatch(buttonComponentCssSource, /\.ui-metadata-pill--genre\s*\{/);
+  assert.doesNotMatch(buttonComponentCssSource, /#4199c3|#8bd9ff/);
+  assert.match(buttonComponentCssSource, /\.ui-metadata-pill--gold\s*\{[^}]*--ui-metadata-pill-gold-fill:\s*#1f1910;[^}]*--ui-metadata-pill-gold-ink:\s*var\(--library-source-hoard, #d5a757\);/s);
+  assert.match(buttonComponentCssSource, /:root\[data-appearance-mode='light'\] \.ui-metadata-pill--gold\s*\{[^}]*--ui-metadata-pill-gold-fill:\s*#f8f0e1;[^}]*--ui-metadata-pill-gold-ink:\s*var\(--library-source-hoard, #865b13\);/s);
+  assert.doesNotMatch(buttonComponentCssSource, /ui-metadata-pill--violet/, 'genres are no longer violet');
   // Country pill: the owner-approved violet (2026-11-07), as tokens with a light-theme variant.
   assert.match(buttonComponentCssSource, /\.ui-metadata-pill--country\s*\{[^}]*--ui-metadata-pill-country-fill:\s*#1c1730;[^}]*--ui-metadata-pill-country-border:\s*#8b6fd6;[^}]*--ui-metadata-pill-country-ink:\s*#cbb8ff;[^}]*background:\s*var\(--ui-metadata-pill-country-fill\)/s);
   assert.match(buttonComponentCssSource, /:root\[data-appearance-mode='light'\] \.ui-metadata-pill--country\s*\{[^}]*--ui-metadata-pill-country-fill:\s*#f1ecfd;[^}]*--ui-metadata-pill-country-ink:\s*#4a2e99;/s);
@@ -882,9 +908,9 @@ test('current GalleryBar owner keeps desktop and mobile metadata to two lines wi
   assert.match(markup, /data-gallery-context-metadata><span class="gallery-bar__artist-country"><span class="ui-metadata-pill ui-metadata-pill--country">Russia<\/span><\/span><\/span>/,
     'the first line ends with the country pill');
   // Owner (ARTIST-HEADER-LABELS, 2026-11-24): the phone's second line is the count and only the top genre.
-  assert.match(markup, /data-gallery-context-mobile-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--genre">Heavy Metal<\/span><\/span><\/span><\/span>/,
+  assert.match(markup, /data-gallery-context-mobile-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">Heavy Metal<\/span><\/span><\/span><\/span>/,
     'mobile line two carries the count and only the top genre');
-  assert.match(markup, /data-gallery-context-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--genre">Heavy Metal<\/span>/,
+  assert.match(markup, /data-gallery-context-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">Heavy Metal<\/span>/,
     'desktop keeps count and ranked genres on its second line');
   assert.doesNotMatch(galleryMainCssSource, /\.gallery-bar__artist-country::before\s*\{[^}]*content:/s);
   // Owner (2026-12-01): one fat dot, owned by the genres group and shown only before a visible genre; no dot
@@ -926,6 +952,42 @@ test('artist GalleryBar moves controls down before allowing the name to ellipsiz
   context.syncGalleryBarNameFit(bar, { textContent: 'A very long artist name', scrollWidth: 260, clientWidth: 100 });
   assert.equal(classes.has('is-controls-below'), true);
   assert.equal(classes.has('is-name-wrapping'), false, 'artist names never create a third metadata row');
+});
+
+test('a series header fits like an artist header: one name line, controls below when it is long', () => {
+  for (const innerWidth of [390, 1440]) {
+    const classes = new Set();
+    const context = loadRuntime({ window: { innerWidth } });
+    const bar = {
+      dataset: { galleryContextKind: 'series' },
+      classList: { add: value => classes.add(value), remove: value => classes.delete(value) },
+      querySelector: selector => ({ '[data-gallery-context-summary]': { textContent: '2 albums' } }[selector] || null),
+    };
+    const name = { textContent: 'Synthetic Series Of A Thousand Albums You Should Hear', scrollWidth: 420, clientWidth: 200 };
+    context.syncGalleryBarNameFit(bar, name);
+    assert.equal(classes.has('is-controls-below'), true, `${innerWidth}: a long series name moves the controls below`);
+    assert.equal(classes.has('is-name-wrapping'), false, `${innerWidth}: a series name never wraps`);
+    name.textContent = 'Short';
+    name.scrollWidth = 60;
+    context.syncGalleryBarNameFit(bar, name);
+    assert.equal(classes.has('is-controls-below'), false, `${innerWidth}: a short series name keeps the controls on its line`);
+  }
+});
+
+test('a series header puts its album count on the sub-line on every width', () => {
+  const context = loadRuntime({ window: { innerWidth: 390 } });
+  for (const mobile of [true, false]) {
+    const content = context.resolveSeriesGalleryBarContent({ series: { name: 'Synthetic Series', type_label: 'List' }, albumCount: 2, mobile });
+    assert.equal(content.inlineTotal, '', `${mobile ? 'phone' : 'desktop'}: no total on the name line`);
+    assert.match(content.metadataHtml || content.summary, /2 albums/u, `${mobile ? 'phone' : 'desktop'}: the count is the sub-line`);
+  }
+});
+
+test('a hidden header action stays hidden on a phone (the Artist Family button on a series page)', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'mobile-layout.css'), 'utf8');
+  const phone = css.slice(css.indexOf('.gallery-bar :is(.action-button, .gallery-action-button, .gallery-info-button) { display: inline-grid'));
+  assert.match(phone.slice(0, 400), /\.gallery-bar \.gallery-action-button\[hidden\] \{ display: none; \}/u,
+    'the phone button rule\'s display must not draw a hidden action');
 });
 
 test('a hidden artist GalleryBar keeps its fitted rows for the frame it is shown again', () => {
@@ -1026,14 +1088,20 @@ test('GalleryBar name fit cache follows same-viewport Artist Tree width changes'
   );
 });
 
-test('GalleryBar distinguishes confirmed-empty genres and never leaks metadata into family contexts', () => {
+test('GalleryBar shows no genre pill or text for an artist with no genre and never leaks metadata into family contexts', () => {
   const context = loadRuntime();
   const buildGalleryBarHtml = requireContract(context, 'buildGalleryBarHtml');
-  const confirmedEmpty = buildGalleryBarHtml({
-    contextKind: 'single-artist', artist: 'Unknown Artist', albumCount: 1,
-    artist_musicbrainz: { country: null, genres: ['Genre unavailable'] },
-  });
-  assert.match(confirmedEmpty, /ui-metadata-pill--genre-unavailable[^>]*>Genre unavailable</);
+  // No genre, or the placeholder for none, shows no pill.
+  for (const genres of [['Genre unavailable'], [], null, ['', '  ']]) {
+    const noGenre = buildGalleryBarHtml({
+      contextKind: 'single-artist', artist: 'Unknown Artist', albumCount: 1,
+      artist_musicbrainz: { country: 'Finland', genres },
+    });
+    assert.doesNotMatch(noGenre, /ui-metadata-pill--genre|Genre unavailable|unavailable/i, JSON.stringify(genres));
+    assert.match(noGenre, /ui-metadata-pill--country">Finland</, 'the country pill still shows');
+  }
+  const withGenre = context.galleryArtistGenrePillsHtml({ genres: ['Genre unavailable', 'power metal'] }).join('');
+  assert.equal(withGenre, '<span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">power metal</span>');
 
   const family = buildGalleryBarHtml({
     contextKind: 'family', primaryArtist: 'Kipelov', artistCount: 2, albumCount: 6,
@@ -3254,6 +3322,60 @@ test('Home keeps its context through density refreshes and returns to Gallery on
   assert.equal(bar.dataset.galleryContextKind, 'gallery');
 });
 
+// A series header's edit icon follows its i; a scroll re-render keeps the same icon, another
+// series replaces it, and a header that is not one series' (or a viewer who may not change the type) has none.
+test('U3: the series header edit icon follows the i, stays across re-renders and leaves with the series', () => {
+  const nodes = {};
+  const node = (html) => {
+    const element = { html, dataset: {}, setAttribute() {}, remove() { delete nodes[key]; } };
+    const key = /data-series-kind-edit/.test(html) ? 'kindEdit' : 'info';
+    element.getAttribute = (name) => (html.match(new RegExp(`${name}="([^"]*)"`)) || [])[1] ?? null;
+    nodes[key] = element;
+  };
+  const anchors = [];
+  const insertAfter = (slot) => (position, html) => { anchors.push([slot, position]); node(html); };
+  const name = { textContent: '', insertAdjacentHTML: insertAfter('name') };
+  const summary = { textContent: '', innerHTML: '' };
+  const bar = { hidden: false, offsetHeight: 54, dataset: {},
+    querySelector: (selector) => ({ '[data-gallery-context-name]': name, '[data-gallery-context-summary]': summary,
+      '[data-artist-info-trigger]': nodes.info && { ...nodes.info, insertAdjacentHTML: insertAfter('info') },
+      '[data-series-kind-edit]': nodes.kindEdit }[selector] || null) };
+  const series = (mbid, seriesName) => ({ mbid, name: seriesName, type_label: 'Album series' });
+  const context = loadRuntime({ URL, window: { innerWidth: 1180, location: { href: 'https://albumhaven.example/' } },
+    state: { gallery: {}, ui: {}, view: { query: '', selected_artist: '', selected_series: 'one', series: series('one', 'One'),
+      artist_groups: [], artist_count: 1, album_count: 2 } },
+    document: { querySelectorAll: () => [],
+      querySelector: (selector) => (selector === '[data-gallery-bar-instance="gallery"]' ? bar : null),
+      getElementById: (id) => (id === 'albums-scroll' ? { scrollTop: 0, getBoundingClientRect: () => ({ top: 0 }) } : null) },
+  });
+  let allowed = true;
+  context.canReviewMusicBrainzCorrections = () => allowed;
+  context.updateGalleryMainControls = () => {};
+  context.state.gallery.mainState = context.createGalleryMainState();
+
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit.getAttribute('data-series-kind-edit'), 'one');
+  assert.deepEqual(anchors.map(([slot]) => slot), ['name', 'info'], 'the i after the name, the edit icon after the i');
+  const first = nodes.kindEdit;
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit, first, 'a re-render keeps the same icon');
+
+  context.state.view.selected_series = 'two';
+  context.state.view.series = series('two', 'Two');
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit.getAttribute('data-series-kind-edit'), 'two');
+
+  allowed = false;
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit, undefined, 'no icon for a viewer who may not change the type');
+  allowed = true;
+  context.updateGalleryMainChrome();
+  context.state.view.selected_series = '';
+  context.state.view.series = null;
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit, undefined, 'an artist gallery header has no series edit icon');
+});
+
 test('sticky artist changes only after the complete label is hidden, including reverse scrolling', () => {
   const context = loadRuntime();
   const groups = [{ artist: 'Previous', albumCount: 2, top: 0, labelBottom: 40 },
@@ -3533,10 +3655,10 @@ test('the artist panel ends its text with one disabled Open full page and lists 
     'disabled for every artist, with the same title Full page had');
   assert.match(builder, /<p data-artist-info-summary\$\{isLongBiography \? ' data-artist-info-long' : ''\}>\$\{escapeHtml\(summary\)\} \$\{fullPage\}<\/p>\$\{links \? `<div class="artist-info-overlay__links">\$\{links\}<\/div>` : ''\}/,
     'the control is the last item of the text, and the service links follow below it');
-  // An artist matched under another name shows the MusicBrainz name as its title and
-  // names the tag under its links; a split artist lists its MusicBrainz artists first.
-  assert.match(builder, /<\/div>` : ''\}\$\{identities\}\$\{credit\}/);
-  assert.match(builder, /data-artist-info-credit>Tagged as \$\{escapeHtml\(artist\)\} in your files\.<\/p>/);
+  // An artist matched under another name shows the MusicBrainz name as its title, with no
+  // "Tagged as" line; a split artist lists its MusicBrainz artists.
+  assert.match(builder, /<\/div>` : ''\}\$\{identities\}/);
+  assert.doesNotMatch(galleryMainInteractionsSource, /Tagged as|data-artist-info-credit/);
   assert.match(builder, /<h2>\$\{escapeHtml\(displayName\)\}<\/h2>/);
   assert.match(builder, /scrollHeight <= summaryElement\.clientHeight \+ 1\) summaryElement\.removeAttribute\('data-artist-info-long'\)/,
     'text that fits in five lines gets no clamp or fade');

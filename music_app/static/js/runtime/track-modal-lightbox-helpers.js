@@ -38,6 +38,23 @@ function albumRequiresHydration(album) {
   return declaredTrackCounts.length > 0 && !declaredTrackCounts.includes(tracks.length);
 }
 
+// The details request returns what only album details carry (MusicBrainz type, Series and
+// Featured In, a.k.a. titles); gallery payloads never do, even with every track.
+function albumHasLoadedDetails(album) {
+  return album?.album_details_loaded === true;
+}
+
+// MusicBrainz or Discogs data on album details (a provider type, series, a.k.a. titles, a correction, a
+// track's sub-section or Latin title) that the gallery copy never carries, so the page shows it only
+// when drawn again.
+function albumDetailsCarryProviderData(album) {
+  const present = (value) => Boolean(value) && !(Array.isArray(value) && !value.length);
+  return Object.entries(album || {}).some(([field, value]) => /^(musicbrainz|discogs)_/.test(field) && present(value))
+    || Boolean(album?.display_title || album?.display_artist)
+    || (Array.isArray(album?.track_rows) ? album.track_rows : []).some((row) => row?.section || row?.title_transliteration)
+    || (Array.isArray(album?.tracks) ? album.tracks : []).some((track) => track?.display_title || track?.display_artist);
+}
+
 function renderTrackModalLoadingState(album) {
   let els = getTrackModalElements();
   if (!els.overlay || !album) return;
@@ -46,7 +63,7 @@ function renderTrackModalLoadingState(album) {
     els.header.innerHTML = buildTrackModalHeaderHtml(album);
     els = getTrackModalElements();
   } else {
-    els.title.textContent = [album.album_artist || '', album.name || 'Album', album.year || ''].filter(Boolean).join(' - ');
+    els.title.textContent = [album.display_artist || album.album_artist || '', album.name || 'Album', album.year || ''].filter(Boolean).join(' - ');
   }
   els.subtitle.textContent = 'Loading album details...';
   if (els.folder) {
@@ -616,11 +633,20 @@ async function fetchTrackModalAlbumDetails(albumKey, options = {}) {
     if (Array.isArray(payload?.current_releases)) error.currentReleases = payload.current_releases;
     throw error;
   }
+  // Marked on the parsed response itself, which the details caches keep by identity.
+  payload.album.album_details_loaded = true;
   // Owner (2026-11-23): a save still finishing shows its values in the track table too.
   const pendingTagEdits = typeof window !== 'undefined' ? window.AlbumHavenPendingTagEdits : null;
   const album = pendingTagEdits?.overlayAlbumDetails ? pendingTagEdits.overlayAlbumDetails(payload.album) : payload.album;
   if (typeof noteAlbumDetailsAnswerEtag === 'function') noteAlbumDetailsAnswerEtag(album, response.headers?.get?.('ETag'));
   return album;
+}
+
+function sameAlbumTrackPaths(first, second) {
+  const paths = (album) => (Array.isArray(album?.tracks) ? album.tracks : [])
+    .map((track) => String(track?.path || '')).sort();
+  const [left, right] = [paths(first), paths(second)];
+  return left.length === right.length && left.every((path, index) => path === right[index]);
 }
 
 // The album an open modal shows was split or merged meanwhile. The refreshed gallery shows every
@@ -1311,37 +1337,54 @@ function openTrackModal(album, options = {}) {
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(albumWithPlaybackContext);
   revealTrackModalSearchDisc(getAlbumRequestKey(albumWithPlaybackContext));
   attachSharedPlayer();
-  completeTrackModalTrackRows(albumWithPlaybackContext);
+  completeOpenTrackModalAlbumDetails(albumWithPlaybackContext);
 }
 
 // INT-036: gallery copies leave out track rows (display titles and featured credits) to keep the
-// gallery payload small. An album opened from one still renders at once, and its keyed, shared
-// /album-details request adds the rows in place when it answers. The gallery copy can also predate a
-// cover the server has applied since (an automatic provider cover): when the page shows no cover and the
-// server's details have one, the page is drawn again with it (FTC-COVERS-018). Details from the device
-// copy, or a held copy, never replace a cover the page already shows.
-function completeTrackModalTrackRows(album) {
-  if (Array.isArray(album?.track_rows)) return;
+// gallery payload small, and every gallery copy lacks what only album details carry (MusicBrainz
+// type, Series and Featured In, a.k.a. titles, sub-sections, Latin titles, corrections). An album
+// opened from one still renders at once, and its keyed, shared /album-details request completes it
+// when it answers, if the album is still the one open:
+// - details with MusicBrainz or Discogs data draw the page again with them (it recomposes the phone
+//   page too), never with other tracks than the open album's: details cached
+//   before a move or split still list the old tracks;
+// - otherwise the track rows are added in place. The gallery copy can also predate a cover the
+//   server has applied since (an automatic provider cover): when the page shows no cover and the
+//   server's details have one, the page is drawn again with it (FTC-COVERS-018).
+// Details from the device copy, or a held copy, never replace a cover the page already shows.
+function completeOpenTrackModalAlbumDetails(album) {
   const albumKey = String(getAlbumRequestKey(album) || '').trim();
   // A shared key alone can name several releases: only a copy that carries its own album id asks.
   const albumId = Number(album?.album_id || album?.id || 0);
   if (!albumKey || !Number.isInteger(albumId) || albumId <= 0) return;
+  if (albumHasLoadedDetails(album) || album.inventory_status === 'missing') return;
+  const generation = trackModalCleanupGeneration;
   const detailsAtOnce = trackModalAlbumDetailsAtOnce(albumKey, albumId);
   (detailsAtOnce ? Promise.resolve(detailsAtOnce) : loadTrackModalAlbumDetails(albumKey, { albumId })).then((details) => {
     const els = getTrackModalElements();
     const openAlbum = state.modalReleases?.[state.modalReleaseIndex];
-    if (!Array.isArray(details?.track_rows) || els.overlay?.hidden
+    if (generation !== trackModalCleanupGeneration || !els.overlay || els.overlay.hidden
       || String(getAlbumRequestKey(openAlbum) || '').trim() !== albumKey) return;
     const coverArrived = !details.fromDeviceCopy && !albumHasDisplayCover(openAlbum) && albumHasDisplayCover(details);
-    const coverFields = coverArrived
-      ? Object.fromEntries(Object.entries(details).filter(([field]) => field.includes('cover')))
-      : {};
-    const updated = { ...openAlbum, ...coverFields, track_rows: details.track_rows };
+    const coverFieldsOf = (source) => Object.fromEntries(Object.entries(source).filter(([field]) => field.includes('cover')));
+    if (albumHasLoadedDetails(details) && !albumRequiresHydration(details)
+      && sameAlbumTrackPaths(details, openAlbum) && albumDetailsCarryProviderData(details)) {
+      const withContext = attachGalleryPlaybackContextToAlbum(coverArrived ? details : { ...details, ...coverFieldsOf(openAlbum) });
+      // An edition tab keeps its label.
+      const completed = openAlbum.tabLabel === undefined ? withContext : { ...withContext, tabLabel: openAlbum.tabLabel };
+      state.modalReleases[state.modalReleaseIndex] = completed;
+      renderTrackModalRelease(completed);
+      rememberShownTrackModalAlbumDetails(completed);
+      return;
+    }
+    if (!Array.isArray(details?.track_rows) || Array.isArray(album?.track_rows)) return;
+    const updated = { ...openAlbum, ...(coverArrived ? coverFieldsOf(details) : {}), track_rows: details.track_rows };
     state.modalReleases[state.modalReleaseIndex] = updated;
     if (coverArrived) renderTrackModalRelease(updated);
     if (typeof applyAlbumTrackRows === 'function') applyAlbumTrackRows(getTrackModalElements().list, details.track_rows);
     rememberShownTrackModalAlbumDetails(updated);
   }).catch((error) => {
+    // The album stays as the gallery showed it; opening it again retries.
     console.error('[AlbumHaven][AlbumDetails] Failed to load track credits.', error);
   });
 }

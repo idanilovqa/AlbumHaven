@@ -64,6 +64,9 @@ class FakeConnection:
         if "insert into library.metadata_enrichment_problems" in sql:
             self.problem_syncs.append(params)
             return FakeCursor()
+        if "delete from library.local_album_artist_suggestions" in sql:
+            # A re-check also clears the album suggestions (0259); covered by their own tests.
+            return FakeCursor()
         if "set matcher_version" in sql:
             self.matcher_marks.append(params)
             return FakeCursor()
@@ -431,6 +434,7 @@ def test_manual_assignment_commits_canonical_projection_decision_assertion_and_a
             FakeCursor(),
             FakeCursor(),
             FakeCursor(),
+            FakeCursor(),
             FakeCursor(row={"assigned": True}),
         ]
     )
@@ -460,6 +464,7 @@ def test_manual_assignment_commits_canonical_projection_decision_assertion_and_a
     assert "update ops.metadata_enrichment_jobs" in combined_sql
     assert "decision_source" in combined_sql and "manual" in combined_sql
     assert "library.local_artist_mbid_assertions" in combined_sql
+    assert "update library.local_artist_musicbrainz_album_credit_matches" in combined_sql
     assert "app.security_audit_events" in combined_sql
     assert connection.calls[-1][1]["actor_account_id"] == 9
 

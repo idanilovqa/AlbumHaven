@@ -12347,7 +12347,9 @@ def _artist_musicbrainz_projection(
         if identities:
             return {"identities": identities}
         members = _projected_collaboration(row.get("artist_collaboration"))
-        return {"collaboration": members} if members else None
+        if members:
+            return {"collaboration": members}
+        return _artist_discogs_projection(row)
     raw_genres = row.get("artist_genres")
     genres = (
         [
@@ -12375,6 +12377,19 @@ def _artist_musicbrainz_projection(
     if isinstance(discogs_artist_id, int) and not isinstance(discogs_artist_id, bool) and discogs_artist_id > 0:
         projection["discogs_url"] = f"https://www.discogs.com/artist/{discogs_artist_id}"
     return projection
+
+
+def _artist_discogs_projection(row: Mapping[str, object]) -> dict[str, object] | None:
+    """An artist MusicBrainz lacks, with a certain Discogs identity: Discogs stands in for MusicBrainz in
+    the Gallery header (country, top genres) and the Artist info panel, whose Discogs link labels it."""
+    discogs_artist_id = row.get("artist_discogs_identity_id")
+    if not isinstance(discogs_artist_id, int) or isinstance(discogs_artist_id, bool) or discogs_artist_id <= 0:
+        return None
+    raw_genres = row.get("artist_discogs_genres")
+    genres = [str(genre).strip() for genre in raw_genres if str(genre or "").strip()][:3] \
+        if isinstance(raw_genres, (list, tuple)) else []
+    return {"source": "discogs", "discogs_url": f"https://www.discogs.com/artist/{discogs_artist_id}",
+            "country": str(row.get("artist_discogs_country") or "").strip() or None, "genres": genres}
 
 
 def _artist_musicbrainz_projection_from_rows(

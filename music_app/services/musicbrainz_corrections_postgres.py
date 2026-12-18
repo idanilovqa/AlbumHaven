@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from music_app.services.artist_credit_parts import collapsed_release
+from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_remote
 from music_app.services.musicbrainz_correction_kinds import (
     WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, numbers_parts_bare)
@@ -110,12 +111,7 @@ _MUSICBRAINZ_DECISION = f"""left join library.local_album_musicbrainz_releases d
 _DISCOGS_RELEASE = f"""left join lateral (
       select discogs.id, discogs.title, discogs.tracks, discogs.artists
       from integration.discogs_releases discogs
-      where discogs.id = coalesce(
-          (select fallback.discogs_release_id from library.local_album_discogs_releases fallback
-           where fallback.library_id = albums.library_id and fallback.album_key = albums.album_key),
-          (select lookup.discogs_release_id from library.local_album_discogs_lookups lookup
-           where lookup.library_id = albums.library_id and lookup.album_key = albums.album_key
-             and lookup.state = 'found'))
+      where discogs.id = {discogs_release_id_sql("albums")}
         and not exists (select 1 from library.local_album_musicbrainz_releases musicbrainz
                         where musicbrainz.library_id = albums.library_id and musicbrainz.album_key = albums.album_key
                           and musicbrainz.state in ('release', 'release_group')

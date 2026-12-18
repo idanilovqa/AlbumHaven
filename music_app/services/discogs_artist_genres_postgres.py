@@ -4,6 +4,8 @@ lookup's), stored on its Discogs identity. Kept current by the jobs that store e
 the job's own artist, over that artist's albums only."""
 from __future__ import annotations
 
+from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
+
 # How many genres the header and the Artist info panel can show.
 SHOWN_GENRES = 3
 
@@ -19,12 +21,7 @@ _REFRESH = f"""
     set genres = array(
           select shown.name
           from library.local_albums album
-          join integration.discogs_releases release on release.id = coalesce(
-            (select fallback.discogs_release_id from library.local_album_discogs_releases fallback
-             where fallback.library_id = album.library_id and fallback.album_key = album.album_key),
-            (select lookup.discogs_release_id from library.local_album_discogs_lookups lookup
-             where lookup.library_id = album.library_id and lookup.album_key = album.album_key
-               and lookup.state = 'found'))
+          join integration.discogs_releases release on release.id = {discogs_release_id_sql("album")}
           cross join unnest(release.genres || release.styles) as shown(name)
           where album.library_id = job.library_id and album.artist_id = job.local_artist_id
             and btrim(shown.name) <> ''

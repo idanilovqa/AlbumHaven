@@ -11730,13 +11730,10 @@ def _album_discogs_release_id_sql(album: str) -> str:
     """The Discogs release that stands in for MusicBrainz for ``album`` (a local_albums alias): the
     artist fallback's, else a per-album lookup's found one, and only while MusicBrainz has no release
     or release group for the album (the Edits Queue's own choice). Three primary-key reads."""
+    from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
+
     return f"""(
-        select coalesce(
-          (select fallback.discogs_release_id from library.local_album_discogs_releases fallback
-           where fallback.library_id = {album}.library_id and fallback.album_key = {album}.album_key),
-          (select lookup.discogs_release_id from library.local_album_discogs_lookups lookup
-           where lookup.library_id = {album}.library_id and lookup.album_key = {album}.album_key
-             and lookup.state = 'found'))
+        select {discogs_release_id_sql(album)}
         where not exists (
           select 1 from library.local_album_musicbrainz_releases musicbrainz
           where musicbrainz.library_id = {album}.library_id and musicbrainz.album_key = {album}.album_key
@@ -11806,8 +11803,8 @@ _ALBUM_PAGES_COLUMN = """(
       from (select) as one
       left join library.local_album_musicbrainz_releases decision
         on decision.library_id = album.library_id and decision.album_key = album.album_key
-      -- The artist fallback's release (with its sub-sections), else the one a per-album lookup found: the
-      -- release the Edits Queue compares (musicbrainz_corrections_postgres), two primary-key reads.
+      -- The artist fallback's release (with its sub-sections), else the one a per-album lookup found: the one
+      -- order of discogs_release_id_sql, so Album Details shows the release the Edits Queue compares.
       left join lateral (
         select fallback.discogs_release_id, fallback.track_sections, 0 as rank
         from library.local_album_discogs_releases fallback

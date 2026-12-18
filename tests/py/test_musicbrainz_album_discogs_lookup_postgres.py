@@ -538,3 +538,17 @@ def test_the_one_time_backfill_queues_each_discogs_only_artist_once_and_is_idemp
             " where job_kind = 'album_discogs_lookup'").fetchall()
     assert [(row["local_artist_id"], row["state"], row["reason"]) for row in rows] == [
         (artists["unknown"], "queued", "discogs_artist_only_backfill")]
+
+
+def test_album_details_link_the_discogs_release_a_lookup_found(seeded):
+    """An album of a matched band that MusicBrainz lacks shows the release its lookup found, as an album
+    of an artist MusicBrainz lacks shows its fallback's: the release page link under the art."""
+    from music_app.services.library_browse_postgres import _album_release_pages
+
+    url, repository, artists, _albums = seeded
+    _answer(repository, artists["matched"], found=_FOUND)
+    with isolatedPostgres._connect(url) as connection:
+        album_id = connection.execute(
+            "select id from library.local_albums where album_key = 'dl-lacking'").fetchone()["id"]
+        _sections, links, _counts = _album_release_pages(connection, album_id)
+    assert {"provider": "discogs", "url": "https://www.discogs.com/release/600"} in links

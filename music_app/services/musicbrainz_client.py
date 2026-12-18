@@ -701,6 +701,9 @@ class MusicBrainzClient:
                     "date": _text(raw.get("date")) or None,
                     "release_group_id": _valid_mbid((raw.get("release-group") or {}).get("id"))
                     if isinstance(raw.get("release-group"), dict) else None,
+                    # The group's own first release, which dates the group (the release may be a reissue).
+                    "release_group_first_release_date": _text((raw.get("release-group") or {}).get("first-release-date"))
+                    or None if isinstance(raw.get("release-group"), dict) else None,
                     "discs": [{"position": _integer(medium.get("position")), "title": _text(medium.get("title")),
                                "format": _text(medium.get("format")), "track_count": _integer(medium.get("track-count"))}
                               for medium in raw.get("media") or [] if isinstance(medium, dict)],

@@ -426,6 +426,28 @@ def test_a_release_title_match_keeps_the_groups_it_replaces_next_in_line():
     assert [group["id"] for group, _title in evidence["alternatives"]] == ["single", "first part", "second part"]
 
 
+def test_a_group_found_by_a_reissues_title_keeps_the_groups_own_year():
+    """A self-titled debut whose group is named after its hit single is found by its releases' own
+    title, first by a reissue of another decade: the group, and every group in line after it, is
+    dated by its own first release, so the album's year still agrees with it."""
+    from music_app.services.musicbrainz_enrichment import _match_release_titles
+
+    best = _evidence("partial", "best-of", {"durations"})
+    reissue = {"id": "r-1986", "title": "Harbour Lights", "date": "1986", "release_group_id": "debut",
+               "release_group_first_release_date": "1967-09-01", "discs": []}
+    original = {**reissue, "id": "r-1967", "date": "1967"}
+    elsewhere = {"id": "r-live", "title": "Harbour Lights", "date": "1990", "release_group_id": "live",
+                 "release_group_first_release_date": "1985", "discs": []}
+    candidate = {"albums": [best], "release_browse": [reissue, original, elsewhere]}
+    album = {**_album("Harbour Lights"), "year": 1967}
+    _match_release_titles(candidate, [album], ("Varrow",), mirror=None)
+    [evidence] = candidate["albums"]
+    groups = [evidence["group"], *(group for group, _title in evidence["alternatives"])]
+    assert {group["id"]: group["first_release_date"] for group in groups} == {
+        "debut": "1967-09-01", "live": "1985", "best-of": "2000"}
+    assert "year" in evidence["signals"]
+
+
 def test_a_partial_or_near_title_decides_an_album_only_with_strong_evidence():
     # A wrong match is worse than none: a compilation whose title only contains the album's,
     # agreeing on its tracklist alone (another year, another count), decides nothing.

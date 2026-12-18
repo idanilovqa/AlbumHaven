@@ -1041,8 +1041,10 @@ def _better_than(entry: dict[str, object], evidence: dict[str, object]) -> bool:
 
 
 def _as_group(release: dict[str, object]) -> dict[str, object]:
+    """The group of a release found by its own title, dated by the group's first release (the release
+    may be a reissue of another decade), else by the release's date."""
     return {"id": release.get("release_group_id"), "title": release.get("title"),
-            "first_release_date": release.get("date")}
+            "first_release_date": release.get("release_group_first_release_date") or release.get("date")}
 
 
 def _artist_releases(candidate, mirror) -> list[dict[str, object]] | None:
@@ -1057,7 +1059,7 @@ def _artist_releases(candidate, mirror) -> list[dict[str, object]] | None:
 
 
 def _release_evidence(album, release, title) -> dict[str, object]:
-    remote = {"first_release_date": release.get("date"),
+    remote = {"first_release_date": _as_group(release)["first_release_date"],
               "track_count": sum(int(disc.get("track_count") or 0) for disc in release.get("discs") or []) or None}
     signals = album_signals(album, remote)
     return {"title": title, "group": _as_group(release), "remote": remote, "signals": signals, "level": album_level(title, signals),

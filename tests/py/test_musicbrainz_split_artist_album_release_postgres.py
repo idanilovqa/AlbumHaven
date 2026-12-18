@@ -137,3 +137,28 @@ def test_a_part_album_separated_from_a_split_album_is_filed_by_the_artists_its_n
     with isolatedPostgres._connect(setup_url) as connection:
         assert connection.execute("select count(*) as n from library.local_album_artist_suggestions"
                                   " where album_key = 'rel-else-base'").fetchone()["n"] == 2
+
+
+def test_a_split_artists_album_whose_files_are_all_gone_is_never_looked_up(monkeypatch):
+    from tests.py.test_musicbrainz_release_identity_postgres import _add_file, _music_root
+
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _split(setup_url, ids)
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where album_key = 'rel-else'"
+                                        ).fetchone()["library_id"]
+        root_id = _music_root(connection, library_id)
+        # Its files left the library: their rows stay, marked stale.
+        for track_key in ("rel-else-1", "rel-else-2"):
+            _add_file(connection, root_id, track_key, f"/music-root/{track_key}.flac", stale=True)
+        connection.commit()
+    seen = []
+
+    def outcome(context):
+        seen.extend(album["title"] for album in context["albums"])
+        return _found(OTHER)(context)
+
+    _run(monkeypatch, repository, ids, outcome)
+
+    assert "Elsewhere" not in seen
+    assert _state(setup_url) == (None, None, 2)

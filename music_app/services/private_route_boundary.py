@@ -122,6 +122,8 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/api/musicbrainz/corrections/write"): "library.problems.read",
     ("POST", "/api/musicbrainz/corrections/write/{run_id}/dismiss"): "library.files.edit_tags",
     ("PUT", "/api/musicbrainz/series/{mbid}/kind"): "library.metadata_matches.review",
+    ("PUT", "/api/musicbrainz/albums/artist"): "library.metadata_matches.review",
+    ("GET", "/api/musicbrainz/albums/new-album-check"): "library.files.edit_tags",
     ("GET", "/utilities/rules"): "library.rules.read",
     ("GET", "/utilities/log-history"): "library.logs.read",
     ("POST", "/utilities/log-history/export"): "library.logs.export",

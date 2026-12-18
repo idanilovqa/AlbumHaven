@@ -3335,6 +3335,9 @@ function showAppFormDialog(options = {}) {
   const controls = { setSubmitEnabled(value) {
     if (activeAppFormDialog !== owner) return;
     submitEnabled = Boolean(value); syncSubmit();
+  }, setSubmitLabel(label) {
+    // One action whose meaning follows a choice in the content (row 11: Save anyway / Save).
+    if (activeAppFormDialog === owner) submit.textContent = String(label || '');
   } };
   const finish = value => {
     if (activeAppFormDialog !== owner) return;
@@ -5473,9 +5476,11 @@ function buildOnPageAlertHtml(config = {}) {
   ]
     .filter(Boolean).join(' ');
   const actionsHtml = String(config.actionsHtml || '');
+  // Trusted markup shown under the message, such as a list of the lines it summarises.
+  const detailsHtml = String(config.detailsHtml || '');
   const role = config.role === 'status' ? 'status' : 'alert';
   const messageId = config.messageId ? ` id="${escapeAlertHtml(String(config.messageId))}"` : '';
-  return `<section class="on-page-alert on-page-alert--${severity}${className ? ` ${escapeAlertHtml(className)}` : ''}" role="${role}" data-on-page-alert="${severity}"><span class="on-page-alert__icon">${buildAlertIconHtml(severity)}</span><div class="on-page-alert__content">${title ? `<strong class="on-page-alert__title">${escapeAlertHtml(title)}</strong>` : ''}<p class="on-page-alert__message"${messageId}>${escapeAlertHtml(message)}</p>${actionsHtml ? `<div class="on-page-alert__actions">${actionsHtml}</div>` : ''}${buildAlertProgressHtml(config.progress)}</div></section>`;
+  return `<section class="on-page-alert on-page-alert--${severity}${className ? ` ${escapeAlertHtml(className)}` : ''}" role="${role}" data-on-page-alert="${severity}"><span class="on-page-alert__icon">${buildAlertIconHtml(severity)}</span><div class="on-page-alert__content">${title ? `<strong class="on-page-alert__title">${escapeAlertHtml(title)}</strong>` : ''}<p class="on-page-alert__message"${messageId}>${escapeAlertHtml(message)}</p>${detailsHtml}${actionsHtml ? `<div class="on-page-alert__actions">${actionsHtml}</div>` : ''}${buildAlertProgressHtml(config.progress)}</div></section>`;
 }
 
 // StatusBadge: short, non-interactive state text. Consumers choose only its label and variant;
@@ -39116,12 +39121,15 @@ const MUSICBRAINZ_ALBUM_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Extra lo
 function buildMusicBrainzLabelRowHtml(album, shown = []) {
   return (Array.isArray(album?.problem_reasons) ? album.problem_reasons : [])
     .filter(reason => MUSICBRAINZ_ALBUM_LABELS.includes(reason) && !shown.includes(reason))
-    .map(reason => buildAlertLabelHtml({ severity: 'info', message: reason })).join('');
+    .map(reason => buildAlertLabelHtml({ severity: 'info', message: reason })).join('')
+    + (album?.musicbrainz_artist_undecided && !shown.includes(MUSICBRAINZ_ARTIST_UNDECIDED_LABEL)
+      ? buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_ARTIST_UNDECIDED_LABEL }) : '');
 }
 
 function buildMusicBrainzAlbumSectionsHtml(album) {
   const reasons = Array.isArray(album?.problem_reasons) ? album.problem_reasons : [];
   return [
+    album?.musicbrainz_artist_undecided ? buildMusicBrainzArtistUndecidedBodyHtml(album) : '',
     album?.musicbrainz_album_key && reasons.includes(MUSICBRAINZ_HAS_NO_INFO_LABEL) ? buildMusicBrainzAlbumLookupHtml(album) : '',
     album?.musicbrainz_remote_lengths ? buildMusicBrainzRemoteLengthsHtml(album.musicbrainz_remote_lengths) : '',
   ].join('');
@@ -39158,17 +39166,116 @@ function buildMusicBrainzAlbumLookupHtml(album) {
 
 function buildMusicBrainzAlbumProblemDetail(item) {
   const title = String(item.name || 'Unknown Album');
+  const undecided = item.musicbrainz_artist_undecided;
   return `<div class="utility-detail-header">
       <div class="utility-detail-cover">${buildUtilityAlbumArtbox(item, { label: `Album cover for ${title}` })}</div>
       <div class="utility-detail-summary">
         <h3 class="utility-detail-title">${escapeHtml(title)}</h3>
         <div class="utility-detail-meta">${escapeHtml(item.album_artist || 'Unknown Artist')}</div>
         <div class="utility-detail-meta">Year: ${escapeHtml(item.year ?? 'Unknown')}</div>
+        ${undecided?.track_count ? `<div class="utility-detail-meta">Tracks: ${escapeHtml(undecided.track_count)}</div>` : ''}
       </div>
     </div>
     <div class="utility-album-problem-labels">${buildMusicBrainzLabelRowHtml(item)}</div>
     <h4 class="utility-detail-section-title">Detected problems</h4>
     ${buildMusicBrainzAlbumSectionsHtml(item)}`;
+}
+
+// A split name's album the evidence could not decide (owner-approved P1, P2): the favoured
+// artist is proposed, and only Assign artist files the album.
+const MUSICBRAINZ_ARTIST_UNDECIDED_LABEL = 'MusicBrainz: artist undecided';
+const MUSICBRAINZ_ARTIST_COUNT_WORDS = ['', '', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
+
+function canAssignMusicBrainzAlbumArtist() {
+  return window.AlbumHavenCapabilities?.allows?.('library.metadata_matches.review') === true;
+}
+
+function getMusicBrainzArtistUndecidedSelection(item) {
+  const chosen = item.musicbrainz_undecided_ui?.selectedMbid;
+  return chosen || item.musicbrainz_artist_undecided.candidates.find((artist) => artist.favoured)?.artist_mbid || null;
+}
+
+function describeMusicBrainzArtistUndecided({ artist_name: name, candidates }) {
+  const count = MUSICBRAINZ_ARTIST_COUNT_WORDS[candidates.length] || String(candidates.length);
+  const onEvery = candidates.every((artist) => Number(artist.found) > 0);
+  const why = onEvery
+    ? `this album’s recordings appear on releases of ${candidates.length === 2 ? 'both' : 'each'}`
+    : 'no release proves which one made this album';
+  return `${count} MusicBrainz artists are named ${name}, and ${why}. Choose the artist to file it under; nothing changes until you do.`;
+}
+
+function buildMusicBrainzArtistUndecidedBodyHtml(item) {
+  const undecided = item.musicbrainz_artist_undecided;
+  const ui = item.musicbrainz_undecided_ui || {};
+  const selectedMbid = getMusicBrainzArtistUndecidedSelection(item);
+  const rows = undecided.candidates.map((artist) => ({
+    mbid: artist.artist_mbid,
+    name: artist.canonical_name || 'Unknown artist',
+    prefix: artist.favoured ? 'Suggested: ' : '',
+    facts: artist.disambiguation || [artist.country, artist.artist_kind].filter(Boolean).join(' · '),
+    evidence: [
+      Number(artist.found) > 0 ? `${artist.found} of ${artist.sampled} sampled recordings` : 'No sampled recordings',
+      artist.folder_album ? `same folder as ${artist.folder_album}` : '',
+    ].filter(Boolean).join('; '),
+    url: artist.musicbrainz_url,
+  }));
+  const table = buildMusicBrainzIdentityTableHtml({
+    rows, selectedMbid, ariaLabel: 'MusicBrainz artist candidates', targetLabel: 'Candidate artist / MBID',
+  });
+  const assign = ButtonComponent.renderButton({
+    label: 'Assign artist', variant: 'primary',
+    disabled: !selectedMbid || ui.busy || !canAssignMusicBrainzAlbumArtist(),
+    attributes: { 'data-musicbrainz-assign-album-artist': '1' },
+  });
+  return `<p class="utility-detail-meta">${escapeHtml(describeMusicBrainzArtistUndecided(undecided))}</p>
+    <h4 class="utility-detail-section-title">Candidate artists</h4>
+    <div class="utility-detected-table">${table}</div>
+    ${ui.error ? buildOnPageAlertHtml({ severity: 'error', title: 'MusicBrainz action failed', message: ui.error }) : ''}
+    <div class="utility-detected-actions">${assign}</div>`;
+}
+
+async function assignMusicBrainzAlbumArtist(item) {
+  const artistMbid = getMusicBrainzArtistUndecidedSelection(item);
+  const ui = item.musicbrainz_undecided_ui || (item.musicbrainz_undecided_ui = {});
+  if (!artistMbid || ui.busy || !canAssignMusicBrainzAlbumArtist()) return;
+  ui.busy = true;
+  ui.error = '';
+  renderProblematicFiles({ preserveProblematicTree: true });
+  try {
+    const response = await fetch('/api/musicbrainz/albums/artist', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ album_key: item.musicbrainz_artist_undecided.album_key, artist_mbid: artistMbid }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload?.detail || 'MusicBrainz action failed.');
+    if (typeof showToast === 'function') showToast('Artist assigned.', 'info', 2600);
+    await loadProblematicFiles(true);
+    void refreshGalleryArtistMusicBrainzStatus({ force: true });
+  } catch (error) {
+    ui.error = error?.message || 'MusicBrainz action failed.';
+  } finally {
+    ui.busy = false;
+    renderProblematicFiles({ preserveProblematicTree: true });
+  }
+}
+
+function handleMusicBrainzArtistUndecidedEvent(event) {
+  const choosing = event.type === 'change' && event.target?.matches?.('[data-musicbrainz-select-identity]');
+  const assigning = event.type === 'click' && event.target?.closest?.('[data-musicbrainz-assign-album-artist]');
+  // Utility clicks and keystrokes all pass here: only this entry's own look up the selection.
+  if (!choosing && !assigning) return false;
+  const item = getSelectedProblematicAlbum();
+  if (!item?.musicbrainz_artist_undecided) return false;
+  if (choosing) {
+    const ui = item.musicbrainz_undecided_ui || (item.musicbrainz_undecided_ui = {});
+    ui.selectedMbid = event.target.value;
+    renderProblematicFiles({ preserveProblematicTree: true });
+    return true;
+  }
+  event.preventDefault();
+  void assignMusicBrainzAlbumArtist(item);
+  return true;
 }
 
 async function loadMusicBrainzArtistProblemDetail(item, { force = false, render = true } = {}) {
@@ -39312,6 +39419,7 @@ function handleMusicBrainzArtistProblemEvent(event) {
     if (url && /^https:\/\/musicbrainz\.org\//.test(url)) window.open(url, '_blank', 'noopener,noreferrer');
     return true;
   }
+  if (handleMusicBrainzArtistUndecidedEvent(event)) return true;
   const item = getSelectedMusicBrainzArtistProblem();
   if (!item) return false;
   const ui = item.musicbrainz_ui || (item.musicbrainz_ui = {});
@@ -47157,6 +47265,7 @@ function syncTagEditorPendingChanges() {
       marker.remove();
     }
   });
+  if (typeof syncTagEditorMusicBrainzHints === 'function') syncTagEditorMusicBrainzHints();
   return pending;
 }
 
@@ -57607,6 +57716,13 @@ async function removeEditsQueueLookup(id) {
 }
 
 // Open: an album in album details; an artist at its Problematic Files entry.
+// Edit Tags' footer note: Edits Queue opened on Data Correction.
+function openEditsQueueDataCorrection() {
+  editsQueue.tab = 'data-correction';
+  setUtilityActiveTab('edits-queue');
+  openUtilityModal({ resetSearch: true, resetSelection: false, forceLoad: true });
+}
+
 function openEditsQueueLookup(id) {
   const item = (editsQueue.lookups || []).find((entry) => String(entry.request_id) === String(id));
   if (!item) return;
@@ -57766,6 +57882,211 @@ function handleMusicBrainzCorrectionEvent(event) {
 }(typeof window === 'undefined' ? globalThis : window));
 
 // END js/runtime/musicbrainz-tag-warnings.js
+
+// BEGIN js/runtime/tag-editor-musicbrainz-hints.js
+
+// Edit Tags against the album's MusicBrainz match (Delivery 2 tag warnings, approved 2026-11-21/22):
+// a near spelling glows and shows "MusicBrainz: X (Use this)" under its field; a big difference glows
+// and is listed in one warning panel above the fields; a difference the editor opened with is explained
+// once in the footer. Each keystroke compares at most three fields against values album details already
+// carries (musicbrainz_release.tag_values); opening compares each of the album's tracks once.
+
+const TAG_EDITOR_MUSICBRAINZ_FIELDS = [['album_artist', 'Album artist'], ['album', 'Album'], ['title', 'Track name']];
+
+function tagEditorMusicBrainzValues() {
+  return state.tagEditor?.album?.musicbrainz_release?.tag_values || null;
+}
+
+// The MusicBrainz value each compared field is checked against, for the tracks selected now. Album and
+// album artist are compared while every selected track holds one value; a title while one track is selected.
+function tagEditorMusicBrainzExpected(release, selectedPaths) {
+  return TAG_EDITOR_MUSICBRAINZ_FIELDS.map(([field, label]) => {
+    if (field === 'title') {
+      const expected = selectedPaths.length === 1 ? release.tracks?.[selectedPaths[0]] : '';
+      return { field, label, expected: expected || '', value: String(state.tagEditor.values?.[selectedPaths[0]]?.title ?? '') };
+    }
+    const shown = getTagEditorFieldDisplayValue(field, selectedPaths);
+    return { field, label, expected: shown.mixed ? '' : String(release[field] || ''), value: String(shown.value ?? '') };
+  }).filter((entry) => entry.expected);
+}
+
+function tagEditorOpenedWithMusicBrainzDifferences(release) {
+  const differs = (field, value, expected) => Boolean(expected)
+    && window.AlbumHavenTagWarnings.assess(field, value, expected).level !== 'same';
+  return Object.entries(state.tagEditor.values || {}).some(([path, values]) => (
+    differs('album', values.album, release.album) || differs('album_artist', values.album_artist, release.album_artist)
+    || differs('title', values.title, release.tracks?.[path])));
+}
+
+function tagEditorMusicBrainzSuggestion(field, expected) {
+  const button = ButtonComponent.renderButton({ label: 'Use this', className: 'ui-text-link ui-text-link--underlined',
+    attributes: { 'data-use-musicbrainz-value': field } });
+  return `<span class="ui-external-link__icon ui-external-link__icon--small ui-external-link--musicbrainz" aria-hidden="true"></span><span>MusicBrainz: <span class="tag-editor-musicbrainz-hint__value">${escapeHtml(expected)}</span> (${button})</span>`;
+}
+
+function syncTagEditorMusicBrainzHints() {
+  const form = document.getElementById('tag-editor-form');
+  if (!form || !state.tagEditor) return;
+  form.querySelectorAll('.tag-editor-musicbrainz-hint, [data-tag-editor-musicbrainz-panel]').forEach((node) => node.remove());
+  form.querySelectorAll('.ui-field-warning-glow').forEach((input) => input.classList.remove('ui-field-warning-glow'));
+  const release = tagEditorMusicBrainzValues();
+  if (state.tagEditor.musicbrainzOpenedDifferent === undefined) {
+    state.tagEditor.musicbrainzOpenedDifferent = Boolean(release) && tagEditorOpenedWithMusicBrainzDifferences(release);
+  }
+  const note = document.getElementById('tag-editor-musicbrainz-note');
+  if (note) note.hidden = !state.tagEditor.musicbrainzOpenedDifferent;
+  if (!release) return;
+  const panelLines = [];
+  tagEditorMusicBrainzExpected(release, getSelectedTagEditorPaths(state.tagEditor.tracks || [])).forEach((entry) => {
+    const { level } = window.AlbumHavenTagWarnings.assess(entry.field, entry.value, entry.expected);
+    if (level === 'same') return;
+    const input = form.querySelector(`[data-tag-field="${entry.field}"]`);
+    input?.classList.add('ui-field-warning-glow');
+    if (level === 'hint') {
+      input?.insertAdjacentHTML('afterend', `<span class="tag-editor-musicbrainz-hint">${tagEditorMusicBrainzSuggestion(entry.field, entry.expected)}</span>`);
+    } else {
+      panelLines.push(`<li>${escapeHtml(entry.label)}: ${tagEditorMusicBrainzSuggestion(entry.field, entry.expected)}</li>`);
+    }
+  });
+  if (!panelLines.length) return;
+  const panel = AlertComponent.buildOnPageAlertHtml({ severity: 'warning', title: 'Tags differ significantly from MusicBrainz match',
+    message: `This album is matched to ${release.release}.`, className: 'tag-editor-musicbrainz-panel',
+    detailsHtml: `<ul class="musicbrainz-differs-list">${panelLines.join('')}</ul>` });
+  const anchor = document.getElementById('tag-editor-artwork');
+  if (anchor?.parentElement === form) anchor.insertAdjacentHTML('afterend', panel);
+  else form.insertAdjacentHTML('afterbegin', panel);
+  form.querySelector('.tag-editor-musicbrainz-panel')?.setAttribute('data-tag-editor-musicbrainz-panel', '1');
+}
+
+// "Use this" types the MusicBrainz value into its field through the field's own input path.
+function handleTagEditorMusicBrainzHintClick(event) {
+  const use = event.target.closest?.('#tag-editor-form [data-use-musicbrainz-value]');
+  if (use) {
+    event.preventDefault();
+    const field = use.getAttribute('data-use-musicbrainz-value');
+    const entry = tagEditorMusicBrainzExpected(tagEditorMusicBrainzValues() || {},
+      getSelectedTagEditorPaths(state.tagEditor.tracks || [])).find((item) => item.field === field);
+    const input = document.querySelector(`#tag-editor-form [data-tag-field="${field}"]`);
+    if (!entry || !input) return true;
+    input.value = entry.expected;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+    return true;
+  }
+  if (!event.target.closest?.('[data-open-edits-queue-data-correction]')) return false;
+  event.preventDefault();
+  closeTagEditor();
+  openEditsQueueDataCorrection();
+  return true;
+}
+
+// Rows 7-8 (approved E5): Apply on an edit that moves the album away from its match asks first. Only the
+// album and album artist, edited on every track or on a one-track album, and only a difference that asks
+// (never a near spelling or an artist one letter away). True when the confirm is in MusicBrainz mode.
+const TAG_EDIT_CONFIRM_PLAIN = { title: 'Apply tag edits', text: 'Are you sure?', cancel: 'Cancel' };
+const TAG_EDIT_CONFIRM_MUSICBRAINZ = { title: 'This edit no longer matches MusicBrainz',
+  text: 'Are you sure to apply these tag edits?', cancel: 'No' };
+
+function tagEditMusicBrainzDifferences(updates) {
+  const release = tagEditorMusicBrainzValues();
+  const edited = Object.values(updates || {});
+  const tracks = state.tagEditor?.tracks || [];
+  if (!release || !edited.length || (edited.length === 1 && tracks.length > 1)) return [];
+  return TAG_EDITOR_MUSICBRAINZ_FIELDS.filter(([field]) => field !== 'title').flatMap(([field, label]) => {
+    const values = new Set(edited.map((changes) => changes?.[field]));
+    const [value] = values;
+    if (values.size !== 1 || value === undefined || !release[field]) return [];
+    return window.AlbumHavenTagWarnings.assess(field, value, release[field]).confirm
+      ? [{ field, label, value: String(value), musicbrainz: String(release[field]) }] : [];
+  });
+}
+
+function syncTagEditConfirmMusicBrainz(updates) {
+  const modal = document.getElementById('tag-edit-confirm-modal');
+  if (!modal) return false;
+  const differences = tagEditMusicBrainzDifferences(updates);
+  const asking = differences.length > 0;
+  const copy = asking ? TAG_EDIT_CONFIRM_MUSICBRAINZ : TAG_EDIT_CONFIRM_PLAIN;
+  modal.querySelector('#tag-edit-confirm-title').textContent = copy.title;
+  modal.querySelector('#tag-edit-confirm-text').textContent = copy.text;
+  modal.querySelector('[data-close-tag-edit-confirm]').textContent = copy.cancel;
+  const body = modal.querySelector('#tag-edit-musicbrainz-differs');
+  body.hidden = !asking;
+  body.innerHTML = asking ? `<p class="tag-editor-musicbrainz-hint"><span class="ui-external-link__icon ui-external-link__icon--small ui-external-link--musicbrainz" aria-hidden="true"></span><span>MusicBrainz: <span class="tag-editor-musicbrainz-hint__value">${escapeHtml(tagEditorMusicBrainzValues().release)}</span></span></p>
+    <ul class="musicbrainz-differs-list">${differences.map((line) => `<li>${escapeHtml(line.label)}: <span class="ui-external-link__icon ui-external-link__icon--small ui-external-link--musicbrainz" aria-hidden="true"></span><span>MusicBrainz: <strong>${escapeHtml(line.musicbrainz)}</strong> → <strong>${escapeHtml(line.value)}</strong></span></li>`).join('')}</ul>` : '';
+  modal.querySelector('[data-confirm-tag-edit]:not([data-musicbrainz-choice])').hidden = asking;
+  modal.querySelector('[data-musicbrainz-choice="continue"]').hidden = !asking;
+  // Unlinking also needs match review (row 10).
+  modal.querySelector('[data-musicbrainz-choice="unlink"]').hidden = !asking
+    || window.AlbumHavenCapabilities?.allows?.('library.metadata_matches.review') !== true;
+  return asking;
+}
+
+// Row 11 (owner-approved 2026-12-17): Apply on a rename of a matched album, on every track, to a title found
+// in neither the band's MusicBrainz nor its Discogs releases asks first. One action beside No: "Save anyway"
+// keeps the user's title; choosing a suggestion turns it into "Save", which takes that release's title.
+// True to go on to the confirm; false to stay in the editor with the edits kept.
+async function askBeforeNewAlbum() {
+  const release = tagEditorMusicBrainzValues();
+  const updates = buildChangedTagEditorUpdates(state.tagEditor.album, state.tagEditor.tracks || [], state.tagEditor.values || {});
+  const edited = Object.entries(updates);
+  const titles = new Set(edited.map(([, changes]) => changes?.album));
+  const [title] = titles;
+  if (!release?.album_key || !edited.length || titles.size !== 1 || title === undefined
+    || (edited.length === 1 && (state.tagEditor.tracks || []).length > 1)) return true;
+  let answer;
+  try {
+    const query = new URLSearchParams({ album_key: release.album_key, title: String(title) });
+    const response = await fetch(`/api/musicbrainz/albums/new-album-check?${query}`, { headers: { Accept: 'application/json' } });
+    // A check that cannot run never blocks a save.
+    if (!response.ok) return true;
+    answer = await response.json();
+  } catch (_error) {
+    return true;
+  }
+  if (answer?.new_album !== true) return true;
+  const suggestions = Array.isArray(answer.suggestions) ? answer.suggestions : [];
+  const rows = suggestions.map((item, index) => window.NavigationTree.renderItem({
+    variant: 'wide', action: true, key: String(index), label: String(item.title || ''),
+    subtitle: String(answer.artist_name || ''), year: String(item.year || ''),
+    attributes: { 'data-new-album-suggestion': String(index) } })).join('');
+  let chosen = -1;
+  const result = await showAppFormDialog({
+    title: 'Saving makes a new album',
+    contentHtml: `<p class="confirm-modal-text">No MusicBrainz or Discogs release of ${escapeHtml(answer.artist_name)} is titled “${escapeHtml(answer.title)}”. Saving makes a new local album with no MusicBrainz/Discogs match.</p>${rows
+      ? `<p class="confirm-modal-text">Suggested:</p><nav class="navigation-tree navigation-tree--choice" aria-label="Suggested releases">${rows}</nav>` : ''}`,
+    submitLabel: 'Save anyway',
+    cancelLabel: 'No',
+    onMount: (content, dialog) => {
+      content.addEventListener('click', (event) => {
+        const item = event.target.closest('[data-new-album-suggestion]');
+        if (!item) return;
+        event.preventDefault();
+        const index = Number(item.getAttribute('data-new-album-suggestion'));
+        chosen = chosen === index ? -1 : index;
+        content.querySelectorAll('[data-new-album-suggestion]').forEach((node) => (
+          window.NavigationTree.setItemSelected(node, Number(node.getAttribute('data-new-album-suggestion')) === chosen)));
+        dialog?.setSubmitLabel(chosen < 0 ? 'Save anyway' : 'Save');
+      });
+    },
+    onSubmit: () => (chosen < 0 ? 'anyway' : `suggestion:${chosen}`),
+  });
+  if (!result) return false;
+  if (result !== 'anyway') {
+    const picked = String(suggestions[Number(result.slice('suggestion:'.length))]?.title || title);
+    edited.forEach(([path]) => { state.tagEditor.values[path] = { ...(state.tagEditor.values[path] || {}), album: picked }; });
+    const input = document.querySelector('#tag-editor-form [data-tag-field="album"]');
+    if (input) input.value = picked;
+    syncTagEditorMusicBrainzHints();
+  }
+  return true;
+}
+
+async function openTagEditConfirmAfterNewAlbumCheck() {
+  if (await askBeforeNewAlbum()) openTagEditConfirmModal();
+}
+
+// END js/runtime/tag-editor-musicbrainz-hints.js
 
 // BEGIN js/runtime/tag-editor-and-optimistic-updates.js
 
@@ -58484,6 +58805,7 @@ function openTagEditConfirmModal() {
   if (els.nonAlbumWarning) {
     els.nonAlbumWarning.hidden = !nonAlbumRarityWarningFingerprint(album, updates);
   }
+  if (typeof syncTagEditConfirmMusicBrainz === 'function') syncTagEditConfirmMusicBrainz(updates);
   const galleryScroll = document.getElementById('albums-scroll');
   state.tagEditor.originGalleryScrollPosition = galleryScroll
     && Number.isFinite(Number(galleryScroll.scrollTop))
@@ -58854,7 +59176,8 @@ function buildUnsavedTracksAlertMessage(album, editedTrackCount, unsavedTracks) 
   return `Saved changes to ${editedTrackCount - unsavedTracks.length} of ${editedTrackCount} tracks in “${albumName}”. Not saved: ${named}.`;
 }
 
-async function confirmManualTagEdit() {
+// musicbrainzChoice: the E5 answer, 'continue' or 'unlink', when the confirm asked (rows 7-8).
+async function confirmManualTagEdit(musicbrainzChoice = '') {
   const tagEditorDraft = state.tagEditor;
   const album = tagEditorDraft.album;
   const updates = buildChangedTagEditorUpdates(album, state.tagEditor.tracks || [], state.tagEditor.values || {});
@@ -58975,6 +59298,7 @@ async function confirmManualTagEdit() {
     updates,
     ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
     ...(problematicMutationOriginKey ? { problematic_files_origin: true } : {}),
+    ...(musicbrainzChoice ? { musicbrainz_choice: musicbrainzChoice } : {}),
   };
   if (typeof rememberLocallyEditedAlbum === 'function') {
     [album, ...reconciledOptimisticAlbums].forEach(rememberLocallyEditedAlbum);
@@ -72207,6 +72531,8 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  if (typeof handleTagEditorMusicBrainzHintClick === 'function' && handleTagEditorMusicBrainzHintClick(event)) return;
+
   const tagEditorCloseButton = event.target.closest('[data-close-tag-editor="1"]');
   if (tagEditorCloseButton) {
     event.preventDefault();
@@ -72223,7 +72549,7 @@ async function handleUtilityBootstrapClick(event) {
   const tagEditConfirmOpenButton = event.target.closest('[data-open-tag-edit-confirm="1"]');
   if (tagEditConfirmOpenButton) {
     event.preventDefault();
-    openTagEditConfirmModal();
+    void openTagEditConfirmAfterNewAlbumCheck();
     return;
   }
 
@@ -72237,7 +72563,7 @@ async function handleUtilityBootstrapClick(event) {
   const tagEditConfirmButton = event.target.closest('[data-confirm-tag-edit="1"]');
   if (tagEditConfirmButton) {
     event.preventDefault();
-    confirmManualTagEdit();
+    confirmManualTagEdit(tagEditConfirmButton.getAttribute('data-musicbrainz-choice') || '');
     return;
   }
 
@@ -78938,6 +79264,7 @@ if (tagEditorFooter) {
     // Owner 2026-11-17: the CUE notice lives in the footer as a compact alert that expands, where alerts go.
     leadingElement: [
       document.getElementById('tag-editor-cue-alert'),
+      document.getElementById('tag-editor-musicbrainz-note'),
       document.getElementById('tag-editor-auto-number-controls'),
     ],
     secondary: { label: 'Cancel', attributes: { 'data-close-tag-editor': '1' } },

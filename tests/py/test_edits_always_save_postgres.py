@@ -489,7 +489,9 @@ def _seed_albums(fixture, count, *, tag="bulk", own_artist=True, analyse=True):
                 from library.local_albums source, generate_series(1, %(count)s) n where source.id = %(album)s""",
             {"count": count, "album": source["album_id"]})
         track_key = f"'{tag} track ' || n"
-        clone = {"track_key": track_key, "album_id": "albums.id",
+        # Its own song title too: a clone holding the saved song would be a copy of it (copy_folder_links), and
+        # a save then rightly reads every copy; that growth is measured on its own in test_copy_folder_links_live.
+        clone = {"track_key": track_key, "album_id": "albums.id", "title": f"'{tag} song ' || n",
                  "artist_id": "coalesce(albums.artist_id, source.artist_id)"}
         tracks = _catalog_columns(connection, "local_tracks")
         connection.execute(

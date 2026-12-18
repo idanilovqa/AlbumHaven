@@ -15693,6 +15693,54 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/musicbrainz_album_info_asgi.py#read_album_identity",
+      "action": "Open MusicBrainz Info for one album: two keyed reads of its stored identity, release and at most five suggestions; no provider call",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_album_info_asgi.py#read_album_identity:route:GET "
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_album_info_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/musicbrainz_album_info_asgi.py#save_album_identity",
+      "action": "Save or clear one album's MusicBrainz release: one keyed read, at most six deadline-bounded provider lookups, then one transaction keyed by the album",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_album_info_asgi.py#save_album_identity:route:PUT "
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_album_info_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/musicbrainz_album_info_asgi.py#verify_album_identity",
+      "action": "Verify a typed MusicBrainz reference for one album: one keyed read and at most five deadline-bounded provider lookups; writes nothing",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_album_info_asgi.py#verify_album_identity:route:POST /verify"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_album_info_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/musicbrainz_corrections_asgi.py#decide_rows",
       "action": "Serve POST /rows/{action}",
       "entrypoints": [

@@ -1,6 +1,6 @@
 -- depends on: 0410_decide_no_release_for_copy_albums.sql
 -- An artist MusicBrainz did not find but the Discogs artist fallback identified has each album the
--- fallback kept no release for asked of Discogs ('discogs_artist_only'). The
+-- fallback kept no release for asked of Discogs ('discogs_artist_only', owner-approved 2026-12-16). The
 -- check keeps 0401's and 0410's reasons and adds this one; it must apply after 0410, as its number does.
 alter table library.local_album_discogs_lookups
   drop constraint if exists local_album_discogs_lookups_reason_check;
@@ -10,7 +10,7 @@ alter table library.local_album_discogs_lookups
                     'musicbrainz_tracklist_malformed', 'order_differs', 'discogs_artist_only'));
 
 -- Once, for the artists the fallback already identified: one queued lookup job per such artist with an
--- album that has files and no release the fallback kept, unless the library owner chose that album's release.
+-- album that has files and no release the fallback kept, unless the owner chose that album's release.
 -- Insert-only and idempotent: an artist with an active lookup job keeps it. From now on the fallback's
 -- own answer queues the artist. The job reads each album's reason when it runs; nothing is inferred here.
 insert into ops.metadata_enrichment_jobs (

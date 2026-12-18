@@ -2,8 +2,8 @@
 -- A compilation's or a 2-in-1 release group's first year is not an album's original year.
 -- Original years the matcher stored before that rule are recomputed once from the stored
 -- release groups and releases, with no MusicBrainz request, by a background pass of keyed
--- batches over the library's automatic album decisions; a library owner's manual decision, and an
--- album the library owner kept an edit against, is never touched. The same pass queues, once, the
+-- batches over the library's automatic album decisions; an owner's manual decision, and an
+-- album the owner kept an edit against, is never touched. The same pass queues, once, the
 -- artists of the automatic decisions the matcher would now decide differently from evidence it
 -- never stored: an album titled in another script than Latin matched to a Pseudo-Release or a
 -- Latin-script release, a disc matched without track evidence, and an album whose untagged

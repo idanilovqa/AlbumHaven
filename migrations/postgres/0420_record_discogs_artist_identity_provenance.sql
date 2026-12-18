@@ -1,5 +1,5 @@
 -- depends on: 0191_create_discogs_fallback_identity.sql
--- Where an artist's Discogs identity came from: 'discogs_fallback' (the artist fallback
+-- Where an artist's Discogs identity came from (owner, 2026-12-16): 'discogs_fallback' (the artist fallback
 -- found it for an artist MusicBrainz did not find), 'musicbrainz_relationship' (the matched MusicBrainz
 -- artist's Discogs URL relationship), 'album_matches' (every Discogs release matched to the artist's
 -- albums credits this one Discogs artist; less than certain, so it carries 0417's marker shape).

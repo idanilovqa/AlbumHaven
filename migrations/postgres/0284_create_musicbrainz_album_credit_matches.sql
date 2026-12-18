@@ -1,8 +1,8 @@
 -- depends on: 0175_add_musicbrainz_match_album_evidence.sql
 -- An artist without a confident MusicBrainz match whose albums, matched to releases by their
 -- tracklists, all credit one MusicBrainz artist is matched to that artist automatically. Each
--- such match is recorded here until the library owner reviews it: 'unconfirmed' keeps the artist under
--- "MBID: Unconfirmed match" in Problematic Files; Keep (the library owner's own assignment of the same
+-- such match is recorded here until the owner reviews it: 'unconfirmed' keeps the artist under
+-- "MBID: Unconfirmed match" in Problematic Files; Keep (the owner's own assignment of the same
 -- MBID) makes it 'kept'; Undo restores the match row as it was (prior_match, null when the
 -- artist had none) and makes it 'undone', so that match is never made again. Writes nothing
 -- to files or tags. No rows change at migration time.
@@ -21,7 +21,7 @@ create table if not exists library.local_artist_musicbrainz_album_credit_matches
 );
 
 comment on table library.local_artist_musicbrainz_album_credit_matches is
-  'Artist matches made from album release credits, kept for the library owner''s review and Undo.';
+  'Artist matches made from album release credits, kept for the owner''s review and Undo.';
 
 create index if not exists local_artist_musicbrainz_album_credit_matches_unconfirmed_idx
   on library.local_artist_musicbrainz_album_credit_matches (library_id, matched_at, local_artist_id)

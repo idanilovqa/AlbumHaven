@@ -1,5 +1,5 @@
 -- depends on: 0392_store_musicbrainz_corrections_to_write.sql
--- MusicBrainz Delivery 2: the Problematic Files index stores the library owner's MusicBrainz album labels.
+-- MusicBrainz Delivery 2: the Problematic Files index stores the owner's MusicBrainz album labels.
 --
 -- "MusicBrainz has no info" (an automatic album flag, 0191), "MBID: Extra local tracks" (a leftover set with
 -- outcome none, 0288) and "Data Correction Needed" (an album in the stored "needed" correction group, 0260)

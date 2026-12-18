@@ -1,11 +1,11 @@
 -- depends on: 0171_create_musicbrainz_artist_enrichment.sql
--- MusicBrainz Delivery 2, S5: the library owner's manual MusicBrainz lookups. Additive only.
+-- MusicBrainz Delivery 2, S5: the owner's manual MusicBrainz lookups. Additive only.
 --
 -- A request names one local artist, or one local album (with the artist it belongs to). It
 -- runs through the existing enrichment job queue (ops.metadata_enrichment_jobs): an artist
 -- lookup is a musicbrainz_artist_enrichment job, an album lookup re-resolves its artist's
 -- albums (musicbrainz_album_releases). "Queue" requests wait together and start as one batch
--- when the oldest is an hour old or when the library owner runs Library -> MusicBrainz sync;
+-- when the oldest is an hour old or when the owner runs Library -> MusicBrainz sync;
 -- "Search" requests start at once in a batch of their own. Each batch is one notification
 -- card; its requests keep what they found (an MBID) or why not (a Problematic Files label).
 -- Nothing here writes media tags.
@@ -14,7 +14,7 @@ create table if not exists ops.musicbrainz_lookup_batches (
   library_id bigint not null references library.libraries(id) on delete cascade,
   started_at timestamptz not null,
   finished_at timestamptz,
-  -- The library owner deleted the notification card; its requests stay as history.
+  -- The owner deleted the notification card; its requests stay as history.
   dismissed_at timestamptz,
   unique (library_id, id)
 );

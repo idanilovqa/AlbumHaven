@@ -3,7 +3,7 @@
 --
 -- A data correction is an album whose tags differ from the release it certainly is
 -- (library.local_album_musicbrainz_releases, state release). Problematic Files proposes it;
--- "Add to queue" keeps the library owner's approved snapshot here until Bulk Correction writes it
+-- "Add to queue" keeps the owner's approved snapshot here until Bulk Correction writes it
 -- through Edit Tags. Nothing here writes media tags. "Auto submit bulks" is stored per
 -- library (one per server); when on, the queue is due hourly.
 -- Each certainly matched album's correction summary, stored when its release decision is

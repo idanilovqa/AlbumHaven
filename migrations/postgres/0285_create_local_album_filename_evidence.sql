@@ -1,5 +1,5 @@
 -- Additive: what file and folder names say when tags are empty or placeholders (MusicBrainz
--- Delivery 2, untagged albums). One row per qualifying album, or per
+-- Delivery 2, untagged albums, owner decision 2026-12-13). One row per qualifying album, or per
 -- folder of tracks without an album (a Problematic Files loose group). The matcher and the
 -- corrections read the parsed values where tags are missing, as derived evidence. Display only:
 -- nothing here is written to media. artist_hint comes from a folder name and is a search hint,

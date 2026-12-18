@@ -2,7 +2,7 @@
 -- MusicBrainz Delivery 2, "MusicBrainz: artist undecided".
 -- A split name's album that stays undecided keeps what its evidence says about each MusicBrainz
 -- artist of the name, for Problematic Files to propose one. A suggestion never decides an album:
--- only a choice the library owner makes writes an identity, so nothing here invalidates the gallery.
+-- only a choice the owner makes writes an identity, so nothing here invalidates the gallery.
 -- Additive only and no backfill: each artist's next re-check fills its rows.
 create table if not exists library.local_album_artist_suggestions (
   library_id bigint not null,

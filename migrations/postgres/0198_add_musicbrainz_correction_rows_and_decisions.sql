@@ -3,10 +3,10 @@
 --
 -- Each difference between an album's tags and its certain release is stored as a row with its
 -- kind. Trivial kinds (case, spacing, punctuation, accents, small edits) apply automatically;
--- edition suffixes, substantial title changes and artist changes wait for the library owner. An album
+-- edition suffixes, substantial title changes and artist changes wait for the owner. An album
 -- where too many titles change substantially, or whose track pairing is ambiguous, goes to
 -- review whole. "Applied" is display only until Bulk Correction (PR 53) writes tags; nothing
--- here writes media tags. The library owner's undo, skip and approval decisions are remembered by
+-- here writes media tags. The owner's undo, skip and approval decisions are remembered by
 -- the exact change, so a refresh never applies an undone change again.
 create table if not exists library.local_album_musicbrainz_correction_rows (
   id bigint generated always as identity primary key,
@@ -22,7 +22,7 @@ create table if not exists library.local_album_musicbrainz_correction_rows (
     'case', 'spacing', 'case_spacing', 'punctuation', 'accents', 'small_edit', 'edition_suffix',
     'track_title', 'album_title', 'track_artist_renamed', 'track_artist_joined', 'album_artist_renamed',
     'album_artist_joined')),
-  -- auto: applied without a click; review: waits for the library owner.
+  -- auto: applied without a click; review: waits for the owner.
   mode text not null check (mode in ('auto', 'review')),
   foreign key (library_id, album_key) references library.local_albums(library_id, album_key)
     on update cascade on delete cascade

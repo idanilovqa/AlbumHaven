@@ -17,8 +17,10 @@ const PATHS = ['Signal Atlas/01.flac', 'Signal Atlas/02.flac'];
 const SUGGESTIONS = [{ title: 'Signal Atlas', year: '2003', source: 'musicbrainz', id: 'rg-1' },
   { title: 'Signal Atlas Tour', year: '2005', source: 'musicbrainz', id: 'rg-2' }];
 
+const MUSICBRAINZ = (album) => ({ tag_values: { album_key: 'signal-atlas', album, album_artist: 'Brackenfold Choir', release: 'Signal Atlas' } });
+
 async function apply(page, { album = 'Signal Atlas Demos', answer, paths = PATHS, status = 200, releaseAlbum = 'Signal Atlas',
-  review = false } = {}) {
+  review = false, release = MUSICBRAINZ(releaseAlbum) } = {}) {
   await page.setContent(`<!doctype html><html><body>${DIALOG}
     <script id="navigation-tree-item-template" type="text/plain">${read('music_app/templates/components/navigation-tree-item.html')}</script>
     <form id="tag-editor-form"><label>Album Name<input data-tag-field="album"></label></form></body></html>`);
@@ -29,7 +31,7 @@ async function apply(page, { album = 'Signal Atlas Demos', answer, paths = PATHS
     'runtime/musicbrainz-tag-warnings.js', 'runtime/tag-editor-musicbrainz-hints.js']) {
     await page.addScriptTag({ path: path.join(root, 'music_app/static/js', js) });
   }
-  await page.evaluate(({ album, answer, paths, status, all, releaseAlbum, review }) => {
+  await page.evaluate(({ album, answer, paths, status, all, release, review }) => {
     window.escapeHtml = (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
     window.requests = [];
     window.fetch = async (url) => {
@@ -38,14 +40,16 @@ async function apply(page, { album = 'Signal Atlas Demos', answer, paths = PATHS
     };
     window.AlbumHavenCapabilities = { allows: (action) => review && action === 'library.metadata_matches.review' };
     window.state = { tagEditor: {
-      album: { musicbrainz_release: { tag_values: { album_key: 'signal-atlas', album: releaseAlbum, album_artist: 'Brackenfold Choir', release: 'Signal Atlas' } } },
+      album: { musicbrainz_release: release },
       tracks: all.map((p) => ({ path: p })),
       values: Object.fromEntries(all.map((p) => [p, { album: paths.includes(p) ? album : 'Signal Atlas' }])) } };
     window.buildChangedTagEditorUpdates = (_album, _tracks, values) => Object.fromEntries(
       Object.entries(values).filter(([, v]) => v.album !== 'Signal Atlas').map(([p, v]) => [p, { album: v.album }]));
     window.syncTagEditorMusicBrainzHints = () => {};
+    window.getAlbumRequestKey = () => 'signal-atlas-ref';
+    window.getCachedHydratedTrackModalAlbum = () => null;
     window.result = window.askBeforeNewAlbum();
-  }, { album, answer, paths, status, all: PATHS, releaseAlbum, review });
+  }, { album, answer, paths, status, all: PATHS, release, review });
 }
 
 const NEW = { new_album: true, artist_name: 'Brackenfold Choir', title: 'Signal Atlas Demos', suggestions: SUGGESTIONS };
@@ -92,6 +96,25 @@ test('No returns to the editor with the edits kept', async ({ page }) => {
   await dialog(page).locator('#app-form-cancel').click();
   expect(await page.evaluate(() => window.result)).toBe(false);
   expect(await page.evaluate(() => window.state.tagEditor.values['Signal Atlas/01.flac'].album)).toBe('Signal Atlas Demos');
+});
+
+test('an album matched only on Discogs asks alone: No and Save anyway, never Unlink, then the confirm as built', async ({ page }) => {
+  await apply(page, { answer: { ...NEW, suggestions: [{ title: 'Signal Atlas', year: '2003', source: 'discogs', id: '41' }] },
+    release: { source: 'discogs', album_key: 'signal-atlas' }, review: true });
+  await expect(dialog(page).locator('#app-form-title')).toHaveText('Saving makes a new album');
+  expect(await page.evaluate(() => window.requests)).toEqual([
+    '/api/musicbrainz/albums/new-album-check?album_key=signal-atlas&title=Signal+Atlas+Demos']);
+  await expect(dialog(page).locator('.musicbrainz-differs-list')).toHaveCount(0);
+  await expect(dialog(page).locator('.navigation-tree--choice .navigation-tree-item')).toHaveCount(1);
+  await expect(actions(page)).toHaveText(['No', 'Save anyway']);
+  await dialog(page).locator('#app-form-submit').click();
+  expect(await page.evaluate(() => window.result)).toBe(true);
+});
+
+test('an album with neither match asks nothing and sends no check', async ({ page }) => {
+  await apply(page, { answer: NEW, release: null });
+  expect(await page.evaluate(() => window.result)).toBe(true);
+  expect(await page.evaluate(() => window.requests)).toEqual([]);
 });
 
 test('with no suggestions only No and Save anyway show', async ({ page }) => {

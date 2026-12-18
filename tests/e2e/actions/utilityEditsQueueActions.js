@@ -83,7 +83,8 @@ export class UtilityEditsQueueActions {
 
   // The MusicBrainz Look Up tab shows its list or its empty state, never the "unavailable" alert.
   async openLookUpTab() {
-    const { tab, body } = this.utilityEditsQueueTab;
+    const { body } = this.utilityEditsQueueTab;
+    const tab = (name) => this.utilityEditsQueueTab.tab(name);
     await tab('MusicBrainz Look Up').click();
     await expect(tab('MusicBrainz Look Up')).toHaveAttribute('aria-selected', 'true');
     await expect(body).not.toContainText('Loading the Edits Queue', { timeout: 60000 });

@@ -190,6 +190,8 @@ test('FTC-MBTW-003 Continue & Unlink writes the album artist change, removes thi
   stepLogger,
   tagEditorActions,
   trackModalActions,
+  utilityEditsQueueActions,
+  utilityProblematicFilesActions,
   utilityTabBarActions,
 }) => {
   test.setTimeout(240_000);
@@ -208,8 +210,22 @@ test('FTC-MBTW-003 Continue & Unlink writes the album artist change, removes thi
     await galleryActions.waitForGalleryReady();
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('edits-queue');
-    await page.getByRole('tab', { name: 'MusicBrainz Look Up', exact: true }).click();
+    await utilityEditsQueueActions.openLookUpTab();
     await expect(page.locator('[data-edits-queue-lookup]').filter({ hasText: ALBUM }).first()).toBeVisible();
+  });
+
+  await stepLogger.step('Row 7.3: the album stays under "Data Correction Needed" in Problematic Files until a match is picked', async () => {
+    await utilityTabBarActions.openTab('problematic-files');
+    await utilityProblematicFilesActions.waitForReady();
+    await utilityProblematicFilesActions.applySingleProblemFilter('Data Correction Needed');
+    await utilityProblematicFilesActions.selectAlbumByTitle(ALBUM);
+    const detail = page.locator('#utility-problematic-detail');
+    await expect(detail).toContainText(
+      'You unlinked this album from MusicBrainz, so no match is picked for it automatically. No match is suggested yet.');
+    await detail.getByRole('button', { name: 'Pick a match in MusicBrainz Info', exact: true }).click();
+    const info = page.getByRole('dialog', { name: 'MusicBrainz Info' });
+    await expect(info).toBeVisible();
+    await expect(info).toContainText('No release group matched this album');
   });
 });
 

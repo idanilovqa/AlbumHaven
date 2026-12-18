@@ -94,6 +94,11 @@ def artist_url(mbid: object) -> str | None:
     return f"https://musicbrainz.org/artist/{normalized}" if normalized else None
 
 
+def release_group_url(mbid: object) -> str | None:
+    normalized = _valid_mbid(mbid)
+    return f"https://musicbrainz.org/release-group/{normalized}" if normalized else None
+
+
 def _bounded_aliases(value: object, limit: int) -> list[JsonDict]:
     aliases: list[JsonDict] = []
     if not isinstance(value, list) or limit <= 0:

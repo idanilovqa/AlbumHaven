@@ -42,6 +42,8 @@ async function mountEditor(page, { values = {}, release = RELEASE, selected = ['
         selected.forEach((path) => { window.state.tagEditor.values[path][input.getAttribute('data-tag-field')] = input.value; });
         window.syncTagEditorMusicBrainzHints();
       });
+      // As in the app, a field's change (it fires on the mousedown that leaves it) syncs the editor again.
+      input.addEventListener('change', () => queueMicrotask(() => window.syncTagEditorMusicBrainzHints()));
     });
     window.EditorPage.mountFooter(document.getElementById('tag-editor-footer'), { showReset: false, canSave: false,
       leadingElement: [document.getElementById('tag-editor-musicbrainz-note')],
@@ -68,6 +70,14 @@ test('a near spelling shows a MusicBrainz hint under the field', async ({ page }
   await expect(input(page, 'album')).not.toHaveClass(/ui-field-warning-glow/);
   await expect(hint).toHaveCount(0);
   expect(await page.evaluate(() => window.state.tagEditor.values['Signal Atlas/05.flac'].album)).toBe('Signal Atlas');
+});
+
+test('a hint for a name with quotes still takes the click its own field\'s change re-syncs under', async ({ page }) => {
+  const release = { ...RELEASE, album: 'Signal "Atlas" O\'Neil' };
+  await mountEditor(page, { release, values: { album: 'Signal "Atlas" O\'Neil' } });
+  await input(page, 'album').fill('Signal "Atlas" ONeil');
+  await page.locator('label:has([data-tag-field="album"]) .tag-editor-musicbrainz-hint').getByRole('button', { name: 'Use this' }).click();
+  await expect(input(page, 'album')).toHaveValue('Signal "Atlas" O\'Neil');
 });
 
 test('the hint also works on a track title', async ({ page }) => {

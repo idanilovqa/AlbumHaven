@@ -37,38 +37,57 @@ function tagEditorMusicBrainzSuggestion(field, expected) {
   return `<span class="ui-external-link__icon ui-external-link__icon--small ui-external-link--musicbrainz" aria-hidden="true"></span><span>MusicBrainz: <span class="tag-editor-musicbrainz-hint__value">${escapeHtml(expected)}</span> (${button})</span>`;
 }
 
+// Leaves a hint or panel whose content is unchanged in place: a field's change re-syncs on the mousedown that
+// leaves it, and a rebuilt "Use this" under the pointer would lose that click.
 function syncTagEditorMusicBrainzHints() {
   const form = document.getElementById('tag-editor-form');
   if (!form || !state.tagEditor) return;
-  form.querySelectorAll('.tag-editor-musicbrainz-hint, [data-tag-editor-musicbrainz-panel]').forEach((node) => node.remove());
-  form.querySelectorAll('.ui-field-warning-glow').forEach((input) => input.classList.remove('ui-field-warning-glow'));
   const release = tagEditorMusicBrainzValues();
   if (state.tagEditor.musicbrainzOpenedDifferent === undefined) {
     state.tagEditor.musicbrainzOpenedDifferent = Boolean(release) && tagEditorOpenedWithMusicBrainzDifferences(release);
   }
   const note = document.getElementById('tag-editor-musicbrainz-note');
   if (note) note.hidden = !state.tagEditor.musicbrainzOpenedDifferent;
-  if (!release) return;
-  const panelLines = [];
-  tagEditorMusicBrainzExpected(release, getSelectedTagEditorPaths(state.tagEditor.tracks || [])).forEach((entry) => {
-    const { level } = window.AlbumHavenTagWarnings.assess(entry.field, entry.value, entry.expected);
-    if (level === 'same') return;
-    const input = form.querySelector(`[data-tag-field="${entry.field}"]`);
-    input?.classList.add('ui-field-warning-glow');
-    if (level === 'hint') {
-      input?.insertAdjacentHTML('afterend', `<span class="tag-editor-musicbrainz-hint">${tagEditorMusicBrainzSuggestion(entry.field, entry.expected)}</span>`);
-    } else {
-      panelLines.push(`<li>${escapeHtml(entry.label)}: ${tagEditorMusicBrainzSuggestion(entry.field, entry.expected)}</li>`);
-    }
+  const glowing = new Set();
+  const hints = new Map();
+  const panelEntries = [];
+  if (release) {
+    tagEditorMusicBrainzExpected(release, getSelectedTagEditorPaths(state.tagEditor.tracks || [])).forEach((entry) => {
+      const { level } = window.AlbumHavenTagWarnings.assess(entry.field, entry.value, entry.expected);
+      if (level === 'same') return;
+      const input = form.querySelector(`[data-tag-field="${entry.field}"]`);
+      if (input) glowing.add(input);
+      if (level !== 'hint') panelEntries.push(entry);
+      else if (input) hints.set(input, entry);
+    });
+  }
+  form.querySelectorAll('.ui-field-warning-glow').forEach((input) => {
+    if (!glowing.has(input)) input.classList.remove('ui-field-warning-glow');
   });
-  if (!panelLines.length) return;
-  const panel = AlertComponent.buildOnPageAlertHtml({ severity: 'warning', title: 'Tags differ significantly from MusicBrainz match',
-    message: `This album is matched to ${release.release}.`, className: 'tag-editor-musicbrainz-panel',
-    detailsHtml: `<ul class="musicbrainz-differs-list">${panelLines.join('')}</ul>` });
+  glowing.forEach((input) => input.classList.add('ui-field-warning-glow'));
+  // A shown hint or panel keeps the MusicBrainz values it offers as its key (an attribute reads back exactly).
+  form.querySelectorAll('.tag-editor-musicbrainz-hint').forEach((hint) => {
+    const input = hint.previousElementSibling;
+    if (hints.get(input)?.expected === hint.dataset.musicbrainzExpected) hints.delete(input);
+    else hint.remove();
+  });
+  hints.forEach((entry, input) => {
+    input.insertAdjacentHTML('afterend', `<span class="tag-editor-musicbrainz-hint" data-musicbrainz-expected="${escapeHtml(entry.expected)}">${tagEditorMusicBrainzSuggestion(entry.field, entry.expected)}</span>`);
+  });
+  const key = panelEntries.length ? JSON.stringify(panelEntries.map((entry) => [entry.field, entry.expected])) : '';
+  const shown = form.querySelector('[data-tag-editor-musicbrainz-panel]');
+  if (shown && shown.getAttribute('data-tag-editor-musicbrainz-panel') === key) return;
+  shown?.remove();
+  if (!key) return;
+  const lines = panelEntries.map((entry) => (
+    `<li>${escapeHtml(entry.label)}: ${tagEditorMusicBrainzSuggestion(entry.field, entry.expected)}</li>`)).join('');
+  const panel = AlertComponent.buildOnPageAlertHtml({ severity: 'warning',
+    title: 'Tags differ significantly from MusicBrainz match', message: `This album is matched to ${release.release}.`,
+    className: 'tag-editor-musicbrainz-panel', detailsHtml: `<ul class="musicbrainz-differs-list">${lines}</ul>` });
   const anchor = document.getElementById('tag-editor-artwork');
   if (anchor?.parentElement === form) anchor.insertAdjacentHTML('afterend', panel);
   else form.insertAdjacentHTML('afterbegin', panel);
-  form.querySelector('.tag-editor-musicbrainz-panel')?.setAttribute('data-tag-editor-musicbrainz-panel', '1');
+  form.querySelector('.tag-editor-musicbrainz-panel')?.setAttribute('data-tag-editor-musicbrainz-panel', key);
 }
 
 // "Use this" types the MusicBrainz value into its field through the field's own input path.

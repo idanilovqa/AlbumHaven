@@ -213,6 +213,9 @@ def test_a_removed_change_on_an_untagged_disc_beside_a_tagged_one_stays_kept_end
         connection.commit()
     repository.refresh(observed_at=NOW)
 
-    assert [(row["disc_number"], row["track_number"], row["state"])
-            for row in repository.album_rows(album_key="rel-cedar")] == [(0, 1, "kept")]
+    # The removed title stays kept; the track, paired with the release's second disc, still takes that
+    # disc's number automatically (a flat album of a multi-disc release).
+    assert [(row["field"], row["disc_number"], row["track_number"], row["state"], row["proposed_value"])
+            for row in repository.album_rows(album_key="rel-cedar")] == [
+        ("disc_number", 0, 1, "applied", "2"), ("title", 0, 1, "kept", "Score One")]
     assert _shown(url, "rel-cedar-2") == (None, None), "the tag is shown again"

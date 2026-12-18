@@ -8,7 +8,7 @@ const previewMoveAttention = { notice: null, lastProgress: null, alerted: new Se
 
 // Why a move needs the owner, or null. A move that runs without progress for five minutes has stalled.
 // While the server's relocation is switched off nothing can be retried, resumed or canceled, so nothing needs
-// the owner; the recorded failure stays on Settings › Server.
+// the library owner; the recorded failure stays on Settings › Server.
 function getPreviewMoveAttention(storage, now = Date.now()) {
   if (!storage || typeof storage !== 'object' || storage.relocation_enabled === false) {
     previewMoveAttention.lastProgress = null;

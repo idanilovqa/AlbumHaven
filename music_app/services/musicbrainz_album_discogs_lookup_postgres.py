@@ -39,12 +39,12 @@ _ASK_AGAIN_AFTER = "30 days"
 # credited to another artist (``credit_disagrees``); a release decided for an artist MusicBrainz is
 # unsure of (``artist_unsure``). An album without a local artist (0403) is asked only when
 # MusicBrainz left it without a release, and only under its album artist tag. An artist MusicBrainz did not find stays with the artist
-# fallback, and an owner's choice, of the album's release or the artist's match, is never asked.
+# fallback, and a library owner's choice, of the album's release or the artist's match, is never asked.
 # A found release kept before it was stored whole, or without its pairing, is due again and is
 # fetched by its id (``known_release_id``). A decided release whose files follow no MusicBrainz
 # edition's order (``order_differs``) is asked once for a Discogs version in their order. An artist
 # MusicBrainz did not find but the artist fallback identified on Discogs has each album the fallback
-# kept no release for asked (``discogs_artist_only``), unless the owner chose the album's release.
+# kept no release for asked (``discogs_artist_only``), unless the library owner chose the album's release.
 _DUE_ALBUMS = f"""
     select albums.id, albums.album_key, albums.title, albums.release_year as year, named.local_name,
            remote.canonical_name, asked.reason, asked.order_differs, searched.signature, searched.tracks,

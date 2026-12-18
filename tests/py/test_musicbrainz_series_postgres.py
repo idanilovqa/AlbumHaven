@@ -370,16 +370,16 @@ def test_a_list_like_name_is_featured_in_and_a_plain_name_is_not(monkeypatch):
     names = ["1001 Albums You Must Hear Before You Die", "The Greatest Prog", "Best New Album", "Top 40 hits",
              "Essential Jazz", "Juno Award winners", "Rock and Roll Hall of Fame"]
     kinds = _kinds(setup_url, [(name, "Release group series", 5) for name in names]
-                   + [("The Bestiary Saga", "Release group series", 5), ("Topographic Oceans", "Release series", 5)])
+                   + [("The Bestiary Saga", "Release group series", 5), ("Cartographic Rivers", "Release series", 5)])
     assert {name: kinds[name] for name in names} == dict.fromkeys(names, "featured_in")
-    assert (kinds["The Bestiary Saga"], kinds["Topographic Oceans"]) == ("series", "series")
+    assert (kinds["The Bestiary Saga"], kinds["Cartographic Rivers"]) == ("series", "series")
 
 
 def test_chart_and_list_names_are_featured_in_and_band_or_word_lookalikes_are_not(monkeypatch):
     setup_url, _library = _database(monkeypatch)
     lists = ["Billboard 200: 2022-02-12", "UK Albums Chart", "The Wire: 2005 Rewind", "Year-End Albums 2019",
              "Album of the Year", "Readers' Poll 2010", "Village Voice Critics", "Justin Stranzl: Best of 1999"]
-    series = ["Best of Bowie", "Chartreuse Sessions", "The Rewinder Tapes", "King Crimson Collectors' Club"]
+    series = ["Best of Brannock", "Chartreuse Sessions", "The Rewinder Tapes", "Scarlet Monarch Collectors' Club"]
     kinds = _kinds(setup_url, [(name, "Release group series", 5) for name in lists + series])
     assert {name: kinds[name] for name in lists} == dict.fromkeys(lists, "featured_in")
     assert {name: kinds[name] for name in series} == dict.fromkeys(series, "series")
@@ -414,7 +414,7 @@ def test_featured_in_is_in_the_series_tree_and_opens_its_gallery_but_a_hidden_se
     every = {"series_sidebar": _series_tree(browse)}
     assert {"mbid": METAL_LIST, "name": "Example Press: The 100 Greatest Albums of All Time",
             "count": 2, "kind": "featured_in", "owner_kind": None} in every["series_sidebar"]
-    # An owner's "hidden" keeps a series out of the tree and its gallery.
+    # A library owner's "hidden" keeps a series out of the tree and its gallery.
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update integration.musicbrainz_series set owner_kind = 'hidden' where mbid = %s",
                            (METAL_LIST,))
@@ -570,7 +570,7 @@ def test_one_job_counts_each_new_series_once_however_many_albums_share_it(monkey
 
 
 def test_a_list_named_by_a_score_a_count_or_a_ranking_word_is_featured_in_and_the_owner_still_wins(monkeypatch):
-    """Acceptance 2026-12-13 (0287): lists MusicBrainz types like a real series, under 50 albums."""
+    """Regression (0287): lists MusicBrainz types like a real series, under 50 albums."""
     setup_url, _library_id = _database(monkeypatch)
     names = {"00000000-0000-4000-8000-000000000e01": ("Example Weekly: 10/10", "featured_in"),
              "00000000-0000-4000-8000-000000000e02": ("Nordavis: 30 beste plater", "featured_in"),
@@ -584,7 +584,7 @@ def test_a_list_named_by_a_score_a_count_or_a_ranking_word_is_featured_in_and_th
             "select mbid, computed_kind from integration.musicbrainz_series where mbid = any(%s::uuid[])",
             (list(names),)).fetchall()}
         assert stored == {mbid: kind for mbid, (_name, kind) in names.items()}
-        # The owner's choice always wins over the computed kind.
+        # The library owner's choice always wins over the computed kind.
         connection.execute("update integration.musicbrainz_series set owner_kind = 'series' where mbid = %s",
                            ("00000000-0000-4000-8000-000000000e01",))
         assert connection.execute("select coalesce(owner_kind, computed_kind) as kind from integration.musicbrainz_series"

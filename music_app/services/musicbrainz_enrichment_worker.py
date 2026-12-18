@@ -6,7 +6,10 @@ import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 
-from music_app.services.gallery_projection_postgres import refresh_gallery_projection_if_out_of_date
+from music_app.services.gallery_projection_postgres import (
+    queue_journaled_relation_drain,
+    refresh_gallery_projection_if_out_of_date,
+)
 from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_enrichment import (
     MusicBrainzArtistEnrichmentProcessor,
@@ -151,7 +154,7 @@ class MusicBrainzEnrichmentChain:
     repair while it runs, then the Discogs fallback
     for artists MusicBrainz lacks, then the Discogs lookups of single albums (each queued once its
     artist's albums are decided), then the Wikipedia introductions of the library's series,
-    in one enrichment queue. The owner's manual lookups (S5)
+    in one enrichment queue. The library owner's manual lookups (S5)
     go first: each step starts the due lookup queue and settles finished lookups, manual
     album jobs run before the artist backlog, and manual artist jobs lead it by priority."""
 
@@ -254,9 +257,15 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
             "rate_limited",
             cooldown_seconds=seconds,
         ),
-        # A match can label a split name ("Twin Name (Poland)"); republish the tree for open pages.
-        after_busy_pass=lambda: refresh_gallery_projection_if_out_of_date(config),
+        after_busy_pass=lambda: _publish_after_pass(config),
     )
+
+
+def _publish_after_pass(config):
+    """A match can label a split name ("Twin Name (Poland)"): the albums it relabels are journaled (0424) and
+    published by key; a source that still invalidates the whole gallery republishes the tree for open pages."""
+    queue_journaled_relation_drain(config)
+    refresh_gallery_projection_if_out_of_date(config)
 
 
 def _discogs_client(config: Mapping[str, object]):

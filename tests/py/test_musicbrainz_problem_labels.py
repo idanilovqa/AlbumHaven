@@ -1,4 +1,4 @@
-"""The owner's MusicBrainz labels as the Problematic Files index stores them in its items (0393)."""
+"""The library owner's MusicBrainz labels as the Problematic Files index stores them in its items (0393)."""
 from __future__ import annotations
 
 from music_app.services import musicbrainz_problem_labels as labels

@@ -1,7 +1,7 @@
 """The automatic album "MusicBrainz has no info" flag on real isolated PostgreSQL (D2, S5).
 
 Raised when a release lookup ends unresolved with no_title_match, cleared when the album
-later resolves; the owner's own flags and decisions are never touched. Recorded outcomes
+later resolves; the library owner's own flags and decisions are never touched. Recorded outcomes
 only: nothing calls MusicBrainz.
 """
 from __future__ import annotations

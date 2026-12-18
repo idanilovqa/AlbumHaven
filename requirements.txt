@@ -1,3 +1,4 @@
 # Development and test environment: the application runtime plus the test runner.
 -r requirements-runtime.txt
 pytest
+pytest-xdist

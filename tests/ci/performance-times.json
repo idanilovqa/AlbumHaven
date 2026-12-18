@@ -1,7 +1,7 @@
 {
   "artist-tree-scroll-navigation.rootHtmlResponseMs": {
-    "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 },
-    "ci": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }
+    "local": { "targetMs": 150, "graceMs": 50, "hardCeilingMs": 200 },
+    "ci": { "targetMs": 150, "graceMs": 50, "hardCeilingMs": 200 }
   },
   "artist-tree-scroll-navigation.jumpAlignedMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 } },
   "artist-tree-scroll-navigation.continuationCommittedMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 } },

@@ -18,6 +18,7 @@ from music_app.services.cover_provider_candidates import (
     CoverCandidate,
     dedupe_cover_candidates,
     normalize_remote_image_url,
+    web_search_url,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -500,19 +501,6 @@ def build_apple_album_discovery_queries(artist: str, album: str, edition: str | 
     return deduped
 
 
-def _web_search_url(base_url: str, query_text: str) -> str:
-    split = urllib.parse.urlsplit(str(base_url or "").strip())
-    query_pairs = urllib.parse.parse_qsl(split.query, keep_blank_values=True)
-    query_pairs.append(("q", query_text))
-    return urllib.parse.urlunsplit((
-        split.scheme,
-        split.netloc,
-        split.path,
-        urllib.parse.urlencode(query_pairs),
-        "",
-    ))
-
-
 def discover_apple_album_urls_via_web_search(
     artist: str,
     album: str,
@@ -534,8 +522,8 @@ def discover_apple_album_urls_via_web_search(
         if _canceled(should_cancel):
             break
         for search_url, search_source in (
-            (_web_search_url(Config.DUCKDUCKGO_SEARCH_BASE_URL, query_text), "duckduckgo-html"),
-            (_web_search_url(Config.BING_SEARCH_BASE_URL, query_text), "bing"),
+            (web_search_url(Config.DUCKDUCKGO_SEARCH_BASE_URL, query_text), "duckduckgo-html"),
+            (web_search_url(Config.BING_SEARCH_BASE_URL, query_text), "bing"),
         ):
             if _canceled(should_cancel):
                 break

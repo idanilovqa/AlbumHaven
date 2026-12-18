@@ -88,7 +88,7 @@ test('the version chooser names each album\'s artist as the card does', () => {
 
 function playerText({ mobile, album, track }) {
   const els = { artist: { hidden: false }, title: {} };
-  const context = load('player-loop-playback.js', ['playerShownArtist', 'renderGlobalPlayerMetadata'], {
+  const context = load('player-loop-playback.js', ['albumTrackShownArtist', 'playerShownArtist', 'renderGlobalPlayerMetadata'], {
     state: { player: { playbackQueue: album ? { albumSnapshot: album } : null } },
     usesMobilePageLayout: () => mobile,
     syncGlobalPlayerMetadataMotion: () => {},

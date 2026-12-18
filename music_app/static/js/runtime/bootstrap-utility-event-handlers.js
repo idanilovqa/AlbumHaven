@@ -113,6 +113,7 @@ async function handleUtilityBootstrapClick(event) {
   if (typeof handleMusicBrainzArtistProblemEvent === 'function' && handleMusicBrainzArtistProblemEvent(event)) return;
   if (typeof handleMusicBrainzLookupEvent === 'function' && handleMusicBrainzLookupEvent(event)) return;
   if (typeof handleMusicBrainzWriteCardEvent === 'function' && handleMusicBrainzWriteCardEvent(event)) return;
+  if (typeof handleMusicBrainzMatcherNoticeEvent === 'function' && handleMusicBrainzMatcherNoticeEvent(event)) return;
   if (typeof handleMusicBrainzCorrectionEvent === 'function' && handleMusicBrainzCorrectionEvent(event)) return;
   const folderLoadButton = event.target.closest('[data-load-tag-editor-folder="1"]');
   if (folderLoadButton) {
@@ -735,6 +736,8 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  if (typeof handleTagEditorMusicBrainzHintClick === 'function' && handleTagEditorMusicBrainzHintClick(event)) return;
+
   const tagEditorCloseButton = event.target.closest('[data-close-tag-editor="1"]');
   if (tagEditorCloseButton) {
     event.preventDefault();
@@ -751,7 +754,7 @@ async function handleUtilityBootstrapClick(event) {
   const tagEditConfirmOpenButton = event.target.closest('[data-open-tag-edit-confirm="1"]');
   if (tagEditConfirmOpenButton) {
     event.preventDefault();
-    openTagEditConfirmModal();
+    void openTagEditConfirmAfterNewAlbumCheck();
     return;
   }
 
@@ -765,7 +768,7 @@ async function handleUtilityBootstrapClick(event) {
   const tagEditConfirmButton = event.target.closest('[data-confirm-tag-edit="1"]');
   if (tagEditConfirmButton) {
     event.preventDefault();
-    confirmManualTagEdit();
+    confirmManualTagEdit(tagEditConfirmButton.getAttribute('data-musicbrainz-choice') || '');
     return;
   }
 
@@ -1010,7 +1013,17 @@ async function handleUtilityBootstrapClick(event) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
-    }).finally(() => loadCoverLookupTasks({ toast: false, mergeFirstPage: true }));
+    }).then(async (response) => {
+      if (response.status !== 409) return;
+      const answer = await response.json().catch(() => null);
+      if (answer?.code !== 'cover_lookup_task_finished' || !answer.task) return;
+      // The search ended before the cancel reached it: the row shows how it ended, not "Canceling...".
+      state.coverLookup.tasks = (state.coverLookup.tasks || []).map((task) => (
+        String(task?.id || '') === String(taskId) ? { ...task, ...answer.task } : task
+      ));
+      renderCoverLookupDrawer();
+      showToast('This search had already finished.', 'info', 2800);
+    }).catch(() => {}).finally(() => loadCoverLookupTasks({ toast: false, mergeFirstPage: true }));
     return;
   }
 
@@ -1574,6 +1587,7 @@ function handleUtilityBootstrapKeyDown(event) {
   // The MusicBrainz results popup closes on Escape before the drawer it opened from.
   if (typeof handleMusicBrainzLookupEvent === 'function' && handleMusicBrainzLookupEvent(event)) return true;
   if (typeof handleMusicBrainzWriteCardEvent === 'function' && handleMusicBrainzWriteCardEvent(event)) return true;
+  if (typeof handleMusicBrainzMatcherNoticeEvent === 'function' && handleMusicBrainzMatcherNoticeEvent(event)) return true;
   if (typeof handleCoverLookupDrawerKeyDown === 'function' && handleCoverLookupDrawerKeyDown(event)) return true;
   const exceptionInput = event.target?.closest?.('#tag-editor-form [data-tag-field="exception_type"]');
   const exceptionOption = event.target?.closest?.('[data-tag-editor-exception-option]');

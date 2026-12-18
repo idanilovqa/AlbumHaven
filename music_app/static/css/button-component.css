@@ -384,6 +384,8 @@ color: var(--ui-metadata-pill-gold-ink);
 .ui-metadata-pill-list > .ui-metadata-pill { flex: none; }
 /* Shrinks only once fitted, so the fit reads every pill's own width. */
 .ui-metadata-pill-list[data-metadata-pill-shown] > .ui-metadata-pill:first-child { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* An ellipsis draws only in a block container; a flex pill would clip the name at its border with no "…". */
+.ui-metadata-pill-list[data-metadata-pill-truncated] > .ui-metadata-pill:first-child { display: block; }
 .ui-metadata-pill-list > .ui-metadata-pill[hidden] { display: none; }
 button.ui-metadata-pill--more { margin: 0; font-family: inherit; letter-spacing: .06em; cursor: pointer; }
 button.ui-metadata-pill--more:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
@@ -407,8 +409,38 @@ border-radius: 10px;
 background: var(--panel, #11161d);
 box-shadow: 0 10px 24px rgb(0 0 0 / .45);
 }
+/* A list whose rest opens above (a card's) shares its line with other text, so it is not the popover's anchor: the
+   rest spans the block the line belongs to (the card's text block) and rises over what is above it. */
+.ui-metadata-pill-list[data-metadata-pill-side="above"] { position: static; }
 .ui-metadata-pill-popover[data-side="above"] { bottom: calc(100% + 4px); right: 0; width: auto; max-width: none; }
 .ui-metadata-pill-popover[data-side="below"] { top: calc(100% + 4px); }
+/* Removable: a neutral pill with an x that removes the value it names (Settings excluded languages). */
+.ui-metadata-pill--removable {
+gap: 4px;
+padding-right: 3px;
+}
+.ui-metadata-pill__remove {
+display: inline-grid;
+place-items: center;
+width: 16px;
+height: 16px;
+margin: 0;
+padding: 0;
+border: 0;
+border-radius: 999px;
+background: transparent;
+color: var(--appearance-muted, #9aa7b6);
+font: inherit;
+font-size: .8rem;
+line-height: 1;
+cursor: pointer;
+}
+.ui-metadata-pill__remove:hover,
+.ui-metadata-pill__remove:focus-visible {
+color: var(--appearance-ink, #edf4fb);
+background: var(--appearance-line, #526173);
+outline: none;
+}
 
 /* External service links: a small service icon and plain text, in one left-aligned row. */
 .ui-external-link-list { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px 16px; }
@@ -430,6 +462,8 @@ outline: none;
 .ui-external-link--icon-only:focus-visible { background-size: 100% 2px; }
 /* Each service's own full-colour favicon, as MusicBrainz shows them (see images/icons/SERVICE-FAVICONS-NOTICE.txt). */
 .ui-external-link__icon { flex: 0 0 auto; width: 16px; height: 16px; background: var(--ui-external-link-icon) center / 16px 16px no-repeat; }
+/* Small: beside 0.74rem text, such as Edit Tags' MusicBrainz hints. */
+.ui-external-link__icon--small { width: 14px; height: 14px; background-size: 14px 14px; }
 .ui-external-link--musicbrainz { --ui-external-link-icon: url("/static/images/icons/musicbrainz-favicon-32.png"); }
 .ui-external-link--discogs { --ui-external-link-icon: url("/static/images/icons/discogs-favicon-32.png"); }
 .ui-external-link--wikipedia { --ui-external-link-icon: url("/static/images/icons/wikipedia-favicon-32.png"); }
@@ -615,6 +649,8 @@ color: var(--appearance-primary-button-ink, #fff);
   text-decoration-line: underline;
   cursor: pointer;
 }
+/* Underlined (Delivery 2 tag warnings): a link inside running text, such as "Use this". */
+.ui-text-link--underlined { text-decoration-line: underline; text-underline-offset: .18em; }
 .ui-text-link:focus-visible:not(:disabled) {
   outline: 2px solid var(--appearance-interaction-outline, var(--appearance-accent, #72baff));
   outline-offset: 2px;

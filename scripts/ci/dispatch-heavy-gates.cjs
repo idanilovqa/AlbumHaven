@@ -11,10 +11,15 @@
 // dispatch itself. A refusal costs one.
 //
 //   node scripts/ci/dispatch-heavy-gates.cjs --ref <commit> --gates search,edit-tags \
-//     --cases FTC-TAGS-015 --targets artist-family [--dry-run] [--workflow-ref main]
+//     --cases FTC-TAGS-015 --targets artist-family [--repeat 5] [--dry-run] [--workflow-ref main]
 //
 // --gates, --cases and --targets may repeat and take comma-separated lists; everything is merged
 // into one run. Cases or targets imply the focused gate.
+//
+// Diagnosis repeats: --repeat N runs the focused case set, and the android-update gate's in-app
+// update E2E, N times in one job, reporting each repetition and failing on any failed one.
+// --installed <ref> makes the android-update gate install that build first (default: the tested
+// commit), e.g. --installed android/stable/13 for the owner's update path.
 
 const { execFileSync } = require('node:child_process');
 
@@ -22,7 +27,9 @@ const { execFileSync } = require('node:child_process');
 const MAX_ACTIVE_HEAVY_RUNS = 4;
 
 // The workflow's gate order; the run-name and the dispatched array always use it.
-const GATES = ['search', 'problematic-files', 'html-reload', 'edit-tags', 'bounded-interactions', 'focused'];
+const GATES = ['search', 'problematic-files', 'html-reload', 'edit-tags', 'bounded-interactions', 'focused', 'android-update'];
+const REPEATABLE_GATES = ['focused', 'android-update'];
+const MAX_REPEAT = 10;
 const WORKFLOW = 'heavy-gates.yml';
 // The newest page of runs; queued and running runs are always among the newest.
 const RUNS_ENDPOINT = `repos/{owner}/{repo}/actions/workflows/${WORKFLOW}/runs?per_page=100`;
@@ -32,8 +39,8 @@ function splitList(values) {
   return [...new Set(values.flatMap((value) => value.split(',')).map((item) => item.trim()).filter(Boolean))];
 }
 
-function buildSelection({ ref, gates = [], cases = [], targets = [] }) {
-  const selection = { ref, cases: splitList(cases).sort(), targets: splitList(targets).sort() };
+function buildSelection({ ref, gates = [], cases = [], targets = [], repeat = 1, installed = '' }) {
+  const selection = { ref, cases: splitList(cases).sort(), targets: splitList(targets).sort(), repeat, installed };
   const requested = splitList(gates);
   const unknown = requested.filter((gate) => !GATES.includes(gate));
   if (unknown.length > 0) throw new Error(`Unknown gate: ${unknown.join(', ')}. Allowed: ${GATES.join(', ')}`);
@@ -42,18 +49,30 @@ function buildSelection({ ref, gates = [], cases = [], targets = [] }) {
   else if (requested.includes('focused')) throw new Error('The focused gate needs --cases or --targets.');
   if (requested.length === 0) throw new Error('Name at least one gate, case or target.');
   selection.gates = GATES.filter((gate) => requested.includes(gate));
+  if (!Number.isInteger(repeat) || repeat < 1 || repeat > MAX_REPEAT) throw new Error(`--repeat takes 1 to ${MAX_REPEAT}.`);
+  if (repeat > 1 && !selection.gates.some((gate) => REPEATABLE_GATES.includes(gate))) {
+    throw new Error(`--repeat goes with ${REPEATABLE_GATES.join(' or ')}.`);
+  }
+  if (installed && !selection.gates.includes('android-update')) throw new Error('--installed goes with android-update.');
   return selection;
 }
 
 // Must stay identical to run-name in heavy-gates.yml (tests/js/dispatch-heavy-gates.test.js).
-function runName({ ref, gates, cases, targets }) {
+function runName({ ref, gates, cases, targets, repeat, installed }) {
   return `Heavy gates ${JSON.stringify(gates)} on ${ref}`
     + (cases.length > 0 ? ` cases ${cases.join(',')}` : '')
-    + (targets.length > 0 ? ` targets ${targets.join(',')}` : '');
+    + (targets.length > 0 ? ` targets ${targets.join(',')}` : '')
+    + (repeat > 1 ? ` repeat ${repeat}` : '')
+    + (installed ? ` installed ${installed}` : '');
 }
 
-function workflowInputs({ ref, gates, cases, targets }) {
-  return { ref, gates: JSON.stringify(gates), cases: cases.join(','), targets: targets.join(',') };
+// repeat and installed are sent only when set, so a workflow ref from before them still accepts the dispatch.
+function workflowInputs({ ref, gates, cases, targets, repeat, installed }) {
+  return {
+    ref, gates: JSON.stringify(gates), cases: cases.join(','), targets: targets.join(','),
+    ...(repeat > 1 ? { repeat: String(repeat) } : {}),
+    ...(installed ? { installed } : {}),
+  };
 }
 
 function decide(selection, runs, limit = MAX_ACTIVE_HEAVY_RUNS) {
@@ -72,7 +91,7 @@ function decide(selection, runs, limit = MAX_ACTIVE_HEAVY_RUNS) {
 }
 
 function parseArgs(argv) {
-  const options = { gates: [], cases: [], targets: [], dryRun: false, workflowRef: 'main' };
+  const options = { gates: [], cases: [], targets: [], repeat: 1, installed: '', dryRun: false, workflowRef: 'main' };
   const lists = { '--gates': 'gates', '--cases': 'cases', '--targets': 'targets' };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -83,6 +102,8 @@ function parseArgs(argv) {
     if (lists[flag]) options[lists[flag]].push(value);
     else if (flag === '--ref') options.ref = value;
     else if (flag === '--workflow-ref') options.workflowRef = value;
+    else if (flag === '--repeat') options.repeat = /^\d+$/.test(value) ? Number(value) : NaN;
+    else if (flag === '--installed') options.installed = value;
     else throw new Error(`Unknown option: ${flag}`);
   }
   if (!options.ref) throw new Error('--ref <commit> is required.');
@@ -100,7 +121,9 @@ function defaultResolveCommit(ref) {
 function main(argv, { gh = defaultGh, resolveCommit = defaultResolveCommit, log = console.log } = {}) {
   const options = parseArgs(argv);
   // One commit per run: a branch name is pinned to its commit so duplicates compare equal.
-  const selection = buildSelection({ ...options, ref: resolveCommit(options.ref) });
+  const selection = buildSelection({
+    ...options, ref: resolveCommit(options.ref), installed: options.installed && resolveCommit(options.installed),
+  });
   const runs = JSON.parse(gh(['api', RUNS_ENDPOINT, '--jq', '[.workflow_runs[] | {status, display_title, html_url}]']));
   const decision = decide(selection, runs);
   log(decision.reason);
@@ -116,7 +139,7 @@ function main(argv, { gh = defaultGh, resolveCommit = defaultResolveCommit, log 
   return 0;
 }
 
-module.exports = { MAX_ACTIVE_HEAVY_RUNS, GATES, RUNS_ENDPOINT, buildSelection, runName, workflowInputs, decide, main };
+module.exports = { MAX_ACTIVE_HEAVY_RUNS, GATES, MAX_REPEAT, RUNS_ENDPOINT, buildSelection, runName, workflowInputs, decide, main };
 
 if (require.main === module) {
   try {

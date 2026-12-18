@@ -136,6 +136,13 @@ class MusicBrainzCorrectionService:
     def settings(self) -> dict[str, object]:
         return self._settings_payload(self._repository.settings())
 
+    def matcher_notice(self) -> dict[str, object] | None:
+        """The notification for changes waiting for approval, while it stands."""
+        return self._repository.matcher_notice()
+
+    def dismiss_matcher_notice(self) -> bool:
+        return self._repository.dismiss_matcher_notice(observed_at=self._now())
+
     def _settings_payload(self, settings: Mapping[str, object]) -> dict[str, object]:
         return {"auto_submit_bulks": bool(settings.get("auto_submit_bulks")),
                 "next_run_at": next_auto_submit_at(settings, self._now())}

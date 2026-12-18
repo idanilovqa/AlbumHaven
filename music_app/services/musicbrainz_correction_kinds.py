@@ -385,7 +385,7 @@ def numbers_parts_bare(media: object) -> bool:
 
 def _named_part(title: object, suites: set[tuple[str, ...]]) -> str | None:
     """A bare-numbered part of one of the album's suites as a named part ("Titania (1)" is "Titania: Part 1"), the
-    form the owner chose (2026-12-15); None for any other title."""
+    the form Album Haven uses; None for any other title."""
     found = _part(_BARE_PART, title)
     if found is None or tuple(found[0]) not in suites:
         return None
@@ -502,7 +502,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     guard. ``exceptions`` maps a kept change (field, disc, track, tag, MusicBrainz value) to its
     origin, as musicbrainz_tag_exceptions.excepted_fields reads it: a confirmed edit is left out,
     and a removed correction stays a suggestion that never applies automatically. A value that is
-    not proposable is left out, unless the owner kept or ``approved`` that exact change. ``proposals``
+    not proposable is left out, unless the library owner kept or ``approved`` that exact change. ``proposals``
     holds the matcher's own changes (0281), which replace the compared change at their place.
     Returns {"rows": [...], "review_whole": bool}."""
     rows: list[dict[str, object]] = []
@@ -589,6 +589,11 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             add("disc_number", disc, number, local.get("disc_number") or "", medium, "disc_split")
             if ("track_number", disc, number) not in proposed_places:
                 add("track_number", disc, number, str(number), position, "disc_track_number")
+    elif len(album.get("media") or ()) == 1:
+        # A lone disc of a one-disc release keeps no "disc 1 of 2": its disc total is cleaned.
+        for disc, number, local, _remote in pairs:
+            if str(local.get("total_discs") or "").strip() not in {"", "0", "1"}:
+                add("disc_total", disc, number, str(local["total_discs"]), "1", "disc_split")
     for proposal, kind in proposals:
         add(proposal["field"], int(proposal.get("disc_number") or 0), int(proposal.get("track_number") or 0),
             proposal.get("current_value"), proposal.get("proposed_value"), kind, extra=bool(proposal.get("extra")))

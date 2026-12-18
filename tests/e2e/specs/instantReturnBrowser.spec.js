@@ -4,9 +4,10 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
 import { GalleryActions } from '../actions/index.js';
-import { GalleryPage } from '../poms/index.js';
+import { GalleryPage, NavigationPanel } from '../poms/index.js';
+import { GallerySourceSwitch } from '../poms/gallerySourceSwitch.js';
 import {
-  albumNeverRequested, failedStaticRequests, primeCopy, keptPages, keptStaticPaths, requestedAlbumKeys,
+  albumNeverRequested, failedStaticRequests, goOffline, primeCopy, keptPages, keptStaticPaths, requestedAlbumKeys,
   slowConnection, visibleAlbumNames, workerReady, LEGACY_LIBRARY_PATH, LIBRARY_PATH,
 } from '../helpers/instantReturnHelpers.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
@@ -310,3 +311,53 @@ test('FTC-IAR-W14 a navigation with no answer shows the saved library with the S
     relay.close();
   }
 });
+
+// Owner (2026-12-15, sandbox app): the app opened its kept library page with New Arrivals alone in Sources, the
+// choice of when that page was kept, although all three had been saved since. Once the server answers, the copy
+// shows the Sources the account saved.
+test('FTC-IAR-W17 a library page kept with New Arrivals alone shows the three Sources saved since, once the server answers', {
+  tag: '@area:gallery-search',
+}, async ({ page, context, galleryActions }) => {
+  const { galleryPage } = galleryActions;
+  const sources = new GallerySourceSwitch(page);
+  const saved = () => expect(new NavigationPanel(page).layoutPreferenceSync).toHaveAttribute('data-preferences-sync', 'saved');
+  const allOn = { 'Main Library': 'true', Hoard: 'true', 'New Arrivals': 'true' };
+  const newArrivalsOnly = { 'Main Library': 'false', Hoard: 'false', 'New Arrivals': 'true' };
+  const readSources = async () => { await sources.openSources(); return sources.readSourceStates(); };
+  await primeCopy(page, galleryActions);
+  const albumsAllSources = await visibleAlbumNames(galleryPage);
+  expect(albumsAllSources.length).toBeGreaterThan(0);
+
+  // New Arrivals alone is saved for the account, and the library page is kept showing it.
+  await sources.toggle('Main Library');
+  await sources.toggle('Hoard');
+  await saved();
+  await galleryActions.goto(LIBRARY_PATH);
+  await galleryActions.waitForInitialRefreshCompleted(); // this fixture has no New Arrivals album
+  expect(await readSources()).toEqual(newArrivalsOnly);
+  await expect.poll(async () => (await keptPages(page)).find(kept => kept.key === LIBRARY_PATH)?.html ?? '')
+    .toMatch(/"visible_library_categories":\s*\["new_arrivals"\]/);
+
+  // All three are saved again; the kept library page still holds New Arrivals alone.
+  await sources.toggle('Main Library');
+  await sources.toggle('Hoard');
+  await saved();
+  expect(await readSources()).toEqual(allOn);
+
+  // The server cannot be reached: the library opens from the copy, as it was kept.
+  await goOffline(context);
+  await page.goto(LIBRARY_PATH);
+  await expect(galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');
+  await expect.poll(readSources).toEqual(newArrivalsOnly);
+
+  // Once it answers, the saved Sources replace the kept ones, with every source's albums, and no reload.
+  const navigations = [];
+  page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigations.push(frame.url()); });
+  await context.setOffline(false);
+  await expect(galleryPage.appCopyOfflineNotice).toBeHidden({ timeout: 35_000 });
+  await expect.poll(readSources, { timeout: 15_000 }).toEqual(allOn);
+  await page.keyboard.press('Escape');
+  await expect.poll(() => visibleAlbumNames(galleryPage), { timeout: 15_000 }).toEqual(albumsAllSources);
+  expect(navigations).toEqual([]);
+});
+

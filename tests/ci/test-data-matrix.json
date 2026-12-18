@@ -1761,7 +1761,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -6628,7 +6631,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -8013,7 +8019,13 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences",
+      "app.saved_loops",
+      "app.saved_loop_orders"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -14950,6 +14962,131 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/albumTrackCredits.spec.js",
+    "case": "FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist's gallery from its name under the track title",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "album:featured-signal-collection-track-credits",
+      "artist:solo-voice-gallery"
+    ],
+    "filesystemScenarios": [
+      "media:featured-signal-collection"
+    ],
+    "expectedContracts": [
+      "track-credit-names-link-to-artist-galleries"
+    ],
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-17",
+      "job": "gallery-search-visual-1",
+      "currentBoundary": "shared compatible invocation after one whole-database and whole-media restore and one app cold start",
+      "writes": {
+        "database": [
+          "none by the case: album search and gallery GETs, GET /album-details, the artist gallery GETs its credit link opens (music_app/routes/api_read_asgi_routes.py:1215-1330), GET /cover/{reference} (music_app/routes/web_asgi.py:1644-1657); no client preference write: gallery view/source writes only on user change (music_app/static/js/runtime/gallery-main-interactions.js:1280-1286; music_app/static/js/client-device-preferences.js:87-90)",
+          "derived: library.cover_references insert of any cover path first named by a gallery/Album Details payload on an in-process cache miss (music_app/services/cover_references.py:50-57,111-121); idempotent registry shared by every case",
+          "derived: app.generated_preview_inventory upsert when GET /cover/{reference}?size&v publishes a display variant not already cached (music_app/routes/web_asgi.py:1561-1576; music_app/services/covers.py:544-561; music_app/__init__.py:664-671; music_app/services/generated_preview_storage.py:174-192); normally pre-empted by the startup CoverPreviewBackfill (music_app/services/cover_preview_backfill.py:20-31; music_app/__init__.py:725)"
+        ],
+        "filesystem": [
+          "derived, conditional: display-cover-cache/cover_variants/** under the app data dir for a cover variant not yet generated (music_app/services/covers.py:418-429,446-468; music_app/routes/web_asgi.py:1561-1576); content-addressed, identical bytes for any case; not covered by the media restore"
+        ],
+        "settings": [
+          "none: no settings or preference control is used; layoutPreferenceIsolation/appearancePreferenceIsolation are not auto and not requested (tests/e2e/support/baseFixtures.js:364-375)"
+        ],
+        "sessions": [
+          "app.account_sessions last_seen_at/idle_expires_at throttled activity update of the shared worker session by any authenticated request (music_app/services/auth_sessions_postgres.py:314-325); no login: the default page uses the worker storageState (tests/e2e/support/baseFixtures.js:389-395)",
+          "playbackClaimRelease auto fixture (tests/e2e/support/baseFixtures.js:550-553) is a no-op: no playback, returns at tests/e2e/actions/globalPlayerActions.js:400-401"
+        ],
+        "providers": [],
+        "background": [
+          "none started by the case (startup CoverPreviewBackfill and relation/problematic maintenance are app-start work, not case work)"
+        ]
+      },
+      "ownedResources": [],
+      "cleanup": {
+        "owner": "none needed",
+        "mechanism": "no server-side state to undo; Album Details/tag editor state is client-only",
+        "provesConsistency": true,
+        "evidence": "only idempotent first-use registries/caches (cover_references naming, display preview variants) can be written; they are content-addressed and identical for any later case; in-process caches (cover reference LRU, browse caches) only warm"
+      },
+      "integrity": "Album Details header and first-row credit assertions (albumTrackCredits.spec.js:352-360)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "shared-read-only",
+        "reason": "every traced action is a read or client-only; the only server writes are idempotent first-use cover registry/preview cache entries that any case (and the startup backfill) produces identically"
+      },
+      "evidence": [
+        "tests/e2e/specs/albumTrackCredits.spec.js:335-362",
+        "tests/e2e/support/baseFixtures.js:364-375",
+        "tests/e2e/support/baseFixtures.js:550-553",
+        "music_app/services/auth_sessions_postgres.py:314-325",
+        "music_app/services/cover_references.py:111-121",
+        "music_app/routes/web_asgi.py:1561-1576",
+        "music_app/services/cover_preview_backfill.py:20-31"
+      ],
+      "classification": "verified",
+      "unverifiedReason": null,
+      "matchesCurrentMatrix": true,
+      "proposedChange": null,
+      "owns": {
+        "tables": [
+          {
+            "table": "library.cover_references",
+            "key": null,
+            "keyNote": "first-use naming of cover paths not yet registered (cover_references.py:111-121); idempotent",
+            "ops": [
+              "insert"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "app.generated_preview_inventory",
+            "key": null,
+            "keyNote": "managed_relative_path of a display variant first generated by this request (generated_preview_storage_postgres.py:478-484); usually already produced by the startup backfill",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          }
+        ],
+        "reads": {
+          "tables": [
+            {
+              "table": "app.playback_claims",
+              "key": {
+                "account_id": "worker"
+              },
+              "keyNote": "page load GET /playback/state reads the shared worker claim; a gone claim left by an earlier case is moved to app.playback_last_played (music_app/services/playback_claims_postgres.py:205-233)",
+              "shared": true
+            }
+          ]
+        },
+        "files": [
+          {
+            "root": "data",
+            "path": "display-cover-cache/cover_variants/**",
+            "ops": [
+              "write"
+            ],
+            "derived": true,
+            "shared": true
+          }
+        ],
+        "users": [],
+        "settings": [],
+        "providers": [],
+        "process": "shared"
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumTrackCredits.spec.js",
     "case": "FTC-ALBUM-DETAILS-017 orders missing track numbers by natural filename",
     "profile": "functional-core",
     "setupScope": "suite",
@@ -16599,6 +16736,34 @@
         "process": "shared"
       }
     }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/coverLookup.spec.js",
+    "case": "FTC-COVERS-074 Cancel on a cover search that has already finished shows how it ended",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "cover-lookup:fake-album-search-ends-before-cancel"
+    ],
+    "filesystemScenarios": [
+      "covers:approved-existing-pool",
+      "media-copy:fake-album-cover-search"
+    ],
+    "expectedContracts": [
+      "cancel-after-search-ended-answers-finished",
+      "finished-search-row-shows-how-it-ended",
+      "search-already-finished-alert",
+      "clear"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:fake-album-search-ends-before-cancel",
+      "filesystemCopy": "media/cases/fake-album-cover-search"
+    },
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -23440,7 +23605,7 @@
       "currentBoundary": "own invocation (owned-mutation, isolated app process group automatic-user-cover-improvements): whole-database checkpoint restore, whole-media restore and app cold start before it",
       "writes": {
         "database": [
-          "rememberRecentCoverMissesExcept upserts e2e_rescan_scope misses for every other poor-art album into library.cover_provider_cache_entries; the spec afterEach restores those keys (tests/e2e/helpers/rescanCoverPassScope.js:21-79, tests/e2e/specs/coverLookup.spec.js:41-46,3768)",
+          "rememberRecentCoverMissesExcept upserts e2e_rescan_scope misses for every other poor-art album and every album the rescan adds into library.cover_provider_cache_entries; the spec afterEach checks the pass left them unsearched and restores those keys (tests/e2e/helpers/rescanCoverPassScope.js:21-79, tests/e2e/specs/coverLookup.spec.js:41-46,3768)",
           "explicit local Save of the copied artwork: library.local_albums / library.local_track_files / library.album_cover_save_orders / library.cover_file_save_claims / library.cover_mutation_revisions via POST /utilities/cover-lookup/local-select music_app/routes/api_wave_d_asgi_routes.py:1400-1650",
           "three incremental scans (POST /refresh-api, music_app/routes/web_asgi.py:1320) with the post-scan automatic cover pass (music_app/services/scan_state.py:137-178, music_app/services/cover_refresh_runtime.py:225,606,681): same-art upgrade rewrites Fixture 09 cover state, candidate snapshot automatic_improvement_revision, provider outcomes in ops.cover_lookup_tasks (music_app/services/cover_refresh_execution.py:36), cache saves (cover_refresh_execution.py:1055,1206), History events",
           "POST /utilities/cover-lookup/gallery/mark-seen updates the snapshot seen revision when the lookup opens with an unseen improvement (music_app/static/js/runtime/cover-lookup-modal-and-drawer.js:1097-1125, music_app/routes/api_wave_d_asgi_routes.py:1127-1176)",
@@ -23470,7 +23635,7 @@
         "album media/Mastodon/Crack The Skye Fixture 09 (Crack The Skye Fixture 09), also used by FTC-COVERS-019 manual"
       ],
       "cleanup": {
-        "owner": "tests/e2e/specs/coverLookup.spec.js:41-46 (restoreRecentCoverMisses) + tests/e2e/helpers/albumSourceOwnershipFixture.js:132 (artwork.cleanup)",
+        "owner": "tests/e2e/specs/coverLookup.spec.js:41-46 (coverPassScope.restore) + tests/e2e/helpers/albumSourceOwnershipFixture.js:132 (artwork.cleanup)",
         "mechanism": "deletes the temporary e2e-confirmed file and restores the remembered miss rows; provider mode reset in teardown",
         "provesConsistency": false,
         "evidence": "cover.jpg, the cover-existing backup, Fixture 09 selection/revision, snapshot, provider outcomes, History events and incremental-scan revisions are not restored; teardown then deletes all non-scoped cache rows"
@@ -27241,7 +27406,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.saved_loops",
+      "app.saved_loop_orders"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -27858,7 +28027,13 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences",
+      "app.saved_loops",
+      "app.saved_loop_orders"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -28101,7 +28276,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.saved_loops",
+      "app.saved_loop_orders"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -28347,7 +28526,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.saved_loops",
+      "app.saved_loop_orders"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -28591,7 +28774,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.saved_loops",
+      "app.saved_loop_orders"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -28942,7 +29129,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -29142,7 +29333,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -29387,7 +29582,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -34036,7 +34235,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -34180,7 +34382,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -34466,7 +34671,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -34609,7 +34817,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -35774,7 +35985,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -43507,7 +43721,10 @@
         "providers": [],
         "process": "restart"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -45089,7 +45306,10 @@
         ],
         "process": "restart"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -45755,7 +45975,12 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences",
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.component.config.js",
@@ -46354,7 +46579,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.component.config.js",
@@ -47973,7 +48201,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -49420,7 +49651,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.saved_loops",
+      "app.saved_loop_orders"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -50638,6 +50873,36 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "art-only Gallery glow centers meet the hover-frame gap endpoints"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryCardStacking.spec.js",
+    "case": "an overlapping gallery card covers every piece of the card behind it, its alert included",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an overlapping gallery card covers every piece of the card behind it, its alert included"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryCardStacking.spec.js",
+    "case": "the album card context menu draws over the cards it opens across",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the album card context menu draws over the cards it opens across"
     ],
     "ownerApproval": "approved"
   },
@@ -66990,7 +67255,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -69754,7 +70022,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -70162,7 +70433,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -70808,7 +71082,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/seriesView.spec.js",
-    "case": "1B: web album details show \"Series: <name>\" on one line under the cover; the name links to its gallery",
+    "case": "web album details show the Series label on its own line and the name under it, indented, under the cover",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -70823,7 +71097,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/seriesView.spec.js",
-    "case": "web album details put each series in its own block right of the label, and indent a wrapped name further",
+    "case": "web album details put each series on its own line under its label, and indent a wrapped name further",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -70906,6 +71180,157 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-series-tree-switch"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a card shows whole compact genre pills on its tracks line, at most four, then \"…\", keeping its height",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-compact-four-then-more",
+      "genre-row-keeps-card-height"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "cards in a row line their genre lines up at the bottom, a taller card beside them or not",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-rows-aligned"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "\"…\" opens the rest over the card in its own colour, and no card moves or grows",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-overlay-moves-nothing"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "the Album Details header keeps its genres on one line; \"…\" opens the rest below without moving it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-genres-one-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "the \"…\" pill keeps its own colours on hover in a palette",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-more-colours"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a 112 px phone card keeps its no-genre height with its genres on its bottom line",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-row-keeps-card-height"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a 170 px phone card keeps its no-genre height with its genres on its bottom line",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-row-keeps-card-height"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "phone cards in a row keep their genres at the same level (row 32)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-phone-rows-aligned"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "on a phone card taller than its card, \"…\" keeps the rest inside the card and lets it scroll to the last genre",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-overlay-inside-card"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a genre wider than its card ellipsizes inside its pill, and \"…\" lists its full name",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pill-ellipsis"
     ],
     "ownerApproval": "approved"
   },
@@ -75114,6 +75539,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "IAR-007: a copy older than seven days is not shown"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-008: after a deploy, a copy of the build before is shown once, then the new build replaces it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-008: after a deploy, a copy of the build before is shown once, then the new build replaces it"
     ],
     "ownerApproval": "approved"
   },
@@ -80157,6 +80597,32 @@
         "process": "shared"
       }
     }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editsQueueUnsavedEditTags.spec.js",
+    "case": "FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as not saved yet, and Write to files writes it",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "unsaved-save-edits-queue",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "tag-edit:unsaved-save-edits-queue"
+    ],
+    "filesystemScenarios": [
+      "media-copy:unsaved-save-edits-queue"
+    ],
+    "expectedContracts": [
+      "unanswered-save-listed-as-unsaved-data-correction",
+      "write-to-files-resends-unsaved-save"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:unsaved-save-edits-queue",
+      "filesystemCopy": "media/cases/unsaved-save-edits-queue"
+    },
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -87579,7 +88045,10 @@
         "providers": [],
         "process": "restart"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.component.config.js",
@@ -88594,7 +89063,10 @@
         "providers": [],
         "process": "restart"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -92227,7 +92699,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -93474,7 +93949,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -94089,7 +94567,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.synthetic-large-library.config.cjs",
@@ -96147,7 +96628,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -96355,7 +96840,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -96550,7 +97039,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.user_appearance_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -97315,7 +97808,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -97872,7 +98368,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -98226,7 +98725,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -98921,7 +99423,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_appearance_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -100290,7 +100795,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -100437,7 +100945,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -101211,6 +101722,171 @@
         "process": "shared"
       }
     }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/instantReturnBrowser.spec.js",
+    "case": "FTC-IAR-W17 a library page kept with New Arrivals alone shows the three Sources saved since, once the server answers",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "browser-copy-kept-sources-replaced-by-saved-sources"
+    ],
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-15",
+      "job": "gallery-search-visual",
+      "currentBoundary": "shared compatible invocation after one whole-database and whole-media restore and one app cold start; the worker-account reset puts the worker layout-preference rows back as the case found them",
+      "writes": {
+        "database": [
+          "app.user_client_layout_preferences web_desktop gallerySources for the worker account via PUT /account/layout-preferences (music_app/static/js/runtime/gallery-main-interactions.js:1313 -> music_app/static/js/client-device-preferences.js:87-135 -> music_app/routes/client_layout_asgi.py:47-70 -> music_app/services/client_layout_preferences.py:173-179); four Sources toggles through the UI (Main Library and Hoard off, then on); final saved value {main_library:true,new_arrivals:true,hoard:true}, the default all-sources selection; restored exactly by workerAccountReset after the pages close (tests/e2e/helpers/workerAccountReset.js, tests/e2e/support/worker_account_reset.py)",
+          "page load GET /playback/state moves a gone claim left by an earlier case into app.playback_last_played (music_app/services/playback_claims_postgres.py:205-233); no-op otherwise",
+          "a cover-preview cache miss on GET /cover/{reference}?size&v writes DATA_DIR/display-cover-cache/cover_variants/* and upserts app.generated_preview_inventory (music_app/routes/web_asgi.py:1562-1576; music_app/__init__.py:663-678; music_app/services/generated_preview_storage_postgres.py:104-129); a cached variant returns without any write (web_asgi.py:1444-1480); DATA_DIR is per app run (tests/e2e/support/isolatedLibraryApp.py:2650-2661)"
+        ],
+        "filesystem": [
+          "derived preview files under DATA_DIR/display-cover-cache on a cache miss only (see database)"
+        ],
+        "settings": [
+          "gallerySources layout preference (account: worker, web_desktop): New Arrivals alone, then all three; the row is restored to its captured state by workerAccountReset"
+        ],
+        "sessions": [
+          "every authenticated request may update app.account_sessions last_seen_at/idle_expires_at of the shared worker session, throttled by the activity interval (music_app/services/auth_sessions_postgres.py:314-326); worker UI login is worker-scoped, not per case",
+          "playbackClaimRelease auto fixture (tests/e2e/support/baseFixtures.js:550-553) pauses only when the player shows Pause (tests/e2e/actions/globalPlayerActions.js:398-407); no playback here, no-op"
+        ],
+        "providers": [],
+        "background": []
+      },
+      "ownedResources": [],
+      "cleanup": {
+        "owner": "workerAccountReset auto fixture (tests/e2e/support/baseFixtures.js:366-374 -> tests/e2e/helpers/workerAccountReset.js)",
+        "mechanism": "captures the worker account rows of app.user_client_layout_preferences before the case and, after its pages close, deletes, inserts or updates them back to the capture by primary key; the saved value already ends at the default all-sources selection",
+        "provesConsistency": true,
+        "evidence": "the reset restores the worker rows byte for byte (worker_account_reset.py docstring); the app reads layout preferences from Postgres per request, with no in-process cache to go stale; service worker and Cache Storage live in the per-test browser context"
+      },
+      "integrity": "asserts the kept copy shows New Arrivals alone offline, then the saved three Sources and every source's albums once the server answers, with no navigation",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "shared-read-only",
+        "reason": "the only server-side write is the worker account's web_desktop gallerySources preference, which ends at the default selection and is restored exactly by workerAccountReset before the next case; functional runs one worker, so no other case observes the intermediate value; everything else is GET loads and browser-context state"
+      },
+      "evidence": [
+        "tests/e2e/specs/instantReturnBrowser.spec.js:315-363",
+        "tests/e2e/poms/gallerySourceSwitch.js:34-60",
+        "tests/e2e/helpers/instantReturnHelpers.js:18-30,86-93",
+        "music_app/static/js/runtime/gallery-main-interactions.js:545-548,1313",
+        "music_app/static/js/client-device-preferences.js:87-135",
+        "music_app/routes/client_layout_asgi.py:47-70",
+        "music_app/services/client_layout_preferences.py:173-179",
+        "tests/e2e/helpers/workerAccountReset.js",
+        "tests/e2e/support/worker_account_reset.py",
+        "music_app/static/js/app-copy-worker.js:1037-1048,1126-1127",
+        "music_app/services/auth_sessions_postgres.py:314-326",
+        "music_app/services/playback_claims_postgres.py:205-233",
+        "music_app/routes/web_asgi.py:1562-1576"
+      ],
+      "classification": "verified",
+      "unverifiedReason": null,
+      "matchesCurrentMatrix": true,
+      "proposedChange": null,
+      "owns": {
+        "tables": [
+          {
+            "table": "app.user_client_layout_preferences",
+            "key": {
+              "account_id": "account:worker (rendref)",
+              "client_profile": "web_desktop"
+            },
+            "keyNote": "gallerySources: New Arrivals alone, then all three (the default); restored by workerAccountReset",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true
+          },
+          {
+            "table": "app.playback_claims",
+            "key": {
+              "account_id": "account:worker (rendref)"
+            },
+            "keyNote": "only when an earlier case left a gone claim",
+            "ops": [
+              "delete"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "app.playback_last_played",
+            "key": {
+              "account_id": "account:worker (rendref)"
+            },
+            "keyNote": "only when an earlier case left a gone claim",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "app.generated_preview_inventory",
+            "key": null,
+            "keyNote": "managed_relative_path of a preview generated on a cache miss; idempotent derived cache",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          }
+        ],
+        "reads": {
+          "tables": [
+            {
+              "table": "app.playback_claims",
+              "key": {
+                "account_id": "account:worker (rendref)"
+              },
+              "keyNote": "GET /playback/state on page load",
+              "shared": true
+            },
+            {
+              "table": "app.user_client_layout_preferences",
+              "key": {
+                "account_id": "account:worker (rendref)"
+              },
+              "keyNote": "bootstrap reads saved gallerySources, display mode and tree fold; a saved gallerySources applies when the URL has no category (gallery-main-interactions.js:547-548)",
+              "shared": true
+            }
+          ]
+        },
+        "files": [
+          {
+            "root": "data",
+            "path": "display-cover-cache/cover_variants/**",
+            "ops": [
+              "write"
+            ],
+            "derived": true,
+            "shared": true
+          }
+        ],
+        "users": [],
+        "settings": [],
+        "providers": [],
+        "process": "shared"
+      }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences",
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -102650,7 +103326,10 @@
         "providers": [],
         "process": "restart"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -103910,7 +104589,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -107518,6 +108200,34 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
+    "case": "FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "cue:four-track-image-boundary"
+    ],
+    "filesystemScenarios": [
+      "media-copy:cue-structure-boundary"
+    ],
+    "expectedContracts": [
+      "restored-cue-track-heard-before-it-opened",
+      "restored-cue-track-plays-from-saved-place",
+      "restored-cue-track-time-moves"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:restored-cue-track-play",
+      "filesystemCopy": "media/cases/cue-structure-boundary"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
     "case": "FTC-PLAYER-033 another computer shows the song playing elsewhere while it plays through a slow, loaded stream",
     "profile": "functional-core",
     "setupScope": "isolated",
@@ -108715,6 +109425,235 @@
             "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
             "ops": [
               "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/genrePills.functional.spec.js",
+    "case": "FTC-GENRE-PILLS-001 on a desktop cards and Album Details show four compact genre pills, then \"…\" opening the rest over the page",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "genre-pills-desktop",
+    "databaseScenarios": [
+      "musicbrainz:owned-genre-pills-two-albums"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-compact-four-then-more",
+      "genre-pills-overlay-moves-nothing",
+      "genre-row-keeps-card-height",
+      "classed-tags-only-as-genres"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:genre-pills-desktop"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-17",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group genre-pills-desktop): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 2 release groups, 2 album decisions and 2 reviewed tag classes (tests/e2e/helpers/genrePillsFixture.js seedGenrePillsFixture), removed in finally (removeGenrePillsFixture)"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none: no gallery view, source or appearance control is changed"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": []
+      },
+      "ownedResources": [
+        "Genre Pills Fixture release groups and decisions, and the genre pills fixture tag classes"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeGenrePillsFixture deletes every seeded row",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/genrePillsFixture.js removeGenrePillsFixture"
+      },
+      "integrity": "the cards and Album Details show the seeded genres as specified; nothing else is written (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds MusicBrainz release groups, decisions and tag classes the card genres derive from"
+      },
+      "evidence": [
+        "tests/e2e/specs/genrePills.functional.spec.js",
+        "tests/e2e/helpers/genrePillsFixture.js",
+        "music_app/services/library_browse_postgres.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the genre read is traced to _album_genre_sql only; the in-process gallery caches are not traced statement by statement",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Genre Pills Fixture <n>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/genrePillsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_group_mbid": "<seeded release groups>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/genrePillsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_tag_classes",
+            "key": {
+              "tag_normalized": "genre pills fixture <tag>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/genrePillsFixture.js; the release-group trigger may classify the third tag",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/genrePills.functional.spec.js",
+    "case": "FTC-GENRE-PILLS-002 on a phone cards keep their height with genres on the bottom line, and Album Details shows genres only under the cover",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "genre-pills-phone",
+    "databaseScenarios": [
+      "musicbrainz:owned-genre-pills-two-albums"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-phone-rows-aligned",
+      "genre-row-keeps-card-height",
+      "album-details-genres-under-cover-only"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:genre-pills-phone"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-17",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group genre-pills-phone): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 2 release groups, 2 album decisions and 2 reviewed tag classes (tests/e2e/helpers/genrePillsFixture.js seedGenrePillsFixture), removed in finally (removeGenrePillsFixture)"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none: no gallery view, source or appearance control is changed"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": []
+      },
+      "ownedResources": [
+        "Genre Pills Fixture release groups and decisions, and the genre pills fixture tag classes"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeGenrePillsFixture deletes every seeded row",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/genrePillsFixture.js removeGenrePillsFixture"
+      },
+      "integrity": "the cards and Album Details show the seeded genres as specified; nothing else is written (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds MusicBrainz release groups, decisions and tag classes the card genres derive from"
+      },
+      "evidence": [
+        "tests/e2e/specs/genrePills.functional.spec.js",
+        "tests/e2e/helpers/genrePillsFixture.js",
+        "music_app/services/library_browse_postgres.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the genre read is traced to _album_genre_sql only; the in-process gallery caches are not traced statement by statement",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Genre Pills Fixture <n>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/genrePillsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_group_mbid": "<seeded release groups>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/genrePillsFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_tag_classes",
+            "key": {
+              "tag_normalized": "genre pills fixture <tag>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/genrePillsFixture.js; the release-group trigger may classify the third tag",
+            "ops": [
+              "insert",
+              "update",
               "delete"
             ],
             "shared": false,

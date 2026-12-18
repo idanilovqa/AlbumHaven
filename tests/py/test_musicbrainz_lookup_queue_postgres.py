@@ -1,4 +1,4 @@
-"""The owner's manual MusicBrainz lookups on real isolated PostgreSQL (Delivery 2, S5).
+"""The library owner's manual MusicBrainz lookups on real isolated PostgreSQL (Delivery 2, S5).
 
 Each test owns a freshly migrated isolated database. Nothing calls MusicBrainz: the album
 resolver is replaced by a recorded outcome, and artist jobs are finished in the database.

@@ -69,7 +69,7 @@ class MusicBrainzEnrichmentApiService:
     def enqueue_eligible_artists(self, *, reason: str) -> dict[str, int]:
         observed_at = self._now()
         if self._lookups is not None:
-            # The owner's queued lookups go first: they start now, at manual priority.
+            # The library owner's queued lookups go first: they start now, at manual priority.
             self._lookups.start_queued(observed_at=observed_at, due_only=False)
         return self._repository.enqueue_eligible_artists(reason=reason, observed_at=observed_at)
 

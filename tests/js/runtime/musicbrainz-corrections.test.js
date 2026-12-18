@@ -227,6 +227,58 @@ test('Applied automatically shows a table per kind, each row with its album, tra
     'the first page comes with the queue; only the next one is its own read');
 });
 
+const MATCHER_NOTICE = { raised_at: new Date(Date.now() - 2 * 60000).toISOString(), albums: 37 };
+const click = (selector, value = '1') => ({ type: 'click', preventDefault() {}, stopPropagation() {},
+  target: { closest: (wanted) => (wanted === `[${selector}]` ? { getAttribute: () => value } : null) } });
+
+test('the matcher notification: one card for a reviewer, counting the albums Data Correction Needed lists', () => {
+  const { context, renders } = loadContext();
+  assert.equal(context.getMusicBrainzMatcherNotices().length, 0);
+  context.applyMatcherNotice(MATCHER_NOTICE);
+  assert.equal(renders.at(-1), 'drawer');
+
+  const card = JSON.parse(context.getMusicBrainzMatcherNotices().map(context.buildMusicBrainzMatcherNoticeCardHtml)[0]);
+  assert.deepEqual([card.kind, card.byline, card.statusLabel, card.openLabel],
+    ['matcher_tags', '37 albums differ from MusicBrainz', 'Data Correction Needed',
+      'Open Problematic Files: Data Correction Needed']);
+  assert.match(card.elapsedHtml, />2 min ago</);
+  assert.match(card.actionsHtml, /data-dismiss-musicbrainz-matcher-notice="1"/);
+  assert.equal(JSON.parse(context.buildMusicBrainzMatcherNoticeCardHtml({ ...MATCHER_NOTICE, albums: 1 })).byline,
+    '1 album differs from MusicBrainz');
+
+  context.applyMatcherNotice(null);
+  assert.equal(context.getMusicBrainzMatcherNotices().length, 0);
+  const reader = loadContext({ owner: false }).context;
+  reader.applyMatcherNotice(MATCHER_NOTICE);
+  assert.equal(reader.getMusicBrainzMatcherNotices().length, 0, 'someone who cannot review gets none');
+});
+
+test('opening the matcher notification shows Problematic Files filtered to Data Correction Needed', () => {
+  const { context, opened } = loadContext();
+  context.state.coverLookup = { drawerOpen: true };
+  context.state.utility.selectedProblemFilters = ['Missing cover'];
+  context.setUtilityActiveTab = (tab) => opened.push(['tab', tab]);
+  context.openUtilityModal = (options) => { context.state.utility.selectedProblemFilters = []; opened.push(['modal', options]); };
+  context.applyMatcherNotice(MATCHER_NOTICE);
+
+  assert.equal(context.handleMusicBrainzMatcherNoticeEvent(click('data-open-musicbrainz-matcher-notice')), true);
+  assert.equal(context.state.coverLookup.drawerOpen, false);
+  assert.equal(JSON.stringify(opened), JSON.stringify([['tab', 'problematic-files'], ['modal', { resetSearch: true, resetSelection: true, forceLoad: true }]]));
+  assert.deepEqual([...context.state.utility.selectedProblemFilters], ['Data Correction Needed'], 'that filter alone');
+});
+
+test('deleting the matcher notification dismisses it on the server, and a failure brings it back', async () => {
+  const { context, requests, toasts } = loadContext({ responses: {
+    'POST /api/musicbrainz/corrections/notice/dismiss': { status: 503, body: { detail: 'unavailable' } } } });
+  context.applyMatcherNotice(MATCHER_NOTICE);
+  assert.equal(context.handleMusicBrainzMatcherNoticeEvent(click('data-dismiss-musicbrainz-matcher-notice')), true);
+  assert.equal(context.getMusicBrainzMatcherNotices().length, 0, 'gone at once');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests.at(-1), ['POST', '/api/musicbrainz/corrections/notice/dismiss', {}]);
+  assert.equal(context.getMusicBrainzMatcherNotices().length, 1);
+  assert.equal(toasts.at(-1)[0], 'error');
+});
+
 test('Write to files writes all as a background run: the button counts it, its card shows it, a toast ends it', async () => {
   const running = { id: 'r1', rows: 7, written: 0, albums: 0, failed: 0, running: true, started_at: '2026-12-16T12:00:00Z',
     finished_at: null, origin: 'request' };
@@ -316,6 +368,152 @@ test('Write to files writes only the selected rows it can write; selected rows s
   await context.startEditsQueueWrite();
   assert.equal(requests.length, sent);
   assert.match(toasts.at(-1)[1], /approve them first/);
+});
+
+// An Edit Tags save the server never took, as the device keeps it (pending-tag-edits.js): its album with each
+// track's place and tags, and the new values by file.
+const UNSAVED = { id: 'save-1', state: 'waiting', album: { key: 'lumor', name: 'Lumor Ïvel', album_artist: 'Fixture Singer',
+  tracks: [{ path: 'C:/Fixture/Lumor/01.flac', disc_number: 1, track_number: 1, title: 'sail out', year: '1974' },
+    { path: 'C:/Fixture/Lumor/02.flac', disc_number: 1, track_number: 2, title: 'Harbour', year: '1974' }] },
+  updates: { 'C:/Fixture/Lumor/01.flac': { title: 'Sail Away', year: '1975' }, 'C:/Fixture/Lumor/02.flac': { year: '1975' } } };
+
+function withUnsavedSaves(context, saves) {
+  const sent = [];
+  context.unsavedListeners = [];
+  context.window.AlbumHavenPendingTagEdits = { unsaved: () => saves, resend: (ids) => sent.push([...ids]),
+    subscribe: (listener) => { context.unsavedListeners.push(listener); return () => {}; } };
+  return sent;
+}
+
+test('an Edit Tags save with no answer is listed under Waiting for approval as approved rows of its own kind, never with its file paths', async () => {
+  const { context, detail } = queueContext();
+  withUnsavedSaves(context, [UNSAVED]);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+
+  assert.match(text(detail.innerHTML), /Edit Tags: not saved yet 1 album, 3 changes/);
+  assert.match(text(detail.innerHTML), /Fixture Singer Lumor Ïvel 1 · sail out Title sail out → Sail Away/);
+  assert.match(text(detail.innerHTML), /Fixture Singer Lumor Ïvel all 2 tracks Year 1974 → 1975/);
+  const unsaved = vm.runInContext("editsQueueShownListedRows().filter((row) => row.kind === 'unsaved_edit')", context);
+  assert.deepEqual([...new Set(unsaved.flatMap((row) => row.members.map((member) => member.state)))], ['approved'],
+    'not saved yet: approved, waiting to be written');
+  assert.doesNotMatch(detail.innerHTML, /C:\/Fixture/, 'no file path reaches the page');
+  const kindTable = detail.innerHTML.slice(detail.innerHTML.indexOf('data-edits-queue-kind-group="unsaved_edit"'));
+  assert.doesNotMatch(kindTable.slice(0, kindTable.indexOf('</details>')), /data-edits-queue-row-action/,
+    'no Approve or Undo of its own: the next write sends it again');
+  assert.match(text(detail.innerHTML), /Write to files \(10\)/, 'Write to files counts them with the stored rows');
+});
+
+test('a save that settles while Waiting for approval is open leaves its rows at once, with no read', async () => {
+  const { context, detail, requests } = queueContext();
+  const saves = [UNSAVED];
+  withUnsavedSaves(context, saves);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  await context.loadUtilityEditsQueue(true);
+  assert.equal(context.unsavedListeners.length, 1, 'the queue listens once');
+  assert.match(text(detail.innerHTML), /not saved yet/);
+  const before = requests.length;
+  saves.length = 0;
+  context.unsavedListeners[0]();
+  assert.doesNotMatch(text(detail.innerHTML), /not saved yet/);
+  assert.match(text(detail.innerHTML), /Write to files \(7\)/);
+  assert.equal(requests.length, before);
+});
+
+test('a section with no unsaved Edit Tags saves lists no such kind, and Applied automatically never lists them', async () => {
+  const { context, detail } = queueContext();
+  withUnsavedSaves(context, [UNSAVED]);
+  await context.loadUtilityEditsQueue(true);
+  assert.doesNotMatch(text(detail.innerHTML), /not saved yet/);
+  withUnsavedSaves(context, []);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  assert.doesNotMatch(text(detail.innerHTML), /not saved yet/);
+});
+
+test('Write to files sends the unsaved Edit Tags saves again with the stored rows; picked ones alone when picked', async () => {
+  const { context, requests } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW, writes_enabled: true } },
+    'POST /api/musicbrainz/corrections/write': { status: 202, body: { run: { id: 'r3', rows: 7, written: 0, running: true } } },
+  });
+  const sent = withUnsavedSaves(context, [UNSAVED, { ...UNSAVED, id: 'save-2' }]);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+
+  await context.startEditsQueueWrite();
+  assert.deepEqual(sent, [['save-1', 'save-2']]);
+  assert.deepEqual(requests.at(-1), ['POST', '/api/musicbrainz/corrections/write', { all: true }]);
+
+  vm.runInContext("editsQueue.selected = new Set(editsQueueShownListedRows().filter((row) => row.save_id === 'save-2').map((row) => row.id))", context);
+  const before = requests.length;
+  await context.startEditsQueueWrite();
+  assert.deepEqual(sent.at(-1), ['save-2']);
+  assert.equal(requests.length, before, 'no stored row was picked: nothing else is written');
+});
+
+test('with writing turned off on the server, Write to files still sends the unsaved Edit Tags saves again, and only them', async () => {
+  const { context, detail, requests } = queueContext();
+  const sent = withUnsavedSaves(context, [UNSAVED]);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  assert.match(detail.innerHTML, /<span data-edits-queue-write-slot><button[^>]*data-edits-queue-write="1">/, 'usable');
+
+  const before = requests.length;
+  await context.startEditsQueueWrite();
+  assert.deepEqual(sent, [['save-1']]);
+  assert.equal(requests.length, before, 'no stored row is written while writing is off');
+});
+
+test('an unsaved Edit Tags save made since the queue was read is listed when it is shown again, with no read', async () => {
+  const { context, detail, requests } = queueContext();
+  const saves = [];
+  withUnsavedSaves(context, saves);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  saves.push(UNSAVED);
+  const before = requests.length;
+  await context.loadUtilityEditsQueue();
+  assert.match(text(detail.innerHTML), /Edit Tags: not saved yet 1 album, 3 changes/);
+  assert.equal(requests.length, before);
+});
+
+test('with the server out of reach, Waiting for approval still lists the unsaved Edit Tags saves under the alert, and the next open reads again', async () => {
+  const { context, detail, requests } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 503, body: { detail: 'Unavailable' } } });
+  const sent = withUnsavedSaves(context, [UNSAVED]);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  assert.match(text(detail.innerHTML), /Edits Queue unavailable/);
+  assert.match(text(detail.innerHTML), /Edit Tags: not saved yet 1 album, 3 changes/);
+  assert.doesNotMatch(text(detail.innerHTML), /Whole albums to review/, 'no stored kind is shown without its read');
+  assert.match(text(detail.innerHTML), /Write to files \(3\)/);
+  await context.startEditsQueueWrite();
+  assert.deepEqual(sent, [['save-1']]);
+
+  const before = requests.length;
+  await context.loadUtilityEditsQueue();
+  assert.equal(requests.length, before + 1, 'a failed read is not kept as the queue');
+});
+
+test('Applied automatically lists no unsaved Edit Tags saves under its alert', async () => {
+  const { context, detail } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=applied': { status: 503, body: { detail: 'Unavailable' } } });
+  withUnsavedSaves(context, [UNSAVED]);
+  await context.loadUtilityEditsQueue(true);
+  assert.match(text(detail.innerHTML), /Edits Queue unavailable/);
+  assert.doesNotMatch(text(detail.innerHTML), /not saved yet|Write to files/);
+});
+
+test('a decision on a selection of unsaved Edit Tags saves alone sends nothing', async () => {
+  const { context, requests } = queueContext();
+  withUnsavedSaves(context, [UNSAVED]);
+  vm.runInContext("editsQueue.section = 'review'", context);
+  await context.loadUtilityEditsQueue(true);
+  vm.runInContext("editsQueue.selected = new Set(editsQueueShownListedRows().filter((row) => row.kind === 'unsaved_edit').map((row) => row.id))", context);
+  const before = requests.length;
+  await context.decideEditsQueueTop('undo');
+  assert.equal(requests.length, before, 'never Undo all of the section in their place');
 });
 
 test('Waiting for approval: one top Approve all and Undo all, rows with hollow Approve and Undo, no buttons per kind', async () => {

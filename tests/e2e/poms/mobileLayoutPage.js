@@ -53,6 +53,8 @@ export class MobileLayoutPage {
     this.galleryAlbums = this.galleryCards.locator('[data-open-tracklist]');
     this.galleryCardTitles = this.galleryCards.locator('.album-title-button');
     this.galleryGrid = this.galleryCards.first().locator('..');
+    this.albumContextMenu = page.locator('#album-card-context-menu');
+    this.albumContextMenuItems = this.albumContextMenu.locator('.album-card-context-menu-item');
     this.albumIdentity = page.locator('.mobile-album-identity');
     this.albumIdentityCopy = this.albumIdentity.locator('.album-details-header__copy');
     this.albumIdentityTitle = this.albumIdentity.locator('.album-details-header__primary');
@@ -375,6 +377,19 @@ export class MobileLayoutPage {
     await this.artist(name).click();
     await expect(this.home).not.toBeVisible();
     await expect(this.galleryCards.first()).toBeVisible();
+  }
+
+  // Settings > Album page > Transliteration (D2 row 21).
+  get latinLanguagesButton() {
+    return this.page.locator('.appearance-album-page [data-account-menu-trigger]', { hasText: 'Choose languages' });
+  }
+
+  latinLanguageSwitch(label) {
+    return this.page.locator('.appearance-album-page [data-latin-language-switch]').filter({ hasText: label });
+  }
+
+  get latinLanguagePills() {
+    return this.page.locator('.appearance-album-page [data-latin-language-pills] .ui-metadata-pill--removable');
   }
 
   albumLayout(value) {
@@ -761,8 +776,9 @@ export class MobileLayoutPage {
     } finally { await cdp.detach(); }
   }
 
-  async longPressAlbum() {
-    const box = await this.galleryCards.first().boundingBox();
+  async longPressAlbum(title = null) {
+    const card = title ? this.galleryCards.filter({ has: this.page.getByRole('button', { name: title, exact: true }) }) : this.galleryCards.first();
+    const box = await card.boundingBox();
     const cdp = await this.page.context().newCDPSession(this.page);
     try {
       await cdp.send('Input.synthesizeTapGesture', {
@@ -770,6 +786,28 @@ export class MobileLayoutPage {
         duration: 1000, gestureSourceType: 'touch',
       });
     } finally { await cdp.detach(); }
+  }
+
+  async dismissAlbumContextMenu() {
+    await this.page.keyboard.press('Escape');
+    await expect(this.albumContextMenu).toBeHidden();
+  }
+
+  // The rendered lines of a gallery card title, for the two-line clamp (D2 U2).
+  async cardTitleLines(title) {
+    const button = this.galleryCards.getByRole('button', { name: title, exact: true });
+    // parity-check: allow-read-only-measurement-evaluate -- reads the rendered line boxes of a real card title.
+    return button.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node.querySelector('[data-gallery-metadata-text]'));
+      const rows = [];
+      for (const rect of range.getClientRects()) {
+        const row = rows.find((item) => Math.abs(item.top - rect.top) < 2);
+        if (row) row.right = Math.max(row.right, rect.right); else rows.push({ top: rect.top, left: rect.left, right: rect.right });
+      }
+      return { width: node.clientWidth, visible: rows.filter((row) => row.top < node.getBoundingClientRect().bottom - 2).map((row) => row.right - row.left),
+        clamped: node.classList.contains('gallery-card__title--clamped') };
+    });
   }
 
   async nativePinch(scale) {
@@ -881,7 +919,34 @@ export class MobileLayoutPage {
   async scrollRegion(region, delta) {
     const target = region === 'album' ? this.pageOutlet : region === 'cover' ? this.coverBody : this.galleryScroll;
     await target.hover();
+    const before = await this.readScroll(target);
     await this.page.mouse.wheel(0, delta);
+    // wheel() dispatches input but does not wait for the browser to apply the scroll: wait until the region holds
+    // still having moved in the wheel's direction, or having no room left to move that way.
+    await expect.poll(async () => {
+      const settled = await this.readSettledScroll(target, Math.sign(delta));
+      return settled !== null && (settled.room === 0 || Math.sign(settled.total - before) === Math.sign(delta));
+    }).toBe(true);
+  }
+
+  async readScroll(region) {
+    // parity-check: allow-read-only-measurement-evaluate -- read actual native scroll owners.
+    return region.evaluate(node => [node, ...node.querySelectorAll('*')].reduce((total, item) => total + item.scrollTop, 0));
+  }
+
+  async readSettledScroll(region, direction) {
+    // parity-check: allow-read-only-measurement-evaluate -- read native scroll positions once they hold across two frames.
+    return region.evaluate(async (node, way) => {
+      const owners = [node, ...node.querySelectorAll('*')];
+      const total = () => owners.reduce((sum, item) => sum + item.scrollTop, 0);
+      const first = total();
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      if (total() !== first) return null;
+      const scrollable = owners.filter(item => /auto|scroll|overlay/.test(getComputedStyle(item).overflowY));
+      const room = scrollable.reduce((sum, item) => sum + Math.max(0, way > 0 ? item.scrollHeight - item.clientHeight - item.scrollTop : item.scrollTop), 0);
+      return { total: first, room: Math.floor(room) };
+    }, direction);
   }
 
   // 'collections' names the Custom Collections view, the tree that lists Loose Tracks.

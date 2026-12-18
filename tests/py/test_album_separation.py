@@ -16,9 +16,9 @@ def _tracks(folder: str, titles: list[str], *, disc: int | None = None, start: i
 
 
 def test_same_positions_holding_different_songs_separate_the_folders():
-    tampa = _tracks("Band/Harbor Lights (Live)", [f"Live song {n}" for n in range(1, 10)])
-    polish = _tracks("Band/Harbor Lights (Studio)", [f"Studio song {n}" for n in range(1, 11)])
-    assert folder_separation_parts(tampa + polish) == [["Band/Harbor Lights (Live)"], ["Band/Harbor Lights (Studio)"]]
+    tampa = _tracks("Band/Solenium (Tampa)", [f"Tampa song {n}" for n in range(1, 10)])
+    polish = _tracks("Band/Solenium (Polish)", [f"Polish song {n}" for n in range(1, 11)])
+    assert folder_separation_parts(tampa + polish) == [["Band/Solenium (Polish)"], ["Band/Solenium (Tampa)"]]
 
 
 def test_interleaving_track_numbers_stay_one_album():
@@ -106,10 +106,10 @@ def test_folders_matched_to_different_releases_separate_even_when_the_folder_rul
 
 
 def test_folders_of_one_release_join_wherever_they_are_even_when_the_folder_rule_separates_them():
-    tampa = _tracks("Band/Millenium (Tampa)", ["T1", "T2"])
-    polish = _tracks("Other root/Millenium (Polish)", ["P1", "P2"])
-    parts = release_separation_parts(tampa + polish, {"Band/Millenium (Tampa)": "release-1", "Other root/Millenium (Polish)": "release-1"})
-    assert parts == [["Band/Millenium (Tampa)", "Other root/Millenium (Polish)"]]
+    tampa = _tracks("Band/Solenium (Tampa)", ["T1", "T2"])
+    polish = _tracks("Other root/Solenium (Polish)", ["P1", "P2"])
+    parts = release_separation_parts(tampa + polish, {"Band/Solenium (Tampa)": "release-1", "Other root/Solenium (Polish)": "release-1"})
+    assert parts == [["Band/Solenium (Tampa)", "Other root/Solenium (Polish)"]]
 
 
 def test_a_folder_without_a_release_decision_follows_the_folder_rule():
@@ -154,8 +154,8 @@ def test_one_album_folder_with_its_disc_or_nested_folders_is_not_in_multiple_fol
 
 
 def test_an_album_the_folder_rule_separates_is_not_in_multiple_folders():
-    tampa = _tracks("Band/Harbor Lights (Live)", [f"Live song {n}" for n in range(1, 10)])
-    polish = _tracks("Band/Harbor Lights (Studio)", [f"Studio song {n}" for n in range(1, 11)])
+    tampa = _tracks("Band/Solenium (Tampa)", [f"Tampa song {n}" for n in range(1, 10)])
+    polish = _tracks("Band/Solenium (Polish)", [f"Polish song {n}" for n in range(1, 11)])
     assert album_in_multiple_folders(tampa + polish) is False
 
 
@@ -165,6 +165,6 @@ def test_album_folder_groups_join_disc_and_nested_folders_and_list_unrelated_one
     tracks = (_tracks("Band/Album/CD1", ["A"], disc=1) + _tracks("Band/Album/CD2", ["B"], disc=2)
               + _tracks("Other/Album", ["C"], disc=3))
     assert album_folder_groups(tracks) == [["Band/Album/CD1", "Band/Album/CD2"], ["Other/Album"]]
-    tampa = _tracks("Band/Harbor Lights (Live)", [f"Live song {n}" for n in range(1, 10)])
-    polish = _tracks("Band/Harbor Lights (Studio)", [f"Studio song {n}" for n in range(1, 11)])
+    tampa = _tracks("Band/Solenium (Tampa)", [f"Tampa song {n}" for n in range(1, 10)])
+    polish = _tracks("Band/Solenium (Polish)", [f"Polish song {n}" for n in range(1, 11)])
     assert album_folder_groups(tampa + polish) == []

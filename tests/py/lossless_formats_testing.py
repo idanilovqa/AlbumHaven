@@ -48,7 +48,7 @@ def write_lossless_album(folder: Path, *, artist: str, album: str, year: int, se
 
 
 # A disc image wrapping a WavPack stream (an ".iso.wv" rip): zeros, an ISO 9660 volume descriptor at
-# 32768, and the stream from byte 51200. Synthetic, as the owner's images were measured to be laid out.
+# 32768, and the stream from byte 51200. Synthetic, laid out like measured real images.
 ISO_WAVPACK_OFFSET = 51200
 
 

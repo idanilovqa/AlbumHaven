@@ -3,7 +3,7 @@
 The release stage accepts a release found by title alone only when its credit names the local
 artist (``credit_names_artist``). When every album it matched to a release then credits one
 and the same MusicBrainz artist, that artist is this local artist. Only an artist without a
-confident match qualifies; an owner's manual decision, a confident or per-album match, and a
+confident match qualifies; a library owner's manual decision, a confident or per-album match, and a
 disputed match are left alone.
 """
 from __future__ import annotations
@@ -100,7 +100,7 @@ def _more_than_one_song(album: Mapping[str, object]) -> bool:
 
 
 def _assigned(named: Sequence[Sequence[int]]) -> bool:
-    """Whether each part can take its own credited artist ("Wakeman with Wakeman": two of one name).
+    """Whether each part can take its own credited artist ("Hartley with Hartley": two of one name).
     Augmenting paths (Kuhn), so it stays polynomial in the at most 32 parts."""
     owner: dict[int, int] = {}
 
@@ -154,5 +154,5 @@ def credit_names_artist(local_name: object, credits: Sequence[Mapping[str, objec
     credited = _keys(names)
     if any(name_keys(name) & credited for name in [local, *collaboration_participants(local)]):
         return True
-    # MusicBrainz's own artist for the collaboration ("Godley & Creme").
+    # MusicBrainz's own artist for the collaboration ("Varga & Hollis").
     return any(same_collaboration(local, name) for name in names if name)

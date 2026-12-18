@@ -3136,6 +3136,7 @@ function syncTagEditorPendingChanges() {
       marker.remove();
     }
   });
+  if (typeof syncTagEditorMusicBrainzHints === 'function') syncTagEditorMusicBrainzHints();
   return pending;
 }
 

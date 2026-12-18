@@ -118,6 +118,7 @@ const expectedRuntimeOrder = [
   'musicbrainz-lookups.js',
   'musicbrainz-corrections.js',
   'musicbrainz-tag-warnings.js',
+  'tag-editor-musicbrainz-hints.js',
   'tag-editor-and-optimistic-updates.js',
   'player-saved-tokens.js',
   'player-state-persistence-helpers.js',

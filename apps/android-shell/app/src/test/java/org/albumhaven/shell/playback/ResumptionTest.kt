@@ -78,6 +78,16 @@ class ResumptionTest {
         assertNull(resumed.mediaItems[0].mediaMetadata.artworkData)
         assertNull(Resumption.mediaItems(queue, null) { null }.mediaItems[1].mediaMetadata.artworkData)
     }
+
+    /** A resumed card names the artist as the web's card did, and the fresh load keeps that name beside the tag. */
+    @Test
+    fun aResumedQueueKeepsTheShownArtistBesideTheTag() {
+        val shown = queue.copy(items = queue.items.map { it.copy(displayArtist = "Quillmere Duo") })
+        assertEquals("Quillmere Duo · Playback Ownership", Resumption.mediaItems(shown, null) { null }.mediaItems[1].mediaMetadata.artist.toString())
+        val load = Resumption.load(shown, listOf("ref-a", "ref-b", "ref-d"), 9, 1 to 42_000L)!!
+        assertEquals(listOf("Quillmere Duo"), load.items.map { it.displayArtist }.distinct())
+        assertEquals(listOf("Android Acceptance"), load.items.map { it.artist }.distinct())
+    }
 }
 
 class ResumeRunnerTest {

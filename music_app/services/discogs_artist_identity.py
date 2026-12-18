@@ -1,4 +1,4 @@
-"""An artist's Discogs identity beyond the artist fallback (owner, 2026-12-16): the matched MusicBrainz
+"""An artist's Discogs identity beyond the artist fallback: the matched MusicBrainz
 artist's Discogs URL relationship, or else the one Discogs artist every Discogs release matched to the
 artist's albums credits. An identity is never replaced by the other path's answer: a different one is
 kept as a conflict flag. One job per artist, at most one Discogs request (the artist's own record)."""

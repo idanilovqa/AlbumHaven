@@ -881,6 +881,11 @@ export class TrackModalActions {
     await this.trackModal.lightboxRetryButton.click();
   }
 
+  // The viewer loads a source off screen and swaps it in once decoded; read the picture only after the swap.
+  async waitForCoverLightboxSource(url, options = {}) {
+    await expect(this.trackModal.lightboxImage).toHaveJSProperty('src', url, { timeout: options.timeout || 15000 });
+  }
+
   async expectCoverLightboxRetryHidden(options = {}) {
     await expect(this.trackModal.lightboxRetryButton).toBeHidden({ timeout: options.timeout || 15000 });
   }

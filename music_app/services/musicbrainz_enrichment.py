@@ -163,7 +163,7 @@ class MusicBrainzArtistEnrichmentProcessor:
         if found is None:
             self._settle_collaboration(local_artist_id, evidence)
             return False
-        # The owner undid this match: it is not made again (nor asked about).
+        # The library owner undid this match: it is not made again (nor asked about).
         if found["artist_mbid"] == evidence.get("undone_mbid"):
             return False
         lookup = self._client.lookup_artist(found["artist_mbid"])
@@ -177,8 +177,8 @@ class MusicBrainzArtistEnrichmentProcessor:
         if relation == "different":
             return False
         # A local collaboration is never matched to one of its participants: a credit naming them
-        # all is split per participant (S2); MusicBrainz's own artist for it, by its name ("Godley &
-        # Creme"; a sort name "Soule, Jeremy" names one artist), is it.
+        # all is split per participant (S2); MusicBrainz's own artist for it, by its name ("Varga &
+        # Hollis"; a sort name "Thorne, Adam" names one artist), is it.
         if relation == "collaboration" and not same_collaboration(evidence["local_name"], artist.get("canonical_name")):
             return False
         # Credited under the local artist's own name (the matcher's name keys,
@@ -840,7 +840,7 @@ def _resolve_undecided_albums(
     """An album no candidate certainly holds goes to the candidate a sample
     of its recordings leads to; only an album with no recordings evidence falls back to the
     folder it shares with one candidate's decided albums. Recordings and folder that disagree,
-    or several candidates holding the sample, leave it undecided. An owner's choice is kept.
+    or several candidates holding the sample, leave it undecided. A library owner's choice is kept.
     An album the recordings leave undecided is also searched among ``namesakes``: such a band
     can only be suggested, and its recordings keep the folder from deciding.
 

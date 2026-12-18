@@ -1898,7 +1898,7 @@ def _problematic_artist_page(
 
 
 def _project_musicbrainz_album_problems(request: Request, payload: object, *, add_unlisted: bool) -> None:
-    """The owner's MusicBrainz album rows (S5) and correction labels, for a list the index did not serve (the
+    """The library owner's MusicBrainz album rows (S5) and correction labels, for a list the index did not serve (the
     index stores them in its items, 0393): every page labels the albums it lists; only the first unfiltered
     page and the full list add the flagged albums they do not list, so cursor pages and searches never repeat
     them."""
@@ -1943,7 +1943,7 @@ def utilities_problematic_files(
 
             # The first page also carries the first page of Artist rows, so their filters arrive
             # with the album filters; the client keeps one row per key when Artist paging repeats them.
-            # The owner's MusicBrainz album labels come with the indexed items (0393).
+            # The library owner's MusicBrainz album labels come with the indexed items (0393).
             first_page = not (cursor or reasons)
             with ThreadPoolExecutor(max_workers=1) as pool:
                 artist_items = pool.submit(load_problematic_artist_items, request) if first_page else None

@@ -52,7 +52,7 @@ _LOGGER = logging.getLogger(__name__)
 # card also names its folder in the path's own letter case, not the folded group key (owner, 2026-12-11).
 # 11: a CUE sheet entry stores the sheet's path, whose folder the list shows and opens for path readers only (owner,
 # 2026-12-11: "you need to put path to the cue sheet, so user can open it").
-# 12: an album's item holds the owner's MusicBrainz labels, and an album flagged with no other problem is an item of
+# 12: an album's item holds the library owner's MusicBrainz labels, and an album flagged with no other problem is an item of
 # its own (migration 0393); a page no longer lays them over its items.
 # 13: an incomplete copy of a fuller album (incomplete_copy_of) has no Incomplete track order.
 # 14: duplicate copies whose files carry different album ratings list "Different ratings", and one album whose
@@ -252,7 +252,7 @@ _SCOPE_TEMPLATE = """
         ) files
         where tracks.album_id = scoped.id
       ), '{}'::text[]) as identities,
-      -- The owner's MusicBrainz labels (0393), in this statement: the batch reads them with its scope.
+      -- The library owner's MusicBrainz labels (0393), in this statement: the batch reads them with its scope.
       """ + musicbrainz_problem_labels.album_labels_column(library_id="%(library_id)s", album_id="scoped.id") + """
         as musicbrainz_labels
     from scoped
@@ -455,7 +455,7 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
                 if row.get("path") and row.get("reasons")
             }}
         entries.append((album_id, item))
-    # The owner's MusicBrainz labels, read for the evaluated albums in one statement (0393).
+    # The library owner's MusicBrainz labels, read for the evaluated albums in one statement (0393).
     labels = musicbrainz_problem_labels.labels_by_album(browse._row_mapping(row) for row in scope if _value(row, "album_key"))
     index_rows = []
     for album_id, item in musicbrainz_problem_labels.labelled_items(entries, labels):
@@ -1628,7 +1628,7 @@ _READ_PAGE_SQL = f"""
            -- revision /status then reports (FTC-UTIL-PROBLEMS-014).
            case when %(with_reason_types)s then ({_REVISION_OF.format(library="select library_id from library_scope")})
              end as index_revision,
-           -- The owner's first page counts the albums needing a MusicBrainz correction (0393).
+           -- The library owner's first page counts the albums needing a MusicBrainz correction (0393).
            case when %(with_reason_types)s and %(musicbrainz_owner)s then {
              musicbrainz_problem_labels.CORRECTION_ALBUM_COUNT_SQL.format(library="select library_id from library_scope")}
              end as musicbrainz_correction_album_count
@@ -1676,7 +1676,7 @@ def read_first_page(repository: Any, *, limit: int, phase_ms: dict[str, float] |
     """The first ``limit + 1`` items, every filter reason of the list (the filter menu offers only those,
     and no client holds the whole list) and the index revision it was read at; None until a ready index exists.
     ``phase_ms`` receives the time the index refresh (with any inline evaluation of marked albums) and the page
-    read took; for the owner, ``answer`` receives ``musicbrainz_correction_album_count``."""
+    read took; for the library owner, ``answer`` receives ``musicbrainz_correction_album_count``."""
     return _read(repository, limit=limit, after=None, needle="", reasons=(), with_reason_types=True,
                  phase_ms=phase_ms, musicbrainz_owner=musicbrainz_owner, answer=answer)
 
@@ -1708,7 +1708,7 @@ def _read_ready(repository: Any, *, limit: int | None, after: tuple[str, str, st
                 ) -> tuple[list[dict[str, object]], list[str], str | None]:
     asked = musicbrainz_problem_labels.owner_reasons(reasons, musicbrainz_owner)
     if reasons and not asked:
-        # Only the owner can ask for a MusicBrainz label.
+        # Only the library owner can ask for a MusicBrainz label.
         return [], [], None
     with repository._browse_connection_context() as connection:
         rows = connection.execute(

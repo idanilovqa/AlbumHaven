@@ -18,7 +18,7 @@
 .album-details-header__tag--missing { --album-details-tag-accent: var(--appearance-error, #ef5350); }
 .album-details-source-markers { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 .album-details-cover-source-markers { justify-content: flex-start; min-height: 24px; margin: 0; }
-/* MusicBrainz series (approved 1B and 4A; owner 2026-12-15): the label on its own line, then each series under it,
+/* MusicBrainz series (layouts 1B and 4A): the label on its own line, then each series under it,
    indented, one per line, across the panel's full width; Series and Featured In alike, on web and phone. A name
    longer than the line wraps one indent deeper (by margin: the shared text link owns its padding), so it is never
    read as the next series. Each name is the shared text link: plain text, underlined only on hover. */

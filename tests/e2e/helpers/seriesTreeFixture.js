@@ -15,7 +15,7 @@ export const SERIES_TREE_SERIES = 400;
 export const SERIES_TREE_LISTS = 10;
 export const SERIES_TREE_ALBUMS = 3000;
 
-async function executeFixtureSql(sql, environment = process.env) {
+export async function executeFixtureSql(sql, environment = process.env) {
   const connection = resolveIsolatedE2ESetupConnection(environment.ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL);
   const childEnvironment = { ...environment, PGCLIENTENCODING: 'UTF8' };
   delete childEnvironment.PGDATABASE;
@@ -35,7 +35,7 @@ async function executeFixtureSql(sql, environment = process.env) {
   throw new Error('No PostgreSQL client command was available.');
 }
 
-const LIBRARY = `
+export const FIXTURE_LIBRARY_SQL = `
   select libraries.id from app.bootstrap_owners owners
   join library.libraries libraries on libraries.owner_account_id = owners.account_id
    and libraries.name = 'Local Library' and libraries.library_kind = 'local'
@@ -66,7 +66,7 @@ export async function seedSeriesTreeSeries({ albums = SERIES_TREE_ALBUMS, series
     with picked as (
       select albums.album_key, row_number() over (order by albums.album_key) as n
       from library.local_albums albums
-      where albums.library_id = (${LIBRARY}) and not (albums.metadata ? 'stray_duplicate_of')
+      where albums.library_id = (${FIXTURE_LIBRARY_SQL}) and not (albums.metadata ? 'stray_duplicate_of')
         and not exists (select 1 from library.local_album_musicbrainz_releases decided
                         where decided.library_id = albums.library_id and decided.album_key = albums.album_key)
         and exists (select 1 from library.local_tracks tracks where tracks.album_id = albums.id)
@@ -86,7 +86,7 @@ export async function seedSeriesTreeSeries({ albums = SERIES_TREE_ALBUMS, series
     ), decisions as (
       insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,
         decision_source, matcher_version, observed_at)
-      select (${LIBRARY}), album_key, 'release_group', md5('series-tree-rg-' || album_key)::uuid, 'automatic', 2, now()
+      select (${FIXTURE_LIBRARY_SQL}), album_key, 'release_group', md5('series-tree-rg-' || album_key)::uuid, 'automatic', 2, now()
       from picked where (select count(*) from groups) > 0
       returning 1
     )
@@ -125,8 +125,8 @@ export async function seedSeriesTreeSeries({ albums = SERIES_TREE_ALBUMS, series
 export async function seriesTreeProjectionSettled() {
   return (await executeFixtureSql(`
     select coalesce((select completed_at is not null from library.series_tree_backfill
-                     where library_id = (${LIBRARY})), false)
-       and not exists (select 1 from library.series_tree_dirty_albums where library_id = (${LIBRARY}))`)) === 't';
+                     where library_id = (${FIXTURE_LIBRARY_SQL})), false)
+       and not exists (select 1 from library.series_tree_dirty_albums where library_id = (${FIXTURE_LIBRARY_SQL}))`)) === 't';
 }
 
 // The local library's artists with albums, shortest and longest name first (for header layout cases).
@@ -135,6 +135,6 @@ export async function localArtistNamesByLength() {
     select string_agg(name, E'\\n' order by length(name), name) from (
       select distinct artists.name from library.local_artists artists
       join library.local_albums albums on albums.artist_id = artists.id
-      where artists.library_id = (${LIBRARY}) and artists.name <> '') names`);
+      where artists.library_id = (${FIXTURE_LIBRARY_SQL}) and artists.name <> '') names`);
   return String(rows || '').split('\n').filter(Boolean);
 }

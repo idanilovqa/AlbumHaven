@@ -77,7 +77,7 @@ def seeded(monkeypatch):
                     "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, diagnostic,"
                     " matcher_version, observed_at) values (%s, %s, 'unresolved', %s, 1, %s)",
                     (library_id, f"dl-{key}", diagnostic, NOW))
-        # Decided albums: a release credited to another artist, an agreeing one, an owner's choice,
+        # Decided albums: a release credited to another artist, an agreeing one, a library owner's choice,
         # and a release decided for an artist MusicBrainz is unsure of.
         for key, artist, signals, source in (
             ("credited", "matched", ["artist_differs", "track_list"], "automatic"),

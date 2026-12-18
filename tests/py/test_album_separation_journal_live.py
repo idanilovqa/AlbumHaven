@@ -10,7 +10,7 @@ from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noq
 def _songs(fixture, folder, prefix, count):
     entries = []
     for number in range(1, count + 1):
-        entry = fixture.entry(f"Library/{folder}/{number:02}.flac", album="Harbor Lights")
+        entry = fixture.entry(f"Library/{folder}/{number:02}.flac", album="Solenium")
         entry.update(title=f"{prefix} song {number}", track_number=number)
         entries.append(entry)
     return entries
@@ -28,18 +28,18 @@ def test_live_a_watcher_change_stores_and_drops_an_albums_separation_parts(watch
     from music_app.services.gallery_projection_postgres import drain_journaled_relations
 
     fixture = watcher_repair_inventory
-    tampa = _songs(fixture, "Harbor Lights (Live)", "Live", 3)
+    tampa = _songs(fixture, "Solenium (Tampa)", "Tampa", 3)
     fixture.seed(*tampa)
     assert _parts(fixture) == []
 
-    polish = _songs(fixture, "Harbor Lights (Studio)", "Studio", 4)
+    polish = _songs(fixture, "Solenium (Polish)", "Polish", 4)
     fixture.adapter.persist_targeted_inventory_mutation(
         root_id="repair-main", active_file_entries={entry["path"]: entry for entry in polish})
     drain_journaled_relations(fixture.config)
-    assert _parts(fixture) == [("harbor lights (live)", 0, 2, "folder_rule"), ("harbor lights (studio)", 1, 2, "folder_rule")]
+    assert _parts(fixture) == [("solenium (polish)", 0, 2, "folder_rule"), ("solenium (tampa)", 1, 2, "folder_rule")]
 
     # The second folder's songs become the first folder's songs: one album (with a duplicate copy), no parts.
-    same = [{**entry, "title": f"Live song {entry['track_number']}", "mtime": entry["mtime"] + 1} for entry in polish]
+    same = [{**entry, "title": f"Tampa song {entry['track_number']}", "mtime": entry["mtime"] + 1} for entry in polish]
     fixture.adapter.persist_targeted_inventory_mutation(
         root_id="repair-main", active_file_entries={entry["path"]: entry for entry in same})
     drain_journaled_relations(fixture.config)

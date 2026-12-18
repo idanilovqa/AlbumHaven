@@ -60,12 +60,15 @@
       attributes.disabled = true;
       attributes['aria-disabled'] = 'true';
     }
-    const renderedAttributes = Object.entries(attributes).map(([name, value]) => {
+    return `<button type="${type}" class="${escape(classes.join(' '))}"${renderAttributes(attributes)}>${contentHtml}</button>`;
+  }
+
+  function renderAttributes(attributes = {}) {
+    return Object.entries(attributes).map(([name, value]) => {
       if (!validAttribute(name)) throw new TypeError('Invalid Button attribute.');
       if (value === false || value == null) return '';
       return value === true ? ` ${name}` : ` ${name}="${escape(value)}"`;
     }).join('');
-    return `<button type="${type}" class="${escape(classes.join(' '))}"${renderedAttributes}>${contentHtml}</button>`;
   }
 
   function renderButton(options = {}) {
@@ -163,6 +166,27 @@
     )).join('')}</div>`;
   }
 
+  // Switch: one setting as a labelled track and knob (styled by .gallery-switch), for anchored menus
+  // and rows of controls. inline: as wide as its label and track, for a switch in a row of controls.
+  function renderSwitch(config = {}) {
+    const attributes = {
+      disabled: Boolean(config.disabled),
+      'data-gallery-source': config.source || null,
+      ...(config.attributes || {}),
+    };
+    return `<button class="gallery-switch${config.inline ? ' gallery-switch--inline' : ''}" id="${escape(config.id || '')}" type="button" role="switch" aria-checked="${config.checked ? 'true' : 'false'}"${renderAttributes(attributes)}>
+    <span>${escape(config.label || '')}</span><span class="gallery-switch__track" aria-hidden="true"><span class="gallery-switch__knob"></span></span>
+  </button>`;
+  }
+
+  // Removable pill: a neutral metadata pill with an x that removes the value it names.
+  // The page owns what removing does; attributes go on the x button.
+  function renderRemovablePill(config = {}) {
+    const label = String(config.label || '').trim();
+    if (!label) throw new TypeError('A removable pill needs a label.');
+    return `<span class="ui-metadata-pill ui-metadata-pill--removable">${escape(label)}<button type="button" class="ui-metadata-pill__remove" aria-label="Remove ${escape(label)}"${renderAttributes(config.attributes)}>×</button></span>`;
+  }
+
   // Shows a Text Switch (either variant) as on or off.
   function syncTextSwitch(element, on) {
     if (!element) return;
@@ -208,7 +232,7 @@
     event.stopImmediatePropagation();
   }, true);
 
-  const api = { renderButton, renderActionButton, renderIconSvg, renderExternalServiceLink, renderTextSwitch, syncTextSwitch, setDisabled, setBusy };
+  const api = { renderButton, renderActionButton, renderIconSvg, renderExternalServiceLink, renderTextSwitch, syncTextSwitch, renderSwitch, renderRemovablePill, setDisabled, setBusy };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (scope) scope.ButtonComponent = api;
 })(typeof window !== 'undefined' ? window : null);

@@ -2,7 +2,7 @@
 
 Each certainly matched album is compared with its edition (the release decision) in Python
 (musicbrainz_correction_kinds) and every difference is stored as a row with its kind and mode:
-trivial kinds apply automatically, the rest wait for the owner. Whatever changes an album's
+trivial kinds apply automatically, the rest wait for the library owner. Whatever changes an album's
 comparison marks that album (0260), so a refresh reads only those albums, and a tag signature
 recompares only those that differ; refreshes run when a release decision is recorded and in the
 background after Problematic Files is invalidated (tag edits, rescans, watcher). Each album's
@@ -163,7 +163,7 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
     where albums.id = any(%(album_ids)s::bigint[]) and {_COMPARED};
 """
 
-# The changes the owner approved, read per album key (the decisions' primary key leads with it).
+# The changes the library owner approved, read per album key (the decisions' primary key leads with it).
 _APPROVED_SQL = """
     select album_key, field, disc_number, track_number, current_value, proposed_value
     from library.local_album_musicbrainz_correction_decisions
@@ -181,6 +181,7 @@ _COMPARE_SQL = f"""
                        'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,
                        'title', tracks.title, 'artist', track_artists.name,
                        'disc_subtitle', tracks.metadata ->> 'disc_subtitle',
+                       'total_discs', tracks.metadata ->> 'total_discs',
                        'duration_seconds', tracks.duration_seconds)
                        order by tracks.disc_number, tracks.track_number, tracks.id)
                      from library.local_tracks tracks
@@ -302,7 +303,7 @@ _STORE_ROWS_SQL = """
       current_value text, proposed_value text, kind text, mode text, extra boolean);
 """
 
-# An album needs a correction in Problematic Files while a change waits for approval, or one the owner
+# An album needs a correction in Problematic Files while a change waits for approval, or one the library owner
 # undid still differs (so its tags can be fixed there); automatic changes alone stay in the Edits Queue.
 # The undone check reads the stored album's own rows (aliased ``stored``).
 _NEEDS_CORRECTION_SQL = f"""(stored.review_count > 0 or stored.review_whole or exists (
@@ -338,6 +339,41 @@ _SUMMARY_COUNT_SQL = _active_library_cte() + f"""
     from library.musicbrainz_correction_group_counts counts
     join active_library on active_library.library_id = counts.library_id
     where counts.section = '{NEEDED_SECTION}';
+"""
+
+# The matcher's notification: a refresh raises it when an album of its batch newly has a change waiting for
+# approval (it is not yet in the needed section, which its groups store next). A raise clears a dismissal.
+_RAISE_NOTICE_SQL = _active_library_cte() + f"""
+    insert into ops.musicbrainz_correction_notices as notice (library_id, raised_at)
+    select stored.library_id, %(now)s
+    from library.local_album_musicbrainz_corrections stored
+    join active_library on active_library.library_id = stored.library_id
+    where stored.album_key = any(%(album_keys)s::text[]) and (stored.review_count > 0 or stored.review_whole)
+      and not exists (select 1 from library.local_album_musicbrainz_correction_groups groups
+                      where groups.library_id = stored.library_id and groups.album_key = stored.album_key
+                        and groups.section = '{NEEDED_SECTION}')
+    group by stored.library_id
+    on conflict (library_id) do update set raised_at = excluded.raised_at, dismissed_at = null;
+"""
+# The notification while it is not dismissed and an album still needs a correction, with how many do.
+_NOTICE_SQL = _active_library_cte() + f"""
+    select notice.raised_at, counts.albums
+    from active_library
+    join ops.musicbrainz_correction_notices notice
+      on notice.library_id = active_library.library_id and notice.dismissed_at is null
+    cross join lateral (
+      select coalesce(sum(counts.album_count), 0)::integer as albums
+      from library.musicbrainz_correction_group_counts counts
+      where counts.library_id = active_library.library_id and counts.section = '{NEEDED_SECTION}'
+    ) counts
+    where counts.albums > 0;
+"""
+_DISMISS_NOTICE_SQL = _active_library_cte() + """
+    update ops.musicbrainz_correction_notices notice
+    set dismissed_at = %(now)s
+    from active_library
+    where notice.library_id = active_library.library_id and notice.dismissed_at is null
+    returning notice.library_id;
 """
 
 # One album's rows with their state, in album then track order.
@@ -600,11 +636,11 @@ _CLEAR_DECISION_SQL = """
       returning decision.album_key
     )
 """ + _DECIDED_SQL
-# A row's state in the Edits Queue: _STATE_SQL's, with a waiting row the owner approved told apart.
+# A row's state in the Edits Queue: _STATE_SQL's, with a waiting row the library owner approved told apart.
 _QUEUE_STATE_SQL = f"""case when correction.mode = 'review' and exists (
       select 1 from library.local_album_musicbrainz_correction_decisions decision
       where {_DECISION_MATCH} and decision.decision = 'approved') then 'approved' else ({_STATE_SQL}) end"""
-# The rows the owner picked, each named by its change, in one of the given states; a row of an album's track
+# The rows the library owner picked, each named by its change, in one of the given states; a row of an album's track
 # order brings the whole order with it.
 _CHOSEN_ROWS_SQL = _active_library_cte() + f"""
     , picked as (
@@ -831,6 +867,17 @@ class MusicBrainzCorrectionsPostgresRepository:
             total = int(_row_mapping(connection.execute(_SUMMARY_COUNT_SQL).fetchone()).get("total") or 0)
         return {"items": [found[key] for key in keys if key in found], "total": total}
 
+    def matcher_notice(self) -> dict[str, object] | None:
+        """The notification for changes waiting for approval: when it was raised and how many albums need a
+        correction, or None once dismissed or when none does."""
+        with self._connect(self._database_url) as connection:
+            return _row_mapping(connection.execute(_NOTICE_SQL).fetchone()) or None
+
+    def dismiss_matcher_notice(self, *, observed_at: datetime) -> bool:
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                return connection.execute(_DISMISS_NOTICE_SQL, {"now": _aware_utc(observed_at)}).fetchone() is not None
+
     def album_rows(self, *, album_key: str) -> list[dict[str, object]]:
         with self._connect(self._database_url) as connection:
             return [_row_mapping(row) for row in connection.execute(
@@ -1031,6 +1078,8 @@ class MusicBrainzCorrectionsPostgresRepository:
                 "album_keys": [album["album_key"] for album in albums]})
         if rows:
             connection.execute(_STORE_ROWS_SQL, {"rows": json.dumps(rows)})
+        if albums:  # Before the groups are stored: they tell which albums already waited.
+            connection.execute(_RAISE_NOTICE_SQL, {"now": now, "album_keys": [album["album_key"] for album in albums]})
         # Every given album, also one whose signature held: it may have lost its match or been renamed.
         return len(changed), self._store_derived(connection, keys)
 

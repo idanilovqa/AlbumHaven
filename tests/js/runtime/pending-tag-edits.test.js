@@ -19,7 +19,7 @@ function loadPendingTagEdits({ answers, stored = null }) {
   const storage = new Map(stored ? [['albumHaven.pendingTagEdits', JSON.stringify(stored)]] : []);
   const timers = [];
   const requests = [];
-  const calls = { refreshes: 0, toasts: [], alerts: [], events: [] };
+  const calls = { refreshes: 0, refreshOptions: [], toasts: [], alerts: [], events: [] };
   const context = {
     console,
     JSON,
@@ -33,7 +33,7 @@ function loadPendingTagEdits({ answers, stored = null }) {
     clearTimeout() {},
     showToast: (message, variant) => calls.toasts.push([message, variant]),
     showRepairAlert: (message, variant, duration, options) => calls.alerts.push([message, variant, duration, options]),
-    refreshCurrentViewAfterBackgroundCompletion: async () => { calls.refreshes += 1; },
+    refreshCurrentViewAfterBackgroundCompletion: async (options) => { calls.refreshes += 1; calls.refreshOptions.push(options); },
     fetch: async (url, options = {}) => {
       requests.push([options.method || 'GET', String(url), options.body ? JSON.parse(options.body) : null]);
       const answer = typeof answers === 'function' ? answers(JSON.parse(options.body)) : answers.shift();
@@ -75,6 +75,20 @@ test('a save the server never received is sent again under the same id and leave
   assert.equal(api.list().length, 0);
   assert.equal(JSON.parse(storage.get('albumHaven.pendingTagEdits')).length, 0);
   assert.equal(calls.refreshes, 1, 'the view shows what the library now holds');
+});
+
+test('the Edits Queue reads the saves the server has not taken with their album and edits, and sends them again', async () => {
+  const OTHER = '9c2e7b63-4d5e-4f60-8b1c-2d3e4f5a6b7c';
+  const { api, timers } = loadPendingTagEdits({ answers: [] });
+  api.add({ id: SAVE_ID, payload, album: { key: 'a::b', name: 'Album' }, trackCount: 1 });
+  api.addFinishing({ id: OTHER, payload: { ...payload, client_request_id: OTHER }, album: { key: 'c::d', name: 'Other', tracks: [] } });
+  assert.deepEqual(JSON.parse(JSON.stringify(api.unsaved())),
+    [{ id: SAVE_ID, state: 'waiting', album: { name: 'Album' }, updates: { 'a.mp3': { year: '2006' } } }],
+    'a finishing save is already held by the server');
+  timers.length = 0;
+  api.resend([SAVE_ID]);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 0, 'sent again at once');
 });
 
 test('a save the server reports as rolled back stays in the queue as failed and is not resent', async () => {
@@ -188,7 +202,7 @@ function loadWithOverlay({ answers = [], stored = null, scope = 'scope-a', now =
   const timers = [];
   const requests = [];
   const listeners = {};
-  const calls = { refreshes: 0, overlays: [], nonAlbum: [], renders: 0, warnings: [] };
+  const calls = { refreshes: 0, refreshOptions: [], overlays: [], nonAlbum: [], renders: 0, warnings: [] };
   const context = {
     console: { ...console, warn: (...args) => calls.warnings.push(args.join(' ')) },
     JSON,
@@ -205,7 +219,7 @@ function loadWithOverlay({ answers = [], stored = null, scope = 'scope-a', now =
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimeout() {},
     showToast() {},
-    refreshCurrentViewAfterBackgroundCompletion: async () => { calls.refreshes += 1; },
+    refreshCurrentViewAfterBackgroundCompletion: async (options) => { calls.refreshes += 1; calls.refreshOptions.push(options); },
     buildOptimisticUpdatedAlbumsFromEdits: (album, updates) => [{ ...album, edited: updates }],
     applyUpdatedAlbumsToCurrentView: (albums, options) => { calls.overlays.push([albums, options]); return albums; },
     applyTagEditsToNonAlbumView: (album, updates) => calls.nonAlbum.push([album, updates]),
@@ -245,6 +259,16 @@ test('a finishing save is only checked, never resent, and leaves storage once th
   assert.deepEqual(requests, [['POST', STATUS_URL]], 'a finishing save is never resent');
   assert.equal(api.list().length, 0);
   assert.equal(calls.refreshes, 1, 'the view re-reads what the library now holds');
+  // FTC-TAGS-043: in place; a plain refresh swaps the shown gallery for the library loader while it loads.
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.refreshOptions)), [{ preserveScroll: true }]);
+});
+
+test('a discarded save re-reads the view in place, keeping the gallery shown (FTC-TAGS-043)', () => {
+  const { api, calls } = loadWithOverlay();
+  api.addFinishing({ id: SAVE_ID, payload: finishingPayload, album: finishingAlbum });
+  api.discard(SAVE_ID);
+  assert.deepEqual(api.list(), []);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.refreshOptions)), [{ preserveScroll: true }]);
 });
 
 test('a finishing save the library has not caught up with is checked less and less often, up to a minute', async () => {

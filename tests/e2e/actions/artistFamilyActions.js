@@ -232,10 +232,12 @@ export class ArtistFamilyActions {
 
   async expectInterviewAlbumExcludedFromFamily({ primaryArtist, excludedArtist, excludedAlbum,
     controls, query = '', galleryActions, navigationPanelActions, searchToolbarActions }) {
+    const placement = await galleryActions.startPaintedPlacementRecorder();
     await navigationPanelActions.selectSidebarArtistByName(primaryArtist);
     await navigationPanelActions.waitForSidebarSelection(primaryArtist);
     await searchToolbarActions.waitForQuery(query);
     await this.waitForViewReady(primaryArtist, { queryValue: query });
+    await galleryActions.expectSelectedGalleryFirstPaintedAtTop(placement, primaryArtist);
     await this.selectAllChips();
     for (const [artist, album] of controls) {
       await galleryActions.scrollToAlbumUnderHeading(artist, album);

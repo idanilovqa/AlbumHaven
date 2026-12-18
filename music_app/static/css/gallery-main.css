@@ -223,6 +223,15 @@
 .gallery-card-info .gallery-card__romanized { display: none; }
 /* An album title's Latin form: phone album rows only (b3-1d3, mobile-layout.css). */
 .gallery-card-info .gallery-card__title-latin { display: none; }
+/* Settings "Exclude languages" (D2 row 21) hides a shown Latin form at once; the next render drops it. */
+:root[data-excluded-latin-languages~="jpn"] .gallery-card-info .gallery-card__title-latin[data-latin-language="jpn"],
+:root[data-excluded-latin-languages~="zho"] .gallery-card-info .gallery-card__title-latin[data-latin-language="zho"],
+:root[data-excluded-latin-languages~="kor"] .gallery-card-info .gallery-card__title-latin[data-latin-language="kor"],
+:root[data-excluded-latin-languages~="ell"] .gallery-card-info .gallery-card__title-latin[data-latin-language="ell"],
+:root[data-excluded-latin-languages~="ara"] .gallery-card-info .gallery-card__title-latin[data-latin-language="ara"],
+:root[data-excluded-latin-languages~="heb"] .gallery-card-info .gallery-card__title-latin[data-latin-language="heb"],
+:root[data-excluded-latin-languages~="tha"] .gallery-card-info .gallery-card__title-latin[data-latin-language="tha"],
+:root[data-excluded-latin-languages~="other"] .gallery-card-info .gallery-card__title-latin[data-latin-language="other"] { display: none; }
 .album-card .album-subtitle.gallery-card__metadata { display: flex; align-items: baseline; gap: 4px; }
 .gallery-card__artist { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .gallery-card__year { flex: 0 0 auto; }

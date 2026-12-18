@@ -969,13 +969,13 @@ def _identities(connection, library_id):
 def test_a_split_artists_identities_store_their_country_and_a_recheck_without_one_keeps_it(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """The Polish Amarok had no country although MusicBrainz gives
-    PL, because the split path dropped the identities' country codes ("Amarok (Poland)")."""
+    """The Polish Varnok had no country although MusicBrainz gives
+    PL, because the split path dropped the identities' country codes ("Varnok (Poland)")."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _library_id, artist_id = _seed_present_artist(setup_url, "amarok")
+    _library_id, artist_id = _seed_present_artist(setup_url, "varnok")
     with isolatedPostgres._connect(setup_url) as connection:
         album = connection.execute(
-            "select id from library.local_albums where album_key = 'amarok-album'").fetchone()["id"]
+            "select id from library.local_albums where album_key = 'varnok-album'").fetchone()["id"]
     repository = MusicBrainzEnrichmentPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=lambda _url: isolatedPostgres._connect(runtime_url))
 
@@ -983,8 +983,8 @@ def test_a_split_artists_identities_store_their_country_and_a_recheck_without_on
         repository.record_automatic_outcome(
             local_artist_id=artist_id, state="per_album", artist=None, confidence=1, observed_at=NOW,
             evidence_summary="Your albums belong to 2 MusicBrainz artists.",
-            identity_artists=[{"mbid": GERMAN, "canonical_name": "Amarok", "country_code": "es"},
-                              {"mbid": TRANCE, "canonical_name": "Amarok", "country_code": polish_country}],
+            identity_artists=[{"mbid": GERMAN, "canonical_name": "Varnok", "country_code": "es"},
+                              {"mbid": TRANCE, "canonical_name": "Varnok", "country_code": polish_country}],
             album_identities=[{"local_album_id": album, "artist_mbid": TRANCE}])
 
     def countries():
@@ -1010,10 +1010,10 @@ def test_identities_and_matched_artists_store_their_area_and_a_lookup_without_on
 ):
     """0257: where MusicBrainz names no country, the area it gives ("Crale")."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _library_id, artist_id = _seed_present_artist(setup_url, "amarok")
+    _library_id, artist_id = _seed_present_artist(setup_url, "varnok")
     with isolatedPostgres._connect(setup_url) as connection:
         album = connection.execute(
-            "select id from library.local_albums where album_key = 'amarok-album'").fetchone()["id"]
+            "select id from library.local_albums where album_key = 'varnok-album'").fetchone()["id"]
     repository = MusicBrainzEnrichmentPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=lambda _url: isolatedPostgres._connect(runtime_url))
     crale = "00000000-0000-4000-8000-0000000000c1"
@@ -1028,8 +1028,8 @@ def test_identities_and_matched_artists_store_their_area_and_a_lookup_without_on
         repository.record_automatic_outcome(
             local_artist_id=artist_id, state="per_album", artist=None, confidence=1, observed_at=NOW,
             evidence_summary="Your albums belong to 2 MusicBrainz artists.",
-            identity_artists=[{"mbid": GERMAN, "canonical_name": "Amarok", "country_code": "ES", "area_name": "Spain"},
-                              {"mbid": TRANCE, "canonical_name": "Amarok", **trance_area}],
+            identity_artists=[{"mbid": GERMAN, "canonical_name": "Varnok", "country_code": "ES", "area_name": "Spain"},
+                              {"mbid": TRANCE, "canonical_name": "Varnok", **trance_area}],
             album_identities=[{"local_album_id": album, "artist_mbid": TRANCE}])
 
     split({"area_name": "Crale", "area_mbid": crale})
@@ -1042,7 +1042,7 @@ def test_identities_and_matched_artists_store_their_area_and_a_lookup_without_on
         repository.record_automatic_outcome(
             local_artist_id=artist_id, state="matched", confidence=1, observed_at=NOW,
             evidence_summary="MusicBrainz album evidence agreed.",
-            artist={"mbid": TRANCE, "canonical_name": "Amarok", "artist_type": "Group", **area},
+            artist={"mbid": TRANCE, "canonical_name": "Varnok", "artist_type": "Group", **area},
             album_identities=[{"local_album_id": album, "artist_mbid": TRANCE}])
         assert areas()[TRANCE] == ("Crale County", crale)
 
@@ -1161,7 +1161,7 @@ def test_a_split_name_s_context_carries_relative_folders_and_stores_recordings_a
     """A split name's undecided albums are matched by recordings, then by the
     folder they share with decided albums. The context names each album's stored identity, the
     folders come apart from it relative to their library root; the evidence keeps no absolute
-    path, and an owner's choice stays."""
+    path, and a library owner's choice stays."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
     library_id, artist_id = _seed_present_artist(setup_url, "split")
     root = r"C:\Music Library"
@@ -1215,7 +1215,7 @@ def test_a_split_name_s_context_carries_relative_folders_and_stores_recordings_a
             {"local_album_id": albums["split-album"], "artist_mbid": GERMAN, "method": "recordings",
              "sampled_titles": ["Dawn", "Harbour", "Home"], "found": {GERMAN: 2, TRANCE: 0}},
             {"local_album_id": albums["split-live"], "artist_mbid": GERMAN, "method": "folder", "folder": "Axxis DE"},
-            # An owner's choice is never replaced, whatever a re-check says.
+            # A library owner's choice is never replaced, whatever a re-check says.
             {"local_album_id": albums["split-demo"], "artist_mbid": TRANCE, "method": "folder", "folder": "Axxis Trance"},
         ])
 
@@ -1242,16 +1242,16 @@ def test_a_split_name_s_context_carries_relative_folders_and_stores_recordings_a
     assert evidence["method"] == "folder" and "folder" not in evidence
 
 
-def test_a_split_label_change_marks_the_gallery_out_of_date_and_an_unchanged_recheck_does_not(
-        monkeypatch: pytest.MonkeyPatch):
-    """0258: the tree files a split name's proven albums
-    under labelled entries ("Name (Country)"), so deciding an album, or a change to what its label
-    is made of, must mark the gallery out of date; a re-check that changes nothing must not."""
+def test_a_split_label_change_marks_that_album_and_never_the_whole_gallery(monkeypatch: pytest.MonkeyPatch):
+    """0258, narrowed by 0424 (row 12): the tree files a split name's proven albums under labelled entries
+    ("Name (Country)"), so deciding an album, or a change to what its label is made of, journals the albums
+    whose label it can change for the scoped publication; it never bumps the library's gallery generation,
+    which would rebuild every album. A re-check that changes nothing journals nothing."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    library_id, artist_id = _seed_present_artist(setup_url, "amarok")
+    library_id, artist_id = _seed_present_artist(setup_url, "varnok")
     with isolatedPostgres._connect(setup_url) as connection:
         album = connection.execute(
-            "select id from library.local_albums where album_key = 'amarok-album'").fetchone()["id"]
+            "select id from library.local_albums where album_key = 'varnok-album'").fetchone()["id"]
     repository = MusicBrainzEnrichmentPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=lambda _url: isolatedPostgres._connect(runtime_url))
 
@@ -1261,26 +1261,33 @@ def test_a_split_label_change_marks_the_gallery_out_of_date_and_an_unchanged_rec
                                      (library_id,)).fetchone()
         return row["generation"] if row else 0
 
+    def marked():
+        """The albums journaled since the last call (then cleared, as a publication would)."""
+        with isolatedPostgres._connect(setup_url) as connection:
+            rows = connection.execute("delete from library.local_relation_dirty_albums where library_id = %s"
+                                      " returning album_id", (library_id,)).fetchall()
+            connection.commit()
+        return {row["album_id"] for row in rows}
+
     def split(identities, polish_area="Poland"):
         repository.record_automatic_outcome(
             local_artist_id=artist_id, state="per_album", artist=None, confidence=1, observed_at=NOW,
             evidence_summary="Your albums belong to 2 MusicBrainz artists.",
-            identity_artists=[{"mbid": GERMAN, "canonical_name": "Amarok", "area_name": "Spain"},
-                              {"mbid": TRANCE, "canonical_name": "Amarok", "area_name": polish_area}],
+            identity_artists=[{"mbid": GERMAN, "canonical_name": "Varnok", "area_name": "Spain"},
+                              {"mbid": TRANCE, "canonical_name": "Varnok", "area_name": polish_area}],
             album_identities=identities)
 
     decided = [{"local_album_id": album, "artist_mbid": TRANCE}]
     before = generation()
+    marked()
     split(decided)
-    after_decided = generation()
-    assert after_decided > before, "a newly decided split album moves to its labelled entry"
+    assert marked() == {album}, "a newly decided split album moves to its labelled entry"
     split(decided)
-    assert generation() == after_decided, "a re-check that changes nothing leaves the gallery current"
+    assert marked() == set(), "a re-check that changes nothing journals nothing"
     split(decided, polish_area="Warsaw")
-    after_area = generation()
-    assert after_area > after_decided, "the label's area changed"
+    assert marked() == {album}, "the label's area changed"
     split([{"local_album_id": album, "artist_mbid": GERMAN}], polish_area="Warsaw")
-    after_moved = generation()
-    assert after_moved > after_area, "the album now belongs to the other artist"
+    assert marked() == {album}, "the album now belongs to the other artist"
     split([], polish_area="Warsaw")
-    assert generation() > after_moved, "the album is undecided again: back under the plain name"
+    assert marked() == {album}, "the album is undecided again: back under the plain name"
+    assert generation() == before, "a split label change rebuilt the whole gallery"

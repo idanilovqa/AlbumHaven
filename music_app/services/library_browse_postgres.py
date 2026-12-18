@@ -2971,7 +2971,8 @@ class PostgresLibraryBrowseRepository:
             include_disc_ratings=True,
         )
         # Every MusicBrainz and Discogs block below, read in one statement.
-        musicbrainz = _album_musicbrainz_detail(connection, first_row_payload.get("album_id"))
+        musicbrainz = _album_musicbrainz_detail(connection, first_row_payload.get("album_id"),
+                                                credit_keys=_album_track_credit_keys(detail_album))
         musicbrainz_artist = _album_musicbrainz_artist(connection, first_row_payload.get("album_id"),
                                                        detail=musicbrainz)
         if musicbrainz_artist:
@@ -3010,13 +3011,13 @@ class PostgresLibraryBrowseRepository:
         from music_app.services.album_details import _attach_album_detail_track_rows
         from music_app.services.track_transliteration import apply_track_transliterations
 
-        detail_album = _apply_disc_names(_apply_track_sections(_apply_musicbrainz_track_artists(
+        detail_album = _apply_disc_names(_apply_track_sections(_link_track_credits(_apply_musicbrainz_track_artists(
             _attach_album_detail_track_rows(
                 detail_album,
                 client_surface_class=client_surface_class,
                 config=None,
                 viewer_opinion_preferences={},
-            )), track_sections), **release_discs)
+            )), musicbrainz.get("credit_galleries")), track_sections), **release_discs)
         return apply_track_transliterations(connection, detail_album, album_id=first_row_payload.get("album_id"))
 
     def build_non_album_detail_payload(
@@ -6418,17 +6419,22 @@ def _root_gallery_page_bounds(
 
 def _root_gallery_cursor_token(cursor: object) -> list:
     """A cursor's [1, revision, offset] or, from the incremental membership, [1, revision, offset, key]: the key
-    of the entry at that offset, (artist id, album key), or (artist id, None) for the artist's first entry."""
+    of the entry at that offset, (artist id, album key), or (artist id, None) for the artist's first entry.
+    A previous page's cursor adds where that page ends, the first entry of the page that named it:
+    [1, revision, offset, key or None, end]."""
     try:
         if not isinstance(cursor, str) or len(cursor) > _ROOT_GALLERY_CURSOR_MAX_LENGTH:
             raise ValueError
         token = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
-        if not isinstance(token, list) or len(token) not in (3, 4) or token[0] != 1 or type(token[2]) is not int:
+        if not isinstance(token, list) or len(token) not in (3, 4, 5) or token[0] != 1 or type(token[2]) is not int:
             raise ValueError
-        if len(token) == 4 and not (
-            isinstance(token[3], list) and len(token[3]) == 2 and isinstance(token[3][0], str)
-            and (token[3][1] is None or isinstance(token[3][1], str))
+        if len(token) >= 4 and not (
+            (token[3] is None and len(token) == 5)
+            or (isinstance(token[3], list) and len(token[3]) == 2 and isinstance(token[3][0], str)
+                and (token[3][1] is None or isinstance(token[3][1], str)))
         ):
+            raise ValueError
+        if len(token) == 5 and type(token[4]) is not int:
             raise ValueError
     except (ValueError, TypeError, binascii.Error, UnicodeError) as error:
         raise ValueError("Invalid gallery cursor.") from error
@@ -6439,7 +6445,21 @@ def _root_gallery_cursor_key(params: Mapping[str, object]) -> tuple[str, str | N
     """The entry key a cursor carries; None without a cursor or for a cursor without one."""
     cursor = params.get("gallery_cursor")
     token = _root_gallery_cursor_token(cursor) if cursor else []
-    return tuple(token[3]) if len(token) == 4 else None
+    return tuple(token[3]) if len(token) >= 4 and token[3] is not None else None
+
+
+def _root_gallery_previous_end(params: Mapping[str, object], offset: int, count: int) -> int | None:
+    """Where a previous page ends: the first entry of the page whose cursor asked for it. None for any other
+    page, and for a previous cursor issued before cursors carried it."""
+    cursor = params.get("gallery_cursor")
+    if params.get("gallery_page_direction") != "previous" or not cursor:
+        return None
+    token = _root_gallery_cursor_token(cursor)
+    if len(token) < 5:
+        return None
+    if not offset < token[4] <= count:
+        raise ValueError("Invalid gallery cursor.")
+    return token[4]
 
 
 def _root_gallery_page_metadata(
@@ -6452,8 +6472,14 @@ def _root_gallery_page_metadata(
     return {"next_cursor": next_cursor, "has_more": has_more, "revision": revision, "page_size": size}
 
 
-def _root_gallery_cursor(revision: str, offset: int, key: tuple[str, str | None] | None = None) -> str:
-    token = [1, revision, offset] if key is None else [1, revision, offset, list(key)]
+def _root_gallery_cursor(
+    revision: str, offset: int, key: tuple[str, str | None] | None = None, *, end: int | None = None,
+) -> str:
+    token = [1, revision, offset]
+    if key is not None or end is not None:
+        token.append(None if key is None else list(key))
+    if end is not None:
+        token.append(end)
     return base64.urlsafe_b64encode(json.dumps(token).encode()).decode().rstrip("=")
 
 
@@ -6488,7 +6514,7 @@ def _root_gallery_previous_cursor(
     previous_offset, _ = _root_gallery_group_page_interval(
         ordered, max(0, offset - size), size,
     )
-    return _root_gallery_cursor(revision, previous_offset) if previous_offset < offset else None
+    return _root_gallery_cursor(revision, previous_offset, end=offset) if previous_offset < offset else None
 
 
 def _root_gallery_anchor_metadata(page, anchor_artist: str, anchor_offset: int | None, *, requested_artist: str = ""):
@@ -6530,7 +6556,16 @@ def _select_root_gallery_snapshot_page(snapshot: Mapping[str, object], params: M
         anchor_offset=anchor_offset,
     )
     group_bounded = bool(anchor_artist or params.get("gallery_page_direction") == "previous")
-    if group_bounded:
+    previous_end = _root_gallery_previous_end(params, nominal_offset, len(ordered))
+    if previous_end is not None:
+        # A previous page ends where the page that issued its cursor starts, an artist's first entry, and
+        # starts at the artist holding the entry one page length above it; any other cursor is refused.
+        if _root_gallery_group_page_interval(ordered, max(0, previous_end - size), size)[0] != nominal_offset or (
+                previous_end < len(ordered)
+                and ordered[previous_end - 1].get("artist_id") == ordered[previous_end].get("artist_id")):
+            raise ValueError("Invalid gallery cursor.")
+        offset, end = nominal_offset, previous_end
+    elif group_bounded:
         offset, end = _root_gallery_group_page_interval(
             ordered,
             nominal_offset,
@@ -11786,7 +11821,10 @@ _ALBUM_RELEASE_COLUMN = """(
                'original_year', decision.original_year, 'edition_year', decision.edition_year,
                'primary_type', release_group.primary_type, 'secondary_types', release_group.secondary_types,
                'artist_credit', release.artist_credit, 'local_title', album.title, 'release_title', release.title,
-               'group_title', release_group.title,
+               'album_key', album.album_key,
+               'group_title', release_group.title, 'media', release.media, 'track_pairing', decision.track_pairing,
+               'match_quality', decision.match_quality, 'track_order_differs', decision.track_order_differs,
+               'disc_position', decision.disc_position,
                'credit_artists', """ + credit_artists_sql("release.artist_credit", "album.library_id") + """)
       from library.local_album_musicbrainz_releases decision
       join integration.musicbrainz_release_groups release_group
@@ -11794,6 +11832,20 @@ _ALBUM_RELEASE_COLUMN = """(
       left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
       where decision.library_id = album.library_id and decision.album_key = album.album_key
         and decision.state <> 'unresolved')"""
+# The library artists with a gallery that the album's track credits name: the names the tags credit, by key, and
+# the matched release's one-artist track credits, keyed as local_inventory_identity_key keys them.
+_ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
+      select jsonb_object_agg(artists.artist_key, artists.name)
+      from library.local_artists artists
+      where artists.library_id = album.library_id
+        and (artists.artist_key = any(%(credit_keys)s::text[]) or artists.artist_key in (
+              select lower(regexp_replace(btrim(item ->> 'artist'), '\s+', ' ', 'g'))
+              from library.local_album_musicbrainz_releases decision
+              cross join lateral jsonb_array_elements(case when jsonb_typeof(decision.track_artists) = 'array'
+                                                           then decision.track_artists else '[]' end) item
+              where decision.library_id = album.library_id and decision.album_key = album.album_key
+                and decision.state = 'release' and jsonb_array_length(coalesce(item -> 'artist_mbids', '[]')) = 1))
+        and exists (select 1 from library.local_albums owned where owned.artist_id = artists.id))"""
 _ALBUM_PAGES_COLUMN = """(
       select case when decision.state in ('release', 'release_group') or discogs.album_key is not null
                        or leftovers.rows <> '[]'::jsonb then jsonb_build_object(
@@ -11846,9 +11898,12 @@ _ALBUM_SERIES_COLUMN = """(
       where membership.library_id = album.library_id and membership.album_key = album.album_key)"""
 
 
-def _album_musicbrainz_detail(connection: Any, album_id: object) -> dict[str, object]:
+def _album_musicbrainz_detail(connection: Any, album_id: object, *,
+                              credit_keys: Iterable[str] = ()) -> dict[str, object]:
     """Album details' MusicBrainz and Discogs blocks of one album, read in one statement:
-    {"artist", "release", "pages", "series", "shown"}, each None when the album has none."""
+    {"artist", "release", "pages", "series", "shown", "credit_galleries"}, each None when the album has none.
+    ``credit_galleries`` names the gallery of each name its tracks credit (``credit_keys``, and the matched
+    release's one-artist track credits), by artist key."""
     from music_app.services.musicbrainz_corrections_postgres import shown_rows_column_sql
 
     if not album_id:
@@ -11861,13 +11916,14 @@ def _album_musicbrainz_detail(connection: Any, album_id: object) -> dict[str, ob
         select detail.* from (
           select {_ALBUM_ARTIST_COLUMN} as artist, {_ALBUM_RELEASE_COLUMN} as release,
                  {_ALBUM_PAGES_COLUMN} as pages, {_ALBUM_SERIES_COLUMN} as series,
-                 {shown_rows_column_sql()} as shown
+                 {shown_rows_column_sql()} as shown, {_ALBUM_CREDIT_GALLERIES_COLUMN} as credit_galleries
           from library.local_albums album
           where album.id = %(album_id)s
         ) detail
-        where coalesce(detail.artist, detail.release, detail.pages, detail.series, detail.shown) is not null
+        where coalesce(detail.artist, detail.release, detail.pages, detail.series, detail.shown,
+                       detail.credit_galleries) is not null
         """,
-        {"album_id": album_id},
+        {"album_id": album_id, "credit_keys": sorted(set(credit_keys) - {""})},
     ).fetchall()
     return {key: _json_value(value) for key, value in _row_mapping(rows[0]).items()} if rows else {}
 
@@ -11903,6 +11959,7 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
     tags that lost them. Display only; tags never change here."""
     from music_app.services.musicbrainz_correction_display import credit_links, credited_artist_name
     from music_app.services.musicbrainz_release_identity import release_type_label
+    from music_app.services.musicbrainz_tag_warnings import editor_values
 
     if not album_id:
         return None
@@ -11932,6 +11989,8 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
             row.get("local_title"), (row.get("release_title"), row.get("group_title"))),
         # A remaster or remix year, shown beside the original year (musicbrainz_correction_display).
         "original_year": row.get("original_year"), "edition_year": row.get("edition_year"),
+        # What Edit Tags warns against as you type (Delivery 2 tag warnings).
+        "tag_values": editor_values(row, [track for track in tracks if isinstance(track, Mapping)]),
     }
 
 
@@ -12179,7 +12238,7 @@ def _apply_musicbrainz_track_artists(album: dict[str, object] | None) -> dict[st
     nothing when it is the album artist, the credit otherwise. Track rows only, so the
     tag editor still sees the tags as they are."""
     release = (album or {}).get("musicbrainz_release") or {}
-    credits = {(int(item.get("disc_number") or 0), int(item.get("track_number") or 0)): str(item["artist"])
+    credits = {(int(item.get("disc_number") or 0), int(item.get("track_number") or 0)): item
                for item in release.get("track_artists") or []}
     if not credits:
         return album
@@ -12187,10 +12246,34 @@ def _apply_musicbrainz_track_artists(album: dict[str, object] | None) -> dict[st
     rows = album.get("track_rows") or []
     untagged = untagged_disc(row.get("disc_number") for row in rows)
     for row in rows:
-        credit = credits.get((local_disc_number(row.get("disc_number"), untagged),
-                              _positive_number(row.get("track_number")) or 0))
-        if credit is not None:
-            row["secondary_artist"] = None if credit.strip().casefold() == album_artist else credit
+        item = credits.get((local_disc_number(row.get("disc_number"), untagged),
+                            _positive_number(row.get("track_number")) or 0))
+        if item is None:
+            continue
+        credit = str(item["artist"])
+        shown = credit.strip().casefold() != album_artist
+        row["secondary_artist"] = credit if shown else None
+        # A credit of one artist is one name to link; a joined credit stays text.
+        row["secondary_credit"] = [{"name": credit, "join": ""}] if shown and len(item.get("artist_mbids") or []) == 1 else None
+    return album
+
+
+def _album_track_credit_keys(album: Mapping[str, object]) -> list[str]:
+    """The keys of the names the album's track tags credit, for ``_album_musicbrainz_detail``'s credit galleries."""
+    from music_app.services.track_rows import _track_row_display_values
+
+    return sorted({local_inventory_identity_key(part["name"]) for track in album.get("tracks") or []
+                   for part in _track_row_display_values(track, album=album)[1]} - {""})
+
+
+def _link_track_credits(album: dict[str, object] | None,
+                        galleries: Mapping[str, object] | None) -> dict[str, object] | None:
+    """Each name on a track's credit line that has a gallery in the library opens it; the
+    galleries come with the album's MusicBrainz detail statement, so this reads nothing."""
+    galleries = galleries or {}
+    parts = [part for row in (album or {}).get("track_rows") or [] for part in row.get("secondary_credit") or []]
+    for part in parts:
+        part["artist"] = galleries.get(local_inventory_identity_key(part["name"]))
     return album
 
 
@@ -13260,23 +13343,41 @@ def _artist_musicbrainz_projection_joins_sql(
 
 def _album_genre_sql(album_id: str) -> str:
     """The gallery card's genre pills (A2): the matched MusicBrainz release group's genres,
-    most-voted first (as stored), at most 20; else the album artist's first MusicBrainz genre.
-    Keyed lookups per album; the artist lookup runs only when the release group has no genre."""
+    most-voted first (as stored), then its other tags that a stored class (0412) calls a genre, by votes, under
+    the genre they name (moods, junk and unclassified tags never show); each name once, at most
+    20. Else the album artist's first MusicBrainz genre. Keyed lookups per album (the classes by primary key); the
+    artist lookup runs only when the release group has none."""
     return f"""(
           select coalesce(
             (
               select nullif(array(
-                select genre.value ->> 'name'
-                from jsonb_array_elements(release_group.genres) with ordinality as genre(value, position)
-                where nullif(btrim(genre.value ->> 'name'), '') is not null
-                order by genre.position limit 20
+                select shown.name from (
+                  select distinct on (lower(candidate.name)) candidate.*
+                  from (
+                    select btrim(genre.value ->> 'name') as name, 0 as source, 0 as votes, genre.position
+                    from jsonb_array_elements(case when jsonb_typeof(release_group.genres) = 'array'
+                                                   then release_group.genres else '[]'::jsonb end)
+                      with ordinality as genre(value, position)
+                    union all
+                    select coalesce(classes.genre_name, btrim(tag.value ->> 'name')), 1,
+                           coalesce((tag.value ->> 'count')::integer, 0), tag.position
+                    from jsonb_array_elements(case when jsonb_typeof(release_group.tags) = 'array'
+                                                   then release_group.tags else '[]'::jsonb end)
+                      with ordinality as tag(value, position)
+                    join integration.musicbrainz_tag_classes classes
+                      on classes.tag_normalized = lower(normalize(btrim(tag.value ->> 'name'), NFC))
+                    where classes.tag_class = 'genre'
+                  ) candidate
+                  where candidate.name <> ''
+                  order by lower(candidate.name), candidate.source, candidate.votes desc, candidate.position
+                ) shown
+                order by shown.source, shown.votes desc, shown.position limit 20
               ), '{{}}'::text[])
               from library.local_album_musicbrainz_releases genre_decision
               join integration.musicbrainz_release_groups release_group
                 on release_group.mbid = genre_decision.release_group_mbid
               where genre_decision.library_id = genre_album.library_id
                 and genre_decision.album_key = genre_album.album_key
-                and jsonb_typeof(release_group.genres) = 'array'
             ),
             (
               select array[display_genres.tag_name]

@@ -19,7 +19,7 @@ async function loadAlbumDetailsComponents(page) {
 
 const ALBUM = { musicbrainz_series: [{ mbid: '520f6fcd-251d-46cd-83a9-0bc725d42333', name: 'Cendrel Projects' }] };
 
-// Owner 2026-12-15: the label on its own line, each series under it, indented, one per line, across the panel's
+// The label on its own line, each series under it, indented, one per line, across the panel's
 // full width; a name plain like the text around it, with no hover fill, underlined only on hover.
 test('web album details show the Series label on its own line and the name under it, indented, under the cover', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -244,7 +244,7 @@ test('5B: a series menu offers Mark as Series and Mark as Featured In, the curre
   const box = await menu.boundingBox();
   expect(Math.abs(box.x - 120)).toBeLessThanOrEqual(1);
   expect(Math.abs(box.y - 300)).toBeLessThanOrEqual(1);
-  // An owner's choice brings the MusicBrainz default back.
+  // A library owner's choice brings the MusicBrainz default back.
   await page.evaluate((tree) => showSeriesTreeContextMenu(120, 300, tree[3].mbid), TREE);
   await expect(menu.getByRole('button')).toHaveText(['Mark as Series', 'Mark as Featured In', 'Use MusicBrainz default']);
   await expect(menu.getByRole('button', { name: 'Mark as Featured In', exact: true })).toBeDisabled();

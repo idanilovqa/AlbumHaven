@@ -1054,6 +1054,47 @@
       "proof": "static"
     },
     {
+      "id": "js:client-device-preferences.js#refresh",
+      "action": "A page opened from the app's copy reads the account's saved preferences once when the server answers; repeating that answer sends nothing more",
+      "entrypoints": [
+        "js:music_app/static/js/client-device-preferences.js#refresh:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/client-device-preferences.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/account/layout-preferences"
+        ],
+        "forbidden": [
+          "/view-data",
+          "/home-data",
+          "/albums"
+        ]
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 100
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/client-device-preferences.test.js",
+      "testIdentity": "request capture: a copy hearing from the server reads the saved preferences once, and a repeated answer sends nothing more",
+      "performanceTargets": [],
+      "rollback": "Revert the refresh and its call in bootstrap-init.js; a page opened from the copy then keeps the preferences of when it was kept."
+    },
+    {
       "id": "js:editor-page.js#mountFooter",
       "action": "click listeners installed by mountFooter",
       "entrypoints": [
@@ -6356,6 +6397,28 @@
       }
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#dismissMusicBrainzMatcherNotice",
+      "action": "fetch requests installed by dismissMusicBrainzMatcherNotice",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#dismissMusicBrainzMatcherNotice:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/notice/dismiss"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#dismissMusicBrainzWriteRun",
       "action": "fetch requests installed by dismissMusicBrainzWriteRun",
       "entrypoints": [
@@ -9437,6 +9500,29 @@
       }
     },
     {
+      "id": "js:runtime/tag-editor-musicbrainz-hints.js#askBeforeNewAlbum",
+      "action": "Apply on a whole-album title change asks the new-album check once; the chooser's clicks select a suggestion",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/tag-editor-musicbrainz-hints.js#askBeforeNewAlbum:event:click",
+        "js:music_app/static/js/runtime/tag-editor-musicbrainz-hints.js#askBeforeNewAlbum:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/tag-editor-musicbrainz-hints.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/albums/new-album-check"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/track-modal-and-gallery.js#attachCoverLookupDeleteConfirmEvents",
       "action": "click listeners installed by attachCoverLookupDeleteConfirmEvents",
       "entrypoints": [
@@ -9842,6 +9928,28 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "js:runtime/utility-list-builders.js#assignMusicBrainzAlbumArtist",
+      "action": "fetch requests installed by assignMusicBrainzAlbumArtist",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-list-builders.js#assignMusicBrainzAlbumArtist:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-list-builders.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/albums/artist"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:runtime/utility-list-builders.js#loadMusicBrainzArtistProblemDetail",
@@ -10927,7 +11035,7 @@
     },
     {
       "id": "js:runtime/utility-log-history-ui.js#retryRelationCatchUp",
-      "action": "The owner's Retry on a failing relation catch-up entry: one request while one is pending",
+      "action": "The library owner's Retry on a failing relation catch-up entry: one request while one is pending",
       "entrypoints": [
         "js:music_app/static/js/runtime/utility-log-history-ui.js#retryRelationCatchUp:request:fetch"
       ],
@@ -11247,6 +11355,21 @@
         ],
         "forbidden": []
       }
+    },
+    {
+      "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.resetScrollAtFirstLayout",
+      "action": "One scroll reset to the top at the gallery scroller's first laid-out frame, then the observer disconnects",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.resetScrollAtFirstLayout:observer:ResizeObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/virtual-artist-grid.js"
+      ],
+      "rules": [
+        "BI-09"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     },
     {
       "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.constructor",
@@ -12602,7 +12725,7 @@
     },
     {
       "id": "py:routes/android_artifacts_asgi.py#android_sandbox_rebuild",
-      "action": "Dispatch one owner-requested rebuild of a sandbox's current Android build",
+      "action": "Dispatch one requested rebuild of a sandbox's current Android build",
       "entrypoints": [
         "py:music_app/routes/android_artifacts_asgi.py#android_sandbox_rebuild:route:POST /artifacts/android/sandbox/rebuild/{sandbox}"
       ],
@@ -13698,7 +13821,7 @@
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#utilities_edit_tags",
-      "action": "Serve POST /utilities/edit-tags (sql_statements 11, owner 2026-12-08: one reservation statement for the Postgres save locks (file-identity design step 3))",
+      "action": "Serve POST /utilities/edit-tags (sql_statements 11: one reservation statement for the Postgres save locks (file-identity design step 3))",
       "entrypoints": [
         "py:music_app/routes/api_wave_a_asgi_routes.py#utilities_edit_tags:route:POST /utilities/edit-tags"
       ],
@@ -15771,6 +15894,22 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/musicbrainz_album_identity_asgi.py#assign_album_artist",
+      "action": "Serve PUT /artist",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_album_identity_asgi.py#assign_album_artist:route:PUT /artist"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_album_identity_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/musicbrainz_corrections_asgi.py#decide_rows",
       "action": "Serve POST /rows/{action}",
       "entrypoints": [
@@ -15801,6 +15940,22 @@
       "command": "python -m pytest tests/py/test_musicbrainz_corrections_scale_contracts.py::test_decide_rows_contract_touches_only_the_picked_rows_or_the_queued_albums_at_production_album_count",
       "testIdentity": "test_decide_rows_contract_touches_only_the_picked_rows_or_the_queued_albums_at_production_album_count",
       "rollback": "Revert the bounded data-correction commits together with migration 0392."
+    },
+    {
+      "id": "py:routes/musicbrainz_corrections_asgi.py#dismiss_matcher_notice",
+      "action": "Serve POST /notice/dismiss",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_corrections_asgi.py#dismiss_matcher_notice:route:POST /notice/dismiss"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_corrections_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
     },
     {
       "id": "py:routes/musicbrainz_corrections_asgi.py#dismiss_write_run",
@@ -16108,7 +16263,7 @@
     },
     {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#load_problematic_artist_items",
-      "action": "Load the owner's unresolved MusicBrainz artist rows for Problematic Files on an executor",
+      "action": "Load the library owner's unresolved MusicBrainz artist rows for Problematic Files on an executor",
       "entrypoints": [
         "py:music_app/routes/musicbrainz_enrichment_asgi.py#load_problematic_artist_items:background:executor"
       ],
@@ -16214,6 +16369,22 @@
       "rules": [
         "BI-04",
         "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/musicbrainz_new_album_asgi.py#check_new_album",
+      "action": "Check whether an Edit Tags title makes a new album: one keyed read of the band's stored releases, then at most one deadline-bounded mirror browse",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_new_album_asgi.py#check_new_album:route:GET /new-album-check"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_new_album_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
       ],
       "workClass": "affected-set",
       "proof": "static"
@@ -17322,22 +17493,6 @@
         "BI-08"
       ],
       "workClass": "background-batch",
-      "proof": "static"
-    },
-    {
-      "id": "py:services/copy_folder_links.py#refresh_copy_folders_and_links",
-      "action": "Relation pass step for the published albums: reclassify their folders and their songs' copies' folders, then relink them, keyed through 0415 and 0088 indexes",
-      "entrypoints": [
-        "py:music_app/services/copy_folder_links.py#refresh_copy_folders_and_links:refresh:name"
-      ],
-      "owners": [
-        "music_app/services/copy_folder_links.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "affected-set",
       "proof": "static"
     },
     {
@@ -20306,6 +20461,38 @@
       "proof": "static"
     },
     {
+      "id": "py:services/musicbrainz_enrichment_worker.py#_publish_after_pass",
+      "action": "After a busy MusicBrainz pass, queue the keyed drain of journaled albums and the out-of-date gallery check",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_enrichment_worker.py#_publish_after_pass:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_enrichment_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/musicbrainz_genre_catalog_postgres.py#MusicBrainzGenreCatalogPostgres.refresh",
+      "action": "Operator job: store MusicBrainz's genre list and reclassify stored tags in keyed batches",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_genre_catalog_postgres.py#MusicBrainzGenreCatalogPostgres.refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_genre_catalog_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/musicbrainz_release_identity_postgres.py#MusicBrainzReleaseIdentityPostgresRepository.refresh_latin_titles",
       "action": "Run refresh MusicBrainzReleaseIdentityPostgresRepository.refresh_latin_titles",
       "entrypoints": [
@@ -20794,6 +20981,40 @@
       "command": "python -m pytest tests/py/test_root_change_bounded_contracts.py::test_the_root_change_orchestrator_reconciles_only_the_added_roots_folders",
       "testIdentity": "test_the_root_change_orchestrator_reconciles_only_the_added_roots_folders",
       "rollback": "Revert to the full rescan after a root change."
+    },
+    {
+      "id": "py:services/runtime_asset_versions.py#RuntimeAssetVersionCache._rebuild",
+      "action": "Re-hash the static asset tree once, off the request path, after change notifications were lost (overflow, failed poll, replaced root)",
+      "entrypoints": [
+        "py:music_app/services/runtime_asset_versions.py#RuntimeAssetVersionCache._rebuild:background:thread"
+      ],
+      "owners": [
+        "music_app/services/runtime_asset_versions.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 400
+      },
+      "budgets": {
+        "open_calls": 400,
+        "filesystem_enumerations": 1,
+        "stat_calls": 0,
+        "path_resolves": 0,
+        "media_parses": 0
+      },
+      "growth": {
+        "metric": "open_calls",
+        "largeMinusSmallMax": 390
+      },
+      "command": "python -m pytest tests/py/test_runtime_asset_versions_bounded_contracts.py::test_a_lost_notification_rebuild_reads_each_asset_once_off_the_request_path",
+      "testIdentity": "test_a_lost_notification_rebuild_reads_each_asset_once_off_the_request_path",
+      "rollback": "Reading an asset more than once, or walking more than the static root, breaks the budgets. Production cardinality is the app's own static asset count (about 180 tracked files), not the music library."
     },
     {
       "id": "py:services/save_tasks.py#finalize_save_task",
@@ -22188,6 +22409,76 @@
         "BI-08"
       ],
       "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_scan_job.py#run_scan_job",
+      "action": "Run a library scan in the worker (job library.scan): the same scan on the worker's own library state, its fields announced to web once a second",
+      "entrypoints": [
+        "py:music_app/services/library_scan_job.py#run_scan_job:worker:job:job library.scan"
+      ],
+      "owners": [
+        "music_app/services/library_scan_job.py",
+        "music_app/services/state.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "filesystem_enumerations": 2,
+        "stat_calls": 8,
+        "open_calls": 0,
+        "media_parses": 1
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_refresh_worker_contract_converges_without_rescanning_a_fresh_library_at_production_size",
+      "testIdentity": "test_refresh_worker_contract_converges_without_rescanning_a_fresh_library_at_production_size",
+      "performanceTargets": [
+        "utility-problematic-files",
+        "problematic-files-focused"
+      ],
+      "rollback": "Set ALBUM_HAVEN_BACKGROUND_MODE=inprocess (the default): web runs scans in its own thread again and queues no scan job."
+    },
+    {
+      "id": "py:services/library_scan_job.py#run_scan_job.<locals>.sync_or_log",
+      "action": "Announce the worker scan's fields to web once a second and stop the scan when web cancels its job: one job-state read and at most one NOTIFY per second on one connection held for the scan",
+      "entrypoints": [
+        "py:music_app/services/library_scan_job.py#run_scan_job.<locals>.sync_or_log:background:thread"
+      ],
+      "owners": [
+        "music_app/services/library_scan_job.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_scan_job.py#_MusicBrainzAnnouncer.schedule",
+      "action": "Tell web to schedule MusicBrainz enrichment after a worker scan (one NOTIFY)",
+      "entrypoints": [
+        "py:music_app/services/library_scan_job.py#_MusicBrainzAnnouncer.schedule:scheduler:name"
+      ],
+      "owners": [
+        "music_app/services/library_scan_job.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
       "proof": "static"
     }
   ]

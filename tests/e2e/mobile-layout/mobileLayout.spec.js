@@ -80,7 +80,7 @@ test('mobile login, Home rows, artist drawer, search and right-side family panel
   await expect(app.artistPlaceholderTabs).toHaveCount(0);
   await app.allArtists.click();
   await app.expectGalleryAlbumInventory([
-    'Another Shore', 'First Light', 'The Quiet Hours', 'Paper Satellites',
+    'Another Shore', 'First Light', 'The Quiet Hours', 'Kumo no Mukou, Yakusoku no Basho',
     'Night Atlas', 'After the Rain', 'Blue Frequency', 'Between Two Skies',
   ], 'Between Two Skies');
   await expect(app.artistRail).not.toHaveClass(/is-mobile-drawer-open/);
@@ -349,4 +349,60 @@ test('an artist with no albums in the selected sources says so and can show ever
   await expect(app.galleryCards.getByRole('button', { name: 'After the Rain', exact: true })).toBeVisible();
   await expect(app.galleryContextName).toHaveText('Northlight');
   await app.expectSourcesDot(false);
+});
+
+// D2: the fixture stores MusicBrainz answers for two albums (seed_mobile_d2_musicbrainz): a credit naming two
+// library artists and a Latin pseudo-release; one track has a Japanese title and a featured artist.
+test('D2 row 37: a long press offers "Go to artist" once per credited artist and opens that artist', async ({ page }) => {
+  const app = new MobileLayoutPage(page);
+  await login(app);
+  await app.browseArtist('Northlight & Mira Vale');
+  await app.longPressAlbum('Between Two Skies');
+  await expect(app.albumContextMenuItems).toHaveText(['Go to artist: Northlight', 'Go to artist: Mira Vale']);
+  await capture(page, '37-go-to-artist');
+  await app.albumContextMenu.getByRole('button', { name: 'Go to artist: Mira Vale', exact: true }).click();
+  await expect(app.albumContextMenu).toBeHidden();
+  await expect(app.galleryContextName).toHaveText('Mira Vale');
+  await expect(app.galleryCards.getByRole('button', { name: 'First Light', exact: true })).toBeVisible();
+  // An album credited to one artist offers that artist alone.
+  await app.longPressAlbum('First Light');
+  await expect(app.albumContextMenuItems).toHaveText(['Go to artist: Mira Vale']);
+});
+
+test('D2 row 20: a phone tracklist puts the Latin form on its own line and the credit on a third, in ink with a dim "feat."', async ({ page }) => {
+  const app = new MobileLayoutPage(page);
+  await login(app);
+  await app.browseArtist('Northlight & Mira Vale');
+  await app.galleryCards.getByRole('button', { name: 'Blue Frequency', exact: true }).click();
+  await expect(app.trackTable).toBeVisible();
+  const row = app.trackTable.locator('[data-track-row-path]').filter({ hasText: '夜明けの歌' });
+  const latin = row.locator('.album-track-table__transliteration');
+  const credit = row.locator('.album-track-table__secondary');
+  await expect(latin).toBeVisible();
+  await expect(latin).toContainText('Yoake no Uta');
+  await expect(credit).toHaveText('Aster Lane / feat. Juniper Coast');
+  await expect(credit.locator('.album-track-table__credit-feat')).toHaveText('feat.');
+  const [title, latinBox, creditBox, rowBox] = await Promise.all([
+    row.locator('.album-track-table__title').boundingBox(), latin.boundingBox(), credit.boundingBox(), row.boundingBox()]);
+  expect(latinBox.y).toBeGreaterThan(title.y + 8);
+  expect(creditBox.y).toBeGreaterThanOrEqual(latinBox.y + latinBox.height - 1);
+  expect(creditBox.y + creditBox.height).toBeLessThanOrEqual(rowBox.y + rowBox.height);
+  const plain = app.trackTable.locator('[data-track-row-path]').filter({ hasText: 'Open Water' });
+  expect(rowBox.height).toBeGreaterThan((await plain.boundingBox()).height);
+  await capture(page, '20-tracklist-latin-credit');
+});
+
+test('D2 U2: a phone card title cut at two lines fills both lines; a title that fits keeps whole words', async ({ page }) => {
+  const long = 'Kumo no Mukou, Yakusoku no Basho';
+  const app = new MobileLayoutPage(page);
+  await login(app);
+  await app.browseArtist();
+  await app.selectView('cards');
+  await app.selectColumns(3);
+  await expect.poll(async () => (await app.cardTitleLines(long)).clamped).toBe(true);
+  const cut = await app.cardTitleLines(long);
+  expect(cut.visible).toHaveLength(2);
+  for (const width of cut.visible) expect(width).toBeGreaterThan(cut.width * 0.85);
+  expect((await app.cardTitleLines('Night Atlas')).clamped).toBe(false);
+  await capture(page, 'u2-clamped-title');
 });

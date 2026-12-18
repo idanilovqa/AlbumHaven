@@ -45,6 +45,8 @@ export class MobileLayoutPage {
     this.galleryAlbums = this.galleryCards.locator('[data-open-tracklist]');
     this.galleryCardTitles = this.galleryCards.locator('.album-title-button');
     this.galleryGrid = this.galleryCards.first().locator('..');
+    this.albumContextMenu = page.locator('#album-card-context-menu');
+    this.albumContextMenuItems = this.albumContextMenu.locator('.album-card-context-menu-item');
     this.albumIdentity = page.locator('.mobile-album-identity');
     this.albumIdentityCopy = this.albumIdentity.locator('.album-details-header__copy');
     this.albumIdentityTitle = this.albumIdentity.locator('.album-details-header__primary');
@@ -753,8 +755,9 @@ export class MobileLayoutPage {
     } finally { await cdp.detach(); }
   }
 
-  async longPressAlbum() {
-    const box = await this.galleryCards.first().boundingBox();
+  async longPressAlbum(title = null) {
+    const card = title ? this.galleryCards.filter({ has: this.page.getByRole('button', { name: title, exact: true }) }) : this.galleryCards.first();
+    const box = await card.boundingBox();
     const cdp = await this.page.context().newCDPSession(this.page);
     try {
       await cdp.send('Input.synthesizeTapGesture', {
@@ -762,6 +765,28 @@ export class MobileLayoutPage {
         duration: 1000, gestureSourceType: 'touch',
       });
     } finally { await cdp.detach(); }
+  }
+
+  async dismissAlbumContextMenu() {
+    await this.page.keyboard.press('Escape');
+    await expect(this.albumContextMenu).toBeHidden();
+  }
+
+  // The rendered lines of a gallery card title, for the two-line clamp (D2 U2).
+  async cardTitleLines(title) {
+    const button = this.galleryCards.getByRole('button', { name: title, exact: true });
+    // parity-check: allow-read-only-measurement-evaluate -- reads the rendered line boxes of a real card title.
+    return button.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node.querySelector('[data-gallery-metadata-text]'));
+      const rows = [];
+      for (const rect of range.getClientRects()) {
+        const row = rows.find((item) => Math.abs(item.top - rect.top) < 2);
+        if (row) row.right = Math.max(row.right, rect.right); else rows.push({ top: rect.top, left: rect.left, right: rect.right });
+      }
+      return { width: node.clientWidth, visible: rows.filter((row) => row.top < node.getBoundingClientRect().bottom - 2).map((row) => row.right - row.left),
+        clamped: node.classList.contains('gallery-card__title--clamped') };
+    });
   }
 
   async nativePinch(scale) {

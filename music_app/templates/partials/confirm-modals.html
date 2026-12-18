@@ -15,12 +15,17 @@
     <div class="confirm-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="tag-edit-confirm-title" aria-describedby="tag-edit-confirm-text tag-edit-non-album-warning">
       <h3 class="confirm-modal-title" id="tag-edit-confirm-title">Apply tag edits</h3>
       <div class="confirm-modal-text" id="tag-edit-confirm-text">Are you sure?</div>
+      {# MusicBrainz mode (Delivery 2 tag warnings, approved E5): what the edit moves away from, filled in by
+         tag-editor-musicbrainz-hints.js. #}
+      <div class="musicbrainz-confirm-body" id="tag-edit-musicbrainz-differs" hidden></div>
       <div id="tag-edit-non-album-warning" hidden>
         {{ on_page_alert('Applying non-album rarity exception to this track will remove it from the album. You sure?', severity='warning', title='Track will leave this album') }}
       </div>
       <div class="confirm-modal-actions">
       <button class="button ui-button ui-button--quiet ui-button--medium" type="button" data-close-tag-edit-confirm="1">Cancel</button>
         <button class="button confirm-modal-danger" type="button" data-confirm-tag-edit="1">Yes, apply tags</button>
+        <button class="button ui-button ui-button--tonal ui-button--medium" type="button" data-confirm-tag-edit="1" data-musicbrainz-choice="continue" hidden><span class="ui-button__content">Continue</span></button>
+        <button class="button ui-button ui-button--primary ui-button--medium" type="button" data-confirm-tag-edit="1" data-musicbrainz-choice="unlink" hidden><span class="ui-button__content">Continue &amp; Unlink</span></button>
       </div>
     </div>
   </div>

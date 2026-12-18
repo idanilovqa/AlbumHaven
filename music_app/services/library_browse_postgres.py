@@ -11709,6 +11709,7 @@ _ALBUM_RELEASE_COLUMN = """(
                'original_year', decision.original_year, 'edition_year', decision.edition_year,
                'primary_type', release_group.primary_type, 'secondary_types', release_group.secondary_types,
                'artist_credit', release.artist_credit, 'local_title', album.title, 'release_title', release.title,
+               'album_key', album.album_key,
                'group_title', release_group.title, 'media', release.media, 'track_pairing', decision.track_pairing,
                'match_quality', decision.match_quality, 'track_order_differs', decision.track_order_differs,
                'disc_position', decision.disc_position,

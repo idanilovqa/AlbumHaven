@@ -1731,6 +1731,7 @@
 }
 .tag-editor-musicbrainz-hint__value { color: var(--text); }
 .tag-editor-musicbrainz-panel { grid-column: 1 / -1; margin: 2px 0 4px; }
+.musicbrainz-confirm-body { display: grid; gap: 6px; margin: 0 0 10px; }
 .musicbrainz-differs-list {
   list-style: none;
   margin: 4px 0 0;

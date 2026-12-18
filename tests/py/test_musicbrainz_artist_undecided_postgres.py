@@ -150,3 +150,17 @@ def test_a_third_same_named_band_no_local_album_has_is_suggested_and_can_be_assi
     stored = split["rows"]("select artist_mbid::text, decision_source from library.local_album_artist_identities")
     assert [(row["artist_mbid"], row["decision_source"]) for row in stored] == [(THIRD, "manual")]
     assert split["listed"]() == []
+
+
+def test_assign_refreshes_that_album_only_never_the_whole_gallery(split):
+    """Row 12 (orchestrator, 2026-12-17): Assign on one album changes that album's gallery scope only. A bump of
+    the library's gallery generation makes the next read rebuild every album, which a one-album save never may."""
+    split["recheck"]([_suggestion(split["album"])])
+    generation = "select coalesce(max(generation), 0) as generation from library.gallery_projection_state"
+    before = split["rows"](generation)[0]["generation"]
+
+    assert split["assign"]() == "assigned"
+
+    assert split["rows"](generation)[0]["generation"] == before, "Assign invalidated the whole gallery"
+    marked = split["rows"]("select album_id from library.local_relation_dirty_albums where album_id > 0")
+    assert split["album"] in {row["album_id"] for row in marked}, "Assign left the album's gallery entry stale"

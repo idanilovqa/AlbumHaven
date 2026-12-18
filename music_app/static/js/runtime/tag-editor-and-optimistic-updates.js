@@ -694,16 +694,19 @@ function closeTagEditor() {
   }
 }
 
+// The editor's own checks before any confirm: a custom Collection needs its name.
+function tagEditorReadyToSave() {
+  if (typeof syncTagEditorCollectionFields === 'function' && !syncTagEditorCollectionFields()) {
+    showRepairAlert('Custom Collection name is required.', 'error');
+    return false;
+  }
+  return true;
+}
+
 function openTagEditConfirmModal() {
   const els = getTagEditConfirmElements();
   if (!els.overlay) return;
-  if (
-    typeof syncTagEditorCollectionFields === 'function'
-    && !syncTagEditorCollectionFields()
-  ) {
-    showRepairAlert('Custom Collection name is required.', 'error');
-    return;
-  }
+  if (!tagEditorReadyToSave()) return;
   const album = state.tagEditor.album;
   const updates = buildChangedTagEditorUpdates(
     album,
@@ -713,6 +716,7 @@ function openTagEditConfirmModal() {
   if (els.nonAlbumWarning) {
     els.nonAlbumWarning.hidden = !nonAlbumRarityWarningFingerprint(album, updates);
   }
+  if (typeof syncTagEditConfirmMusicBrainz === 'function') syncTagEditConfirmMusicBrainz(updates);
   const galleryScroll = document.getElementById('albums-scroll');
   state.tagEditor.originGalleryScrollPosition = galleryScroll
     && Number.isFinite(Number(galleryScroll.scrollTop))
@@ -1083,7 +1087,8 @@ function buildUnsavedTracksAlertMessage(album, editedTrackCount, unsavedTracks) 
   return `Saved changes to ${editedTrackCount - unsavedTracks.length} of ${editedTrackCount} tracks in “${albumName}”. Not saved: ${named}.`;
 }
 
-async function confirmManualTagEdit() {
+// musicbrainzChoice: the E5 answer, 'continue' or 'unlink', when the confirm asked (rows 7-8).
+async function confirmManualTagEdit(musicbrainzChoice = '') {
   const tagEditorDraft = state.tagEditor;
   const album = tagEditorDraft.album;
   const updates = buildChangedTagEditorUpdates(album, state.tagEditor.tracks || [], state.tagEditor.values || {});
@@ -1204,6 +1209,7 @@ async function confirmManualTagEdit() {
     updates,
     ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
     ...(problematicMutationOriginKey ? { problematic_files_origin: true } : {}),
+    ...(musicbrainzChoice ? { musicbrainz_choice: musicbrainzChoice } : {}),
   };
   if (typeof rememberLocallyEditedAlbum === 'function') {
     [album, ...reconciledOptimisticAlbums].forEach(rememberLocallyEditedAlbum);

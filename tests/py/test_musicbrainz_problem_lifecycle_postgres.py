@@ -1242,11 +1242,11 @@ def test_a_split_name_s_context_carries_relative_folders_and_stores_recordings_a
     assert evidence["method"] == "folder" and "folder" not in evidence
 
 
-def test_a_split_label_change_marks_the_gallery_out_of_date_and_an_unchanged_recheck_does_not(
-        monkeypatch: pytest.MonkeyPatch):
-    """0258: the tree files a split name's proven albums
-    under labelled entries ("Name (Country)"), so deciding an album, or a change to what its label
-    is made of, must mark the gallery out of date; a re-check that changes nothing must not."""
+def test_a_split_label_change_marks_that_album_and_never_the_whole_gallery(monkeypatch: pytest.MonkeyPatch):
+    """0258, narrowed by 0424 (row 12): the tree files a split name's proven albums under labelled entries
+    ("Name (Country)"), so deciding an album, or a change to what its label is made of, journals the albums
+    whose label it can change for the scoped publication; it never bumps the library's gallery generation,
+    which would rebuild every album. A re-check that changes nothing journals nothing."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
     library_id, artist_id = _seed_present_artist(setup_url, "amarok")
     with isolatedPostgres._connect(setup_url) as connection:
@@ -1261,6 +1261,14 @@ def test_a_split_label_change_marks_the_gallery_out_of_date_and_an_unchanged_rec
                                      (library_id,)).fetchone()
         return row["generation"] if row else 0
 
+    def marked():
+        """The albums journaled since the last call (then cleared, as a publication would)."""
+        with isolatedPostgres._connect(setup_url) as connection:
+            rows = connection.execute("delete from library.local_relation_dirty_albums where library_id = %s"
+                                      " returning album_id", (library_id,)).fetchall()
+            connection.commit()
+        return {row["album_id"] for row in rows}
+
     def split(identities, polish_area="Poland"):
         repository.record_automatic_outcome(
             local_artist_id=artist_id, state="per_album", artist=None, confidence=1, observed_at=NOW,
@@ -1271,16 +1279,15 @@ def test_a_split_label_change_marks_the_gallery_out_of_date_and_an_unchanged_rec
 
     decided = [{"local_album_id": album, "artist_mbid": TRANCE}]
     before = generation()
+    marked()
     split(decided)
-    after_decided = generation()
-    assert after_decided > before, "a newly decided split album moves to its labelled entry"
+    assert marked() == {album}, "a newly decided split album moves to its labelled entry"
     split(decided)
-    assert generation() == after_decided, "a re-check that changes nothing leaves the gallery current"
+    assert marked() == set(), "a re-check that changes nothing journals nothing"
     split(decided, polish_area="Warsaw")
-    after_area = generation()
-    assert after_area > after_decided, "the label's area changed"
+    assert marked() == {album}, "the label's area changed"
     split([{"local_album_id": album, "artist_mbid": GERMAN}], polish_area="Warsaw")
-    after_moved = generation()
-    assert after_moved > after_area, "the album now belongs to the other artist"
+    assert marked() == {album}, "the album now belongs to the other artist"
     split([], polish_area="Warsaw")
-    assert generation() > after_moved, "the album is undecided again: back under the plain name"
+    assert marked() == {album}, "the album is undecided again: back under the plain name"
+    assert generation() == before, "a split label change rebuilt the whole gallery"

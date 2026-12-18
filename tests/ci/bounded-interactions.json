@@ -9361,6 +9361,29 @@
       }
     },
     {
+      "id": "js:runtime/tag-editor-musicbrainz-hints.js#askBeforeNewAlbum",
+      "action": "Apply on a whole-album title change asks the new-album check once; the chooser's clicks select a suggestion",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/tag-editor-musicbrainz-hints.js#askBeforeNewAlbum:event:click",
+        "js:music_app/static/js/runtime/tag-editor-musicbrainz-hints.js#askBeforeNewAlbum:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/tag-editor-musicbrainz-hints.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/albums/new-album-check"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/track-modal-and-gallery.js#attachCoverLookupDeleteConfirmEvents",
       "action": "click listeners installed by attachCoverLookupDeleteConfirmEvents",
       "entrypoints": [
@@ -16070,6 +16093,22 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/musicbrainz_new_album_asgi.py#check_new_album",
+      "action": "Check whether an Edit Tags title makes a new album: one keyed read of the band's stored releases, then at most one deadline-bounded mirror browse",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_new_album_asgi.py#check_new_album:route:GET /new-album-check"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_new_album_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/musicbrainz_series_asgi.py#set_series_kind",
       "action": "Serve PUT /{mbid}/kind",
       "entrypoints": [
@@ -20116,6 +20155,22 @@
       ],
       "owners": [
         "music_app/services/musicbrainz_enrichment_triggers.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/musicbrainz_enrichment_worker.py#_publish_after_pass",
+      "action": "After a busy MusicBrainz pass, queue the keyed drain of journaled albums and the out-of-date gallery check",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_enrichment_worker.py#_publish_after_pass:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_enrichment_worker.py"
       ],
       "rules": [
         "BI-07",

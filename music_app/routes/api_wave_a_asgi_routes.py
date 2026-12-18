@@ -102,6 +102,7 @@ from music_app.services.save_tasks import (
     update_save_task,
 )
 from music_app.services.separate_releases import load_separate_release_keys, save_separate_release_keys
+from music_app.services.musicbrainz_tag_edit_choice import CHOICES as MATCH_CHOICES
 from music_app.services.tag_edit_intents_postgres import (
     PostgresTagEditIntentRepository,
     normalize_client_request_id,
@@ -703,6 +704,19 @@ def _bridge_queue_finalize_save_task(**kwargs: Any) -> None:
         catch_up_verified_save=intent.catch_up,
         **kwargs,
     )
+
+
+def _tag_edit_match_choice(request: Request, choice: object):
+    """Rows 7–8: the answer to "This edit no longer matches MusicBrainz", with who gave it. Continue & Unlink
+    removes a match, so it takes the right to review matches; an answer the page could not have sent is refused."""
+    if choice in (None, ""):
+        return None, None
+    if choice not in MATCH_CHOICES:
+        return None, ({"ok": False, "error": "Invalid MusicBrainz choice."}, 400)
+    if choice == "unlink" and not allowed_actions_for_request(
+            request, ("library.metadata_matches.review",)).allows("library.metadata_matches.review"):
+        return None, ({"ok": False, "error": "You can't remove this album's MusicBrainz match."}, 403)
+    return (choice, request.state.current_actor.account_id), None
 
 
 class _TagEditIntentFinalizer:
@@ -2358,6 +2372,9 @@ async def _run_edit_tags_payload(
         return album_error
     if not isinstance(updates, dict) or not updates:
         return ({"ok": False, "error": "No tag edits were provided"}, 400)
+    match_choice, choice_error = _tag_edit_match_choice(request, payload.get("musicbrainz_choice"))
+    if choice_error is not None:
+        return choice_error
     # Owner (2026-11-17): a save the page got no answer for is kept and sent again with the same id;
     # the server never applies it twice, so a save it already received is refused before any work.
     client_request_id = normalize_client_request_id(payload.get("client_request_id"))
@@ -2521,6 +2538,7 @@ async def _run_edit_tags_payload(
         "prepare_tag_edit_intent": (
             lambda *, changes: intent_lease.prepare_intent(
                 library_root_identity=library_root_cache_identity(config),
+                **({"match_choice": match_choice} if match_choice else {}),
                 changes=[
                     {**change, "text_correction_write": text_correction_writes[change["path"]]}
                     if text_correction_writes and change["path"] in text_correction_writes

@@ -66,7 +66,8 @@ def editor_values(release: Mapping[str, object], tracks: Iterable[Mapping[str, o
                            "pairing": parse_track_pairing(release), "tracks": list(tracks)}) if state == "release" else []
     year = release.get("original_year")
     named = f"{artist} – {title}" if artist else title
-    return {"release": f"{named} ({year})" if year else named, "album": title, "album_artist": artist,
+    return {"album_key": release.get("album_key"), "release": f"{named} ({year})" if year else named,
+            "album": title, "album_artist": artist,
             "tracks": {_editor_identity(local): str(remote.get("title") or "")
                        for _disc, _number, local, remote in pairs if _editor_identity(local) and remote.get("title")}}
 

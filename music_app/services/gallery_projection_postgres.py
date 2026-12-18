@@ -845,7 +845,11 @@ def refresh_gallery_projection_if_out_of_date(config, *, connect=None) -> bool:
         context = gallery_projection_context(connection)
         if not context or _ready_header(connection, context, _root_sidebar_view_state({})):
             return False
-    # Off the request path (the enrichment worker's pass): headers behind the label's generation catch up.
+    # Off the request path (the enrichment worker's pass). A change that journaled its albums is published by
+    # the keyed drain, which catches every header up; the full refresh leaves journaled albums to that drain and
+    # publishes nothing while they wait, so it alone left such a gallery out of date. The full refresh still
+    # catches up a header behind a change that journaled nothing.
+    queue_journaled_relation_drain(config, connect=connect)
     schedule_full_gallery_projection_refresh(config, connect=connect)
     return True
 

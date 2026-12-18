@@ -35,7 +35,7 @@ ALBUM_OWNED_CHILD_TABLES = frozenset(
         "library.cover_lookup_pasted_images",
         "library.album_cover_save_orders",
         # Automatic MusicBrainz release decisions and Discogs fallback releases (Delivery 2);
-        # an owner's manual release choice is guarded below.
+        # a library owner's manual release choice is guarded below.
         "library.local_album_discogs_releases",
         # Data correction summaries (S4), recomputed from tags and the release decision.
         "library.local_album_musicbrainz_corrections",
@@ -48,6 +48,20 @@ ALBUM_OWNED_CHILD_TABLES = frozenset(
         "library.local_album_musicbrainz_proposals",
         # Release groups MusicBrainz Info proposes for an undecided album (0427), remade by a re-check.
         "library.local_album_musicbrainz_release_suggestions",
+        # An album's leftover song sets (0288), remade by the next match.
+        "library.local_album_musicbrainz_leftovers",
+        # Disc-split display rows (0279), as album or as target: the Edits Queue item holds the
+        # choice, and the display's own writer drops a row whose album or target left the library.
+        "library.album_disc_split_displays",
+        # The Series tree's derived rows (0398); its trigger keeps the counts.
+        "library.series_tree_albums",
+        # The parts an album's folders separate into (0422), decided from its tracks.
+        "library.album_separation_parts",
+        # Names parsed from files and folders (0285), and the album's automatic Discogs lookup (0272).
+        "library.local_album_filename_evidence",
+        "library.local_album_discogs_lookups",
+        # The album's queued enrichment jobs (0403); a later match queues them again.
+        "ops.metadata_enrichment_jobs",
     }
 )
 # Tables whose foreign key to library.local_albums may hold a user decision;
@@ -61,11 +75,14 @@ GUARDED_ALBUM_CHILD_TABLES = frozenset(
         "library.local_mbid_assertions",
         "library.local_album_musicbrainz_releases",
         "library.musicbrainz_contribution_flags",
-        # The owner's MusicBrainz lookups (S5) and approved data corrections (S4).
+        # The library owner's MusicBrainz lookups (S5) and approved data corrections (S4).
         "ops.musicbrainz_lookup_requests",
         "ops.musicbrainz_correction_queue",
-        # The owner's undo, skip and approval of data corrections (S4).
+        # The library owner's undo, skip and approval of data corrections (S4).
         "library.local_album_musicbrainz_correction_decisions",
+        # A difference from MusicBrainz the user confirmed, and an album the user unlinked (0271).
+        "library.local_album_tag_exceptions",
+        "library.local_album_release_unlinks",
     }
 )
 
@@ -102,13 +119,13 @@ RETIREMENT_GUARDS: tuple[tuple[str, str], ...] = (
       select 1 from library.local_album_artist_identities as identity
       where identity.library_id = album.library_id
         and identity.album_key = album.album_key)"""),
-    # Automatic release decisions go with the row; an owner's choice keeps it.
+    # Automatic release decisions go with the row; a library owner's choice keeps it.
     ("musicbrainz_release_decision", """not exists (
       select 1 from library.local_album_musicbrainz_releases as release_decision
       where release_decision.library_id = album.library_id
         and release_decision.album_key = album.album_key
         and release_decision.decision_source = 'manual')"""),
-    # An album the owner marked "MBID: Remote info update needed" keeps its row.
+    # An album the library owner marked "MBID: Remote info update needed" keeps its row.
     ("contribution_flag", """not exists (
       select 1 from library.musicbrainz_contribution_flags as flag
       where flag.library_id = album.library_id
@@ -126,14 +143,14 @@ RETIREMENT_GUARDS: tuple[tuple[str, str], ...] = (
       select 1 from library.separate_releases as separate_release
       where separate_release.library_id = album.library_id
         and separate_release.release_key = album.album_key)"""),
-    # A lookup the owner asked for that has not finished; a finished one is batch history
+    # A lookup the library owner asked for that has not finished; a finished one is batch history
     # and goes with the row.
     ("musicbrainz_lookup_request", """not exists (
       select 1 from ops.musicbrainz_lookup_requests as lookup_request
       where lookup_request.library_id = album.library_id
         and lookup_request.album_key = album.album_key
         and lookup_request.state in ('queued', 'running'))"""),
-    # A data correction the owner added to the Edits Queue.
+    # A data correction the library owner added to the Edits Queue.
     ("musicbrainz_correction", """not exists (
       select 1 from ops.musicbrainz_correction_queue as correction
       where correction.library_id = album.library_id
@@ -143,6 +160,14 @@ RETIREMENT_GUARDS: tuple[tuple[str, str], ...] = (
       select 1 from library.local_album_musicbrainz_correction_decisions as correction_decision
       where correction_decision.library_id = album.library_id
         and correction_decision.album_key = album.album_key)"""),
+    ("musicbrainz_tag_exception", """not exists (
+      select 1 from library.local_album_tag_exceptions as tag_exception
+      where tag_exception.library_id = album.library_id
+        and tag_exception.album_key = album.album_key)"""),
+    ("musicbrainz_release_unlink", """not exists (
+      select 1 from library.local_album_release_unlinks as release_unlink
+      where release_unlink.library_id = album.library_id
+        and release_unlink.album_key = album.album_key)"""),
     ("cover_lookup_task", """not exists (
       select 1 from ops.cover_lookup_tasks as cover_task
       where cover_task.library_id = album.library_id

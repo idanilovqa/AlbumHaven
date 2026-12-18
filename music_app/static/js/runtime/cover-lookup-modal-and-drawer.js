@@ -3143,6 +3143,10 @@ function renderCoverLookupDrawer({
   if (!drawer || !body || !button || !badge) return;
   const tasks = Array.isArray(state.coverLookup.tasks) ? state.coverLookup.tasks : [];
   const musicBrainzBatches = typeof getMusicBrainzLookupBatches === 'function' ? getMusicBrainzLookupBatches() : [];
+  // Edits Queue Write to files runs share the MusicBrainz cards' place.
+  const musicBrainzWrites = typeof getMusicBrainzWriteRuns === 'function' ? getMusicBrainzWriteRuns() : [];
+  // So does the matcher's notification for changes waiting for approval, first.
+  const matcherNotices = typeof getMusicBrainzMatcherNotices === 'function' ? getMusicBrainzMatcherNotices() : [];
   if (state.coverLookup.drawerOpen && typeof activateTriggerSurface === 'function' && !drawer.classList.contains('is-open')) {
     activateTriggerSurface(drawer, () => {
       state.coverLookup.drawerOpen = false;
@@ -3166,18 +3170,20 @@ function renderCoverLookupDrawer({
   const loadedActionedCount = tasks.filter((task) => isActionedCoverLookupNotification(task)).length;
   const counts = state.coverLookup.notificationCounts;
   const hasAuthoritativeCounts = Number.isFinite(Number(counts?.total_count));
-  const musicBrainzActiveCount = musicBrainzBatches.filter((batch) => !batch.finished_at).length;
+  const musicBrainzActiveCount = musicBrainzBatches.filter((batch) => !batch.finished_at).length
+    + musicBrainzWrites.filter((run) => run.running).length;
   const activeCount = (hasAuthoritativeCounts
     ? Math.max(Number(counts.active_count || 0), loadedActiveCount)
     : loadedActiveCount) + musicBrainzActiveCount;
   const terminalCount = (hasAuthoritativeCounts
     ? Math.max(Number(counts.finished_count || 0), loadedTerminalCount)
-    : loadedTerminalCount) + musicBrainzBatches.length - musicBrainzActiveCount;
+    : loadedTerminalCount) + musicBrainzBatches.length + musicBrainzWrites.length + matcherNotices.length
+    - musicBrainzActiveCount;
   // A preview move that needs the server owner counts as one more notification (owner, 11-10).
   const attentionCount = typeof getPreviewMoveAttentionCount === 'function' ? getPreviewMoveAttentionCount() : 0;
   const badgeCount = (hasAuthoritativeCounts
     ? Math.max(Number(counts.total_count || 0), tasks.length)
-    : tasks.length) + attentionCount + musicBrainzBatches.length;
+    : tasks.length) + attentionCount + musicBrainzBatches.length + musicBrainzWrites.length + matcherNotices.length;
   const musicBrainzCards = document.getElementById('musicbrainz-lookup-cards');
   if (summary) {
     summary.textContent = [
@@ -3201,9 +3207,12 @@ function renderCoverLookupDrawer({
     body.inert = clearInProgress;
   }
   if (musicBrainzCards) {
-    musicBrainzCards.hidden = !state.coverLookup.drawerOpen || !musicBrainzBatches.length;
+    musicBrainzCards.hidden = !state.coverLookup.drawerOpen
+      || !(musicBrainzBatches.length + musicBrainzWrites.length + matcherNotices.length);
     // Repainted only when a card changed, so a pressed or focused card survives cover polling.
-    const markup = musicBrainzCards.hidden ? '' : musicBrainzBatches.map(buildMusicBrainzLookupCardHtml).join('');
+    const markup = musicBrainzCards.hidden ? '' : matcherNotices.map(buildMusicBrainzMatcherNoticeCardHtml).join('')
+      + musicBrainzWrites.map(buildMusicBrainzWriteCardHtml).join('')
+      + musicBrainzBatches.map(buildMusicBrainzLookupCardHtml).join('');
     if (renderedMusicBrainzCardMarkup !== markup) {
       musicBrainzCards.innerHTML = markup;
       renderedMusicBrainzCardMarkup = markup;
@@ -3447,7 +3456,10 @@ function renderCoverLookupDrawerScrollWindow(capturedAnchor) {
 
 // One notification card for every kind: its kind is its title, and the
 // second line names what it is about (the album) before the rest of its byline.
-const NOTIFICATION_CARD_TITLES = { cover: 'Cover lookups', musicbrainz: 'MusicBrainz lookup' };
+const NOTIFICATION_CARD_TITLES = {
+  cover: 'Cover lookups', musicbrainz: 'MusicBrainz lookup', musicbrainz_write: 'Write to files',
+  matcher_tags: 'Matcher found inconsistent tags',
+};
 
 function buildNotificationTaskCardHtml({
   kind, stateClass, openAttributes, openLabel, coverHtml, subject = '', byline = '', statusLabel, elapsedHtml,
@@ -5075,7 +5087,11 @@ function reconcileCoverLookupLocalInventory(album, gallery, confirmLocalInventor
       localCovers = localCovers.filter((cover) => !coverLookupLocalPathMatches(cover?.candidate_cover_ref, path));
       otherArt = otherArt.filter((cover) => !coverLookupLocalPathMatches(cover?.candidate_cover_ref, path));
     }
-    else if (confirmLocalInventory) mutation.deletedPaths.delete(path);
+    // A listing can answer before the folder index catches up and still name the file once more: forget the
+    // deletion only once no delete of that path awaits its answer.
+    else if (confirmLocalInventory && !getCoverLookupAlbumMutations(album).some(
+      (pending) => pending.deletedRef && coverLookupLocalPathMatches(pending.deletedRef, path),
+    )) mutation.deletedPaths.delete(path);
   });
   const selectedPath = String(gallery.selected_source_cover_ref || gallery.active_cover_ref || '');
   // A save in flight, or a reply that still describes the replaced file, never confirms the new card.
@@ -5439,10 +5455,23 @@ function forgetCoverLookupRemoteSave(taskId) {
   if (mutation) releaseCoverLookupMutation(mutation);
 }
 
-function buildCoverLookupMutationKey(album) {
+function coverLookupMutationAliases(album) {
   const albumId = Number(album?.album_id);
-  return Number.isSafeInteger(albumId) && albumId > 0
-    ? `album-id:${albumId}` : buildCoverLookupGalleryCacheKey(album);
+  return [
+    Number.isSafeInteger(albumId) && albumId > 0 ? `album-id:${albumId}` : '',
+    buildCoverLookupGalleryCacheKey(album),
+  ].filter(Boolean);
+}
+
+// One album reaches the lookup as different objects: a reopened lookup's album can lack the album_id the saving
+// lookup's album carried, while both name the same gallery. A pending queue answers to every name its mutations'
+// albums gave it, so a delete still waits for the save it follows (FTC-COVERS-028).
+function buildCoverLookupMutationKey(album) {
+  const aliases = coverLookupMutationAliases(album);
+  for (const [key, mutations] of coverLookupAlbumMutations) {
+    if (mutations.some((pending) => pending.aliases.some((alias) => aliases.includes(alias)))) return key;
+  }
+  return aliases[0] || '';
 }
 
 function getCoverLookupAlbumMutations(album) {
@@ -5556,7 +5585,9 @@ function beginCoverLookupMutation(mutation) {
     if (mutations.at(-1)?.choice === mutation.choice) return null;
   }
   const previous = mutations.at(-1) || null;
-  const begun = { ...mutation, key, baseAlbum, previous, sent: !previous, superseded: false };
+  const begun = {
+    ...mutation, key, aliases: coverLookupMutationAliases(mutation.album), baseAlbum, previous, sent: !previous, superseded: false,
+  };
   begun.done = new Promise((resolve) => { begun.release = resolve; });
   mutations.push(begun);
   coverLookupAlbumMutations.set(key, mutations);
@@ -5584,10 +5615,11 @@ function releaseCoverLookupMutation(mutation) {
 }
 
 async function finishCoverLookupMutation(mutation) {
+  // Asked while the queue still answers to every name of the album.
+  const showsAlbum = buildCoverLookupMutationKey(state.coverLookup.modal.album) === mutation.key;
   releaseCoverLookupMutation(mutation);
-  if (mutation.superseded) return;
-  const { key: mutationKey, session } = mutation;
-  if (buildCoverLookupMutationKey(state.coverLookup.modal.album) !== mutationKey) return;
+  if (mutation.superseded || !showsAlbum) return;
+  const { session } = mutation;
   state.coverLookup.modal.saving = false;
   syncCoverLookupSaveButton();
   const overlay = getCoverLookupModalElements().overlay;
@@ -6829,7 +6861,7 @@ async function deleteLocalCoverFromLookup(sourceRef) {
       return;
     }
     if (!response.ok || !data.ok) {
-      throw new Error(data.error || 'Failed to delete local cover art');
+      throw Object.assign(new Error(data.error || 'Failed to delete local cover art'), { status: response.status });
     }
     const updatedAlbums = Array.isArray(data.updated_albums) ? data.updated_albums : [data.updated_album].filter(Boolean);
     // The selection is the card the new cover came from; the album's cover is cover.jpg's copy of it. A listing
@@ -6869,10 +6901,29 @@ async function deleteLocalCoverFromLookup(sourceRef) {
   } catch (error) {
     const showLater = rewindLaterCoverLookupMutations(mutation);
     if (buildCoverLookupMutationKey(state.coverLookup.modal.album) === mutationKey) coverLookupGalleryRequest += 1;
-    if (mutation.before?.inventory) coverLookupLocalInventoryMutations.set(inventoryKey, mutation.before.inventory);
+    // Everything below starts from what the album showed when the delete was sent (`mutation.before`), which a
+    // failed save it waited for may have changed since the click.
+    const before = mutation.before || {};
+    const matchesDeleted = (item) => coverLookupLocalPathMatches(item?.candidate_cover_ref, sourceRef);
+    // 404: no such file (a failed paste save never wrote its cover.jpg). The delete stands: the cards and the
+    // fallback selection stay, and the deletion is kept so a lagging listing cannot bring the card back.
+    const fileIsGone = error?.status === 404;
+    const inventory = before.inventory || { addedCovers: new Map(), deletedPaths: new Set(), selectedPath: '' };
+    if (fileIsGone) {
+      inventory.addedCovers.delete(String(sourceRef));
+      inventory.deletedPaths.add(String(sourceRef));
+    }
+    if (fileIsGone || before.inventory) coverLookupLocalInventoryMutations.set(inventoryKey, inventory);
     else coverLookupLocalInventoryMutations.delete(inventoryKey);
-    if (ownsModal()) {
-      state.coverLookup.modal.localCovers = previousLocalCovers;
+    // Otherwise the file's own card comes back where it stood, never a pending save's card at its path.
+    const clickedCard = previousLocalCovers.find(matchesDeleted);
+    const knownCards = clickedCard && !clickedCard.pending_save ? previousLocalCovers : before.gallery?.local_covers || [];
+    const restoredIndex = fileIsGone ? -1 : knownCards.findIndex(matchesDeleted);
+    const restoredCard = knownCards[restoredIndex] || null;
+    if (ownsModal() && restoredCard) {
+      const localCovers = (state.coverLookup.modal.localCovers || []).filter((item) => !matchesDeleted(item));
+      localCovers.splice(restoredIndex, 0, restoredCard);
+      state.coverLookup.modal.localCovers = localCovers;
       if (keepsSelection()) {
         state.coverLookup.modal.pendingLocalRef = previousPendingLocalPath;
         state.coverLookup.modal.activeLocalSelectionRef = previousActiveLocalSelectionPath;
@@ -6886,8 +6937,12 @@ async function deleteLocalCoverFromLookup(sourceRef) {
     }
     showLater(previousAlbum);
     if (ownsModal()) renderCoverLookupModal();
-    console.error('[AlbumHaven][CoverLookup] Failed to delete local cover.', error);
-    showToast(error.message || 'Failed to delete local cover art.', 'error', 2800);
+    if (!fileIsGone) {
+      console.error('[AlbumHaven][CoverLookup] Failed to delete local cover.', error);
+      showToast(error.message || 'Failed to delete local cover art.', 'error', 2800);
+      // No card is known for the file: the server says what the folder holds.
+      if (ownsModal() && !restoredCard) await refreshCoverLookupGallery(false);
+    }
   } finally {
     await finishCoverLookupMutation(mutation);
   }

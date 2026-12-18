@@ -515,6 +515,15 @@ test('FTC-GALLERY-STARTUP-005R warms the root and waits for the startup warmup b
   assert.ok(warm > 0 && ready > warm && ready < firstSearch);
 });
 
+test('FTC-TAGS-032P waits for the startup warmup before its first measured save', () => {
+  const source = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', 'e2e', 'syntheticLargeLibrary', 'editTagsApiConsecutivePerformance.spec.js'), 'utf8');
+  const warm = source.indexOf('await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);');
+  const ready = source.indexOf('await waitForStartupWarmupComplete(galleryActions.galleryPage);', warm);
+  const firstSave = source.indexOf('await split(1, originalTitle);', warm);
+  assert.ok(warm > 0 && ready > warm && ready < firstSave);
+});
+
 test('FTC-SEARCH-SCAN-001P waits for the startup warmup before its idle baseline search', () => {
   const source = require('node:fs').readFileSync(
     require('node:path').join(__dirname, '..', 'e2e', 'syntheticLargeLibrary', 'searchDuringScanPerformance.spec.js'), 'utf8');

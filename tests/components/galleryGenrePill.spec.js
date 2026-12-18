@@ -32,7 +32,7 @@ test('a real genre still shows its pill in the gallery header and on a card', as
     document.getElementById('host').innerHTML = buildGalleryBarHtml({
       contextKind: 'single-artist', artist: 'Avlen', albumCount: 16,
       artist_musicbrainz: { country: 'Brazil', genres: ['power metal'] },
-    }) + buildGalleryCardInfoHtml({ title: 'Amber Cry', artist: 'Avlen', year: '1993', trackCount: 10, genre: 'power metal' });
+    }) + buildGalleryCardInfoHtml({ title: 'Amber Cry', artist: 'Avlen', year: '1993', trackCount: 10, genres: ['power metal'] });
   });
   const pills = page.locator('.ui-metadata-pill--genre');
   await expect(pills).toHaveCount(2);
@@ -46,7 +46,7 @@ test('a card\'s genre pill sits on its bottom line and leaves artist and year wh
   await loadGalleryComponents(page);
   await page.evaluate(() => {
     const card = (genre) => `<section class="album-card" data-gallery-display="cards" style="width:252px">${buildGalleryCardInfoHtml({
-      title: 'Lanterns Over the Northern Gate', artist: '7 Shades of Ember', year: '2002', trackCount: 11, lengthDisplay: '36m 57s', genre })}</section>`;
+      title: 'Lanterns Over the Northern Gate', artist: '7 Shades of Ember', year: '2002', trackCount: 11, lengthDisplay: '36m 57s', genres: genre ? [genre] : [] })}</section>`;
     document.getElementById('host').innerHTML = card('heavy metal') + card('');
   });
   const [withGenre, without] = [page.locator('section.album-card').nth(0), page.locator('section.album-card').nth(1)];

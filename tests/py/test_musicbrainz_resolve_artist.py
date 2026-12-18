@@ -113,16 +113,16 @@ def test_release_group_browse_is_bounded_and_stops_once_local_titles_are_found()
 
 def test_request_volume_per_artist_is_bounded_for_backfill_assessment():
     # One search page, one release-group page per name-matching candidate, the
-    # agreeing album's release and tracklist, then one lookup of the winner:
-    # Axxis with two same-name candidates costs 6.
+    # agreeing album's releases with their tracks, then one lookup of the winner:
+    # Axxis with two same-name candidates costs 5.
     client, calls = _client({GERMAN: ["Kingdom of the Night"], TRANCE: ["Dancefloor Mix"]})
 
     resolve_artist(_context("Kingdom of the Night"), client=client)
 
-    assert len(calls) == 6
+    assert len(calls) == 5
     assert sum("/artist/?" in url for url in calls) == 1
     assert sum("/release-group" in url for url in calls) == 2
-    assert sum("/release?" in url or "/release/" in url for url in calls) == 2
+    assert sum("/release?" in url or "/release/" in url for url in calls) == 1
 
 
 def test_edition_suffixes_and_punctuation_do_not_hide_album_agreement():

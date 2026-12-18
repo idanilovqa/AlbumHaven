@@ -1,5 +1,5 @@
 -- depends on: 0413_flag_musicbrainz_credits_repeating_an_artist.sql
--- MusicBrainz Delivery 2, batch 5 (owner, 2026-12-15). No stored row is changed here.
+-- MusicBrainz Delivery 2. No stored row is changed here.
 --
 -- A suite's parts numbered bare in the tags ("Titania (1)", "Titania (2)": two or more tracks sharing a title,
 -- numbered from 1) are proposed as named parts, "Titania: Part 1", kind 'part_number', waiting for approval.
@@ -7,7 +7,7 @@
 --
 -- Each track takes the number and name (disc subtitle) of the release disc it pairs with; an album holding a
 -- multi-disc release's tracks on one level is renumbered per disc, kind 'disc_track_number', applied
--- automatically (owner, 2026-12-15). Every album decided to a multi-disc release, or to one disc, is marked.
+-- automatically. Every album decided to a multi-disc release, or to one disc, is marked.
 --
 -- A release whose tracklist is malformed is compared from the album's Discogs release instead; MBID Info says
 -- so with the decision signal 'musicbrainz_tracklist_malformed'. A change of a decision's signals now marks its
@@ -24,7 +24,7 @@ alter table library.local_album_musicbrainz_correction_rows
   add constraint local_album_musicbrainz_correction_rows_field_check check (field in (
     'album', 'album_artist', 'title', 'artist', 'disc_number', 'disc_total', 'track_number', 'year', 'disc_subtitle'));
 
--- A track-order move of one of the album's own tracks the edition lacks (owner, 2026-12-16): its order keeps it
+-- A track-order move of one of the album's own tracks the edition lacks: its order keeps it
 -- after the whole edition, and the Edits Queue shows it as an extra. Stored per row, so a deliberate gap in a
 -- partial album never reads as one. The matcher's proposal carries it to the compared row.
 alter table library.local_album_musicbrainz_proposals add column if not exists extra boolean not null default false;
@@ -63,7 +63,7 @@ join library.local_album_musicbrainz_releases decision
 join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
 where decision.disc_position is not null or jsonb_array_length(releases.media) > 1;
 
--- Credit links (owner, 2026-12-15): a card credited to several artists links each one to its gallery,
+-- Credit links: a card credited to several artists links each one to its gallery,
 -- found by its matched MusicBrainz artist, one keyed read per page of cards.
 create index if not exists local_artist_musicbrainz_matches_artist_idx
   on library.local_artist_musicbrainz_matches (library_id, artist_mbid)

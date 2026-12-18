@@ -38,7 +38,7 @@ test('AlertLabel change escapes both values', async ({ page }) => {
   expect(html).toContain('x &amp; y');
 });
 
-// Owner, 2026-12-14: "Elements should not overlap". A long new value wraps to at most two lines inside its
+// Elements never overlap: a long new value wraps to at most two lines inside its
 // cell, the full value in its tooltip, and never runs under the row's actions.
 for (const { name, width } of [{ name: 'desktop', width: 1280 }, { name: 'mobile', width: 390 }]) {
   test(`AlertLabel change: a long new value stays within two lines and clear of the actions (${name})`, async ({ page }) => {

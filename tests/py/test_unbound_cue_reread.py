@@ -31,8 +31,10 @@ class _Connection:
         if sql is unbound_cue_reread._IMAGE_ALBUM_SQL:
             album = self._albums.get(params["path"])
             return _Rows([] if album is None else [album])
-        assert sql is unbound_cue_reread._UNTIMED_IMAGES_SQL
-        return _Rows(self._untimed)
+        if sql is unbound_cue_reread._UNTIMED_IMAGES_SQL:
+            return _Rows(self._untimed)
+        assert sql in (unbound_cue_reread._DOUBLED_IMAGES_SQL, unbound_cue_reread._SHORT_PREGAP_IMAGES_SQL)
+        return _Rows([])
 
 
 def _renamed(root: Path, folder: str) -> dict[str, object]:

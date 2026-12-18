@@ -1,4 +1,4 @@
-"""The persisted Problematic Files index holds the owner's MusicBrainz album labels (migration 0393, real Postgres).
+"""The persisted Problematic Files index holds the library owner's MusicBrainz album labels (migration 0393, real Postgres).
 
 "MusicBrainz has no info", "MBID: Extra local tracks" and "Data Correction Needed" used to be laid over every page
 by three more statements, one of them reading every flagged album in the library. The index now stores them in

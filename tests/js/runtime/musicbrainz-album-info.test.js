@@ -56,6 +56,8 @@ function menu() {
   return { hidden: false, dataset: { albumKey: 'k1' }, inserted, insertAdjacentHTML: (_where, html) => inserted.push(html) };
 }
 
+// MusicBrainz Info verifies with its own client, so it is offered while lookups cannot be queued (enrichment off)
+// and the Search items, which queue one, are not.
 test('the album menu offers MusicBrainz Info after the Search items, worded by whether the album has an ID', async () => {
   const target = (extra) => ({ 'GET /api/musicbrainz/lookups/target?album_key=k1': { status: 200, body: { target: {
     album_key: 'k1', artist_has_mbid: true, album_has_mbid: false, identity_editable: true, ...extra } } } });
@@ -66,6 +68,7 @@ test('the album menu offers MusicBrainz Info after the Search items, worded by w
     const shown = menu();
     await context.appendAlbumMenuMusicBrainzSearchItems(shown, 'k1');
     const html = shown.inserted.join('');
+    assert.doesNotMatch(html, /musicbrainz-search/, 'no Search items while lookups cannot be queued');
     if (expected) {
       assert.match(html, new RegExp(`data-album-card-action="musicbrainz-album-info">${expected}<`));
       assert.ok(html.indexOf('musicbrainz-album-info') > html.lastIndexOf('musicbrainz-search'), 'after the Search items');

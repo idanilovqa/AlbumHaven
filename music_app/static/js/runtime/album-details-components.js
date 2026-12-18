@@ -21,7 +21,7 @@ function albumDisplayArtist(album) {
   return album?.display_artist || album?.musicbrainz_artist?.group_label || albumIdentityArtist(album);
 }
 
-// The shown artist's credit, each credited artist with its library gallery (owner, 2026-12-15): the server
+// The shown artist's credit, each credited artist with its library gallery: the server
 // sends it only while the shown artist is the release's credit.
 function albumDetailsArtistCredit(album) {
   return album?.artist_credit_links || null;
@@ -60,7 +60,28 @@ function albumOwnDuplicateSourceIndex(album, duplicateSources) {
 // small folder icon that opens its folder and the Problematic Files "!" that opens its entry there. Three sibling
 // buttons, so neither icon switches the tab. Folders open only from a browser on the computer running Album Haven;
 // elsewhere the icon stays, disabled, so every copy still names its folder.
+// Each copy's rating is the album rating its files carry (its first rated file), or null when unrated; it matches
+// duplicate_copy_ratings in library_browse_postgres.py, which flags "Different ratings" in Problematic Files.
+function duplicateCopyRatings(duplicateSources) {
+  return (Array.isArray(duplicateSources) ? duplicateSources : []).map((source) => (
+    (Array.isArray(source?.tracks) ? source.tracks : [])
+      .map((track) => Number(track?.album_rating))
+      .find((rating) => Number.isInteger(rating) && rating >= 1 && rating <= 10) ?? null
+  ));
+}
+
+// The duplicates alert, and beside it a second one when the copies carry different ratings.
+function buildDuplicateCopyAlertsHtml(duplicateSources) {
+  const ratings = new Set(duplicateCopyRatings(duplicateSources).filter((rating) => rating !== null));
+  return buildOnPageAlertHtml({
+    severity: 'warning', title: 'Duplicate album files', message: 'Album seems to have duplicate files:',
+  }) + (ratings.size > 1 ? buildOnPageAlertHtml({
+    severity: 'warning', title: 'Different ratings', message: 'Duplicate copies have different ratings',
+  }) : '');
+}
+
 function buildDuplicateCopyTabsHtml(duplicateSources, { activeIndex = 0, albumKey = '', canOpenFolders = true } = {}) {
+  const ratings = duplicateCopyRatings(duplicateSources);
   return duplicateSources.map((source, index) => {
     const copyName = `Copy ${index + 1}`;
     const folder = String(source.folder_path || source.folder_name || `Location ${index + 1}`);
@@ -86,7 +107,7 @@ function buildDuplicateCopyTabsHtml(duplicateSources, { activeIndex = 0, albumKe
       ariaLabel: `Open ${copyName} in Problematic Files`,
       compact: true,
     });
-    const label = `${copyName}${source.copy_format ? ` · ${source.copy_format}` : ''}`;
+    const label = `${copyName}${source.copy_format ? ` · ${source.copy_format}` : ''}${ratings[index] !== null ? ` · ${ratings[index]}/10` : ''}`;
     return `<span class="track-modal-duplicate-copy${activeClass}"><button class="track-modal-duplicate-tab${activeClass}" type="button" data-track-duplicate-source-index="${index}" title="${escapeHtml(folder)}">${escapeHtml(label)}</button>${folderHtml}${problemHtml}</span>`;
   }).join('');
 }
@@ -589,7 +610,7 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     const title = escapeHtml(config.title || '');
     const subtitle = escapeHtml(config.subtitle || '');
     const eyebrowText = String(config.eyebrow || '');
-    // The phone identity's artist is its credit, each credited artist a link (owner, 2026-12-15).
+    // The phone identity's artist is its credit, each credited artist a link.
     const eyebrow = config.artistCredit && config.artist && eyebrowText.startsWith(config.artist)
       ? `${buildArtistCreditHtml(config.artist, config.artistCredit)}${escapeHtml(eyebrowText.slice(config.artist.length))}`
       : escapeHtml(eyebrowText);
@@ -618,9 +639,8 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     return `<span class="album-details-header__tag${missingClass}">${escapeHtml(label)}</span>`;
   });
   const sourceMarkersHtml = String(config.sourceMarkersHtml || '');
-  // The album's genre (the gallery card's value) beside its type, in the gold tone every genre pill has.
-  const genre = String(config.genre || '').trim();
-  const genreHtml = genre ? `<span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">${escapeHtml(genre)}</span>` : '';
+  // The album's genres (the gallery card's values) beside its type on one line: at most four, then "…".
+  const genreHtml = buildMetadataPillListHtml(config.genres, { side: 'below', className: 'album-details-header__genres' });
   const tagHtml = sourceMarkersHtml + tagParts.join('');
   const compactIdentity = [artist, album, year].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
   const stackedPrimary = [artist, album].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
@@ -810,13 +830,13 @@ function buildMissingAlbumDetailsHtml(config = {}) {
 // The MusicBrainz series the album is part of: a Series line for real series and a Featured
 // In line for the lists, awards and collections that name the album.
 // Each shows only when it has an entry; every name is a link to that series' gallery.
-// Web: "Series: <name>", each series its own line right of the label, never comma-separated (X5).
-// Phone (approved 4A): the label above its names.
+// Web and phone: the label on its own line, each series under it, indented, never comma-separated (X5, 4A).
+// Each name is the shared text link: plain text, underlined only on hover.
 function buildAlbumDetailsSeriesHtml(album, { inline = false } = {}) {
   const series = Array.isArray(album?.musicbrainz_series) ? album.musicbrainz_series.filter((item) => item?.mbid) : [];
   return [['series', 'Series'], ['featured_in', 'Featured In']].map(([kind, label]) => {
     const links = series.filter((item) => (item.kind === 'featured_in' ? 'featured_in' : 'series') === kind)
-      .map((item) => `<button type="button" class="album-open-trigger album-title-button album-details-series__link" title="Show all albums in this series" data-open-series="${escapeHtml(item.mbid)}">${escapeHtml(item.name || '')}</button>`);
+      .map((item) => `<button type="button" class="ui-text-link album-details-series__link" title="Show all albums in this series" data-open-series="${escapeHtml(item.mbid)}">${escapeHtml(item.name || '')}</button>`);
     if (!links.length) return '';
     return inline
       ? `<div class="album-details-series album-details-series--inline" data-album-details-series="${kind}"><span class="album-details-series__label">${label}:</span> <span class="album-details-series__names">${links.join('')}</span></div>`
@@ -831,6 +851,23 @@ function syncAlbumDetailsSeries(album, { cover, list, mobile } = {}) {
   if (!html) return;
   if (mobile) list?.insertAdjacentHTML('afterend', html);
   else cover?.insertAdjacentHTML('beforeend', html);
+}
+
+// Phone: the album's genres under the cover (at most four, then "…"); the page header carries none.
+function buildAlbumDetailsGenresHtml(album) {
+  const list = buildMetadataPillListHtml(album?.musicbrainz_genres, { side: 'below' });
+  return list ? `<div class="album-details-genres" data-album-details-genres>${list}</div>` : '';
+}
+
+// A re-render with the same genres keeps the block, so a "…" list the user opened stays open.
+function syncAlbumDetailsGenres(album, { cover, mobile } = {}) {
+  const html = mobile ? buildAlbumDetailsGenresHtml(album) : '';
+  const blocks = [...document.querySelectorAll('#track-modal [data-album-details-genres]')];
+  const values = (block) => block.querySelector('[data-metadata-pill-list]')?.dataset.metadataPillValues;
+  const kept = blocks.find((block) => html && block.parentElement === cover
+    && values(block) === JSON.stringify((album?.musicbrainz_genres || []).map((value) => String(value ?? '').trim()).filter(Boolean)));
+  blocks.filter((block) => block !== kept).forEach((block) => block.remove());
+  if (html && !kept) cover?.insertAdjacentHTML('beforeend', html);
 }
 
 // A Re-scan that found the album says so where the missing alert stood.
@@ -944,6 +981,8 @@ function syncMobileAlbumComposition(album) {
   // Here rather than at render time: album details render before the phone page is presented,
   // and this also runs after presentation and on every breakpoint change (approved 1B / 4A).
   syncAlbumDetailsSeries(album, { cover, list: document.getElementById('track-modal-list'), mobile });
+  syncAlbumDetailsGenres(album, { cover, mobile });
+  if (typeof fitMetadataPillLists === 'function') fitMetadataPillLists(overlay);
   if (mobile) {
     const descriptor = mobilePageState.pages.find(page => page.kind === 'album');
     if (descriptor) Object.assign(descriptor, mobilePageDescriptor('album', album));

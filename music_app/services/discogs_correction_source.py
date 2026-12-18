@@ -1,4 +1,4 @@
-"""A Discogs release as the Edits Queue comparer reads a release (owner, 2026-12-14).
+"""A Discogs release as the Edits Queue comparer reads a release.
 
 An album MusicBrainz has no release for, matched to a Discogs release, is compared on the same
 path as a MusicBrainz one (``compare_album``): the same kinds, approval modes and guards, with
@@ -11,6 +11,7 @@ from collections.abc import Mapping
 
 from music_app.services.discogs_metadata import artist_name
 from music_app.services.musicbrainz_correction_kinds import credited_album_artist
+from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
 
 SOURCE = "discogs"
 
@@ -50,3 +51,19 @@ def discogs_remote(release: Mapping[str, object]) -> dict[str, object]:
         "release_credit_parts": credit,
         "media": [{"position": disc, "tracks": tracks} for disc, tracks in sorted(media.items())],
     }
+
+
+def discogs_pairing(tracks: list[Mapping[str, object]], media: list[Mapping[str, object]]) -> dict[str, object] | None:
+    """A Discogs release stores no track pairing. Listing exactly the album's tracks at their places, each
+    keeping its title or its length there, it pairs by position, as a MusicBrainz release in exact order
+    does; else None, and tracks pair only where their titles agree."""
+    remote = {(int(medium.get("position") or 1), int(track.get("position") or 0)): track
+              for medium in media for track in medium.get("tracks") or []}
+    places = {(int(track.get("disc_number") or 1), int(track.get("track_number") or 0)): track for track in tracks}
+    if not places or places.keys() != remote.keys():
+        return None
+    for place, local in places.items():
+        if not (same_track_title(local.get("title"), remote[place].get("title"))
+                or track_length_agrees(dict(local), dict(remote[place]))):
+            return None
+    return {"match_quality": "order_exact", "pairing": {}}

@@ -16,7 +16,7 @@ const KEYBOARD = 330;
 
 const loadLogin = async (page, viewport) => {
   await page.setViewportSize(viewport);
-  await page.route('http://login.test/**', route => (route.request().url().endsWith('.png')
+  await page.route('http://login.test/**', route => (new URL(route.request().url()).pathname.endsWith('.png')
     ? route.fulfill({ path: path.join(root, 'music_app/static/images/album-haven-cloud-vinyl.png') })
     : route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><head></head><body>${loginMarkup}</body></html>` })));
   await page.goto('http://login.test/login');

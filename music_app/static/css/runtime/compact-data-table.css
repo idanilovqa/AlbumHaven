@@ -190,3 +190,56 @@
     border: 0;
   }
 }
+
+/* A single-selection choice: the radio stays native for keyboard and form state and is drawn as the
+   blue selection check the cover picker uses; an unchosen row shows the empty ring. */
+.compact-data-table-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  width: 100%;
+  cursor: pointer;
+}
+
+.compact-data-table-choice__input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.compact-data-table-check {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1.5px solid color-mix(in srgb, currentColor 45%, transparent);
+  color: transparent;
+  font-size: 0.74rem;
+}
+
+.compact-data-table-choice__input:checked + .compact-data-table-check {
+  border-color: transparent;
+  background: rgba(37, 99, 235, 0.92);
+  color: white;
+}
+
+.compact-data-table-choice__input:focus-visible + .compact-data-table-check {
+  outline: 2px solid var(--accent, #4199c3);
+  outline-offset: 2px;
+}
+
+.compact-data-table-choice__label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

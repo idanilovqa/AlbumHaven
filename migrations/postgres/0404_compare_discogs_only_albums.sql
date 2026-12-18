@@ -1,5 +1,5 @@
 -- depends on: 0400_store_discogs_credits_and_lookup_reasons.sql
--- MusicBrainz Delivery 2 (owner, 2026-12-14): an album MusicBrainz has no release for, matched to a
+-- MusicBrainz Delivery 2: an album MusicBrainz has no release for, matched to a
 -- Discogs release (the artist fallback's local_album_discogs_releases, or a per-album lookup's found
 -- release), proposes tag fixes from that release on the Edits Queue's own path, labelled Discogs.
 -- MusicBrainz wins wherever it has a release or release group for the album. Additive: two columns,

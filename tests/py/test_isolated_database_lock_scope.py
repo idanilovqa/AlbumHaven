@@ -73,6 +73,28 @@ def test_shared_lock_accepts_existing_scan_database_without_changing_runtime_all
     assert not isolatedPostgres._is_owned_isolated_database_name("album_haven_scan_e2e")
 
 
+def test_owner_record_appears_only_once_complete(tmp_path, monkeypatch):
+    # A reader polling for owner.json (another job, the reaper, a test) must never read it half written.
+    monkeypatch.setattr(isolatedPostgres.tempfile, "gettempdir", lambda: str(tmp_path))
+    lock = isolatedPostgres.IsolatedDatabaseOwnershipLock(database_url=_url("album_haven_ci_partial"))
+    seen_while_writing = []
+    real_dump = isolatedPostgres.json.dump
+
+    def observing_dump(value, handle, **kwargs):
+        seen_while_writing.append(lock.owner_path.exists())
+        real_dump(value, handle, **kwargs)
+
+    monkeypatch.setattr(isolatedPostgres.json, "dump", observing_dump)
+    lock.acquire()
+    try:
+        assert seen_while_writing == [False]
+        assert json.loads(lock.owner_path.read_text(encoding="utf-8"))["token"] == lock.owner_token
+        assert sorted(path.name for path in lock.lock_path.iterdir()) == ["owner.json"]
+    finally:
+        lock.release()
+    assert not lock.lock_path.exists()
+
+
 def test_lock_only_cleanup_reaps_terminated_owned_child_without_database_reset(tmp_path, monkeypatch):
     from tests.e2e.support import isolatedLibraryApp
     database_url = _url("album_haven_ci_terminated")

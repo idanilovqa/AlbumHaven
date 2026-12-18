@@ -129,6 +129,16 @@ _USER_STATE = {
         select %(library_id)s, %(album_key)s, mbid,
                '[{"field": "album", "current": "Silent Running", "proposed": "Silent Runnings"}]', now()
         from release""",
+    "musicbrainz_tag_exception": """with release as (
+          insert into integration.musicbrainz_releases (mbid, title, refreshed_at)
+          values ('7b0d4c2e-0000-4000-8000-00000000c0df', 'Silent Running', now()) returning mbid)
+        insert into library.local_album_tag_exceptions (library_id, album_key, field, user_value,
+          musicbrainz_value, release_mbid, created_at, origin)
+        select %(library_id)s, %(album_key)s, 'album', 'Silent Running', 'Silent Runnings', mbid, now(),
+               'confirmed_edit'
+        from release""",
+    "musicbrainz_release_unlink": """insert into library.local_album_release_unlinks (
+        library_id, album_key, unlinked_at) values (%(library_id)s, %(album_key)s, now())""",
 }
 
 

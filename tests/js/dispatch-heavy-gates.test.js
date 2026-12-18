@@ -1,11 +1,12 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
 const {
-  MAX_ACTIVE_HEAVY_RUNS, GATES, RUNS_ENDPOINT, buildSelection, runName, main,
+  MAX_ACTIVE_HEAVY_RUNS, GATES, MAX_REPEAT, RUNS_ENDPOINT, buildSelection, runName, workflowInputs, main,
 } = require('../../scripts/ci/dispatch-heavy-gates.cjs');
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
@@ -44,6 +45,8 @@ test('every gate, case and target for one commit goes into one ordered, deduplic
     gates: ['search', 'edit-tags', 'focused'],
     cases: ['FTC-ART-002', 'FTC-TAGS-015'],
     targets: ['search-browse'],
+    repeat: 1,
+    installed: '',
   });
   assert.equal(runName(selection),
     `Heavy gates ["search","edit-tags","focused"] on ${SHA} cases FTC-ART-002,FTC-TAGS-015 targets search-browse`);
@@ -55,6 +58,11 @@ test('a selection the workflow would reject is refused before any API call', () 
     ['--ref', 'main', '--gates', 'focused'],
     ['--ref', 'main'],
     ['--gates', 'search'],
+    ['--ref', 'main', '--gates', 'search', '--repeat', '3'],
+    ['--ref', 'main', '--cases', 'FTC-TAGS-015', '--repeat', '0'],
+    ['--ref', 'main', '--cases', 'FTC-TAGS-015', '--repeat', String(MAX_REPEAT + 1)],
+    ['--ref', 'main', '--cases', 'FTC-TAGS-015', '--repeat', 'two'],
+    ['--ref', 'main', '--cases', 'FTC-TAGS-015', '--installed', 'android/stable/13'],
   ]) {
     const { gh, calls } = fakeGh([]);
     assert.throws(() => main(argv, { gh, resolveCommit: () => SHA, log: () => {} }));
@@ -108,20 +116,39 @@ test('a dry run reads the run list but never dispatches', () => {
   assert.match(output, /Dry run/);
 });
 
+test('a diagnosis repeat is one run of one selection, named with its count and installed build', () => {
+  const selection = buildSelection({ ref: SHA, gates: ['android-update'], cases: ['FTC-TAGS-015'], repeat: 5, installed: 'f'.repeat(40) });
+  assert.deepEqual(selection.gates, ['focused', 'android-update']);
+  assert.equal(runName(selection),
+    `Heavy gates ["focused","android-update"] on ${SHA} cases FTC-TAGS-015 repeat 5 installed ${'f'.repeat(40)}`);
+  assert.deepEqual(workflowInputs(selection), {
+    ref: SHA, gates: '["focused","android-update"]', cases: 'FTC-TAGS-015', targets: '', repeat: '5', installed: 'f'.repeat(40),
+  });
+  // Unset, they are not sent, so a workflow ref from before these inputs still takes the dispatch.
+  assert.deepEqual(Object.keys(workflowInputs(buildSelection({ ref: SHA, gates: ['search'] }))), ['ref', 'gates', 'cases', 'targets']);
+  const { calls } = run(['--ref', SHA, '--gates', 'android-update', '--repeat', '3', '--installed', 'android/stable/13']);
+  assert.ok(calls[1].includes('inputs[repeat]=3'));
+  assert.ok(calls[1].includes(`inputs[installed]=${SHA}`), 'the installed ref is pinned to its commit');
+});
+
 test('the workflow names each run exactly as the helper does, so duplicates are found', () => {
-  assert.match(workflow, /^run-name: "Heavy gates \$\{\{ inputs\.gates \}\} on \$\{\{ inputs\.ref \}\}\$\{\{ inputs\.cases != '' && format\(' cases \{0\}', inputs\.cases\) \|\| '' \}\}\$\{\{ inputs\.targets != '' && format\(' targets \{0\}', inputs\.targets\) \|\| '' \}\}"$/m);
+  const expression = (input, label, unset = "''") => `\\$\\{\\{ inputs\\.${input} != ${unset} && format\\(' ${label} \\{0\\}', inputs\\.${input}\\) \\|\\| '' \\}\\}`;
+  assert.match(workflow, new RegExp('^run-name: "Heavy gates \\$\\{\\{ inputs\\.gates \\}\\} on \\$\\{\\{ inputs\\.ref \\}\\}'
+    + expression('cases', 'cases') + expression('targets', 'targets') + expression('repeat', 'repeat', "'1'")
+    + expression('installed', 'installed') + '"$', 'm'));
+  assert.match(workflow, /repeat:\n {8}description: [^\n]+\n {8}required: false\n {8}default: "1"/);
 });
 
 test('the gate job validates the selection first and no plan job takes a runner slot', () => {
   assert.doesNotMatch(workflow, /^ {2}plan:/m);
   assert.match(workflow, /gate: \$\{\{ fromJSON\(inputs\.gates\) \}\}/);
   const steps = workflow.slice(workflow.indexOf('    steps:\n'));
-  assert.ok(steps.startsWith('    steps:\n      # Every leg checks the whole selection'), 'validation is the first step');
-  assert.match(steps, /^ {6}- name: Validate gate selection/m);
+  assert.ok(steps.startsWith('    steps:\n      # Every job checks the whole selection'), 'validation is the first step');
+  assert.match(steps, /^ {6}- &validate-selection\n {8}name: Validate gate selection/m);
 });
 
 function validationScript() {
-  const start = workflow.indexOf('      - name: Validate gate selection\n');
+  const start = workflow.indexOf('        name: Validate gate selection\n');
   const body = workflow.slice(start).split("node -e '\n")[1].split("\n          '\n")[0];
   return body.split('\n').map((line) => line.slice(12)).join('\n');
 }
@@ -129,8 +156,8 @@ function validationScript() {
 test('the workflow validator accepts what the helper dispatches and rejects the rest', () => {
   const script = validationScript();
   assert.match(script, new RegExp(`const allowed = ${JSON.stringify(GATES).replace(/[[\]]/g, '\\$&').replace(/,/g, ', ')};`));
-  const validate = (gates, cases = '', targets = '') => spawnSync(process.execPath, ['-e', script], {
-    env: { ...process.env, GATES: gates, CASES: cases, TARGETS: targets }, encoding: 'utf8',
+  const validate = (gates, cases = '', targets = '', repeat = '1', installed = '') => spawnSync(process.execPath, ['-e', script], {
+    env: { ...process.env, GATES: gates, CASES: cases, TARGETS: targets, REPEAT: repeat, INSTALLED: installed }, encoding: 'utf8',
   }).status;
   assert.equal(validate('["search","edit-tags"]'), 0);
   assert.equal(validate('["focused"]', 'FTC-TAGS-015'), 0);
@@ -141,4 +168,97 @@ test('the workflow validator accepts what the helper dispatches and rejects the 
   assert.notEqual(validate('["search","search"]'), 0);
   assert.notEqual(validate('["focused"]'), 0);
   assert.notEqual(validate('["search"]', 'FTC-TAGS-015'), 0);
+  assert.equal(validate('["focused"]', 'FTC-TAGS-015', '', '5'), 0);
+  assert.equal(validate('["android-update"]', '', '', String(MAX_REPEAT), 'abc'), 0);
+  assert.notEqual(validate('["search"]', '', '', '2'), 0, 'only focused and android-update repeat');
+  assert.notEqual(validate('["focused"]', 'FTC-TAGS-015', '', '0'), 0);
+  assert.notEqual(validate('["focused"]', 'FTC-TAGS-015', '', String(MAX_REPEAT + 1)), 0);
+  assert.notEqual(validate('["search"]', '', '', '1', 'abc'), 0, 'installed goes with android-update');
+});
+
+test('android-update runs in its own emulator job, validated first, and starts no Windows job alone', () => {
+  assert.match(workflow, /^ {4}if: \$\{\{ inputs\.gates != '\["android-update"\]' \}\}\n {4}runs-on: windows-2025/m);
+  assert.match(workflow, /exclude:\n {10}- gate: android-update/);
+  const job = workflow.slice(workflow.indexOf('\n  android-update:\n'));
+  assert.match(job, /if: \$\{\{ contains\(fromJSON\(inputs\.gates\), 'android-update'\) \}\}/);
+  assert.ok(job.includes('    steps:\n      - *validate-selection\n'), 'the shared validator is its first step');
+  assert.ok(workflow.includes('      - &validate-selection\n        name: Validate gate selection'));
+  assert.match(job, /python3 \.\.\/\.\.\/scripts\/ci\/android-update-e2e\.py/);
+});
+
+function stepScript(name, indent = 10) {
+  const start = workflow.indexOf(`      - name: ${name}\n`);
+  assert.notEqual(start, -1, name);
+  const body = workflow.slice(start).split('run: |\n')[1].split(/\n(?! {10}| *$)/)[0];
+  return body.split('\n').map((line) => line.slice(indent)).join('\n');
+}
+
+function powershell() {
+  for (const candidate of ['pwsh', 'powershell']) {
+    if (spawnSync(candidate, ['-NoProfile', '-Command', 'exit 0']).status === 0) return candidate;
+  }
+  return null;
+}
+
+test('a focused repeat runs every repetition, keeps each result apart and fails on any failed one', {
+  skip: (process.platform !== 'win32' || !powershell()) && 'the gate job runs PowerShell on Windows',
+}, (t) => {
+  const shell = powershell();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'focused-repeat-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'scripts'));
+  // A stand-in gate runner: repetition 2 of 3 fails, and each leaves its own result file.
+  fs.writeFileSync(path.join(root, 'scripts', 'run-regression-gate.ps1'), [
+    'param($Gate, $Cases, $Targets, $PostgresMajor)',
+    '$count = 1 + [int](Get-Content -LiteralPath count.txt -ErrorAction SilentlyContinue)',
+    'Set-Content -LiteralPath count.txt -Value $count',
+    'New-Item -ItemType Directory -Force -Path test-results/regression-gates | Out-Null',
+    'Set-Content -LiteralPath "test-results/regression-gates/run.txt" -Value "$Gate $Cases|$Targets $count"',
+    'if ($count -eq 2) { exit 1 }',
+    'exit 0',
+  ].join('\n'));
+  const script = stepScript('Run ${{ matrix.gate }} gate')
+    .replaceAll('${{ matrix.gate }}', 'focused')
+    .replace('pwsh -NoProfile', `${shell} -NoProfile`);
+  const summary = path.join(root, 'summary.md');
+  const result = spawnSync(shell, ['-NoProfile', '-Command', script], {
+    cwd: root, encoding: 'utf8',
+    env: { ...process.env, REPEAT: '3', FOCUSED_CASES: 'FTC-TAGS-015', FOCUSED_TARGETS: '', GITHUB_STEP_SUMMARY: summary, pythonLocation: root },
+  });
+  assert.notEqual(result.status, 0, 'one failed repetition fails the job');
+  assert.equal(fs.readFileSync(path.join(root, 'count.txt'), 'utf8').trim(), '3', 'every repetition still runs');
+  for (const repetition of [1, 2, 3]) {
+    assert.equal(fs.readFileSync(path.join(root, 'test-results', 'repetitions', String(repetition), 'regression-gates', 'run.txt'), 'utf8').trim(),
+      `focused FTC-TAGS-015| ${repetition}`);
+  }
+  const report = fs.readFileSync(summary, 'utf8');
+  assert.match(report, /\| 1 \| passed \|/);
+  assert.match(report, /\| 2 \| failed \(exit 1\) \|/);
+  assert.match(report, /\| 3 \| passed \|/);
+  assert.match(result.stdout + result.stderr, /focused repetitions failed: 2 of 3/);
+});
+
+test('the android-update report fails on a failed or missing repetition and lists each one', (t) => {
+  const bash = spawnSync('bash', ['-c', 'command -v awk']).status === 0 ? 'bash' : null;
+  if (!bash) return t.skip('needs bash and awk');
+  const script = stepScript('Report each repetition');
+  const report = (lines) => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'android-repeat-'));
+    t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(temp, 'update-e2e'));
+    fs.writeFileSync(path.join(temp, 'update-e2e', 'repetitions.txt'), lines.map((line) => `${line}\n`).join(''));
+    const summary = path.join(temp, 'summary.md');
+    const toBash = (file) => file.replace(/\\/g, '/');
+    const status = spawnSync(bash, ['-c', script], {
+      env: { ...process.env, REPEAT: '3', RUNNER_TEMP: toBash(temp), GITHUB_STEP_SUMMARY: toBash(summary) }, encoding: 'utf8',
+    }).status;
+    return { status, summary: fs.readFileSync(summary, 'utf8') };
+  };
+  assert.equal(report(['1 passed', '2 passed', '3 passed']).status, 0);
+  const failed = report(['1 passed', '2 failed', '3 passed']);
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.summary, /\| 1 \| passed \|\n\| 2 \| failed \|\n\| 3 \| passed \|/);
+  const missing = report(['1 passed', '2 passed']);
+  assert.notEqual(missing.status, 0, 'an emulator that ends mid-run fails the job');
+  assert.match(missing.summary, /\| 3 \| missing \|/);
 });

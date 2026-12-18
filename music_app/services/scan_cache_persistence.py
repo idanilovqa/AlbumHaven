@@ -33,7 +33,7 @@ from music_app.services.cover_mutation import (
     CoverMutationEffect, CoverMutationFinalizationError, CoverMutationCommitUncertainError,
     cover_source_keys, assert_ordered_sources_untouched, PreparedCoverTarget,
 )
-from music_app.services.cue_program import CueProgram
+from music_app.services.cue_program import CueProgram, index_one_frame
 from music_app.services.artist_family_postgres import (
     replace_artist_family_projection_in_transaction,
 )
@@ -229,7 +229,8 @@ def _cue_track_rows(program: CueProgram) -> list[dict[str, object]]:
                 _cue_identity_text(program.album_title),
                 _cue_identity_text(track.performer or program.performer),
                 _cue_identity_text(track.title),
-                track.end_frame - track.start_frame,
+                # From the sheet's INDEX 01, so track 1 keeps its identity when a short pregap folds into it.
+                track.end_frame - index_one_frame(track),
             )
             duplicate_ordinal = duplicate_counts.get(evidence, 0)
             duplicate_counts[evidence] = duplicate_ordinal + 1
@@ -385,6 +386,9 @@ class ScanCacheAdapter(Protocol):
     def assert_legacy_cover_mutation_allowed(
         self, *, track_paths: set[str], deleting_source_path: Path | None = None,
     ) -> dict[str, object]:
+        ...
+
+    def prepare_single_cover_save(self, *, track_paths: set[str]) -> None:
         ...
 
     def demote_single_ordered_cover_selection(self, *, track_paths: set[str]) -> bool:
@@ -692,6 +696,42 @@ class PostgresScanCacheAdapter:
             raise OrderedCoverSelectionConflict(conflict)
         return payload
 
+    def prepare_single_cover_save(self, *, track_paths: set[str]) -> None:
+        """A single-cover save's ordered-selection guard and demotion in one locked read of the album.
+
+        A saved selection of at most one cover gives way, as `demote_single_ordered_cover_selection` does; a
+        stack of two or three covers raises OrderedCoverSelectionConflict, and files naming no one album raise
+        ValueError, as `assert_legacy_cover_mutation_allowed` does. When another save changed the selection
+        first, the demotion matches nothing and the guard reads the album again.
+        """
+        paths = sorted({str(path or "").strip() for path in track_paths if str(path or "").strip()})
+        if not paths:
+            raise ValueError("Cover selection requires at least one track path.")
+        conflict = "Reload this album and use the full cover selection to change its artwork."
+        with self._connect_to_database() as connection:
+            row = _first_row(connection.execute(
+                _load_legacy_cover_mutation_scope_sql(lock=True), {"track_paths": paths},
+            ))
+            if row is None:
+                raise ValueError("Album cover selection could not be resolved.")
+            payload = _row_mapping(row)
+            metadata = payload.get("metadata")
+            if not isinstance(metadata, Mapping) or "selected_covers" not in metadata:
+                return
+            try:
+                selection = project_selected_cover_metadata(metadata)
+            except ValueError as exc:
+                raise OrderedCoverSelectionConflict(conflict) from exc
+            if len(selection["selected_covers"]) > 1:
+                raise OrderedCoverSelectionConflict(conflict)
+            updated = _first_row(connection.execute(_demote_single_ordered_cover_selection_sql(), {
+                "album_id": payload["album_id"],
+                "expected_revision": selection["selected_covers_revision"],
+            }))
+            connection.commit()
+        if updated is None:
+            self.assert_legacy_cover_mutation_allowed(track_paths=track_paths)
+
     def demote_single_ordered_cover_selection(self, *, track_paths: set[str]) -> bool:
         """Let a single-cover save replace a saved selection of at most one cover (owner, 2026-12-05).
 
@@ -964,16 +1004,29 @@ class PostgresScanCacheAdapter:
                 ]}),
             })
 
+        # One image, one track set: another active program that plays this program's media (the image's embedded
+        # sheet once its external sheet wins) is retired with its segments, in the same statement.
         retired_rows = connection.execute("""
             /* cue_retired_tracks */
-            with retired as (
+            with superseded as (
+              select distinct segment.program_id
+              from library.cue_track_segments segment
+              join library.cue_programs program on program.id = segment.program_id and program.is_active is true
+              where segment.media_source_id = any(%(media_source_ids)s::bigint[])
+                and segment.program_id not in (%(program_id)s, %(previous_program_id)s)
+            ), superseded_programs as (
+              update library.cue_programs set is_active = false, updated_at = now()
+              where id in (select program_id from superseded)
+            ), retired as (
               delete from library.cue_track_segments
-              where program_id = %(previous_program_id)s
-                and track_id <> all(%(active_track_ids)s::bigint[])
+              where (program_id = %(previous_program_id)s and track_id <> all(%(active_track_ids)s::bigint[]))
+                 or program_id in (select program_id from superseded)
               returning track_id
             ) select track_id from retired order by track_id;
         """, {
             "previous_program_id": previous.get("id") or program_id,
+            "program_id": program_id,
+            "media_source_ids": list(media_ids.values()),
             "active_track_ids": persisted_ids,
         }).fetchall()
         retired_ids = tuple(int(_row_mapping(row)["track_id"]) for row in retired_rows)
@@ -6201,7 +6254,9 @@ def _raw_tag_album_rating_from_file_entries(
     album: object,
     file_entries_by_path: dict[str, dict[str, object]],
 ) -> object:
+    # The first rating read, a Main Music Library copy's first, for duplicate copies.
     matched_file_entry = False
+    first_rating = None
     for track in getattr(album, "tracks", []) or []:
         track_path = str(getattr(track, "path", "") or "").strip()
         file_entry = file_entries_by_path.get(track_path)
@@ -6210,10 +6265,14 @@ def _raw_tag_album_rating_from_file_entries(
         matched_file_entry = True
         raw_rating = file_entry.get("album_rating")
         # 0 is how taggers write "not rated" (foobar2000 among them).
-        if raw_rating not in (None, 0, "0"):
+        if raw_rating in (None, 0, "0"):
+            continue
+        if file_entry.get("library_root_category") == "main_library":
             return raw_rating
+        if first_rating is None:
+            first_rating = raw_rating
     if matched_file_entry:
-        return None
+        return first_rating
     return _valid_tag_album_rating(getattr(album, "album_rating", None))
 
 

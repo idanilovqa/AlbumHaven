@@ -678,17 +678,17 @@ def test_each_album_reaches_the_matcher_with_its_root_relative_folders():
     api = enrichment_api()
     repository = Repository()
     repository.claims.append({"id": 19, "local_artist_id": 42, "attempt_count": 0})
-    repository.contexts[19] = {"local_artist_id": 42, "local_name": "Amarok", "manual_decision": False,
+    repository.contexts[19] = {"local_artist_id": 42, "local_name": "Varnok", "manual_decision": False,
                                "albums": [{"id": 1, "title": "Hope"}, {"id": 2, "title": "Live"}]}
     repository.load_album_folders = lambda *, job_id, worker_id: (
-        {1: ["3:Amarok PL/Hope"]} if (job_id, worker_id) == (19, "worker-a") else {})
+        {1: ["3:Varnok PL/Hope"]} if (job_id, worker_id) == (19, "worker-a") else {})
     resolver = Resolver({"classification": "not_found", "evidence_summary": "No MusicBrainz artist has this name."})
     processor = api.MusicBrainzArtistEnrichmentProcessor(
         repository=repository, client=object(), resolve_artist=resolver, now=lambda: NOW)
 
     processor.process_next(worker_id="worker-a")
 
-    assert [album["folders"] for album in resolver.calls[0][0]["albums"]] == [["3:Amarok PL/Hope"], []]
+    assert [album["folders"] for album in resolver.calls[0][0]["albums"]] == [["3:Varnok PL/Hope"], []]
 
 
 def _credit_found(number):

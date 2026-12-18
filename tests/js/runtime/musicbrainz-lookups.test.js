@@ -10,7 +10,7 @@ const ButtonComponent = require(path.join(repoRoot, 'music_app/static/js/button-
 const navigationItemTemplate = read('music_app/templates/components/navigation-tree-item.html');
 const MBID = '6f3c2a1e-1111-4222-8333-444455556b51';
 
-function loadContext({ allowed = true, responses = {} } = {}) {
+function loadContext({ allowed = true, responses = {}, queueAvailable = true } = {}) {
   const requests = [];
   const toasts = [];
   const renders = [];
@@ -59,15 +59,35 @@ function loadContext({ allowed = true, responses = {} } = {}) {
   const drawer = read('music_app/static/js/runtime/cover-lookup-modal-and-drawer.js').replace(/\r\n/g, '\n');
   const start = drawer.indexOf('const NOTIFICATION_CARD_TITLES');
   vm.runInContext(drawer.slice(start, drawer.indexOf('\n}\n', start) + 3), context);
+  // As the server's lookup list said (queue_available).
+  vm.runInContext(`musicBrainzLookups.queueAvailable = ${queueAvailable};`, context);
   return { context, requests, toasts, renders };
 }
+
+test('no menu offers a lookup until the server says one can run, nor while enrichment is not running', async () => {
+  const off = loadContext({ queueAvailable: false, responses: {
+    'GET /api/musicbrainz/lookups': { status: 200, body: { queued: [], batches: [], queue_available: false } } } });
+  assert.deepEqual([...off.context.buildAlbumMenuMusicBrainzItems()], []);
+  const shown = menu();
+  await off.context.appendAlbumMenuMusicBrainzSearchItems(shown, 'k1');
+  assert.deepEqual(shown.inserted, []);
+  // Only MusicBrainz Info, which needs no queue, asks for the album's target status.
+  assert.deepEqual(off.requests.map(([method, url]) => `${method} ${url}`), ['GET /api/musicbrainz/lookups/target?album_key=k1']);
+
+  await off.context.refreshMusicBrainzLookupNotifications({ force: true });
+  assert.equal(off.context.canRequestMusicBrainzLookups(), false);
+  const on = loadContext({ queueAvailable: false, responses: {
+    'GET /api/musicbrainz/lookups': { status: 200, body: { queued: [], batches: [], queue_available: true } } } });
+  await on.context.refreshMusicBrainzLookupNotifications({ force: true });
+  assert.equal(on.context.buildAlbumMenuMusicBrainzItems().length, 3);
+});
 
 function menu(albumKey = 'k1') {
   const inserted = [];
   return { hidden: false, dataset: { albumKey }, inserted, insertAdjacentHTML: (_where, html) => inserted.push(html) };
 }
 
-test('the album menu offers both queue lookups, in full MusicBrainz wording, only to the owner', () => {
+test('the album menu offers both queue lookups, in full MusicBrainz wording, only to the library owner', () => {
   const owner = loadContext().context.buildAlbumMenuMusicBrainzItems().join('');
   assert.match(owner, /class="account-menu-separator"/);
   assert.match(owner, />Queue MusicBrainz lookup for the artist</);
@@ -201,7 +221,7 @@ test('result rows are navigation-tree rows with the MBID or the Problematic File
   assert.doesNotMatch(missing, /data-open-musicbrainz-url/);
 });
 
-test('notifications load only for the owner and are throttled between status polls', async () => {
+test('notifications load only for the library owner and are throttled between status polls', async () => {
   const listed = { 'GET /api/musicbrainz/lookups': { status: 200, body: {
     queued: [], batches: [{ batch_id: 4, finished_at: null, total: 1 }] } } };
   const { context, requests, renders } = loadContext({ responses: listed });
@@ -283,5 +303,5 @@ test('the notification panel is headed Notifications whatever cards it holds; ea
   const drawer = read('music_app/static/js/runtime/cover-lookup-modal-and-drawer.js');
   assert.match(markup, /<h3 class="cover-lookup-drawer-title">Notifications<\/h3>/);
   assert.doesNotMatch(drawer, /cover-lookup-drawer-title/, 'nothing renames the panel by its cards');
-  assert.match(drawer, /const NOTIFICATION_CARD_TITLES = \{ cover: 'Cover lookups', musicbrainz: 'MusicBrainz lookup' \};/);
+  assert.match(drawer, /const NOTIFICATION_CARD_TITLES = \{\s*cover: 'Cover lookups', musicbrainz: 'MusicBrainz lookup', musicbrainz_write: 'Write to files',\s*matcher_tags: 'Matcher found inconsistent tags',\s*\};/);
 });

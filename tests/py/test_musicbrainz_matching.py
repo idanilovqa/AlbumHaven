@@ -271,17 +271,17 @@ def test_album_signals_compare_year_track_count_titles_and_durations():
     assert album_signals(local, {"first_release_date": "2015", "tracks": []}) == set()
 
 
-SUITE = [{"title": "Close to the Edge: I. The Solid Time of Change / II. Total Mass Retain / III. I Get Up, I Get Down"
-                    " / IV. Seasons of Man"},
-         {"title": "And You and I: I. Cord of Life / II. Eclipse / III. The Preacher, the Teacher / IV. Apocalypse"},
-         {"title": "Siberian Khatru"}]
+SUITE = [{"title": "Edge of the Shore: I. The Quiet Turn of Tide / II. Salt Remains / III. I Rise, I Fall"
+                    " / IV. Seasons of Rain"},
+         {"title": "Here and Now: I. Thread of Days / II. Eclipse / III. The Keeper, the Sleeper / IV. Aftermath"},
+         {"title": "Northern Caravan"}]
 
 
 @pytest.mark.parametrize(("titles", "agrees"), [
     # MusicBrainz names a suite's movements after its title; the tags name the suite.
-    (["Close To The Edge", "And You And I", "Siberian Khatru"], True),
+    (["Edge Of The Shore", "Here And Now", "Northern Caravan"], True),
     # Only the whole title before the movements agrees, never a part of it.
-    (["Close", "And You", "Siberian Khatru"], False),
+    (["Edge", "Here And", "Northern Caravan"], False),
 ])
 def test_a_suite_title_agrees_with_the_movements_musicbrainz_lists_after_it(titles, agrees):
     local = {"tracks": [{"title": title} for title in titles]}
@@ -492,7 +492,7 @@ def test_a_latin_canonical_name_romanizes_when_no_alias_does():
 def test_a_latin_sort_name_romanizes_last_and_reads_first_name_first():
     from music_app.services.musicbrainz_matching import romanized_name
     assert romanized_name("星門", _artist("星門", "Seimon")) == "Seimon"
-    assert romanized_name("平沢進", _artist("平沢進", "Hirasawa, Susumu")) == "Susumu Hirasawa"
+    assert romanized_name("早瀬健", _artist("早瀬健", "Hayase, Kenji")) == "Kenji Hayase"
 
 
 def test_search_hints_never_romanize():
@@ -513,8 +513,8 @@ def test_latin_and_cyrillic_names_get_no_romanized_name():
     assert romanized_name("ナイトメア Nightmare", _artist("ナイトメア", aliases=[{"name": "Nightmare", "locale": "en", "primary": True}])) is None
 
 
-_MILLENIUM_TITLES = ("Together As One", "Believe In Love", "Marianne", "Come Back", "Almost Made It To Heaven",
-                     "Hold On", "Gabriella", "Gonna Let You Go", "Invincible")
+_NINE_TITLES = ("Glass Harbor", "Paper Lanterns", "Wrenna", "Turn Around", "Nearly Reached The Shore",
+                     "Hold Fast", "Isadora", "Gonna Let It Fade", "Unbroken")
 
 
 def _year_rule_album(year, titles, lengths=None):
@@ -534,13 +534,13 @@ def _year_rule_evidence(local, remote):
 
 def test_a_wrong_tag_year_never_vetoes_a_full_tracklist_match():
     """A wrong tag year with every track matching is still a match."""
-    full = _year_rule_evidence(_year_rule_album(1998, _MILLENIUM_TITLES), _year_rule_release("1995", [title.lower() for title in _MILLENIUM_TITLES]))
+    full = _year_rule_evidence(_year_rule_album(1998, _NINE_TITLES), _year_rule_release("1995", [title.lower() for title in _NINE_TITLES]))
     assert "year" not in full["signals"] and {"track_list", "track_count"} <= full["signals"]
     assert full["level"] == "strong"
     # A release that agrees on the year, the count and the lengths but not the titles never
     # outranks the full tracklist.
     lengths = list(range(200, 209))
-    other = _year_rule_evidence(_year_rule_album(1998, _MILLENIUM_TITLES, lengths),
+    other = _year_rule_evidence(_year_rule_album(1998, _NINE_TITLES, lengths),
                       _year_rule_release("1998", [f"Other {index}" for index in range(9)], lengths))
     assert {"year", "track_count", "durations"} <= other["signals"] and "track_list" not in other["signals"]
     assert album_rank(full) > album_rank(other)
@@ -549,21 +549,21 @@ def test_a_wrong_tag_year_never_vetoes_a_full_tracklist_match():
 
 
 def test_a_different_year_with_a_partial_tracklist_stays_unmatched():
-    partial = _year_rule_evidence(_year_rule_album(1998, _MILLENIUM_TITLES),
-                        _year_rule_release("1995", [*_MILLENIUM_TITLES[:3], *(f"Other {index}" for index in range(9))]))
+    partial = _year_rule_evidence(_year_rule_album(1998, _NINE_TITLES),
+                        _year_rule_release("1995", [*_NINE_TITLES[:3], *(f"Other {index}" for index in range(9))]))
     assert partial["signals"] == {"tracks_differ"}
     assert partial["level"] is None
 
 
 def test_the_year_only_breaks_a_tie_between_editions_with_the_same_tracklist():
-    local = _year_rule_album(1998, _MILLENIUM_TITLES)
-    dated = _year_rule_evidence(local, _year_rule_release("1998", _MILLENIUM_TITLES))
-    other_edition = _year_rule_evidence(local, _year_rule_release("1995", _MILLENIUM_TITLES))
+    local = _year_rule_album(1998, _NINE_TITLES)
+    dated = _year_rule_evidence(local, _year_rule_release("1998", _NINE_TITLES))
+    other_edition = _year_rule_evidence(local, _year_rule_release("1995", _NINE_TITLES))
     assert album_rank(dated) > album_rank(other_edition)
     assign_albums([{"albums": [other_edition]}, {"albums": [dated]}])
     assert dated["assigned"] and not other_edition["assigned"]
     # Neither year agrees: the tracks decide nothing between them, as before.
-    first, second = (_year_rule_evidence(local, _year_rule_release(date, _MILLENIUM_TITLES)) for date in ("1995", "2004"))
+    first, second = (_year_rule_evidence(local, _year_rule_release(date, _NINE_TITLES)) for date in ("1995", "2004"))
     assign_albums([{"albums": [first]}, {"albums": [second]}])
     assert not first["assigned"] and not second["assigned"]
 

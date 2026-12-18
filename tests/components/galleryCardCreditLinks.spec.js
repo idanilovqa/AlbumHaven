@@ -3,7 +3,7 @@ const { test, expect } = require('@playwright/test');
 
 const repositoryRoot = path.join(__dirname, '..', '..');
 
-// Owner, 2026-12-15 (mock6): a card credited to several artists names each one in the library as a text link
+// A card credited to several artists names each one in the library as a text link
 // to its gallery on desktop, in the surrounding text's look; on phones the card's credit is plain text.
 const CREDIT = [{ name: 'Ada North', join: ' & ', artist: 'Ada North' }, { name: 'Ben Sol', join: '', artist: 'Ben Sol' }];
 

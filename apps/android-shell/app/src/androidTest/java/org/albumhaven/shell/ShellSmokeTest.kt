@@ -30,9 +30,16 @@ private const val HANDSHAKE_PAGE = """<!doctype html><title>Smoke</title>
 <script>
 document.title = window.AlbumHavenBridge ? 'bridge-present' : 'bridge-absent';
 if (window.AlbumHavenBridge) {
-  AlbumHavenBridge.onmessage = event => { window.reply = event.data; document.title = 'replied'; };
+  const handshakeId = '6f0e2a5c-4c1f-4a3e-9f17-2b8f4f1f7a10';
+  // Keep only the handshake's response: playback and update events may follow it.
+  AlbumHavenBridge.onmessage = event => {
+    const message = JSON.parse(event.data);
+    if (message.type !== 'response' || message.id !== handshakeId) return;
+    window.reply = event.data;
+    document.title = 'replied';
+  };
   AlbumHavenBridge.postMessage(JSON.stringify({
-    protocol: 1, id: '6f0e2a5c-4c1f-4a3e-9f17-2b8f4f1f7a10', type: 'command',
+    protocol: 1, id: handshakeId, type: 'command',
     name: 'bridge.handshake', payload: { protocolMin: PROTOCOL_MIN, protocolMax: PROTOCOL_MAX },
   }));
 }

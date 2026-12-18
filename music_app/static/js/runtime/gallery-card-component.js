@@ -88,6 +88,15 @@ function buildGalleryCardHtml(config = {}) {
 }
 
 let galleryCardMetadataMotion = null;
+// A cards-mode title cut at its two lines breaks inside words so both lines fill (D2 U2); a title that fits keeps
+// whole words. Measured with word wrapping for the dirty titles only: all writes, then all reads, then all writes.
+const CLAMPED_TITLE_SELECTOR = '.album-card[data-gallery-display="cards"] .album-title-button';
+function syncClampedTitles(titles) {
+  if (!titles.length) return;
+  titles.forEach((title) => title.classList.remove('gallery-card__title--clamped'));
+  const clamped = titles.map((title) => title.scrollHeight > title.clientHeight + 1);
+  titles.forEach((title, index) => title.classList.toggle('gallery-card__title--clamped', clamped[index]));
+}
 function syncGalleryCardMetadataMotion(root) {
   const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
   if (!mobile) { galleryCardMetadataMotion?.dispose(); galleryCardMetadataMotion = null; return; }
@@ -108,6 +117,7 @@ function syncGalleryCardMetadataMotion(root) {
         row.classList.toggle('is-card-text-overflowing', motion.overflowing);
         applyRunningLineMotion(row, motion);
       }
+      syncClampedTitles([...dirty].filter((row) => row.isConnected && row.matches(CLAMPED_TITLE_SELECTOR)));
       dirty.clear();
     };
     const schedule = () => { if (!disposed && !frame) frame = requestAnimationFrame(refresh); };

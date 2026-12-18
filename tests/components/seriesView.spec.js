@@ -19,10 +19,14 @@ async function loadAlbumDetailsComponents(page) {
 
 const ALBUM = { musicbrainz_series: [{ mbid: '520f6fcd-251d-46cd-83a9-0bc725d42333', name: 'Cendrel Projects' }] };
 
-test('1B: web album details show "Series: <name>" on one line under the cover; the name links to its gallery', async ({ page }) => {
+// The label on its own line, each series under it, indented, one per line, across the panel's
+// full width; a name plain like the text around it, with no hover fill, underlined only on hover.
+test('web album details show the Series label on its own line and the name under it, indented, under the cover', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.setContent('<div id="track-modal"><div id="track-modal-cover" style="width:280px"><div class="cover" style="height:280px"></div></div><div id="track-modal-list"></div></div>');
+  await page.setContent('<html data-appearance-palette="solid-black"><body style="--text:#eee;--muted:#999"><div id="track-modal"><div id="track-modal-cover" style="width:280px"><div class="cover" style="height:280px"></div></div><div id="track-modal-list"></div></div></body></html>');
   await loadAlbumDetailsComponents(page);
+  // The shared text link and the theme's hover fills, as production loads them.
+  for (const css of ['css/button-component.css', 'css/appearance-backgrounds.css']) await page.addStyleTag({ path: path.join(staticRoot, css) });
   await page.evaluate((album) => syncAlbumDetailsSeries(album, {
     cover: document.getElementById('track-modal-cover'), list: document.getElementById('track-modal-list'), mobile: false,
   }), ALBUM);
@@ -36,16 +40,24 @@ test('1B: web album details show "Series: <name>" on one line under the cover; t
   const cover = await page.locator('#track-modal-cover .cover').boundingBox();
   const label = await block.locator('.album-details-series__label').boundingBox();
   const linkBox = await link.boundingBox();
-  // One line under the cover: the label and its link share a line.
   expect(label.y).toBeGreaterThanOrEqual(cover.y + cover.height + 14 - 1);
-  expect(Math.abs((linkBox.y + linkBox.height / 2) - (label.y + label.height / 2))).toBeLessThanOrEqual(2);
-  expect(linkBox.x).toBeGreaterThan(label.x + label.width);
+  // Below the label, indented from its start.
+  expect(linkBox.y).toBeGreaterThanOrEqual(label.y + label.height - 1);
+  expect(linkBox.x).toBeGreaterThan(label.x + 8);
+  // Plain text at rest; hover adds only the underline and the pointer, never a fill.
+  const look = () => link.evaluate((node) => { const style = getComputedStyle(node);
+    return { background: style.backgroundColor, underline: style.textDecorationLine, cursor: style.cursor, color: style.color }; });
+  const rest = await look();
+  expect(rest.background).toBe('rgba(0, 0, 0, 0)');
+  expect(rest.underline).toBe('none');
+  await link.hover();
+  await expect.poll(async () => (await look()).underline).toBe('underline');
+  expect(await look()).toMatchObject({ background: 'rgba(0, 0, 0, 0)', cursor: 'pointer' });
 });
 
-// X5 (owner 2026-11-22, confirmed 2026-12-13): no comma anywhere; each list is its own block,
-// all aligned right of the label; a name that wraps continues one indent deeper, so its second
-// line is visibly deeper than where the next list starts.
-test('web album details put each series in its own block right of the label, and indent a wrapped name further', async ({ page }) => {
+// X5 (no comma; each list its own line): Series and Featured In alike, every
+// name under its label at one indent, using the panel's width; a wrapped name continues one indent deeper.
+test('web album details put each series on its own line under its label, and indent a wrapped name further', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.setContent('<div id="track-modal"><div id="track-modal-cover" style="width:280px"><div class="cover" style="height:280px"></div></div><div id="track-modal-list"></div></div>');
   await loadAlbumDetailsComponents(page);
@@ -59,6 +71,7 @@ test('web album details put each series in its own block right of the label, and
   const blocks = page.locator('[data-album-details-series]');
   await expect(blocks).toHaveCount(2);
   await expect(blocks.nth(0)).toHaveAttribute('data-album-details-series', 'series');
+  const starts = [];
   for (const [kind, label, names] of [['series', 'Series:', series], ['featured_in', 'Featured In:', featured]]) {
     const block = page.locator(`[data-album-details-series="${kind}"]`);
     await expect(block.locator('.album-details-series__label')).toHaveText(label);
@@ -73,30 +86,28 @@ test('web album details put each series in its own block right of the label, and
         return { display: getComputedStyle(link).display,
           lines: [...range.getClientRects()].map((rect) => ({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom })) };
       });
-      // Text directly inside the names, between the links: none, so never a comma.
       const loose = [...names.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent);
-      return { box: { right: box.right }, label: { right: label.right, top: label.top }, links, loose,
+      return { box: { left: box.left, right: box.right }, label: { left: label.left, bottom: label.bottom }, links, loose,
         clipped: element.scrollWidth > element.clientWidth };
     });
     expect(geometry.loose.join('')).toBe('');
-    const starts = geometry.links.map((link) => link.lines[0].left);
     geometry.links.forEach((link, index) => {
-      // Each list is its own block, starts on its own line, right of the label, at one left edge.
       expect(link.display).toBe('block');
-      expect(link.lines[0].left).toBeGreaterThan(geometry.label.right);
-      expect(Math.abs(link.lines[0].left - starts[0])).toBeLessThanOrEqual(1);
+      expect(link.lines[0].top).toBeGreaterThanOrEqual(geometry.label.bottom - 1);
+      expect(link.lines[0].left).toBeGreaterThan(geometry.label.left + 8);
+      starts.push(link.lines[0].left);
       if (index) expect(link.lines[0].top).toBeGreaterThanOrEqual(geometry.links[index - 1].lines.at(-1).bottom - 1);
-      // A wrapped name continues deeper than every list's start.
-      for (const line of link.lines.slice(1)) expect(line.left).toBeGreaterThan(starts[0] + 8);
+      for (const line of link.lines.slice(1)) expect(line.left).toBeGreaterThan(link.lines[0].left + 8);
     });
-    expect(Math.abs(geometry.links[0].lines[0].top - geometry.label.top)).toBeLessThanOrEqual(3);
+    // The names use the panel's width: a long name's first line reaches well past the panel's middle.
     if (kind === 'featured_in') {
-      expect(geometry.links[0].lines.length).toBeGreaterThan(1);
+      expect(Math.max(...geometry.links.map((link) => link.lines[0].right))).toBeGreaterThan((geometry.box.left + geometry.box.right) / 2 + 60);
       expect(geometry.links[1].lines.length).toBeGreaterThan(1);
     }
     expect(geometry.clipped).toBe(false);
     for (const link of geometry.links) for (const line of link.lines) expect(line.right).toBeLessThanOrEqual(geometry.box.right + 0.5);
   }
+  for (const start of starts) expect(Math.abs(start - starts[0])).toBeLessThanOrEqual(1);
 });
 
 test('4A: on a phone the SERIES block follows the track table, and an album of no series shows none', async ({ page }) => {
@@ -113,7 +124,7 @@ test('4A: on a phone the SERIES block follows the track table, and an album of n
   await expect(page.locator('[data-album-details-series]')).toHaveCount(0);
 });
 
-// Owner 2026-12-14: Series is a library navigation mode, shown in both rails between Artists and Custom Collections.
+// Series is a library navigation mode, shown in both rails between Artists and Custom Collections.
 async function loadModeRails(page) {
   const template = fs.readFileSync(path.join(repoRoot, 'music_app/templates/index.html'), 'utf8');
   const nav = (marker) => {
@@ -186,7 +197,7 @@ test('4B: the series sit directly under the panel heading, Featured In under its
   const render = await loadSeriesTree(page);
   await render({});
   const list = page.locator('#sidebar-list');
-  // One "Series" heading (owner 2026-12-14): the panel's own, never a group heading as well.
+  // One "Series" heading: the panel's own, never a group heading as well.
   await expect(list.locator('.artist-name-label')).toHaveText(['Cendrel project', 'Drift Theatre Archive Tapes',
     'Featured In', '1001 Albums You Must Hear Before You Die', 'Pitchfork: 10/10']);
   await expect(list).not.toContainText('All series');
@@ -233,7 +244,7 @@ test('5B: a series menu offers Mark as Series and Mark as Featured In, the curre
   const box = await menu.boundingBox();
   expect(Math.abs(box.x - 120)).toBeLessThanOrEqual(1);
   expect(Math.abs(box.y - 300)).toBeLessThanOrEqual(1);
-  // An owner's choice brings the MusicBrainz default back.
+  // A library owner's choice brings the MusicBrainz default back.
   await page.evaluate((tree) => showSeriesTreeContextMenu(120, 300, tree[3].mbid), TREE);
   await expect(menu.getByRole('button')).toHaveText(['Mark as Series', 'Mark as Featured In', 'Use MusicBrainz default']);
   await expect(menu.getByRole('button', { name: 'Mark as Featured In', exact: true })).toBeDisabled();

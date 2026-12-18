@@ -1958,6 +1958,48 @@ def test_the_browse_warm_up_never_builds_the_root_gallery_page_or_the_full_sideb
     assert "root_sidebar" not in selected, "the selected-artist read never builds the whole sidebar"
 
 
+def test_library_warmup_preloads_tag_formats_before_it_reports_complete(monkeypatch):
+    # FTC-TAGS-032P: the first save after a start imported every mutagen format inside its media writes.
+    import music_app
+    from music_app import _start_library_warmup
+
+    monkeypatch.setattr(music_app, "_POSTGRES_RELATION_WARMUP_DELAY_SECONDS", 0.0)
+    runtime = types.SimpleNamespace(
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        logger=logging.getLogger("test-library-warmup-tag-formats"),
+        library_state={},
+    )
+    seen = []
+
+    handle = _start_library_warmup(
+        runtime,
+        lambda _runtime: (_ for _ in ()).throw(AssertionError("hydrate must not run")),
+        lambda _runtime, cancel_requested=None, yield_to_requests=False: seen.append("relations"),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("scan must not start")),
+        lambda _database_url: None,
+        preload_tag_formats=lambda: seen.append(("formats", runtime.library_state.get("startup_warmup_complete"))),
+    )
+    handle._worker.join(timeout=5)
+
+    assert not handle._worker.is_alive()
+    assert seen == [("formats", None), "relations"]
+    assert runtime.library_state["startup_warmup_complete"] is True
+
+
+def test_preload_tag_formats_imports_the_formats_mutagen_file_loads_lazily():
+    script = (
+        "import sys\n"
+        "from music_app.services.metadata import preload_tag_formats\n"
+        "lazy = ('mutagen.mp3', 'mutagen.asf', 'mutagen.flac', 'mutagen.easymp4', 'mutagen.mp4')\n"
+        "assert not any(name in sys.modules for name in lazy), [n for n in lazy if n in sys.modules]\n"
+        "preload_tag_formats()\n"
+        "assert all(name in sys.modules for name in lazy), [n for n in lazy if n not in sys.modules]\n"
+    )
+    result = subprocess.run([sys.executable, "-c", script], cwd=str(Path(__file__).resolve().parents[2]),
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+
+
 def test_library_warmup_marks_startup_warmup_complete_only_after_its_last_step(monkeypatch):
     import music_app
     from music_app import _start_library_warmup

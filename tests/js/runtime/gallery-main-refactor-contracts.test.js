@@ -840,6 +840,24 @@ test('reusable GalleryBar, switch, panel, divider, and artist heading render acc
   const artistHeading = buildFamilyArtistHeaderHtml({ artist: 'Flying Colors', albumCount: 4 });
   assert.match(artistHeading, /class="artist-name"[^>]*>Flying Colors</);
   assert.match(artistHeading, /Flying Colors[\s\S]*4 albums/);
+  // A section header reads the names its cards show: one name, or every spelling of one artist as "A / B", while
+  // it still scrolls to and opens information for the tagged artist.
+  const corrected = buildFamilyArtistHeaderHtml({ artist: 'A&Z', infoArtist: 'A&Z', albumCount: 2, displayName: 'A-Z' });
+  assert.match(corrected, /<h2 class="artist-name">A-Z<\/h2>/);
+  assert.match(corrected, /data-scroll-artist="A&amp;Z"/);
+  assert.match(corrected, /data-artist="A&amp;Z"/);
+  const groupNames = requireContract(context, 'galleryGroupCardArtistNames');
+  assert.equal(groupNames({ artist: 'A&Z', albums: [{ album_artist: 'A&Z', display_artist: 'A-Z' }, { album_artist: 'A&Z', display_artist: 'A-Z' }] }), 'A-Z');
+  assert.equal(groupNames({ artist: 'Nick Cave', albums: [{ album_artist: 'Nick Cave', display_artist: 'Nick Cave & Co' }, { album_artist: 'Nick Cave' }] }), 'Nick Cave & Co / Nick Cave');
+  assert.equal(groupNames({ artist: 'Solo', albums: [] }), '');
+  assert.equal(groupNames({ artist: 'List', series: { name: 'List' }, albums: [{ album_artist: 'One' }, { album_artist: 'Two' }] }), '');
+});
+
+test('virtual gallery section headers name each group by the names its cards show', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'virtual-artist-grid.js'), 'utf8');
+  const calls = source.match(/buildFamilyArtistHeaderHtml\(\{[^}]*\}/gu) || [];
+  assert.ok(calls.length >= 2);
+  for (const call of calls) assert.match(call, /displayName: galleryGroupCardArtistNames\(\w+\)/u);
 });
 
 test('current GalleryBar owner keeps desktop and mobile metadata to two lines without running under the controls', () => {
@@ -934,6 +952,42 @@ test('artist GalleryBar moves controls down before allowing the name to ellipsiz
   context.syncGalleryBarNameFit(bar, { textContent: 'A very long artist name', scrollWidth: 260, clientWidth: 100 });
   assert.equal(classes.has('is-controls-below'), true);
   assert.equal(classes.has('is-name-wrapping'), false, 'artist names never create a third metadata row');
+});
+
+test('a series header fits like an artist header: one name line, controls below when it is long', () => {
+  for (const innerWidth of [390, 1440]) {
+    const classes = new Set();
+    const context = loadRuntime({ window: { innerWidth } });
+    const bar = {
+      dataset: { galleryContextKind: 'series' },
+      classList: { add: value => classes.add(value), remove: value => classes.delete(value) },
+      querySelector: selector => ({ '[data-gallery-context-summary]': { textContent: '2 albums' } }[selector] || null),
+    };
+    const name = { textContent: 'Synthetic Series Of A Thousand Albums You Should Hear', scrollWidth: 420, clientWidth: 200 };
+    context.syncGalleryBarNameFit(bar, name);
+    assert.equal(classes.has('is-controls-below'), true, `${innerWidth}: a long series name moves the controls below`);
+    assert.equal(classes.has('is-name-wrapping'), false, `${innerWidth}: a series name never wraps`);
+    name.textContent = 'Short';
+    name.scrollWidth = 60;
+    context.syncGalleryBarNameFit(bar, name);
+    assert.equal(classes.has('is-controls-below'), false, `${innerWidth}: a short series name keeps the controls on its line`);
+  }
+});
+
+test('a series header puts its album count on the sub-line on every width', () => {
+  const context = loadRuntime({ window: { innerWidth: 390 } });
+  for (const mobile of [true, false]) {
+    const content = context.resolveSeriesGalleryBarContent({ series: { name: 'Synthetic Series', type_label: 'List' }, albumCount: 2, mobile });
+    assert.equal(content.inlineTotal, '', `${mobile ? 'phone' : 'desktop'}: no total on the name line`);
+    assert.match(content.metadataHtml || content.summary, /2 albums/u, `${mobile ? 'phone' : 'desktop'}: the count is the sub-line`);
+  }
+});
+
+test('a hidden header action stays hidden on a phone (the Artist Family button on a series page)', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'mobile-layout.css'), 'utf8');
+  const phone = css.slice(css.indexOf('.gallery-bar :is(.action-button, .gallery-action-button, .gallery-info-button) { display: inline-grid'));
+  assert.match(phone.slice(0, 400), /\.gallery-bar \.gallery-action-button\[hidden\] \{ display: none; \}/u,
+    'the phone button rule\'s display must not draw a hidden action');
 });
 
 test('a hidden artist GalleryBar keeps its fitted rows for the frame it is shown again', () => {
@@ -3266,6 +3320,60 @@ test('Home keeps its context through density refreshes and returns to Gallery on
   context.updateGalleryMainChrome();
   assert.equal(name.textContent, 'Gallery');
   assert.equal(bar.dataset.galleryContextKind, 'gallery');
+});
+
+// A series header's edit icon follows its i; a scroll re-render keeps the same icon, another
+// series replaces it, and a header that is not one series' (or a viewer who may not change the type) has none.
+test('U3: the series header edit icon follows the i, stays across re-renders and leaves with the series', () => {
+  const nodes = {};
+  const node = (html) => {
+    const element = { html, dataset: {}, setAttribute() {}, remove() { delete nodes[key]; } };
+    const key = /data-series-kind-edit/.test(html) ? 'kindEdit' : 'info';
+    element.getAttribute = (name) => (html.match(new RegExp(`${name}="([^"]*)"`)) || [])[1] ?? null;
+    nodes[key] = element;
+  };
+  const anchors = [];
+  const insertAfter = (slot) => (position, html) => { anchors.push([slot, position]); node(html); };
+  const name = { textContent: '', insertAdjacentHTML: insertAfter('name') };
+  const summary = { textContent: '', innerHTML: '' };
+  const bar = { hidden: false, offsetHeight: 54, dataset: {},
+    querySelector: (selector) => ({ '[data-gallery-context-name]': name, '[data-gallery-context-summary]': summary,
+      '[data-artist-info-trigger]': nodes.info && { ...nodes.info, insertAdjacentHTML: insertAfter('info') },
+      '[data-series-kind-edit]': nodes.kindEdit }[selector] || null) };
+  const series = (mbid, seriesName) => ({ mbid, name: seriesName, type_label: 'Album series' });
+  const context = loadRuntime({ URL, window: { innerWidth: 1180, location: { href: 'https://albumhaven.example/' } },
+    state: { gallery: {}, ui: {}, view: { query: '', selected_artist: '', selected_series: 'one', series: series('one', 'One'),
+      artist_groups: [], artist_count: 1, album_count: 2 } },
+    document: { querySelectorAll: () => [],
+      querySelector: (selector) => (selector === '[data-gallery-bar-instance="gallery"]' ? bar : null),
+      getElementById: (id) => (id === 'albums-scroll' ? { scrollTop: 0, getBoundingClientRect: () => ({ top: 0 }) } : null) },
+  });
+  let allowed = true;
+  context.canReviewMusicBrainzCorrections = () => allowed;
+  context.updateGalleryMainControls = () => {};
+  context.state.gallery.mainState = context.createGalleryMainState();
+
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit.getAttribute('data-series-kind-edit'), 'one');
+  assert.deepEqual(anchors.map(([slot]) => slot), ['name', 'info'], 'the i after the name, the edit icon after the i');
+  const first = nodes.kindEdit;
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit, first, 'a re-render keeps the same icon');
+
+  context.state.view.selected_series = 'two';
+  context.state.view.series = series('two', 'Two');
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit.getAttribute('data-series-kind-edit'), 'two');
+
+  allowed = false;
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit, undefined, 'no icon for a viewer who may not change the type');
+  allowed = true;
+  context.updateGalleryMainChrome();
+  context.state.view.selected_series = '';
+  context.state.view.series = null;
+  context.updateGalleryMainChrome();
+  assert.equal(nodes.kindEdit, undefined, 'an artist gallery header has no series edit icon');
 });
 
 test('sticky artist changes only after the complete label is hidden, including reverse scrolling', () => {

@@ -274,7 +274,7 @@ def test_0287_keeps_every_0193_rule_in_order_and_adds_names_before_the_series_de
     "Albums \u201cdisques de platine\u201d", "disques d'diamant", "RIAA certifications", "Platinum certified albums",
     "Music Canada Certified Double Diamond Albums", "certified Gold", "Gold Albums of Sweden", "Gold Vinyl",
     "Clear Vinyl", "Pink Vinyl", "Purple Translucent Vinyl", "Red Opaque Vinyl", "Splatter vinyl series",
-    # Acceptance 2026-12-13 (0287): scores, ranking words in other languages, album counts and picks.
+    # Regression (0287): scores, ranking words in other languages, album counts and picks.
     "Example Weekly: 10/10", "Nordavis: 30 beste plater", "Kestova Radio: Die besten Alben",
     "Les meilleurs albums de l'été", "Los mejores discos de Cendrel", "Cendrel Weekly: Worst Albums of 2021",
     "Ada North: Best of 98", "Ada North: Best of ’98", "Twelve Albums to Play on a Rainy Day",
@@ -286,11 +286,11 @@ def test_a_list_or_chart_name_is_featured_in(name):
 
 
 @pytest.mark.parametrize("name", [
-    "Best of Bowie", "Colossus Projects", "Chartreuse Sessions", "The Rewinder Tapes", "Topographic Oceans",
-    "Over the Top Saga", "The Bestiary Saga", "King Crimson Collectors' Club", "Billboards and Bricks",
-    "Pixar soundtracks", "Gold \u2013 The Albums", "Spandau Ballet: Gold", "Golden Earring Remasters",
-    "Spider-Man 2", "PostWax Year 1", "The 7 Samurai Trilogy", "Tuonen Tyt\u00e4r II", "Album Series",
-    "Vinyl Classics", "Red Hot Chili Peppers Archive",
+    "Best of Brannock", "Titanis Projects", "Chartreuse Sessions", "The Rewinder Tapes", "Cartographic Rivers",
+    "Over the Top Saga", "The Bestiary Saga", "Scarlet Monarch Collectors' Club", "Billboards and Bricks",
+    "Pixar soundtracks", "Gold \u2013 The Albums", "Velvet Harbor: Gold", "Golden Lantern Remasters",
+    "Star-Rider 2", "PostWax Year 1", "The 7 Lanterns Trilogy", "Varjon Tyt\u00e4r II", "Album Series",
+    "Vinyl Classics", "Red Hot Lantern Keepers Archive",
     "Worstead Sessions", "Bester Tapes", "Example 10/100 Project", "Recorded Live in Ten Cities",
     "Albums of the Kestova Archive", "Cendrel Album Series", "Ada North: Best of the Early Years",
     "Kestova Guide Records Trilogy", "Ten Years of Cendrel"])

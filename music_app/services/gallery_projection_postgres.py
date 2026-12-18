@@ -3,16 +3,14 @@ from __future__ import annotations
 
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 import hashlib
-from itertools import combinations
+from itertools import accumulate, combinations
 from collections import defaultdict
 import json
 import logging
 from threading import Lock
-import time
 
 from psycopg.types.json import Jsonb
 
-from music_app.services import browse_query_diagnostics  # TEMPORARY FTC-OPS-016 diagnostics
 from music_app.services.library_roots import library_category_slugs
 
 # v6: two branches each moved v4 to a "v5" of their own (main's artist sort and New Arrivals
@@ -590,8 +588,19 @@ def _read_membership_page(connection, context, view_state, params, header, *, st
     elif anchor_offset is not None:
         offset, artist_id = group_start(anchor_artist_id, anchor_offset, offset)
         start_key = (artist_id, None)
+    previous_end = browse._root_gallery_previous_end(params, offset, count)
     end = min(count, offset + size)
-    if group_bounded and end > offset:
+    if previous_end is not None:
+        # A previous page ends where the page that issued its cursor starts, an artist's first entry, and
+        # starts at the artist holding the entry one page length above that end, so it spans at most ``size``
+        # artists; any other cursor is refused.
+        ends = list(accumulate((int(artist["occurrence_count"]) for artist in _membership_artists_from(
+            connection, base, start_key and start_key[0], before=False, limit=size,
+        )), initial=offset))
+        if previous_end not in ends or not offset <= max(0, previous_end - size) < ends[1]:
+            raise ValueError("Invalid gallery cursor.")
+        end = previous_end
+    elif group_bounded and end > offset:
         # The page ends with the last artist it reaches, and reaches the anchor, by the artists' counts.
         required = min(count, max(end, (anchor_offset + 1) if anchor_offset is not None else 0))
         end = offset
@@ -619,7 +628,8 @@ def _read_membership_page(connection, context, view_state, params, header, *, st
         previous_cursor = None
         if offset > 0:
             previous_offset, previous_artist = group_start(start_key[0], offset, max(0, offset - size))
-            previous_cursor = browse._root_gallery_cursor(header["revision"], previous_offset, (previous_artist, None))
+            previous_cursor = browse._root_gallery_cursor(
+                header["revision"], previous_offset, (previous_artist, None), end=offset)
         metadata.update(previous_cursor=previous_cursor, has_previous=previous_cursor is not None)
     metadata.update(browse._root_gallery_anchor_metadata(page, anchor, anchor_offset, requested_artist=requested))
     if stale:
@@ -656,7 +666,7 @@ def load_gallery_projection_page(connection, view_state, params, *, context=None
     read (the page's sidebar is None): the stored snapshot holds its sidebar, so it is returned either way."""
     from music_app.services.library_browse_postgres import (
         _root_gallery_anchor_metadata, _root_gallery_cursor, _root_gallery_page_bounds,
-        _root_gallery_page_metadata,
+        _root_gallery_page_metadata, _root_gallery_previous_end,
         load_keyed_alias_maps, _root_alias_view, _canonical_artist_name,
     )
     from music_app.services.search_alias_maps import include_alias_names
@@ -716,7 +726,15 @@ def load_gallery_projection_page(connection, view_state, params, *, context=None
         return int(boundary["first_ordinal"]), int(boundary["end_ordinal"])
 
     group_bounded = bool(anchor_artist or params.get("gallery_page_direction") == "previous")
-    if count and group_bounded:
+    previous_end = _root_gallery_previous_end(params, nominal_offset, count)
+    if previous_end is not None:
+        # A previous page ends where the page that issued its cursor starts, an artist's first entry, and
+        # starts at the artist holding the entry one page length above it; any other cursor is refused.
+        if artist_bounds(max(0, previous_end - size))[0] != nominal_offset or (
+                previous_end < count and artist_bounds(previous_end)[0] != previous_end):
+            raise ValueError("Invalid gallery cursor.")
+        offset, end = nominal_offset, previous_end
+    elif count and group_bounded:
         offset, _ = artist_bounds(nominal_offset)
         required_end = max(offset + size, (anchor_offset + 1) if anchor_offset is not None else 0)
         _, end = artist_bounds(min(count - 1, required_end - 1))
@@ -742,7 +760,7 @@ def load_gallery_projection_page(connection, view_state, params, *, context=None
         if offset > 0:
             previous_offset, _ = artist_bounds(max(0, offset - size))
             if previous_offset < offset:
-                previous_cursor = _root_gallery_cursor(header["revision"], previous_offset)
+                previous_cursor = _root_gallery_cursor(header["revision"], previous_offset, end=offset)
         metadata.update({"previous_cursor": previous_cursor, "has_previous": previous_cursor is not None})
     metadata.update(_root_gallery_anchor_metadata(page, anchor_artist, anchor_offset, requested_artist=requested_artist))
     if stale:
@@ -1147,7 +1165,6 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
         refused = []
         for state in states:
             _raise_if_projection_cancelled(cancel_requested)
-            started_at = time.perf_counter()  # TEMPORARY FTC-OPS-016 diagnostics; remove before PR 80 merges
             with repository._connect_to_database() as connection:
                 connection.execute("set transaction isolation level repeatable read, read only")
                 context = gallery_projection_context(connection)
@@ -1169,17 +1186,11 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
             # After the read's connection is back in the pool: the preparation steps aside for requests.
             snapshot = browse._prepare_root_gallery_snapshot(rows, missing, root_aliases, state, cooperative=True)
             _raise_if_projection_cancelled(cancel_requested)
-            prepared_at = time.perf_counter()
             options = {"allow_shared_seed": True} if allow_shared_seed else {}
             if publish_gallery_projection(config, context, state, snapshot, connect=connect, **options):
                 built += 1
             else:
                 refused.append(state)
-            if browse_query_diagnostics.enabled():  # TEMPORARY FTC-OPS-016 diagnostics
-                _LOGGER.warning(
-                    "BROWSE-DIAG gallery projection rebuilt: scope=%s albums=%s occurrences=%s prepare_ms=%.0f publish_ms=%.0f",
-                    state.get("gallery_scope") or "all", snapshot.get("album_count"), len(snapshot.get("ordered") or ()),
-                    (prepared_at - started_at) * 1000, (time.perf_counter() - prepared_at) * 1000)
         if lagging:
             built += len(_catch_up_headers_by_key(config, connect)["caught_up"])
         # A save or scan that committed between a scope's read and its publication moved the generation, and the

@@ -80,7 +80,7 @@ def test_a_release_credit_match_carries_the_credited_name():
 
 
 def test_a_collaboration_projects_each_credited_member_with_its_own_musicbrainz_link():
-    """Owner, 2026-12-14: a settled collaboration has no single MBID; each member links on its own,
+    """A settled collaboration has no single MBID; each member links on its own,
     in credit order with the join phrases."""
     ada, ben = "00000000-0000-4000-8000-0000000000b1", "00000000-0000-4000-8000-0000000000b2"
     row = {**_row("Ada North & Ben South", None), "artist_collaboration": [
@@ -91,3 +91,20 @@ def test_a_collaboration_projects_each_credited_member_with_its_own_musicbrainz_
         {"name": "Ada North", "join_phrase": " & ", "musicbrainz_url": f"https://musicbrainz.org/artist/{ada}"},
         {"name": "Ben South", "join_phrase": "", "musicbrainz_url": f"https://musicbrainz.org/artist/{ben}"}]}
     assert browse._artist_musicbrainz_projection(_row("Ada North & Ben South", None)) is None
+
+
+def test_an_artist_musicbrainz_lacks_projects_its_certain_discogs_artist():
+    """Discogs stands in for MusicBrainz in the Gallery header: its country and top genres, and its
+    Discogs link as the label. A MusicBrainz match wins, and a cautious Discogs identity shows nothing."""
+    discogs = {"artist_discogs_identity_id": 42, "artist_discogs_country": "SE",
+               "artist_discogs_genres": ["Folk Rock", "Rock", "Pop", "Jazz"]}
+    row = {**_row("Fixture Vela", None), "artist_country": None, "artist_genres": [], **discogs}
+
+    assert browse._artist_musicbrainz_projection(row) == {
+        "source": "discogs", "discogs_url": "https://www.discogs.com/artist/42", "country": "SE",
+        "genres": ["Folk Rock", "Rock", "Pop"]}
+    assert browse._artist_musicbrainz_projection({**row, "artist_discogs_country": None,
+                                                  "artist_discogs_genres": []}) == {
+        "source": "discogs", "discogs_url": "https://www.discogs.com/artist/42", "country": None, "genres": []}
+    assert browse._artist_musicbrainz_projection({**_row("Fixture Vela", NEAL), **discogs})["artist_mbid"] == NEAL
+    assert browse._artist_musicbrainz_projection(_row("Fixture Vela", None)) is None

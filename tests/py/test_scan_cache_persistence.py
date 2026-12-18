@@ -324,6 +324,26 @@ def test_cue_track_rows_preserve_source_independent_identity_across_reorder():
     assert [row["program_ordinal"] for row in reordered] == [0, 1]
 
 
+def test_a_folded_pregap_keeps_every_tracks_identity():
+    """Track 1 starts at frame 0 once its short pregap plays as its start; its identity still measures from the
+    sheet's INDEX 01, so its row (with its loops and history) and every later track's are the same rows."""
+    from dataclasses import replace
+
+    from music_app.services.cue_program import parse_cue_program, resolve_cue_timeline
+    from music_app.services.scan_cache_persistence import _cue_track_rows
+
+    sheet = ('TITLE "Album"\nPERFORMER "Artist"\nFILE image.flac WAVE\n  TRACK 01 AUDIO\n    TITLE "First"\n'
+             '    INDEX 01 00:00:30\n  TRACK 02 AUDIO\n    TITLE "Second"\n    INDEX 01 01:00:00\n')
+    folded = resolve_cue_timeline(parse_cue_program(sheet, source_name="album.cue"), media_frames={"image.flac": 9_000})
+    first, second = folded.tracks
+    assert first.start_frame == 0
+    unfolded = replace(folded, tracks=(replace(first, start_frame=30), second))
+
+    assert [row["track_key"] for row in _cue_track_rows(folded)] == [
+        row["track_key"] for row in _cue_track_rows(unfolded)]
+    assert [row["duration_frames"] for row in _cue_track_rows(folded)] == [4_500, 4_500]
+
+
 def test_cue_track_rows_disambiguate_duplicate_evidence_and_reject_unresolved_tracks():
     from music_app.services.cue_program import CueProgram, CueTrack
     from music_app.services.scan_cache_persistence import _cue_track_rows

@@ -13,7 +13,7 @@ import { withTrackPaths } from '../helpers/trackReferences.js';
 import { rememberRecentCoverMissesExcept } from '../helpers/rescanCoverPassScope.js';
 
 let ownedFixture;
-let restoreRecentCoverMisses = null;
+let coverPassScope = null;
 
 async function expectCompleteSourceTracks(payload, fixture, trackModalActions, tagEditorActions = null) {
   // Pages name tracks by reference; each is compared as the fixture file it names.
@@ -101,34 +101,41 @@ test.beforeEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) =
   await managedAppLifecycle.stop();
   try {
     ownedFixture = await createAlbumSourceOwnershipFixture(`E2E Album Source Ownership ${randomUUID().replaceAll('-', '')}`);
-    // Each rescan's cover lookup searches only this case's own albums.
-    restoreRecentCoverMisses = await rememberRecentCoverMissesExcept({ trackPathPrefixes: [ownedFixture.owner] });
   } finally {
     await managedAppLifecycle.restart();
   }
+  // Each rescan's cover lookup searches only this case's own albums.
+  coverPassScope = await rememberRecentCoverMissesExcept({ trackPathPrefixes: [ownedFixture.owner] });
   await galleryActions.goto();
   await galleryActions.waitForGalleryReady();
   await appBarActions.triggerFullRescanAndWait();
   await appBarActions.waitForScanAndCoverRefreshIdle();
+  await coverPassScope.expectOnlyOwnedAlbumsSearched();
 });
 
 test.afterEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) => {
-  await managedAppLifecycle.stop();
+  const scope = coverPassScope;
+  coverPassScope = null;
   try {
-    if (ownedFixture) await removeAlbumSourceOwnershipFixture(ownedFixture);
+    // What the case's own rescans searched.
+    if (scope) await scope.expectOnlyOwnedAlbumsSearched();
   } finally {
-    ownedFixture = null;
-    await managedAppLifecycle.restart();
-  }
-  try {
-    await galleryActions.goto();
-    await galleryActions.waitForGalleryReady();
-    await appBarActions.triggerFullRescanAndWait();
-    await appBarActions.waitForScanAndCoverRefreshIdle();
-  } finally {
-    const restore = restoreRecentCoverMisses;
-    restoreRecentCoverMisses = null;
-    if (restore) await restore();
+    await managedAppLifecycle.stop();
+    try {
+      if (ownedFixture) await removeAlbumSourceOwnershipFixture(ownedFixture);
+    } finally {
+      ownedFixture = null;
+      await managedAppLifecycle.restart();
+    }
+    try {
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await appBarActions.triggerFullRescanAndWait();
+      await appBarActions.waitForScanAndCoverRefreshIdle();
+      if (scope) await scope.expectOnlyOwnedAlbumsSearched();
+    } finally {
+      if (scope) await scope.restore();
+    }
   }
 });
 

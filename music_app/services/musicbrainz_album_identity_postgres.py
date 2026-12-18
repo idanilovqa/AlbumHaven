@@ -1,4 +1,4 @@
-"""PostgreSQL authority for the owner's manual album identity (MusicBrainz Delivery 2).
+"""PostgreSQL authority for the library owner's manual album identity (MusicBrainz Delivery 2).
 
 "Assign artist" on "MusicBrainz: artist undecided" files one album under one of its split
 name's artists; MusicBrainz Info saves through the same service. Only that album's identity is

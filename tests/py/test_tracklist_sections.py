@@ -147,7 +147,7 @@ def test_a_slash_title_asks_discogs_unless_musicbrainz_names_its_media():
 
 
 def _velmora_tracks() -> list[dict[str, object]]:
-    """The owner's files: one disc, tracks 1-13, local spellings with curly apostrophes."""
+    """A library's files: one disc, tracks 1-13, local spellings with curly apostrophes."""
     titles = [item["title"] for item in _discogs_release_payload()["tracklist"] if item["type_"] == "track"]
     return [{"title": title.replace("'", "’"), "duration_seconds": 200, "disc_number": 1, "track_number": number}
             for number, title in enumerate(titles, start=1)]
@@ -298,7 +298,7 @@ def test_album_details_name_the_heading_on_each_track_row_only():
 
 
 def test_album_details_ignore_stored_sections_on_a_disc_that_repeats_a_track_number():
-    """Sandbox2 2026-12-13: sections stored before the repeated-number rule (12 album songs and a
+    """Regression: sections stored before the repeated-number rule (12 album songs and a
     5-song live CD, none disc-tagged) put the live CD's title over album songs 8-12. A disc that
     repeats a track number is two discs, so its stored by-position sections are ignored on read."""
     album_songs = [{"disc_number": None, "track_number": number, "title": f"Song {number}"} for number in range(1, 13)]

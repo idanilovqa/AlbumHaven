@@ -225,7 +225,7 @@ test('external service links render safe plain anchors with a decorative icon sl
   assert.match(button.renderExternalServiceLink({ service: 'discogs', href: 'https://www.discogs.com/artist/309345' }),
     /^<a class="ui-external-link ui-external-link--discogs" href="https:\/\/www\.discogs\.com\/artist\/309345"[^>]*aria-label="Open on Discogs">/);
   assert.equal(button.renderExternalServiceLink({ service: 'discogs', href: 'https://evil.example/artist/1' }), '');
-  // Release pages, and the icon-only variant: no visible text, the name as aria-label and tooltip (owner, 2026-12-15).
+  // Release pages, and the icon-only variant: no visible text, the name as aria-label and tooltip.
   assert.equal(
     button.renderExternalServiceLink({ service: 'musicbrainz', href: `https://musicbrainz.org/release/${mbid}`, subject: 'this release', variant: 'icon' }),
     `<a class="ui-external-link ui-external-link--musicbrainz ui-external-link--icon-only" href="https://musicbrainz.org/release/${mbid}" target="_blank" rel="noopener noreferrer" aria-label="Open this release on MusicBrainz" title="MusicBrainz">`
@@ -322,7 +322,7 @@ test('the indicator dot is one solid fill with no ring and leaves an open trigge
 });
 
 test('a text link reads as the text around it and is underlined, with a pointer, only on hover', () => {
-  // Owner, 2026-12-15: clickable names are never blue, underlined or hover-filled at rest; hover adds an underline
+  // Clickable names are never blue, underlined or hover-filled at rest; hover adds an underline
   // and the pointer, nothing else; keyboard focus keeps a visible ring.
   const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '');
@@ -364,4 +364,11 @@ test('an external link may name the linked band or release, and MusicBrainz rele
   assert.match(html, /<span class="ui-external-link__text">Harbour Lights \(1998\)<\/span><\/a>$/);
   assert.match(button.renderExternalServiceLink({ service: 'musicbrainz', href: `https://musicbrainz.org/artist/${mbid}`, text: '<b>' }),
     /&lt;b&gt;/, 'the text is escaped');
+});
+
+test('only a choice text switch is marked as a pair of peer options', () => {
+  const button = require(componentPath);
+  assert.match(button.renderTextSwitch({ label: 'View', attribute: 'data-view', choice: true }),
+    /class="ui-text-switch ui-text-switch--full ui-text-switch--choice"/);
+  assert.doesNotMatch(button.renderTextSwitch({ label: 'View', attribute: 'data-view' }), /--choice/);
 });

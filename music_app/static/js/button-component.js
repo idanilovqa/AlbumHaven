@@ -60,12 +60,15 @@
       attributes.disabled = true;
       attributes['aria-disabled'] = 'true';
     }
-    const renderedAttributes = Object.entries(attributes).map(([name, value]) => {
+    return `<button type="${type}" class="${escape(classes.join(' '))}"${renderAttributes(attributes)}>${contentHtml}</button>`;
+  }
+
+  function renderAttributes(attributes = {}) {
+    return Object.entries(attributes).map(([name, value]) => {
       if (!validAttribute(name)) throw new TypeError('Invalid Button attribute.');
       if (value === false || value == null) return '';
       return value === true ? ` ${name}` : ` ${name}="${escape(value)}"`;
     }).join('');
-    return `<button type="${type}" class="${escape(classes.join(' '))}"${renderedAttributes}>${contentHtml}</button>`;
   }
 
   function renderButton(options = {}) {
@@ -123,7 +126,7 @@
     wikipedia: { label: 'Wikipedia', href: /^https:\/\/[a-z0-9-]+\.wikipedia\.org\/wiki\/[^\s"<>]+$/ },
   });
 
-  // variant 'icon' (owner, 2026-12-15): the service's icon alone, its name kept as the aria-label and tooltip.
+  // variant 'icon': the service's icon alone, its name kept as the aria-label and tooltip.
   function renderExternalServiceLink(options = {}) {
     const service = externalServices[options.service];
     if (!service) throw new TypeError('Unknown external service.');
@@ -142,6 +145,8 @@
   // Text Switch (owner 2026-11-18): one On/Off setting shown as text, On solid green.
   // - full: both choices side by side; each button carries `attribute` with its value (`on`/`off` by default);
   //   `on` (true or false) renders the state, else neither choice is pressed until syncTextSwitch.
+  //   `choice: true` makes it a pair of peer options (Grouped/Flat), the selected one solid green whichever it is;
+  //   an On/Off setting keeps its neutral Off.
   // - compact: one button naming the current state; it carries `attribute` with `value` and toggles on click.
   // Pages set the state with syncTextSwitch and never restyle the switch.
   function renderTextSwitch(options = {}) {
@@ -158,9 +163,30 @@
       { state: 'on', value: options.onValue ?? 'on', text: onLabel },
       { state: 'off', value: options.offValue ?? 'off', text: offLabel },
     ];
-    return `<div class="ui-text-switch ui-text-switch--full" role="group" aria-label="${escape(label)}">${choices.map(choice => (
+    return `<div class="ui-text-switch ui-text-switch--full${options.choice ? ' ui-text-switch--choice' : ''}" role="group" aria-label="${escape(label)}">${choices.map(choice => (
       `<button type="button" class="ui-text-switch__option ui-text-switch__option--${choice.state}" ${attribute}="${escape(choice.value)}" aria-pressed="${String(options.on !== undefined && (choice.state === 'on') === Boolean(options.on))}">${escape(choice.text)}</button>`
     )).join('')}</div>`;
+  }
+
+  // Switch: one setting as a labelled track and knob (styled by .gallery-switch), for anchored menus
+  // and rows of controls. inline: as wide as its label and track, for a switch in a row of controls.
+  function renderSwitch(config = {}) {
+    const attributes = {
+      disabled: Boolean(config.disabled),
+      'data-gallery-source': config.source || null,
+      ...(config.attributes || {}),
+    };
+    return `<button class="gallery-switch${config.inline ? ' gallery-switch--inline' : ''}" id="${escape(config.id || '')}" type="button" role="switch" aria-checked="${config.checked ? 'true' : 'false'}"${renderAttributes(attributes)}>
+    <span>${escape(config.label || '')}</span><span class="gallery-switch__track" aria-hidden="true"><span class="gallery-switch__knob"></span></span>
+  </button>`;
+  }
+
+  // Removable pill: a neutral metadata pill with an x that removes the value it names.
+  // The page owns what removing does; attributes go on the x button.
+  function renderRemovablePill(config = {}) {
+    const label = String(config.label || '').trim();
+    if (!label) throw new TypeError('A removable pill needs a label.');
+    return `<span class="ui-metadata-pill ui-metadata-pill--removable">${escape(label)}<button type="button" class="ui-metadata-pill__remove" aria-label="Remove ${escape(label)}"${renderAttributes(config.attributes)}>×</button></span>`;
   }
 
   // Shows a Text Switch (either variant) as on or off.
@@ -208,7 +234,7 @@
     event.stopImmediatePropagation();
   }, true);
 
-  const api = { renderButton, renderActionButton, renderIconSvg, renderExternalServiceLink, renderTextSwitch, syncTextSwitch, setDisabled, setBusy };
+  const api = { renderButton, renderActionButton, renderIconSvg, renderExternalServiceLink, renderTextSwitch, syncTextSwitch, renderSwitch, renderRemovablePill, setDisabled, setBusy };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (scope) scope.ButtonComponent = api;
 })(typeof window !== 'undefined' ? window : null);

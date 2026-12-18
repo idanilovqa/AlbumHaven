@@ -377,3 +377,48 @@ def test_a_disc_toc_without_lengths_or_answer_is_classified(seconds, transport, 
     api = _client_api()
     client = api.MusicBrainzClient(user_agent="AlbumHaven/Test", get_json=lambda *_a, **_k: (None, transport))
     assert client.lookup_disc_toc(seconds)["classification"] == classification
+
+
+def test_list_genres_reads_one_page_of_the_official_genre_list():
+    api = _client_api()
+    calls = []
+
+    def get_json(url, _user_agent, **_kwargs):
+        calls.append(url)
+        return {"genre-count": 2, "genres": [
+            {"id": "18797864-41b0-4602-8241-adbee761774c", "name": "2 tone", "disambiguation": ""},
+            {"id": "not-an-mbid", "name": "broken"},
+            {"id": "db325bd7-ae64-40bd-966a-a3af3cef8bb9", "name": "2-step", "aliases": [{"name": "two-step"}]},
+        ]}, {"status": "network", "http_status": 200, "cache_hit": False}
+
+    client = api.MusicBrainzClient(base_url="https://mirror.test/ws/2", user_agent="AlbumHaven/Test", get_json=get_json)
+
+    result = client.list_genres(offset=100, limit=100)
+
+    assert calls == ["https://mirror.test/ws/2/genre/all?fmt=json&limit=100&offset=100"]
+    assert result == {"classification": "complete", "count": 2, "genres": [
+        {"id": "18797864-41b0-4602-8241-adbee761774c", "name": "2 tone", "disambiguation": "", "aliases": []},
+        {"id": "db325bd7-ae64-40bd-966a-a3af3cef8bb9", "name": "2-step", "disambiguation": "", "aliases": ["two-step"]},
+    ]}
+
+
+def test_list_genres_reports_a_failed_page():
+    api = _client_api()
+    client = api.MusicBrainzClient(user_agent="AlbumHaven/Test",
+                                   get_json=lambda *_args, **_kwargs: (None, {"status": "network", "http_status": 503}))
+
+    assert client.list_genres(offset=0, limit=100)["classification"] != "complete"
+
+
+def test_the_release_browse_keeps_each_releases_group_first_release_date():
+    """The browse already includes each release's group: its first-release date dates the group, not
+    the release a title search happened to find."""
+    api = _client_api()
+    page = {"release-count": 1, "releases": [{
+        "id": "00000000-0000-4000-8000-0000000000a1", "title": "Harbour Lights", "date": "1986",
+        "release-group": {"id": "00000000-0000-4000-8000-0000000000b1", "first-release-date": "1967-09-01"},
+        "media": [{"position": 1, "track-count": 10}]}]}
+    client = api.MusicBrainzClient(base_url="https://mirror.test/ws/2", user_agent="AlbumHaven/Test",
+                                   get_json=lambda *_args, **_kwargs: (page, {"status": "network"}))
+    [release] = client.browse_release_discs(ARTIST_ID)["releases"]
+    assert (release["date"], release["release_group_first_release_date"]) == ("1986", "1967-09-01")

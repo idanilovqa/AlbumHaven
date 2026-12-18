@@ -41,6 +41,12 @@ _KANA = ((0x3041, 0x3096), (0x309D, 0x309F), (0x30A1, 0x30FA), (0x30FC, 0x30FF),
          (0xFF66, 0xFF9F))
 # CJK ideographs with 々 〆 〇, the extensions and the compatibility ideographs.
 _HAN = ((0x3005, 0x3007), (0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF), (0x20000, 0x3134F))
+# The scripts Settings "Exclude languages" names besides kana and ideographs (D2 row 21).
+_HANGUL = ((0x1100, 0x11FF), (0x3130, 0x318F), (0xA960, 0xA97F), (0xAC00, 0xD7FF), (0xFFA0, 0xFFDC))
+_GREEK = ((0x0370, 0x03FF), (0x1F00, 0x1FFF))
+_ARABIC = ((0x0600, 0x06FF), (0x0750, 0x077F), (0x08A0, 0x08FF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFF))
+_HEBREW = ((0x0590, 0x05FF), (0xFB1D, 0xFB4F))
+_THAI = ((0x0E00, 0x0E7F),)
 # An album's evidence (_READING_EVIDENCE): MusicBrainz languages, the artist's countries, kana.
 _JAPANESE_LANGUAGES, _JAPANESE_COUNTRIES = ("jpn",), ("JP",)
 _CHINESE_LANGUAGES, _CHINESE_COUNTRIES = ("zho", "cmn", "yue"), ("CN", "TW", "HK", "MO")
@@ -87,7 +93,7 @@ def _bracketed(text: object) -> tuple[str, list[str]]:
 
 def _reads_in_latin(title: object, latin: object) -> bool:
     """The title already gives its reading: Latin words with the original in brackets after
-    them ("Jinsei Game (人生ゲイム)"), or the original with that same Latin form in brackets
+    them ("Mirai Kaido (未来カイド)"), or the original with that same Latin form in brackets
     ("夜明け (Yoake)"). Other Latin words are none: "Hello 世界", "夜明け (Live)", and a
     bracket opening with Latin ("(feat. 初音ミク)", "(Live at 武道館)")."""
     outside, groups = _bracketed(title)
@@ -113,7 +119,7 @@ def _cutlet():
     except ImportError:
         return None
     try:
-        # The defaults the approved mockup was generated with (Hepburn, foreign spellings).
+        # The defaults: Hepburn, foreign spellings.
         katsu = cutlet.Cutlet()
         for word, latin in _LOANWORD_SPELLINGS.items():
             katsu.add_exception(word, latin)
@@ -168,6 +174,23 @@ def _album_reading(stored: Mapping[str, object] | None) -> str | None:
     if evidence & {"kana", *_JAPANESE_LANGUAGES, *_JAPANESE_COUNTRIES}:
         return "japanese"
     return "chinese" if evidence & {*_CHINESE_LANGUAGES, *_CHINESE_COUNTRIES} else None
+
+
+def latin_form_language(original: object, *, reading: str | None = None, evidence: str | None = None) -> str:
+    """The language a Latin form is from, by its original's script, for Settings "Exclude languages"
+    (D2 row 21; the codes of appearance EXCLUDED_TRANSLITERATION_LANGUAGES). Kana is Japanese;
+    ideographs read as the album or artist reads them, else Chinese; any script the list does
+    not name is "other". ``evidence`` is a stored reading evidence ("kana jpn JP"), read as the
+    album's reading."""
+    if evidence is not None:
+        reading = _album_reading({"evidence": evidence})
+    if _has(original, _KANA) or (reading == "japanese" and _has(original, _HAN)):
+        return "jpn"
+    for language, ranges in (("kor", _HANGUL), ("zho", _HAN), ("ell", _GREEK), ("ara", _ARABIC),
+                             ("heb", _HEBREW), ("tha", _THAI)):
+        if _has(original, ranges):
+            return language
+    return "other"
 
 
 def fallback_transliteration(title: object, *, reading: str | None) -> str | None:
@@ -293,12 +316,15 @@ def apply_track_transliterations(connection: Any, album: dict[str, object] | Non
     rows = [row for row in (album or {}).get("track_rows") or [] if isinstance(row, dict)]
     if not album_id or not any(needs_transliteration(row.get("title")) for row in rows):
         return album
-    shown = track_transliterations(rows, stored=stored_transliteration(connection, album_id))
+    stored = stored_transliteration(connection, album_id)
+    shown = track_transliterations(rows, stored=stored)
+    reading = _album_reading(stored)
     untagged = untagged_disc(row.get("disc_number") for row in rows)
     for row in rows:
         latin = shown.get((local_disc_number(row.get("disc_number"), untagged), int(row.get("track_number") or 0)))
         if latin:
             row["title_transliteration"] = latin
+            row["title_transliteration_language"] = latin_form_language(row.get("title"), reading=reading)
     return album
 
 

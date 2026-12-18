@@ -44,23 +44,21 @@ export class UtilityEditsQueueActions {
     return { kinds: kinds.length, mounted: total };
   }
 
-  async openSection(name) {
-    await this.utilityEditsQueueTab.section(name).click();
-    await expect(this.utilityEditsQueueTab.section(name)).toHaveAttribute('aria-selected', 'true');
-  }
-
-  // An Edit Tags save the server never took: its own kind lists its change approved, with no decision of its own,
-  // and Write to files is usable and counts it. Returns the kind's rows' text.
-  async expectUnsavedSaveListed({ artist, album, field, to, timeout = 30000 }) {
+  // An Edit Tags save the server never took: listed in its field's kind (`kind`) like any applied change, marked as
+  // a Manual edit, with Applied and Undo, and Write to files is usable and counts it. Returns its rows' text.
+  async expectUnsavedSaveListed({ kind, artist, album, field, to, timeout = 30000 }) {
     const tab = this.utilityEditsQueueTab;
-    await expect(tab.kindGroup('unsaved_edit')).toContainText('Edit Tags: not saved yet', { timeout });
-    const rows = tab.kindRows('unsaved_edit');
+    const rows = tab.manualEditRowsIn(kind);
     await expect(rows.first()).toBeVisible({ timeout });
+    await expect(tab.body, 'no section or badge of its own').not.toContainText(/not saved yet/i);
     const texts = await rows.allTextContents();
     for (const text of texts) {
       for (const part of [artist, album, field, '→', to]) expect(text, 'each row names its album, field and new value').toContain(part);
     }
-    await expect(tab.kindRowActions('unsaved_edit'), 'no Approve or Undo of its own').toHaveCount(0);
+    for (const row of await rows.all()) {
+      await expect(tab.rowStateBadge(row), 'applied, like any automatic change').toHaveText('Applied');
+      await expect(row.getByRole('button'), 'its one decision is Undo').toHaveText(['Undo']);
+    }
     await expect(tab.writeButton).toBeEnabled();
     await expect(tab.writeButton).toHaveText(/^Write to files \(\d+\)$/);
     return texts;
@@ -71,39 +69,30 @@ export class UtilityEditsQueueActions {
   }
 
   async expectNoUnsavedSaves(options = {}) {
-    await expect(this.utilityEditsQueueTab.kindGroup('unsaved_edit')).toHaveCount(0, { timeout: options.timeout || 30000 });
+    await expect(this.utilityEditsQueueTab.manualEditRows).toHaveCount(0, { timeout: options.timeout || 30000 });
   }
 
-  // The MusicBrainz Look Up tab shows its list or its empty state, never the "unavailable" alert.
-  async openLookUpTab() {
-    const { tab, body } = this.utilityEditsQueueTab;
-    await tab('MusicBrainz Look Up').click();
-    await expect(tab('MusicBrainz Look Up')).toHaveAttribute('aria-selected', 'true');
+  // The page has loaded, with no "unavailable" alert.
+  async expectLoaded() {
+    const { body } = this.utilityEditsQueueTab;
     await expect(body).not.toContainText('Loading the Edits Queue', { timeout: 60000 });
     await expect(body.getByRole('alert')).toHaveCount(0);
     await expect(body).not.toContainText('Edits Queue unavailable');
   }
 
-  // Whether this app can run a look up (enrichment on), as the server answers the tab's own read.
-  async lookUpsRun() {
-    const response = await this.utilityEditsQueueTab.page.request.get('/api/musicbrainz/lookups', { headers: { Accept: 'application/json' } });
-    expect(response.ok()).toBe(true);
-    return (await response.json()).queue_available;
-  }
-
+  // With nothing queued the page has no look ups section, and no error in its place.
   async expectNoLookUpsWaiting() {
-    await this.openLookUpTab();
-    await expect(this.utilityEditsQueueTab.body).toContainText(await this.lookUpsRun()
-      ? 'No MusicBrainz look ups are waiting.' : 'MusicBrainz look ups are not running, so none can be queued.');
-    await expect(this.utilityEditsQueueTab.lookups).toHaveCount(0);
+    await this.expectLoaded();
+    await expect(this.utilityEditsQueueTab.lookUpsSection).toHaveCount(0);
   }
 
+  // The queued look up is listed in the page's last section.
   async expectLookUpWaiting(albumTitle) {
-    await this.openLookUpTab();
-    const { body, lookups } = this.utilityEditsQueueTab;
-    await expect(body).toContainText(await this.lookUpsRun()
-      ? 'Queued look ups start together an hour after the oldest was added.'
-      : 'MusicBrainz look ups are not running, so none can be queued.');
+    await this.expectLoaded();
+    const { lookUpsSection, lookups, sections } = this.utilityEditsQueueTab;
+    await expect(lookUpsSection).toContainText('MusicBrainz look ups1 queued');
+    await expect(sections.last(), 'the look ups come last').toHaveAttribute('data-edits-queue-lookups', '1');
+    await expect(lookUpsSection).toContainText('Queued look ups start together an hour after the oldest was added.');
     await expect(lookups).toHaveCount(1);
     await expect(lookups.first()).toBeVisible();
     await expect(lookups.first()).toContainText(albumTitle);

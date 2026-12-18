@@ -1,9 +1,10 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { readGeneratedMp3TagSnapshots } from '../helpers/physicalTagHelpers.js';
 
-// An Edit Tags save the server never answered is a data correction not yet written: Settings → Edits Queue lists
-// it under Waiting for approval as approved rows of its own kind, and the next write (Write to files) sends it
-// again, even with MusicBrainz file writing turned off on the server.
+// An Edit Tags save the server never answered is a data correction not yet written, and the user's own edit:
+// Settings → Edits Queue lists it in its field's kind (a Genre under Other tags) like any applied change, marked
+// "Manual edit", and the next write (Write to files) sends it again, even with MusicBrainz file writing turned off
+// on the server.
 const FIXTURE_ARTIST = 'E2E Rarity Artist';
 const FIXTURE_ALBUM = 'Two Track Rarity Fixture';
 const FIXTURE_YEAR = '2026';
@@ -16,7 +17,7 @@ const STATUS_PATH = '/utilities/edit-tags/requests/status';
 const CHECKS_BEFORE_A_MINUTE_APART = 5;
 const RESEND_AFTER_CLICK_MS = 1500;
 
-test('FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as not saved yet, and Write to files writes it', { tag: '@area:tag-edit' }, async ({
+test('FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as an applied Manual edit, and Write to files writes it', { tag: '@area:tag-edit' }, async ({
   galleryActions,
   page,
   settingsModalAppBarActions,
@@ -56,12 +57,11 @@ test('FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edit
     expect(await genres(), 'nothing reached the files').toEqual(before);
   });
 
-  await stepLogger.step('Settings → Edits Queue → Waiting for approval lists the save as approved rows not saved yet', async () => {
+  await stepLogger.step('Settings → Edits Queue lists the save under Other tags as an applied Manual edit with Undo', async () => {
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('edits-queue');
-    await utilityEditsQueueActions.openSection('Waiting for approval');
     const rows = await utilityEditsQueueActions.expectUnsavedSaveListed({
-      artist: FIXTURE_ARTIST, album: FIXTURE_ALBUM, field: 'Genre', to: KEPT_GENRE,
+      kind: 'other_tags', artist: FIXTURE_ARTIST, album: FIXTURE_ALBUM, field: 'Genre', to: KEPT_GENRE,
     });
     expect(rows.join(' '), 'tracks are named by place and title, never by file path').not.toMatch(/\.mp3|[\\/]/u);
   });

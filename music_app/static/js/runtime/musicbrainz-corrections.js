@@ -385,8 +385,11 @@ const EDITS_QUEUE_TABLE = {
 };
 
 function editsQueueTableRow(row) {
-  const change = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
+  const edit = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
     : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
+  // The user's own Edit Tags save says so after its change; the matcher's rows do not.
+  const change = row.save_id ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: 'Manual edit', size: 'small' })}</span>`
+    : edit;
   const selected = editsQueue.selected.has(row.id);
   const track = row.tracksLabel || (row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ') : '');
   const field = row.kind === 'track_order' ? 'Track order' : EDITS_QUEUE_FIELDS[row.field] || row.field;
@@ -395,8 +398,10 @@ function editsQueueTableRow(row) {
     className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
     cells: { artist: escapeHtml(row.artist_name || ''), album: escapeHtml(row.album_title || ''), track: escapeHtml(track),
       field: escapeHtml(field), change, source,
-      summary: `<div>${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</div>`
-        + `<div class="edits-queue-row-field">${escapeHtml(field)}</div>${change}${source ? `<div>${source}</div>` : ''}`,
+      // A phone's one cell: each line keeps clear of the buttons beside it, the source of the change above it.
+      summary: `<div class="edits-queue-row-line">${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</div>`
+        + `<div class="edits-queue-row-line edits-queue-row-field">${escapeHtml(field)}</div>`
+        + `<div class="edits-queue-row-line">${change}</div>${source ? `<div class="edits-queue-row-line edits-queue-row-source">${source}</div>` : ''}`,
       actions: buildEditsQueueRowActionsHtml(row) } };
 }
 
@@ -465,9 +470,9 @@ function buildEditsQueueCorrectionsHtml() {
       ${groups.length ? ButtonComponent.renderTextSwitch({ label: 'View', attribute: 'data-edits-queue-view', choice: true, onLabel: 'Grouped',
     offLabel: 'Flat', onValue: 'grouped', offValue: 'flat', on: editsQueue.view !== 'flat' }) : ''}
       <span class="edits-queue-top-actions" data-edits-queue-top>${buildEditsQueueTopActionsHtml()}</span>
-      <span title="${escapeHtml(autoSubmit)}">${buildGallerySwitchHtml({ id: 'edits-queue-auto-submit',
-    label: 'Auto submit bulks', inline: true, checked: settings.auto_submit_bulks === true, disabled: editsQueue.busy || !reviewer })}</span>
-      ${buildEditsQueueWriteButtonHtml(reviewer)}
+      <span class="edits-queue-output"><span class="edits-queue-auto-submit" title="${escapeHtml(autoSubmit)}">${buildGallerySwitchHtml({
+    id: 'edits-queue-auto-submit', label: 'Auto submit bulks', inline: true, checked: settings.auto_submit_bulks === true,
+    disabled: editsQueue.busy || !reviewer })}</span>${buildEditsQueueWriteButtonHtml(reviewer)}</span>
     </div>
     ${listed ? `<div class="edits-queue-tables">${listed}</div>`
     : '<div class="utility-empty-state">Nothing is waiting for approval, and nothing was applied automatically.</div>'}`;
@@ -719,7 +724,7 @@ function editsQueuePageRows(page, section) {
 }
 
 // Edit Tags saves the server never took (pending-tag-edits.js) are data corrections not yet written, and the
-// owner's own edits, already applied in the app: listed by their field's kind (every other field under Other tags)
+// user's own edits, already applied in the app: listed by their field's kind (every other field under Other tags)
 // as applied rows of the device's own section, which no read returns. Write to files sends them again; Undo discards
 // them. Their file paths stay on the device: each row names its track by place and title.
 const EDITS_QUEUE_DEVICE = 'device';

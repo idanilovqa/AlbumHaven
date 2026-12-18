@@ -467,7 +467,10 @@ test('an Edit Tags save with no answer is listed in its fields\' kinds like any 
     assert.match(row, /ui-status-badge[^>]*>Applied</, `${words}: Applied`);
     assert.match(row, /data-edits-queue-row-action="undo"/, `${words}: Undo`);
     assert.doesNotMatch(row, /data-edits-queue-row-action="approve"/);
+    assert.match(row, /data-cdt-column="change"[^>]*>.*ui-status-badge--small">Manual edit</s, `${words}: marked as the user's own edit`);
   }
+  assert.equal((html.match(/>Manual edit</g) || []).length, 6, 'its three rows, in the desktop Change cell and the phone cell');
+  for (const words of ['Sail Out', 'Lumor (Live)']) assert.doesNotMatch(shownRow(html, words), /Manual edit/, `${words}: a matcher row is not`);
   assert.match(text(html), /Fixture Singer Lumor Ïvel 1 · sail out Title sail out → Sail Away/);
   assert.match(text(html), /Fixture Singer Lumor Ïvel all 2 tracks Year 1974 → 1975/);
   assert.doesNotMatch(html, /C:\/Fixture/, 'no file path reaches the page');

@@ -95,7 +95,7 @@ async function showQueue(page, { sections = ['review', 'applied'], lookups = tru
       const rows = entries.map(([artist, album, track, trackTitle, field, current, proposed, kind, rowState]) => {
         const row = { section, album_key: album.toLowerCase(), album_title: album, artist_name: artist, field,
           disc_number: track ? 1 : 0, track_number: track, track_title: trackTitle, current_value: current,
-          proposed_value: proposed, kind, state: rowState };
+          proposed_value: proposed, kind, state: rowState, release_mbid: '00000000-0000-4000-8000-0000000000c2' };
         return { ...row, id: editsQueueRowId(row) };
       });
       bySection[section] = [...new Set(rows.map((row) => row.kind))].map((kind) => {
@@ -312,9 +312,16 @@ test('R4: an Edit Tags save the server never answered is listed in its fields\' 
     'Track title: substantial change2 albums, 3 changes', 'Other tags1 album, 1 change']);
   for (const value of [/Morning Wren/, /Chamber Folk/]) {
     const row = queueRow(detail, value);
-    await expect(row.locator('.ui-status-badge')).toHaveText('Applied');
+    await expect(row.locator('[data-cdt-column="actions"] .ui-status-badge')).toHaveText('Applied');
     await expect(row.getByRole('button')).toHaveText(['Undo']);
+    // A small "Manual edit" label on the row's line, right after its change.
+    const [change, manual] = await Promise.all([row.locator('[data-cdt-column="change"] .alert-label-change'),
+      row.locator('[data-cdt-column="change"] .ui-status-badge')].map((node) => node.evaluate((element) => element.getBoundingClientRect().toJSON())));
+    await expect(row.locator('[data-cdt-column="change"] .ui-status-badge')).toHaveText('Manual edit');
+    expect(manual.left).toBeGreaterThan(change.right);
+    expect(Math.abs((manual.top + manual.bottom) / 2 - (change.top + change.bottom) / 2)).toBeLessThanOrEqual(2);
   }
+  await expect(queueRow(detail, 'Copper Hills').getByText('Manual edit')).toHaveCount(0);
   await queueRow(detail, /Morning Wren/).getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(queueRow(detail, /Morning Wren/)).toHaveCount(0);
   await expect(queueRow(detail, /Chamber Folk/)).toHaveCount(0);
@@ -378,6 +385,36 @@ test('R4: on a phone each row is one multi-line cell beside its stacked Approve 
   await holdRow(page, row);
   await expect(row).toHaveAttribute('aria-selected', 'true');
   await expect(detail.locator('[data-edits-queue-top]').getByRole('button', { name: 'Approve selected' })).toBeVisible();
+});
+
+test('R4: on a phone Write to files and Auto submit sit flush to their sides right under the header, and a wrapped change keeps clear of its neighbours', async ({ page }) => {
+  await mount(page, { width: 390, height: 844, phone: true });
+  await showQueue(page);
+  const detail = page.locator('#utility-problematic-detail');
+  const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
+
+  // Write to files at the left edge, the Auto submit switch at the right, on one line below the top pair.
+  const [controls, write, auto, top, pane] = await Promise.all([detail.locator('.edits-queue-controls'),
+    detail.getByRole('button', { name: /^Write to files/ }), detail.locator('#edits-queue-auto-submit'),
+    detail.locator('[data-edits-queue-top]'), detail].map(box));
+  expect(Math.abs(write.left - controls.left), 'Write to files flush left').toBeLessThanOrEqual(1);
+  expect(Math.abs(controls.right - auto.right), 'Auto submit flush right').toBeLessThanOrEqual(1);
+  expect(Math.abs((write.top + write.bottom) / 2 - (auto.top + auto.bottom) / 2)).toBeLessThanOrEqual(1);
+  expect(write.top).toBeGreaterThanOrEqual(top.bottom);
+  // No dead space above the controls: the first buttons start just below the page's top.
+  expect(top.top - pane.top, 'little space under the header').toBeLessThanOrEqual(10);
+
+  // A change label wrapped to a second line stays clear of the source badge below it and of the buttons beside it.
+  const harbour = queueRow(detail, /Distant Harbour \(Remastered\)/);
+  const [label, source, actions] = await Promise.all([harbour.locator('[data-cdt-column="summary"] .alert-label-change'),
+    harbour.locator('[data-cdt-column="summary"] .ui-external-link').first(), harbour.locator('[data-cdt-column="actions"] button').first()].map(box));
+  expect(source.top - label.bottom, 'room above the source badge').toBeGreaterThanOrEqual(6);
+  const lines = await harbour.locator('[data-cdt-column="summary"] > *').evaluateAll((nodes) => nodes.map((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return Math.max(...[...range.getClientRects()].map((rect) => rect.right));
+  }));
+  for (const right of lines) expect(actions.left - right, 'room before the buttons').toBeGreaterThanOrEqual(12);
 });
 
 test('P2: on a phone the Edits Queue look ups keep open/remove within the screen', async ({ page }) => {

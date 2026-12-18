@@ -80162,7 +80162,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/editsQueueUnsavedEditTags.spec.js",
-    "case": "FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as not saved yet, and Write to files writes it",
+    "case": "FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as an applied Manual edit, and Write to files writes it",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",

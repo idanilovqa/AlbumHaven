@@ -2205,10 +2205,19 @@
 /* Data Correction: the top Approve / Undo pair at the start, the switch and Write to files at the end. */
 .edits-queue-controls { justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
 .edits-queue-top-actions { display: inline-flex; align-items: center; gap: 8px; margin-right: auto; }
+/* Auto submit bulks, then Write to files at the end; on a phone they take their own line, Write to files at the
+   left edge and the switch at the right, right under the page header. */
+.edits-queue-output { display: inline-flex; align-items: center; gap: 20px; }
+#utility-modal.is-mobile-page .edits-queue-body { margin-top: 0; }
+#utility-modal.is-mobile-page .edits-queue-output { flex: 1 0 100%; justify-content: space-between; }
+#utility-modal.is-mobile-page .edits-queue-output > [data-edits-queue-write-slot] { order: -1; }
 .edits-queue-selected-count { color: var(--muted); }
 /* A kind's rows: actions side by side, stacked beside a phone's one-cell row; the field line muted. */
 .edits-queue-row-actions { display: inline-flex; align-items: center; gap: 8px; }
 .edits-queue-row-field { margin: 2px 0 4px; color: var(--muted); }
+.edits-queue-row-line { padding-right: 12px; }
+.edits-queue-row-source { margin-top: 6px; }
+.edits-queue-change { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; max-width: 100%; }
 .edits-queue-row--undone { opacity: .6; }
 .edits-queue-order__moves { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; }
 @media (max-width: 720px) {

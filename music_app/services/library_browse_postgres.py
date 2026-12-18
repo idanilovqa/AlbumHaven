@@ -33,6 +33,7 @@ from music_app.services.album_ratings_postgres import PostgresAlbumRatingsServic
 from music_app.services.artist_family_links import (
     AlbumArtistFamily, family_related_albums_sql, load_album_artist_family,
 )
+from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.edition_title_normalization import reviewable_edition_title
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.search_alias_maps import include_alias_names
@@ -11722,16 +11723,10 @@ def _root_album_browse_artist_groups(rows: list[object]) -> list[dict[str, objec
     return artist_groups
 
 
-# Album details' MusicBrainz and Discogs blocks, each a JSON column of one statement keyed by the album
-# (``_album_musicbrainz_detail``): the album's artist, its release decision, its release pages, its series
-# and its shown corrections. A column is null when the album has none, and an album with none of them
-# returns no row, so an album without MusicBrainz data costs one statement and no row.
 def _album_discogs_release_id_sql(album: str) -> str:
     """The Discogs release that stands in for MusicBrainz for ``album`` (a local_albums alias): the
     artist fallback's, else a per-album lookup's found one, and only while MusicBrainz has no release
     or release group for the album (the Edits Queue's own choice). Three primary-key reads."""
-    from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
-
     return f"""(
         select {discogs_release_id_sql(album)}
         where not exists (
@@ -11740,6 +11735,10 @@ def _album_discogs_release_id_sql(album: str) -> str:
             and musicbrainz.state in ('release', 'release_group')))"""
 
 
+# Album details' MusicBrainz and Discogs blocks, each a JSON column of one statement keyed by the album
+# (``_album_musicbrainz_detail``): the album's artist, its release decision, its release pages, its series
+# and its shown corrections. A column is null when the album has none, and an album with none of them
+# returns no row, so an album without MusicBrainz data costs one statement and no row.
 _ALBUM_ARTIST_COLUMN = """(
       select jsonb_build_object('mbid', identity.artist_mbid::text, 'canonical_name', artist.canonical_name,
                                 'discogs_artist_id', artist.discogs_artist_id, 'tag_differs', identity.tag_differs,
@@ -11784,12 +11783,12 @@ _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
               where decision.library_id = album.library_id and decision.album_key = album.album_key
                 and decision.state = 'release' and jsonb_array_length(coalesce(item -> 'artist_mbids', '[]')) = 1))
         and exists (select 1 from library.local_albums owned where owned.artist_id = artists.id))"""
-_ALBUM_PAGES_COLUMN = """(
+_ALBUM_PAGES_COLUMN = f"""(
       select case when decision.state in ('release', 'release_group') or discogs.discogs_release_id is not null
                        or leftovers.rows <> '[]'::jsonb then jsonb_build_object(
                'track_sections', coalesce(case when decision.state = 'release'
                                                then nullif(decision.track_sections, '[]'::jsonb) end,
-                                          discogs.track_sections),
+                                          discogs_fallback.track_sections),
                'state', decision.state, 'release_mbid', decision.release_mbid::text,
                'release_group_mbid', decision.release_group_mbid::text,
                'discogs_release_id', discogs.discogs_release_id, 'leftover_rows', leftovers.rows,
@@ -11805,16 +11804,9 @@ _ALBUM_PAGES_COLUMN = """(
         on decision.library_id = album.library_id and decision.album_key = album.album_key
       -- The artist fallback's release (with its sub-sections), else the one a per-album lookup found: the one
       -- order of discogs_release_id_sql, so Album Details shows the release the Edits Queue compares.
-      left join lateral (
-        select fallback.discogs_release_id, fallback.track_sections, 0 as rank
-        from library.local_album_discogs_releases fallback
-        where fallback.library_id = album.library_id and fallback.album_key = album.album_key
-        union all
-        select lookup.discogs_release_id, null, 1
-        from library.local_album_discogs_lookups lookup
-        where lookup.library_id = album.library_id and lookup.album_key = album.album_key
-          and lookup.state = 'found'
-        order by rank limit 1) discogs on true
+      cross join lateral (select {discogs_release_id_sql("album")} as discogs_release_id) discogs
+      left join library.local_album_discogs_releases discogs_fallback
+        on discogs_fallback.library_id = album.library_id and discogs_fallback.album_key = album.album_key
       left join integration.musicbrainz_releases released on released.mbid = decision.release_mbid
       cross join lateral (
         select coalesce(jsonb_agg(jsonb_build_object(

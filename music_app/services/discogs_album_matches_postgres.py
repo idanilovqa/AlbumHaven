@@ -18,7 +18,6 @@ from collections.abc import Sequence
 from music_app.services.musicbrainz_enrichment_postgres import _row_mapping
 
 
-
 def discogs_release_id_sql(album: str) -> str:
     """The Discogs release id of ``album`` (a local_albums alias), in the one order: the artist fallback's,
     else a per-album lookup's found one. Two primary-key reads."""

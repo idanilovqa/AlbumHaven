@@ -42171,11 +42171,11 @@
       "job": "scan-library",
       "target": "scan-cached",
       "profile": "scan-library",
-      "coldWarm": "cached: app start on a seeded snapshot stamped 2021 with MUSIC_CACHE_MAX_AGE_SECONDS=0 (scanPerformanceApp.py:69,78-79,838-849); measures startupReadyMs and asserts no visible scan",
+      "coldWarm": "cached: app start on a seeded snapshot stamped 2021 with MUSIC_CACHE_MAX_AGE_SECONDS=0, its gallery scopes published as the earlier run's start-up left them (scanPerformanceApp.py _publish_baseline_gallery); measures startupReadyMs and asserts no visible scan",
       "currentBoundary": "own invocation (owned-mutation): whole-database checkpoint restore, whole-media restore and app cold start before it",
       "writes": {
         "database": [
-          "none by the case: it asserts no scan is triggered and relations idle (scanPerformance.spec.js:553-595); the baseline snapshot is seeded by the app start (scanPerformanceApp.py:757-797)",
+          "none by the case: it asserts no scan is triggered and relations idle (scanPerformance.spec.js:553-595); the baseline snapshot and its published gallery scopes are seeded by the app start (scanPerformanceApp.py _seed_baseline_scan_snapshot, _publish_baseline_gallery)",
           "app.user_client_layout_preferences (scan performance owner, web_desktop) upsert via PUT /account/layout-preferences ONLY if the Artist Tree starts folded: openArtistTree -> setArtistTreeFolded(false) (tests/e2e/helpers/scanScenarioHelpers.js:8; tests/e2e/actions/navigationPanelActions.js:8-32; music_app/static/js/runtime/shell-navigation-drawer.js:177-188; music_app/static/js/client-device-preferences.js:4-7,87-96,114; music_app/routes/client_layout_asgi.py:47); the scan owner has no seeded layout row (tests/e2e/support/isolatedPostgres.py:101,121; tests/e2e/support/scanPerformanceApp.py:631)",
           "derived lazy caches while covers render: library.cover_references (music_app/services/cover_references.py:116), app.generated_preview_inventory (music_app/services/generated_preview_storage_postgres.py:478)"
         ],

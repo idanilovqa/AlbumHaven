@@ -2,7 +2,7 @@
 -- MusicBrainz Delivery 2, S6: more list-like names make a series "Featured In". MusicBrainz
 -- types lists as "Release group series", like real album series, and many lists are under
 -- 50 albums, so only the name backstop can tell them apart. Every 0193
--- rule is kept in its order; the owner's own choice (owner_kind) still wins wherever the
+-- rule is kept in its order; the library owner's own choice (owner_kind) still wins wherever the
 -- kind is read. The table holds one row per series, so the rewrite is small.
 alter table integration.musicbrainz_series
   alter column computed_kind set expression as (

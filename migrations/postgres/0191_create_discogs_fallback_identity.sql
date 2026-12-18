@@ -2,7 +2,7 @@
 -- Additive only. Discogs IDs are stored as Discogs-derived; MusicBrainz stays authoritative,
 -- and the MusicBrainz artists Discogs leads to are only hints for the artist matcher.
 -- Contribution flags ("MBID: Remote info update needed") collect what MusicBrainz lacks;
--- the owner can also set one by hand. Nothing here writes media tags.
+-- the library owner can also set one by hand. Nothing here writes media tags.
 create table if not exists integration.discogs_artists (
   id bigint primary key check (id > 0),
   name text not null check (char_length(name) between 1 and 512),

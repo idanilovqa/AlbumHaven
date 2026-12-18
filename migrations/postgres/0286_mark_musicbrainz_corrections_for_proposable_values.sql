@@ -5,7 +5,7 @@
 -- special purpose value ("[untitled]", "[silence]"), or a Latin value for one written in another
 -- script. Albums holding such a stored correction are marked once, so the background refresh
 -- compares them under the new rules: what the rules no longer propose is withdrawn and the tag shows
--- again, while a change the owner approved or kept stays. One pass over the stored correction rows,
+-- again, while a change the library owner approved or kept stays. One pass over the stored correction rows,
 -- not over the library; a rules version alone compares nothing.
 
 insert into library.musicbrainz_correction_refresh_marks (album_id)

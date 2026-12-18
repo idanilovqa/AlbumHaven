@@ -13,7 +13,7 @@ alter table library.local_artist_musicbrainz_album_credit_matches
 -- unconfirmed and still its match gets one album-release job (insert-only, never over an active
 -- job). The matcher compares those albums again and, after them, settles the match when its
 -- MusicBrainz artist carries the local name; the queue's progress shows it. No status, match or
--- album row changes here, and nothing is inferred as the owner's choice.
+-- album row changes here, and nothing is inferred as the library owner's choice.
 insert into ops.metadata_enrichment_jobs (
   library_id, local_artist_id, target_kind, job_kind, reason, state, next_attempt_at, created_at, updated_at)
 select credit.library_id, credit.local_artist_id, 'artist', 'musicbrainz_album_releases',

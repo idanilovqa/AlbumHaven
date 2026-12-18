@@ -6,7 +6,7 @@
 --    and every part credited, is that credit: its match row takes the state 'collaboration' (no
 --    single artist MBID) and the credit, with each artist's MBID, is stored here. Nothing waits
 --    for review. Undo ('undone') restores the match row as it was (prior_match) and the same
---    collaboration is never made again; the owner's own choice always wins.
+--    collaboration is never made again; the library owner's own choice always wins.
 -- jsonb-bound: per local artist (its credit, at most 32 artists; its albums' evidence)
 create table if not exists library.local_artist_musicbrainz_collaborations (
   library_id bigint not null,
@@ -65,7 +65,7 @@ alter table library.musicbrainz_contribution_flags
 --    several artists and which has an album matched to a release, gets one album-release job
 --    (insert-only, never over an active job). After its albums the matcher settles it when the
 --    credits name it part by part; the queue's progress shows it. No match, album or flag row
---    changes here, and nothing is inferred as the owner's choice.
+--    changes here, and nothing is inferred as the library owner's choice.
 insert into ops.metadata_enrichment_jobs (
   library_id, local_artist_id, target_kind, job_kind, reason, state, next_attempt_at, created_at, updated_at)
 select distinct artists.library_id, artists.id, 'artist', 'musicbrainz_album_releases',

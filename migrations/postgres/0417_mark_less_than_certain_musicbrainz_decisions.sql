@@ -1,5 +1,5 @@
 -- A MusicBrainz release decision made on less than certain evidence carries its marker on the decision row
--- (owner, 2026-12-16): certainty_tier names how sure it is, uncertain_evidence the evidence classes that
+-- certainty_tier names how sure it is, uncertain_evidence the evidence classes that
 -- fell short. 'cautious': the release's tracks pair with the files in order, of another count (an
 -- incomplete or partial copy, or bonus files beside the edition's own). 'owner_check': the release is
 -- credited to another artist whose name holds the local one or is held by it. A certain decision leaves

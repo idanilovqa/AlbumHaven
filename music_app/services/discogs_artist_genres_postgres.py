@@ -1,7 +1,8 @@
 """The genres the Gallery header shows for an artist MusicBrainz lacks: the most common genres and
-styles (genres first among equals, as an album's card lists them) of the Discogs releases matched to the artist's albums (the artist fallback's, else a per-album
-lookup's), stored on its Discogs identity. Kept current by the jobs that store either: one update keyed by
-the job's own artist, over that artist's albums only."""
+styles (genres first among equals, as an album's card lists them) of the Discogs releases matched to
+the artist's albums (the artist fallback's, else a per-album lookup's), stored on its Discogs identity.
+Kept current by the jobs that store either: one update keyed by the job's own artist, over that
+artist's albums only."""
 from __future__ import annotations
 
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql

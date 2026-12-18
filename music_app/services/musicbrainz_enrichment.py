@@ -1059,10 +1059,11 @@ def _artist_releases(candidate, mirror) -> list[dict[str, object]] | None:
 
 
 def _release_evidence(album, release, title) -> dict[str, object]:
-    remote = {"first_release_date": _as_group(release)["first_release_date"],
+    group = _as_group(release)
+    remote = {"first_release_date": group["first_release_date"],
               "track_count": sum(int(disc.get("track_count") or 0) for disc in release.get("discs") or []) or None}
     signals = album_signals(album, remote)
-    return {"title": title, "group": _as_group(release), "remote": remote, "signals": signals, "level": album_level(title, signals),
+    return {"title": title, "group": group, "remote": remote, "signals": signals, "level": album_level(title, signals),
             "release_id": release.get("id"), "disc": None, "alternatives": []}
 
 
@@ -1324,8 +1325,8 @@ def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror)
             or not album.get("tracks") or evidence["remote"].get("tracks"):
         return False
     current, best, tried = evidence, None, []
-    # Every group compared below, the album's own first: the every-edition search covers each one,
-    # whichever ranked highest on its closest release.
+    # Every group whose closest release is compared below: each one's editions are searched after,
+    # whichever of them agreed best.
     compared = [evidence]
     non_latin = has_non_latin_letters(album.get("title"), *(track.get("title") for track in album["tracks"]))
     while True:

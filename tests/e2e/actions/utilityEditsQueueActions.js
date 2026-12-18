@@ -47,7 +47,8 @@ export class UtilityEditsQueueActions {
   // The text of each listed row of a kind, once its first row is filled in.
   async readKindRows(kind, options = {}) {
     await this.waitForUsable(kind, options);
-    return (await this.utilityEditsQueueTab.kindRows(kind).allTextContents()).map((text) => text.replace(/\s+/g, ' ').trim());
+    // Each row's visible text, whitespace collapsed.
+    return (await this.utilityEditsQueueTab.kindRows(kind).allInnerTexts()).map((text) => text.replace(/\s+/g, ' ').trim());
   }
 
   async openSection(name) {

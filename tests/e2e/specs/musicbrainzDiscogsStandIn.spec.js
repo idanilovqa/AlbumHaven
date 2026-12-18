@@ -52,9 +52,9 @@ test('FTC-MBID-007 the Gallery header shows a Discogs-only artist\'s country, to
   await searchToolbarActions.search(artist, { submitWithEnter: true });
   await searchToolbarActions.waitForQuery(artist);
   await galleryActions.waitForContextName(artist);
-  await stepLogger.step('Line one has the Discogs country; line two only the highest-ranked genre', async () => {
+  await stepLogger.step('Line one has the Discogs country; line two its top genres, as a MusicBrainz artist\'s', async () => {
     await expect.poll(() => galleryActions.readArtistContextMetadata(), { timeout: 60000 }).toEqual({
-      countries: ['Sweden'], genres: [genres[0]],
+      countries: ['Sweden'], genres,
     });
   });
   await stepLogger.step('Artist info lists the Discogs genres and links the Discogs artist page', async () => {
@@ -69,6 +69,10 @@ test('FTC-MBID-007 the Gallery header shows a Discogs-only artist\'s country, to
   });
 });
 
+// A row shows a change as "from → to", however the arrow is spaced.
+const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const changeShown = (from, to) => new RegExp(`${escaped(from)}\\s*→\\s*${escaped(to)}`);
+
 test('FTC-MBID-008 a Discogs release\'s changes apply or wait in the Edits Queue exactly as MusicBrainz ones', { tag: '@area:problematic-files' }, async ({
   galleryActions, settingsModalAppBarActions, stepLogger, utilityEditsQueueActions, utilityTabBarActions,
 }) => {
@@ -82,13 +86,13 @@ test('FTC-MBID-008 a Discogs release\'s changes apply or wait in the Edits Queue
     const rows = (await utilityEditsQueueActions.readKindRows('case', { timeout: 120000 }))
       .filter((text) => text.includes(album));
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toContain(`Sparse Title Track 1 → ${tracks[0]}`);
+    expect(rows[0]).toMatch(changeShown('Sparse Title Track 1', tracks[0]));
   });
   await stepLogger.step('A new track title waits for approval', async () => {
     await utilityEditsQueueActions.openSection('Waiting for approval');
     const rows = (await utilityEditsQueueActions.readKindRows('track_title'))
       .filter((text) => text.includes(album));
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toContain(`Sparse Title Track 2 → ${tracks[1]}`);
+    expect(rows[0]).toMatch(changeShown('Sparse Title Track 2', tracks[1]));
   });
 });

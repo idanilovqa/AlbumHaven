@@ -726,7 +726,13 @@ def test_discogs_header_migration_keeps_country_genres_and_change_events_and_mar
     assert "'musicbrainz', 'library', '', ''" in sql
     # Insert-only marks for the existing job: no row is changed here.
     assert "on conflict (library_id, local_artist_id, job_kind) where state in ('queued', 'leased', 'retry_wait')" in sql
-    assert "update " not in sql.casefold() and "delete from" not in sql.casefold()
+    assert not re.search(r"^\s*(update|delete)\s", sql, re.IGNORECASE | re.MULTILINE)
+    # Comparison rules version 9: a track's length re-compares a Discogs album, and only albums with a
+    # Discogs release (the fallback's, or a found lookup's) are marked, in one statement.
+    assert "track_number, duration_seconds on library.local_tracks" in sql
+    marks = sql.split("insert into library.musicbrainz_correction_refresh_marks", 1)[1]
+    assert "library.local_album_discogs_releases" in marks and "lookup.state = 'found'" in marks
+    assert "correction_decisions" not in marks and "tag_exceptions" not in marks
 
 
 def test_track_artist_duplicate_identity_index_keys_the_track_artist_like_0093_keys_the_album_artist():

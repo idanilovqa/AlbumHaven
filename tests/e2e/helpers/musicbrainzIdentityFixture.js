@@ -244,7 +244,9 @@ export async function createMusicBrainzIdentityFixture() {
       await writeProblem(artist, 'musicbrainz_manual_review_required', 1);
     },
     /** A stored Discogs release: its tracklist ([title], track N is position N), genres, styles and formats. */
-    async discogsRelease(id, { title, tracks = [], genres = [], styles = [], formats = [] }) {
+    /** A stored Discogs release; ``lengthsOf`` ({ artist, album }) gives each track the length of that local
+     * album's track of the same number, as a release of the album has. */
+    async discogsRelease(id, { title, tracks = [], genres = [], styles = [], formats = [], lengthsOf = null }) {
       const tracklist = tracks.map((track, index) => ({ position: String(index + 1), title: track, length: null }));
       await sql(`insert into integration.discogs_releases (id, title, tracks, genres, styles, formats, details_version,
           refreshed_at)
@@ -254,6 +256,16 @@ export async function createMusicBrainzIdentityFixture() {
           ${literal(JSON.stringify(formats))}::jsonb, 1, now())
         on conflict (id) do update set title = excluded.title, tracks = excluded.tracks, genres = excluded.genres,
           styles = excluded.styles, formats = excluded.formats, details_version = 1, refreshed_at = now()`);
+      if (lengthsOf) {
+        const album = await localAlbum(lengthsOf.artist, lengthsOf.album);
+        await sql(`update integration.discogs_releases release set tracks = (
+            select jsonb_agg(track.value || jsonb_build_object('length', round(local.duration_seconds * 1000))
+                             order by track.number)
+            from jsonb_array_elements(release.tracks) with ordinality as track(value, number)
+            join library.local_albums album on album.library_id = ${album.library} and album.album_key = ${literal(album.key)}
+            left join library.local_tracks local on local.album_id = album.id and local.track_number = track.number)
+          where release.id = ${Number(id)}`);
+      }
     },
     /** A per-album Discogs lookup that found ``releaseId`` for the artist's album. */
     async discogsLookupFound(artistName, albumTitle, releaseId) {
@@ -377,7 +389,7 @@ const CASES = {
   },
   'FTC-MBID-008': async (fixture) => {
     const { artist, album, release, tracks } = DISCOGS_STAND_IN.corrections;
-    await fixture.discogsRelease(release, { title: album, tracks });
+    await fixture.discogsRelease(release, { title: album, tracks, lengthsOf: { artist, album } });
     await fixture.discogsFallbackRelease(artist, album, release);
   },
 };

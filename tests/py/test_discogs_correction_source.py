@@ -82,3 +82,62 @@ def test_a_discogs_release_applies_and_holds_back_exactly_as_a_musicbrainz_one()
         assert _modes(_compared(local, remote, "discogs")) == _modes(_compared(local, remote, "musicbrainz"))
     assert _modes(_compared(*ordinary, "discogs")) == (False, [("title", "case", "auto"), ("title", "track_title", "review")])
     assert _modes(_compared(*half_changed, "discogs"))[0] is True
+
+
+def _stored_discogs_row(local, remote, remote_seconds):
+    """One Discogs-only album as the compare query returns it: no MusicBrainz decision, so no stored pairing."""
+    return {"state": None, "discogs_release_id": 4402, "discogs_title": "Fixture Harbour",
+            "discogs_artists": [{"id": 11, "name": "Fixture Band", "anv": None, "join": ""}],
+            "discogs_tracks": [{"position": str(index), "disc": 1, "title": title, "artists": [], "section": None,
+                                "length": None if seconds is None else seconds * 1000}
+                               for index, (title, seconds) in enumerate(zip(remote, remote_seconds), start=1)],
+            "title": "Fixture Harbour", "artist_name": "Fixture Band", "proposals": [],
+            "tracks": [{"disc_number": 1, "track_number": index, "title": title, "artist": "Fixture Band",
+                        "duration_seconds": 200 + index}
+                       for index, title in enumerate(local, start=1)]}
+
+
+def test_a_discogs_release_proposes_a_new_title_for_the_track_its_length_pairs_in_place():
+    """A Discogs release has no stored pairing: listing the album's tracks place by place, each keeping its
+    title or its length, it pairs by position as a MusicBrainz release in exact order does, so a new title
+    waits for approval. A renamed track whose length is unknown or differs pairs with nothing."""
+    from music_app.services.musicbrainz_corrections_postgres import compare_stored_album
+
+    local = ["sail out", "Old Name"] + [f"Song {n}" for n in range(3, 11)]
+    remote = ["Sail Out", "Completely Different"] + [f"Song {n}" for n in range(3, 11)]
+    lengths = [200 + n for n in range(1, 11)]
+    rows = compare_stored_album(_stored_discogs_row(local, remote, lengths))["rows"]
+    assert [(row["track_number"], row["kind"], row["proposed_value"]) for row in rows] == [
+        (1, "case", "Sail Out"), (2, "track_title", "Completely Different")]
+    for unknown_or_other in (None, 330):
+        rows = compare_stored_album(_stored_discogs_row(local, remote, [201, unknown_or_other, *lengths[2:]]))["rows"]
+        assert [(row["track_number"], row["kind"]) for row in rows] == [(1, "case")], unknown_or_other
+
+
+def test_a_discogs_release_of_another_track_count_pairs_nothing_by_position():
+    """One track more or less than the album: no position pairing, so only agreeing titles pair."""
+    from music_app.services.musicbrainz_corrections_postgres import compare_stored_album
+
+    local = ["sail out", "Old Name"] + [f"Song {n}" for n in range(3, 11)]
+    for remote, lengths in (
+            (["Sail Out", "Completely Different"] + [f"Song {n}" for n in range(3, 11)] + ["Bonus Hour"],
+             [200 + n for n in range(1, 11)] + [400]),
+            (["Sail Out", "Completely Different"] + [f"Song {n}" for n in range(3, 10)],
+             [200 + n for n in range(1, 10)])):
+        rows = compare_stored_album(_stored_discogs_row(local, remote, lengths))["rows"]
+        assert [(row["track_number"], row["kind"]) for row in rows] == [(1, "case")], len(remote)
+
+
+def test_one_place_failing_both_title_and_length_pairs_no_track_by_position():
+    """Every other place agrees, but one renamed track's length differs too: no position pairing at all, so a
+    second renamed track whose length does agree is not proposed either."""
+    from music_app.services.discogs_correction_source import discogs_pairing
+
+    tracks = [{"disc_number": 1, "track_number": n, "title": f"Song {n}", "duration_seconds": 200 + n} for n in range(1, 5)]
+    media = [{"position": 1, "tracks": [{"position": n, "title": title, "length": seconds * 1000}
+                                        for n, (title, seconds) in enumerate(
+                                            [("Song 1", 201), ("Renamed", 202), ("Other", 330), ("Song 4", 204)],
+                                            start=1)]}]
+    assert discogs_pairing(tracks, media) is None
+    media[0]["tracks"][2]["length"] = 203_000
+    assert discogs_pairing(tracks, media) == {"match_quality": "order_exact", "pairing": {}}

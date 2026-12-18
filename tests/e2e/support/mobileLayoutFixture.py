@@ -11,7 +11,7 @@ ALBUMS = (
     ("Northlight", "After the Rain", 2026, (56, 121, 128)),
     ("Northlight", "Night Atlas", 2024, (97, 80, 140)),
     # Long enough that a phone card cuts it at two lines (D2 U2).
-    ("Northlight", "Kumo no Mukou, Yakusoku no Basho", 2022, (190, 122, 83)),
+    ("Northlight", "Fuyu no Minato ni Tomoru, Chiisana Mado", 2022, (190, 122, 83)),
     ("Northlight", "The Quiet Hours", 2020, (95, 135, 107)),
     ("Northlight & Mira Vale", "Between Two Skies", 2025, (169, 98, 118)),
     ("Northlight & Mira Vale", "Blue Frequency", 2023, (70, 111, 172)),

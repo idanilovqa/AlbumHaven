@@ -79166,6 +79166,120 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+    "case": "FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big difference in one panel, and explains an opened difference in the footer",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:tag-warnings-001"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbtw-near-spelling-hint",
+      "mbtw-big-difference-panel",
+      "mbtw-opened-difference-footer-note"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-tag-warnings-001"
+    },
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+    "case": "FTC-MBTW-002 an album artist change that no longer matches MusicBrainz asks first: No keeps the edit unsaved, Continue writes it and keeps the match",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:tag-warnings-002"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbtw-no-longer-matches-confirm",
+      "mbtw-continue-keeps-match-as-tag-exception",
+      "written-tags-and-album-details"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-tag-warnings-002"
+    },
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+    "case": "FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album's match and queues its MusicBrainz look up",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:tag-warnings-003"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbtw-continue-and-unlink",
+      "mbtw-unlinked-album-queued-for-look-up",
+      "mbtw-unlinked-album-in-data-correction"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-tag-warnings-003"
+    },
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+    "case": "FTC-MBTW-004 a rename to a title the band has nowhere that also leaves MusicBrainz asks once: No keeps it unsaved, a chosen suggestion turns Save anyway into Save",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:tag-warnings-004"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbtw-new-album-combined-dialog",
+      "mbtw-chosen-suggestion-saves",
+      "written-tags-and-album-details"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-tag-warnings-004"
+    },
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+    "case": "FTC-MBTW-005 \"Save anyway & Unlink\" in the one dialog saves the new title and removes this album's match",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:tag-warnings-005"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbtw-save-anyway-and-unlink",
+      "written-tags-and-album-details"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-tag-warnings-005"
+    },
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/browserHistoryNavigation.spec.js",
     "case": "FTC-GALLERY-NAV-039 browser Back and Forward restore a cleared search and its tree",
     "profile": "functional-core",

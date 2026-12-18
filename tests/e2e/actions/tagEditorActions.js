@@ -1033,8 +1033,10 @@ export class TagEditorActions {
         response.request().method() === 'POST'
         && new URL(response.url()).pathname === '/utilities/edit-tags'
       ), { timeout });
-      await this.tagEditor.applyButton.click();
-      await expect(this.tagEditor.confirmDialog).toBeVisible({ timeout });
+      // A MusicBrainz question (rows 7–8, row 11) is answered by its own button in place of the plain confirm;
+      // ``alreadyApplied`` answers a question already on screen.
+      if (options.alreadyApplied !== true) await this.tagEditor.applyButton.click();
+      await expect(options.confirmButton || this.tagEditor.confirmDialog).toBeVisible({ timeout });
       if (options.expectNonAlbumRarityWarning === true) {
         await expect(this.tagEditor.nonAlbumRarityWarningText).toHaveText(
           'Applying non-album rarity exception to this track will remove it from the album. You sure?',
@@ -1053,7 +1055,7 @@ export class TagEditorActions {
           surfaceSelector: '#library-loader',
         });
       }
-      await this.tagEditor.confirmButton.click();
+      await (options.confirmButton || this.tagEditor.confirmButton).click();
       const response = await editResponsePromise;
       const payload = await response.json();
       if (!response.ok() || payload?.ok !== true) {

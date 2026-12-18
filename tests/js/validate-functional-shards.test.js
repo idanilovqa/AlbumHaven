@@ -26,7 +26,7 @@ const {
 const EXPECTED_SUITE_COUNTS = new Map([
   ['gallery-search-visual', 162],
   ['cover-providers', 72],
-  ['metadata-mutations', 65],
+  ['metadata-mutations', 70],
   ['playback-utilities', 121],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
@@ -175,7 +175,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract is the measured packer assignment of all 420 cases', () => {
+test('functional shard contract is the measured packer assignment of all 425 cases', () => {
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const weights = readJson(path.join(repoRoot, 'tests', 'ci', 'functional-shard-weights.json'));
@@ -203,7 +203,7 @@ test('functional shard contract is the measured packer assignment of all 420 cas
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 420);
+  assert.equal(cases.length, 425);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -639,8 +639,8 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
     const playwrightCalls = calls.filter(isTestInvocation);
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
-  const invocationCount = 63;
-  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 65);
+  const invocationCount = 68;
+  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 70);
     // The build, the started image's playback caches and freeze, a restore before every invocation, the started
     // image's restore and its cache check, the final restore, and the verify.
     assert.equal(checkpointCalls.length, invocationCount + 7);
@@ -845,7 +845,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     assert.ok(globalMutations.length <= 1);
     for (const ownedCase of cases) waveByCase.set(ownedCase.case, wave.wave);
   }
-  assert.equal(waveByCase.size, 65);
+  assert.equal(waveByCase.size, 70);
   for (const caseName of [
     'FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards',
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',

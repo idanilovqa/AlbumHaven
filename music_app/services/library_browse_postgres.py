@@ -11771,7 +11771,7 @@ _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
                 and decision.state = 'release' and jsonb_array_length(coalesce(item -> 'artist_mbids', '[]')) = 1))
         and exists (select 1 from library.local_albums owned where owned.artist_id = artists.id))"""
 _ALBUM_PAGES_COLUMN = """(
-      select case when decision.state in ('release', 'release_group') or discogs.album_key is not null
+      select case when decision.state in ('release', 'release_group') or discogs.discogs_release_id is not null
                        or leftovers.rows <> '[]'::jsonb then jsonb_build_object(
                'track_sections', coalesce(case when decision.state = 'release'
                                                then nullif(decision.track_sections, '[]'::jsonb) end,
@@ -11789,8 +11789,18 @@ _ALBUM_PAGES_COLUMN = """(
       from (select) as one
       left join library.local_album_musicbrainz_releases decision
         on decision.library_id = album.library_id and decision.album_key = album.album_key
-      left join library.local_album_discogs_releases discogs
-        on discogs.library_id = album.library_id and discogs.album_key = album.album_key
+      -- The artist fallback's release (with its sub-sections), else the one a per-album lookup found: the
+      -- release the Edits Queue compares (musicbrainz_corrections_postgres), two primary-key reads.
+      left join lateral (
+        select fallback.discogs_release_id, fallback.track_sections, 0 as rank
+        from library.local_album_discogs_releases fallback
+        where fallback.library_id = album.library_id and fallback.album_key = album.album_key
+        union all
+        select lookup.discogs_release_id, null, 1
+        from library.local_album_discogs_lookups lookup
+        where lookup.library_id = album.library_id and lookup.album_key = album.album_key
+          and lookup.state = 'found'
+        order by rank limit 1) discogs on true
       left join integration.musicbrainz_releases released on released.mbid = decision.release_mbid
       cross join lateral (
         select coalesce(jsonb_agg(jsonb_build_object(
@@ -11923,7 +11933,7 @@ def _album_release_pages(connection: Any, album_id: object, *, detail: Mapping[s
     """The album's tracklist sub-sections (S8), the MusicBrainz release's else the Discogs
     fallback release's; the release pages shown under the album art: the matched
     MusicBrainz release, or its release group when no single release is certain, then the
-    Discogs fallback release; and the matched release's CD names with what places each track
+    Discogs release (the fallback's, else a per-album lookup's); and the matched release's CD names with what places each track
     on its CD (``_apply_disc_names``). Display only; one keyed read."""
     no_discs = {"disc_names": [], "pairing": [], "media_counts": []}
     if not album_id:

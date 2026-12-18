@@ -232,3 +232,28 @@ def test_live_a_merge_into_an_album_with_its_own_match_leaves_that_match_alone(w
     _complete(fixture, intent_id)
 
     assert _match_by_album(fixture)["Northern Rooms"] == ("manual", DESTINATION_RELEASE, 0)
+
+
+@pytest.mark.parametrize("choice", ["continue", "unlink"])
+def test_live_the_one_dialog_s_answer_to_a_new_album_rename_is_applied_like_either_dialog_s(
+        watcher_repair_inventory, monkeypatch, choice):
+    """A whole matched album renamed to a title the band has nowhere is both a new album (row 11) and no longer
+    the match (rows 7–8): the one dialog (owner, 2026-12-17, "A") sends the same answer. Save anyway keeps the
+    rename as a confirmed exception on the kept match; Save anyway & Unlink removes the match."""
+    from music_app.services.musicbrainz_new_album_check import load_new_album_facts, new_album_check
+
+    fixture = watcher_repair_inventory
+    entries, old_key = _seed_matched_album(fixture, "automatic")
+    facts = load_new_album_facts(fixture.config, old_key)
+    assert new_album_check(facts, "Northern Rooms", lambda *_: {"classification": "unavailable"})["new_album"]
+    paths = sorted(entries)
+    intent_id = _prepared_intent(fixture, entries, paths, choice, album="Northern Rooms")
+
+    _save_album_edit(fixture, entries, paths, "Northern Rooms")
+    _complete(fixture, intent_id)
+
+    if choice == "unlink":
+        assert _match_by_album(fixture) == {"Northern Rooms": (None, None, 0)}
+    else:
+        assert _match_by_album(fixture) == {"Northern Rooms": ("automatic", RELEASE, 2)}
+        assert ("Northern Rooms", "album", "Northern Rooms", "Signal Atlas", "confirmed_edit") in _exceptions(fixture)

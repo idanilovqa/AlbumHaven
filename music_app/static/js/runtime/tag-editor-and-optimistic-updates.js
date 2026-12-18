@@ -694,16 +694,19 @@ function closeTagEditor() {
   }
 }
 
+// The editor's own checks before any confirm: a custom Collection needs its name.
+function tagEditorReadyToSave() {
+  if (typeof syncTagEditorCollectionFields === 'function' && !syncTagEditorCollectionFields()) {
+    showRepairAlert('Custom Collection name is required.', 'error');
+    return false;
+  }
+  return true;
+}
+
 function openTagEditConfirmModal() {
   const els = getTagEditConfirmElements();
   if (!els.overlay) return;
-  if (
-    typeof syncTagEditorCollectionFields === 'function'
-    && !syncTagEditorCollectionFields()
-  ) {
-    showRepairAlert('Custom Collection name is required.', 'error');
-    return;
-  }
+  if (!tagEditorReadyToSave()) return;
   const album = state.tagEditor.album;
   const updates = buildChangedTagEditorUpdates(
     album,

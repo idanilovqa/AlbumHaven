@@ -4,11 +4,7 @@ function galleryMainPlural(count, singular) {
 }
 
 function buildGallerySwitchHtml(config = {}) {
-  const checked = Boolean(config.checked);
-  // inline: as wide as its label and track, for a switch in a row of controls instead of a menu.
-  return `<button class="gallery-switch${config.inline ? ' gallery-switch--inline' : ''}" id="${escapeHtml(config.id || '')}" type="button" role="switch" aria-checked="${checked ? 'true' : 'false'}"${config.disabled ? ' disabled' : ''}${config.source ? ` data-gallery-source="${escapeHtml(config.source)}"` : ''}>
-    <span>${escapeHtml(config.label || '')}</span><span class="gallery-switch__track" aria-hidden="true"><span class="gallery-switch__knob"></span></span>
-  </button>`;
+  return ButtonComponent.renderSwitch(config);
 }
 
 function buildGalleryInfoGlyphHtml() {
@@ -38,6 +34,11 @@ function galleryArtistDisplayName(artist, artistMusicBrainz = null) {
 // The romanized form of an original-script artist name (approved J3); see render-markup-helpers.
 function galleryRomanizedArtistName(name) {
   return typeof romanizedArtistName === 'function' ? romanizedArtistName(name) : '';
+}
+
+// Whether Settings shows a Latin form from this language (D2 row 21); see render-markup-helpers.
+function galleryLatinFormShown(language) {
+  return typeof latinFormShown === 'function' ? latinFormShown(language) : true;
 }
 
 // The page's Gallery Bar is the server template (partials/gallery-bar.html), which has no
@@ -325,7 +326,7 @@ function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
 // them at start, and a changed artist status asks again, at most every ten minutes. A
 // change redraws the tree and the gallery.
 const ROMANIZED_ARTIST_NAMES_REFRESH_MS = 600000;
-const romanizedArtistNamesLoad = { loadedAt: 0, signature: '{}{}', promise: null };
+const romanizedArtistNamesLoad = { loadedAt: 0, signature: '{}{}{}', promise: null };
 
 function refreshRomanizedArtistNames() {
   if (romanizedArtistNamesLoad.promise) return romanizedArtistNamesLoad.promise;
@@ -338,10 +339,10 @@ function refreshRomanizedArtistNames() {
       const names = payload?.names && typeof payload.names === 'object' ? payload.names : null;
       // Split same-name groups' qualifiers ride along (D2 S2); absent when nothing is split.
       const splitArtists = payload?.split_artists && typeof payload.split_artists === 'object' ? payload.split_artists : {};
-      const signature = JSON.stringify(names) + JSON.stringify(splitArtists);
+      const signature = JSON.stringify(names) + JSON.stringify(payload?.languages || {}) + JSON.stringify(splitArtists);
       if (!names || signature === romanizedArtistNamesLoad.signature) return false;
       romanizedArtistNamesLoad.signature = signature;
-      setRomanizedArtistNames(names);
+      setRomanizedArtistNames(names, payload?.languages);
       if (typeof setSplitArtistQualifiers === 'function') setSplitArtistQualifiers(splitArtists);
       if (typeof renderSidebar === 'function') renderSidebar();
       if (typeof virtualGrid !== 'undefined') virtualGrid?.render?.(true);
@@ -647,5 +648,5 @@ function buildGalleryCardInfoHtml(config = {}) {
   const title = config.openAttributes
     ? `<button class="album-open-trigger album-title-button" type="button" tabindex="-1" aria-label="${escapeHtml(config.title || '')}" ${config.openAttributes}><span data-gallery-metadata-text>${escapeHtml(config.title || '')}</span></button>`
     : escapeHtml(config.title || '');
-  return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row">${titleLatin ? `<div class="album-subtitle gallery-card__title-latin"><span class="gallery-artist-romanized">(${escapeHtml(titleLatin)})</span></div>` : ''}<div class="album-subtitle gallery-card__metadata"${romanized ? ` title="${escapeHtml(romanized)}"` : ''}>${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span>${genresHtml ? `<div class="gallery-card__genre">${genresHtml}</div>` : ''}<span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div></div>`;
+  return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row">${titleLatin ? `<div class="album-subtitle gallery-card__title-latin" data-latin-language="${escapeHtml(config.titleLatinLanguage || '')}"><span class="gallery-artist-romanized">(${escapeHtml(titleLatin)})</span></div>` : ''}<div class="album-subtitle gallery-card__metadata"${romanized ? ` title="${escapeHtml(romanized)}"` : ''}>${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span>${genresHtml ? `<div class="gallery-card__genre">${genresHtml}</div>` : ''}<span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div></div>`;
 }

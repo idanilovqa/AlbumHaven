@@ -19,6 +19,7 @@ from music_app.services.musicbrainz_client import MusicBrainzClient, latin_trans
 from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumReleaseProcessor
 from music_app.services.track_transliteration import (
     apply_track_transliterations,
+    album_title_transliteration,
     fallback_transliteration,
     latin_search_key,
     needs_transliteration,
@@ -227,6 +228,33 @@ def test_one_disc_of_a_larger_release_starts_at_its_disc_position(no_fallbacks):
     stored["media"] = [{"position": 1, "tracks": [{"position": 1, "title": "Wrong"}]}, *(
         {**medium, "position": 2} for medium in stored["media"])]
     assert track_transliterations(_tracks(["桜花抄"]), stored=stored) == {(1, 1): "Oukashou"}
+
+
+# Cyrillic is never given a Latin form (D2 row 21: Russian is not an excludable language) ----
+
+CYRILLIC_TITLES = ["Кино", "Группа крови", "Їжак і Ґава", "Звезда по имени Солнце"]
+
+
+def test_a_cyrillic_title_never_gets_a_latin_form_even_when_musicbrainz_supplies_one(fallbacks):
+    """MusicBrainz's Latin pseudo-release names every track, and the album reads as Japanese
+    with the fallbacks installed: the Cyrillic titles still show none, and the album's Cyrillic
+    title none either. Only the Japanese title beside them gets its form."""
+    stored = {"match_quality": "order_exact", "pairing": {}, "evidence": "jpn kana",
+              "media": [{"position": 1, "tracks": [
+                  {"position": index, "title": latin} for index, latin in
+                  enumerate(["Kino", "Gruppa krovi", "Yizhak i Gava", "Zvezda po imeni Solntse", "Yume"], 1)]}]}
+    assert track_transliterations(_tracks([*CYRILLIC_TITLES, "夢"]), stored=stored) == {(1, 5): "Yume"}
+    assert album_title_transliteration("Группа крови", stored=stored) is None
+    assert all(fallback_transliteration(title, reading="japanese") is None for title in CYRILLIC_TITLES)
+
+
+def test_a_cyrillic_artist_name_never_gets_a_latin_form_even_when_musicbrainz_has_one():
+    from music_app.services.musicbrainz_matching import romanized_name
+
+    artist = {"canonical_name": "Kino", "sort_name": "Kino",
+              "aliases": [{"name": "Kino", "locale": "en", "primary": True, "kind": "Artist name"}]}
+    assert romanized_name("Кино", artist) is None
+    assert romanized_name("Звери", {**artist, "canonical_name": "Zveri", "sort_name": "Zveri", "aliases": []}) is None
 
 
 # MusicBrainz first, then the optional fallbacks ------------------------------------------

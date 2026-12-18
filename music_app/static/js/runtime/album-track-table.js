@@ -155,7 +155,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   const latin = String(track.titleTransliteration || '').trim();
   if (latin) classes.push('album-track-table__row--latin');
   const latinHtml = latin
-    ? `<span class="album-track-table__transliteration"><span aria-hidden="true">•</span>${escapeHtml(latin)}</span>`
+    ? `<span class="album-track-table__transliteration" data-latin-language="${escapeHtml(track.titleTransliterationLanguage || '')}"><span aria-hidden="true">•</span>${escapeHtml(latin)}</span>`
     : '';
   const mobileTitleSupplement = typeof config.mobileTitleSupplement === 'function'
     ? String(config.mobileTitleSupplement(track, index) || '')

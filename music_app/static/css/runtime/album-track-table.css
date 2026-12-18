@@ -233,6 +233,15 @@
 /* A title's Latin form after the album details' "•" separator, dimmed (S7, 1A). */
 .album-track-table__transliteration { color: var(--appearance-muted, var(--muted)); }
 .album-track-table__transliteration > [aria-hidden="true"] { margin: 0 8px; }
+/* Settings "Exclude languages" (D2 row 21) hides a shown Latin form at once; the next render drops it. */
+:root[data-excluded-latin-languages~="jpn"] .album-track-table__transliteration[data-latin-language="jpn"],
+:root[data-excluded-latin-languages~="zho"] .album-track-table__transliteration[data-latin-language="zho"],
+:root[data-excluded-latin-languages~="kor"] .album-track-table__transliteration[data-latin-language="kor"],
+:root[data-excluded-latin-languages~="ell"] .album-track-table__transliteration[data-latin-language="ell"],
+:root[data-excluded-latin-languages~="ara"] .album-track-table__transliteration[data-latin-language="ara"],
+:root[data-excluded-latin-languages~="heb"] .album-track-table__transliteration[data-latin-language="heb"],
+:root[data-excluded-latin-languages~="tha"] .album-track-table__transliteration[data-latin-language="tha"],
+:root[data-excluded-latin-languages~="other"] .album-track-table__transliteration[data-latin-language="other"] { display: none; }
 .album-track-table__secondary { display: block; color: var(--appearance-muted, var(--muted)); font-size: 0.7rem; line-height: 1.15; }
 .album-track-table__mobile-meta { display: none; }
 .album-track-table__metric { font-variant-numeric: tabular-nums; white-space: nowrap; }

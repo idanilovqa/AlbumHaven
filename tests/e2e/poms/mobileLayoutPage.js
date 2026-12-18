@@ -379,6 +379,19 @@ export class MobileLayoutPage {
     await expect(this.galleryCards.first()).toBeVisible();
   }
 
+  // Settings > Album page > Transliteration (D2 row 21).
+  get latinLanguagesButton() {
+    return this.page.locator('.appearance-album-page [data-account-menu-trigger]', { hasText: 'Choose languages' });
+  }
+
+  latinLanguageSwitch(label) {
+    return this.page.locator('.appearance-album-page [data-latin-language-switch]').filter({ hasText: label });
+  }
+
+  get latinLanguagePills() {
+    return this.page.locator('.appearance-album-page [data-latin-language-pills] .ui-metadata-pill--removable');
+  }
+
   albumLayout(value) {
     if (!['classic_bar', 'stacked_bar', 'editorial_canvas'].includes(value)) throw new TypeError('Invalid album layout');
     return this.page.locator(`.appearance-album-layout-card[data-album-details-layout="${value}"]`);

@@ -3463,8 +3463,11 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         // The line's names, each linked to its gallery, while the line is the server's (not a corrected artist).
         secondaryCredit: trackRow && secondaryArtist === String(trackRow.secondary_artist || '').trim() ? trackRow.secondary_credit || null : null,
         // The tag title's Latin form (S7); none beside a corrected title it was not made for.
+        // Not when Settings excludes its language (D2 row 21).
         titleTransliteration: displayTitle === String(trackRow?.title || '').trim()
+          && (typeof latinFormShown !== 'function' || latinFormShown(trackRow?.title_transliteration_language))
           ? String(trackRow?.title_transliteration || '').trim() : '',
+        titleTransliterationLanguage: String(trackRow?.title_transliteration_language || ''),
         // The matched release's sub-section heading (S8); never a tag.
         section: String(trackRow?.section || '').trim(),
         isCurrent: Boolean(isCurrentTrack),

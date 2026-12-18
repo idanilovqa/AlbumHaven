@@ -10,6 +10,7 @@ from typing import Any
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
 from music_app.services.musicbrainz_matching import romanized_name
 from music_app.services.postgres_connections import pooled_connection
+from music_app.services.track_transliteration import latin_form_language
 
 
 _DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
@@ -943,10 +944,11 @@ class MusicBrainzEnrichmentPostgresRepository:
         result["candidates"] = [_candidate_review_row(candidate) for candidate in candidates]
         return result
 
-    def list_romanized_artist_names(self) -> dict[str, str]:
+    def list_romanized_artist_forms(self) -> dict[str, dict[str, str]]:
         """Each matched original-script local artist name and its Latin form (J3), read from
-        the stored MusicBrainz artist. The pattern only skips names written wholly in Latin
-        or Cyrillic letters; ``romanized_name`` decides the rest."""
+        the stored MusicBrainz artist, and the language it is from for Settings "Exclude
+        languages" (D2 row 21; ideographs read by the artist's countries). The pattern only
+        skips names written wholly in Latin or Cyrillic letters; ``romanized_name`` decides the rest."""
         with self._connect(self._database_url) as connection:
             rows = connection.execute(_active_library_cte() + r"""
                 select artists.name as local_artist_name, remote.canonical_name, remote.sort_name,
@@ -956,7 +958,10 @@ class MusicBrainzEnrichmentPostgresRepository:
                                   'primary', aliases.is_primary_for_locale, 'kind', aliases.alias_kind))
                          from integration.musicbrainz_artist_aliases aliases
                          where aliases.artist_mbid = remote.mbid
-                       ), '[]'::jsonb) as aliases
+                       ), '[]'::jsonb) as aliases,
+                       (select string_agg(country.country_code, ' ' order by country.country_code)
+                        from integration.musicbrainz_artist_countries country
+                        where country.artist_mbid = remote.mbid) as countries
                 from active_library
                 join library.local_artists artists on artists.library_id = active_library.library_id
                 join library.local_artist_musicbrainz_matches matches
@@ -965,14 +970,16 @@ class MusicBrainzEnrichmentPostgresRepository:
                 join integration.musicbrainz_artists remote on remote.mbid = matches.artist_mbid
                 where artists.name ~ '[^\x01-\u024F\u0400-\u052F\u1E00-\u1EFF]'
                 """).fetchall()
-        names = {}
+        names, languages = {}, {}
         for row in map(_row_mapping, rows):
             aliases = row.get("aliases")
-            romanized = romanized_name(row.get("local_artist_name"), {
+            name = str(row["local_artist_name"])
+            romanized = romanized_name(name, {
                 **row, "aliases": json.loads(aliases) if isinstance(aliases, str) else aliases})
             if romanized:
-                names[str(row["local_artist_name"])] = romanized
-        return names
+                names[name] = romanized
+                languages[name] = latin_form_language(name, evidence=str(row.get("countries") or ""))
+        return {"names": names, "languages": languages}
 
     def list_split_artist_qualifiers(self) -> dict[str, str]:
         """Each group label of a name MusicBrainz splits per album (D2 S2) and its qualifier,

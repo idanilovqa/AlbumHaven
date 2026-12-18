@@ -392,6 +392,65 @@ test('D2 row 20: a phone tracklist puts the Latin form on its own line and the c
   await capture(page, '20-tracklist-latin-credit');
 });
 
+test('D2 row 21: Settings excludes Japanese with a grey removable pill and the tracklist drops its Latin form', async ({ page }) => {
+  const app = new MobileLayoutPage(page);
+  await login(app);
+  await app.openSettings();
+  await app.selectSubsection('album-page');
+  await app.customAppearance.click();
+  await app.latinLanguagesButton.click();
+  await expect(app.latinLanguageSwitch('Japanese')).toHaveAttribute('aria-checked', 'false');
+  await app.latinLanguageSwitch('Japanese').click();
+  await expect(app.latinLanguageSwitch('Japanese')).toHaveAttribute('aria-checked', 'true');
+  await expect(app.latinLanguageSwitch('Japanese')).toBeVisible(); // a switch row keeps the menu open
+  await app.latinLanguageSwitch('Korean').click();
+  await capture(page, '21-choose-languages');
+  await page.keyboard.press('Escape');
+  await expect(app.latinLanguageSwitch('Japanese')).toBeHidden();
+  await expect(app.latinLanguagePills).toHaveText(['Japanese×', 'Korean×']);
+  // Grey: the shared neutral metadata pill, with no tone (country violet, genre gold).
+  await expect(app.latinLanguagePills.first()).toHaveClass('ui-metadata-pill ui-metadata-pill--removable');
+  const [removable, neutral] = await app.latinLanguagePills.first().evaluate((pill) => {
+    const plain = Object.assign(document.createElement('span'), { className: 'ui-metadata-pill', textContent: 'x' });
+    pill.after(plain);
+    const colors = (element) => { const style = getComputedStyle(element); return [style.backgroundColor, style.borderTopColor, style.color]; };
+    const result = [colors(pill), colors(plain)];
+    plain.remove();
+    return result;
+  });
+  expect(removable).toEqual(neutral);
+  await app.latinLanguagePills.filter({ hasText: 'Korean' }).getByRole('button', { name: 'Remove Korean' }).click();
+  await expect(app.latinLanguagePills).toHaveText(['Japanese×']);
+  await expect(page.locator('[data-latin-preview="jpn"]')).toBeHidden();
+  await expect(page.locator('[data-latin-preview="kor"]')).toBeVisible();
+  await app.latinLanguagePills.first().scrollIntoViewIfNeeded();
+  await capture(page, '21-exclude-languages');
+  await app.saveAppearanceChanges();
+  await expect(page.locator('html')).toHaveAttribute('data-excluded-latin-languages', 'jpn');
+  await app.backButton.click();
+
+  await app.browseArtist('Northlight & Mira Vale');
+  await app.galleryCards.getByRole('button', { name: 'Blue Frequency', exact: true }).click();
+  const row = app.trackTable.locator('[data-track-row-path]').filter({ hasText: '夜明けの歌' });
+  await expect(row).toBeVisible();
+  await expect(row.locator('.album-track-table__transliteration')).toHaveCount(0);
+  await expect(row).not.toContainText('Yoake no Uta');
+  await capture(page, '21-tracklist-without-latin');
+
+  // Removing the pill brings the Latin form back after a reload.
+  await app.openSettings();
+  await app.selectSubsection('album-page');
+  await app.latinLanguagePills.first().getByRole('button', { name: 'Remove Japanese' }).click();
+  await expect(app.latinLanguagePills).toHaveCount(0);
+  await app.saveAppearanceChanges();
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-excluded-latin-languages', '');
+  await app.backButton.click(); // back to Blue Frequency, the view Settings opened from
+  await expect(app.pageTitle).toHaveText('Blue Frequency');
+  await expect(app.trackTable.locator('[data-track-row-path]').filter({ hasText: '夜明けの歌' })
+    .locator('.album-track-table__transliteration')).toContainText('Yoake no Uta');
+});
+
 test('D2 U2: a phone card title cut at two lines fills both lines; a title that fits keeps whole words', async ({ page }) => {
   const long = 'Kumo no Mukou, Yakusoku no Basho';
   const app = new MobileLayoutPage(page);

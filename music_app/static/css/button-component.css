@@ -414,6 +414,33 @@ box-shadow: 0 10px 24px rgb(0 0 0 / .45);
 .ui-metadata-pill-list[data-metadata-pill-side="above"] { position: static; }
 .ui-metadata-pill-popover[data-side="above"] { bottom: calc(100% + 4px); right: 0; width: auto; max-width: none; }
 .ui-metadata-pill-popover[data-side="below"] { top: calc(100% + 4px); }
+/* Removable: a neutral pill with an x that removes the value it names (Settings excluded languages). */
+.ui-metadata-pill--removable {
+gap: 4px;
+padding-right: 3px;
+}
+.ui-metadata-pill__remove {
+display: inline-grid;
+place-items: center;
+width: 16px;
+height: 16px;
+margin: 0;
+padding: 0;
+border: 0;
+border-radius: 999px;
+background: transparent;
+color: var(--appearance-muted, #9aa7b6);
+font: inherit;
+font-size: .8rem;
+line-height: 1;
+cursor: pointer;
+}
+.ui-metadata-pill__remove:hover,
+.ui-metadata-pill__remove:focus-visible {
+color: var(--appearance-ink, #edf4fb);
+background: var(--appearance-line, #526173);
+outline: none;
+}
 
 /* External service links: a small service icon and plain text, in one left-aligned row. */
 .ui-external-link-list { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px 16px; }

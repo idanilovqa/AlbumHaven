@@ -76,7 +76,7 @@ def _steps_service(setup_url, tmp_path, published, remove):
     return FileStepsPostgres({"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
                              connect=lambda _url: isolatedPostgres._connect(setup_url),
                              roots=[{"id": "main", "path": str(tmp_path)}],
-                             publish=lambda root_id, path: published.append((root_id, path)),
+                             retire=lambda root_id, path: published.append((root_id, path)),
                              today=lambda: date(2026, 12, 19), remove=remove)
 
 

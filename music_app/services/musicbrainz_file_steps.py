@@ -272,7 +272,7 @@ class FileStepsPostgres:
     """The writer's file steps: recorded, run under a media-write reservation with the watcher's events for their
     files suppressed, and finished in the transaction that repoints their tracks."""
 
-    def __init__(self, config: Mapping[str, object], *, connect=None, roots=None, publish=None, today=None,
+    def __init__(self, config: Mapping[str, object], *, connect=None, roots=None, retire=None, today=None,
                  remove=remove_broken_file) -> None:
         from music_app.services.postgres_connections import leased_connection
 
@@ -280,7 +280,7 @@ class FileStepsPostgres:
         self._database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
         self._connect = connect or leased_connection
         self._roots = roots
-        self._publish = publish
+        self._retire = retire
         self._today = today or date.today
         self._remove = remove
 
@@ -298,9 +298,9 @@ class FileStepsPostgres:
                 found = (str(root.get("id") or ""), root_path)
         return found
 
-    def _publish_removed(self, root_id: str, path: str) -> None:
-        if self._publish is not None:
-            self._publish(root_id, path)
+    def _retire_removed(self, root_id: str, path: str) -> None:
+        if self._retire is not None:
+            self._retire(root_id, path)
             return
         from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 
@@ -333,7 +333,7 @@ class FileStepsPostgres:
                 except FileStepFailed as error:
                     self.finish(step, "failed", str(error))
                     return str(error)
-                self._publish_removed(root[0], path)
+                self._retire_removed(root[0], path)
             self.finish(step, "done")
         finally:
             reservation.release()
@@ -401,7 +401,7 @@ class FileStepsPostgres:
                 if os.path.lexists(str(move["source"])):
                     self.finish(int(step["id"]), "cancelled")
                 else:
-                    self._publish_removed(str(move["root_id"]), str(move["source"]))
+                    self._retire_removed(str(move["root_id"]), str(move["source"]))
                     self.finish(int(step["id"]), "done")
                 resolved.append((int(step["id"]), None))
         return resolved

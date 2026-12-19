@@ -1119,8 +1119,12 @@ def _match_release_titles(candidate, albums, names, mirror) -> None:
         if not ranked:
             continue
         # A release titled exactly like the album (an English pseudo-release of a
-        # soundtrack) wins over a group that only contains its title.
-        entry = _release_evidence(albums[index], *ranked[0])
+        # soundtrack) wins over a group that only contains its title; of the releases titled
+        # best, the one whose count and year agree best (matcher 12: a debut filed in a group
+        # named after its single, whose first listed release has no discs).
+        best_title = TITLE_RANK[ranked[0][1]]
+        entry = max((_release_evidence(albums[index], *match) for match in ranked
+                     if TITLE_RANK[match[1]] == best_title), key=album_rank)
         if _better_than(entry, evidence):
             # The groups it replaces stay next in line: a release whose tracks differ falls
             # back to them, not to nothing.

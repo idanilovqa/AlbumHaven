@@ -353,6 +353,8 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
             found["signals"] = sorted(set(found["signals"]) | accepted)
             results[index] = found
             releases[release["id"]] = release
+    _separate_releases(albums, candidate["albums"], results, local_name, candidate["mbid"], mirror, releases,
+                       searches=_MAX_CREDIT_SEARCH_ALBUMS - min(len(unresolved), _MAX_CREDIT_SEARCH_ALBUMS))
     for index, (album, result) in enumerate(zip(albums, results)):
         if result.get("disc_position") and result.get("release_group_mbid"):
             standalone = _standalone_release(album, result, names, candidate["mbid"], mirror)
@@ -388,6 +390,38 @@ def credited_elsewhere_accepted(found: dict[str, object], release: dict[str, obj
         asked = mirror.call("band_relations", artist_mbid)
         relations[artist_mbid] = set((asked or {}).get("artist_mbids") or ())
     return {"related_artist"} if relations[artist_mbid] & {part.get("artist_mbid") for part in credit} else None
+
+
+# Brackets the credit searches leave out of an album's title ("X [Deluxe Edition] (Disc 2)" is searched as "X").
+_TITLE_BRACKETS = re.compile(r"\s*[(\[][^)\]]*[)\]]")
+
+
+def _separate_releases(albums: list[dict[str, object]], evidences: list[dict[str, object]],
+                       results: list[dict[str, object]], local_name: str, artist_mbid: str, mirror: _Mirror,
+                       releases: dict[str, dict[str, object]], *, searches: int) -> None:
+    """Matcher 12: an album found only inside a release of twice its songs or more (a box set, an anthology, two
+    albums joined in one) is that release's part only while no release of its own fits. The credit searches,
+    for ``searches`` such albums a job, look for one by the album's title without brackets; a certain release
+    whose credit is the artist's (or the same act's, or its band's) replaces the decision."""
+    relations: dict[str, set[str]] = {}
+    contained = [index for index, (album, evidence, result) in enumerate(zip(albums, evidences, results))
+                 if result["state"] == "release" and "incomplete" in result["signals"]
+                 and len((evidence.get("remote") or {}).get("tracks") or []) >= 2 * len(album.get("tracks") or [])]
+    for index in contained[:max(0, searches)]:
+        album = albums[index]
+        bare = _TITLE_BRACKETS.sub("", str(album.get("title") or "")).strip() or album.get("title")
+        found, release = _credited_release({**album, "title": bare}, local_name, mirror)
+        if found["diagnostic"] == "budget_exhausted":
+            break
+        if found["state"] != "release" or not _CERTAIN_SIGNALS <= set(found["signals"]) \
+                or "incomplete" in found["signals"]:
+            continue
+        accepted = credited_elsewhere_accepted(found, release, local_name, artist_mbid, mirror, relations)
+        if accepted is None:
+            continue
+        results[index] = {**found, "local_title": album.get("title"),
+                          "signals": sorted(set(found["signals"]) | accepted)}
+        releases[release["id"]] = release
 
 
 # Standalone release groups a disc decision compares, in MusicBrainz's order.

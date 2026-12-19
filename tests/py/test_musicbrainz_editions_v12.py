@@ -4,7 +4,7 @@ calls MusicBrainz.
 """
 from __future__ import annotations
 
-from music_app.services.musicbrainz_enrichment import _fetch_tracks
+from music_app.services.musicbrainz_enrichment import _fetch_tracks, _match_release_titles
 from music_app.services.musicbrainz_evidence import album_level, album_signals
 from music_app.services.musicbrainz_release_identity import _best_hit, _release_by_title_and_artist
 from music_app.services.musicbrainz_track_order import pair_tracks
@@ -115,4 +115,25 @@ def test_the_looked_up_release_decides_which_disc_an_album_is_without_another_re
     result, release = _release_by_title_and_artist(album, "Harbour Radio Orchestra", _BalletSearch(media), {})
     assert (result["state"], result["disc_position"], release["id"]) == ("release", 2, "rel-ballet")
     assert "incomplete" not in result["signals"]
+
+
+def test_of_the_releases_titled_like_the_album_the_one_whose_tracks_agree_replaces_a_partial_title():
+    """A self-titled debut filed in a group named after its hit single: only its releases carry the album's
+    title. The first such release lists no discs; the next has the album's count and year."""
+    album = _local(title="Harbour Lights")
+    album["year"] = "1967"
+    held = {"title": "partial", "group": {"id": "grp-best-of", "title": "The Best of Harbour Lights"},
+            "remote": {"first_release_date": "1990"}, "signals": {"track_list"},
+            "level": album_level("partial", {"track_list"}), "release_id": "rel-best-of", "disc": None}
+
+    def release(release_id, discs):
+        return {"id": release_id, "title": "Harbour Lights", "release_group_id": "grp-single-titled",
+                "release_group_title": "Pale Sails", "date": "1967-09-01", "discs": discs}
+
+    candidate = {"mbid": "artist", "albums": [held], "release_browse": [
+        release("rel-no-discs", []), release("rel-uk-lp", [{"position": 1, "track_count": 10, "format": "12\" Vinyl"}])]}
+    _match_release_titles(candidate, [album], ("Harbour Lights",), mirror=None)
+    chosen = candidate["albums"][0]
+    assert (chosen["release_id"], chosen["title"]) == ("rel-uk-lp", "exact")
+    assert {"track_count", "year"} <= chosen["signals"]
 

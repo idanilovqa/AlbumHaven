@@ -5,7 +5,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const { applyPipelineSkips } = require('../../scripts/ci/classify-pr-review-scope.cjs');
-const { ANDROID_JOBS, REQUIRED_JOBS, validateCloudVerificationGate } = require('../../scripts/ci/validate-cloud-verification-gate.cjs');
+const { ANDROID_JOBS, FUNCTIONAL_JOBS, REQUIRED_JOBS, validateCloudVerificationGate } = require('../../scripts/ci/validate-cloud-verification-gate.cjs');
 const { workflowJobOf } = require('../../scripts/ci/pipeline-change-class.cjs');
 
 const scope = { mode: 'full', pipelineMode: 'full', functionalChange: true, functionalLines: 500 };
@@ -35,7 +35,7 @@ test('review waiver permits complete tests but skipped tests never authorize rel
   jobResults.pr_agent_review = jobResults.codex_review = 'skipped';
   for (const name of ANDROID_JOBS) jobResults[name] = 'success';
   const selectedJobs = [...REQUIRED_JOBS, ...ANDROID_JOBS].filter(name => name.startsWith('test_') || name.startsWith('e2e_'));
-  const input = { mode: 'trusted', pipelineMode: 'full', reviewMode: 'none', isDraft: false, changeClass: 'full', selectedJobs, jobResults };
+  const input = { mode: 'trusted', pipelineMode: 'full', reviewMode: 'none', isDraft: false, changeClass: 'full', selectedJobs, functionalJobs: FUNCTIONAL_JOBS, jobResults };
   assert.equal(validateCloudVerificationGate(input).conclusion, 'success');
   for (const name of [...REQUIRED_JOBS, ...ANDROID_JOBS].filter(name => name.startsWith('test_') || name.startsWith('e2e_'))) {
     assert.equal(validateCloudVerificationGate({ ...input, jobResults: { ...jobResults, [name]: 'skipped' } }).conclusion, 'failure');
@@ -98,7 +98,7 @@ test('CLI emits independent controls while retaining every full test family', ()
     assert.equal(values.skip_tests, String(labels.includes('skip_tests')));
     assert.equal(values.pipeline_mode, 'full');
     assert.equal(values.functional_change, 'true');
-    assert.equal(JSON.parse(values.functional_shards_json).length, 9);
+    assert.equal(JSON.parse(values.functional_shards_json).length, 40);
     assert.equal(JSON.parse(values.performance_shards_json).length, 9);
     assert.equal(values.run_phase7_auth, 'true');
     assert.equal(values.run_phase7_admin, 'true');

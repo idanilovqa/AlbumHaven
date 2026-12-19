@@ -108,15 +108,15 @@ function buildAlbumTrackCreditHtml(credit, parts = null) {
   return `<span class="album-track-table__secondary"${linked ? '' : ` title="${escapeHtml(credit)}"`}><span>${text}</span></span>`;
 }
 
-// Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
-// written into the rendered rows, so every row keeps its element, order and place (a compact row's
-// credit shares its Play button's height; album-track-table.css).
 // A title no tag reader could read (empty, or question marks alone) shows as "[unknown]".
 function albumTrackDisplayTitle(title) {
   const text = String(title || '').trim();
   return /^\?*$/.test(text) ? '[unknown]' : text;
 }
 
+// Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
+// written into the rendered rows, so every row keeps its element, order and place (a compact row's
+// credit shares its Play button's height; album-track-table.css). A row without a title keeps the shown one.
 function applyAlbumTrackRows(root, trackRows) {
   if (!root?.querySelectorAll || !Array.isArray(trackRows)) return;
   const byPath = new Map(trackRows.map((row) => [String(row?.path || ''), row]));
@@ -125,8 +125,9 @@ function applyAlbumTrackRows(root, trackRows) {
     const trackRow = byPath.get(row.getAttribute('data-track-row-path'));
     const title = row.querySelector('.album-track-table__title');
     if (!trackRow || !title || title.querySelector('.album-track-table__secondary')) continue;
-    const displayTitle = albumTrackDisplayTitle(trackRow.title);
-    if (title.firstChild?.nodeType === 3) title.firstChild.nodeValue = displayTitle;
+    if (trackRow.title != null && title.firstChild?.nodeType === 3) {
+      title.firstChild.nodeValue = albumTrackDisplayTitle(trackRow.title);
+    }
     const credit = String(trackRow.secondary_artist || '').trim();
     if (!credit) continue;
     title.insertAdjacentHTML('beforeend', buildAlbumTrackCreditHtml(credit, trackRow.secondary_credit));

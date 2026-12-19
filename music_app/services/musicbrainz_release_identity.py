@@ -42,6 +42,7 @@ from music_app.services.musicbrainz_evidence import (
     name_keys,
     same_collaboration,
     title_agreement,
+    without_brackets,
     year_of,
 )
 from music_app.services.musicbrainz_enrichment import (
@@ -354,7 +355,7 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
             results[index] = found
             releases[release["id"]] = release
     _separate_releases(albums, candidate["albums"], results, local_name, candidate["mbid"], mirror, releases,
-                       searches=_MAX_CREDIT_SEARCH_ALBUMS - min(len(unresolved), _MAX_CREDIT_SEARCH_ALBUMS))
+                       searches=max(0, _MAX_CREDIT_SEARCH_ALBUMS - len(unresolved)))
     _earlier_partial_copies(albums, candidate["albums"], results)
     for index, (album, result) in enumerate(zip(albums, results)):
         if result.get("disc_position") and result.get("release_group_mbid"):
@@ -393,10 +394,6 @@ def credited_elsewhere_accepted(found: dict[str, object], release: dict[str, obj
     return {"related_artist"} if relations[artist_mbid] & {part.get("artist_mbid") for part in credit} else None
 
 
-# Brackets the credit searches leave out of an album's title ("X [Deluxe Edition] (Disc 2)" is searched as "X").
-_TITLE_BRACKETS = re.compile(r"\s*[(\[][^)\]]*[)\]]")
-
-
 def _separate_releases(albums: list[dict[str, object]], evidences: list[dict[str, object]],
                        results: list[dict[str, object]], local_name: str, artist_mbid: str, mirror: _Mirror,
                        releases: dict[str, dict[str, object]], *, searches: int) -> None:
@@ -408,9 +405,9 @@ def _separate_releases(albums: list[dict[str, object]], evidences: list[dict[str
     contained = [index for index, (album, evidence, result) in enumerate(zip(albums, evidences, results))
                  if result["state"] == "release" and "incomplete" in result["signals"]
                  and len((evidence.get("remote") or {}).get("tracks") or []) >= 2 * len(album.get("tracks") or [])]
-    for index in contained[:max(0, searches)]:
+    for index in contained[:searches]:
         album = albums[index]
-        bare = _TITLE_BRACKETS.sub("", str(album.get("title") or "")).strip() or album.get("title")
+        bare = without_brackets(album.get("title")) or album.get("title")
         found, release = _credited_release({**album, "title": bare}, local_name, mirror)
         if found["diagnostic"] == "budget_exhausted":
             break
@@ -434,7 +431,9 @@ def _earlier_partial_copies(albums: list[dict[str, object]], evidences: list[dic
     full = {result["release_mbid"] for result in results
             if result["state"] == "release" and _CERTAIN_SIGNALS <= set(result["signals"])}
     for index, (album, evidence, result) in enumerate(zip(albums, evidences, results)):
-        if result["state"] != "release" or "incomplete" not in result["signals"] or result["release_mbid"] not in full:
+        if result["state"] != "release" or "incomplete" not in result["signals"] or result["release_mbid"] not in full \
+                or (evidence.get("group") or {}).get("id") != result["release_group_mbid"]:
+            # Only the group the album's evidence dates: a release a later search decided is another group's.
             continue
         local_year = year_of(album.get("year"))
         first_year = year_of((evidence.get("remote") or {}).get("first_release_date"))

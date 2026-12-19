@@ -18,11 +18,10 @@ a copy of a leftover joins its song's set. A file as long as the whole release i
 """
 from __future__ import annotations
 
-import re
 from collections import Counter
 from collections.abc import Iterable
 
-from music_app.services.musicbrainz_evidence import fold
+from music_app.services.musicbrainz_evidence import fold, without_brackets
 from music_app.services.musicbrainz_track_order import pair_tracks, same_track_title, same_tracklist
 from music_app.services.tracklist_sections import local_discs
 
@@ -30,7 +29,6 @@ MAX_SEARCHES = 30
 MAX_CANDIDATES = 10
 # From this many songs, a release holding all but one is compared too: a misspelt title's search finds nothing.
 _ONE_UNFOUND_FROM = 5
-_BRACKETS = re.compile(r"\s*[(\[][^)\]]*[)\]]")
 # A whole-album file: 20 minutes or more, within 1% of the release's length.
 _WHOLE_RELEASE_SECONDS = 20 * 60
 _WHOLE_RELEASE_SHARE = 0.01
@@ -89,8 +87,9 @@ def _find(songs: list[dict[str, object]], release: dict[str, object], artists: l
     for song in songs:
         budget["searches"] -= 1
         found = mirror.call("search_recordings", song.get("title"), artists)
-        bare = _BRACKETS.sub("", str(song.get("title") or "")).strip()
-        if found is not None and not found.get("recordings") and bare and bare != song.get("title"):
+        bare = without_brackets(song.get("title"))
+        if found is not None and not found.get("recordings") and bare \
+                and bare != " ".join(str(song.get("title") or "").split()):
             # A version is often the release track's title only, its recording titled bare: "Starfield
             # (Instrumental)" is the recording "Starfield" (matcher 12).
             if budget["searches"] <= 0:

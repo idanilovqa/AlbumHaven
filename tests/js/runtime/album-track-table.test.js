@@ -1333,3 +1333,19 @@ test('a track whose title is empty or only question marks shows "[unknown]"; a t
   assert.equal(titleOf(''), '[unknown]');
   assert.equal(titleOf('Why?'), 'Why?');
 });
+
+test('rows written after render keep a shown title when a row carries none, and show "[unknown]" for an unreadable one', () => {
+  const context = loadTrackTable();
+  const rowFor = (shown) => {
+    const text = { nodeType: 3, nodeValue: shown };
+    const title = { firstChild: text, querySelector: () => null, insertAdjacentHTML() {} };
+    const row = { getAttribute: () => 'C:/Music/09.mp3', querySelector: () => title, classList: { add() {} } };
+    return { row, text };
+  };
+  const kept = rowFor('Harbour Song');
+  context.applyAlbumTrackRows({ querySelectorAll: () => [kept.row] }, [{ path: 'C:/Music/09.mp3' }]);
+  assert.equal(kept.text.nodeValue, 'Harbour Song');
+  const unreadable = rowFor('?');
+  context.applyAlbumTrackRows({ querySelectorAll: () => [unreadable.row] }, [{ path: 'C:/Music/09.mp3', title: '?' }]);
+  assert.equal(unreadable.text.nodeValue, '[unknown]');
+});

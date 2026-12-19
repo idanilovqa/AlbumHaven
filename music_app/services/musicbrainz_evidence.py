@@ -745,6 +745,11 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
     return shifted | {"speed_shifted"} if shifted & {"durations", "superset"} else signals
 
 
+def without_brackets(title: object) -> str:
+    """The title without its bracketed parts: "X [Deluxe Edition] (Disc 2)" is "X"."""
+    return " ".join(_BRACKETS.sub(" ", str(title or "")).split())
+
+
 # A filler track is at most this long (milliseconds).
 _FILLER_MS = 10_000
 
@@ -1150,7 +1155,6 @@ def _contained_with_its_length(local: dict[str, object], remote: dict[str, objec
     unbracketed = set(fold(_BRACKETS.sub(" ", titles[1])).split())
     return len("".join(shorter)) >= _CONTAINED_TITLE_LETTERS and set(shorter) <= set(longer) \
         and bool(set(shorter) & unbracketed)
-
 
 
 # A medley's parts: "Main Title / Harbour Lights". One named by one of its songs has at most

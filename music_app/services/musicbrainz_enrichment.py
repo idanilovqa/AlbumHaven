@@ -1032,13 +1032,13 @@ def _titles_in_full(trial: dict[str, object], album: dict[str, object]) -> int:
                for track in album.get("tracks") or ())
 
 
+_FULL_TITLE_SHARE = 0.6
+
+
 def _loose_fit(trial: dict[str, object], album: dict[str, object]) -> bool:
     """A release whose track list rests on looser title forms, fewer than 60% of the album's titles in full
     ("Lantern Road" of "Lantern Road Beyond"): another edition or group may carry them (matcher 12)."""
     return _titles_in_full(trial, album) < _FULL_TITLE_SHARE * len(album.get("tracks") or ())
-
-
-_FULL_TITLE_SHARE = 0.6
 
 
 def _preference(trial: dict[str, object], album: dict[str, object]) -> tuple:
@@ -1445,7 +1445,7 @@ def _every_edition(album: dict[str, object], best: dict[str, object], mirror) ->
     edition of the group, from its one browse, and each disc of a multi-disc edition against one
     local disc. The most certain fit, or None when none is certain."""
     listing = mirror.call("release_group_editions", best["group"]["id"])
-    found = None
+    found, found_rank = None, None
     for edition in (listing or {}).get("releases") or []:
         media = [medium for medium in edition.get("media") or [] if medium.get("tracks")]
         trials = [(None, [track for medium in media for track in medium["tracks"]])]
@@ -1459,8 +1459,9 @@ def _every_edition(album: dict[str, object], best: dict[str, object], mirror) ->
                 continue
             trial = {**best, "remote": remote, "signals": signals, "level": album_level(best["title"], signals),
                      "release_id": edition["id"], "disc": disc}
-            if found is None or _edition_rank(trial, album) > _edition_rank(found, album):
-                found = trial
+            rank = _edition_rank(trial, album)
+            if found is None or rank > found_rank:
+                found, found_rank = trial, rank
     return found
 
 

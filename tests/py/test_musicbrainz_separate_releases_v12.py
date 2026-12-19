@@ -108,7 +108,7 @@ def test_an_earlier_album_is_no_partial_copy_of_a_later_release_another_album_al
     """The 1991 original and the 1994 re-recording, whose reissue carries four 1991 songs as bonus tracks."""
     from music_app.services.musicbrainz_release_identity import _earlier_partial_copies
     albums = [{"id": 1, "title": "The Wall Of Rain", "year": "1991"}, {"id": 2, "title": "The Wall Of Rain", "year": "1994"}]
-    evidences = [{"remote": {"first_release_date": "1994"}}] * 2
+    evidences = [{"group": {"id": "grp-wall"}, "remote": {"first_release_date": "1994"}}] * 2
     results = [_decided(1, "The Wall Of Rain", ["durations", "incomplete", "partial_copy", "track_list"]),
                _decided(2, "The Wall Of Rain", ["durations", "track_count", "track_list", "year"])]
     _earlier_partial_copies(albums, evidences, results)
@@ -126,5 +126,16 @@ def test_a_partial_copy_keeps_its_release_when_its_year_is_the_releases_or_no_ot
         results = [_decided(1, "The Wall Of Rain", partial), {**_decided(2, "The Wall Of Rain", other)}]
         if other != full:
             results[1] = {**results[1], "release_mbid": "rel-other"}
-        _earlier_partial_copies(albums, [{"remote": {"first_release_date": "1994"}}] * 2, results)
+        _earlier_partial_copies(albums, [{"group": {"id": "grp-wall"}, "remote": {"first_release_date": "1994"}}] * 2, results)
         assert results[0]["release_mbid"] == "rel-wall-1994"
+
+
+def test_a_partial_copy_decided_in_another_group_than_its_evidence_dates_keeps_its_release():
+    from music_app.services.musicbrainz_release_identity import _earlier_partial_copies
+    albums = [{"id": 1, "title": "The Wall Of Rain", "year": "1991"}, {"id": 2, "title": "The Wall Of Rain", "year": "1994"}]
+    evidences = [{"group": {"id": "grp-other"}, "remote": {"first_release_date": "1994"}},
+                 {"group": {"id": "grp-wall"}, "remote": {"first_release_date": "1994"}}]
+    results = [_decided(1, "The Wall Of Rain", ["durations", "incomplete", "partial_copy", "track_list"]),
+               _decided(2, "The Wall Of Rain", ["durations", "track_count", "track_list", "year"])]
+    _earlier_partial_copies(albums, evidences, results)
+    assert results[0]["release_mbid"] == "rel-wall-1994"

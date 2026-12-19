@@ -792,14 +792,6 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/editsQueueUnsavedEditTags.spec.js",
-              "case": "FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as not saved yet, and Write to files writes it",
-              "area": "tag-edit",
-              "suite": "metadata-mutations"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
               "test": "tests/e2e/specs/coverLookup.spec.js",
               "case": "FTC-COVERS-074 Cancel on a cover search that has already finished shows how it ended",
               "area": "cover-providers",
@@ -1540,6 +1532,14 @@
               "case": "FTC-TAGS-047 opens Edit Tags from the context menu of an album a save just created, with no frame left on its card",
               "area": "tag-edit",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/editsQueueUnsavedEditTags.spec.js",
+              "case": "FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as an applied Manual edit, and Write to files writes it",
+              "area": "tag-edit",
+              "suite": "metadata-mutations"
             },
             {
               "config": "playwright.config.js",

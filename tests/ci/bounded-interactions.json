@@ -6731,7 +6731,7 @@
       "budgets": {
         "requests": 3
       },
-      "testIdentity": "request capture: the Edits Queue opens in one read of its queue endpoint, with the first page of each open kind",
+      "testIdentity": "request capture: the Edits Queue opens in one read of its corrections, with the first page of each open kind, and one of its look ups",
       "rollback": "Test-only request-capture contract; the Edits Queue is unchanged. Reverting returns this entry to an unresolved dynamic target, which the guard rejects."
     },
     {

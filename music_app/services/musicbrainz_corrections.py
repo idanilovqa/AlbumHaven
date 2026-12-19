@@ -92,6 +92,18 @@ class MusicBrainzCorrectionService:
                 "pages": self._pages(section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS)
                 if shown else {}}
 
+    def edits_queue_sections(self, *, collapsed: frozenset[str] = frozenset()) -> dict[str, object]:
+        """The one-page Edits Queue in one read: both sections' kinds with the first page of each kind not
+        ``collapsed`` (waiting for approval first), and the settings and Write to files count once."""
+        sections, write_count = {}, 0
+        for section in ("review", "applied"):
+            kinds, write_count = self._repository.kinds(section=section)
+            shown = [group["kind"] for group in kinds if group["kind"] not in collapsed]
+            sections[section] = {"kinds": kinds, "pages": self._pages(
+                section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}
+        return {"sections": sections, "write_count": write_count,
+                "settings": self._settings_payload(self._repository.settings())}
+
     def write_count(self) -> int:
         """How many rows Write to files writes: approved, and with "Write in tags" applied automatically."""
         return self._repository.kinds(section="applied")[1]

@@ -210,7 +210,7 @@ test('FTC-MBTW-003 Continue & Unlink writes the album artist change, removes thi
     await galleryActions.waitForGalleryReady();
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('edits-queue');
-    await utilityEditsQueueActions.openLookUpTab();
+    await utilityEditsQueueActions.expectLoaded();
     await expect(page.locator('[data-edits-queue-lookup]').filter({ hasText: ALBUM }).first()).toBeVisible();
   });
 

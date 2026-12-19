@@ -47,9 +47,13 @@ test('bootstrap checks native command exit codes without promoting stderr notice
 });
 
 test('bootstrap reuses a ready PostgreSQL server only after verifying its process and data directory', () => {
-  const start = bootstrap.indexOf('function Assert-ProvisionPreflight');
-  const end = bootstrap.indexOf('\nfunction ', start + 1);
+  // The service start and readiness wait (Wait-ServiceReady, also -Mode Ready) and the identity checks after it.
+  const start = bootstrap.indexOf('function Wait-ServiceReady');
+  const provision = bootstrap.indexOf('function Assert-ProvisionPreflight');
+  const end = bootstrap.indexOf('\nfunction ', provision + 1);
   const preflight = bootstrap.slice(start, end);
+  assert.ok(start > 0 && bootstrap.indexOf('\nfunction ', start + 1) === provision - 1, 'the preflight follows the wait directly');
+  assert.match(bootstrap.slice(provision, end), /^function Assert-ProvisionPreflight\(\[object\]\$Contract\) \{\r?\n\s+Wait-ServiceReady \$Contract/);
 
   assert.ok(preflight.indexOf('& $ready') < preflight.indexOf('Set-Service'));
   assert.match(preflight, /if\s*\(-not\s+\$alreadyReady\)\s*\{[\s\S]*?Set-Service[\s\S]*?Start-Service/i);

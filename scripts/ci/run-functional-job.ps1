@@ -9,7 +9,6 @@ param(
     # Focused selection for validate-functional-shards.cjs (--run-case, --run-area, --run-suite), the same for every lane.
     [string[]]$RunArguments = @(),
     [string]$Pgbin = $env:PGBIN,
-    [string]$ServiceName = 'postgresql-x64-17',
     [string]$RunnerTemp = $env:RUNNER_TEMP,
     [string]$SourceFixtureRoot = $env:ALBUM_HAVEN_FIXTURE_ROOT,
     [ValidateRange(1, 85)][int]$DeadlineMinutes = 75
@@ -52,26 +51,11 @@ $servers = @(for ($lane = 1; $lane -le $Lanes.Count; $lane++) {
 $processes = @()
 try {
     if ($Lanes.Count -gt 1) {
-        # A runner's service is disabled and stopped until a provision first needs it (bootstrap-windows-postgres.ps1
-        # enables and starts it the same way); the base backups need it before that.
-        $service = Get-Service -Name $ServiceName -ErrorAction Stop
-        if ($service.StartType -ne 'Automatic') {
-            Invoke-BoundedStep 'service-enable' 'sc.exe' @('config', $ServiceName, 'start=', 'auto') 60
-        }
-        if ($service.Status -ne 'Running') {
-            Invoke-BoundedStep 'service-start' 'sc.exe' @('start', $ServiceName) 60
-        }
-        # pg_isready -t waits only while there is no response, not while a starting server rejects connections,
-        # so the job waits for readiness as the bootstrap does: every 500 ms within one deadline.
-        $ready = Join-Path $Pgbin 'pg_isready.exe'
-        $readyDeadline = (Get-Date).AddSeconds(120)
-        do {
-            & $ready -h 127.0.0.1 -p 5432 -q
-            if ($LASTEXITCODE -eq 0) { break }
-            Start-Sleep -Milliseconds 500
-        } while ((Get-Date) -lt $readyDeadline)
-        Write-Host "[functional-job] service-ready exit $LASTEXITCODE"
-        if ($LASTEXITCODE -ne 0) { throw 'The PostgreSQL service was not ready within 120 s.' }
+        # A runner's service is disabled and stopped until a provision first needs it; the base backups need it
+        # before that. The bootstrap's own preflight enables, starts and waits for it (-Mode Ready).
+        Invoke-BoundedStep 'service-ready' 'pwsh' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+            "`"$(Join-Path $PSScriptRoot 'bootstrap-windows-postgres.ps1')`"", '-Mode', 'Ready', '-ExpectedMajorVersion', '17',
+            '-Pgbin', "`"$Pgbin`"", '-HostName', '127.0.0.1', '-DatabaseSuffix', $DatabaseSuffix) 180
     }
     for ($lane = 2; $lane -le $Lanes.Count; $lane++) {
         $data = $servers[$lane - 1].DataDirectory

@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('Contract', 'Provision', 'Teardown')][string]$Mode,
+    # Ready: only the provision preflight's service start and readiness wait (a functional job's lane servers
+    # back up the service before any provision, scripts/ci/run-functional-job.ps1).
+    [Parameter(Mandatory = $true)][ValidateSet('Contract', 'Ready', 'Provision', 'Teardown')][string]$Mode,
     [string]$ServiceName = 'postgresql-x64-17',
     [ValidateSet('17', '18')][string]$ExpectedMajorVersion = '17',
     [string]$Pgbin = $env:PGBIN,
@@ -294,7 +296,7 @@ function Clear-AdminAuthentication {
     [Environment]::SetEnvironmentVariable('PGPASSWORD', $null, 'Process')
 }
 
-function Assert-ProvisionPreflight([object]$Contract) {
+function Wait-ServiceReady([object]$Contract) {
     foreach ($name in $requiredExecutables) {
         if (-not (Test-Path -LiteralPath (Join-Path $Pgbin $name) -PathType Leaf)) {
             throw "PGBIN executable is missing: $name"
@@ -319,7 +321,10 @@ function Assert-ProvisionPreflight([object]$Contract) {
         } while ([DateTime]::UtcNow -lt $deadline)
         if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL readiness timeout expired.' }
     }
+}
 
+function Assert-ProvisionPreflight([object]$Contract) {
+    Wait-ServiceReady $Contract
     $psql = Join-Path $Pgbin 'psql.exe'
     $clientVersion = (& $psql --version 2>&1 | Out-String)
     $escapedMajorVersion = [regex]::Escape($ExpectedMajorVersion)
@@ -797,6 +802,7 @@ if ($Mode -cne 'Contract') { Assert-DisposableServer }
 $contract = Get-Contract
 switch ($Mode) {
     'Contract' { $contract | ConvertTo-Json -Depth 12 -Compress }
+    'Ready' { Wait-ServiceReady $contract }
     'Provision' { Invoke-Provision $contract }
     'Teardown' { Invoke-Teardown }
 }

@@ -1789,13 +1789,15 @@ test('functional lanes after the first get a bounded base-backup server on local
     assert.match(jobScript, new RegExp(`Invoke-BoundedStep "lane-\\$lane-${step}"[^\\n]*(?:\\n[^\\n]*?)?\\) \\d+\\r?\\n`), step);
   }
   assert.ok(jobScript.indexOf('lane-$lane-basebackup') < jobScript.indexOf('$laneScript = '), 'servers start before any lane provisions');
-  // A runner's service is disabled and stopped until a provision enables and starts it; the base backup does that first, bounded.
-  assert.ok(jobScript.indexOf("Invoke-BoundedStep 'service-enable' 'sc.exe' @('config', $ServiceName, 'start=', 'auto')") > 0);
-  assert.ok(jobScript.indexOf("Invoke-BoundedStep 'service-enable'") < jobScript.indexOf("Invoke-BoundedStep 'service-start' 'sc.exe'"));
-  const readiness = jobScript.indexOf('& $ready -h 127.0.0.1 -p 5432 -q');
-  assert.ok(jobScript.indexOf("Invoke-BoundedStep 'service-start' 'sc.exe'") < readiness);
-  assert.ok(readiness < jobScript.indexOf('lane-$lane-basebackup'));
-  assert.match(jobScript, /\$readyDeadline = \(Get-Date\)\.AddSeconds\(120\)[\s\S]*?while \(\(Get-Date\) -lt \$readyDeadline\)/, 'readiness waits within one deadline');
+  // A runner's service is disabled and stopped until a provision enables and starts it. Before the base backups
+  // the job runs only the bootstrap's own preflight for that, and never a copy of it.
+  assert.match(jobScript, /Invoke-BoundedStep 'service-ready' 'pwsh' [\s\S]*?bootstrap-windows-postgres\.ps1[\s\S]*?'-Mode', 'Ready'/);
+  assert.ok(jobScript.indexOf("Invoke-BoundedStep 'service-ready'") < jobScript.indexOf('lane-$lane-basebackup'));
+  assert.doesNotMatch(jobScript, /sc\.exe|pg_isready|Start-Service|Set-Service|Get-Service/i, 'the bootstrap alone starts and waits for the service');
+  const bootstrap = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'bootstrap-windows-postgres.ps1'), 'utf8');
+  assert.match(bootstrap, /ValidateSet\('Contract', 'Ready', 'Provision', 'Teardown'\)/);
+  assert.match(bootstrap, /'Ready' \{ Wait-ServiceReady \$contract \}/);
+  assert.match(bootstrap, /function Assert-ProvisionPreflight\(\[object\]\$Contract\) \{\r?\n\s+Wait-ServiceReady \$Contract/, 'Provision waits through the same function');
   assert.doesNotMatch(jobScript, /\|\s*Out-Null[^\n]*pg_ctl|pg_ctl[^\n]*\|/, 'pg_ctl never runs through a pipe');
   assert.match(lane, /ExpectedDataDirectory = \$ExpectedDataDirectory/);
   for (const source of [job, jobScript, lane]) assert.doesNotMatch(source, /retr(?:y|ies)\b/i);

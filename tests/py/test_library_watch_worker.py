@@ -281,7 +281,7 @@ def _live_rows(monkeypatch, rows):
 
     monkeypatch.setattr(status, "_process_started", 0.0)
     monkeypatch.setattr(status, "_health_cache", {})
-    monkeypatch.setattr(status.WorkerInstances, "live", lambda self: rows)
+    monkeypatch.setattr(status.WorkerInstances, "live", lambda self, fresh_only=False: rows)
 
 
 def test_health_reports_the_worker_watcher_that_cannot_restart_as_web_did(monkeypatch):
@@ -343,3 +343,41 @@ def test_the_worker_folder_check_progress_reaches_web_library_status_once_per_ba
     assert len(announced) == 1
     assert web_state == {"scan_in_progress": False, "folder_check_in_progress": True, "folder_check_phase": "walk",
                          "folder_check_processed": 40, "folder_check_total": 900}
+
+
+def test_a_worker_row_left_by_a_killed_process_is_never_read_as_running(database_url):
+    """A process killed before its graceful stop leaves its row (production had one 12.5 h without a heartbeat):
+    readers that decide whether a worker runs see only fresh rows, /status lists the dead one as stale, and the
+    dead row never pushes a live one past the read's limit."""
+    import psycopg
+    from psycopg.rows import dict_row
+
+    from music_app.worker.instances import WorkerInstances
+
+    prefix = f"t{uuid.uuid4().hex[:10]}"
+    dead_watch = {"_services": {"library-watch": {"watching": True, "watcher_status": "unrecoverable",
+                                                  "requires_restart": True}}}
+
+    def connect():
+        return psycopg.connect(database_url, row_factory=dict_row)
+
+    with connect() as connection:
+        for index in range(40):  # more dead rows than the read's limit
+            connection.execute(
+                "insert into ops.worker_instances (instance_id, mode, pid, host, code_version, lanes, heartbeat_at) "
+                "values (%s, 'worker', 10252, 'test', '0.12.157', %s::jsonb, now() - interval '12 hours 30 minutes')",
+                (f"{prefix}-dead-{index:02d}", json.dumps(dead_watch)),
+            )
+        connection.commit()
+    instances = WorkerInstances(connect)
+    instances.register(f"{prefix}-live", mode="worker", roles=("watch",), code_version="0.12.176")
+    try:
+        fresh = {row["instance_id"] for row in instances.live(fresh_only=True)}
+        listed = {row["instance_id"] for row in instances.live()}
+        assert f"{prefix}-live" in fresh
+        assert not {instance for instance in fresh if instance.startswith(f"{prefix}-dead")}
+        assert f"{prefix}-live" in listed  # newest heartbeat first: forty dead rows do not hide it
+    finally:
+        with connect() as connection:
+            connection.execute("delete from ops.worker_instances where instance_id like %s", (prefix + "-%",))
+            connection.commit()

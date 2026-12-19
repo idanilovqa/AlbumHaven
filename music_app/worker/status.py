@@ -84,7 +84,7 @@ def worker_problem(config: Mapping[str, object]) -> str | None:
             return cached[1]
     try:
         live = [
-            row for row in WorkerInstances(connection_factory(config)).live()
+            row for row in WorkerInstances(connection_factory(config)).live(fresh_only=True)
             if row["mode"] == "worker" and row.get("stopping_at") is None
             and float(row.get("heartbeat_age_seconds") or 0) <= STALE_AFTER_SECONDS
         ]
@@ -110,7 +110,10 @@ def worker_library_watch_status(config: Mapping[str, object]) -> str:
     """The worker's watcher status for admin (worker mode): the watching worker's supervisor status,
     "waiting_for_lock" when workers run but none watches yet, "not_supervised" without one."""
     try:
-        watches = _library_watches(WorkerInstances(connection_factory(config)).live())
+        watches = _library_watches(
+            row for row in WorkerInstances(connection_factory(config)).live(fresh_only=True)
+            if row.get("stopping_at") is None
+        )
     except Exception:
         return "unknown"
     for watch in watches:

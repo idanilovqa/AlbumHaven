@@ -871,7 +871,16 @@ async function performPendingCoverCompletionViewRefresh() {
   return true;
 }
 
-async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
+// A view request the page sent itself, its start-up hydration or a background refresh, and no click waiting behind it.
+function pageOwnsViewRequestInFlight() {
+  return Boolean(state.ui.activeViewRequestStartupRefresh || state.ui.activeViewRequestBackgroundRefresh)
+    && !state.ui.pendingViewRequest && !hasPendingSidebarNavigation();
+}
+
+// replaceInFlight: the page's own request in flight asks for a view that no longer applies (a page from the app's
+// copy whose saved Sources changed after reconnecting had already started a refresh), so this refresh replaces it.
+// A request the user started is never replaced.
+async function refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight = false, ...options } = {}) {
   for (
     let attempt = 0;
     attempt <= BACKGROUND_COMPLETION_VIEW_OWNERSHIP_RETRY_LIMIT;
@@ -881,7 +890,8 @@ async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
       typeof hasPendingTagEditViewMutations === 'function'
       && hasPendingTagEditViewMutations()
     );
-    if (state.busy || hasPendingSidebarNavigation() || tagEditOwnsGalleryResources) {
+    if ((state.busy && !(replaceInFlight && pageOwnsViewRequestInFlight()))
+      || hasPendingSidebarNavigation() || tagEditOwnsGalleryResources) {
       return false;
     }
     const originatingRevision = readViewStateRevision();
@@ -889,6 +899,7 @@ async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
       preserveGalleryOptionsMenu: true,
       ...options,
       preserveMountedGalleryChildren: true,
+      backgroundRefresh: true,
     });
     if (refreshApplied) return true;
     if (
@@ -1678,6 +1689,7 @@ async function fetchAndRender(url, push = true, options = {}) {
   state.ui.activeViewRequestUrl = apiUrl;
   state.ui.activeViewRequestPush = Boolean(push);
   state.ui.activeViewRequestStartupRefresh = Boolean(requestOptions.startupRefresh);
+  state.ui.activeViewRequestBackgroundRefresh = Boolean(requestOptions.backgroundRefresh);
   state.ui.activeViewRequestStartupHydrationTier = state.ui.activeViewRequestStartupRefresh
     ? String(requestOptions.startupHydrationTier || 'full')
     : '';
@@ -2126,6 +2138,7 @@ async function fetchAndRender(url, push = true, options = {}) {
       state.ui.activeViewRequestUrl = '';
       state.ui.activeViewRequestPush = false;
       state.ui.activeViewRequestStartupRefresh = false;
+      state.ui.activeViewRequestBackgroundRefresh = false;
       state.ui.activeViewRequestStartupHydrationTier = '';
       state.busy = false;
       state.ui.activeViewPayloadReady = false;

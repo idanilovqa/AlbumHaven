@@ -8327,11 +8327,13 @@ def test_live_watch_health_keeps_newer_warning_when_older_write_finishes_last(
             root_id="main-root",
             state="root_unavailable",
             detected_at="2026-09-08T10:00:00+00:00",
+            observed_at="2026-09-08T10:00:00+00:00",
         )
         newer = LibraryWatchHealthProblem(
             root_id="main-root",
             state="overflow",
             detected_at="2026-09-08T10:02:00+00:00",
+            observed_at="2026-09-08T10:02:00+00:00",
         )
         older_started = Event()
 
@@ -8350,7 +8352,7 @@ def test_live_watch_health_keeps_newer_warning_when_older_write_finishes_last(
                 received = dict(params or {})
                 if (
                     "watch_health_upsert" in str(sql)
-                    and received.get("detected_at") == older.detected_at
+                    and received.get("detected_at_text") == older.detected_at
                 ):
                     older_started.set()
                     assert release_older.wait(5)

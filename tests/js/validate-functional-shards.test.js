@@ -25,7 +25,7 @@ const {
 } = require('../../scripts/ci/pack-functional-shards.cjs');
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 162],
+  ['gallery-search-visual', 163],
   ['cover-providers', 73],
   ['metadata-mutations', 64],
   ['playback-utilities', 122],
@@ -191,7 +191,7 @@ function shardOfEachCase(shards) {
   ))));
 }
 
-test('functional shard contract is the stable packer assignment of all 421 cases', () => {
+test('functional shard contract is the stable packer assignment of all 422 cases', () => {
   const { contract, matrix, weights } = packingInputs();
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -211,7 +211,7 @@ test('functional shard contract is the stable packer assignment of all 421 cases
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 421);
+  assert.equal(cases.length, 422);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -1035,7 +1035,7 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 79);
+  assert.equal(sharedReaderNames.length, 80);
   // Loose Tracks cases that need real loose tracks seed the looseTracks scenario on their own app: functional-core
   // has none, so a shared reader would find All Loose Tracks empty (CI #270).
   for (const looseCase of [

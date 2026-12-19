@@ -6052,17 +6052,22 @@ def _root_gallery_page_bounds(
 
 def _root_gallery_cursor_token(cursor: object) -> list:
     """A cursor's [1, revision, offset] or, from the incremental membership, [1, revision, offset, key]: the key
-    of the entry at that offset, (artist id, album key), or (artist id, None) for the artist's first entry."""
+    of the entry at that offset, (artist id, album key), or (artist id, None) for the artist's first entry.
+    A previous page's cursor adds where that page ends, the first entry of the page that named it:
+    [1, revision, offset, key or None, end]."""
     try:
         if not isinstance(cursor, str) or len(cursor) > _ROOT_GALLERY_CURSOR_MAX_LENGTH:
             raise ValueError
         token = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
-        if not isinstance(token, list) or len(token) not in (3, 4) or token[0] != 1 or type(token[2]) is not int:
+        if not isinstance(token, list) or len(token) not in (3, 4, 5) or token[0] != 1 or type(token[2]) is not int:
             raise ValueError
-        if len(token) == 4 and not (
-            isinstance(token[3], list) and len(token[3]) == 2 and isinstance(token[3][0], str)
-            and (token[3][1] is None or isinstance(token[3][1], str))
+        if len(token) >= 4 and not (
+            (token[3] is None and len(token) == 5)
+            or (isinstance(token[3], list) and len(token[3]) == 2 and isinstance(token[3][0], str)
+                and (token[3][1] is None or isinstance(token[3][1], str)))
         ):
+            raise ValueError
+        if len(token) == 5 and type(token[4]) is not int:
             raise ValueError
     except (ValueError, TypeError, binascii.Error, UnicodeError) as error:
         raise ValueError("Invalid gallery cursor.") from error
@@ -6073,7 +6078,21 @@ def _root_gallery_cursor_key(params: Mapping[str, object]) -> tuple[str, str | N
     """The entry key a cursor carries; None without a cursor or for a cursor without one."""
     cursor = params.get("gallery_cursor")
     token = _root_gallery_cursor_token(cursor) if cursor else []
-    return tuple(token[3]) if len(token) == 4 else None
+    return tuple(token[3]) if len(token) >= 4 and token[3] is not None else None
+
+
+def _root_gallery_previous_end(params: Mapping[str, object], offset: int, count: int) -> int | None:
+    """Where a previous page ends: the first entry of the page whose cursor asked for it. None for any other
+    page, and for a previous cursor issued before cursors carried it."""
+    cursor = params.get("gallery_cursor")
+    if params.get("gallery_page_direction") != "previous" or not cursor:
+        return None
+    token = _root_gallery_cursor_token(cursor)
+    if len(token) < 5:
+        return None
+    if not offset < token[4] <= count:
+        raise ValueError("Invalid gallery cursor.")
+    return token[4]
 
 
 def _root_gallery_page_metadata(
@@ -6086,8 +6105,14 @@ def _root_gallery_page_metadata(
     return {"next_cursor": next_cursor, "has_more": has_more, "revision": revision, "page_size": size}
 
 
-def _root_gallery_cursor(revision: str, offset: int, key: tuple[str, str | None] | None = None) -> str:
-    token = [1, revision, offset] if key is None else [1, revision, offset, list(key)]
+def _root_gallery_cursor(
+    revision: str, offset: int, key: tuple[str, str | None] | None = None, *, end: int | None = None,
+) -> str:
+    token = [1, revision, offset]
+    if key is not None or end is not None:
+        token.append(None if key is None else list(key))
+    if end is not None:
+        token.append(end)
     return base64.urlsafe_b64encode(json.dumps(token).encode()).decode().rstrip("=")
 
 
@@ -6122,7 +6147,7 @@ def _root_gallery_previous_cursor(
     previous_offset, _ = _root_gallery_group_page_interval(
         ordered, max(0, offset - size), size,
     )
-    return _root_gallery_cursor(revision, previous_offset) if previous_offset < offset else None
+    return _root_gallery_cursor(revision, previous_offset, end=offset) if previous_offset < offset else None
 
 
 def _root_gallery_anchor_metadata(page, anchor_artist: str, anchor_offset: int | None, *, requested_artist: str = ""):
@@ -6164,7 +6189,16 @@ def _select_root_gallery_snapshot_page(snapshot: Mapping[str, object], params: M
         anchor_offset=anchor_offset,
     )
     group_bounded = bool(anchor_artist or params.get("gallery_page_direction") == "previous")
-    if group_bounded:
+    previous_end = _root_gallery_previous_end(params, nominal_offset, len(ordered))
+    if previous_end is not None:
+        # A previous page ends where the page that issued its cursor starts, an artist's first entry, and
+        # starts at the artist holding the entry one page length above it; any other cursor is refused.
+        if _root_gallery_group_page_interval(ordered, max(0, previous_end - size), size)[0] != nominal_offset or (
+                previous_end < len(ordered)
+                and ordered[previous_end - 1].get("artist_id") == ordered[previous_end].get("artist_id")):
+            raise ValueError("Invalid gallery cursor.")
+        offset, end = nominal_offset, previous_end
+    elif group_bounded:
         offset, end = _root_gallery_group_page_interval(
             ordered,
             nominal_offset,

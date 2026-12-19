@@ -266,6 +266,7 @@ class IsolatedDatabaseOwnershipLock:
         self.wait_seconds = wait_seconds
         self.database_label = database_label
         self.owner_path = lock_path / "owner.json"
+        self.pending_owner_path = lock_path / "owner.json.pending"
         self.reaper_lock_path = lock_path.with_name(f"{lock_path.name}.reaper")
         self.owner_token = uuid.uuid4().hex
         self._acquired = False
@@ -334,6 +335,7 @@ class IsolatedDatabaseOwnershipLock:
             if expected_token is None and owner is not None:
                 return False
             try:
+                self.pending_owner_path.unlink(missing_ok=True)
                 self.owner_path.unlink(missing_ok=True)
                 self.lock_path.rmdir()
             except OSError:
@@ -376,15 +378,18 @@ class IsolatedDatabaseOwnershipLock:
                 time.sleep(_DATABASE_LOCK_POLL_SECONDS)
                 continue
 
+            # The directory is the exclusive claim; owner.json appears by rename, so whoever sees it reads it whole.
             try:
                 owner = self._owner_record()
-                with self.owner_path.open("x", encoding="utf-8") as owner_file:
+                with self.pending_owner_path.open("x", encoding="utf-8") as owner_file:
                     json.dump(owner, owner_file, sort_keys=True)
                     owner_file.flush()
                     os.fsync(owner_file.fileno())
+                os.replace(self.pending_owner_path, self.owner_path)
                 self._acquired = True
                 return
             except BaseException:
+                self.pending_owner_path.unlink(missing_ok=True)
                 self.owner_path.unlink(missing_ok=True)
                 try:
                     self.lock_path.rmdir()

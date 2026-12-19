@@ -8,6 +8,9 @@ from unittest.mock import Mock
 import pytest
 
 from music_app.services import library_browse_postgres as browse
+from tests.py.test_root_gallery_pagination import (
+    LONG_ARTIST_THEN_SHORT_ONES, long_artist_then_short_rows, walk_from_anchor,
+)
 
 
 pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
@@ -277,6 +280,67 @@ def test_gallery_page_reads_only_the_ready_header_revision():
     assert page[0]["album_key"] == "album"
     assert len(connection.occurrence_params) >= 3
     assert all(params["revision"] == "a" * 64 for params in connection.occurrence_params)
+
+
+class _OrdinalOccurrences:
+    """One stored snapshot's ordinal occurrences, answering the ordinal page's reads in Python."""
+
+    def __init__(self, snapshot):
+        self.snapshot, self.ordered = snapshot, snapshot["ordered"]
+
+    def execute(self, sql, params=None):
+        normalized = " ".join(sql.split()).lower()
+        if "from library.gallery_projection_snapshots" in normalized:
+            return _Rows([{key: self.snapshot[key] for key in ("revision", "sidebar", "album_count")}
+                          | {"occurrence_count": len(self.ordered)}])
+        if "relation_alias_fingerprint" in normalized:
+            return _Rows([{"alias_to_canonical": {}}])
+        if "select min(ordinal) as ordinal" in normalized:
+            return _Rows([{"ordinal": next(index for index, item in enumerate(self.ordered)
+                                           if item["artist_name"] == params["anchor_artist"])}])
+        if "select min(ordinal) as first_ordinal" in normalized:
+            artist = self.ordered[params["ordinal"]]["artist_id"]
+            ordinals = [index for index, item in enumerate(self.ordered) if item["artist_id"] == artist]
+            return _Rows([{"first_ordinal": ordinals[0], "end_ordinal": ordinals[-1] + 1}])
+        if "select payload from library.gallery_projection_occurrences" in normalized:
+            return _Rows([{"payload": item} for item in self.ordered[params["offset"]:params["end"]]])
+        raise AssertionError(f"Unexpected SQL: {sql}")
+
+
+class _Rows:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return self.rows
+
+
+@pytest.mark.parametrize("size", range(2, 13))
+@pytest.mark.parametrize("anchor", [artist for artist, _ in LONG_ARTIST_THEN_SHORT_ONES])
+def test_ordinal_previous_pages_from_an_anchored_page_meet_it_without_a_gap(anchor, size):
+    from music_app.services import gallery_projection_postgres as projection
+    snapshot = browse._prepare_root_gallery_snapshot(long_artist_then_short_rows(), [], {}, {})
+    connection = _OrdinalOccurrences(snapshot)
+    shown = walk_from_anchor(lambda params: projection.load_gallery_projection_page(
+        connection, {}, params, context={"library_id": 1, "generation": 2}), size, anchor)
+    assert shown == [item["album_key"] for item in snapshot["ordered"]]
+
+
+def test_an_ordinal_previous_cursor_whose_end_is_not_its_page_boundary_is_refused():
+    from music_app.services import gallery_projection_postgres as projection
+    snapshot = browse._prepare_root_gallery_snapshot(long_artist_then_short_rows(), [], {}, {})
+    connection, context = _OrdinalOccurrences(snapshot), {"library_id": 1, "generation": 2}
+    anchored = projection.load_gallery_projection_page(
+        connection, {}, {"gallery_page_size": "5", "gallery_anchor_artist": "F Target"}, context=context)
+    _, revision, offset, _, end = browse._root_gallery_cursor_token(anchored[3]["previous_cursor"])
+    for forged in (end + 1, len(snapshot["ordered"]), end - 1):
+        with pytest.raises(ValueError, match="Invalid gallery cursor"):
+            projection.load_gallery_projection_page(connection, {}, {
+                "gallery_page_size": "5", "gallery_page_direction": "previous",
+                "gallery_cursor": browse._root_gallery_cursor(revision, offset, end=forged)}, context=context)
 
 
 @pytest.mark.parametrize(

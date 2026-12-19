@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.12.161 - 2026-12-18
+
+- CI diagnostics only, no change to the app as users run it: the Performance jobs now log what holds a server that stops answering. A gallery request on PR Gates (FTC-GALLERY-NAV-032) once waited 3.07 s before its handler ran, with nothing in the server log. On GitHub runners the app now checks its event loop and worker threads every 100 ms and logs any wait over 300 ms with every thread's stack, taken while the wait is still on, plus garbage-collector passes over 100 ms. The job also prints the Postgres server's checkpoint and error lines. The next repeat will name the cause. No budget, timeout or assertion changed, and no test was added.
+
+## 0.12.160 - 2026-12-18
+
+- Tests only, no change to the app: the MusicBrainz link check (FTC-MBID-003) no longer depends on musicbrainz.org being up. It now checks that the new tab asks for exactly the expected MusicBrainz address and has no handle back to the app, instead of waiting for the outside page to load.
+
+## 0.12.157 - 2026-12-17
+
+- Stopping the app now waits, for up to 5 seconds, for a library watcher reconciliation that is already saving, before it closes the shared background pools. Before, such a reconciliation could save its changes after the pools closed, lose its follow-up work (projection invalidation and the Problematic Files maintenance pass), and record a false `reconciliation_failed` watcher problem. That false problem blocked removing missing albums on that library folder until a full rescan. A reconciliation that outlasts the bound is logged, and the stop goes on as before.
+
+## 0.12.154 - 2026-12-17
+
+- Flaky checks on main fixed at their cause; no retry, skip, longer timeout or relaxed budget:
+  - After a pending tag edit finishes in the background, the gallery now refreshes in place instead of briefly hiding behind the library loader and losing its scroll position (FTC-TAGS-043).
+  - An open Problematic Files list no longer redraws the artwork of unchanged rows when it re-reads the index: rows the list mounted while scrolling now record what they show, as rendered rows already did (FTC-UTIL-PROBLEMS-007).
+  - Gallery covers carry the browser's paint timing, and the gallery-artwork performance check now judges when the browser painted the first visible cover rather than when the test noticed it. The 1000 ms budget is unchanged (FTC-GALLERY-NAV-036).
+  - Tests only: the playback hand-over check waits for the tab's own heartbeat read (FTC-PLAYBACK-TAKEOVER-006), and the playback-start check no longer counts the heartbeat's claim renewal as a second claim (FTC-PLAYER-026). The breached-password redirect check now answers the redirect in memory instead of through a loopback server under a one-second deadline, which a loaded test machine could miss. The album reopen check waits until the gallery has applied the previous save's library revision before opening the album again, so that save's refresh can no longer cause a second check (FTC-ALBUM-DETAILS-045).
+  - Test tooling only: the Playwright runner no longer blocks on its Windows process snapshot when tests finish; the E2E database lock's owner record can no longer be read half written; a locked Chrome log no longer hides a test's real error. The test browsers again use Playwright's screenshot capture (`CDPScreenshotNewSurface`); the project's own `--enable-features` switch had silently replaced it. Chrome closing mid-screenshot (FTC-ANCHOR-JOIN-001/-002) is not explained by this and is still open; its failure diagnostics now tell "none found" from a query that failed.
+
+## 0.12.153 - 2026-12-17
+
+- A dismissed "Some library changes may have been missed" warning now stays dismissed while the same problem continues. A library folder that stays unavailable was recorded again on every failed catch-up as a new warning, so the warning came back moments after you dismissed it. The same problem recorded again now keeps its identity; the warning comes back only when the problem changes, or when the folder recovers and then fails again.
+
+## 0.12.147 - 2026-12-16
+
+- The sign-in page's stylesheets, scripts and logo now carry the current asset version (`?v=`), so browsers keep them until the next deploy instead of downloading them on every visit. The logo in the app bar carries it too. The logo is now part of the asset version, so replacing it changes the version; an interim or missing version is never cached.
+
+## 0.12.146 - 2026-12-16
+
+- The Android app no longer opens the Gallery with the Sources of an older visit. When the app starts, it shows the page it kept from your last visit at once, and that page held the Sources chosen when it was kept, such as New Arrivals alone, even after you had turned all three back on. Once the server answers, the app now reads your saved choices again and shows the Sources you saved, unless the address names its own. The gallery then loads those Sources at once, even when reconnecting has already started a refresh for the kept ones.
+
+## 0.12.144 - 2026-12-16
+
+- Tests only, no change to the app: the test client's event-loop watchdog no longer charges its own stack sampling to a request. Its sampler used to read source lines for every stack it caught, competing with the request for the interpreter on every pass while the loop was overdue; it now records frames only and reads lines just for a stall it reports. Its garbage-collection self-test now ends the request's own block once the sampler has collected, so a loaded runner no longer stretches it past the limit. The 250 ms limit and every assertion are unchanged.
+## 0.12.142 - 2026-12-16
+
+- Gallery: scrolling up from a page the gallery opened at (after a reload, or a jump to an artist) no longer skips or repeats albums. A previous page used to be cut a page length back and rounded to whole artists, so it could end before or after the page below it. Its cursor now carries where that page begins, and the server returns exactly the albums in between. Cursors that do not match their page boundary are refused.
+
 ## 0.12.141 - 2026-12-16
 
 - Fewer database reads, no visible change. Saving or choosing a single album cover reads the album once instead of twice. A write that records a library change now adds its pending event row only on the transaction's first change; before, every later write in the transaction checked that row again (migration 0382). Saved-loop delete and reorder no longer read extra rows as they write.

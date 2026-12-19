@@ -290,6 +290,12 @@ def _start_library_change_broker(runtime):
     return repository, broker
 
 
+# A reconciliation stops at its next cancellation point once the reconciler is
+# stopped; one already publishing gets this long to commit and queue its
+# follow-up work before the later "runtime" stage closes the shared pools.
+TARGETED_RECONCILIATION_SHUTDOWN_SECONDS = 5.0
+
+
 def _stop_library_watch_runtime(
     *,
     watch_service,
@@ -310,7 +316,21 @@ def _stop_library_watch_runtime(
                     targeted_reconciler.stop()
             finally:
                 if targeted_executor is not None:
-                    targeted_executor.shutdown(wait=False, cancel_futures=True)
+                    _stop_targeted_reconciliation(targeted_executor)
+
+
+def _stop_targeted_reconciliation(targeted_executor) -> None:
+    from music_app.services.targeted_reconciliation_scheduler import TargetedReconciliationScheduler
+
+    if not isinstance(targeted_executor, TargetedReconciliationScheduler):
+        targeted_executor.shutdown(wait=False, cancel_futures=True)
+        return
+    bound = TARGETED_RECONCILIATION_SHUTDOWN_SECONDS
+    if not targeted_executor.shutdown(wait=True, timeout=bound, cancel_futures=True):
+        logging.getLogger("music_app").warning(
+            "Library shutdown did not wait for the running targeted reconciliation: it outlasted %s s.",
+            bound,
+        )
 
 
 def _start_library_watch_supervisor(
@@ -765,6 +785,7 @@ def create_asgi_app():
     from music_app.services.postgres_first_requests import first_request_warmers
     from music_app.services.cover_provider_cache import CoverProviderCachePruner, configure_shared_cover_search_cache
     from music_app.services.gc_policy import freeze_startup_objects
+    from music_app.services.stall_watch import start_if_enabled as start_stall_watch_if_enabled
     from music_app.services.metadata import preload_tag_formats
     from music_app.services.mp3_stream_map import close_stream_map_store, configure_stream_map_store
     from music_app.services.state import (
@@ -1615,9 +1636,12 @@ def create_asgi_app():
             ))
         except Exception:
             runtime.logger.exception("Unable to schedule persisted library watcher recovery.")
+        stall_watch = start_stall_watch_if_enabled()
         try:
             yield
         finally:
+            if stall_watch is not None:
+                stall_watch.stop()
             await shutdown_resources()
 
     app = FastAPI(

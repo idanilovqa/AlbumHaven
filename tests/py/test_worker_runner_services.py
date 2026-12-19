@@ -104,13 +104,14 @@ def test_a_service_that_fails_to_start_is_logged_and_the_rest_start():
     assert [service.name for service, _ in runner.services] == ["fine"]
 
 
-def test_slice_two_registers_the_postgres_only_owners_and_keeps_musicbrainz_in_web():
+def test_the_worker_hosts_the_postgres_only_owners_and_the_library_watcher_and_keeps_musicbrainz_in_web():
     registry = Registry()
     kinds.register(registry)
     assert {name: (service.lane, service.on_loop) for name, service in registry.services.items()} == {
         "cover-provider-cache-prune": ("maintenance", False),
         "loose-track-store": ("projections", False),
         "welcome-mail": ("integrations", True),
+        "library-watch": ("watch", False),
     }
 
 
@@ -121,14 +122,28 @@ def test_the_web_lifespan_starts_the_moved_owners_only_while_it_hosts_background
     stub_targeted_reconciliation_repository(monkeypatch)
     from music_app import create_asgi_app
     from music_app.services import (
-        auth_welcome_worker, cover_provider_cache, exception_overrides, lastfm_retry, library_roots, loose_track_store,
-        runtime_shutdown, scan_cache_persistence, state,
+        auth_welcome_worker, cover_provider_cache, exception_overrides, lastfm_retry, library_roots,
+        library_watch_host, loose_track_store, runtime_shutdown, scan_cache_persistence, state,
     )
+    from music_app.services.library_reconciliation import LibraryWatchService
 
     class TargetedRepositoryStub:
         backend = "postgres"
 
     started: list[str] = []
+    monkeypatch.setattr(LibraryWatchService, "start", lambda self: started.append("watcher"))
+    host_start = library_watch_host.LibraryWatchHost.start
+    watch_starts: list[bool] = []
+
+    def recording_start(self, *, supervise, watch=True):
+        watch_starts.append(watch)
+        # Without a database here web never supervises; worker mode never asks it to.
+        assert supervise is False
+        host_start(self, supervise=supervise, watch=watch)
+
+    monkeypatch.setattr(library_watch_host.LibraryWatchHost, "start", recording_start)
+    monkeypatch.setattr(library_watch_host.LibraryWatchHost, "catch_up_persisted_problems",
+                        lambda self: started.append("problem-catch-up"))
     monkeypatch.setenv("ALBUM_HAVEN_BACKGROUND_MODE", mode)
     monkeypatch.setattr(state, "hydrate_runtime_library_state_on_startup", lambda _runtime: True)
     monkeypatch.setattr(state, "ensure_runtime_relation_projection_ready", lambda _runtime: {}, raising=False)
@@ -150,4 +165,6 @@ def test_the_web_lifespan_starts_the_moved_owners_only_while_it_hosts_background
             pass
 
     asyncio.run(exercise_lifespan())
-    assert sorted(started) == (["loose", "prune", "welcome"] if starts_here else [])
+    # The watcher and its supervisor are the worker's "library-watch" service in worker mode.
+    assert watch_starts == [starts_here]
+    assert sorted(started) == (["loose", "problem-catch-up", "prune", "watcher", "welcome"] if starts_here else [])

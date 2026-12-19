@@ -213,7 +213,7 @@ def record_playback_session_complete(
                 level="info" if scrobbled else "warning", payload=payload, error=error,
             )
         if eligible and not scrobbled and stored.get("scrobble_submission_state") != "too_old":
-            wake_lastfm_retry()
+            wake_lastfm_retry(config)
         public = {key: value for key, value in stored.items() if key not in ("path", "track_ref")}
         return {
             "ok": True,
@@ -278,11 +278,11 @@ def too_old_updates() -> JsonDict:
     }
 
 
-def wake_lastfm_retry() -> None:
+def wake_lastfm_retry(config: JsonDict) -> None:
     """Tells the background retry worker a listen is waiting, so it is sent once Last.fm allows."""
     # Imported here: the retry worker builds on this module.
-    from music_app.services.lastfm_retry import wake_lastfm_retry_worker
-    wake_lastfm_retry_worker()
+    from music_app.services.lastfm_retry import request_lastfm_check
+    request_lastfm_check(config)
 
 
 def build_pending_scrobble_payload(entry: JsonDict) -> JsonDict:

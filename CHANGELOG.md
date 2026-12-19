@@ -1,9 +1,16 @@
 # Changelog
 
-## 0.12.175 - 2026-12-19
+## 0.12.178 - 2026-12-19
 
 - CI and tests only, no change to the app: the functional E2E golden image is now frozen after one Full Rescan through the app's own route, so a case that scans rewrites only what it changes on disk instead of re-identifying the whole seeded library first. The playback-cache preparation reads a file's folder from its private path, as the app's own readers do. Each image is vacuumed and analyzed before it is cloned: a clone copies the dead rows but not the counters autovacuum reads, so cases on an image frozen right after the Full Rescan ran their database work two to three times slower. No assertion, budget or timeout changed.
 
+## 0.12.177 - 2026-12-19
+
+- CI only, no change to the app: functional E2E (P9-CI-041, owner-approved) now runs as 40 shards, two side by side on each of 20 Windows runners instead of 9 shards on 9 runners. Each pair puts a long shard with a short one, so every runner's longer lane takes about 12 minutes. Each lane has its own process, temp root, fixture copies, ports and PostgreSQL server: lane 1 uses the runner's service, and lane 2 uses a base backup of it, taken before either lane provisions, that listens on localhost. Every setup step is bounded and nothing is retried. A lane whose setup fails fails its job, and every lane's log is printed in the job log. Blob and debug artifacts are still named by shard. The Cloud Verification Gate also checks that the run's functional matrix contained all 20 jobs. No case, budget, timeout or assertion changed. AGENTS.md now gives the account's GitHub Pro limit of 40 concurrent hosted jobs.
+
+## 0.12.176 - 2026-12-19
+
+- Background worker, slice 2b: with `ALBUM_HAVEN_BACKGROUND_MODE=worker`, the folder file count backfill (migration 0362) and the Last.fm retry run in the worker instead of the web server. The backfill is a job on the worker's scan lane, so a sandbox on a database copy, which runs no scan lane, never walks the library; its progress is read from the job row by `/status` and the Delete dialog. A Last.fm Submit or reconnection becomes one job with one attempt: a failure is shown and never retried on its own. The page reads the account's latest Submit job through a new index (migration 0383, one index on `ops.background_jobs`, no rows changed). The status, Submit and reconnect routes now do their job reads and writes off the event loop. The default in-process mode is unchanged.
 ## 0.12.172 - 2026-12-19
 
 - After a tag edit that moves an album to another artist, the Artist Tree no longer counts that album twice for a moment. The tree kept adding the save's change to every tree the server sent until the save flow ended, including trees that already held the saved album. The change now stops once the server confirms the save, and a tree read after the save was stored no longer gets it again.

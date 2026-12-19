@@ -35,9 +35,24 @@ function validInput(mode = 'trusted', reviewMode = 'full') {
     reviewMode,
     changeClass: 'full',
     selectedJobs: REQUIRED_JOBS.filter((job) => job.startsWith('test_') || job.startsWith('e2e_')),
+    functionalJobs: require(validatorPath).FUNCTIONAL_JOBS,
     jobResults,
   };
 }
+
+test('a trusted full run passes only when its functional matrix was every functional job', () => {
+  const { FUNCTIONAL_JOBS, validateCloudVerificationGate } = require(validatorPath);
+  assert.equal(FUNCTIONAL_JOBS.length, 20);
+  assert.equal(validateCloudVerificationGate(validInput()).conclusion, 'success');
+  for (const functionalJobs of [undefined, [], FUNCTIONAL_JOBS.slice(1), [...FUNCTIONAL_JOBS, 'functional-job-21']]) {
+    const result = validateCloudVerificationGate({ ...validInput(), functionalJobs });
+    assert.equal(result.conclusion, 'failure');
+    assert.deepEqual(result.errors, ['e2e_functional must run all 20 functional jobs']);
+  }
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  assert.match(workflow, /FUNCTIONAL_JOBS_JSON: \$\{\{ needs\.review_scope\.outputs\.functional_jobs_json \}\}/);
+  assert.match(workflow, /functionalJobs = @\(\$env:FUNCTIONAL_JOBS_JSON \| ConvertFrom-Json \| ForEach-Object \{ \$_\.name \}\)/);
+});
 
 test('workflow defines the cancellable Cloud Verification Gate for pull-request, merge-queue and merged-head runs', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');

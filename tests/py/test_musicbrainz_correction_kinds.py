@@ -1024,13 +1024,19 @@ def test_a_matchers_own_track_number_at_the_place_wins_over_the_gap_renumber():
     assert [row[1:4] for row in _rows(album) if row[0] == "track_number"] == [(12, "10", "track_order")]
 
 
-def test_a_promo_split_between_two_artists_takes_each_tracks_artist_and_various_artists_for_the_album():
+@pytest.mark.parametrize("release_credit,album_row", [
+    # The album artist is the release's own credit: both names where it names them,
+    ("Robin Example & Casey Sample", ("album_artist", 0, "Robin Example & Casey Sample", "album_artist_joined", "review")),
+    # and Various Artists only where the release itself says so.
+    ("Various Artists", ("album_artist", 0, "Various Artists", "album_artist_renamed", "review")),
+])
+def test_a_promo_split_between_two_artists_takes_each_tracks_artist_and_the_releases_album_credit(release_credit, album_row):
     # Tagged as one artist's album; the release credits each track to one of two artists.
     songs = ["Sail Out", "Harbour Song", "Last Light", "Low Tide"]
-    album = _album(songs, songs, pairing=ORDER_EXACT, artist_name="Robin Example", release_credit="Various Artists")
+    album = _album(songs, songs, pairing=ORDER_EXACT, artist_name="Robin Example", release_credit=release_credit)
     for track, name in zip(album["media"][0]["tracks"], ["Robin Example", "Casey Sample"] * 2):
         track["artist_credit"] = [{"name": name}]
     album["tracks"] = [{**track, "artist": "Robin Example"} for track in album["tracks"]]
-    assert _rows(album) == [("album_artist", 0, "Various Artists", "album_artist_renamed", "review"),
+    assert _rows(album) == [album_row,
                             ("artist", 2, "Casey Sample", "track_artist_renamed", "review"),
                             ("artist", 4, "Casey Sample", "track_artist_renamed", "review")]

@@ -61,7 +61,17 @@ try {
         if ($service.Status -ne 'Running') {
             Invoke-BoundedStep 'service-start' 'sc.exe' @('start', $ServiceName) 60
         }
-        Invoke-BoundedStep 'service-ready' (Join-Path $Pgbin 'pg_isready.exe') @('-h', '127.0.0.1', '-p', '5432', '-t', '120') 150
+        # pg_isready -t waits only while there is no response, not while a starting server rejects connections,
+        # so the job waits for readiness as the bootstrap does: every 500 ms within one deadline.
+        $ready = Join-Path $Pgbin 'pg_isready.exe'
+        $readyDeadline = (Get-Date).AddSeconds(120)
+        do {
+            & $ready -h 127.0.0.1 -p 5432 -q
+            if ($LASTEXITCODE -eq 0) { break }
+            Start-Sleep -Milliseconds 500
+        } while ((Get-Date) -lt $readyDeadline)
+        Write-Host "[functional-job] service-ready exit $LASTEXITCODE"
+        if ($LASTEXITCODE -ne 0) { throw 'The PostgreSQL service was not ready within 120 s.' }
     }
     for ($lane = 2; $lane -le $Lanes.Count; $lane++) {
         $data = $servers[$lane - 1].DataDirectory

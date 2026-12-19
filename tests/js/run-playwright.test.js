@@ -542,8 +542,30 @@ test('stopProcessTree reports taskkill and SIGKILL diagnostics when both attempt
     (error) => {
       assert.match(error.message, /taskkill.*Access is denied/is);
       assert.match(error.message, /fallback errors=.*fallback operation not permitted/is);
+      assert.equal(error.code, 'EPERM');
       return true;
     },
+  );
+});
+
+test('stopProcessTree marks a failure as a refusal only when every fallback kill was refused', () => {
+  const refusal = Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+  const other = Object.assign(new Error('kill EINVAL'), { code: 'EINVAL' });
+  const errors = { 4567: refusal, 4568: other };
+
+  assert.throws(
+    () => _private.stopProcessTree(4567, {
+      runCommandFn() { return { status: 1, stdout: '', stderr: 'ERROR: Access is denied.' }; },
+      processKillFn(pid) { throw errors[pid]; },
+      readProcessTreeIdentitiesFn() {
+        return [
+          { pid: 4567, creationIdentity: 'root-identity', depth: 0 },
+          { pid: 4568, creationIdentity: 'child-identity', depth: 1 },
+        ];
+      },
+      readProcessCreationIdentityFn(pid) { return pid === 4567 ? 'root-identity' : 'child-identity'; },
+    }),
+    (error) => error.code === undefined && /kill EINVAL/.test(error.message),
   );
 });
 
@@ -4141,6 +4163,62 @@ test('stopManagedIsolatedApp stops only descendants created while the app ran, n
   });
   assert.deepEqual(stopped, [{ pid: 7701, options: { expectedCreationIdentity: before } }]);
   assert.deepEqual(waited, [[7701]]);
+});
+
+function refusedKillScenario(survivorExits) {
+  const child = createFakeChildProcess(940);
+  child.albumHavenCreationIdentity = _private.creationTicksAt(Date.now() - 60000).toString();
+  const created = _private.creationTicksAt(Date.now() - 30000).toString();
+  const logged = [];
+  const waited = [];
+  const options = {
+    async requestManagedIsolatedAppShutdownFn() { return true; },
+    readProcessTreeIdentitiesFn() {
+      return [
+        { pid: 940, parentPid: 0, depth: 0, creationIdentity: child.albumHavenCreationIdentity, processName: 'python' },
+        { pid: 6988, parentPid: 940, depth: 1, creationIdentity: created, processName: 'ffmpeg' },
+      ];
+    },
+    stopProcessTreeFn() {
+      throw Object.assign(new Error('Failed to stop process tree 6988. Access is denied.'), { code: 'EPERM' });
+    },
+    async waitForReclaimedProcessesExitedFn(owners, waitOptions) {
+      waited.push({ pids: owners.map(({ pid }) => pid), timeoutMs: waitOptions.timeoutMs });
+      if (!survivorExits) throw new Error('Timed out waiting for reclaimed process owners to exit: pid=6988');
+    },
+    async waitForPortReleasedFn() { return true; },
+    timingWriteFn() {},
+    stopLogFn(line) { logged.push(line); },
+  };
+  return { child, options, logged, waited };
+}
+
+test('a survivor that refuses its kill and then exits within the bounded wait is a clean stop', async () => {
+  const { child, options, logged, waited } = refusedKillScenario(true);
+
+  assert.equal(await _private.stopManagedIsolatedApp(child, [4322, 4324], options), 'clean-with-survivors');
+  assert.deepEqual(waited, [{ pids: [6988], timeoutMs: 15000 }]);
+  assert.deepEqual(logged.map((line) => JSON.parse(line.replace('[managed-app-stop-refused] ', ''))), [
+    { pid: 6988, image: 'ffmpeg', parentPid: 940, parentImage: 'python' },
+  ]);
+});
+
+test('a survivor that refuses its kill and stays alive still fails the stop, naming its image and parent', async () => {
+  const { child, options, logged } = refusedKillScenario(false);
+
+  await assert.rejects(
+    _private.stopManagedIsolatedApp(child, [4322, 4324], options),
+    /refused its kill and was still running.*pid=6988 image=ffmpeg parentPid=940 parentImage=python/,
+  );
+  assert.equal(logged.length, 1);
+});
+
+test('a kill that fails for another reason than a refusal still fails at once', async () => {
+  const { child, options, waited } = refusedKillScenario(true);
+  options.stopProcessTreeFn = () => { throw new Error('taskkill timed out'); };
+
+  await assert.rejects(_private.stopManagedIsolatedApp(child, [4322, 4324], options), /taskkill timed out/);
+  assert.deepEqual(waited, []);
 });
 
 for (const [name, request] of [

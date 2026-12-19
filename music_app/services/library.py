@@ -2222,6 +2222,10 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
                 key = _album_key(identity_album_artist, album_name, edition, bucket_release_year)
             else:
                 key = base_key
+            # A track the separation pass put on its part's album (0429) stays on that album.
+            part_key = str(entry.get("album_part_key") or "")
+            if part_key.startswith(f"{key}::part::"):
+                key = part_key
             track_root_provenance = cached_root_provenance(
                 entry.get("library_root_id"),
                 entry.get("library_root_category"),

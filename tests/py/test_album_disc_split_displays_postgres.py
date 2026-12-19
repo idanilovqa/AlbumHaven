@@ -22,7 +22,7 @@ OTHER_FOLDERS = 400  # production-calibration: many folders around the few the r
 
 
 class CountingConnection:
-    """Counts the statements the module sends through cursors of the wrapped connection."""
+    """Counts the statements the module sends through the wrapped connection, directly or through cursors."""
 
     def __init__(self, connection):
         self._connection = connection
@@ -30,6 +30,10 @@ class CountingConnection:
 
     def cursor(self, **kwargs):
         return _CountingCursor(self, self._connection.cursor(**kwargs))
+
+    def execute(self, *args, **kwargs):
+        self.statements += 1
+        return self._connection.execute(*args, **kwargs)
 
 
 class _CountingCursor:

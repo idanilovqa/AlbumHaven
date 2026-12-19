@@ -794,8 +794,13 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
            for row in rows if row['copy_linked_ids'] is None]
     last = next(row for row in rows if row['copy_linked_ids'] is not None)
     ids.update(last['copy_linked_ids'])
-    if last['separation_tracks'] is not None:
-        store_album_separation_parts(connection, library_id, last['separation_tracks'])
+    if last['separation_tracks'] is not None and (
+            changed := store_album_separation_parts(connection, library_id, last['separation_tracks'])):
+        # The albums whose parts changed, a part album its tracks were moved to included, are published with
+        # this batch: the journal rows the move wrote are consumed here, not left for another drain.
+        ids.update(row['id'] for row in connection.execute(
+            'select id from library.local_albums where library_id=%s and album_key=any(%s::text[])',
+            (library_id, list(changed))).fetchall())
     ids.update(row['album_id'] for row in old)
     keys.update(row['album_key'] for row in old)
     if not replay_pending:

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.162 - 2026-12-19
+
+- Tests only, no change to the app: the phone-layout E2E fixture app now serves on the Selector event loop, as deployments do, instead of Windows' default Proactor loop. On the Proactor loop a client that resets a connection mid-accept (WinError 64), as the fixture's own readiness probe can, stops the accept loop for good. The app then never answers again, and in PR #457's run every later phone test failed. A forced repro of 300 resets per trial left the Proactor server dead in 5 of 5 trials and the Selector server answering in 5 of 5. No test, budget or assertion changed.
+
 ## 0.12.161 - 2026-12-18
 
 - CI diagnostics only, no change to the app as users run it: the Performance jobs now log what holds a server that stops answering. A gallery request on PR Gates (FTC-GALLERY-NAV-032) once waited 3.07 s before its handler ran, with nothing in the server log. On GitHub runners the app now checks its event loop and worker threads every 100 ms and logs any wait over 300 ms with every thread's stack, taken while the wait is still on, plus garbage-collector passes over 100 ms. The job also prints the Postgres server's checkpoint and error lines. The next repeat will name the cause. No budget, timeout or assertion changed, and no test was added.

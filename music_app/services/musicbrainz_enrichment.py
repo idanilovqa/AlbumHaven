@@ -40,7 +40,7 @@ from music_app.services.musicbrainz_evidence import (
     title_keys,
 )
 from music_app.services.musicbrainz_matching import native_name
-from music_app.services.musicbrainz_track_order import same_track_title
+from music_app.services.musicbrainz_track_order import pair_tracks, same_track_title
 
 
 APPROVED_TRIGGERS = frozenset(
@@ -1472,10 +1472,14 @@ _EDITION_IN_ORDER = frozenset({"incomplete", "bonus_extras"})
 
 
 def _edition_rank(trial: dict[str, object], album: dict[str, object]) -> tuple:
-    """``album_rank``, then among editions of another count the one closest to the files'."""
-    closest = 0 if _CERTAIN_SIGNALS <= trial["signals"] else -abs(
-        len(trial["remote"]["tracks"]) - len(album.get("tracks") or []))
-    return (*album_rank(trial), closest)
+    """``album_rank``, then among editions of another count the one pairing the most files (matcher 12: one whose
+    second disc is the album's own second disc before one leaving that disc as extras), then the one closest to
+    the files' count."""
+    if _CERTAIN_SIGNALS <= trial["signals"]:
+        return (*album_rank(trial), 0, 0)
+    paired = len(pair_tracks(album.get("tracks") or [],
+                             {"media": [{"position": 1, "tracks": trial["remote"]["tracks"]}]})["pairing"])
+    return (*album_rank(trial), paired, -abs(len(trial["remote"]["tracks"]) - len(album.get("tracks") or [])))
 
 
 def _match_box_set_discs(candidate, albums, local_name, mirror) -> None:

@@ -137,3 +137,40 @@ def test_of_the_releases_titled_like_the_album_the_one_whose_tracks_agree_replac
     assert (chosen["release_id"], chosen["title"]) == ("rel-uk-lp", "exact")
     assert {"track_count", "year"} <= chosen["signals"]
 
+
+
+class _Editions:
+    remaining = 100
+
+    def __init__(self, releases):
+        self.releases = releases
+
+    def call(self, method, *args, **kwargs):
+        assert method == "release_group_editions", method
+        return {"classification": "complete", "releases": self.releases}
+
+
+def test_a_two_disc_album_prefers_the_edition_whose_second_disc_is_its_own():
+    """The album's discs: the original six songs, then six sessions songs. One edition is the six songs alone (the
+    sessions disc left over as extras); the other adds nine studio sequences to disc 1 (21 tracks, farther from the
+    album's 12 than the 6) and has the sessions as its disc 2."""
+    from music_app.services.musicbrainz_enrichment import _every_edition
+    album_songs = ["Then What", "Free Loader", "Green Into Blue", "Every Blue", "Flame Sketch", "Flame Sketch (Take 2)"]
+    album_seconds = [562, 586, 337, 692, 566, 571]
+    session_songs = ["Dolphin Street", "Frances Dance", "Stella Lane", "Love Unsold", "Frances Dance (Take 2)",
+                     "Then What (Live)"]
+    session_seconds = [589, 349, 284, 707, 351, 1049]
+    album = {"title": "Shade Of Blue", "year": "1959", "tracks": [
+        {"title": title, "duration_seconds": seconds, "disc_number": disc, "track_number": number}
+        for disc, titles, lengths in ((1, album_songs, album_seconds), (2, session_songs, session_seconds))
+        for number, (title, seconds) in enumerate(zip(titles, lengths), start=1)]}
+    single = {"id": "rel-single", "date": "1997", "media": [
+        {"position": 1, "format": "CD", "tracks": _remote(album_songs, album_seconds)}]}
+    legacy = {"id": "rel-legacy", "date": "2008", "media": [
+        {"position": 1, "format": "CD", "tracks": _remote(album_songs + [f"Sequence {n}" for n in range(1, 10)],
+                                                          album_seconds + [53, 87, 90, 115, 13, 118, 45, 72, 18])},
+        {"position": 2, "format": "CD", "tracks": _remote(session_songs, session_seconds)}]}
+    best = {"title": "exact", "group": {"id": "grp-blue", "title": "Shade Of Blue", "first_release_date": "1959"},
+            "remote": {"first_release_date": "1959"}, "signals": set(), "level": None, "release_id": None, "disc": None}
+    found = _every_edition(album, best, _Editions([single, legacy]))
+    assert (found["release_id"], found["disc"]) == ("rel-legacy", None)

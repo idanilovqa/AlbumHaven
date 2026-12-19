@@ -1326,6 +1326,7 @@
         "js/runtime/library-settings.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/musicbrainz-album-info.js",
         "js/runtime/musicbrainz-corrections.js",
         "js/runtime/musicbrainz-lookups.js",
         "js/runtime/notification-ui-helpers.js",

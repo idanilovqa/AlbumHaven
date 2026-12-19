@@ -23,3 +23,8 @@ def test_an_ep_keeps_its_type_first_and_a_release_without_a_known_type_keeps_the
 
 def test_no_release_gives_nothing():
     assert discogs_album_details(None) is None
+
+
+def test_the_album_key_comes_with_the_details_for_edit_tags():
+    assert discogs_album_details({**RELEASE, "album_key": "lanterns"}) == {
+        "source": "discogs", "album_key": "lanterns", "type_label": "Compilation"}

@@ -183,6 +183,13 @@ function tagEditMayUnlink() {
   return window.AlbumHavenCapabilities?.allows?.('library.metadata_matches.review') === true;
 }
 
+// The album Album Details matched only on Discogs: its key, else ''. Read once, at Apply.
+function tagEditorDiscogsAlbumKey() {
+  const album = state.tagEditor?.album;
+  const details = album?.musicbrainz_release || getCachedHydratedTrackModalAlbum(getAlbumRequestKey(album))?.musicbrainz_release;
+  return details?.source === 'discogs' ? String(details.album_key || '') : '';
+}
+
 // Row 11: Apply on a rename of a matched album, on every track, to a title found
 // in neither the band's MusicBrainz nor its Discogs releases asks first. One action beside No: "Save anyway"
 // keeps the user's title; choosing a suggestion turns it into "Save", which takes that release's title.
@@ -191,16 +198,17 @@ function tagEditMayUnlink() {
 // with the save. Returns false to stay in the editor with the edits kept, true to go on to the confirm as built, or
 // { musicbrainzChoice } to save at once with that answer ('' when a chosen suggestion leaves nothing to answer).
 async function askBeforeNewAlbum() {
-  const release = tagEditorMusicBrainzValues();
+  // An album matched only on Discogs asks alone: it has no MusicBrainz match to differ from or unlink.
+  const albumKey = tagEditorMusicBrainzValues()?.album_key || tagEditorDiscogsAlbumKey();
   const updates = buildChangedTagEditorUpdates(state.tagEditor.album, state.tagEditor.tracks || [], state.tagEditor.values || {});
   const edited = Object.entries(updates);
   const titles = new Set(edited.map(([, changes]) => changes?.album));
   const [title] = titles;
-  if (!release?.album_key || !edited.length || titles.size !== 1 || title === undefined
+  if (!albumKey || !edited.length || titles.size !== 1 || title === undefined
     || (edited.length === 1 && (state.tagEditor.tracks || []).length > 1)) return true;
   let answer;
   try {
-    const query = new URLSearchParams({ album_key: release.album_key, title: String(title) });
+    const query = new URLSearchParams({ album_key: albumKey, title: String(title) });
     const response = await fetch(`/api/musicbrainz/albums/new-album-check?${query}`, { headers: { Accept: 'application/json' } });
     // A check that cannot run never blocks a save.
     if (!response.ok) return true;

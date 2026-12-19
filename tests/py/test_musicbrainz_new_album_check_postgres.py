@@ -39,3 +39,25 @@ def test_one_read_gives_the_band_s_stored_releases_and_local_titles(album_pair):
     down = lambda *_: {"classification": "mirror_unavailable"}
     assert new_album_check(facts, "Resolvance Demos", down)["suggestions"] == facts["known"]
     assert new_album_check(facts, "Resolvanse", down)["new_album"] is False
+
+
+def test_an_album_found_only_by_its_own_discogs_look_up_is_matched_and_its_title_known(album_pair):
+    url, library_id = album_pair
+    with isolatedPostgres._connect(url) as connection:
+        artist_id = connection.execute("select artist_id from library.local_albums where album_key = 'ul-chosen'").fetchone()["artist_id"]
+        connection.execute(
+            "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+            " values (%s, %s, 'ul-discogs', 'Harbor Lights', '{}'::jsonb)", (library_id, artist_id))
+        connection.execute("insert into integration.discogs_releases (id, title, release_year, refreshed_at)"
+                           " values (7301, 'Harbor Lights', '2006', now())")
+        connection.execute(
+            "insert into library.local_album_discogs_lookups (library_id, album_key, state, discogs_release_id,"
+            " searched_signature, observed_at) values (%s, 'ul-discogs', 'found', 7301, 'sig', now())", (library_id,))
+        connection.commit()
+
+    facts = _facts(url, "ul-discogs")
+
+    assert facts["matched"] is True
+    assert {"title": "Harbor Lights", "year": "2006", "source": "discogs", "id": "7301"} in facts["known"]
+    down = lambda *_: {"classification": "mirror_unavailable"}
+    assert new_album_check(facts, "Harbor Lights Live", down)["new_album"] is True

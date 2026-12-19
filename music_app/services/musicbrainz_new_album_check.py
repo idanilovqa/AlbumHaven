@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable, Mapping
 from functools import partial
 
+from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_correction_kinds import comparable, edit_distance, plain_letters
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte, _row_mapping
@@ -81,18 +82,17 @@ def mirror_browse(config: Mapping[str, object], *, deadline_seconds: float = MIR
     return browse
 
 
-# One keyed read: the album, its band, whether it has a MusicBrainz or Discogs match, the band's other local
-# album titles, and the releases stored for the band's matched albums.
-NEW_ALBUM_FACTS_SQL = _active_library_cte() + """
+# One keyed read: the album, its band, whether it has a MusicBrainz or Discogs match (the artist fallback's, or
+# its own found look up), the band's other local album titles, and the releases stored for the band's matched albums.
+NEW_ALBUM_FACTS_SQL = _active_library_cte() + f"""
     select albums.title as album_title, artists.name as artist_name, matches.artist_mbid::text as artist_mbid,
            (exists (select 1 from library.local_album_musicbrainz_releases decision
                     where decision.library_id = albums.library_id and decision.album_key = albums.album_key
                       and decision.state in ('release', 'release_group'))
-            or exists (select 1 from library.local_album_discogs_releases discogs
-                       where discogs.library_id = albums.library_id and discogs.album_key = albums.album_key)) as matched,
+            or {discogs_release_id_sql("albums")} is not null) as matched,
            coalesce((select array_agg(distinct band.title) from library.local_albums band
                      where band.library_id = albums.library_id and band.artist_id = albums.artist_id
-                       and band.title is not null), '{}') as local_titles,
+                       and band.title is not null), '{{}}') as local_titles,
            coalesce((select jsonb_agg(distinct jsonb_build_object('title', known.title, 'year', known.year,
                                                                   'source', known.source, 'id', known.id))
                      from (select groups.title, left(groups.first_release_date, 4) as year, 'musicbrainz' as source,
@@ -105,9 +105,7 @@ NEW_ALBUM_FACTS_SQL = _active_library_cte() + """
                            union
                            select releases.title, releases.release_year, 'discogs', releases.id::text
                            from library.local_albums band
-                           join library.local_album_discogs_releases discogs
-                             on discogs.library_id = band.library_id and discogs.album_key = band.album_key
-                           join integration.discogs_releases releases on releases.id = discogs.discogs_release_id
+                           join integration.discogs_releases releases on releases.id = {discogs_release_id_sql("band")}
                            where band.library_id = albums.library_id and band.artist_id = albums.artist_id) known),
                     '[]'::jsonb) as known
     from active_library

@@ -75,7 +75,7 @@ module.exports = defineConfig({
           ...(browserProjectUse.launchOptions || {}),
           args: [
             ...(browserProjectUse.launchOptions?.args || []),
-            '--enable-features=PerformanceMeasureMemory',
+            '--enable-features=PerformanceMeasureMemory,CDPScreenshotNewSurface',
           ],
         },
       },

@@ -4611,6 +4611,62 @@ def test_held_musicbrainz_hydration_keeps_the_client_connection_alive(monkeypatc
         service.stop()
 
 
+def test_app_fixture_shutdown_answers_then_asks_this_process_to_terminate(monkeypatch, tmp_path, capsys):
+    """The runner's clean stop: the answer is sent first, then SIGTERM, which uvicorn (or, before it serves,
+    install_shutdown_handlers) turns into a graceful exit with main's cleanup, each step timed from the request."""
+    raised = []
+    signal_raised = threading.Event()
+
+    def record_signal(signum):
+        raised.append(signum)
+        signal_raised.set()
+
+    monkeypatch.setattr(isolatedLibraryApp.signal, "raise_signal", record_signal)
+    monkeypatch.setattr(isolatedLibraryApp, "_shutdown_requested_at", None)
+    cover_path = tmp_path / "fixture.jpg"
+    cover_path.write_bytes(b"fixture-image")
+    service = isolatedLibraryApp.ProviderFixtureService(0, [{
+        "cover_id": "fixture",
+        "staged_path": str(cover_path),
+        "other_art_staged_path": str(cover_path),
+        "other_art_width": 1200,
+        "other_art_height": 1200,
+        "artist": "Fixture Artist",
+        "album": "Fixture Album",
+        "year": 2024,
+        "width": 1200,
+        "height": 1200,
+    }])
+    service.start()
+    port = service._server.server_address[1]
+    try:
+        def post(payload):
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            body = json.dumps(payload)
+            connection.request("POST", "/app-fixture/control", body, {"Content-Type": "application/json"})
+            response = connection.getresponse()
+            answer = (response.status, response.read())
+            connection.close()
+            return answer
+
+        assert post({"action": "restart"})[0] == 400
+        assert raised == []
+        isolatedLibraryApp._shutdown_timing("server-stopped")
+        assert "[isolated-app-shutdown]" not in capsys.readouterr().err
+        status, body = post({"action": "shutdown"})
+        assert (status, json.loads(body)) == (200, {"shutdown": "requested"})
+        # The handler thread raises the signal after the answer has been sent, so the client can read it first.
+        assert signal_raised.wait(timeout=5)
+        assert raised == [isolatedLibraryApp.signal.SIGTERM]
+    finally:
+        service.stop()
+    isolatedLibraryApp._shutdown_timing("provider-stopped")
+    line = capsys.readouterr().err.strip().splitlines()[-1]
+    assert line.startswith("[isolated-app-shutdown] ")
+    timing = json.loads(line.removeprefix("[isolated-app-shutdown] "))
+    assert timing["step"] == "provider-stopped" and timing["ms"] >= 0
+
+
 def test_provider_outage_musicbrainz_fixture_resolves_from_album_evidence(tmp_path):
     cover_path = tmp_path / "fixture.jpg"
     cover_path.write_bytes(b"fixture-image")

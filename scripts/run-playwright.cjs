@@ -150,6 +150,22 @@ function safeWrapperErrorMessage(error) {
   return /^[A-Za-z0-9 .,:;()_-]{1,200}$/.test(message) ? { message } : {};
 }
 
+// A cleanup failure's own message and where it was thrown, so a hosted failure says what failed
+// (#472: a clean stop's cleanup once failed with only its error name logged). URLs, paths, credential
+// assignments and anything outside printable ASCII are replaced before it is written.
+function safeCleanupFailureDetail(error) {
+  const message = String(error?.message || '')
+    .replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"']*/gi, '<url>')
+    .replace(/(?:[A-Za-z]:)?[\\/][^\s"',;]*[\\/][^\s"',;]*/g, '<path>')
+    .replace(/\b(password|passwd|secret|token|key|pgpassword|authorization)(\s*[=:]\s*)[^\s,;]+/gi, '$1$2<redacted>')
+    .replace(/[^\x20-\x7e]/g, '?')
+    .slice(0, 400);
+  const frames = [...String(error?.stack || '').matchAll(/^\s*at (?:async )?([A-Za-z_$][\w$.]*) \(/gm)]
+    .map((match) => match[1])
+    .slice(0, 6);
+  return { ...(safeErrorSummary(error) || {}), message, frames };
+}
+
 const SAFE_LIFECYCLE_STAGE_STATUSES = new Set([
   'not-required',
   'pending',
@@ -466,6 +482,39 @@ function runCommand(command, args, options = {}) {
     encoding: 'utf8',
     windowsHide: true,
     ...options,
+  });
+}
+
+// runCommand's result shape, without blocking the event loop while the command runs.
+function runCommandAsync(command, args, options = {}) {
+  const { timeout: timeoutMs, ...spawnOptions } = options;
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(command, args, { windowsHide: true, ...spawnOptions, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (error) {
+      resolve({ status: null, signal: null, stdout: '', stderr: '', error });
+      return;
+    }
+    let stdout = '';
+    let stderr = '';
+    let error = null;
+    let timer = null;
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('error', (spawnError) => { error = error || spawnError; });
+    if (timeoutMs) {
+      timer = setTimeout(() => {
+        error = error || Object.assign(new Error(`${path.basename(command)} timed out after ${timeoutMs} ms`), { code: 'ETIMEDOUT' });
+        child.kill();
+      }, timeoutMs);
+    }
+    child.on('close', (status, signal) => {
+      if (timer) clearTimeout(timer);
+      resolve({ status, signal, stdout, stderr, error });
+    });
   });
 }
 
@@ -1723,17 +1772,115 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
   }
 }
 
+// The app's .NET creation ticks (readProcessCreationIdentity) at a Date.now() time, to compare a process's
+// creation with the app's exit.
+function creationTicksAt(epochMs) {
+  return BigInt(Math.floor(epochMs)) * 10000n + 621355968000000000n;
+}
+
+// Asks a started app to stop cleanly (isolatedLibraryApp.py /app-fixture/control shutdown: uvicorn's graceful
+// shutdown, then the app's own cleanup) and waits for its direct child process to exit. True once it has exited;
+// false when the request is refused or it does not exit within RECLAIMED_PROCESS_EXIT_TIMEOUT_MS.
+async function requestManagedIsolatedAppShutdown(child, providerPort, options = {}) {
+  if (child.exitCode !== null && child.exitCode !== undefined) return true;
+  if (!Number.isInteger(providerPort) || providerPort <= 0) return false;
+  const fetchHttpResponseCompleteFn = options.fetchHttpResponseCompleteFn || fetchHttpResponseComplete;
+  const waitForDirectChildExitFn = options.waitForDirectChildExitFn || waitForDirectChildExit;
+  const answer = await fetchHttpResponseCompleteFn(`http://127.0.0.1:${providerPort}/app-fixture/control`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'shutdown' }),
+    requestTimeoutMs: RECLAIMED_PROCESS_EXIT_TIMEOUT_MS,
+  });
+  // An app that exits as it answers may close the connection first: its exit is the answer.
+  const exitedAlready = child.exitCode !== null && child.exitCode !== undefined;
+  if (!answer.ok && !exitedAlready) return false;
+  return waitForDirectChildExitFn(child, { timeoutMs: RECLAIMED_PROCESS_EXIT_TIMEOUT_MS })
+    .then(() => true, () => false);
+}
+
+// One snapshot after a clean exit: the app's descendants created before it exited that are still running. A
+// process that took the app's PID afterwards, and its children, were created after the exit and are not counted.
+// A survivor is a descendant created while the app ran: not before it, and not after it exited. Windows keeps
+// a dead parent's PID in ParentProcessId, so when the app reuses that PID, an older process (a boot-time
+// critical system process, on a hosted runner) is listed as its child; a later one can take a child's PID.
+function survivingManagedIsolatedAppProcesses(child, exitedAtMs, options = {}) {
+  const readProcessTreeIdentitiesFn = options.readProcessTreeIdentitiesFn || readProcessTreeIdentities;
+  const ticks = (value) => (/^\d+$/.test(String(value || '')) ? BigInt(value) : null);
+  const startTicks = ticks(child.albumHavenCreationIdentity);
+  if (startTicks === null) return [];
+  const exitTicks = creationTicksAt(exitedAtMs);
+  const tree = readProcessTreeIdentitiesFn(child.pid);
+  const imageByPid = new Map(tree.map((identity) => [identity.pid, identity.processName]));
+  return tree.filter((identity) => {
+    const created = ticks(identity.creationIdentity);
+    return identity.depth > 0 && created !== null && created >= startTicks && created <= exitTicks;
+  }).map((identity) => ({ ...identity, parentProcessName: imageByPid.get(identity.parentPid) }));
+}
+
+// Which process refused its kill, and under what parent: image names only, never a command line or path.
+function refusedKillDetail(survivor) {
+  const image = (value) => (/^[\w.-]{1,64}$/.test(String(value || '')) ? String(value) : 'unknown');
+  return {
+    pid: survivor.pid,
+    image: image(survivor.processName),
+    parentPid: survivor.parentPid,
+    parentImage: image(survivor.parentProcessName),
+  };
+}
+
 async function stopManagedIsolatedApp(child, ports, options = {}) {
   if (!child) return;
+  const startedAt = Date.now();
   const expectedCreationIdentity = String(child.albumHavenCreationIdentity || '');
   const readProcessCreationIdentityFn = options.readProcessCreationIdentityFn || readProcessCreationIdentity;
   const stopProcessTreeFn = options.stopProcessTreeFn || stopProcessTree;
   const waitForReclaimedProcessesExitedFn = options.waitForReclaimedProcessesExitedFn
     || waitForReclaimedProcessesExited;
   const waitForPortReleasedFn = options.waitForPortReleasedFn || waitForPortReleased;
+  const timingWriteFn = options.timingWriteFn || ((line) => process.stdout.write(line));
+  const stopLogFn = options.stopLogFn || ((line) => process.stderr.write(line));
+  const uniquePorts = [...new Set(Array.isArray(ports) ? ports : [])];
+  let stop = 'aborted-startup';
+  let exitedAt = null;
   if (!expectedCreationIdentity) {
     await (options.abortManagedIsolatedAppStartupFn || abortManagedIsolatedAppStartup)(child, options);
+  } else if (await (options.requestManagedIsolatedAppShutdownFn || requestManagedIsolatedAppShutdown)(
+    child, Number(uniquePorts[1]), options,
+  )) {
+    stop = 'clean';
+    exitedAt = Date.now();
+    const survivors = survivingManagedIsolatedAppProcesses(child, exitedAt, options);
+    if (survivors.length) {
+      stop = 'clean-with-survivors';
+      // A refused kill is not a failure yet: the bounded wait below decides, by the survivor's own identity.
+      const refused = [];
+      for (const survivor of survivors) {
+        try {
+          stopProcessTreeFn(survivor.pid, { expectedCreationIdentity: survivor.creationIdentity });
+        } catch (error) {
+          if (error?.code !== 'EPERM') throw error;
+          const detail = refusedKillDetail(survivor);
+          refused.push(detail);
+          stopLogFn(`[managed-app-stop-refused] ${JSON.stringify(detail)}\n`);
+        }
+      }
+      try {
+        await waitForReclaimedProcessesExitedFn(survivors, {
+          timeoutMs: RECLAIMED_PROCESS_EXIT_TIMEOUT_MS,
+          pollIntervalMs: 250,
+        });
+      } catch (error) {
+        if (!refused.length) throw error;
+        const named = refused.map(({ pid, image, parentPid, parentImage }) => (
+          `pid=${pid} image=${image} parentPid=${parentPid} parentImage=${parentImage}`));
+        throw new Error(`A survivor refused its kill and was still running after ${RECLAIMED_PROCESS_EXIT_TIMEOUT_MS} ms: `
+          + `${named.join('; ')}. ${error.message}`);
+      }
+    }
   } else {
+    // Not stopped cleanly: the identity-checked forced stop of the whole tree.
+    stop = 'forced';
     const currentIdentity = readProcessCreationIdentityFn(child.pid);
     if (currentIdentity && currentIdentity !== expectedCreationIdentity) {
       throw new Error(`Managed isolated app PID ${child.pid} changed creation identity before teardown.`);
@@ -1748,20 +1895,28 @@ async function stopManagedIsolatedApp(child, ports, options = {}) {
       });
     }
   }
-  for (const port of [...new Set(Array.isArray(ports) ? ports : [])]) {
-    const released = await waitForPortReleasedFn(port, {
-      timeoutMs: MANAGED_SUPPORT_APP_PORT_REUSE_TIMEOUT_MS,
-      pollIntervalMs: 250,
-      // The owned process tree has already exited with its creation identity
-      // verified. A stable exclusive bind proves that each loopback port is
-      // reusable, including when an unrelated process races to claim it,
-      // without repeatedly launching the expensive Windows TCP-owner probe.
-      readPortOwningProcessesFn: () => [],
-    });
-    if (!released) {
-      throw new Error(`Managed isolated app port ${port} was not reusable after teardown.`);
-    }
+  const processesStoppedAt = Date.now();
+  // Both ports at once, each under the same stability rule.
+  const released = await Promise.all(uniquePorts.map((port) => waitForPortReleasedFn(port, {
+    timeoutMs: MANAGED_SUPPORT_APP_PORT_REUSE_TIMEOUT_MS,
+    pollIntervalMs: 250,
+    // The owned process tree has already exited with its creation identity
+    // verified. A stable exclusive bind proves that each loopback port is
+    // reusable, including when an unrelated process races to claim it,
+    // without repeatedly launching the expensive Windows TCP-owner probe.
+    readPortOwningProcessesFn: () => [],
+  })));
+  const unreleased = uniquePorts.find((_port, index) => !released[index]);
+  timingWriteFn(`[managed-app-stop-timing] ${JSON.stringify({
+    stop,
+    processesMs: processesStoppedAt - startedAt,
+    ...(exitedAt === null ? {} : { exitMs: exitedAt - startedAt, snapshotMs: processesStoppedAt - exitedAt }),
+    portsMs: Date.now() - processesStoppedAt,
+  })}\n`);
+  if (unreleased !== undefined) {
+    throw new Error(`Managed isolated app port ${unreleased} was not reusable after teardown.`);
   }
+  return stop;
 }
 
 function retryTransientControlFileOperation(operation, options = {}) {
@@ -2195,6 +2350,8 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       || (options.spawnFn ? (() => null) : readProcessCreationIdentity);
     const readProcessTreeIdentitiesFn = options.readProcessTreeIdentitiesFn
       || (options.spawnFn ? (() => []) : readProcessTreeIdentities);
+    const readCompletionProcessTreeIdentitiesFn = options.readProcessTreeIdentitiesFn
+      || (options.spawnFn ? (() => []) : readProcessTreeIdentitiesAsync);
     const setTimeoutFn = options.setTimeoutFn || setTimeout;
     const clearTimeoutFn = options.clearTimeoutFn || clearTimeout;
     const nowFn = options.nowFn || Date.now;
@@ -2473,6 +2630,8 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       }
       reporterFinalizing = true;
       settlementState = 'reporter-finalizing';
+      // A pending port-owner capture can still record a reclaim error checked below.
+      if (managedPorts.length > 0 && pendingCompletionSnapshots > 0) await completionSnapshots;
       if (
         !servesRealApp
         && isDefaultIsolatedLibraryConfig(passthroughArgv)
@@ -2566,6 +2725,10 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
           if (reporterFinalizing || settlementState === 'settled') {
             return;
           }
+          if (pendingCompletionSnapshots > 0) await completionSnapshots;
+          if (reporterFinalizing || settlementState === 'settled') {
+            return;
+          }
           childProcessError = childProcessError
             || new Error(
               authoritativeFinalObserved
@@ -2595,6 +2758,7 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       settlementState = 'reporter-cleanup';
       cleanupOutcome = 'in-progress';
       try {
+        if (pendingCompletionSnapshots > 0) await completionSnapshots;
         for (const launchRoot of managedLaunchRootsByPid.values()) {
           if (launchRoot.pid === child.pid) {
             continue;
@@ -2649,17 +2813,49 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       }
     };
 
-    const snapshotManagedRunProcessOwners = () => {
-      try {
-        const processOwners = readProcessTreeIdentitiesFn(child.pid);
-        if (Array.isArray(processOwners) && processOwners.length > 0) {
-          managedRunProcessOwners = processOwners;
-        }
-      } catch (_error) {
-        // Preserve an earlier authenticated lifecycle snapshot if the child is already exiting.
+    // Completion snapshots start at once but never block the output relay: the real
+    // snapshot is asynchronous. Owners are applied in the order the snapshots started, and
+    // whatever reads them (cleanup, the finalization diagnostic, the final decision) waits
+    // for pending ones first.
+    let completionSnapshots = Promise.resolve();
+    let pendingCompletionSnapshots = 0;
+    const applyCompletionSnapshot = (processOwners, captureServiceOwners) => {
+      // An empty or failed snapshot keeps the earlier one: the child may already be exiting.
+      if (Array.isArray(processOwners) && processOwners.length > 0) {
+        managedRunProcessOwners = processOwners;
+      }
+      if (captureServiceOwners) {
+        snapshotManagedServiceOwners();
       }
     };
-
+    const queueCompletionSnapshot = ({ captureServiceOwners = false } = {}) => {
+      let processOwners = null;
+      try {
+        processOwners = readCompletionProcessTreeIdentitiesFn(child.pid);
+      } catch (_error) {
+        processOwners = null;
+      }
+      if (pendingCompletionSnapshots === 0 && typeof processOwners?.then !== 'function') {
+        applyCompletionSnapshot(processOwners, captureServiceOwners);
+        return;
+      }
+      pendingCompletionSnapshots += 1;
+      const previousSnapshots = completionSnapshots;
+      completionSnapshots = (async () => {
+        await previousSnapshots;
+        let settledOwners = null;
+        try {
+          settledOwners = await processOwners;
+        } catch (_error) {
+          settledOwners = null;
+        }
+        applyCompletionSnapshot(settledOwners, captureServiceOwners);
+      })().finally(() => {
+        pendingCompletionSnapshots -= 1;
+      });
+      // A failure reaches whatever awaits the snapshots; unawaited, it must not end the wrapper.
+      completionSnapshots.catch(() => {});
+    };
     const snapshotManagedServiceOwners = () => {
       const managedRunOwnersByPid = new Map(managedRunProcessOwners.map((owner) => [owner.pid, owner]));
       const resolveLaunchRoot = (portOwner) => {
@@ -2746,7 +2942,7 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       }
       reporterFailureLatched = true;
       terminalCollectionFailureObserved = true;
-      snapshotManagedRunProcessOwners();
+      queueCompletionSnapshot();
       if (hardTimeoutTimer) {
         clearTimeoutFn(hardTimeoutTimer);
         hardTimeoutTimer = null;
@@ -2835,10 +3031,10 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
         : testsCompleteObserved || authoritativeFinalObserved;
       if (completionAlreadyObserved) return;
       completionPhaseStartedAt = nowFn();
-      snapshotManagedRunProcessOwners();
-      if (completionSignal.phase === 'tests-complete' && !testsCompleteObserved) {
+      const firstTestsComplete = completionSignal.phase === 'tests-complete' && !testsCompleteObserved;
+      queueCompletionSnapshot({ captureServiceOwners: firstTestsComplete });
+      if (firstTestsComplete) {
         testsCompleteObserved = true;
-        snapshotManagedServiceOwners();
         scheduleCrashpadOrphanRelease();
       }
       if (!completionGraceTimer) {
@@ -3053,6 +3249,7 @@ function stopProcessTree(pid, options = {}) {
   }
 
   const fallbackErrors = [];
+  let refusedKills = 0;
   const orderedProcessTree = [...processTree].sort((left, right) => right.depth - left.depth);
   for (const processIdentity of orderedProcessTree) {
     let currentIdentity;
@@ -3070,6 +3267,7 @@ function stopProcessTree(pid, options = {}) {
     try {
       processKillFn(processIdentity.pid, 'SIGKILL');
     } catch (fallbackError) {
+      if (fallbackError?.code === 'EPERM') refusedKills += 1;
       if (fallbackError?.code !== 'ESRCH') {
         fallbackErrors.push(
           `pid=${processIdentity.pid} kill error=${String(fallbackError?.stack || fallbackError)}`,
@@ -3079,7 +3277,7 @@ function stopProcessTree(pid, options = {}) {
   }
 
   if (fallbackErrors.length > 0) {
-    throw new Error(
+    const error = new Error(
       `Failed to stop process tree ${String(pid)}. `
       + `taskkill status=${String(result.status)}; `
       + `stdout=${JSON.stringify(String(result.stdout || ''))}; `
@@ -3087,6 +3285,9 @@ function stopProcessTree(pid, options = {}) {
       + `error=${result.error ? String(result.error.stack || result.error) : 'none'}; `
       + `fallback errors=${fallbackErrors.join('; ')}`,
     );
+    // Windows refuses to terminate a process that is already exiting (ERROR_ACCESS_DENIED, EPERM in Node).
+    if (refusedKills === fallbackErrors.length) error.code = 'EPERM';
+    throw error;
   }
 }
 
@@ -3221,8 +3422,7 @@ function readProcessCreationIdentity(pid, options = {}) {
   return String(result.stdout || '').trim() || null;
 }
 
-function readProcessTreeIdentities(rootPid, options = {}) {
-  const runCommandFn = options.runCommandFn || runCommand;
+function processTreeSnapshotCommand(rootPid, options = {}) {
   const maxDepth = Number(options.maxDepth || WINDOWS_PROCESS_TREE_MAX_DEPTH);
   const maxProcesses = Number(options.maxProcesses || WINDOWS_PROCESS_TREE_MAX_PROCESSES);
   const powershellCommand = [
@@ -3327,11 +3527,14 @@ function readProcessTreeIdentities(rootPid, options = {}) {
     '}',
     'ConvertTo-Json -InputObject $records -Compress',
   ].join('\n');
-  const result = runCommandFn(
+  return [
     'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
     ['-Command', powershellCommand],
     { stdio: 'pipe', windowsHide: true, ...(options.timeoutMs ? { timeout: options.timeoutMs } : {}) },
-  );
+  ];
+}
+
+function parseProcessTreeSnapshotResult(rootPid, result) {
   if (result.error) {
     throw result.error;
   }
@@ -3339,6 +3542,23 @@ function readProcessTreeIdentities(rootPid, options = {}) {
     throw new Error(`Failed to snapshot process tree ${rootPid}: ${String(result.stderr || '').trim()}`);
   }
   return parseProcessTreeIdentityRecords(result.stdout);
+}
+
+function readProcessTreeIdentities(rootPid, options = {}) {
+  const runCommandFn = options.runCommandFn || runCommand;
+  return parseProcessTreeSnapshotResult(rootPid, runCommandFn(...processTreeSnapshotCommand(rootPid, options)));
+}
+
+// For the run's completion snapshots: PowerShell can take seconds to start on a busy
+// Windows host, and a synchronous snapshot there stops the wrapper relaying Playwright's
+// output and firing its own deadlines.
+async function readProcessTreeIdentitiesAsync(rootPid, options = {}) {
+  const runCommandFn = options.runCommandFn || runCommandAsync;
+  const command = processTreeSnapshotCommand(rootPid, {
+    timeoutMs: PROCESS_TREE_STOP_TIMEOUT_MS,
+    ...options,
+  });
+  return parseProcessTreeSnapshotResult(rootPid, await runCommandFn(...command));
 }
 
 // Every Chrome crashpad handler with its command line, creation identity, and whether
@@ -3842,6 +4062,7 @@ async function runManagedPlaywrightAttempt(options = {}) {
   } finally {
     let scanCleanupError = null;
     let isolatedCleanupError = null;
+    let cleanAppExit = false;
     let restartControllerCleanupError = null;
     let databaseCleanupError = null;
     if (managedIsolatedRestartController) {
@@ -3866,11 +4087,14 @@ async function runManagedPlaywrightAttempt(options = {}) {
     }
     if (managedIsolatedChild) {
       try {
-        await stopManagedIsolatedAppFn(managedIsolatedChild, managedPorts);
+        // An app that stopped cleanly and exited 0 has released its database lock and closed its sessions itself.
+        cleanAppExit = await stopManagedIsolatedAppFn(managedIsolatedChild, managedPorts) === 'clean'
+          && managedIsolatedChild.exitCode === 0;
         managedAttempt.isolatedAppCleanup.status = 'completed';
       } catch (error) {
         managedAttempt.isolatedAppCleanup.status = 'failed';
         managedAttempt.isolatedAppCleanup.error = safeErrorSummary(error);
+        console.error(`[managed-app-stop-error] ${JSON.stringify(safeCleanupFailureDetail(error))}`);
         isolatedCleanupError = error instanceof Error ? error : new Error(String(error));
       }
     }
@@ -3888,12 +4112,21 @@ async function runManagedPlaywrightAttempt(options = {}) {
       || attemptError?.exitCode === PROCESS_CLEANUP_FAILURE_EXIT_CODE
       || (result?.lifecycle || attemptError?.lifecycle)?.exitReason === 'owned-process-cleanup-error',
     );
-    if (managedIsolatedAppStarted && !processCleanupUnproven) {
+    if (managedIsolatedAppStarted && !processCleanupUnproven && preservesPreloadedDatabase && cleanAppExit) {
+      // The lock-only cleanup only releases the lock and ends the sessions of an app that did not stop itself.
+      const lifecycle = result?.lifecycle || attemptError?.lifecycle || {};
+      console.log(`[managed-app-cleanup-timing] ${JSON.stringify({ mode: 'lock-only', skipped: 'clean-exit' })}`);
+      lifecycle.fakeDatabaseCleanup = { status: 'not-required', error: null, mode: 'lock-only' };
+    } else if (managedIsolatedAppStarted && !processCleanupUnproven) {
       const lifecycle = result?.lifecycle || attemptError?.lifecycle || {};
       const cleanupMode = preservesPreloadedDatabase ? { mode: 'lock-only' } : {};
+      const cleanupStartedAt = Date.now();
       try {
         if (preservesPreloadedDatabase) cleanupIsolatedLibraryDatabaseFn(childEnv, { lockOnly: true });
         else cleanupIsolatedLibraryDatabaseFn(childEnv);
+        console.log(`[managed-app-cleanup-timing] ${JSON.stringify({
+          mode: cleanupMode.mode || 'full', ms: Date.now() - cleanupStartedAt,
+        })}`);
         lifecycle.fakeDatabaseCleanup = { status: 'completed', error: null, ...cleanupMode };
       } catch (error) {
         lifecycle.fakeDatabaseCleanup = { status: 'failed', error: safeErrorSummary(error), ...cleanupMode };
@@ -4120,6 +4353,7 @@ async function main() {
 
 module.exports = {
   _private: {
+    safeCleanupFailureDetail,
     ISOLATED_E2E_TEMP_PREFIX,
     ISOLATED_E2E_TEMP_LEASE,
     writeIsolatedE2ETempRootLease,
@@ -4190,6 +4424,8 @@ module.exports = {
     readPortOwningProcessIdentities,
     readProcessCreationIdentity,
     readProcessTreeIdentities,
+    readProcessTreeIdentitiesAsync,
+    runCommandAsync,
     readCrashpadHandlers,
     releaseOrphanedCrashpadHandlers,
     reclaimPort,
@@ -4215,6 +4451,9 @@ module.exports = {
     startManagedIsolatedApp,
     waitForProblematicIndexReady,
     stopManagedIsolatedApp,
+    requestManagedIsolatedAppShutdown,
+    survivingManagedIsolatedAppProcesses,
+    creationTicksAt,
     createManagedIsolatedAppRestartController,
     runManagedPlaywrightAttempt,
     buildAuthoritativePassFinalDecisionDiagnostic,

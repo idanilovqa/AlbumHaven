@@ -355,4 +355,43 @@ def test_the_full_scan_walks_only_the_tracked_folders(tmp_path, monkeypatch):
 
     monkeypatch.setattr(versions.os, "walk", recording_walk)
     assert sorted(versions._scan(tmp_path)) == ["app.js", "css/s.css", "js/m.js"]
-    assert sorted(walked) == [".", "css", "js"]
+    # The named images' folder lists its own files only; images/deep is never walked.
+    assert sorted(walked) == [".", "css", "images", "js"]
+
+
+def test_the_sign_in_logo_is_versioned_without_walking_the_image_folder(tmp_path, monkeypatch, hashed):
+    logo = "images/album-haven-cloud-vinyl.png"
+    _tree(tmp_path, {"app.js": "a", "js/m.js": "m", logo: "logo", "images/other.png": "o", "images/deep/x.png": "p"})
+    walked = []
+    original_walk = os.walk
+
+    def recording_walk(top, *args, **kwargs):
+        for directory, subdirectories, files in original_walk(top, *args, **kwargs):
+            walked.append(os.path.relpath(directory, tmp_path))
+            yield directory, subdirectories, files
+
+    monkeypatch.setattr(versions.os, "walk", recording_walk)
+    assert sorted(versions._scan(tmp_path)) == ["app.js", logo, "js/m.js"]
+    assert sorted(walked) == [".", "images", "js"]
+
+    watcher = Watcher()
+    cache = RuntimeAssetVersionCache(lambda _root: watcher)
+    first = cache.get(tmp_path)
+    hashed.clear()
+    walked.clear()
+    (tmp_path / "images/other.png").write_text("O", encoding="utf-8")
+    watcher.pending.append([("modified", "images/other.png"), ("added", "images/deep/new.png")])
+    assert cache.get(tmp_path) == first
+    assert hashed == [] and walked == []
+
+    (tmp_path / logo).write_text("LOGO", encoding="utf-8")
+    watcher.pending.append([("modified", logo)])
+    changed = cache.get(tmp_path)
+    assert changed != first
+    assert hashed == [logo]
+
+    hashed.clear()
+    watcher.pending.append([("removed", "images"), ("added", "images")])
+    assert cache.get(tmp_path) == changed
+    assert hashed == [logo] and walked == ["images"]
+    cache.close()

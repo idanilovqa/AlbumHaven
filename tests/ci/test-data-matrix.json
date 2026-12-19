@@ -111007,5 +111007,35 @@
       "the combined answer saves at once; only a lone row 11 opens the confirm"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "an album matched only on Discogs asks alone: No and Save anyway, never Unlink, then the confirm as built",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an album matched only on Discogs asks alone: No and Save anyway, never Unlink, then the confirm as built"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "an album with neither match asks nothing and sends no check",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an album with neither match asks nothing and sends no check"
+    ],
+    "ownerApproval": "approved"
   }
 ]

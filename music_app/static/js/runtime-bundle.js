@@ -56919,9 +56919,17 @@ const EDITS_QUEUE_TABLE = {
   frame: 'outline',
 };
 
+// A broken file that stayed after its approval says why beside its change, and keeps waiting.
+function buildBrokenFileChangeHtml(row) {
+  const change = escapeHtml('track will be deleted');
+  return row.reason
+    ? `<span class="edits-queue-change">${change}${window.AlertComponent.buildSmallAlertHtml({ severity: 'warning', message: row.reason })}</span>`
+    : change;
+}
+
 function editsQueueTableRow(row) {
   const edit = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
-    : row.kind === 'broken_file' ? escapeHtml('track will be deleted')
+    : row.kind === 'broken_file' ? buildBrokenFileChangeHtml(row)
       : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
   // The user's own Edit Tags save says so after its change; the matcher's rows do not.
   const change = row.save_id ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: 'Manual edit', size: 'small' })}</span>`

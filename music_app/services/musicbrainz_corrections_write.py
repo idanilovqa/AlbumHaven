@@ -67,6 +67,16 @@ def album_updates(album: Mapping[str, object],
     return updates, len(rows)
 
 
+def broken_files(album: Mapping[str, object],
+                 picked: Iterable[Mapping[str, object]] | None = None) -> list[Mapping[str, object]]:
+    """The tracks of the album's approved broken-file rows (the picked ones, when given) that have a file."""
+    wanted = None if picked is None else {row_identity(row) for row in picked}
+    places = {(int(row["disc_number"] or 0), int(row["track_number"] or 0)) for row in album.get("rows") or ()
+              if row.get("kind") == "broken_file" and (wanted is None or row_identity(row) in wanted)}
+    return [track for track in album.get("tracks") or ()
+            if track.get("path") and (int(track["disc_number"] or 0), int(track["track_number"] or 0)) in places]
+
+
 def file_renames(album: Mapping[str, object], picked: Iterable[Mapping[str, object]] | None = None, *,
                  exists: Callable[[str], bool]) -> list[tuple[str, str]]:
     """The files a written track order renames, as (from, to) paths: a moved track's file takes its new number in

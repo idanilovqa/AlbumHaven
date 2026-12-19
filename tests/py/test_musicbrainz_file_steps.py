@@ -86,3 +86,76 @@ def test_a_temporary_name_stays_in_the_files_folder_and_is_hidden(tmp_path):
     [move] = plan_moves([(str(tmp_path / "01.flac"), str(tmp_path / "03.flac"))])
     assert os.path.dirname(move["temp"]) == str(tmp_path)
     assert os.path.basename(move["temp"]).startswith(".")
+
+
+# Removing a broken file: never deleted for good, refused once it plays.
+from datetime import date  # noqa: E402
+
+from music_app.services.library_trash import TRASH_FOLDER  # noqa: E402
+from music_app.services.musicbrainz_file_steps import plan_removal, remove_broken_file  # noqa: E402
+
+DAY = date(2026, 12, 19)
+
+
+def _broken(tmp_path, relative="Album/03 - Silent.flac"):
+    path = tmp_path / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"no audio")
+    return path
+
+
+def _never(_path):
+    raise AssertionError("not asked")
+
+
+def test_without_a_recycle_bin_a_broken_file_goes_to_its_roots_trash_by_date_and_place(tmp_path):
+    path = _broken(tmp_path)
+    move = plan_removal(str(path), str(tmp_path), today=DAY, recycle_bin=lambda _path: False)
+    remove_broken_file(move, has_audio=lambda _path: False, recycle=_never)
+    trashed = tmp_path / TRASH_FOLDER / "2026-12-19" / "Album" / "03 - Silent.flac"
+    assert not path.exists() and trashed.read_bytes() == b"no audio"
+
+
+def test_a_file_already_in_the_trash_under_that_name_is_kept_and_the_new_one_takes_another(tmp_path):
+    first = plan_removal(str(_broken(tmp_path)), str(tmp_path), today=DAY, recycle_bin=lambda _path: False)
+    remove_broken_file(first, has_audio=lambda _path: False, recycle=_never)
+    path = _broken(tmp_path)
+    path.write_bytes(b"second")
+    second = plan_removal(str(path), str(tmp_path), today=DAY, recycle_bin=lambda _path: False)
+    remove_broken_file(second, has_audio=lambda _path: False, recycle=_never)
+    folder = tmp_path / TRASH_FOLDER / "2026-12-19" / "Album"
+    assert sorted(item.read_bytes() for item in folder.iterdir()) == [b"no audio", b"second"]
+
+
+def test_with_a_recycle_bin_a_broken_file_goes_there(tmp_path):
+    path = _broken(tmp_path)
+    recycled = []
+    move = plan_removal(str(path), str(tmp_path), today=DAY, recycle_bin=lambda _path: True)
+    remove_broken_file(move, has_audio=lambda _path: False, recycle=recycled.append)
+    assert recycled == [str(path)] and not (tmp_path / TRASH_FOLDER).exists()
+
+
+def test_a_file_that_plays_now_is_not_removed(tmp_path):
+    path = _broken(tmp_path)
+    move = plan_removal(str(path), str(tmp_path), today=DAY, recycle_bin=lambda _path: True)
+    with pytest.raises(FileStepFailed, match=r"^03 - Silent.flac plays now, so it was not removed\.$"):
+        remove_broken_file(move, has_audio=lambda _path: True, recycle=_never)
+    assert path.read_bytes() == b"no audio"
+
+
+def test_a_file_already_gone_is_not_an_error_to_report_as_removed(tmp_path):
+    move = plan_removal(str(tmp_path / "Album" / "gone.flac"), str(tmp_path), today=DAY, recycle_bin=lambda _path: False)
+    with pytest.raises(FileStepFailed, match=r"^gone.flac is no longer in its folder\.$"):
+        remove_broken_file(move, has_audio=_never, recycle=_never)
+
+
+def test_a_refused_move_keeps_the_file_and_says_why(tmp_path):
+    path = _broken(tmp_path)
+    move = plan_removal(str(path), str(tmp_path), today=DAY, recycle_bin=lambda _path: True)
+
+    def refuse(_path):
+        raise OSError(32, "The file is in use")
+
+    with pytest.raises(FileStepFailed, match=r"^03 - Silent.flac could not be moved to the Recycle Bin: The file is in use\.$"):
+        remove_broken_file(move, has_audio=lambda _path: False, recycle=refuse)
+    assert path.exists()

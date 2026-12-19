@@ -467,6 +467,20 @@ test('a broken file is listed under Broken files as "track will be deleted", wai
   assert.match(row, /data-edits-queue-row-action="approve"/);
 });
 
+test('a broken file that stayed shows why on its waiting row, as a warning', async () => {
+  const broken = { field: 'file', disc_number: 1, track_number: 8, current_value: 'Prelude Fragment', proposed_value: 'delete',
+    kind: 'broken_file', mode: 'review', state: 'pending', track_title: 'Prelude Fragment',
+    reason: '08 - Prelude Fragment.flac plays now, so it was not removed.' };
+  const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+    ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'broken_file', albums: 1, rows: 1 }],
+    pages: { ...FIRST_PAGES.review, broken_file: { albums: [{ ...ALBUM, rows: [broken] }], next_after: null } } } } });
+  await context.loadUtilityEditsQueue(true);
+  const row = shownRow(detail.innerHTML, 'Prelude Fragment');
+
+  assert.match(text(row), /track will be deleted.*08 - Prelude Fragment\.flac plays now, so it was not removed\./);
+  assert.match(row, /class="small-alert small-alert--warning[^"]*"[^>]*aria-label="08 - Prelude Fragment\.flac plays now/);
+});
+
 test('an Edit Tags save with no answer is listed in its fields\' kinds like any applied change, Applied with Undo, never with its file paths', async () => {
   const { context, detail } = queueContext();
   withUnsavedSaves(context, [{ ...UNSAVED, updates: { ...UNSAVED.updates,

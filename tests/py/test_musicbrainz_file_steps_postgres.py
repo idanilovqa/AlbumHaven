@@ -66,3 +66,74 @@ def test_a_step_is_planned_until_it_is_done_failed_or_cancelled_once(monkeypatch
         reason = connection.execute("select reason from library.musicbrainz_file_steps where id = %s",
                                     (steps[1],)).fetchone()["reason"]
         assert reason == "Renaming 01.flac to 02.flac would replace another file."
+
+
+def _steps_service(setup_url, tmp_path, published, remove):
+    from datetime import date
+
+    from music_app.services.musicbrainz_file_steps import FileStepsPostgres
+
+    return FileStepsPostgres({"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
+                             connect=lambda _url: isolatedPostgres._connect(setup_url),
+                             roots=[{"id": "main", "path": str(tmp_path)}],
+                             publish=lambda root_id, path: published.append((root_id, path)),
+                             today=lambda: date(2026, 12, 19), remove=remove)
+
+
+def _trash_steps(setup_url):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return [(row["state"], row["reason"]) for row in connection.execute(
+            "select state, reason from library.musicbrainz_file_steps where kind = 'trash' order by id").fetchall()]
+
+
+def test_a_removed_broken_file_is_retired_and_its_step_done(monkeypatch, tmp_path):
+    setup_url, *_rest = _seed(monkeypatch)
+    (tmp_path / "Album").mkdir()
+    path = tmp_path / "Album" / "02.flac"
+    path.write_bytes(b"no audio")
+    published, removed = [], []
+    service = _steps_service(setup_url, tmp_path, published, removed.append)
+
+    assert service.remove_broken(library_id=1, album_key="rel-cedar",
+                                 track={"path": str(path), "disc_number": 1, "track_number": 2}) is None
+    assert published == [("main", str(path))] and _trash_steps(setup_url) == [("done", None)]
+    [move] = removed
+    assert (move["disc_number"], move["track_number"], move["root_id"]) == (1, 2, "main")
+
+
+def test_a_broken_file_that_stays_keeps_its_reason_on_its_step(monkeypatch, tmp_path):
+    from music_app.services.musicbrainz_file_steps import FileStepFailed
+
+    setup_url, *_rest = _seed(monkeypatch)
+    path = tmp_path / "02.flac"
+    path.write_bytes(b"audio")
+
+    def plays(_move):
+        raise FileStepFailed("02.flac plays now, so it was not removed.")
+
+    published = []
+    service = _steps_service(setup_url, tmp_path, published, plays)
+    track = {"path": str(path), "disc_number": 1, "track_number": 2}
+    assert service.remove_broken(library_id=1, album_key="rel-cedar", track=track) == \
+        "02.flac plays now, so it was not removed."
+    assert published == [] and _trash_steps(setup_url) == [("failed", "02.flac plays now, so it was not removed.")]
+    outside = _steps_service(setup_url, tmp_path / "elsewhere", published, plays)
+    assert outside.remove_broken(library_id=1, album_key="rel-cedar", track=track) == \
+        "02.flac is not in a library folder, so it was not removed."
+
+
+def test_recovery_retires_a_file_moved_out_before_a_crash_and_cancels_one_never_moved(monkeypatch, tmp_path):
+    from music_app.services.musicbrainz_file_steps import record_step
+
+    setup_url, *_rest = _seed(monkeypatch)
+    kept = tmp_path / "01.flac"
+    kept.write_bytes(b"still here")
+    with isolatedPostgres._connect(setup_url) as connection:
+        for path in (tmp_path / "gone.flac", kept):
+            record_step(connection, library_id=1, album_key="rel-cedar", kind="trash", request_id=None,
+                        moves=[{"source": str(path), "root_id": "main", "recycle": False, "trash_folder": "",
+                                "volume_id": None, "object_id": None, "disc_number": 1, "track_number": 1}])
+    published = []
+    _steps_service(setup_url, tmp_path, published, None).recover()
+    assert published == [("main", str(tmp_path / "gone.flac"))]
+    assert _trash_steps(setup_url) == [("done", None), ("cancelled", None)]

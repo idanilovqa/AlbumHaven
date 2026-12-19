@@ -16,7 +16,7 @@ import pytest
 from music_app.routes import musicbrainz_corrections_writer_asgi as writer_module
 from music_app.routes.musicbrainz_corrections_writer_asgi import WRITES_OFF, MusicBrainzCorrectionsWriter
 from music_app.services import musicbrainz_corrections_write
-from music_app.services.musicbrainz_corrections_write import AlbumNotWritable, album_updates
+from music_app.services.musicbrainz_corrections_write import AlbumNotWritable, album_updates, broken_files
 from tests.py.test_musicbrainz_corrections_asgi import Corrections, app
 from tests.py.test_musicbrainz_enrichment_asgi import actor_with
 from tests.py.test_musicbrainz_lookup_asgi import request
@@ -434,6 +434,10 @@ class Steps:
         self.events.append(("recover",))
         return []
 
+    def remove_broken(self, *, library_id, album_key, track):
+        self.events.append(("remove", track["path"]))
+        return self.refusals.get(track["path"]) if hasattr(self, "refusals") else None
+
 
 def _ordered_album(tmp_path, names=("01 - Opening.flac", "02 - Middle.flac", "12 - Extra.flac")):
     for name in names:
@@ -505,3 +509,46 @@ def test_an_album_without_a_track_order_records_no_step(monkeypatch, saves):
     steps = _with_steps(monkeypatch, Steps())
     _run(_writer(monkeypatch, Repository()), actor_account_id=7, total_rows=3)
     assert [event[0] for event in steps.events] == ["recover"] and "client_request_id" not in saves[0][0]
+
+
+def _broken_album(*, with_tag_change=True):
+    tracks = [_track("/fixture/a/01.flac", 1, 1), _track("/fixture/a/02.flac", 1, 2), _track("/fixture/a/03.flac", 1, 3)]
+    rows = [{**_row("file", "delete", 1, 2, "Silent"), "kind": "broken_file"},
+            {**_row("file", "delete", 1, 3, "Quiet"), "kind": "broken_file"}]
+    if with_tag_change:
+        rows.append({**_row("title", "Lantern Song", 1, 1, "Lantern"), "kind": "track_title"})
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def test_the_broken_files_picked_are_their_tracks_with_files():
+    album = _broken_album()
+    assert [track["path"] for track in broken_files(album)] == ["/fixture/a/02.flac", "/fixture/a/03.flac"]
+    assert [track["path"] for track in broken_files(album, [album["rows"][1]])] == ["/fixture/a/03.flac"]
+    assert broken_files({**album, "tracks": [{**_track("", 1, 2)}]}) == []
+
+
+@pytest.mark.parametrize("with_tag_change", [True, False])
+def test_approved_broken_files_are_removed_after_the_albums_tags_are_written(monkeypatch, saves, with_tag_change):
+    steps = _with_steps(monkeypatch, Steps())
+    repository = Repository({"lumor": _broken_album(with_tag_change=with_tag_change)})
+    writer = _writer(monkeypatch, repository)
+    _run(writer, actor_account_id=7, total_rows=3)
+
+    assert len(saves) == (1 if with_tag_change else 0)
+    assert [event for event in steps.events if event[0] == "remove"] == [
+        ("remove", "/fixture/a/02.flac"), ("remove", "/fixture/a/03.flac")]
+    assert repository.refreshed == [[5]], "the removed tracks' rows leave the queue"
+    assert writer.progress()["failed"] == 0 and writer.progress()["written"] == (3 if with_tag_change else 2)
+
+
+def test_a_broken_file_that_stays_leaves_its_row_waiting_and_the_album_failed(monkeypatch, saves, caplog):
+    steps = _with_steps(monkeypatch, Steps())
+    steps.refusals = {"/fixture/a/02.flac": "02.flac plays now, so it was not removed."}
+    repository = Repository({"lumor": _broken_album()})
+    writer = _writer(monkeypatch, repository)
+    with caplog.at_level(logging.WARNING):
+        _run(writer, actor_account_id=7, total_rows=3)
+
+    assert ("remove", "/fixture/a/03.flac") in steps.events, "one refusal does not stop the album's other removals"
+    assert "02.flac plays now, so it was not removed." in caplog.text
+    assert repository.refreshed == [[5]] and writer.progress()["failed"] == 1

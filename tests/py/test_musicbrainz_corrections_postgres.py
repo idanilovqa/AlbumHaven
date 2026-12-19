@@ -1456,3 +1456,31 @@ def test_0421_marks_only_albums_with_an_approved_decision_once(monkeypatch):
             "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
             " join library.local_albums albums on albums.id = marks.album_id")]
     assert marked == ["rel-cedar"]
+
+
+def test_a_broken_file_that_stayed_shows_why_on_its_waiting_row(monkeypatch):
+    from music_app.services.musicbrainz_file_steps import finish_step, record_step
+
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set duration_seconds = 0 where track_key = 'rel-cedar-2'")
+    repository.refresh(observed_at=NOW)
+
+    def broken_row():
+        [album] = _kind_page(repository, section="review", kind="broken_file", after=None, limit=10)
+        [row] = album["rows"]
+        return row["track_number"], row["state"], row["reason"]
+
+    assert broken_row() == (2, "pending", None)
+
+    def removal(state, reason, track=2):
+        with isolatedPostgres._connect(setup_url) as connection:
+            step = record_step(connection, library_id=1, album_key="rel-cedar", kind="trash", request_id=None,
+                               moves=[{"source": "x", "disc_number": 1, "track_number": track}])
+            finish_step(connection, step, state, reason)
+
+    removal("failed", "Song 2.flac plays now, so it was not removed.")
+    removal("failed", "another track's reason", track=1)
+    assert broken_row() == (2, "pending", "Song 2.flac plays now, so it was not removed.")
+    removal("cancelled", None)
+    assert broken_row() == (2, "pending", None), "only its latest removal speaks for it"

@@ -584,7 +584,8 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
            json_agg(json_build_object('field', listed.field, 'disc_number', listed.disc_number,
                                       'track_number', listed.track_number, 'current_value', listed.current_value,
                                       'proposed_value', listed.proposed_value, 'kind', listed.kind,
-                                      'state', listed.state, 'track_title', track.title, 'extra', listed.extra)
+                                      'state', listed.state, 'track_title', track.title, 'extra', listed.extra,
+                                      'reason', removal.reason)
                     order by listed.disc_number, listed.track_number, listed.field) as rows
     from listed
     join library.local_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
@@ -596,6 +597,15 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
       where listed.track_number > 0 and page_tracks.album_id = local.id
         and page_tracks.disc_number = listed.disc_number and page_tracks.track_number = listed.track_number
     ) track on true
+    -- Why a broken file stayed: its latest removal's reason (none once one was done or cancelled). The album's
+    -- steps index answers it.
+    left join lateral (
+      select steps.reason from library.musicbrainz_file_steps steps
+      where listed.kind = 'broken_file' and steps.library_id = listed.library_id and steps.album_key = listed.album_key
+        and steps.kind = 'trash' and steps.moves @> jsonb_build_array(jsonb_build_object(
+          'disc_number', listed.disc_number, 'track_number', listed.track_number))
+      order by steps.id desc limit 1
+    ) removal on true
     where listed.section = %(section)s and listed.grouping = any(%(kinds)s::text[])
     group by listed.grouping, listed.album_key, local.id, local.title, artists.name, local.release_year, local.cover_path, stored.source,
              stored.release_mbid, stored.discogs_release_id;

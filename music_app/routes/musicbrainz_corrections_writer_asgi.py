@@ -22,7 +22,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
 from music_app.services.musicbrainz_corrections import next_auto_submit_at
-from music_app.services.musicbrainz_corrections_write import AlbumNotWritable, album_updates, file_renames, row_identity
+from music_app.services.musicbrainz_corrections_write import (
+    AlbumNotWritable, album_updates, broken_files, file_renames, row_identity)
 
 _LOGGER = logging.getLogger(__name__)
 _POLL_SECONDS = 60.0
@@ -163,9 +164,6 @@ class MusicBrainzCorrectionsWriter:
 
     async def _write_album(self, album_key: str, picked, actor_account_id: int) -> int | None:
         """Write one album's rows; how many were written, or None when it failed or waits for its rows to change."""
-        from music_app.routes.api_wave_a_asgi_routes import run_edit_tags_payload
-        from music_app.services.log_history import HistoryScope
-
         repository = _repository(self._config)
         # Picked rows are the user's own choice; otherwise the library's setting, read with the rows, says what is
         # written.
@@ -182,8 +180,37 @@ class MusicBrainzCorrectionsWriter:
             _LOGGER.warning("MusicBrainz corrections for one album were not written: %s", error)
             self._failed[album_key] = attempt
             return None
-        if not updates:
+        broken = broken_files(album, picked)
+        if not updates and not broken:
             return 0
+        if updates and await self._write_tags(album, album_key, updates, renames, actor_account_id) is False:
+            self._failed[album_key] = attempt
+            return None
+        # Approved broken files leave the library once the album's tags are written; one that stays keeps its row
+        # waiting, with its reason on its removal step.
+        steps, removed, refused = _file_steps(self._config), 0, False
+        for track in broken:
+            reason = await run_in_threadpool(steps.remove_broken, library_id=int(album["library_id"]),
+                                             album_key=album_key, track=track)
+            if reason:
+                _LOGGER.warning("MusicBrainz corrections could not remove a broken file: %s", reason)
+                refused = True
+            else:
+                removed += 1
+        # Its tags now hold the written values and its removed tracks are gone: compared again, the written rows
+        # leave the queue.
+        await run_in_threadpool(repository.refresh, album_ids=[int(album["album_id"])])
+        if refused:
+            self._failed[album_key] = attempt
+            return None
+        self._failed.pop(album_key, None)
+        return (count if updates else 0) + removed
+
+    async def _write_tags(self, album, album_key: str, updates, renames, actor_account_id: int) -> bool:
+        """Save the album's tag updates as one Edit Tags save, then make its renames; False when either failed."""
+        from music_app.routes.api_wave_a_asgi_routes import run_edit_tags_payload
+        from music_app.services.log_history import HistoryScope
+
         payload = {"confirmed": True, "updates": updates,
                    "album": {"key": album_key, "tracks": [{"path": path} for path in updates]}}
         # A written track order renames its files once the tags are saved; recorded first, tied to that save.
@@ -207,19 +234,14 @@ class MusicBrainzCorrectionsWriter:
             if step is not None and not saved:
                 # Refused outright: nothing was written. A save still going is left to recovery.
                 await run_in_threadpool(steps.finish, step, "cancelled")
-            self._failed[album_key] = attempt
-            return None
+            return False
         if step is not None:
             reason = await run_in_threadpool(steps.rename, step, moves)
             if reason:
                 _LOGGER.warning("MusicBrainz corrections for one album were written, but not its file names: %s",
                                 reason)
-                self._failed[album_key] = attempt
-                return None
-        self._failed.pop(album_key, None)
-        # Its tags now hold the written values: compared again, the written rows leave the queue.
-        await run_in_threadpool(repository.refresh, album_ids=[int(album["album_id"])])
-        return count
+                return False
+        return True
 
     async def _save_completed(self, response: Mapping[str, object]) -> bool:
         from music_app.services.save_tasks import save_task_result

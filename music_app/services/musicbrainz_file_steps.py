@@ -15,6 +15,7 @@ import ntpath
 import os
 import posixpath
 from collections.abc import Iterable, Mapping
+from datetime import date
 from uuid import uuid4
 
 from music_app.services.storage_devices import file_identity
@@ -116,6 +117,90 @@ def roll_forward(moves: list[Mapping[str, object]]) -> None:
         raise FileStepFailed(f"The renames could not be finished: {error.strerror or error}.") from error
 
 
+def recycle_bin_available(path: str) -> bool:
+    """Whether the drive holding ``path`` has a Recycle Bin (Windows only; a network drive has none)."""
+    if os.name != "nt":
+        return False
+    import ctypes
+
+    class _BinInfo(ctypes.Structure):
+        _fields_ = [("cbSize", ctypes.c_uint32), ("i64Size", ctypes.c_int64), ("i64NumItems", ctypes.c_int64)]
+
+    info = _BinInfo(ctypes.sizeof(_BinInfo), 0, 0)
+    drive = ntpath.splitdrive(path)[0]
+    return bool(drive) and ctypes.windll.shell32.SHQueryRecycleBinW(drive + "\\", ctypes.byref(info)) == 0
+
+
+def move_to_recycle_bin(path: str) -> None:
+    """``path`` to the Recycle Bin, with no window shown; OSError when the shell refused."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _FileOperation(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", ctypes.c_uint), ("pFrom", wintypes.LPCWSTR),
+                    ("pTo", wintypes.LPCWSTR), ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+
+    fo_delete, allow_undo, silent, no_confirmation, no_error_ui = 3, 0x40, 0x4, 0x10, 0x400
+    operation = _FileOperation(None, fo_delete, path + "\0", None, allow_undo | silent | no_confirmation | no_error_ui,
+                               False, None, None)
+    result = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(operation))
+    if result or operation.fAnyOperationsAborted or os.path.lexists(path):
+        raise OSError(result or 0, "The Recycle Bin refused it")
+
+
+def has_audio(path: str) -> bool:
+    """Whether ``path`` reads as audio with a length now."""
+    import mutagen
+
+    try:
+        audio = mutagen.File(path)
+    except Exception:
+        return False
+    return bool(audio is not None and getattr(audio.info, "length", 0) and audio.info.length > 0)
+
+
+def plan_removal(path: str, root_path: str, *, today, recycle_bin=recycle_bin_available) -> dict[str, object]:
+    """A broken file's removal, as recorded: to the Recycle Bin where its drive has one, otherwise to its root's
+    trash folder, under the day's date and its place in the root."""
+    from music_app.services.library_trash import TRASH_FOLDER
+
+    identity = _identity(path)
+    paths = _paths(path)
+    relative_folder = paths.dirname(paths.relpath(path, root_path))
+    return {"source": path, "recycle": bool(recycle_bin(path)),
+            "trash_folder": paths.join(root_path, TRASH_FOLDER, today.isoformat(), relative_folder),
+            "volume_id": identity[0] if identity else None, "object_id": identity[1] if identity else None}
+
+
+def remove_broken_file(move: Mapping[str, object], *, has_audio=has_audio, recycle=move_to_recycle_bin) -> None:
+    """Move a broken file out of the library, never deleting it for good; ``FileStepFailed`` says why it stayed."""
+    source = str(move["source"])
+    name = _name(source)
+    if not os.path.isfile(source):
+        raise FileStepFailed(f"{name} is no longer in its folder.")
+    if has_audio(source):
+        raise FileStepFailed(f"{name} plays now, so it was not removed.")
+    if move["recycle"]:
+        try:
+            recycle(source)
+        except OSError as error:
+            raise FileStepFailed(f"{name} could not be moved to the Recycle Bin: {error.strerror or error}.") from error
+        return
+    folder = str(move["trash_folder"])
+    stem, extension = os.path.splitext(name)
+    try:
+        os.makedirs(folder, exist_ok=True)
+        for copy in range(1, 1000):
+            target = _paths(folder).join(folder, name if copy == 1 else f"{stem} ({copy}){extension}")
+            if not os.path.lexists(target):
+                _rename(source, target)
+                return
+        raise FileExistsError(folder)
+    except OSError as error:
+        raise FileStepFailed(f"{name} could not be moved to the trash: {error.strerror or error}.") from error
+
+
 # The step's record, on the caller's connection: one keyed statement each.
 _RECORD_SQL = """
     insert into library.musicbrainz_file_steps (library_id, album_key, kind, moves, request_id)
@@ -187,12 +272,72 @@ class FileStepsPostgres:
     """The writer's file steps: recorded, run under a media-write reservation with the watcher's events for their
     files suppressed, and finished in the transaction that repoints their tracks."""
 
-    def __init__(self, config: Mapping[str, object], *, connect=None) -> None:
+    def __init__(self, config: Mapping[str, object], *, connect=None, roots=None, publish=None, today=None,
+                 remove=remove_broken_file) -> None:
         from music_app.services.postgres_connections import leased_connection
 
         self._config = config
         self._database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
         self._connect = connect or leased_connection
+        self._roots = roots
+        self._publish = publish
+        self._today = today or date.today
+        self._remove = remove
+
+    def _root_of(self, path: str) -> tuple[str, str] | None:
+        """The configured root (id, path) innermost around ``path``."""
+        from music_app.services.library_roots import get_library_roots
+
+        key = os.path.normcase(path)
+        found = None
+        for root in self._roots if self._roots is not None else get_library_roots(dict(self._config)):
+            root_path = str(root.get("path") or "").rstrip("\\/")
+            root_key = os.path.normcase(root_path)
+            if root_path and key.startswith(root_key) and key[len(root_key):len(root_key) + 1] in ("\\", "/") \
+                    and (found is None or len(root_path) > len(found[1])):
+                found = (str(root.get("id") or ""), root_path)
+        return found
+
+    def _publish_removed(self, root_id: str, path: str) -> None:
+        if self._publish is not None:
+            self._publish(root_id, path)
+            return
+        from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+        PostgresScanCacheAdapter(dict(self._config)).persist_targeted_inventory_mutation(
+            root_id=root_id, active_file_entries={}, deleted_paths=(path,))
+
+    def remove_broken(self, *, library_id: int, album_key: str, track: Mapping[str, object]) -> str | None:
+        """Move an approved broken file out of the library and retire its track; the readable reason it stayed,
+        or None. A failure past the move leaves the step planned: recovery publishes the file's removal."""
+        from music_app.services.library_watch_suppression import suppress_library_watch_events
+        from music_app.services.save_tasks import (
+            acquire_structural_tag_edit_reservation, structural_tag_edit_resource_keys)
+
+        path = str(track["path"])
+        root = self._root_of(path)
+        if root is None:
+            return f"{_name(path)} is not in a library folder, so it was not removed."
+        move = {**plan_removal(path, root[1], today=self._today()), "root_id": root[0],
+                "disc_number": int(track["disc_number"] or 0), "track_number": int(track["track_number"] or 0)}
+        step = self.record(library_id=library_id, album_key=album_key, kind="trash", moves=[move], request_id=None)
+        reservation = acquire_structural_tag_edit_reservation(structural_tag_edit_resource_keys(album_key, {path}))
+        if reservation is None:
+            reason = f"{_name(path)} is being saved, so it was not removed."
+            self.finish(step, "failed", reason)
+            return reason
+        try:
+            with suppress_library_watch_events({path}):
+                try:
+                    self._remove(move)
+                except FileStepFailed as error:
+                    self.finish(step, "failed", str(error))
+                    return str(error)
+                self._publish_removed(root[0], path)
+            self.finish(step, "done")
+        finally:
+            reservation.release()
+        return None
 
     def record(self, *, library_id: int, album_key: str, kind: str, moves, request_id: str | None) -> int:
         with self._connect(self._database_url) as connection:
@@ -249,5 +394,14 @@ class FileStepsPostgres:
                 resolved.append((int(step["id"]), self.rename(int(step["id"]), list(step["moves"]), roll_forward)))
             elif step["kind"] == "rename" and status in _SAVE_GONE:
                 self.finish(int(step["id"]), "cancelled")
+                resolved.append((int(step["id"]), None))
+            elif step["kind"] == "trash":
+                # Moved out but not yet retired: retired now. Still in place: never moved.
+                [move] = step["moves"]
+                if os.path.lexists(str(move["source"])):
+                    self.finish(int(step["id"]), "cancelled")
+                else:
+                    self._publish_removed(str(move["root_id"]), str(move["source"]))
+                    self.finish(int(step["id"]), "done")
                 resolved.append((int(step["id"]), None))
         return resolved

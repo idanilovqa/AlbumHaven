@@ -285,8 +285,8 @@ test('Windows jobs and foundation manifests provision one exact cross-platform C
     ['Write Windows Node foundation version manifest', 'setup_windows_node_chrome'],
     ['Run Windows JavaScript tests', 'setup_windows_node_chrome'],
     ['Write Python foundation version manifest', 'setup_python_chrome'],
-    ['Write functional foundation version manifest', 'setup_functional_chrome'],
-    ['Run functional shard', 'setup_functional_chrome'],
+    // Each functional lane writes its foundation manifest inside this step (scripts/ci/run-functional-lane.ps1).
+    ['Run functional lanes', 'setup_functional_chrome'],
     ['Run sequential isolated performance shard', 'setup_performance_chrome'],
   ]) {
     assert.match(
@@ -405,7 +405,7 @@ test('each target retains individual result, diagnostics, and foundation artifac
 
 test('functional shards and all performance target artifacts remain present without report jobs', () => {
   assert.match(workflow, /^\s{2}e2e_functional:/m);
-  assert.match(workflow, /validate-functional-shards\.cjs @arguments/);
+  assert.match(workflow, /run-functional-job\.ps1/);
   assert.match(workflow, /name:\s*performance-result-\$\{\{\s*steps\.shard\.outputs\.target16\s*\}\}/);
   assert.match(workflow, /name:\s*performance-result-\$\{\{\s*steps\.shard\.outputs\.target17\s*\}\}/);
   assert.match(workflow, /name:\s*performance-result-\$\{\{\s*steps\.shard\.outputs\.target19\s*\}\}/);

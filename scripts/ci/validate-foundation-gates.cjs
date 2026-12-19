@@ -302,7 +302,9 @@ function validateWorkflowContract(workflow) {
       }
     }
   }
-  requirePatterns(jobs.functional, [
+  // Each functional lane writes its own manifest (P9-CI-041), so the lane script is part of the job.
+  const functionalLane = jobs.functional && fs.readFileSync(path.join(__dirname, 'run-functional-lane.ps1'), 'utf8');
+  requirePatterns(jobs.functional && `${jobs.functional}\n${functionalLane}`, [
     [/\$env:PGPASSWORD\s*=\s*\$null[\s\S]*write-foundation-version-manifest\.cjs\s+--profile=windows/, 'clear inherited PostgreSQL admin password before version manifest'],
     [/write-foundation-version-manifest\.cjs\s+--profile=windows/, 'Windows version manifest validation'],
     [/foundation-versions-[^\r\n]*github\.run_attempt/, 'run-attempt version manifest artifact'],

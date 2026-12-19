@@ -645,6 +645,29 @@ export class NavigationPanel extends BasePage {
     }, { listSelector: this.sidebarListSelector, playerSelector: this.globalPlayerSelector });
   }
 
+  async readArtistTreeHeldState() {
+    // parity-check: allow-read-only-measurement-evaluate -- what the sidebar holds of the tree, for a failure message
+    return this.page.evaluate((listSelector) => {
+      const element = document.querySelector(listSelector);
+      const list = element?.albumHavenSidebarArtistList;
+      const owner = element && (element.clientHeight > 0 && element.scrollHeight > element.clientHeight + 1
+        ? element : element.closest('.sidebar'));
+      const held = Array.isArray(state?.view?.artists_sidebar) ? state.view.artists_sidebar : [];
+      return {
+        listLength: list?.length ?? null,
+        windowed: Boolean(list?.windowed),
+        viewStart: state?.view?.artists_sidebar_start ?? null,
+        viewArtistCount: state?.view?.artist_count ?? null,
+        heldRows: held.length,
+        lastHeld: held.slice(-2).map(item => item?.artist),
+        mountedRows: element ? element.querySelectorAll('[data-sidebar-artist]').length : 0,
+        scrollTop: owner?.scrollTop ?? null,
+        scrollHeight: owner?.scrollHeight ?? null,
+        clientHeight: owner?.clientHeight ?? null,
+      };
+    }, this.sidebarListSelector);
+  }
+
   async scrollArtistTreeToRank(rank) {
     // parity-check: allow-read-only-measurement-evaluate -- aim native wheel input at the tree's visible scroll owner
     const position = await this.page.evaluate(({ listSelector, index }) => {

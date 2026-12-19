@@ -424,9 +424,15 @@ export class NavigationPanelActions {
   // tree is scrolled to it, as a user scrolls to an artist further down the list.
   async scrollToUnmountedSidebarArtist(artistName) {
     const selectedArtist = String(artistName || '').trim();
-    if (await this.navigationPanel.sidebarArtistByName(selectedArtist).count()) return;
+    const row = this.navigationPanel.sidebarArtistByName(selectedArtist);
+    if (await row.count()) return;
     const rank = await this.readArtistTreeRank(selectedArtist);
     if (rank >= 0) await this.scrollArtistTreeToRank(rank);
+    const mounted = await row.waitFor({ state: 'attached', timeout: 30000 }).then(() => true, () => false);
+    if (mounted) return;
+    const held = await this.navigationPanel.readArtistTreeHeldState();
+    throw new Error(`Sidebar artist "${selectedArtist}" (tree rank ${rank}) is not mounted`
+      + `${rank >= 0 ? ' after scrolling the tree to it' : ''}: ${JSON.stringify(held)}`);
   }
 
   async clickVisibleSidebarArtistByName(artistName, options = {}) {

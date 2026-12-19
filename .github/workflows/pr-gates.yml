@@ -1233,7 +1233,7 @@ jobs:
           retention-days: 7
 
   e2e_functional:
-    name: "E2E: ${{ matrix.shard }}"
+    name: "E2E: ${{ matrix.job.name }}"
     needs:
       - review_scope
       - review_prerequisites
@@ -1244,9 +1244,10 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 9
+      # P9-CI-041: each job runs its shards side by side as lanes (tests/ci/functional-shards.json jobs).
+      max-parallel: 20
       matrix:
-        shard: ${{ fromJSON(needs.review_scope.outputs.functional_shards_json) }}
+        job: ${{ fromJSON(needs.review_scope.outputs.functional_jobs_json) }}
     steps:
       - name: Checkout pull request
         uses: actions/checkout@v5
@@ -1300,10 +1301,6 @@ jobs:
       - name: Install Python dependencies
         run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
 
-      - name: Resolve functional shard configuration
-        id: shard
-        run: node scripts/ci/resolve-ci-shard.cjs functional ${{ matrix.shard }}
-
       - name: Set up pinned functional Chrome for Testing
         id: setup_functional_chrome
         uses: browser-actions/setup-chrome@v2
@@ -1320,73 +1317,19 @@ jobs:
       - name: Expand Windows IPv4 dynamic port range
         run: netsh interface ipv4 set dynamicport tcp start=10000 num=55535
 
-      - name: Prepare writable functional fixture
-        run: |
-          $sourceRoot = [IO.Path]::GetFullPath($env:ALBUM_HAVEN_FIXTURE_ROOT)
-          $workRoot = [IO.Path]::GetFullPath((Join-Path "${{ runner.temp }}" "album-haven-e2e-functional-fixtures-${{ matrix.shard }}"))
-          $sharedRoot = Join-Path $workRoot "shared"
-          $runnerTemp = [IO.Path]::GetFullPath("${{ runner.temp }}")
-          $relativeWork = [IO.Path]::GetRelativePath($runnerTemp, $workRoot)
-          if ([string]::IsNullOrWhiteSpace($relativeWork) -or $relativeWork.StartsWith("..") -or [IO.Path]::IsPathRooted($relativeWork)) {
-            throw "Functional fixture work root must be a non-root child of RUNNER_TEMP."
-          }
-          if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot "manifest.json") -PathType Leaf) -or
-              -not (Test-Path -LiteralPath (Join-Path $sourceRoot "database") -PathType Container) -or
-              -not (Test-Path -LiteralPath (Join-Path $sourceRoot "media") -PathType Container)) {
-            throw "Downloaded functional fixture is incomplete."
-          }
-          if (Test-Path -LiteralPath $workRoot) {
-            throw "Functional fixture work root must not already exist."
-          }
-          New-Item -ItemType Directory -Path $workRoot | Out-Null
-          Copy-Item -LiteralPath $sourceRoot -Destination $sharedRoot -Recurse
-          if (-not (Test-Path -LiteralPath (Join-Path $sharedRoot "manifest.json") -PathType Leaf) -or
-              -not (Test-Path -LiteralPath (Join-Path $sharedRoot "database") -PathType Container) -or
-              -not (Test-Path -LiteralPath (Join-Path $sharedRoot "media") -PathType Container)) {
-            throw "Writable functional fixture copy is incomplete."
-          }
-          "ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT=$workRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "ALBUM_HAVEN_FUNCTIONAL_SOURCE_FIXTURE_ROOT=$sourceRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "ALBUM_HAVEN_FIXTURE_ROOT=$sharedRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "ALBUM_HAVEN_MEDIA_ROOT=$(Join-Path $sharedRoot 'media')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      - name: Provision functional PostgreSQL and load fixture
-        run: |
-          if (-not (Test-Path -LiteralPath ".\scripts\ci\load-fixture-profile.py" -PathType Leaf)) {
-            throw "scripts/ci/load-fixture-profile.py is required."
-          }
-          $env:PLAYWRIGHT_PROVIDER_PORT = ([int]"${{ steps.shard.outputs.port_base }}" + 2).ToString()
-          .\scripts\ci\bootstrap-windows-postgres.ps1 `
-            -Mode Provision `
-            -ExpectedMajorVersion 17 `
-            -Pgbin $env:PGBIN `
-            -HostName 127.0.0.1 `
-            -DatabaseSuffix "f_${{ github.run_id }}_${{ github.run_attempt }}_${{ strategy.job-index }}" `
-            -StatePath "${{ runner.temp }}\album-haven-functional-${{ matrix.shard }}.state.json"
-
-      - name: Write functional foundation version manifest
-        env:
-          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_functional_chrome.outputs.chrome-path }}
-        run: |
-          $env:PGPASSWORD = $null
-          node scripts/ci/write-foundation-version-manifest.cjs --profile=windows --output=${{ runner.temp }}\foundation-version-manifest-functional-${{ matrix.shard }}.json
-
       - name: Validate functional shard ownership
         run: node scripts/ci/validate-functional-shards.cjs --list
 
-      - name: Run functional shard
+      # Each lane provisions, runs and tears down its own shard (scripts/ci/run-functional-job.ps1).
+      - name: Run functional lanes
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_functional_chrome.outputs.chrome-path }}
           FOCUSED_CASES_JSON: ${{ needs.review_scope.outputs.focused_exact_cases_json }}
           FOCUSED_AREAS_JSON: ${{ needs.review_scope.outputs.focused_areas_json }}
           FOCUSED_SUITES_JSON: ${{ needs.review_scope.outputs.focused_suites_json }}
+          LANES_JSON: ${{ toJSON(matrix.job.lanes) }}
         run: |
-          $env:PGPASSWORD = $null
-          $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
-          $env:ALBUM_HAVEN_FUNCTIONAL_PORT_BASE = "${{ steps.shard.outputs.port_base }}"
-          $env:ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT = Join-Path "${{ runner.temp }}" "${{ steps.shard.outputs.output_dir }}"
-          $env:ALBUM_HAVEN_FUNCTIONAL_BLOB_ROOT = Join-Path "${{ runner.temp }}" "functional-blobs-${{ matrix.shard }}"
-          $arguments = @("--run-shard=${{ matrix.shard }}")
+          $arguments = @()
           if ("${{ needs.review_scope.outputs.pipeline_mode }}" -in @("focused-e2e", "intermediate")) {
             if ("${{ needs.review_scope.outputs.focused_stage }}" -eq "exact") {
               @($env:FOCUSED_CASES_JSON | ConvertFrom-Json) | ForEach-Object { $arguments += "--run-case=$_" }
@@ -1395,46 +1338,54 @@ jobs:
             }
             @($env:FOCUSED_SUITES_JSON | ConvertFrom-Json) | ForEach-Object { $arguments += "--run-suite=$_" }
           }
-          node scripts/ci/validate-functional-shards.cjs @arguments
+          .\scripts\ci\run-functional-job.ps1 `
+            -Lanes @($env:LANES_JSON | ConvertFrom-Json) `
+            -DatabaseSuffix "f_${{ github.run_id }}_${{ github.run_attempt }}_${{ strategy.job-index }}" `
+            -RunArguments $arguments
 
-      - name: Teardown functional PostgreSQL
-        if: ${{ always() }}
-        run: |
-          $statePath = "${{ runner.temp }}\album-haven-functional-${{ matrix.shard }}.state.json"
-          if (Test-Path -LiteralPath $statePath -PathType Leaf) {
-            .\scripts\ci\bootstrap-windows-postgres.ps1 `
-              -Mode Teardown `
-              -ExpectedMajorVersion 17 `
-              -Pgbin $env:PGBIN `
-              -HostName 127.0.0.1 `
-              -DatabaseSuffix "f_${{ github.run_id }}_${{ github.run_attempt }}_${{ strategy.job-index }}" `
-              -StatePath "${{ runner.temp }}\album-haven-functional-${{ matrix.shard }}.state.json"
-          }
-
-      - name: Upload functional foundation version manifest
+      - name: Upload functional foundation version manifests
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: foundation-versions-functional-${{ matrix.shard }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}\foundation-version-manifest-functional-${{ matrix.shard }}.json
+          name: foundation-versions-${{ matrix.job.name }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\foundation-version-manifest-functional-*.json
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload functional blob
+      # One blob and one debug artifact per lane, named by its shard as before lanes.
+      - name: Upload functional blob (lane 1)
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.shard.outputs.blob_name }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}\functional-blobs-${{ matrix.shard }}
+          name: functional-blob-${{ matrix.job.lanes[0] }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\functional-lane-${{ matrix.job.lanes[0] }}\functional-blobs
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload functional debug
+      - name: Upload functional blob (lane 2)
+        if: ${{ !cancelled() && matrix.job.lanes[1] }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: functional-blob-${{ matrix.job.lanes[1] }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\functional-lane-${{ matrix.job.lanes[1] }}\functional-blobs
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload functional debug (lane 1)
         if: ${{ failure() && !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: functional-debug-${{ matrix.shard }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}\${{ steps.shard.outputs.output_dir }}
+          name: functional-debug-${{ matrix.job.lanes[0] }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\functional-lane-${{ matrix.job.lanes[0] }}\functional-output-${{ matrix.job.lanes[0] }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload functional debug (lane 2)
+        if: ${{ failure() && !cancelled() && matrix.job.lanes[1] }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: functional-debug-${{ matrix.job.lanes[1] }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\functional-lane-${{ matrix.job.lanes[1] }}\functional-output-${{ matrix.job.lanes[1] }}
           if-no-files-found: error
           retention-days: 7
 
@@ -2169,6 +2120,7 @@ jobs:
       functional_lines: ${{ steps.classify.outputs.functional_lines }}
       binary_functional_change: ${{ steps.classify.outputs.binary_functional_change }}
       functional_shards_json: ${{ steps.classify.outputs.functional_shards_json }}
+      functional_jobs_json: ${{ steps.classify.outputs.functional_jobs_json }}
       performance_shards_json: ${{ steps.classify.outputs.performance_shards_json }}
       run_functional: ${{ steps.classify.outputs.run_functional }}
       run_performance: ${{ steps.classify.outputs.run_performance }}
@@ -3030,6 +2982,7 @@ jobs:
           ANDROID_INSTRUMENTATION_RESULT: ${{ needs.test_android_instrumentation.result }}
           CHANGE_CLASS: ${{ needs.review_scope.outputs.change_class }}
           SELECTED_JOBS_JSON: ${{ needs.review_scope.outputs.selected_jobs_json }}
+          FUNCTIONAL_JOBS_JSON: ${{ needs.review_scope.outputs.functional_jobs_json }}
           REVIEW_SCOPE_RESULT: ${{ needs.review_scope.result }}
           REVIEW_PREREQUISITES_RESULT: ${{ needs.review_prerequisites.result }}
           REVIEW_MODE: ${{ needs.review_scope.outputs.mode }}
@@ -3045,6 +2998,7 @@ jobs:
             reviewMode = $env:REVIEW_MODE
             changeClass = $env:CHANGE_CLASS
             selectedJobs = @($env:SELECTED_JOBS_JSON | ConvertFrom-Json)
+            functionalJobs = @($env:FUNCTIONAL_JOBS_JSON | ConvertFrom-Json | ForEach-Object { $_.name })
             jobResults = @{
               test_js = $env:TEST_JS_RESULT
               test_components = $env:TEST_COMPONENTS_RESULT

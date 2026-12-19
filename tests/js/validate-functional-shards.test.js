@@ -782,6 +782,13 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
       [path.join(sourceFixtureRoot, 'media'), startedMedia].includes(sourceOf(call))
       && call.args.includes(`--writable-media-root=${path.join(fixtureRoot, 'media')}`)
     )));
+    // Each restore keeps its source's hashes under the job's work root, one inventory per source (P9-CI-033).
+    const inventoryOf = (call) => call.args.find((arg) => arg.startsWith('--source-inventory='))?.split('=').slice(1).join('=');
+    for (const call of mediaCalls) {
+      const expected = sourceOf(call) === startedMedia ? 'started.json' : 'ready.json';
+      assert.equal(inventoryOf(call), call.args.includes('--mode=restore')
+        ? path.join(runnerTemp, 'fixture-work', 'media-inventory', expected) : undefined);
+    }
     // The job ends on the fixture's own media.
     assert.equal(sourceOf(mediaCalls.at(-2)), path.join(sourceFixtureRoot, 'media'));
     assert.equal(sourceOf(mediaCalls.at(-1)), path.join(sourceFixtureRoot, 'media'));

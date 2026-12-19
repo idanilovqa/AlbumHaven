@@ -770,6 +770,8 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
         `--source-media-root=${variant === 'started' ? startedMediaRoot : path.join(immutableFixtureRoot, 'media')}`,
         `--writable-media-root=${path.join(sourceFixtureRoot, 'media')}`,
         ...(mode === 'capture' ? [`--target-media-root=${startedMediaRoot}`] : []),
+        // The source a restore returns to keeps its hashes here between restores (P9-CI-033).
+        ...(mode === 'restore' ? [`--source-inventory=${path.join(fixtureWorkRoot, 'media-inventory', `${variant}.json`)}`] : []),
       ],
       {
         cwd: repoRoot,

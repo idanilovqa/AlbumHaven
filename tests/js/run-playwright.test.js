@@ -542,8 +542,30 @@ test('stopProcessTree reports taskkill and SIGKILL diagnostics when both attempt
     (error) => {
       assert.match(error.message, /taskkill.*Access is denied/is);
       assert.match(error.message, /fallback errors=.*fallback operation not permitted/is);
+      assert.equal(error.code, 'EPERM');
       return true;
     },
+  );
+});
+
+test('stopProcessTree marks a failure as a refusal only when every fallback kill was refused', () => {
+  const refusal = Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+  const other = Object.assign(new Error('kill EINVAL'), { code: 'EINVAL' });
+  const errors = { 4567: refusal, 4568: other };
+
+  assert.throws(
+    () => _private.stopProcessTree(4567, {
+      runCommandFn() { return { status: 1, stdout: '', stderr: 'ERROR: Access is denied.' }; },
+      processKillFn(pid) { throw errors[pid]; },
+      readProcessTreeIdentitiesFn() {
+        return [
+          { pid: 4567, creationIdentity: 'root-identity', depth: 0 },
+          { pid: 4568, creationIdentity: 'child-identity', depth: 1 },
+        ];
+      },
+      readProcessCreationIdentityFn(pid) { return pid === 4567 ? 'root-identity' : 'child-identity'; },
+    }),
+    (error) => error.code === undefined && /kill EINVAL/.test(error.message),
   );
 });
 
@@ -3996,6 +4018,8 @@ test('stopManagedIsolatedApp refuses PID reuse without stopping the replacement 
 
   await assert.rejects(
     _private.stopManagedIsolatedApp(child, [4322, 4324], {
+      requestManagedIsolatedAppShutdownFn: async () => false,
+      timingWriteFn() {},
       readProcessCreationIdentityFn() {
         return 'replacement-process';
       },
@@ -4023,6 +4047,8 @@ test('stopManagedIsolatedApp uses bind-only port checks after verified process-t
 
   await assert.rejects(
     _private.stopManagedIsolatedApp(child, [4322, 4324], {
+      requestManagedIsolatedAppShutdownFn: async () => false,
+      timingWriteFn() {},
       readProcessCreationIdentityFn() {
         return 'original-python';
       },
@@ -4067,6 +4093,157 @@ test('stopManagedIsolatedApp uses bind-only port checks after verified process-t
     { port: 4324, ownerProbeResult: [] },
   ]);
 });
+
+test('stopManagedIsolatedApp stops a started app cleanly, with one process snapshot and both ports at once', async () => {
+  const child = createFakeChildProcess(5701);
+  child.exitCode = null;
+  child.albumHavenCreationIdentity = 'original-python';
+  const requests = [];
+  const timings = [];
+  const portsStarted = [];
+  let releasePorts;
+  const bothStarted = new Promise((resolve) => { releasePorts = resolve; });
+  const stop = await _private.stopManagedIsolatedApp(child, [4322, 4324], {
+    async fetchHttpResponseCompleteFn(url, options) {
+      requests.push({ url, method: options.method, body: JSON.parse(options.body) });
+      child.exitCode = 0;
+      child.emit('exit', 0);
+      return { ok: true, statusCode: 200, body: '{"shutdown":"requested"}' };
+    },
+    readProcessCreationIdentityFn() { throw new Error('a clean stop reads no PID identity'); },
+    stopProcessTreeFn() { throw new Error('a clean stop kills nothing'); },
+    readProcessTreeIdentitiesFn(pid) {
+      assert.equal(pid, 5701);
+      return [];
+    },
+    async waitForPortReleasedFn(port) {
+      portsStarted.push(port);
+      if (portsStarted.length === 2) releasePorts();
+      await bothStarted;
+      return true;
+    },
+    timingWriteFn(line) { timings.push(line); },
+  });
+  assert.deepEqual(requests, [{
+    url: 'http://127.0.0.1:4324/app-fixture/control', method: 'POST', body: { action: 'shutdown' },
+  }]);
+  assert.deepEqual(portsStarted, [4322, 4324]);
+  assert.equal(stop, 'clean');
+  assert.equal(timings.length, 1);
+  const timing = JSON.parse(timings[0].replace('[managed-app-stop-timing] ', ''));
+  assert.equal(timing.stop, 'clean');
+  assert.deepEqual(Object.keys(timing), ['stop', 'processesMs', 'exitMs', 'snapshotMs', 'portsMs']);
+  assert.equal(timing.exitMs + timing.snapshotMs, timing.processesMs);
+});
+
+test('stopManagedIsolatedApp stops only descendants created while the app ran, never an older or later process', async () => {
+  const child = createFakeChildProcess(5702);
+  const bootTime = _private.creationTicksAt(Date.now() - 3600000).toString();
+  child.albumHavenCreationIdentity = _private.creationTicksAt(Date.now() - 60000).toString();
+  const before = _private.creationTicksAt(Date.now() - 30000).toString();
+  const after = _private.creationTicksAt(Date.now() + 3600000).toString();
+  const stopped = [];
+  const waited = [];
+  await _private.stopManagedIsolatedApp(child, [4322, 4324], {
+    async requestManagedIsolatedAppShutdownFn() { return true; },
+    readProcessTreeIdentitiesFn() {
+      return [
+        { pid: 5702, parentPid: 0, depth: 0, creationIdentity: after },
+        { pid: 7701, parentPid: 5702, depth: 1, creationIdentity: before },
+        { pid: 7702, parentPid: 5702, depth: 1, creationIdentity: after },
+        // A boot-time process whose dead parent's PID the app reused (FTC-TAGS-066, run 50428480151).
+        { pid: 5516, parentPid: 5702, depth: 1, creationIdentity: bootTime },
+        { pid: 5517, parentPid: 5516, depth: 2, creationIdentity: bootTime },
+      ];
+    },
+    stopProcessTreeFn(pid, options) { stopped.push({ pid, options }); },
+    async waitForReclaimedProcessesExitedFn(owners) { waited.push(owners.map(({ pid }) => pid)); },
+    async waitForPortReleasedFn() { return true; },
+    timingWriteFn() {},
+  });
+  assert.deepEqual(stopped, [{ pid: 7701, options: { expectedCreationIdentity: before } }]);
+  assert.deepEqual(waited, [[7701]]);
+});
+
+function refusedKillScenario(survivorExits) {
+  const child = createFakeChildProcess(940);
+  child.albumHavenCreationIdentity = _private.creationTicksAt(Date.now() - 60000).toString();
+  const created = _private.creationTicksAt(Date.now() - 30000).toString();
+  const logged = [];
+  const waited = [];
+  const options = {
+    async requestManagedIsolatedAppShutdownFn() { return true; },
+    readProcessTreeIdentitiesFn() {
+      return [
+        { pid: 940, parentPid: 0, depth: 0, creationIdentity: child.albumHavenCreationIdentity, processName: 'python' },
+        { pid: 6988, parentPid: 940, depth: 1, creationIdentity: created, processName: 'ffmpeg' },
+      ];
+    },
+    stopProcessTreeFn() {
+      throw Object.assign(new Error('Failed to stop process tree 6988. Access is denied.'), { code: 'EPERM' });
+    },
+    async waitForReclaimedProcessesExitedFn(owners, waitOptions) {
+      waited.push({ pids: owners.map(({ pid }) => pid), timeoutMs: waitOptions.timeoutMs });
+      if (!survivorExits) throw new Error('Timed out waiting for reclaimed process owners to exit: pid=6988');
+    },
+    async waitForPortReleasedFn() { return true; },
+    timingWriteFn() {},
+    stopLogFn(line) { logged.push(line); },
+  };
+  return { child, options, logged, waited };
+}
+
+test('a survivor that refuses its kill and then exits within the bounded wait is a clean stop', async () => {
+  const { child, options, logged, waited } = refusedKillScenario(true);
+
+  assert.equal(await _private.stopManagedIsolatedApp(child, [4322, 4324], options), 'clean-with-survivors');
+  assert.deepEqual(waited, [{ pids: [6988], timeoutMs: 15000 }]);
+  assert.deepEqual(logged.map((line) => JSON.parse(line.replace('[managed-app-stop-refused] ', ''))), [
+    { pid: 6988, image: 'ffmpeg', parentPid: 940, parentImage: 'python' },
+  ]);
+});
+
+test('a survivor that refuses its kill and stays alive still fails the stop, naming its image and parent', async () => {
+  const { child, options, logged } = refusedKillScenario(false);
+
+  await assert.rejects(
+    _private.stopManagedIsolatedApp(child, [4322, 4324], options),
+    /refused its kill and was still running.*pid=6988 image=ffmpeg parentPid=940 parentImage=python/,
+  );
+  assert.equal(logged.length, 1);
+});
+
+test('a kill that fails for another reason than a refusal still fails at once', async () => {
+  const { child, options, waited } = refusedKillScenario(true);
+  options.stopProcessTreeFn = () => { throw new Error('taskkill timed out'); };
+
+  await assert.rejects(_private.stopManagedIsolatedApp(child, [4322, 4324], options), /taskkill timed out/);
+  assert.deepEqual(waited, []);
+});
+
+for (const [name, request] of [
+  ['refuses the shutdown', { answer: { ok: false, statusCode: 0, body: '' }, exits: false }],
+  ['accepts it but does not exit', { answer: { ok: true, statusCode: 200, body: '{}' }, exits: false }],
+]) {
+  test(`stopManagedIsolatedApp falls back to the identity-checked forced stop when the app ${name}`, async () => {
+    const child = createFakeChildProcess(5703);
+    child.exitCode = null;
+    child.albumHavenCreationIdentity = 'original-python';
+    const stopped = [];
+    const timings = [];
+    await _private.stopManagedIsolatedApp(child, [4322, 4324], {
+      async fetchHttpResponseCompleteFn() { return request.answer; },
+      waitForDirectChildExitFn: async () => { throw new Error('Timed out'); },
+      readProcessCreationIdentityFn() { return 'original-python'; },
+      stopProcessTreeFn(pid, options) { stopped.push({ pid, options }); },
+      async waitForReclaimedProcessesExitedFn() {},
+      async waitForPortReleasedFn() { return true; },
+      timingWriteFn(line) { timings.push(line); },
+    });
+    assert.deepEqual(stopped, [{ pid: 5703, options: { expectedCreationIdentity: 'original-python' } }]);
+    assert.equal(JSON.parse(timings[0].replace('[managed-app-stop-timing] ', '')).stop, 'forced');
+  });
+}
 
 test('managed isolated stop request waits for shutdown without starting a replacement', async () => {
   const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-stop-request-'));
@@ -5412,6 +5589,56 @@ test('preloaded managed attempts release only database ownership after proven sh
     async stopManagedIsolatedAppFn() { throw new Error('shutdown unproven'); },
   }), /shutdown unproven/);
   assert.deepEqual(events, []);
+});
+
+test('a cleanup failure is logged with its message and frames, never a URL, path or credential', () => {
+  function stopManagedIsolatedApp() {
+    return new Error(
+      'Failed to stop process tree 1234. taskkill status=128; '
+      + 'stderr="spawn C:\\Windows\\System32\\taskkill.exe ETIMEDOUT"; '
+      + 'url=http://user:pw@127.0.0.1:5350/app-fixture/control token=abc123 at /tmp/album-haven-e2e-x/lease \u00e9',
+    );
+  }
+  const detail = _private.safeCleanupFailureDetail(stopManagedIsolatedApp());
+
+  assert.equal(detail.name, 'Error');
+  assert.equal(
+    detail.message,
+    'Failed to stop process tree 1234. taskkill status=128; stderr="spawn <path> ETIMEDOUT"; '
+    + 'url=<url> token=<redacted> at <path> ?',
+  );
+  assert.equal(detail.frames[0], 'stopManagedIsolatedApp');
+  assert.equal(_private.safeCleanupFailureDetail(new Error('x'.repeat(500))).message.length, 400);
+  assert.deepEqual(_private.safeCleanupFailureDetail(null), { message: '', frames: [] });
+});
+
+test('a preloaded attempt skips the lock-only cleanup only after a clean stop that exited 0', async () => {
+  const attemptWith = async (stop, exitCode) => {
+    const events = [];
+    const child = createFakeChildProcess(5960);
+    const result = await _private.runManagedPlaywrightAttempt({
+      passthroughArgv: ['test'], childEnv: {}, runTimeoutMs: 1000,
+      managesScanApp: false, managesIsolatedApp: true, preservesPreloadedDatabase: true,
+      servesRealApp: false, supportAppPort: 4325, realAppPort: 5001, managedPorts: [],
+      ownedIsolatedTempRoot: '', isHeadless: true, browserName: 'chromium',
+      async startManagedIsolatedAppFn() { return child; },
+      async runPlaywrightProcessFn() { return { exitCode: 0, lifecycle: {} }; },
+      async stopManagedIsolatedAppFn() { child.exitCode = exitCode; events.push('stopped'); return stop; },
+      cleanupIsolatedLibraryDatabaseFn(_env, options) { assert.equal(options.lockOnly, true); events.push('lock-only'); },
+      cleanupIsolatedE2ETempRootsFn() { events.push('temp'); return []; },
+      reportManagedPortOwnersFn() { return []; },
+    });
+    return { events, cleanup: result.lifecycle.fakeDatabaseCleanup };
+  };
+  assert.deepEqual(await attemptWith('clean', 0), {
+    events: ['stopped', 'temp'],
+    cleanup: { status: 'not-required', error: null, mode: 'lock-only' },
+  });
+  for (const [stop, exitCode] of [['clean', 1], ['clean-with-survivors', 0], ['forced', 0], ['forced', null]]) {
+    const { events, cleanup } = await attemptWith(stop, exitCode);
+    assert.deepEqual(events, ['stopped', 'lock-only', 'temp'], `${stop} exiting ${exitCode}`);
+    assert.equal(cleanup.status, 'completed');
+  }
 });
 
 test('lock-only cleanup command retains the validated scoped database environment', () => {

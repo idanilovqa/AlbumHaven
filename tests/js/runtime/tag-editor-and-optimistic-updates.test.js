@@ -5975,6 +5975,50 @@ test('album playback queue stores the canonical request key instead of the path 
   assert.equal(context.state.player.playbackQueue.albumRef, album.album_ref);
 });
 
+test('the end of a main CD plays on into the album\'s next main CD, never into a bonus disc', () => {
+  const track = (disc, number, extra = {}) => ({
+    path: `C:\\Music\\Harbor Lights\\CD${disc}\\${number}.flac`, title: `CD${disc} song ${number}`,
+    track_number: number, disc_number: disc, ...extra,
+  });
+  const album = {
+    key: 'harbor-lights', name: 'Harbor Lights', album_artist: 'Vela Coast',
+    tracks: [track(2, 1), track(1, 2), track(1, 1), track(2, 2), track(3, 1, { disc_subtitle: 'Bonus Disc' })],
+  };
+  const context = loadHelper([album]);
+  context.state.player = { current: { path: album.tracks[1].path }, playbackQueue: null };
+
+  context.setAlbumPlaybackQueue(album, album.tracks[1].path);
+
+  const queue = context.state.player.playbackQueue;
+  assert.deepEqual(Array.from(queue.tracks, (item) => item.title),
+    ['CD1 song 1', 'CD1 song 2', 'CD2 song 1', 'CD2 song 2']);
+  assert.equal(queue.currentIndex, 1);
+  assert.equal(context.peekNextQueuedTrack().title, 'CD2 song 1');
+});
+
+test('a bonus disc started on its own plays alone, and the matched release decides which discs are main', () => {
+  const track = (disc, number) => ({
+    path: `C:\\Music\\Quiet Tide\\CD${disc}\\${number}.flac`, title: `CD${disc} song ${number}`,
+    track_number: number, disc_number: disc,
+  });
+  const album = {
+    key: 'quiet-tide', name: 'Quiet Tide', album_artist: 'Vela Coast',
+    musicbrainz_release: { last_main_disc_number: 1 },
+    tracks: [track(1, 1), track(1, 2), track(2, 1), track(2, 2)],
+  };
+  const context = loadHelper([album]);
+
+  context.state.player = { current: { path: album.tracks[1].path }, playbackQueue: null };
+  context.setAlbumPlaybackQueue(album, album.tracks[1].path);
+  assert.deepEqual(Array.from(context.state.player.playbackQueue.tracks, (item) => item.title),
+    ['CD1 song 1', 'CD1 song 2']);
+
+  context.state.player = { current: { path: album.tracks[2].path }, playbackQueue: null };
+  context.setAlbumPlaybackQueue(album, album.tracks[2].path);
+  assert.deepEqual(Array.from(context.state.player.playbackQueue.tracks, (item) => item.title),
+    ['CD2 song 1', 'CD2 song 2']);
+});
+
 test('cross-album continuity peek is side-effect free until the exact boundary consumes it', () => {
   const firstPath = 'C:\\Music\\Artist\\First\\01.flac';
   const secondPath = 'C:\\Music\\Artist\\Second\\01.flac';

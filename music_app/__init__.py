@@ -929,8 +929,11 @@ def create_asgi_app():
         _app.state.replace_library_watch_roots = watch_host.replace_roots
         _app.state.check_root_overlaps = watch_host.check_root_overlaps
         try:
-            watch_host.start(supervise=(
-                bool(str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip())
+            # Worker mode: the worker's "library-watch" service watches and supervises; web keeps the
+            # reconciliation its own requests wait on.
+            watch_host.start(watch=web_hosts_background, supervise=(
+                web_hosts_background
+                and bool(str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip())
                 and runtime.config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True
             ))
         except BaseException:
@@ -945,6 +948,7 @@ def create_asgi_app():
                 apply_inventory_revision_announcement,
             )
             from music_app.services import library_scan_job, problematic_index
+            from music_app.services.library_watch_worker import web_watch_announcements
             from music_app.services.state import _CACHE_LOCK as state_cache_lock
             from music_app.worker import ROLES, build_runner
 
@@ -956,6 +960,7 @@ def create_asgi_app():
                 **problematic_index.web_announcements(runtime.config),
                 **library_scan_job.web_announcements(runtime.library_state, runtime.config, state_cache_lock,
                                                      runtime.logger),
+                **web_watch_announcements(after_targeted_reconciliation_commit, watch_host.invalidate_cover_paths),
             }
             try:
                 runner = build_runner(runtime.config, mode="inprocess" if web_hosts_background else "web",
@@ -966,7 +971,8 @@ def create_asgi_app():
             except Exception:
                 runtime.logger.exception("The background runner could not start; background jobs wait for it.")
         _startup_timing(runtime.logger, "ready")
-        watch_host.catch_up_persisted_problems()
+        if web_hosts_background:
+            watch_host.catch_up_persisted_problems()
         stall_watch = start_stall_watch_if_enabled()
         try:
             yield

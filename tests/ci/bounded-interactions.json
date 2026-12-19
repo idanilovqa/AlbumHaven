@@ -18647,6 +18647,85 @@
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
+      "id": "py:services/library_watch_worker.py#WorkerLibraryWatch._run",
+      "action": "In the worker, wait on one session connection for the library watcher lock (one statement per 15 s attempt), then run the watcher while the lock is held",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#WorkerLibraryWatch._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "pool_leases": 1,
+        "sql_statements": 1000
+      },
+      "growth": {
+        "metric": "pool_leases",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_watch_worker.py::test_waiting_for_the_watcher_lock_keeps_one_session_connection_however_long_it_waits",
+      "testIdentity": "test_waiting_for_the_watcher_lock_keeps_one_session_connection_however_long_it_waits",
+      "rollback": "A connection opened per lock attempt makes pool_leases grow with the wait and the contract fails."
+    },
+    {
+      "id": "py:services/library_watch_worker.py#WorkerLibraryWatch._watch",
+      "action": "Run the worker library watcher while the lock is held: one keep-alive statement on the lock connection every 15 s",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#WorkerLibraryWatch._watch:background:while"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_watch_worker.py#build_worker_library_watch",
+      "action": "Build the worker library-watch service from its config (no disk or database work)",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#build_worker_library_watch:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_watch_worker.py#web_watch_announcements",
+      "action": "Apply a worker watcher publication or cover-path announcement through web's own after-commit (the event's albums and paths only)",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#web_watch_announcements:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
       "id": "py:services/local_cover_inventory.py#LocalCoverInventoryRepository.publish",
       "action": "Run publisher LocalCoverInventoryRepository.publish",
       "entrypoints": [

@@ -92,9 +92,13 @@ def start_library_watch_supervisor(
     catch_up_library_roots,
     persist_library_watch_problem,
     request_root_recovery=lambda _root_ids: None,
+    scan_in_progress=None,
+    warmup_complete=None,
 ):
     """Keep the watcher running and catch up on changes it missed (owner, 2026-12-04).
     ``request_root_recovery`` queues a whole-root catch-up for roots with recorded watcher problems.
+    ``scan_in_progress`` and ``warmup_complete`` default to the flags in ``runtime.library_state``; the worker,
+    whose scans run in its own scan lane, passes its own.
 
     Owner, 2026-12-09: nothing here starts a full library scan. A change list the journal cannot
     give goes to the background folder check, which resumes from its checkpoint after a restart."""
@@ -128,8 +132,12 @@ def start_library_watch_supervisor(
         if getattr(result, "health", None) != "healthy":
             raise LibraryRootCatchUpError(frozenset({root_id}))
 
-    def scan_in_progress() -> bool:
-        return bool(runtime.library_state.get("scan_in_progress"))
+    if scan_in_progress is None:
+        def scan_in_progress() -> bool:
+            return bool(runtime.library_state.get("scan_in_progress"))
+    if warmup_complete is None:
+        def warmup_complete() -> bool:
+            return runtime.library_state.get("startup_warmup_complete") is True
 
     def reconcile_checked_folders(root_id, *, paths, deleted_paths, deleted_subtrees) -> None:
         result = targeted_reconciler.reconcile(
@@ -182,10 +190,7 @@ def start_library_watch_supervisor(
 
     def ready() -> bool:
         # A warmup that failed never sets its flag: catch up anyway after ten minutes.
-        return (
-            runtime.library_state.get("startup_warmup_complete") is True
-            or time.monotonic() - supervision_started_at >= 600.0
-        )
+        return warmup_complete() or time.monotonic() - supervision_started_at >= 600.0
 
     folder_check = LibraryFolderCheck(
         repository=LibraryFolderCheckRepository(runtime.config),
@@ -275,12 +280,19 @@ class LibraryWatchHost:
     ``runtime`` carries ``config``, ``logger``, ``library_state`` and ``library_watch_health_service``; the host
     sets ``library_event_coordinator``, ``library_watch_service`` and ``library_folder_check`` on it.
     ``after_commit(result)`` runs after each targeted publication, and ``invalidate_cover_paths`` tells the local
-    cover inventory which paths a watcher request touched."""
+    cover inventory which paths a watcher request touched. ``scan_in_progress`` and ``warmup_complete`` default to
+    the flags in ``runtime.library_state`` (see ``start_library_watch_supervisor``). With
+    ``skip_published_writes`` (the worker, which cannot see web's in-process save suppression) a request whose
+    files already match their stored size and mtime publishes nothing."""
 
-    def __init__(self, runtime, *, after_commit, invalidate_cover_paths) -> None:
+    def __init__(self, runtime, *, after_commit, invalidate_cover_paths, scan_in_progress=None,
+                 warmup_complete=None, skip_published_writes: bool = False) -> None:
         self.runtime = runtime
         self._after_commit = after_commit
-        self._invalidate_cover_paths = invalidate_cover_paths
+        self.invalidate_cover_paths = invalidate_cover_paths
+        self._scan_in_progress_override = scan_in_progress
+        self._warmup_complete = warmup_complete
+        self._skip_published_writes = bool(skip_published_writes)
         self.targeted_executor = None
         self.targeted_reconciler = None
         self.supervisor = None
@@ -362,9 +374,10 @@ class LibraryWatchHost:
             runtime.library_event_coordinator.accept,
         )
 
-    def start(self, *, supervise: bool) -> None:
-        """Routes media-write reconciles here, checks root overlaps once, starts the watcher and, with
-        ``supervise``, its supervisor (catch-up and folder check)."""
+    def start(self, *, supervise: bool, watch: bool = True) -> None:
+        """Routes media-write reconciles here, checks root overlaps once, starts the watcher (unless ``watch`` is
+        False: web in worker mode keeps only the reconciliation for its own requests) and, with ``supervise``, its
+        supervisor (catch-up and folder check)."""
         from music_app.services.save_tasks import configure_media_write_reservations
 
         runtime = self.runtime
@@ -376,7 +389,8 @@ class LibraryWatchHost:
         )
         self.root_overlap_check.start()
         runtime.config[MANUAL_RECOVERY_CALLBACK_KEY] = self.recover_after_manual_scan
-        runtime.library_watch_service.start()
+        if watch:
+            runtime.library_watch_service.start()
         if supervise:
             self.supervisor = start_library_watch_supervisor(
                 runtime,
@@ -384,6 +398,8 @@ class LibraryWatchHost:
                 catch_up_library_roots=self.catch_up_library_roots,
                 persist_library_watch_problem=self.persist_problem,
                 request_root_recovery=self.targeted_executor.request_catch_up,
+                scan_in_progress=self._scan_in_progress,
+                warmup_complete=self._warmup_complete,
             )
 
     def catch_up_persisted_problems(self) -> None:
@@ -444,7 +460,7 @@ class LibraryWatchHost:
             changed_paths.extend((move.source, move.destination))
             if move.is_directory:
                 changed_subtrees.extend((move.source, move.destination))
-        self._invalidate_cover_paths(
+        self.invalidate_cover_paths(
             changed_paths,
             subtree_paths=changed_subtrees,
             context_changed=watch_request_relocates_tracks(
@@ -459,6 +475,7 @@ class LibraryWatchHost:
         result = self.targeted_reconciler.reconcile(
             request,
             root_healthy=root_healthy,
+            **({"reuse_unchanged_entries": True, "publish_unchanged": False} if self._skip_published_writes else {}),
         )
         if getattr(result, "health", None) == "stable_write_unavailable":
             for root_id in self._request_root_ids(request):
@@ -485,6 +502,8 @@ class LibraryWatchHost:
             )
 
     def _scan_in_progress(self) -> bool:
+        if self._scan_in_progress_override is not None:
+            return bool(self._scan_in_progress_override())
         return bool(self.runtime.library_state.get("scan_in_progress"))
 
     def _wait_for_scan(self) -> None:

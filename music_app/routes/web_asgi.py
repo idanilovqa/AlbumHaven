@@ -653,13 +653,15 @@ def _build_postgres_root_startup_view(
         # Before the owners first publish the gallery, the albums page shows the first artists, read through their
         # index (FTC-GALLERY-STARTUP-008P); with none, the pending shell. Either asks /view-data, which answers
         # pending until the gallery is published; neither reads the whole library (audit 2026-12-09 H4, H6).
-        payload = (
-            None if str(query_args.get("surface") or "").strip().casefold() == "home"
-            else repository.build_first_start_preview_payload(query_params=preview_query_params)
-        )
+        home = str(query_args.get("surface") or "").strip().casefold() == "home"
+        payload = None if home else repository.build_first_start_preview_payload(query_params=preview_query_params)
         if payload is None:
-            return (_pending_root_view(config, query_args), None,
-                    round((time.perf_counter() - payload_started_at) * 1000, 2))
+            view = _pending_root_view(config, query_args)
+            if not home:
+                # No artist has a visible album: the library is empty, not waiting on its gallery, so the root's
+                # cold-scan handoff starts its first scan.
+                view.pop("gallery_projection_pending")
+            return view, None, round((time.perf_counter() - payload_started_at) * 1000, 2)
     initial_view = build_initial_view_preview(payload)
     preview_sidebar = [
         dict(item)

@@ -97,6 +97,25 @@ class _LibraryWarmupHandle:
 
 _CATCH_UP_SCAN_POLL_SECONDS = 5.0
 
+
+def _relation_warmup_delay_seconds(runtime, gallery_header_missing) -> float:
+    """The relation warm-up waits before it starts, so the first page load does not compete with it; not while the
+    root gallery is unpublished, since every root page and tree read answers pending until this warm-up publishes it."""
+    if gallery_header_missing is not None:
+        try:
+            if gallery_header_missing(runtime):
+                return 0.0
+        except Exception:
+            runtime.logger.exception("Checking whether the gallery is published failed.")
+    return _POSTGRES_RELATION_WARMUP_DELAY_SECONDS
+
+
+def _root_gallery_header_missing(runtime) -> bool:
+    from music_app.services.gallery_projection_postgres import root_gallery_header_missing
+
+    return root_gallery_header_missing(runtime.config)
+
+
 def _start_library_warmup(
     runtime,
     hydrate,
@@ -109,6 +128,7 @@ def _start_library_warmup(
     acquire_metadata_repair_lease=None,
     freeze_startup_objects=None,
     preload_tag_formats=None,
+    gallery_header_missing=None,
 ):
     stop_requested = threading.Event()
     runtime.relation_projection_startup_started_at = datetime.now(timezone.utc)
@@ -166,7 +186,7 @@ def _start_library_warmup(
                     except Exception:
                         runtime.logger.exception("Preloading the tag format readers failed.")
                     _startup_timing(runtime.logger, "warmup-tag-formats")
-                if stop_requested.wait(_POSTGRES_RELATION_WARMUP_DELAY_SECONDS):
+                if stop_requested.wait(_relation_warmup_delay_seconds(runtime, gallery_header_missing)):
                     return
                 try:
                     # Each step starts between requests: a first search after load never waits on it (11-30).
@@ -999,6 +1019,7 @@ def create_asgi_app():
             acquire_metadata_repair_lease=acquire_file_metadata_repair_lease_on_startup,
             freeze_startup_objects=freeze_startup_objects,
             preload_tag_formats=preload_tag_formats,
+            gallery_header_missing=_root_gallery_header_missing,
         )
         lastfm_started = False
         welcome_worker = None

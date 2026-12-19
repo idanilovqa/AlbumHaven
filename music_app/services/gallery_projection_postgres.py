@@ -1124,6 +1124,17 @@ def _gallery_source_snapshot(connection):
     return context, (context["generation"], row.get("relation_projection"))
 
 
+def root_gallery_header_missing(config) -> bool:
+    """Whether the root scope has no header a page could serve, stale or current: until the start-up preparation
+    publishes it, the root page and its tree answer pending. Keyed reads on a pooled lease."""
+    from music_app.services import library_browse_postgres as browse
+    with browse.PostgresLibraryBrowseRepository(config)._browse_connection_context() as connection:
+        context = gallery_projection_context(connection)
+        return bool(context) and not _header(
+            connection, context, browse._root_sidebar_view_state(None), allow_stale=True, include_sidebar=False,
+        )
+
+
 def _current_gallery_source_token(config, connect=None):
     from music_app.services import library_browse_postgres as browse
 

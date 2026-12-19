@@ -416,7 +416,17 @@ export class NavigationPanelActions {
 
   async selectSidebarArtistByName(artistName, options = {}) {
     await this.openArtistTree();
+    await this.scrollToUnmountedSidebarArtist(artistName);
     await this.clickVisibleSidebarArtistByName(artistName, options);
+  }
+
+  // The root tree is held a window at a time (0374): a row outside the held window is not mounted until the
+  // tree is scrolled to it, as a user scrolls to an artist further down the list.
+  async scrollToUnmountedSidebarArtist(artistName) {
+    const selectedArtist = String(artistName || '').trim();
+    if (await this.navigationPanel.sidebarArtistByName(selectedArtist).count()) return;
+    const rank = await this.readArtistTreeRank(selectedArtist);
+    if (rank >= 0) await this.scrollArtistTreeToRank(rank);
   }
 
   async clickVisibleSidebarArtistByName(artistName, options = {}) {

@@ -2292,9 +2292,10 @@ def test_index_logs_actual_bootstrap_counts(app, monkeypatch):
     assert event["template_elapsed_ms"] + 0.02 >= (
         event["template_worker_wait_ms"] + event["template_work_elapsed_ms"])
 
-def test_pending_gallery_bootstrap_renders_the_pending_shell_and_hydrates_without_scan(app, monkeypatch):
-    """Audit 2026-12-09 H4/H6: before the gallery is published and with no artist to preview, / renders the pending
-    shell and hydrates from /view-data, which answers pending until then; it never starts a scan."""
+def test_pending_gallery_bootstrap_with_no_artist_to_preview_starts_the_first_scan(app, monkeypatch):
+    """FTC-OPS-014: before the gallery is published and with no artist that has a visible album, the library is
+    empty rather than waiting on its gallery: / renders the empty view and its cold-scan handoff starts the first
+    scan, as an empty library always did."""
     from music_app.routes import web_asgi
 
     original_builder = web_asgi._build_postgres_root_startup_view
@@ -2315,22 +2316,42 @@ def test_pending_gallery_bootstrap_renders_the_pending_shell_and_hydrates_withou
             return None
 
     monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", PendingRepository)
+    scans = []
     monkeypatch.setattr(web_asgi.state_service, "start_background_refresh_for_state",
-                        lambda *_a, **_k: pytest.fail("pending projection started a scan"))
+                        lambda *_a, **kwargs: scans.append(kwargs))
     asgi_app = _make_asgi_app(app)
     status, _, body = _run_asgi_request(asgi_app, "GET", "/")
     assert status == 200
     payload = _extract_bootstrap_payload_from_shell(body)
     assert calls == ["8", "first-start"]
-    assert payload["initial_view"]["gallery_projection_pending"] is True
+    assert not payload["initial_view"].get("gallery_projection_pending")
     assert payload["initial_view"]["artist_groups"] == []
     assert payload["initial_view"]["artists_sidebar"] == []
-    assert payload["bootstrap"]["startupPreview"]["mode"] == "empty_shell"
-    hydration = payload["bootstrap"]["startupHydration"]
-    assert hydration["required"] is True
-    assert "/view-data" in hydration["endpoint"]
+    assert scans == [{"force": False, "scan_mode": "background"}]
     assert asgi_app.state.library_state["cold_scan_pending"] is False
-    assert asgi_app.state.library_state["cold_scan_handoff_status"] == "idle"
+    assert asgi_app.state.library_state["cold_scan_handoff_status"] == "started"
+
+
+def test_pending_home_startup_keeps_the_pending_shell(monkeypatch):
+    """Home reads no first-start preview, so before its gallery is published it renders the
+    pending shell, which /view-data hydrates once the gallery is published; it never reads the whole library."""
+    from music_app.routes import web_asgi
+    from starlette.datastructures import QueryParams
+
+    def pending(**_kwargs):
+        raise web_asgi.GalleryProjectionPending("not ready")
+
+    def first_start(**_kwargs):
+        pytest.fail("Home read the first-start preview")
+
+    monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", lambda _config: SimpleNamespace(
+        build_root_startup_preview_payload=pending, build_first_start_preview_payload=first_start))
+    initial, patch, _ = web_asgi._build_postgres_root_startup_view(
+        config={}, query_args=QueryParams("surface=home"), library_state={},
+    )
+    assert initial["gallery_projection_pending"] is True
+    assert initial["artist_groups"] == []
+    assert patch is None
 
 
 def test_first_start_bootstrap_shows_the_first_artists_before_the_gallery_is_published(app, monkeypatch):

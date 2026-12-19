@@ -3562,7 +3562,8 @@ function getAlbumPlaybackContext(album) {
 }
 
 function buildQueueTracksForAlbum(album, startingTrackPath = '') {
-  const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
+  // Played in the order Album Details shows (shownAlbumTrackPlace).
+  const tracks = (Array.isArray(album?.tracks) ? album.tracks : []).map(shownAlbumTrackPlace);
   const grouped = groupAlbumTracks(tracks);
   const matchingGroup = grouped.groups.find((group) => (
     Array.isArray(group.tracks) && group.tracks.some((track) => String(

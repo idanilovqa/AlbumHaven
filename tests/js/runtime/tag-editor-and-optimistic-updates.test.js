@@ -675,6 +675,26 @@ test('Album Details lists tracks at the place the matched edition gives them, be
   assert.deepEqual(tracks.map((item) => item.track_number), [1, 2, 3, 12], 'the tags themselves are unchanged');
 });
 
+test('playing from Album Details follows the matched edition\'s order it shows', () => {
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    document: { documentElement: null },
+  });
+  const track = (title, number, shown = {}) => ({ path: `C:/Music/${number}.flac`, title, track_number: number,
+    disc_number: 1, duration_seconds: 180, ...shown });
+  const album = { key: 'album', name: 'Album', album_artist: 'Band', tracks: [track('Opening', 1),
+    track('Closing', 2, { display_track_number: 3 }), track('Middle', 3, { display_track_number: 2 }),
+    track('Extra Song', 12, { display_track_number: 8 })] };
+
+  const queue = context.buildQueueTracksForAlbum(album, 'C:/Music/1.flac');
+  assert.equal(JSON.stringify(queue.tracks.map((item) => item.title)),
+    JSON.stringify(['Opening', 'Middle', 'Closing', 'Extra Song']));
+});
+
 test('Album Details lists LOCAL EXTRAS once, after the album\'s own songs, whatever their disc and number', () => {
   let tableConfig = null;
   const context = loadHelper([], {

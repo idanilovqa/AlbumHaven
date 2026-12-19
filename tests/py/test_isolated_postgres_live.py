@@ -9617,6 +9617,13 @@ _SPLIT_POLAND, _SPLIT_SPAIN, _SPLIT_AVLEN = (
     "0383dadf-2a4e-4d10-a46a-e9e041da8eb3")
 
 
+def _drain(fixture):
+    """The keyed journal drain the writers queue: it publishes the marked albums' split labels (0424)."""
+    from music_app.services.gallery_projection_postgres import drain_journaled_relations
+
+    drain_journaled_relations(fixture.config, connect=isolatedPostgres._connect)
+
+
 def _seed_same_name_split(fixture):
     """"Owner" (per_album): Hunt proven Polish, Sol proven Spanish, Open undecided.
     "Avlen" (matched, one identity): Amber Cry carries a certain identity and is never split."""
@@ -9643,6 +9650,7 @@ def _seed_same_name_split(fixture):
                 "insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, artist_mbid, state,"
                 " decision_source, evidence_summary) values (%s, %s, %s, %s, 'automatic', 'test')",
                 (albums[title]["library_id"], albums[title]["artist_id"], mbid, state))
+    _drain(fixture)
     return albums
 
 
@@ -9806,6 +9814,7 @@ def test_live_the_plain_row_holds_only_undecided_albums_and_is_gone_when_every_a
         connection.execute(
             "insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, matcher_version)"
             " values (%s, %s, %s, 5)", (albums["Open"]["library_id"], albums["Open"]["album_key"], _SPLIT_POLAND))
+    _drain(fixture)
     sidebar = {item["artist"]: item["count"] for item in repository.build_root_sidebar_payload()["artists_sidebar"]}
     assert "Owner" not in sidebar
     assert (sidebar.get("Owner (Poland)"), sidebar.get("Owner (Spain)")) == (2, 1)

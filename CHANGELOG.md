@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.166 - 2026-12-19
+
+- Tests only, no change to the app: after a clean stop, a leftover process that refuses its kill (Windows refuses to terminate a process that is already exiting) no longer fails the run by itself. The runner logs its image and its parent's, waits for it within the existing 15 s bound, and fails only if that same process is still running.
+
 ## 0.12.165 - 2026-12-19
 
 - Tests only, no change to the app: the automatic cover deadline test builds the shared SSL context before it starts its 3 s budget, so the budget measures the request and not the process's first CA bundle load, which took over 3 s on a Windows runner and failed the test whenever it was the first in its worker to need the context.

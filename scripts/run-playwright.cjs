@@ -1728,10 +1728,23 @@ function survivingManagedIsolatedAppProcesses(child, exitedAtMs, options = {}) {
   const startTicks = ticks(child.albumHavenCreationIdentity);
   if (startTicks === null) return [];
   const exitTicks = creationTicksAt(exitedAtMs);
-  return readProcessTreeIdentitiesFn(child.pid).filter((identity) => {
+  const tree = readProcessTreeIdentitiesFn(child.pid);
+  const imageByPid = new Map(tree.map((identity) => [identity.pid, identity.processName]));
+  return tree.filter((identity) => {
     const created = ticks(identity.creationIdentity);
     return identity.depth > 0 && created !== null && created >= startTicks && created <= exitTicks;
-  });
+  }).map((identity) => ({ ...identity, parentProcessName: imageByPid.get(identity.parentPid) }));
+}
+
+// Which process refused its kill, and under what parent: image names only, never a command line or path.
+function refusedKillDetail(survivor) {
+  const image = (value) => (/^[\w.-]{1,64}$/.test(String(value || '')) ? String(value) : 'unknown');
+  return {
+    pid: survivor.pid,
+    image: image(survivor.processName),
+    parentPid: survivor.parentPid,
+    parentImage: image(survivor.parentProcessName),
+  };
 }
 
 async function stopManagedIsolatedApp(child, ports, options = {}) {
@@ -1744,6 +1757,7 @@ async function stopManagedIsolatedApp(child, ports, options = {}) {
     || waitForReclaimedProcessesExited;
   const waitForPortReleasedFn = options.waitForPortReleasedFn || waitForPortReleased;
   const timingWriteFn = options.timingWriteFn || ((line) => process.stdout.write(line));
+  const stopLogFn = options.stopLogFn || ((line) => process.stderr.write(line));
   const uniquePorts = [...new Set(Array.isArray(ports) ? ports : [])];
   let stop = 'aborted-startup';
   let exitedAt = null;
@@ -1757,13 +1771,30 @@ async function stopManagedIsolatedApp(child, ports, options = {}) {
     const survivors = survivingManagedIsolatedAppProcesses(child, exitedAt, options);
     if (survivors.length) {
       stop = 'clean-with-survivors';
+      // A refused kill is not a failure yet: the bounded wait below decides, by the survivor's own identity.
+      const refused = [];
       for (const survivor of survivors) {
-        stopProcessTreeFn(survivor.pid, { expectedCreationIdentity: survivor.creationIdentity });
+        try {
+          stopProcessTreeFn(survivor.pid, { expectedCreationIdentity: survivor.creationIdentity });
+        } catch (error) {
+          if (error?.code !== 'EPERM') throw error;
+          const detail = refusedKillDetail(survivor);
+          refused.push(detail);
+          stopLogFn(`[managed-app-stop-refused] ${JSON.stringify(detail)}\n`);
+        }
       }
-      await waitForReclaimedProcessesExitedFn(survivors, {
-        timeoutMs: RECLAIMED_PROCESS_EXIT_TIMEOUT_MS,
-        pollIntervalMs: 250,
-      });
+      try {
+        await waitForReclaimedProcessesExitedFn(survivors, {
+          timeoutMs: RECLAIMED_PROCESS_EXIT_TIMEOUT_MS,
+          pollIntervalMs: 250,
+        });
+      } catch (error) {
+        if (!refused.length) throw error;
+        const named = refused.map(({ pid, image, parentPid, parentImage }) => (
+          `pid=${pid} image=${image} parentPid=${parentPid} parentImage=${parentImage}`));
+        throw new Error(`A survivor refused its kill and was still running after ${RECLAIMED_PROCESS_EXIT_TIMEOUT_MS} ms: `
+          + `${named.join('; ')}. ${error.message}`);
+      }
     }
   } else {
     // Not stopped cleanly: the identity-checked forced stop of the whole tree.
@@ -3136,6 +3167,7 @@ function stopProcessTree(pid, options = {}) {
   }
 
   const fallbackErrors = [];
+  let refusedKills = 0;
   const orderedProcessTree = [...processTree].sort((left, right) => right.depth - left.depth);
   for (const processIdentity of orderedProcessTree) {
     let currentIdentity;
@@ -3153,6 +3185,7 @@ function stopProcessTree(pid, options = {}) {
     try {
       processKillFn(processIdentity.pid, 'SIGKILL');
     } catch (fallbackError) {
+      if (fallbackError?.code === 'EPERM') refusedKills += 1;
       if (fallbackError?.code !== 'ESRCH') {
         fallbackErrors.push(
           `pid=${processIdentity.pid} kill error=${String(fallbackError?.stack || fallbackError)}`,
@@ -3162,7 +3195,7 @@ function stopProcessTree(pid, options = {}) {
   }
 
   if (fallbackErrors.length > 0) {
-    throw new Error(
+    const error = new Error(
       `Failed to stop process tree ${String(pid)}. `
       + `taskkill status=${String(result.status)}; `
       + `stdout=${JSON.stringify(String(result.stdout || ''))}; `
@@ -3170,6 +3203,9 @@ function stopProcessTree(pid, options = {}) {
       + `error=${result.error ? String(result.error.stack || result.error) : 'none'}; `
       + `fallback errors=${fallbackErrors.join('; ')}`,
     );
+    // Windows refuses to terminate a process that is already exiting (ERROR_ACCESS_DENIED, EPERM in Node).
+    if (refusedKills === fallbackErrors.length) error.code = 'EPERM';
+    throw error;
   }
 }
 

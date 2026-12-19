@@ -2,6 +2,7 @@
 // a stable release, allocates the channel's next version code, carries the unsigned APK to the
 // signing job encrypted to the signing environment's key, and turns the signed APK into an Update
 // Manifest v1 plus an APK encrypted to the deployment synchronizer's key.
+const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -93,6 +94,30 @@ const OUTSIDE_STABLE_APK = /^apps\/android-shell\/(?:(?:app|playback-engine)\/sr
 /** The changed paths that are stable APK sources; none means the current stable APK is still current. */
 function stableApkSources(changedPaths) {
   return changedPaths.filter((name) => name.startsWith(ANDROID_PROJECT) && !OUTSIDE_STABLE_APK.test(name));
+}
+
+function gitIn(cwd, args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+/** The commit `ref` names in the clone at `cwd`; throws when the clone does not have it. */
+function commitOf(ref, { cwd = process.cwd() } = {}) {
+  try {
+    return gitIn(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).trim();
+  } catch {
+    return fail(`Cannot compare for the stable APK: ${ref} is not a commit in this clone`);
+  }
+}
+
+/**
+ * Every path changed on `head` since its merge base with `base`, read from the clone: unlike
+ * GitHub's compare API, which lists files on its first page only and at most 300 of them, it has
+ * no cap. A rename names both paths. Throws when either commit is missing.
+ */
+function changedPaths(base, head, { cwd = process.cwd() } = {}) {
+  const from = commitOf(base, { cwd });
+  const to = commitOf(head, { cwd });
+  return gitIn(cwd, ['diff', '--no-renames', '--name-only', '-z', `${from}...${to}`]).split('\0').filter(Boolean);
 }
 
 /** The channel promotion tag with the highest version code, or null when the channel has none. */
@@ -514,7 +539,9 @@ module.exports = {
   MANIFEST_KEYS,
   apkName,
   checkStableRelease,
+  changedPaths,
   ciGateFor,
+  commitOf,
   cli,
   decryptForRecipient,
   encryptForRecipient,

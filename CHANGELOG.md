@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.182 - 2026-12-19
+
+- CI only, no change to the app: Android Auto Stable, which decides after each release whether it needs a new stable APK, failed on every release since v0.12.130. It asked GitHub's compare API which files changed since the last stable promotion, and that API lists files on its first page only: past 100 commits, a later page had no file list and the check stopped with a TypeError. It now checks out the full history and compares the stable tag's commit with the pull request's head using `git diff`, which has no page or 300-file limit and names both paths of a rename. When the clone lacks the stable tag or the head, the run fails with a message naming it, never skipping the promotion silently. None of the failed checks missed a stable APK: nothing that goes into the APK changed since `android/stable/27`.
+
 ## 0.12.177 - 2026-12-19
 
 - CI only, no change to the app: functional E2E (P9-CI-041, owner-approved) now runs as 40 shards, two side by side on each of 20 Windows runners instead of 9 shards on 9 runners. Each pair puts a long shard with a short one, so every runner's longer lane takes about 12 minutes. Each lane has its own process, temp root, fixture copies, ports and PostgreSQL server: lane 1 uses the runner's service, and lane 2 uses a base backup of it, taken before either lane provisions, that listens on localhost. Every setup step is bounded and nothing is retried. A lane whose setup fails fails its job, and every lane's log is printed in the job log. Blob and debug artifacts are still named by shard. The Cloud Verification Gate also checks that the run's functional matrix contained all 20 jobs. No case, budget, timeout or assertion changed. AGENTS.md now gives the account's GitHub Pro limit of 40 concurrent hosted jobs.

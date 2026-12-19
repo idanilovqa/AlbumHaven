@@ -8749,12 +8749,13 @@ function renderSidebar() {
   el.albumHavenSidebarArtistsSource = sidebarArtists;
   el.albumHavenSidebarArtistList = artistList;
   // Rows the window does not hold yet are read by rank; their spacers keep the scroll in place meanwhile. A
-  // selection to reveal outside the window reads the window around it.
+  // selection to reveal outside the window reads the window around it. A tree short enough to render whole
+  // (its range is every rank) still reads the rows past the page's first window once.
   const revealArtist = String(state.ui.pendingSidebarRevealArtist || '').trim();
   if (typeof loadSidebarArtistWindow === 'function' && artistList.windowed) {
     if (revealArtist && artistList.findIndex(item => item?.artist === revealArtist) < 0) {
       loadSidebarArtistWindow(0, 0, { artist: revealArtist }).catch(() => {});
-    } else if (virtualWindow.virtualized && !artistList.holds(virtualWindow.start, virtualWindow.end)) {
+    } else if (!artistList.holds(virtualWindow.start, virtualWindow.end)) {
       loadSidebarArtistWindow(virtualWindow.start, virtualWindow.end).catch(() => {});
     }
   }

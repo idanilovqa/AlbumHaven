@@ -272,6 +272,73 @@ test('sidebar scrolling advances the mounted window without changing scroll posi
   assert.equal(signatureCalls, signatureCount, 'retained windows must not recompute the full structure signature');
 });
 
+test('a root tree short enough to render whole reads the rows past the page window once (FTC-OPS-016)', () => {
+  const coreSource = fs.readFileSync(
+    path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'core-state-and-helpers.js'),
+    'utf8',
+  );
+  const renderWith = (artistCount, held) => {
+    class FakeElement {
+      constructor() {
+        this.dataset = {};
+        this.scrollTop = 0;
+        this.scrollHeight = 4659;
+        this.clientHeight = 766;
+      }
+      addEventListener() {}
+      getBoundingClientRect() { return { top: 0, bottom: 766, width: 240, height: 766 }; }
+      querySelector() { return null; }
+    }
+    const sidebarList = new FakeElement();
+    sidebarList.closest = () => null;
+    const reads = [];
+    const context = {
+      appBootstrap: { getInitialView: () => ({}) },
+      document: {
+        getElementById: id => {
+          if (id === 'sidebar-list') return sidebarList;
+          return id === 'navigation-tree-item-template' ? { textContent: template } : null;
+        },
+        querySelector: () => null,
+        activeElement: null,
+      },
+      window: { location: { href: 'http://localhost:5000/', origin: 'http://localhost:5000' } },
+      HTMLElement: FakeElement,
+      URL,
+      URLSearchParams,
+      Intl,
+      Map,
+      Set,
+      console,
+    };
+    vm.createContext(context);
+    sources.forEach(source => vm.runInContext(source, context));
+    vm.runInContext(`${coreSource}\n;globalThis.__state = state; globalThis.__renderSidebar = renderSidebar;`, context);
+    context.resolveViewSurface = () => 'albums';
+    context.scheduleBrowserAnimationFrame = callback => { callback(); return 1; };
+    context.loadSidebarArtistWindow = (from, to, options) => {
+      reads.push({ from, to, ...(options || {}) });
+      return Promise.resolve();
+    };
+    context.__state.view = {
+      surface: { active: 'albums' },
+      artist_count: artistCount,
+      artists_sidebar: held,
+      artists_sidebar_start: 0,
+      show_all_artists_sidebar_link: true,
+    };
+    context.__renderSidebar();
+    return { reads, mounted: sidebarList.innerHTML.match(/data-sidebar-artist=/g)?.length || 0 };
+  };
+
+  // The page carries the tree's first 100 artists: one more is read by rank, never the whole tree.
+  const partial = renderWith(101, artists(101).slice(0, 100));
+  assert.equal(partial.mounted, 100);
+  assert.deepEqual(partial.reads, [{ from: 0, to: 101 }]);
+  // A tree the page holds whole reads nothing.
+  assert.deepEqual(renderWith(100, artists(100)).reads, []);
+});
+
 test('window replacement restores keyboard focus to the same artist link', () => {
   const coreSource = fs.readFileSync(
     path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'core-state-and-helpers.js'),

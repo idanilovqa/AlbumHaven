@@ -157,10 +157,10 @@ def test_an_album_of_a_matched_artist_is_found_under_its_ensembles_credit(monkey
     assert "artist_differs" not in album["signals"]
 
 
-def test_the_credit_search_runs_for_three_unresolved_albums_of_an_artist_at_most(monkeypatch):
-    albums = _resolve_matched(["Ada North Quartet"], monkeypatch, albums=5)
+def test_the_credit_search_runs_for_six_unresolved_albums_of_an_artist_at_most(monkeypatch):
+    albums = _resolve_matched(["Ada North Quartet"], monkeypatch, albums=8)
 
-    assert [album["state"] for album in albums] == ["release"] * 3 + ["unresolved"] * 2
+    assert [album["state"] for album in albums] == ["release"] * 6 + ["unresolved"] * 2
 
 
 def test_another_artists_release_never_decides_an_album_of_a_matched_artist(monkeypatch):

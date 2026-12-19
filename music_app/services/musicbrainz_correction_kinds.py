@@ -399,6 +399,21 @@ def _part_to_bare_number(current: object, proposed: object) -> bool:
     return named is not None and named == _part(_BARE_PART, proposed)
 
 
+def _names_every_track_artist(album: Mapping[str, object]) -> bool:
+    """Whether a split album's artist ("Ada North / Ben South") names exactly the artists the release credits on
+    its tracks, more than its own credit names: it stays, and each track takes its own artist (matcher 12). A
+    release crediting them all ("Ada North; Ben South") is still proposed in its own form."""
+    participants = collaboration_participants(album.get("artist_name"))
+    credits = [track.get("artist_credit") or [] for medium in album.get("media") or ()
+               for track in medium.get("tracks") or ()]
+    released = [{"name": name} for name in collaboration_participants(album.get("release_credit"))]
+    if len(participants) < 2 or not credits or all(_credit_names(name, released) for name in participants):
+        return False
+    credited = [{"name": part.get("name")} for credit in credits for part in credit if isinstance(part, Mapping)]
+    return all(_credit_names(name, credited) for name in participants) and all(
+        any(name_keys(part.get("name")) & name_keys(name) for name in participants) for part in credited)
+
+
 def _credit_names(names: str, credit: object) -> bool:
     """Whether a track credit names every artist of a title's "feat. …" (alias-aware keys)."""
     keys = set().union(*(name_keys(part.get(key)) for part in credit or () if isinstance(part, Mapping)
@@ -547,7 +562,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
 
     add("album", 0, 0, album.get("title"), album.get("release_title"))
     # "Various Artists" is proposed like any album artist; tracks keep their own.
-    if not _credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or []):
+    if not (_credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or [])
+            or _names_every_track_artist(album)):
         add("album_artist", 0, 0, album.get("artist_name"), album.get("release_credit"))
     quality = (album.get("pairing") or {}).get("match_quality")
     # Copies of one song at one position are one track: the same change twice can't be decided

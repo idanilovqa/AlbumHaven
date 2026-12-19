@@ -31,6 +31,7 @@ from collections.abc import Iterable, Mapping
 
 from music_app.services.musicbrainz_evidence import (
     _compact,
+    _contained_with_its_length,
     _starts_remote_title,
     _track_title_forms,
     _within_typo_distance,
@@ -124,6 +125,22 @@ def same_tracklist(local_tracks: list[dict[str, object]], remote_tracks: list[di
     return bool(local_tracks) and len(local_tracks) == len(remote_tracks) and all(
         same_track_title(local.get("title"), remote.get("title")) and _fits(local, remote)
         for local, remote in zip(local_tracks, remote_tracks))
+
+
+# Another artist's release is the album's on the same recordings from this many songs (matcher 12).
+_SAME_RECORDINGS_SONGS = 5
+
+
+def same_recordings(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
+    """The same recordings, in order, written another way (matcher 12): from five songs, every title agrees
+    in place, a title inside the other with its length counting, but for at most one whose length agrees
+    within 3 s, and the lengths agree in place as "durations" has it (within 3 s or 3 %)."""
+    if len(local_tracks) < _SAME_RECORDINGS_SONGS or not lengths_agree_in_place(local_tracks, remote_tracks):
+        return False
+    renamed = [(local, remote) for local, remote in zip(local_tracks, remote_tracks)
+               if not (same_track_title(local.get("title"), remote.get("title"))
+                       or _contained_with_its_length(local, remote))]
+    return len(renamed) <= 1 and all(_fits(local, remote) for local, remote in renamed)
 
 
 def _in_order(targets: list[int]) -> int:

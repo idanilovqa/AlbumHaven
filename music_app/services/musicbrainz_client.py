@@ -446,6 +446,21 @@ class MusicBrainzClient:
             return {"classification": "invalid_response", "artist": None, "transport": transport}
         return {"classification": "matched", "artist": artist, "transport": transport}
 
+    def band_relations(self, mbid: object) -> JsonDict:
+        """The artists an artist's "member of band" relationships name, either way: the bands a person plays in
+        and a band's members (matcher 12: a release credited to one of them is the same act's)."""
+        normalized = _valid_mbid(mbid)
+        if not normalized:
+            return {"classification": "invalid_request", "artist_mbids": []}
+        query = urllib.parse.urlencode({"fmt": "json", "inc": "artist-rels"})
+        payload, transport = self.get_json(f"{self.base_url}/artist/{normalized}?{query}", self.user_agent)
+        if not isinstance(payload, dict):
+            return {"classification": _transport_classification(transport), "artist_mbids": [], "transport": transport}
+        mbids = [str(relation["artist"]["id"]).lower() for relation in payload.get("relations") or []
+                 if isinstance(relation, dict) and relation.get("type") == "member of band"
+                 and isinstance(relation.get("artist"), dict) and relation["artist"].get("id")]
+        return {"classification": "complete", "artist_mbids": list(dict.fromkeys(mbids))}
+
     def browse_release_group_titles(
         self,
         mbid: object,

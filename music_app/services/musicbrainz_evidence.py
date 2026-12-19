@@ -208,7 +208,14 @@ def title_keys(title: object, artist_names: tuple[str, ...] = ()) -> set[str]:
             # Spacing-free keys agree only exactly, never as a near spelling.
             keys |= found | {_SPACELESS + _compact(key) for key in found}
     keys.discard("")
+    if not keys:
+        # A title of symbols alone ("+ −") agrees by its symbols, every dash or minus one (matcher 12).
+        symbols = _DASHES.sub("-", "".join(raw.split()))
+        keys = {_SPACELESS + symbols} if symbols else set()
     return keys
+
+
+_DASHES = re.compile(r"[\u2010-\u2015\u2212\ufe63\uff0d]")
 
 
 _AKA = re.compile(r"^\s*(?:aka|a\.k\.a\.?|also known as)\s*[:\-]?\s*", re.IGNORECASE)
@@ -272,16 +279,19 @@ def _within_typo_distance(a: str, b: str) -> bool:
 _GENERIC_TITLE_WORDS = frozenset(
     "album albums live best songs song music collection edition volume part hits greatest anthology "
     "sessions session demos demo remix remixes mixes version versions original soundtrack tracks".split())
+_EDITION_WORDS = frozenset("live acoustic unplugged demo demos remastered remaster deluxe edition version".split())
 _DENSE_SCRIPT = re.compile(r"[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u9fff\uac00-\ud7af]")
 
 
 def _contained(a: str, b: str) -> bool:
     """All words of one title of two or more words inside the other (one word in a
-    script written without spaces: "차연" in "차연 差延"), or most words shared with a
+    script written without spaces: "차연" in "차연 差延", or beside edition words alone), or most words shared with a
     distinctive one among them ("Keys to the Paradise" and "Keys to the Palace")."""
     small, large = sorted((set(a.split()), set(b.split())), key=len)
     dense_word = len(small) == 1 and len(next(iter(small))) >= 2 and _DENSE_SCRIPT.search(next(iter(small)))
-    if small < large and (len(small) >= 2 or dense_word):
+    # One word beside edition words alone ("Lantern" and "Live Lantern", matcher 12).
+    edition_only = small < large and large - small <= _EDITION_WORDS and len(next(iter(small), "")) >= 4
+    if small < large and (len(small) >= 2 or dense_word or edition_only):
         return True
     shared = small & large
     return len(shared) >= 2 and len(shared) / len(small | large) >= 0.5 and any(
@@ -428,7 +438,8 @@ def _unnumbered_agreement(local: set[str], local_title: object, remote: set[str]
 def title_agreement(local_title: object, remote_title: object, artist_names: tuple[str, ...] = ()) -> str | None:
     """"exact" when keys agree; "fuzzy" for a near spelling of a title of 8+ characters;
     "typo" within a bounded edit distance; "partial" when one title holds the other's
-    words or subtitle. Typo and partial titles count only with a matching tracklist."""
+    words or subtitle. Typo and partial titles count only with a matching tracklist; a title of symbols alone
+    agrees only exactly."""
     return _agreement(title_keys(local_title, artist_names), local_title,
                       title_keys(remote_title, artist_names), remote_title)
 
@@ -495,7 +506,7 @@ def _track_title_forms(title: object) -> set[str]:
                         if _scripts(inner) and _scripts(inner).isdisjoint(_scripts(_BRACKETS.sub(" ", text)))}
         for form in {text, _BRACKETS.sub(" ", text), _WAVE_BRACKETS.sub(" ", text), *translations}:
             folded = fold(form)
-            forms |= {folded, _EDITION_SUFFIX.sub("", folded), part_form(folded)}
+            forms |= {folded, _EDITION_SUFFIX.sub("", folded), part_form(folded), _title_numbers(folded)}
     # Spacing differs between tags and MusicBrainz ("Main Theme" / "MainTheme").
     forms |= {_SPACELESS + _compact(form) for form in forms}
     return forms - {"", _SPACELESS}
@@ -518,6 +529,15 @@ def part_form(folded: str) -> str:
         number = match.group(1) or match.group(2)
         return "part " + _ROMAN.get(number, number.lstrip("0"))
     return _PART_MARKER.sub(marker, folded)
+
+
+def _title_numbers(folded: str) -> str:
+    """A folded track title with its numbers as digits (matcher 12): number words, roman numerals of two
+    letters or more, and one roman letter as the last word ("Aorta - Tak I" is "aorta tak 1")."""
+    words = _numbers_as_digits(folded).split()
+    last = len(words) - 1
+    return " ".join(_ROMAN[word] if word in _ROMAN and (len(word) > 1 or 0 < index == last) else word
+                    for index, word in enumerate(words))
 
 
 # Words that name a version of a song rather than another song.
@@ -565,11 +585,15 @@ _WORK_SEPARATOR = re.compile(r"\s*:\s|\s+[-–—]\s+")
 
 def work_titles(titles) -> frozenset[str]:
     """Folded work titles a list of track titles names first: one before a colon or dash that
-    two or more titles share, and the words every title of three or more starts with
-    ("Polygon Part I" … "XII")."""
+    two or more titles share, the words every title of three or more starts with
+    ("Polygon Part I" … "XII"), and a suite's head before its numbered movements that two or more titles
+    share ("Harbour Empire I. Random Tide", "Part 2: A Sign", matcher 12)."""
     titles = [str(title or "") for title in titles]
     heads = [fold(_WORK_SEPARATOR.split(title, maxsplit=1)[0]) for title in titles if _WORK_SEPARATOR.search(title)]
     works = {head for head in heads if head and heads.count(head) > 1}
+    suites = [fold(found.group("head")) or "part" for title in titles
+              for found in [_NUMBERED_MOVEMENT.match(title)] if found and (found.group("head").strip() or found.group("part"))]
+    works |= {head for head in suites if suites.count(head) > 1}
     folded = [fold(title).split() for title in titles]
     if len(folded) >= 3 and all(folded):
         common = []
@@ -583,11 +607,19 @@ def work_titles(titles) -> frozenset[str]:
     return frozenset(works)
 
 
+# A suite's movement after its head: "Harbour Empire II. The Crossing", "Part 2: A Sign" (``part`` with no head).
+_NUMBERED_MOVEMENT = re.compile(
+    r"^(?P<head>.*?)\s*\b(?P<part>part\s+|pt\.?\s*)?(?:\d{1,2}|[ivxIVX]{1,5})\s*[.:]\s*\S", re.IGNORECASE)
+# The movement number a work's title leaves in front: "ii the crossing".
+_LEADING_NUMBER = re.compile(r"^(?:\d{1,2}|[ivx]{1,5}) (?=\S)")
+
+
 def without_work(title: object, works: frozenset[str]) -> str:
-    """The folded title after one of ``works`` it starts with, else ""."""
+    """The folded title after one of ``works`` it starts with and the movement number after it, else ""."""
     folded = fold(title)
-    return next((folded[len(work) + 1:] for work in sorted(works, key=len, reverse=True)
+    rest = next((folded[len(work) + 1:] for work in sorted(works, key=len, reverse=True)
                  if folded.startswith(work + " ")), "")
+    return _LEADING_NUMBER.sub("", rest)
 
 
 def _starts_remote_title(title: object, remote_compacts: set[str]) -> bool:
@@ -737,7 +769,9 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
         # The whole disc in one image file: its songs have no files to compare, so the
         # tracklist neither agrees nor differs; the title and the year decide.
         return signals
-    if local_tracks and remote_count and abs(len(local_tracks) - remote_count) <= 1:
+    # A file of no length beside songs that have one is a broken file, no song (matcher 12).
+    sounding = [track for track in local_tracks if float(track.get("duration_seconds") or 0)] or local_tracks
+    if local_tracks and remote_count and abs(len(sounding) - remote_count) <= 1:
         signals.add("track_count")
     if local_tracks and remote_tracks:
         works = work_titles(track.get("title") for track in remote_tracks) | work_titles(
@@ -752,7 +786,8 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
         shared = [forms for forms, track in zip(local_forms, local_tracks) if forms and (
             forms & remote_by_title.keys() or _starts_remote_title(track.get("title"), remote_compacts)
             or any(greeklish_same(track.get("title"), title) for title in greek)
-            or any(_misspelt_with_its_length(track, remote) for remote in remote_tracks)
+            or any(_misspelt_with_its_length(track, remote) or _contained_with_its_length(track, remote)
+                   for remote in remote_tracks)
             or any(medley_agrees(track.get("title"), remote.get("title"), _track_title_forms)
                    for remote in remote_tracks if _MEDLEY_PARTS.search(str(remote.get("title") or ""))))]
         shorter = min(len(local_titles), len(remote_tracks))
@@ -768,9 +803,11 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
         elif all(local_lengths):
             if len(local_lengths) == len(remote_lengths):
                 # Equal counts compare track by track: a matching total never hides a
-                # 7:40 track against a 3:00 one. Nearly all within 3 s, none past 15 s.
+                # 7:40 track against a 3:00 one. Nearly all within 3 s, none past 15 s but
+                # a bonus track, often recorded elsewhere (matcher 12).
                 gaps = [abs(a - b) for a, b in zip(local_lengths, remote_lengths)]
-                if sum(gap <= 3 for gap in gaps) >= 0.8 * len(gaps) and max(gaps) <= 15:
+                kept = [gap for gap, track in zip(gaps, local_tracks) if not _BONUS.search(str(track.get("title") or ""))]
+                if sum(gap <= 3 for gap in gaps) >= 0.8 * len(gaps) and max(kept or [0]) <= 15:
                     signals.add("durations")
                 elif len(shared) == len(local_tracks) and consistent_offset(
                         [a - b for a, b in zip(local_lengths, remote_lengths)]) is not None:
@@ -855,6 +892,7 @@ _MOST_OF_AN_EDITION = 0.8
 # An edition with extra local tracks holds at least this share of the album's tracks (its places, when
 # files share them).
 _EDITION_SHARE_OF_EXTRAS = 0.5
+_BONUS = re.compile(r"\bbonus\b", re.IGNORECASE)
 # An edition beside bonus files that is this share of the album's files confirms its artist.
 _MOST_OF_AN_ALBUM = 0.8
 # A renamed track's length is its edition track's, within this many seconds, beside at least this many
@@ -1023,10 +1061,30 @@ def _incomplete(local_tracks: list[dict[str, object]], remote_tracks: list[dict[
 
 def _misspelt_with_its_length(local: dict[str, object], remote: dict[str, object]) -> bool:
     """A title a letter or two off (a tag or a MusicBrainz title that lost its accented letters)
-    with the same length, within 3 s."""
+    with the same length, within 3 s. A title of four letters may be one letter off after its first
+    ("Grey" and "Gray", matcher 12): the typo rule alone starts at five letters, since a short word a letter
+    off is often another word; the length is what tells a slip."""
     seconds, length = float(local.get("duration_seconds") or 0), float(remote.get("length") or 0) / 1000
-    return bool(seconds and length) and abs(seconds - length) <= 3 and _within_typo_distance(
-        _compact(fold(local.get("title"))), _compact(fold(remote.get("title"))))
+    if not (seconds and length) or abs(seconds - length) > 3:
+        return False
+    a, b = _compact(fold(local.get("title"))), _compact(fold(remote.get("title")))
+    return _within_typo_distance(a, b) or len(a) == len(b) == _SHORT_SLIP_LETTERS and a[0] == b[0] and sum(
+        x != y for x, y in zip(a, b)) == 1
+
+
+_SHORT_SLIP_LETTERS = 4
+# A title inside the other names its song from this many letters.
+_CONTAINED_TITLE_LETTERS = 4
+
+
+def _contained_with_its_length(local: dict[str, object], remote: dict[str, object]) -> bool:
+    """Every word of one title inside the other ("Second Battle - Intro" and "Second Battle", "[Bonus] Tribute -
+    My Sweet Lantern (Ada North)" and "My Sweet Lantern") with the same length, within 3 s (matcher 12)."""
+    seconds, length = float(local.get("duration_seconds") or 0), float(remote.get("length") or 0) / 1000
+    if not (seconds and length) or abs(seconds - length) > 3:
+        return False
+    shorter, longer = sorted((fold(local.get("title")).split(), fold(remote.get("title")).split()), key=len)
+    return len("".join(shorter)) >= _CONTAINED_TITLE_LETTERS and set(shorter) <= set(longer)
 
 
 # A medley's parts: "Main Title / Harbour Lights". One named by one of its songs has at most

@@ -20,8 +20,8 @@ ARTIST = "5d1f0c3a-7b2e-4c11-9a40-00000000a001"
 GROUP = "5d1f0c3a-7b2e-4c11-9a40-00000000b001"
 RELEASE = "5d1f0c3a-7b2e-4c11-9a40-00000000c001"
 OTHER = "5d1f0c3a-7b2e-4c11-9a40-00000000c002"
-WORDS = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"]
-REMOTE_TITLES = [f"Part {word}" for word in WORDS]
+# Other names entirely: "Part One" would be "Lantern Vale, Part 1" by its number (matcher 12).
+REMOTE_TITLES = ["North Gate", "Ash Field", "Copper Hill", "Dune Light", "Glass Bay", "Ivy Court", "Moss Bank", "Salt Pier"]
 LOCAL_TITLES = [f"Lantern Vale, Part {number}" for number in range(1, 9)]
 SECONDS = [301, 254, 412, 198, 367, 280, 333, 449]
 

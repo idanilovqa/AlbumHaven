@@ -112,22 +112,10 @@ def live_app(fixture, root: Path, monkeypatch):
 
 @contextmanager
 def counting_library_sql(monkeypatch, counts: OperationCounts):
-    """`counting_postgres`, also naming the statements that read table rows (see `print_scan_breakdown`)."""
-    from tests.py import bounded_interactions
+    """`counting_postgres`; each reading statement's rows land in `scanned_by_statement` (see `print_scan_breakdown`)."""
     from tests.py.live_route_scans import counting_postgres
 
-    count = bounded_interactions._count_scanned_rows
-    by_statement = vars(counts).setdefault("scanned_by_statement", {})
-
-    def named(connection, measured, query, params):
-        before = measured.scanned_rows
-        count(connection, measured, query, params)
-        if measured.scanned_rows > before:
-            statement = " ".join(str(bounded_interactions._query_text(query)).split())[:240]
-            by_statement[statement] = by_statement.get(statement, 0) + measured.scanned_rows - before
-
-    with monkeypatch.context() as patch, counting_postgres(monkeypatch, counts):
-        patch.setattr(bounded_interactions, "_count_scanned_rows", named)
+    with counting_postgres(monkeypatch, counts):
         yield counts
 
 
@@ -147,7 +135,6 @@ def measure_live_scans(interaction_id: str, run) -> None:
 
 def print_scan_breakdown(label: str, cardinality: int, counts: OperationCounts) -> None:
     """The statements that read table rows in one measured run, printed for a failing contract's report."""
-    by_statement = vars(counts).get("scanned_by_statement", {})
     print(f"{label} at {cardinality}: sql_statements={counts.sql_statements} scanned_rows={counts.scanned_rows}")
-    for statement, rows in sorted(by_statement.items(), key=lambda item: -item[1]):
+    for rows, statement in sorted(getattr(counts, "scanned_by_statement", ()), key=lambda read: -read[0]):
         print(f"  {rows:>8}  {statement}")

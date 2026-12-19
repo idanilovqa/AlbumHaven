@@ -212,6 +212,28 @@ def test_heartbeat_extends_the_lease_and_reports_a_lost_lease(store, prefix, con
         store.heartbeat(job, progress={"items": list(range(1000))})
 
 
+def test_cancel_kind_cancels_waiting_and_running_jobs_and_the_running_one_loses_its_lease(store, prefix, connect):
+    from music_app.worker.jobs import LeaseLost
+
+    kind, other = f"{prefix}.scan", f"{prefix}.other"
+    running_id = store.enqueue(kind, dedupe_key="incremental")
+    job = store.claim([kind], f"{prefix}-w")
+    waiting_id = store.enqueue(kind, dedupe_key="full")
+    kept_id = store.enqueue(kind, dedupe_key="roots")
+    untouched_id = store.enqueue(other)
+
+    assert store.cancel_kind(kind, keep_waiting=("roots",)) == 2
+    assert _row(connect, kept_id)["state"] == "queued", "a waiting job with a kept key still runs"
+    assert {_row(connect, job_id)["state"] for job_id in (running_id, waiting_id)} == {"cancelled"}
+    assert _row(connect, untouched_id)["state"] == "queued", "another kind is not touched"
+    assert _row(connect, running_id)["expires_at"] is not None, "cancelled rows are pruned like finished ones"
+    with pytest.raises(LeaseLost):
+        store.heartbeat(job)
+    assert store.succeed(job) is False, "the stopped worker's finish changes nothing"
+    assert store.cancel_kind(kind, keep_waiting=("roots",)) == 0
+    assert store.cancel_kind(kind) == 1, "without kept keys every waiting job goes"
+
+
 def _runner(connect, prefix, registry, *, mode="worker", roles=("maintenance",), poll_seconds=5.0, listen=None, config=None):
     from music_app.worker.instances import WorkerInstances
     from music_app.worker.jobs import JobStore

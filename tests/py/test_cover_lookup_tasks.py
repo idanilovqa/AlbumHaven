@@ -1832,8 +1832,9 @@ def test_cancel_cover_lookup_task_payload_marks_running_task_cancel_requested(co
         message="Still searching...",
     )
 
-    payload = cancel_cover_lookup_task_payload(task_id)
+    outcome, payload = cancel_cover_lookup_task_payload(task_id)
 
+    assert outcome == "canceled"
     assert payload is not None
     assert payload["id"] == task_id
     assert payload["status"] == "running"
@@ -1853,11 +1854,84 @@ def test_cancel_running_cover_lookup_task_does_not_cancel_registered_future(conf
     task_service.register_cover_lookup_future(task_id, registered_future)
     update_cover_lookup_task(task_id, status="running")
 
-    payload = cancel_cover_lookup_task_payload(task_id)
+    outcome, payload = cancel_cover_lookup_task_payload(task_id)
 
+    assert outcome == "canceled"
     assert payload is not None
     assert payload["status"] == "running"
     assert registered_future.cancelled() is False
+
+
+def _running_task(config):
+    track_path = (config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    reset_cover_lookup_runtime_state()
+    task_id, cancel_event = create_cover_lookup_task(_album_payload(track_path), {str(track_path)})
+    update_cover_lookup_task(task_id, status="running", progress=62, progress_label="Checking Bandcamp...")
+    return task_id, cancel_event
+
+
+@pytest.mark.parametrize("ended", ["completed", "failed", "canceled"])
+def test_cancel_of_a_search_that_ended_changes_nothing_and_answers_finished(config, ended):
+    task_id, cancel_event = _running_task(config)
+    update_cover_lookup_task(task_id, status=ended, progress=100, progress_label=ended.title())
+    before = cover_lookup_result(task_id)
+
+    outcome, payload = cancel_cover_lookup_task_payload(task_id)
+
+    assert outcome == "finished"
+    assert payload["status"] == ended
+    assert cover_lookup_result(task_id) == before
+    assert cancel_event.is_set() is False
+
+
+def test_cancel_after_the_worker_claimed_its_completion_answers_finished(config):
+    task_id, cancel_event = _running_task(config)
+    assert task_service.claim_cover_lookup_completion(task_id, cancel_event) is True
+
+    outcome, payload = cancel_cover_lookup_task_payload(task_id)
+
+    # The worker is writing its result: the cancel neither stops it nor marks it "Canceling...".
+    assert outcome == "finished"
+    assert payload["status"] == "running"
+    assert payload["cancel_requested"] is False
+    assert payload["progress_label"] == "Checking Bandcamp..."
+    assert cancel_event.is_set() is False
+
+
+def test_a_cancel_before_the_worker_claims_its_completion_ends_the_search_canceled(config):
+    task_id, cancel_event = _running_task(config)
+    outcome, _payload = cancel_cover_lookup_task_payload(task_id)
+    assert outcome == "canceled"
+
+    # The worker's last step finds the cancel and ends the search canceled, never "completed".
+    assert task_service.claim_cover_lookup_completion(task_id, cancel_event) is False
+    finalize_cover_lookup_task_canceled(task_id)
+    update_cover_lookup_task(task_id, status="completed", progress_label="Completed")
+
+    assert cover_lookup_result(task_id)["status"] == "canceled"
+
+
+def test_a_reused_task_starts_without_its_previous_runs_completion_claim(config):
+    track_path = (config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    reset_cover_lookup_runtime_state()
+    task_id, first_event = create_cover_lookup_task(_album_payload(track_path), {str(track_path)})
+    update_cover_lookup_task(task_id, status="running")
+    assert task_service.claim_cover_lookup_completion(task_id, first_event) is True
+    update_cover_lookup_task(task_id, status="completed")
+    reused_id, second_event = create_cover_lookup_task(
+        _album_payload(track_path), {str(track_path)}, preferred_task_id=task_id,
+    )
+    assert reused_id == task_id and second_event is not first_event
+    update_cover_lookup_task(task_id, status="running")
+
+    outcome, _payload = cancel_cover_lookup_task_payload(task_id)
+
+    assert outcome == "canceled"
+    assert second_event.is_set() is True
 
 
 def test_canceled_task_rejects_late_provider_completion(config):

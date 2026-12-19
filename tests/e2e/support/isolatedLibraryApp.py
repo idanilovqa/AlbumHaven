@@ -31,7 +31,20 @@ def _prepare_timing(step: str) -> None:
     elapsed_ms = round((time.perf_counter() - _PROCESS_STARTED) * 1000)
     print(f"[isolated-app-prepare] {json.dumps({'step': step, 'ms': elapsed_ms})}", file=sys.stderr, flush=True)
 
+
+# Each step of a clean stop is timed from the runner's shutdown request (P9-CI-038).
+_shutdown_requested_at: float | None = None
+
+
+def _shutdown_timing(step: str) -> None:
+    """Report on stderr how long after the shutdown request this process reached a step of its stop."""
+    if _shutdown_requested_at is None:
+        return
+    elapsed_ms = round((time.perf_counter() - _shutdown_requested_at) * 1000)
+    print(f"[isolated-app-shutdown] {json.dumps({'step': step, 'ms': elapsed_ms})}", file=sys.stderr, flush=True)
+
 ROOT = Path(__file__).resolve().parents[3]
+PROVIDER_FIXTURE_POLL_SECONDS = 0.05
 FIXTURE_PATH = ROOT / "tests" / "e2e" / "fixtures" / "idleMemoryBudget.json"
 APPROVED_COVER_METADATA_PATH = ROOT / "tests" / "e2e" / "fixtures" / "approvedCoverFixtures.json"
 TRACK_DESCRIPTION = " ".join(
@@ -4651,6 +4664,8 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
         # Owner (round 13): holds the real Cover Look Up gallery answer, so a test can prove the lookup opens first.
         self.cover_lookup_gallery_gate = threading.Event()
         self.cover_lookup_gallery_gate.set()
+        self.cover_lookup_cancel_gate = threading.Event()
+        self.cover_lookup_cancel_gate.set()
         # Library-wide Loose Tracks answers still to come back as the store's "preparing" answer, so a test can
         # prove a page recovers once the real projection is ready.
         self.deferred_library_loose_tracks_answers = 0
@@ -4842,6 +4857,9 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
 
     def wait_for_cover_lookup_gallery(self) -> None:
         self.cover_lookup_gallery_gate.wait()
+
+    def wait_for_cover_lookup_cancel(self) -> None:
+        self.cover_lookup_cancel_gate.wait()
 
     def take_deferred_library_loose_tracks_answer(self) -> bool:
         with self.deferred_library_loose_tracks_lock:
@@ -5052,6 +5070,9 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
         if parsed.path.rstrip("/") == "/musicbrainz-fixture/control":
             self._serve_musicbrainz_control()
             return
+        if parsed.path.rstrip("/") == "/app-fixture/control":
+            self._serve_app_control()
+            return
         if parsed.path.rstrip("/") != "/lastfm":
             self.send_error(404)
             return
@@ -5188,6 +5209,10 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
             self.server.cover_lookup_gallery_gate.clear()
         elif action == "release-cover-lookup-gallery":
             self.server.cover_lookup_gallery_gate.set()
+        elif action == "hold-cover-lookup-cancel":
+            self.server.cover_lookup_cancel_gate.clear()
+        elif action == "release-cover-lookup-cancel":
+            self.server.cover_lookup_cancel_gate.set()
         elif action == "defer-next-library-loose-tracks":
             self.server.set_deferred_library_loose_tracks_answers(1)
         elif action == "reset-library-loose-tracks-deferral":
@@ -5253,6 +5278,24 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
             return
         self.server.release_musicbrainz_hydration()
         self._send_json(self.server.snapshot_musicbrainz_hydration(), include_body=True)
+
+    def _serve_app_control(self) -> None:
+        """The runner's clean stop (run-playwright.cjs stopManagedIsolatedApp): SIGTERM to this process, which
+        uvicorn answers with a graceful shutdown (and install_shutdown_handlers before it serves), so main's
+        cleanup runs instead of being cut off by a forced kill."""
+        try:
+            content_length = int(self.headers.get("Content-Length") or 0)
+            payload = json.loads(self.rfile.read(content_length).decode("utf-8"))
+        except (ValueError, json.JSONDecodeError):
+            self.send_error(400)
+            return
+        if not isinstance(payload, dict) or payload.get("action") != "shutdown":
+            self.send_error(400)
+            return
+        global _shutdown_requested_at
+        _shutdown_requested_at = time.perf_counter()
+        self._send_json({"shutdown": "requested"}, include_body=True)
+        signal.raise_signal(signal.SIGTERM)
 
     def _serve_lastfm_request(self) -> None:
         try:
@@ -5973,6 +6016,8 @@ class ProviderFixtureService:
         )
         self._thread = threading.Thread(
             target=self._server.serve_forever,
+            # A short poll, so stop() does not wait up to the default half second for the loop to notice.
+            kwargs={"poll_interval": PROVIDER_FIXTURE_POLL_SECONDS},
             name="album-haven-e2e-provider-fixture",
             daemon=True,
         )
@@ -6029,6 +6074,19 @@ class ProviderFixtureService:
 
         api_wave_d_asgi_routes.read_cover_lookup_task = gated_read_task
 
+    def gate_cover_lookup_cancel(self) -> None:
+        # The real cancel still runs and answers; it only starts once the test releases it, so a test can let the
+        # search end while a Cancel the user already pressed is on its way.
+        from music_app.routes import api_wave_d_asgi_routes
+
+        cancel = api_wave_d_asgi_routes.cancel_cover_lookup_task_payload
+
+        def gated_cancel(*args, **kwargs):
+            self._server.wait_for_cover_lookup_cancel()
+            return cancel(*args, **kwargs)
+
+        api_wave_d_asgi_routes.cancel_cover_lookup_task_payload = gated_cancel
+
     def defer_library_loose_tracks_answers(self) -> None:
         # An armed answer is exactly the store's "preparing" answer (library_browse_postgres: not ready and no rows
         # stored yet); every other answer is the real read. Artist and availability reads are never deferred.
@@ -6059,6 +6117,7 @@ class ProviderFixtureService:
         self._server.pasted_cover_save_gate.set()
         self._server.problematic_complete_list_gate.set()
         self._server.cover_lookup_gallery_gate.set()
+        self._server.cover_lookup_cancel_gate.set()
         self._server.release_musicbrainz_hydration()
         self._server.shutdown()
         self._server.server_close()
@@ -6355,6 +6414,7 @@ def main() -> None:
         _prepare_timing("deploy-step")
         provider_service.gate_problematic_complete_list()
         provider_service.gate_cover_lookup_gallery()
+        provider_service.gate_cover_lookup_cancel()
         provider_service.defer_library_loose_tracks_answers()
         print(
             f"Album Haven production E2E app listening on http://127.0.0.1:{args.port} "
@@ -6369,6 +6429,7 @@ def main() -> None:
         original_failure = exc
         raise
     finally:
+        _shutdown_timing("server-stopped")
         if provider_service is not None:
             try:
                 provider_service.stop()
@@ -6376,6 +6437,7 @@ def main() -> None:
                 cleanup_failure = cleanup_exc
                 if original_failure is not None:
                     print(f"Provider fixture cleanup failed: {cleanup_exc}", file=sys.stderr)
+        _shutdown_timing("provider-stopped")
         if database_preparation_started and not preserve_on_shutdown:
             try:
                 reset_application_tables(setup_database_url)
@@ -6386,6 +6448,7 @@ def main() -> None:
                     print(f"Post-run isolated database cleanup failed: {cleanup_exc}", file=sys.stderr)
         if not preserve_on_shutdown:
             shutil.rmtree(temp_root, ignore_errors=True)
+        _shutdown_timing("data-cleaned")
         try:
             database_lock.release()
         except Exception as cleanup_exc:
@@ -6393,6 +6456,7 @@ def main() -> None:
                 cleanup_failure = cleanup_exc
             if original_failure is not None:
                 print(f"Isolated database lock cleanup failed: {cleanup_exc}", file=sys.stderr)
+        _shutdown_timing("lock-released")
         if original_failure is None and cleanup_failure is not None:
             raise cleanup_failure
 

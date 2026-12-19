@@ -17,6 +17,7 @@ from music_app.services.lastfm_retry import CHECK_JOB_KIND as LASTFM_CHECK_JOB_K
 from music_app.services.lastfm_retry import SUBMIT_JOB_KIND as LASTFM_SUBMIT_JOB_KIND
 from music_app.services.lastfm_retry import run_check_job as run_lastfm_check_job
 from music_app.services.lastfm_retry import run_submission_job as run_lastfm_submission_job
+from music_app.services.library_scan_job import SCAN_JOB_KIND, run_scan_job
 from music_app.services.problematic_index import MAINTENANCE_JOB_KIND, run_maintenance_job
 from music_app.worker.runner import HostedService, JobKind, Registry
 
@@ -62,3 +63,6 @@ def register(registry: Registry) -> None:
     registry.add_kind(JobKind(MAINTENANCE_JOB_KIND, "projections", run_maintenance_job))
     # The one-time folder file count walk (0362): it lists the library's folders, so it runs on the scan lane.
     registry.add_kind(JobKind(FOLDER_COUNT_JOB_KIND, "scan", run_folder_count_backfill_job))
+    # Slice 4: library scans; the worker's own library state holds the file cache. A scan whose worker died runs
+    # again when its lease expires (a scan is safe to repeat).
+    registry.add_kind(JobKind(SCAN_JOB_KIND, "scan", run_scan_job))

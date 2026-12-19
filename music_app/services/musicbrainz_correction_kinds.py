@@ -18,7 +18,7 @@ from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MB
 from music_app.services.musicbrainz_evidence import collaboration_participants, name_keys
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
-from music_app.services.tracklist_sections import local_disc_number, local_medium, untagged_disc
+from music_app.services.tracklist_sections import local_disc_number, local_medium, musicbrainz_disc_names, untagged_disc
 
 KINDS = (
     "case", "spacing", "case_spacing", "punctuation", "accents", "small_edit", "edition_suffix",
@@ -560,7 +560,10 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                          "kind": kind or classify(field, current, proposed), "kept": change in exceptions,
                          "source": source, "extra": extra})
 
-    add("album", 0, 0, album.get("title"), album.get("release_title"))
+    # An album that is one disc of a larger release is that disc's own title where it has one (matcher 12).
+    disc_title = next((disc["name"] for disc in musicbrainz_disc_names({"media": album.get("media")})
+                       if disc["position"] == int(album.get("disc_position") or 0)), None)
+    add("album", 0, 0, album.get("title"), disc_title or album.get("release_title"))
     # "Various Artists" is proposed like any album artist; tracks keep their own.
     if not (_credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or [])
             or _names_every_track_artist(album)):

@@ -74,3 +74,26 @@ def test_an_incomplete_copy_of_a_release_of_about_its_own_size_is_left_alone():
     _separate_releases([album], [evidence], results, "Harbour Lights", ARTIST, mirror, {}, searches=1)
     assert results[0]["release_mbid"] == "rel-box"
     assert mirror.searched == []
+
+
+def _box_media(fourth_title):
+    return [{"position": position, "format": "CD", "title": title, "tracks": []}
+            for position, title in enumerate(["Harbour Tales: The First Voyage", "Harbour Tales: Second Tide",
+                                              "Harbour Tales: Last Light", fourth_title], start=1)]
+
+
+def _album_title_row(disc_position, media):
+    from music_app.services.musicbrainz_correction_kinds import compare_album
+    rows = compare_album({"title": "Harbour Tales Treasures Collection CD4", "artist_name": "Ada North",
+                          "release_title": "Harbour Tales: Treasures Collection", "media": media,
+                          "disc_position": disc_position, "tracks": [], "pairing": None})["rows"]
+    return next(row["proposed_value"] for row in rows if row["field"] == "album")
+
+
+def test_an_album_that_is_one_disc_of_a_box_is_proposed_that_discs_own_title():
+    assert _album_title_row(4, _box_media("Harbour Tales: Remixed & Unreleased")) == "Harbour Tales: Remixed & Unreleased"
+
+
+def test_a_disc_with_no_title_of_its_own_proposes_the_release_title():
+    assert _album_title_row(4, _box_media("CD 4")) == "Harbour Tales: Treasures Collection"
+    assert _album_title_row(None, _box_media("Harbour Tales: Remixed & Unreleased")) == "Harbour Tales: Treasures Collection"

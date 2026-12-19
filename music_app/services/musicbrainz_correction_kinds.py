@@ -29,6 +29,8 @@ KINDS = (
 # A broken file's row proposes deleting its track; the stored value names that change.
 BROKEN_FILE_VALUE = "delete"
 
+# An artist credit the release joins or features beside the tagged one: applied, with Undo, on an exact match.
+EXACT_MATCH_AUTO_KINDS = frozenset({"track_artist_joined", "album_artist_joined"})
 # Spelling alone: all a credited album artist may give way to.
 _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit"})
 # Confident changes, applied with no approval: spelling, a leading "The" in an artist name and a
@@ -631,11 +633,13 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             proposal.get("current_value"), proposal.get("proposed_value"), kind, extra=bool(proposal.get("extra")))
     substantial = sum(1 for row in rows if row["field"] == "title" and row["kind"] == "track_title")
     review_whole = quality == "ambiguous" or (compared_titles > 0 and substantial / compared_titles > GUARD_SHARE)
+    # A joined or featured credit applies once every track pairs with the release (in its order or another).
+    automatic = AUTO_KINDS | (EXACT_MATCH_AUTO_KINDS if quality in ("order_exact", "reordered") else frozenset())
     for row in rows:
         kept = row.pop("kept")
         # An original year depends on the release group alone: no pairing or title guard holds it back.
         whole = review_whole and row["kind"] != "original_year"
-        row["mode"] = "auto" if row["kind"] in AUTO_KINDS and not whole and not kept else "review"
+        row["mode"] = "auto" if row["kind"] in automatic and not whole and not kept else "review"
     # Review whole names what waits: an album with nothing waiting is never listed as needing it.
     review_whole = review_whole and any(row["mode"] == "review" for row in rows)
     # A file the scan read no audio from (length 0) is broken on any pairing: its track is proposed for deletion,

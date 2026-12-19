@@ -173,11 +173,11 @@ def _classical(local_artist):
 
 
 @pytest.mark.parametrize("local_artist", ["Pia Example", "Pia Example; Tomáš Vzorník"])
-def test_a_composer_first_credit_is_proposed_as_musicbrainz_orders_it_and_waits_for_the_owner(local_artist):
+def test_a_composer_first_credit_is_proposed_as_musicbrainz_orders_it_and_applies_on_an_exact_match(local_artist):
     rows = compare_album(_classical(local_artist))["rows"]
     assert {(row["field"], row["proposed_value"], row["kind"], row["mode"]) for row in rows} == {
-        ("album_artist", "Tomáš Vzorník; Pia Example", "album_artist_joined", "review"),
-        ("artist", "Tomáš Vzorník; Pia Example", "track_artist_joined", "review"),
+        ("album_artist", "Tomáš Vzorník; Pia Example", "album_artist_joined", "auto"),
+        ("artist", "Tomáš Vzorník; Pia Example", "track_artist_joined", "auto"),
     }
 
 
@@ -313,7 +313,7 @@ def test_a_matcher_kind_names_a_confident_change():
 
 @pytest.mark.parametrize("field,current,proposed,own", [
     ("title", "The Window", "Only at First Light", "track_title"),
-    ("artist", "Sam Fixture", "Sam Fixture & Alex Example", "track_artist_joined"),
+    ("artist", "Sam Fixture", "Alex Example", "track_artist_renamed"),
     ("title", "Distant Harbour (Live)", "Distant Harbour", "edition_suffix"),
 ])
 def test_a_sent_kind_never_makes_a_big_change_automatic(field, current, proposed, own):
@@ -611,9 +611,9 @@ def test_a_release_crediting_the_artist_under_another_form_shows_it_without_a_ta
 
 
 @pytest.mark.parametrize("credit", ["Фикстура & Струнные Киева", "Fixture Band & The Fixture Strings"])
-def test_a_release_credit_that_adds_an_artist_is_only_ever_proposed_for_review(credit):
-    """The release stays linked, but a credit that adds an artist to the local one is
-    a suggested tag change; no rule applies it on its own."""
+def test_a_release_credit_that_adds_an_artist_applies_with_undo_on_an_exact_match(credit):
+    """A credit that adds an artist to the local one is the release's own credit: on an exact match it applies,
+    and Undo keeps the tag."""
     local = credit.split(" & ")[0]
     album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, artist_name=local, release_credit=credit,
                    release_credit_parts=[{"name": part, "artist_name": part} for part in credit.split(" & ")])
@@ -624,7 +624,7 @@ def test_a_release_credit_that_adds_an_artist_is_only_ever_proposed_for_review(c
     artist_rows = [row for row in _rows(album) if row[0] in ("album_artist", "artist")]
 
     assert [(field, proposed, mode) for field, _track, proposed, _kind, mode in artist_rows] == [
-        ("album_artist", credit, "review"), ("artist", credit, "review")]
+        ("album_artist", credit, "auto"), ("artist", credit, "auto")]
 
 
 @pytest.mark.parametrize("field,current,proposed,kind", [
@@ -1036,7 +1036,7 @@ def test_a_matchers_own_track_number_at_the_place_wins_over_the_gap_renumber():
 
 @pytest.mark.parametrize("release_credit,album_row", [
     # The album artist is the release's own credit: both names where it names them,
-    ("Robin Example & Casey Sample", ("album_artist", 0, "Robin Example & Casey Sample", "album_artist_joined", "review")),
+    ("Robin Example & Casey Sample", ("album_artist", 0, "Robin Example & Casey Sample", "album_artist_joined", "auto")),
     # and Various Artists only where the release itself says so.
     ("Various Artists", ("album_artist", 0, "Various Artists", "album_artist_renamed", "review")),
 ])
@@ -1093,3 +1093,24 @@ def test_a_cue_sheets_track_is_never_proposed_for_deletion():
     album = _with_lengths([180] * 7 + [0])
     album["tracks"][7]["cue"] = True
     assert not [row for row in compare_album(album)["rows"] if row["kind"] == "broken_file"]
+
+
+@pytest.mark.parametrize("pairing,mode", [
+    (ORDER_EXACT, "auto"),
+    ({"match_quality": "reordered", "pairing": {(1, 1): (1, 1)}}, "auto"),
+    (None, "review"),  # not paired yet: the album is compared again once it is
+])
+def test_a_joined_or_featured_credit_from_an_exactly_matched_release_applies_with_undo(pairing, mode):
+    album = _album(["Sail Out"], ["Sail Out"], pairing=pairing, artist_name="Sam Fixture",
+                   release_credit="Sam Fixture & Alex Example")
+    album["media"][0]["tracks"][0]["artist_credit"] = [{"name": "Sam Fixture", "join_phrase": " & "}, {"name": "Alex Example"}]
+    album["tracks"][0]["artist"] = "Sam Fixture"
+    assert {(row[0], row[3], row[4]) for row in _rows(album)} == {
+        ("album_artist", "album_artist_joined", mode), ("artist", "track_artist_joined", mode)}
+
+
+def test_a_joined_credit_of_an_album_sent_to_review_whole_waits():
+    songs = ["Sail Out", "Harbour Song", "Last Light"]
+    album = _album(songs, ["Other One", "Other Two", "Other Three"], pairing=ORDER_EXACT, artist_name="Sam Fixture",
+                   release_credit="Sam Fixture & Alex Example")
+    assert ("album_artist", 0, "Sam Fixture & Alex Example", "album_artist_joined", "review") in _rows(album)

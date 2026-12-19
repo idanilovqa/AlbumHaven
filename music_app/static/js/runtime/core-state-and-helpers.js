@@ -611,7 +611,10 @@ function renderSidebar() {
   const sidebarShowAllArtistsOverride = Object.prototype.hasOwnProperty.call(state.gallery, 'sidebarShowAllArtistsOverride')
     ? state.gallery.sidebarShowAllArtistsOverride
     : null;
-  const sidebarArtists = resolveSidebarArtists(v, sidebarOverride);
+  // While the library's tree waits for its first publication, placeholder rows stand in for its artists
+  // (awaitFirstArtistTreePublication); a search tree lists its own matches.
+  const treeBuilding = Boolean(state.ui.rootArtistTreeBuilding) && !String(v?.query || '').trim();
+  const sidebarArtists = treeBuilding ? [] : resolveSidebarArtists(v, sidebarOverride);
   const pendingSidebarSelectedArtist = String(state.ui.pendingSidebarSelectedArtist || '').trim();
   const usePendingSidebarSelection = (
     pendingSidebarSelectedArtist
@@ -668,6 +671,7 @@ function renderSidebar() {
     selectedArtistOverride: selectionSuppressed ? '' : effectiveView.selected_artist,
     allArtistsActiveOverride: effectiveAllArtistsActive,
     virtualWindow,
+    treeBuilding,
   };
   el.dataset.sidebarVirtualized = virtualWindow.virtualized ? 'true' : 'false';
   const structureSignature = buildSidebarStructureSignature(sidebarArtists, sidebarRenderOptions);

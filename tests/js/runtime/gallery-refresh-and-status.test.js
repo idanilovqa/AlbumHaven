@@ -9203,6 +9203,55 @@ test('request capture: a pending root tree asks again once per publication, neve
   });
 });
 
+// Owner 2026-12-19 (question 13): the start-up tree read of a scope not yet published is the library view's own
+// wait. The gallery follows without it, the sidebar shows placeholder rows, a navigation meanwhile keeps the wait,
+// and the status poll that reports the publication reads the tree once: no retry loop and no timer.
+test('a pending start-up tree waits for its publication across a navigation, then fills the tree in place', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  const timers = [];
+  context.scheduleBrowserTimeout = (callback) => { timers.push(callback); return timers.length; };
+  context.buildApiUrl = (view, options = {}) => `/view-data?artist=${view.selected_artist || ''}&payload_tier=${options.payloadTier || ''}`;
+  context.state.view = { ...context.state.view, query: '', selected_artist: '', artists_sidebar: [{ artist: 'Preview' }] };
+  const load = context.fetchAndRender('/view-data?surface=albums&payload_tier=sidebar', false, {
+    startupRefresh: true,
+    preserveScroll: true,
+    startupHydrationTier: 'sidebar',
+    startupHydrationFollowupEndpoint: '/view-data?surface=albums&omit_sidebar=1',
+  });
+  pendingRequests[0].resolveWith({ status: 503, ok: false, code: 'gallery_projection_pending', publication_revision: '0' });
+  assert.equal(await load, false);
+  assert.equal(context.state.ui.rootArtistTreeBuilding, true);
+  assert.equal(context.state.ui.rootArtistTreeDeferred, true);
+  assert.equal(context.artistTreeAwaitsPublication('deferred-root'), true);
+  assert.ok(calls.renderSidebar > 0, 'the placeholder rows are drawn');
+  assert.equal(timers.length, 1, 'one timer: the gallery follow-up after the visible-ready delay, no retry');
+  // The gallery follows without the tree.
+  timers[0]();
+  for (let attempt = 0; attempt < 10 && pendingRequests.length < 2; attempt += 1) await flushMicrotasks();
+  assert.match(calls.fetchRequests[1]?.url || '', /omit_sidebar=1/);
+  pendingRequests[1].resolveWith({ artist_groups: [{ artist: 'Preview', albums: [{ key: 'one' }] }] });
+  for (let attempt = 0; attempt < 10; attempt += 1) await flushMicrotasks();
+  assert.equal(context.state.ui.rootArtistTreeBuilding, true, 'the gallery leaves the tree waiting');
+
+  // The user opens an artist before the publication: the library's tree keeps waiting, and asks nothing yet.
+  context.state.view = { ...context.state.view, selected_artist: 'Northlight' };
+  await context.loadDeferredRootArtistTree();
+  context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: '0' });
+  await context.loadDeferredRootArtistTree();
+  assert.equal(pendingRequests.length, 2);
+
+  context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: '1' });
+  const read = context.loadDeferredRootArtistTree();
+  assert.equal(pendingRequests.length, 3);
+  assert.match(calls.fetchRequests[2].url, /artist=&payload_tier=artist_tree/);
+  pendingRequests[2].resolveWith({ artists_sidebar: [{ artist: 'Northlight' }, { artist: 'Other' }], artist_count: 2 });
+  await read;
+  assert.equal(context.state.ui.rootArtistTreeBuilding, false);
+  assert.equal(context.state.ui.rootArtistTreeDeferred, false);
+  assert.deepEqual(context.state.view.artists_sidebar.map(item => item.artist), ['Northlight', 'Other']);
+  assert.equal(context.state.view.selected_artist, 'Northlight');
+});
+
 test('pollStatus reads a pending artist tree again only in the poll that reports a later publication', async () => {
   const { context, calls, pendingRequests } = createContext();
   context.scheduleBrowserTimeout = () => {};

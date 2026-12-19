@@ -175,6 +175,7 @@ function buildSidebarArtistRowsHtml(view = {}, sidebarArtists = [], options = {}
   const virtualWindow = options.virtualWindow?.virtualized
     ? options.virtualWindow
     : { virtualized: false, start: 0, end: sidebarArtists.length, before: 0, after: 0 };
+  if (options.treeBuilding) return window.NavigationTree.renderSkeleton();
   const visibleArtists = sidebarArtists.slice(virtualWindow.start, virtualWindow.end);
   let html = '';
   if (!sidebarArtists.length && String(view.query || '').trim()) {
@@ -240,7 +241,7 @@ function buildSidebarStructureSignature(sidebarArtists = [], options = {}) {
     : 'all';
   // An empty search answer shows "No match found", so whether a search is on is part of an empty tree's shape.
   const emptySearch = !sidebarArtists.length && String(options.view?.query || '').trim() ? '1' : '0';
-  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${virtualWindow}:${emptySearch}`;
+  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${virtualWindow}:${emptySearch}:${options.treeBuilding ? '1' : '0'}`;
 }
 
 function applySidebarSelectionMarkup(container, options = {}) {

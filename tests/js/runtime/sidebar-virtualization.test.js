@@ -458,3 +458,20 @@ test('the artist tree lists no artist while every gallery source is switched off
   assert.equal(context.resolveSidebarArtists(view, artists(2)).length, 0);
 });
 
+
+// Owner 2026-12-19 (question 13): while the library's tree waits for its first publication, NavigationTree's
+// placeholder rows stand under All artists in place of any artist row.
+test('a tree still being built shows placeholder rows under All artists and no artist row', () => {
+  const context = loadHelpers();
+  const view = { surface: { active: 'albums' }, query: '', selected_artist: '', artist_count: 6 };
+  const options = { view, allArtistsActiveOverride: true, treeBuilding: true };
+  const html = context.buildSidebarHtml(view, [], options);
+  assert.match(html, /data-sidebar-all-artists="1"/);
+  assert.match(html, /data-navigation-tree-skeleton/);
+  assert.doesNotMatch(html, /data-sidebar-artist=/);
+  assert.notEqual(
+    context.buildSidebarStructureSignature([], options),
+    context.buildSidebarStructureSignature([], { ...options, treeBuilding: false }),
+    'the placeholder rows are a shape of their own, replaced when the tree arrives',
+  );
+});

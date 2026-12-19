@@ -5167,6 +5167,7 @@ function buildSidebarArtistRowsHtml(view = {}, sidebarArtists = [], options = {}
   const virtualWindow = options.virtualWindow?.virtualized
     ? options.virtualWindow
     : { virtualized: false, start: 0, end: sidebarArtists.length, before: 0, after: 0 };
+  if (options.treeBuilding) return window.NavigationTree.renderSkeleton();
   const visibleArtists = sidebarArtists.slice(virtualWindow.start, virtualWindow.end);
   let html = '';
   if (!sidebarArtists.length && String(view.query || '').trim()) {
@@ -5232,7 +5233,7 @@ function buildSidebarStructureSignature(sidebarArtists = [], options = {}) {
     : 'all';
   // An empty search answer shows "No match found", so whether a search is on is part of an empty tree's shape.
   const emptySearch = !sidebarArtists.length && String(options.view?.query || '').trim() ? '1' : '0';
-  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${virtualWindow}:${emptySearch}`;
+  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${virtualWindow}:${emptySearch}:${options.treeBuilding ? '1' : '0'}`;
 }
 
 function applySidebarSelectionMarkup(container, options = {}) {
@@ -8630,7 +8631,10 @@ function renderSidebar() {
   const sidebarShowAllArtistsOverride = Object.prototype.hasOwnProperty.call(state.gallery, 'sidebarShowAllArtistsOverride')
     ? state.gallery.sidebarShowAllArtistsOverride
     : null;
-  const sidebarArtists = resolveSidebarArtists(v, sidebarOverride);
+  // While the library's tree waits for its first publication, placeholder rows stand in for its artists
+  // (awaitFirstArtistTreePublication); a search tree lists its own matches.
+  const treeBuilding = Boolean(state.ui.rootArtistTreeBuilding) && !String(v?.query || '').trim();
+  const sidebarArtists = treeBuilding ? [] : resolveSidebarArtists(v, sidebarOverride);
   const pendingSidebarSelectedArtist = String(state.ui.pendingSidebarSelectedArtist || '').trim();
   const usePendingSidebarSelection = (
     pendingSidebarSelectedArtist
@@ -8687,6 +8691,7 @@ function renderSidebar() {
     selectedArtistOverride: selectionSuppressed ? '' : effectiveView.selected_artist,
     allArtistsActiveOverride: effectiveAllArtistsActive,
     virtualWindow,
+    treeBuilding,
   };
   el.dataset.sidebarVirtualized = virtualWindow.virtualized ? 'true' : 'false';
   const structureSignature = buildSidebarStructureSignature(sidebarArtists, sidebarRenderOptions);
@@ -30146,6 +30151,16 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
   renderSidebar();
 }
 
+// The library's tree waits for its scope's first publication (owner, 2026-12-19, question 13): the library view
+// owns the wait, so a navigation meanwhile keeps it, and the sidebar shows placeholder rows until the status poll
+// that reports the publication reads the tree (loadDeferredRootArtistTree).
+function awaitFirstArtistTreePublication() {
+  state.ui.rootArtistTreeDeferred = true;
+  if (state.ui.rootArtistTreeBuilding) return;
+  state.ui.rootArtistTreeBuilding = true;
+  renderSidebar();
+}
+
 // The paged root page arrives with only the tree's first rows (artists_sidebar_deferred); the whole tree
 // follows once the first screen is up, and a failed read is retried by the next status poll (one still
 // unpublished, by the poll that reports its publication). A later view keeps it, as it keeps any tree it was
@@ -30160,7 +30175,10 @@ async function loadDeferredRootArtistTree() {
     const response = await fetchArtistTree('deferred-root', treeUrl, {
       headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
     });
-    if (!response) return;
+    if (!response) {
+      awaitFirstArtistTreePublication();
+      return;
+    }
     data = await response.json();
     if (!response.ok || !Array.isArray(data?.artists_sidebar)) {
       throw new Error(data?.error || 'Failed to load the artist tree.');
@@ -30169,6 +30187,7 @@ async function loadDeferredRootArtistTree() {
     state.ui.rootArtistTreeLoading = false;
   }
   state.ui.rootArtistTreeDeferred = false;
+  state.ui.rootArtistTreeBuilding = false;
   // The boot view's flag no longer describes any view once the whole tree is here.
   const tree = {
     artists_sidebar: typeof withPendingArtistTreeEdits === 'function'
@@ -30543,7 +30562,9 @@ async function fetchAndRender(url, push = true, options = {}) {
     });
     // A request that keeps the mounted view reads only the library's tree (a selected page's root sidebar follow-up,
     // the tree after a search): an unpublished scope waits for its publication, and the view it was asked for, if
-    // still shown, asks again then.
+    // still shown, asks again then. The start-up tree is the library view's own: while its scope is first
+    // published, the gallery follows without it and the library's tree waits (awaitFirstArtistTreePublication).
+    const startupTreeRead = Boolean(requestOptions.startupRefresh && requestOptions.startupHydrationTier === 'sidebar');
     let response = retainsMountedSelectedViewState
       ? await fetchArtistTree('view', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal },
         () => {
@@ -30551,8 +30572,16 @@ async function fetchAndRender(url, push = true, options = {}) {
           void fetchAndRender(apiUrl, push, { ...requestOptions, retainMountedSelectedViewState: { ...state.view } })
             .catch(() => {});
         })
-      : await fetchGalleryViewResponse(apiUrl, controller?.signal);
-    if (!response) return false;
+      : startupTreeRead
+        ? await fetchArtistTree('deferred-root', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal })
+        : await fetchGalleryViewResponse(apiUrl, controller?.signal);
+    if (!response) {
+      if (startupTreeRead) {
+        awaitFirstArtistTreePublication();
+        queueStartupHydrationFollowup(requestOptions.startupHydrationFollowupEndpoint, { startupHydrationTier: 'full' });
+      }
+      return false;
+    }
     const ownsInitialResponse = () => requestOwnsCurrentViewState(requestId, requestViewStateRevision);
     if (rootWindow) {
       const recovered = await recoverRootGalleryWindow(

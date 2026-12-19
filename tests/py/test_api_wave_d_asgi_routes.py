@@ -1350,6 +1350,11 @@ def test_asgi_cover_lookup_gallery_validation_and_start_queue(app, monkeypatch, 
 def test_asgi_cover_lookup_local_cover_actions_update_asgi_state_without_flask_bridge(app, monkeypatch):
     from music_app.routes import api_wave_d_asgi_routes as asgi_routes
     from music_app.services import cache as cache_module
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    # The delete re-reads the album's Problematic Files detail by its track paths; this album has none.
+    monkeypatch.setattr(PostgresLibraryBrowseRepository, "build_problematic_album_payload_by_track_paths",
+                        lambda _self, _track_paths: None)
 
     revision_loads: list[int] = []
     snapshot_saves: list[int | None] = []
@@ -4155,6 +4160,7 @@ def test_asgi_pasted_cover_save_names_the_backup_of_the_replaced_cover(app, monk
 
 @pytest.mark.usefixtures("seeded_state_is_the_stored_selection")
 def test_asgi_cover_lookup_local_select_delete_and_pasted_image_validation(app, monkeypatch):
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
     from music_app.routes import api_wave_d_asgi_routes as asgi_routes
 
     track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
@@ -4228,8 +4234,8 @@ def test_asgi_cover_lookup_local_select_delete_and_pasted_image_validation(app, 
     # The adapter delete builds the Problematic Files detail after its commit, outside apply.
     problematic_detail_keys: list[str] = []
     monkeypatch.setattr(
-        asgi_routes, "build_problematic_album_detail_payload",
-        lambda album_key, **_kwargs: problematic_detail_keys.append(album_key),
+        PostgresLibraryBrowseRepository, "build_problematic_album_payload_by_track_paths",
+        lambda _self, track_paths: problematic_detail_keys.append(""),
     )
 
     select_success_status, _select_success_headers, select_success_body = _run_asgi_request(
@@ -4436,6 +4442,7 @@ def test_asgi_cover_lookup_delete_inactive_local_cover_preserves_active_selectio
 def test_asgi_cover_lookup_delete_selected_cover_selects_the_card_the_lookup_chose(app, monkeypatch):
     # Owner (2026-11-24): after deleting the selected cover, the first LOCAL card is selected (the 11-12 rule).
     # The lookup names that card; the server uses it rather than its own best-remaining choice, so nothing jumps.
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
     from music_app.routes import api_wave_d_asgi_routes as asgi_routes
 
     track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
@@ -4460,7 +4467,8 @@ def test_asgi_cover_lookup_delete_selected_cover_selects_the_card_the_lookup_cho
     )
     # The adapter delete builds the Problematic Files detail after its commit, outside apply.
     monkeypatch.setattr(
-        asgi_routes, "build_problematic_album_detail_payload", lambda album_key, **_kwargs: {"key": album_key},
+        PostgresLibraryBrowseRepository, "build_problematic_album_payload_by_track_paths",
+        lambda _self, _track_paths: {"key": "album-key"},
     )
 
     status, _headers, body = _run_asgi_request(
@@ -6463,14 +6471,14 @@ def test_asgi_cover_refresh_routes_preserve_manual_payloads_and_cancel_status(ap
         fake_start_background_refresh_for_state,
     )
 
-    def fake_cover_file_cache_snapshot_for_state(library_state, config):
-        cache_snapshot_calls.append({"library_state": library_state, "config": config})
+    def fake_unsuccessful_cover_candidate_entries(config):
+        cache_snapshot_calls.append({"config": config})
         return {"snap": {"path": "snap"}}
 
     monkeypatch.setattr(
         asgi_routes.state_service,
-        "cover_file_cache_snapshot_for_state",
-        fake_cover_file_cache_snapshot_for_state,
+        "unsuccessful_cover_candidate_entries",
+        fake_unsuccessful_cover_candidate_entries,
     )
 
     prepared_request = object()
@@ -6505,7 +6513,6 @@ def test_asgi_cover_refresh_routes_preserve_manual_payloads_and_cancel_status(ap
                 "defer_preparation": kwargs.get("defer_preparation"),
             }
         )
-        kwargs["start_background_refresh"](force=True, scan_mode="manual")
         kwargs["refresh_unsuccessful_cover_artwork"](force_search=True, prepared=prepared_request)
         return {
             "started": True,
@@ -6525,18 +6532,22 @@ def test_asgi_cover_refresh_routes_preserve_manual_payloads_and_cancel_status(ap
         ),
         raising=False,
     )
-    detail_calls: list[str] = []
+    detail_calls: list[set[str]] = []
 
-    def fake_build_problematic_album_detail_payload(album_key, **_kwargs):
-        detail_calls.append(album_key)
-        return {"key": album_key}
+    class AlbumsByTrackPaths:
+        """The fetched album and its Problematic Files detail, read from Postgres by the requested paths."""
 
-    monkeypatch.setattr(
-        asgi_routes,
-        "build_problematic_album_detail_payload",
-        fake_build_problematic_album_detail_payload,
-        raising=False,
-    )
+        def __init__(self, config):
+            assert config is app.config
+
+        def build_album_payloads_by_track_paths(self, track_paths):
+            return [{"key": "album-1"}] if track_paths == {str(track_path)} else []
+
+        def build_problematic_album_payload_by_track_paths(self, track_paths):
+            detail_calls.append(set(track_paths))
+            return {"key": "album-1"}
+
+    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", AlbumsByTrackPaths)
     asgi_app = _make_wave_d_app(app)
     asgi_app.state.flask_app = _FatalFlaskBridge("manual cover-refresh routes must use ASGI state")
 
@@ -6566,7 +6577,7 @@ def test_asgi_cover_refresh_routes_preserve_manual_payloads_and_cancel_status(ap
     assert single_payload["job_result"] == {"path": str(track_path), "status": "downloaded"}
     assert single_payload["updated_album"]["key"] == "album-1"
     assert single_payload["updated_problematic_album"] == {"key": "album-1"}
-    assert detail_calls == ["album-1"]
+    assert detail_calls == [{str(track_path)}]
     assert single_refresh_calls == [
         {
             "library_state": asgi_app.state.library_state,
@@ -6593,19 +6604,9 @@ def test_asgi_cover_refresh_routes_preserve_manual_payloads_and_cancel_status(ap
             "defer_preparation": True,
         }
     ]
-    assert background_refresh_calls == [
-        {
-            "library_state": asgi_app.state.library_state,
-            "config": app.config,
-            "logger": asgi_app.state.logger,
-            "force": True,
-            "scan_mode": "manual",
-        }
-    ]
-    assert cache_snapshot_calls == [{
-        "library_state": asgi_app.state.library_state,
-        "config": app.config,
-    }]
+    # The batch plans from the indexed poor-art candidates by key, and starts no scan (audit 2026-12-09, L15).
+    assert background_refresh_calls == []
+    assert cache_snapshot_calls == [{"config": app.config}]
     assert unsuccessful_refresh_calls == [
         {
             "library_state": asgi_app.state.library_state,

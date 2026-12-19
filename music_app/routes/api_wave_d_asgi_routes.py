@@ -138,7 +138,6 @@ from music_app.services.policy import ResourceScope
 from music_app.services.policy_asgi import require_action
 from music_app.services.scan_cache_persistence import select_scan_cache_adapter
 from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-from music_app.services.repair_previews import build_problematic_album_detail_payload
 from music_app.services.save_tasks import (
     latest_structural_tag_edit_destination,
     structural_tag_edit_resource_keys,
@@ -2248,10 +2247,10 @@ async def utilities_cover_lookup_local_delete(request: Request) -> JSONResponse:
         return finalization_error
     if updated_albums:
         try:
+            # The album as Postgres holds it after the write, read by its track paths (audit 2026-12-09).
             updated_problematic_album = await run_in_threadpool(
-                build_problematic_album_detail_payload,
-                str(updated_albums[0].get("key") or ""),
-                config=config, library_state=library_state, logger=logger,
+                PostgresLibraryBrowseRepository(config).build_problematic_album_payload_by_track_paths,
+                set(album_context.track_paths),
             )
         except Exception:
             return _json_response(({"ok": False, "persisted": True,
@@ -3916,17 +3915,11 @@ def _utilities_fetch_cover_response(
             mode="manual",
          history_scope=history_scope)
         return _json_response(({"ok": False, "error": str(exc)}, 500))
-    updated_albums = find_albums_by_track_paths_in_state(library_state, requested_track_paths or set())
-    album_key = str(updated_albums[0].get("key") or "") if updated_albums else ""
-    updated_problematic_album = (
-        build_problematic_album_detail_payload(
-            album_key,
-            config=config,
-            library_state=library_state,
-            logger=logger,
-        )
-        if album_key
-        else None
+    # The album as Postgres holds it after the pass, read by the requested track paths (audit 2026-12-09).
+    repository = PostgresLibraryBrowseRepository(config)
+    updated_albums = repository.build_album_payloads_by_track_paths(requested_track_paths or set())
+    updated_problematic_album = repository.build_problematic_album_payload_by_track_paths(
+        requested_track_paths or set(),
     )
     job_results = result.get("job_results") if isinstance(result, dict) else []
     return JSONResponse(
@@ -3962,22 +3955,10 @@ async def utilities_fetch_covers_unsuccessful(request: Request) -> JSONResponse:
             config=config,
             logger=logger,
             get_state=lambda: library_state,
-            start_background_refresh=(
-                lambda force=False, scan_mode="background": state_service.start_background_refresh_for_state(
-                    library_state,
-                    config,
-                    logger,
-                    force=force,
-                    scan_mode=scan_mode,
-                )
-            ),
-            get_file_cache_snapshot=lambda: state_service.cover_file_cache_snapshot_for_state(
-                library_state,
-                config,
-            ),
+            get_file_cache_snapshot=lambda: state_service.unsuccessful_cover_candidate_entries(config),
             submit_cover_job=state_service._COVER_EXECUTOR.submit,
             refresh_unsuccessful_cover_artwork=(
-                lambda force_search=False, prepared=None: state_service.refresh_unsuccessful_cover_artwork_for_state(
+                lambda *, force_search, prepared: state_service.refresh_unsuccessful_cover_artwork_for_state(
                     library_state,
                     config,
                     logger,

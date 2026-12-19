@@ -471,7 +471,7 @@ def test_postgres_saved_loops_adapter_saves_scoped_upserts_and_links_parents(mon
 
 def test_scoped_loop_delete_contract_probes_its_previews_at_production_loop_count(tmp_path, monkeypatch):
     from music_app.services import loops as loops_module
-    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+    from tests.py.bounded_interactions import OperationCounts, measure_in_process_proof
     from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
     scope = {"account_id": 7, "library_id": 3}
@@ -504,7 +504,9 @@ def test_scoped_loop_delete_contract_probes_its_previews_at_production_loop_coun
         assert prefix_sibling.exists()
         return counts
 
-    small, production = measure_scale_pair(
+    # BI-20 (audit 2026-12-09): the route's registered contract is the real-Postgres one
+    # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets.
+    small, production = measure_in_process_proof(
         interaction_id="py:routes/api_wave_b_asgi_routes.py#delete_saved_loop",
         small=20,
         large=1_000,

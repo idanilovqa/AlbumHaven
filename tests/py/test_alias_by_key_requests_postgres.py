@@ -68,10 +68,8 @@ def _requests(library):
     return {
         "root counts": lambda: repository.build_root_counts_payload(query_params={}),
         "root sidebar": lambda: repository.build_root_sidebar_payload(query_params={}),
-        "root sidebar later page": lambda: repository.build_root_sidebar_payload(query_params={"gallery_offset": 1}),
         "root startup preview": lambda: repository.build_root_startup_preview_payload(
             query_params={"gallery_page_size": 50}),
-        "root album browse": lambda: repository.build_root_album_browse_payload(query_params={}),
         **{
             f"artist view {artist}": (lambda artist=artist: repository.build_selected_artist_payload(
                 query_params={"artist": artist}))
@@ -94,7 +92,7 @@ def _comparable(payload):
 
 
 @pytest.mark.parametrize("request_name", [
-    "root counts", "root sidebar", "root sidebar later page", "root startup preview", "root album browse",
+    "root counts", "root sidebar", "root startup preview",
     "artist view Owner", "artist view OWNER.", "artist view Sigur Ros", "artist view Rhapsody", "artist view Alpha",
     "artist view Alpha & Beta", "canonical gallery artist names", "library Loose Tracks", "artist Loose Tracks",
     "searched Loose Tracks", "Problematic Files detail by track", "Problematic Files album by tracks",

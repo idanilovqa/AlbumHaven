@@ -1321,10 +1321,15 @@ function normalizeViewPayload(payload, fallbackView = null) {
       isPlaylistSurface ? [] : (resetSelectedArtistScopedGroups ? [] : source.family_artist_groups),
       isPlaylistSurface ? [] : base.family_artist_groups,
     ),
-    artists_sidebar: cloneRuntimeArray(
-      isPlaylistSurface ? [] : source.artists_sidebar,
-      isPlaylistSurface ? [] : base.artists_sidebar,
-    ),
+    // Kept, not copied: artist trees are replaced, never edited in place, and a view that brings no tree keeps
+    // the one shown, so the tree renderer's per-list generation (sidebarArtistGeneration) reads it only once.
+    artists_sidebar: isPlaylistSurface
+      ? []
+      : [source.artists_sidebar, base.artists_sidebar].find(Array.isArray) || [],
+    // The rank of the tree's first row when it is a window of the root tree (0374), from the same view as it.
+    artists_sidebar_start: isPlaylistSurface
+      ? null
+      : ([source, base].find(view => Array.isArray(view.artists_sidebar))?.artists_sidebar_start ?? null),
     related_artists: cloneRuntimeArray(
       isPlaylistSurface ? [] : source.related_artists,
       isPlaylistSurface ? [] : base.related_artists,
@@ -1397,6 +1402,8 @@ function normalizeViewPayload(payload, fallbackView = null) {
     ...(selectedArtistFamilyDisplayMode ? { selected_artist_family_display_mode: selectedArtistFamilyDisplayMode } : {}),
     ...(playbackContext ? { playback_context: playbackContext } : {}),
   };
+  // A whole tree has no first rank: only a window of the root tree carries one.
+  if (!Number.isSafeInteger(normalizedView.artists_sidebar_start)) delete normalizedView.artists_sidebar_start;
   // A replacement search/artist payload must not inherit a root page cursor.
   if (isPlaylistSurface || normalizedView.query || normalizedView.selected_artist
     || (Array.isArray(source.artist_groups) && !Object.prototype.hasOwnProperty.call(source, 'gallery_page'))) {
@@ -1866,6 +1873,7 @@ function applyViewPayload(payload, options = {}) {
     ? {
       ...(isRuntimePlainObject(payload) ? payload : {}),
       artists_sidebar: previousView.artists_sidebar,
+      artists_sidebar_start: previousView.artists_sidebar_start,
       artist_count: previousView.artist_count,
       show_all_artists_sidebar_link: previousView.show_all_artists_sidebar_link,
     }
@@ -4006,6 +4014,14 @@ function buildLoaderStatusLines(data, options = {}) {
       detail: `${count(data.file_identity_backfill_checked)} of ${count(data.file_identity_backfill_total)}`,
     });
   }
+  // Migration 0381: recording the file identities of saved cover selections, shown only while it runs.
+  if (data.cover_identity_in_progress) {
+    const count = (value) => Number(value || 0).toLocaleString('en-US');
+    lines.push({
+      title: 'Recording cover file identities',
+      detail: `${count(data.cover_identity_checked)} of ${count(data.cover_identity_total)}`,
+    });
+  }
   if (data.covers_in_progress || (!data.scan_in_progress && data.covers_phase === 'finished')) {
     const currentFolder = String(data.covers_current_folder_name || '');
     lines.push({
@@ -4270,14 +4286,32 @@ function setMusicBrainzSyncFeedback(severity, message) {
   if (feedback) feedback.innerHTML = buildSmallAlertHtml({ severity, message });
 }
 
+const MUSICBRAINZ_SYNC_PROGRESS_MS = 1000;
+
+async function musicBrainzSyncPayload(response) {
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload?.detail || `Request failed (${response.status})`);
+  return payload;
+}
+
+// One keyed read of the running sync's progress.
+async function readMusicBrainzArtistSyncProgress() {
+  return musicBrainzSyncPayload(await fetch('/api/musicbrainz/artists/sync', { headers: { Accept: 'application/json' } }));
+}
+
 function triggerMusicBrainzArtistSync() {
   if (musicBrainzArtistSyncPromise) return musicBrainzArtistSyncPromise;
   state.status.musicbrainz_sync_in_progress = true;
   syncStatusContextMenu();
   musicBrainzArtistSyncPromise = fetch('/api/musicbrainz/artists/sync', { method: 'POST' })
-    .then(async (response) => {
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload?.detail || `Request failed (${response.status})`);
+    .then(musicBrainzSyncPayload)
+    .then(async (started) => {
+      // The server queues the artists in the background; follow its progress until it completes.
+      let payload = started;
+      while (payload?.completed !== true) {
+        await new Promise((resolve) => setTimeout(resolve, MUSICBRAINZ_SYNC_PROGRESS_MS));
+        payload = await readMusicBrainzArtistSyncProgress();
+      }
       const count = Math.max(0, Number(payload?.enqueued_count || 0));
       setMusicBrainzSyncFeedback('info', `MusicBrainz sync queued ${count} ${count === 1 ? 'artist' : 'artists'}.`);
       if (typeof refreshGalleryArtistMusicBrainzStatus === 'function') void refreshGalleryArtistMusicBrainzStatus({ force: true });
@@ -5046,6 +5080,19 @@ function resolveSidebarArtistCount(view = {}, sidebarArtists = []) {
   return sidebarArtists.length;
 }
 
+// The tree a sidebar shows: the root tree is held a window at a time (artists_sidebar_start, 0374) of its
+// artist_count; any other list (a search's matches, an override) is whole.
+function resolveSidebarArtistList(view = {}, sidebarArtists = []) {
+  if (!Array.isArray(sidebarArtists)) return sidebarArtists;
+  const start = view?.artists_sidebar_start;
+  const windowed = sidebarArtists === view?.artists_sidebar && Number.isSafeInteger(start) && start >= 0;
+  return window.NavigationTree.windowedList(
+    sidebarArtists,
+    windowed ? start : 0,
+    windowed ? resolveSidebarArtistCount(view, sidebarArtists) : sidebarArtists.length,
+  );
+}
+
 const SIDEBAR_VIRTUALIZATION_THRESHOLD = 200;
 const SIDEBAR_VIRTUAL_WINDOW_SIZE = 160;
 const SIDEBAR_VIRTUAL_OVERSCAN = 40;
@@ -5115,15 +5162,28 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
     ? Boolean(options.showAllArtistsOverride)
     : view.show_all_artists_sidebar_link !== false;
   const selectedArtist = resolveSidebarSelectedArtist(view, options);
-  const artistCount = resolveSidebarArtistCount(view, sidebarArtists);
+  const artistList = resolveSidebarArtistList({}, sidebarArtists);
+  const artistCount = resolveSidebarArtistCount(view, artistList);
   const allArtistsActive = Object.prototype.hasOwnProperty.call(options, 'allArtistsActiveOverride')
     ? Boolean(options.allArtistsActiveOverride)
     : Boolean(activeSurface === 'albums' && (view.all_artists_active || (!view.query && !selectedArtist)));
   const renderItem = window.NavigationTree.renderItem;
-  const virtualWindow = options.virtualWindow?.virtualized
+  const requestedWindow = options.virtualWindow?.virtualized
     ? options.virtualWindow
-    : { virtualized: false, start: 0, end: sidebarArtists.length, before: 0, after: 0 };
-  const visibleArtists = sidebarArtists.slice(virtualWindow.start, virtualWindow.end);
+    : { virtualized: false, start: 0, end: artistList.length, before: 0, after: 0 };
+  // Only the rows the window holds; the spacers stand for the rest until their window arrives.
+  const heldStart = Math.min(Math.max(requestedWindow.start, artistList.start), artistList.end);
+  const heldEnd = Math.max(heldStart, Math.min(requestedWindow.end, artistList.end));
+  const virtualWindow = requestedWindow.virtualized
+    ? {
+      ...requestedWindow,
+      start: heldStart,
+      end: heldEnd,
+      before: getSidebarVirtualSpacerHeight(heldStart),
+      after: getSidebarVirtualSpacerHeight(artistList.length - heldEnd),
+    }
+    : requestedWindow;
+  const visibleArtists = artistList.slice(virtualWindow.start, virtualWindow.end).filter(Boolean);
   let html = showAllArtistsLink ? renderItem({
     label: 'All artists', href: '/albums', key: 'all-artists', count: artistCount,
     selected: allArtistsActive, attributes: { 'data-nav': '1', 'data-sidebar-all-artists': '1' },
@@ -5183,6 +5243,7 @@ function sidebarArtistGeneration(sidebarArtists) {
 }
 
 function buildSidebarStructureSignature(sidebarArtists = [], options = {}) {
+  const artistList = resolveSidebarArtistList({}, sidebarArtists);
   const showAllArtistsLink = Object.prototype.hasOwnProperty.call(options, 'showAllArtistsOverride')
     && options.showAllArtistsOverride !== null
     ? (options.showAllArtistsOverride ? '1' : '0')
@@ -5191,8 +5252,8 @@ function buildSidebarStructureSignature(sidebarArtists = [], options = {}) {
     ? `${options.virtualWindow.start}:${options.virtualWindow.end}`
     : 'all';
   // An empty search answer shows "No match found", so whether a search is on is part of an empty tree's shape.
-  const emptySearch = !sidebarArtists.length && String(options.view?.query || '').trim() ? '1' : '0';
-  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${virtualWindow}:${emptySearch}`;
+  const emptySearch = !artistList.length && String(options.view?.query || '').trim() ? '1' : '0';
+  return `${showAllArtistsLink}:${sidebarArtistGeneration(artistList.rows)}:${artistList.start}:${artistList.length}:${virtualWindow}:${emptySearch}`;
 }
 
 function applySidebarSelectionMarkup(container, options = {}) {
@@ -6297,7 +6358,11 @@ function buildGalleryArtistMobileSummaryHtml(albumCount, artistMusicBrainz = nul
 
 const GALLERY_ARTIST_MUSICBRAINZ_REFRESH_MS = 30000;
 const GALLERY_ARTIST_MUSICBRAINZ_IDLE_REFRESH_MS = 300000;
-const galleryArtistMusicBrainzStatus = { byArtist: new Map(), pending: false, signature: '[]', revision: '', loadedAt: 0, promise: null };
+// RFC 3229: with its held revision the poll asks for only the artists whose status changed (226).
+const GALLERY_ARTIST_MUSICBRAINZ_STATUS_DELTA = 'artist-status-delta';
+const galleryArtistMusicBrainzStatus = {
+  byArtist: new Map(), rows: new Map(), pending: false, signature: '[]', revision: '', loadedAt: 0, promise: null,
+};
 
 function galleryArtistMusicBrainzStatusKey(artist) {
   return String(artist || '').normalize('NFKD').replace(/[̀-ͯ]/g, '')
@@ -6313,9 +6378,31 @@ function getGalleryArtistMusicBrainzStatus(group = {}) {
   return galleryArtistMusicBrainzStatus.byArtist.get(galleryArtistMusicBrainzStatusKey(group?.artist)) || { problem: null, state: '' };
 }
 
+// Every page of one status answer. The held revision lets the server answer an unchanged status with a
+// bodiless 304 (null here), or a changed one with only the changed artists.
+async function readGalleryArtistMusicBrainzStatusPages(revision) {
+  const artists = [];
+  let first = null;
+  let cursor = '';
+  do {
+    const response = await fetch(
+      `/api/musicbrainz/artists/status${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
+      { headers: { Accept: 'application/json', ...(revision && !cursor ? { 'If-None-Match': revision, 'A-IM': GALLERY_ARTIST_MUSICBRAINZ_STATUS_DELTA } : {}) } },
+    );
+    if (!response.ok) return null;
+    const payload = await response.json();
+    if (!Array.isArray(payload?.artists)) return null;
+    if (!first) first = { revision: response.headers?.get?.('ETag') || '', changes: response.status === 226 };
+    artists.push(...payload.artists);
+    cursor = typeof payload.next_cursor === 'string' ? payload.next_cursor : '';
+  } while (cursor);
+  return { ...first, artists };
+}
+
 function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
   if (state.status?.allowed_actions?.['catalogue.enrichment.request'] !== true) {
     galleryArtistMusicBrainzStatus.byArtist.clear();
+    galleryArtistMusicBrainzStatus.rows.clear();
     galleryArtistMusicBrainzStatus.pending = false;
     galleryArtistMusicBrainzStatus.signature = '[]';
     galleryArtistMusicBrainzStatus.revision = '';
@@ -6329,22 +6416,22 @@ function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
   if (!force && Date.now() - galleryArtistMusicBrainzStatus.loadedAt < interval) {
     return Promise.resolve(false);
   }
-  // The held revision lets the server answer an unchanged status with a bodiless 304.
-  const { revision } = galleryArtistMusicBrainzStatus;
-  let nextRevision = '';
-  galleryArtistMusicBrainzStatus.promise = fetch('/api/musicbrainz/artists/status', {
-    headers: { Accept: 'application/json', ...(revision ? { 'If-None-Match': revision } : {}) },
-  })
-    .then((response) => {
-      if (!response.ok) return null;
-      nextRevision = response.headers?.get?.('ETag') || '';
-      return response.json();
-    })
-    .then((payload) => {
-      if (!Array.isArray(payload?.artists)) return false;
-      galleryArtistMusicBrainzStatus.revision = nextRevision;
+  galleryArtistMusicBrainzStatus.promise = readGalleryArtistMusicBrainzStatusPages(galleryArtistMusicBrainzStatus.revision)
+    .then((answer) => {
+      if (!answer) return false;
+      galleryArtistMusicBrainzStatus.revision = answer.revision;
+      // A change answer names only the artists whose status changed; any other answer is the whole list.
+      const rows = answer.changes ? galleryArtistMusicBrainzStatus.rows : new Map();
+      for (const row of answer.artists) {
+        const rowKey = row?.local_artist_id ?? `name:${row?.gallery_artist || row?.local_artist_name || ''}`;
+        rows.delete(rowKey);
+        if ((row?.unresolved_reason && row.problem_occurrence_id != null) || row?.match_state === 'pending') {
+          rows.set(rowKey, row);
+        }
+      }
+      galleryArtistMusicBrainzStatus.rows = rows;
       const next = new Map();
-      for (const row of payload.artists) {
+      for (const row of rows.values()) {
         // Keyed by the canonical Gallery artist, so alias-combined groups match.
         const key = galleryArtistMusicBrainzStatusKey(row?.gallery_artist || row?.local_artist_name);
         if (!key || next.get(key)?.problem) continue;
@@ -8499,7 +8586,7 @@ function ensureSidebarVirtualScrollListeners(sidebarList) {
       sidebarList.albumHavenSidebarVirtualScrollTop = scrollContainer.scrollTop;
       const previousWindow = sidebarList.albumHavenSidebarVirtualWindow;
       const nextWindow = resolveSidebarVirtualWindow(
-        sidebarList.albumHavenSidebarArtistsSource || [],
+        sidebarList.albumHavenSidebarArtistList || sidebarList.albumHavenSidebarArtistsSource || [],
         {
           scrollTop: scrollContainer.scrollTop,
           viewportHeight: scrollContainer.clientHeight,
@@ -8591,6 +8678,7 @@ function renderSidebar() {
     ? state.gallery.sidebarShowAllArtistsOverride
     : null;
   const sidebarArtists = resolveSidebarArtists(v, sidebarOverride);
+  const artistList = resolveSidebarArtistList(v, sidebarArtists);
   const pendingSidebarSelectedArtist = String(state.ui.pendingSidebarSelectedArtist || '').trim();
   const usePendingSidebarSelection = (
     pendingSidebarSelectedArtist
@@ -8632,7 +8720,7 @@ function renderSidebar() {
     // Keep the initial selection pending when startup has only a sidebar subset.
     state.ui.pendingSidebarRevealArtist = String(effectiveView.selected_artist || '').trim();
   }
-  const virtualWindow = resolveSidebarVirtualWindow(sidebarArtists, {
+  const virtualWindow = resolveSidebarVirtualWindow(artistList, {
     scrollTop: el.albumHavenSidebarVirtualScrollTop ?? scrollContainer?.scrollTop ?? 0,
     viewportHeight: scrollContainer?.clientHeight ?? 0,
     selectedArtist: effectiveView.selected_artist,
@@ -8649,16 +8737,28 @@ function renderSidebar() {
     virtualWindow,
   };
   el.dataset.sidebarVirtualized = virtualWindow.virtualized ? 'true' : 'false';
-  const structureSignature = buildSidebarStructureSignature(sidebarArtists, sidebarRenderOptions);
+  const structureSignature = buildSidebarStructureSignature(artistList, sidebarRenderOptions);
   if (el.dataset.sidebarStructureSignature === structureSignature) {
     applySidebarSelectionMarkup(el, sidebarRenderOptions);
   } else {
     const focusIdentity = captureSidebarFocus(el);
-    el.innerHTML = buildSidebarHtml(v, sidebarArtists, sidebarRenderOptions);
+    el.innerHTML = buildSidebarHtml(v, artistList, sidebarRenderOptions);
     el.dataset.sidebarStructureSignature = structureSignature;
     restoreSidebarFocus(el, focusIdentity);
   }
   el.albumHavenSidebarArtistsSource = sidebarArtists;
+  el.albumHavenSidebarArtistList = artistList;
+  // Rows the window does not hold yet are read by rank; their spacers keep the scroll in place meanwhile. A
+  // selection to reveal outside the window reads the window around it. A tree short enough to render whole
+  // (its range is every rank) still reads the rows past the page's first window once.
+  const revealArtist = String(state.ui.pendingSidebarRevealArtist || '').trim();
+  if (typeof loadSidebarArtistWindow === 'function' && artistList.windowed) {
+    if (revealArtist && artistList.findIndex(item => item?.artist === revealArtist) < 0) {
+      loadSidebarArtistWindow(0, 0, { artist: revealArtist }).catch(() => {});
+    } else if (!artistList.holds(virtualWindow.start, virtualWindow.end)) {
+      loadSidebarArtistWindow(virtualWindow.start, virtualWindow.end).catch(() => {});
+    }
+  }
   el.albumHavenSidebarVirtualWindow = virtualWindow;
   el.albumHavenSidebarShowAllArtists = sidebarRenderOptions.showAllArtistsOverride !== null
     ? Boolean(sidebarRenderOptions.showAllArtistsOverride)
@@ -30021,6 +30121,12 @@ function artistTreeStatusRevision(status = state.status) {
 }
 
 // Watcher changes reach the tree on their own, without reloading the gallery or an open album.
+// A tree the server sends (a whole tree, or a window of the root tree) shows the saves this page is still
+// writing (optimistic-artist-tree.js).
+function withPendingArtistTreeEditsInView(view) {
+  return typeof applyPendingArtistTreeEditsToView === 'function' ? applyPendingArtistTreeEditsToView(view) : view;
+}
+
 async function refreshArtistTreeAfterInventoryMutation(revision) {
   const statusTreeRevision = artistTreeStatusRevision();
   if (statusTreeRevision && state.ui.appliedArtistTreeRevision === statusTreeRevision) {
@@ -30042,20 +30148,27 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
   const viewBusy = () => Boolean(state.ui.pendingViewTransition || state.ui.activeViewRequestUrl);
   if (viewBusy()) return;
   const viewRevision = readViewStateRevision();
-  const treeUrl = buildApiUrl({ ...state.view, selected_artist: '' }, { payloadTier: 'sidebar' });
+  // A root tree held a window at a time re-reads the window it holds, by rank; never the whole tree.
+  const windowStart = state.view.artists_sidebar_start;
+  const windowed = Number.isSafeInteger(windowStart);
+  const treeUrl = windowed
+    ? buildSidebarArtistWindowUrl(state.view, { start: windowStart, size: SIDEBAR_ARTIST_WINDOW_SIZE })
+    : buildApiUrl({ ...state.view, selected_artist: '' }, { payloadTier: 'sidebar' });
   // The purpose header marks a tree-only read; a failed read is retried by the next poll.
   const response = await fetch(treeUrl, {
     headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
   });
   const data = await response.json();
-  if (!response.ok || !Array.isArray(data?.artists_sidebar)) {
+  const rows = windowed ? data?.artists : data?.artists_sidebar;
+  if (!response.ok || !Array.isArray(rows)) {
     throw new Error(data?.error || 'Failed to load the artist tree.');
   }
   if (viewBusy() || readViewStateRevision() !== viewRevision
     || String(state.view?.query || '').trim()) return;
-  state.view.artists_sidebar = typeof withPendingArtistTreeEdits === 'function'
-    ? withPendingArtistTreeEdits(data.artists_sidebar)
-    : data.artists_sidebar;
+  Object.assign(state.view, withPendingArtistTreeEditsInView(windowed
+    ? { artists_sidebar: rows, artists_sidebar_start: Number(data.start) || 0,
+      artist_count: Number(data.artist_count) || 0 }
+    : { artists_sidebar: rows }));
   if (Object.prototype.hasOwnProperty.call(data, 'show_all_artists_sidebar_link')) {
     state.view.show_all_artists_sidebar_link = data.show_all_artists_sidebar_link;
   }
@@ -30068,9 +30181,9 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
   renderSidebar();
 }
 
-// The paged root page arrives with only the tree's first rows (artists_sidebar_deferred); the whole tree
-// follows once the first screen is up, and a failed read is retried by the next status poll. A later view
-// keeps it, as it keeps any tree it was not sent.
+// The paged root page arrives with only the tree's first rows (artists_sidebar_deferred); the tree's first
+// window follows once the first screen is up, and a failed read is retried by the next status poll. A later
+// view keeps it, as it keeps any tree it was not sent.
 async function loadDeferredRootArtistTree() {
   if (!state.ui.rootArtistTreeDeferred || state.ui.rootArtistTreeLoading) return;
   state.ui.rootArtistTreeLoading = true;
@@ -30088,21 +30201,86 @@ async function loadDeferredRootArtistTree() {
     state.ui.rootArtistTreeLoading = false;
   }
   state.ui.rootArtistTreeDeferred = false;
-  // The boot view's flag no longer describes any view once the whole tree is here.
+  // The boot view's flag no longer describes any view once the window is here.
   const tree = {
-    artists_sidebar: typeof withPendingArtistTreeEdits === 'function'
-      ? withPendingArtistTreeEdits(data.artists_sidebar)
-      : data.artists_sidebar,
-    artist_count: data.artist_count,
+    ...withPendingArtistTreeEditsInView({
+      artists_sidebar: data.artists_sidebar,
+      artists_sidebar_start: data.artists_sidebar_start ?? null,
+      artist_count: data.artist_count,
+    }),
     artists_sidebar_deferred: false,
   };
   if (state.view) state.view.artists_sidebar_deferred = false;
-  // A search tree lists only its matches: the whole tree waits for the search to be cleared.
+  // A search tree lists only its matches: the root tree waits for the search to be cleared.
   if (String(state.view?.query || '').trim()) {
     if (state.ui.preSearchView) Object.assign(state.ui.preSearchView, tree);
     return;
   }
   Object.assign(state.view, tree);
+  renderSidebar();
+}
+
+// The root tree is held a window at a time (artists_sidebar_start of artist_count, 0374). Rows a scrolled
+// sidebar shows but does not hold are read by rank, one window at a time, from the artist tree route; the
+// window replaces the one held, so the page never holds the whole tree. A window that was just answered is not
+// asked again until the tree or its scope changes.
+const SIDEBAR_ARTIST_WINDOW_SIZE = 200;
+
+function sidebarArtistWindowScope(view) {
+  return JSON.stringify([view?.gallery_scope || '', view?.visible_library_categories || []]);
+}
+
+function buildSidebarArtistWindowUrl(view, params) {
+  const url = new URL('/library/artist-tree', 'http://localhost');
+  Object.entries(params).forEach(([key, value]) => url.searchParams.set(key, String(value)));
+  if (view.gallery_scope) url.searchParams.set('gallery_scope', view.gallery_scope);
+  (view.visible_library_categories || []).forEach(category => url.searchParams.append('category', category));
+  return `${url.pathname}${url.search}`;
+}
+
+// Ranks [from, to), or with ``artist`` the window around that artist (a selection to reveal). The latest
+// request wins: a window that arrives after a newer one was asked for is dropped.
+async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
+  const view = state.view;
+  const count = Number(view?.artist_count);
+  if (!view || String(view.query || '').trim() || !Number.isSafeInteger(view.artists_sidebar_start)
+    || !(count > 0)) return;
+  const { start, size } = window.NavigationTree.windowRequest(from, to, count, SIDEBAR_ARTIST_WINDOW_SIZE);
+  const url = buildSidebarArtistWindowUrl(view, artist
+    ? { artist, before: Math.floor(SIDEBAR_ARTIST_WINDOW_SIZE / 2), size: SIDEBAR_ARTIST_WINDOW_SIZE }
+    : { start, size });
+  const scope = sidebarArtistWindowScope(view);
+  const answered = state.ui.sidebarArtistWindowAnswered;
+  if (state.ui.sidebarArtistWindowLoading === url
+    || (answered && answered.url === url && answered.count === count && answered.rows === view.artists_sidebar)) {
+    return;
+  }
+  state.ui.sidebarArtistWindowLoading = url;
+  let data;
+  try {
+    const response = await fetchRetryingPendingProjection(url, {
+      headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
+    });
+    data = await response.json();
+    if (!response.ok || !Array.isArray(data?.artists)) {
+      throw new Error(data?.error || 'Failed to load the artist tree.');
+    }
+  } finally {
+    if (state.ui.sidebarArtistWindowLoading === url) state.ui.sidebarArtistWindowLoading = '';
+    else data = null;
+  }
+  // A newer window request, a search, another scope or a whole tree owns the tree now. A gallery page that
+  // replaced the view meanwhile shows the same root tree: the window is its own, since that page may not
+  // render the sidebar again to ask for it (FTC-GALLERY-NAV-032).
+  const current = state.view;
+  if (!data || !current || String(current.query || '').trim() || sidebarArtistWindowScope(current) !== scope
+    || !Number.isSafeInteger(current.artists_sidebar_start)) return;
+  Object.assign(current, withPendingArtistTreeEditsInView({
+    artists_sidebar: data.artists,
+    artists_sidebar_start: Number(data.start) || 0,
+    artist_count: Number(data.artist_count) || 0,
+  }));
+  state.ui.sidebarArtistWindowAnswered = { url, count: current.artist_count, rows: current.artists_sidebar };
   renderSidebar();
 }
 
@@ -30150,9 +30328,7 @@ async function readGalleryResponse(response, ownsResponse) {
     throw new Error(data?.error || `View request failed: ${response.status}`);
   }
   // The tree in a response doesn't hold the saves this page is still writing.
-  if (Array.isArray(data?.artists_sidebar) && typeof withPendingArtistTreeEdits === 'function') {
-    data.artists_sidebar = withPendingArtistTreeEdits(data.artists_sidebar);
-  }
+  if (Array.isArray(data?.artists_sidebar)) withPendingArtistTreeEditsInView(data);
   return data;
 }
 
@@ -30548,7 +30724,7 @@ async function fetchAndRender(url, push = true, options = {}) {
         ...retainedMountedSelectedViewState,
         ...(
           Object.prototype.hasOwnProperty.call(data || {}, 'artists_sidebar')
-            ? { artists_sidebar: data.artists_sidebar }
+            ? { artists_sidebar: data.artists_sidebar, artists_sidebar_start: data.artists_sidebar_start ?? null }
             : {}
         ),
         ...(
@@ -36406,20 +36582,31 @@ async function reconcileCommittedTagEditDestination(terminalPayload, context = {
     ));
     const albumCount = Number(destinationGroup?.album_count || destinationGroup?.count || 0)
       || Math.max(1, Array.isArray(destinationGroup?.albums) ? destinationGroup.albums.length : 0);
-    state.view.artists_sidebar = [
-      ...sidebarArtists,
-      { artist: destinationArtist, count: albumCount },
-    ].sort((left, right) => String(left?.artist || '').localeCompare(
-      String(right?.artist || ''),
-      undefined,
-      { sensitivity: 'base' },
-    ));
+    if (Number.isSafeInteger(state.view.artists_sidebar_start)) {
+      // A window of the tree (0374) adds it only where it sorts among the held rows.
+      applyArtistTreeDeltasToView(state.view, [[destinationSidebarKey, { artist: destinationArtist, delta: albumCount }]]);
+    } else {
+      state.view.artists_sidebar = [
+        ...sidebarArtists,
+        { artist: destinationArtist, count: albumCount },
+      ].sort((left, right) => String(left?.artist || '').localeCompare(
+        String(right?.artist || ''),
+        undefined,
+        { sensitivity: 'base' },
+      ));
+    }
   }
 
   if (orphanedArtists.size) {
-    state.view.artists_sidebar = (state.view.artists_sidebar || []).filter((item) => (
+    const heldArtists = state.view.artists_sidebar || [];
+    state.view.artists_sidebar = heldArtists.filter((item) => (
       !orphanedArtists.has(String(item?.artist || '').trim().toLocaleLowerCase())
     ));
+    if (Number.isSafeInteger(state.view.artists_sidebar_start)) {
+      // A window of the tree (0374) counts the whole tree: it loses the held artists it dropped.
+      state.view.artist_count = Math.max(0, Number(state.view.artist_count || 0)
+        - (heldArtists.length - state.view.artists_sidebar.length));
+    }
     for (const key of ['artist_groups', 'primary_artist_groups', 'family_artist_groups']) {
       state.view[key] = (state.view[key] || []).filter((group) => (
         !orphanedArtists.has(
@@ -55373,6 +55560,30 @@ function applyArtistTreeDeltas(sidebar, changes, sign = 1) {
   return next;
 }
 
+// A root tree held a window at a time (artists_sidebar_start of artist_count, 0374) changes only inside its
+// window: a held artist's count, and an artist the save adds where it sorts among the held rows (or past an end
+// the window reaches). Any other artist is the next window read's to show, since the page cannot tell whether
+// an artist outside its window is new.
+function applyArtistTreeDeltasToView(view, changes, sign = 1) {
+  const start = view?.artists_sidebar_start;
+  const rows = view?.artists_sidebar;
+  if (!Number.isSafeInteger(start) || !Array.isArray(rows)) {
+    if (view) view.artists_sidebar = applyArtistTreeDeltas(rows, changes, sign);
+    return view;
+  }
+  const count = Number.isSafeInteger(Number(view.artist_count)) ? Number(view.artist_count) : start + rows.length;
+  const name = entry => String(entry?.artist_display || entry?.artist || '');
+  const compare = (left, right) => left.localeCompare(right, undefined, { sensitivity: 'base', numeric: true });
+  const held = new Set(rows.map(entry => optimisticTreeKey(String(entry?.artist || '').trim())));
+  const inside = changes.filter(([key, { artist }]) => held.has(key) || (rows.length > 0
+    && (start === 0 || compare(artist, name(rows[0])) >= 0)
+    && (start + rows.length >= count || compare(artist, name(rows[rows.length - 1])) <= 0)));
+  const next = applyArtistTreeDeltas(rows, inside, sign);
+  view.artists_sidebar = next;
+  view.artist_count = Math.max(0, count + next.length - rows.length);
+  return view;
+}
+
 // Before the optimistic apply: the edited album keeps its card when its visible card holds a file the
 // save doesn't edit (some of its tracks), or has duplicate copies (a card lists one copy, and the save
 // edits only the files it lists).
@@ -55389,8 +55600,7 @@ const pendingArtistTreeEdits = new Map();
 let nextArtistTreeEditId = 0;
 
 function changeArtistTreeLists(changes, sign) {
-  const view = state.view || {};
-  view.artists_sidebar = applyArtistTreeDeltas(view.artists_sidebar, changes, sign);
+  applyArtistTreeDeltasToView(state.view || {}, changes, sign);
   if (Array.isArray(state.gallery?.sidebarArtistsOverride) && state.gallery.sidebarArtistsOverride.length) {
     state.gallery.sidebarArtistsOverride = applyArtistTreeDeltas(state.gallery.sidebarArtistsOverride, changes, sign);
   }
@@ -55411,6 +55621,12 @@ function withPendingArtistTreeEdits(sidebar) {
   let next = sidebar;
   pendingArtistTreeEdits.forEach((changes) => { next = applyArtistTreeDeltas(next, changes, 1); });
   return next;
+}
+
+// The same for a tree window the server sends (its rows, artists_sidebar_start and artist_count).
+function applyPendingArtistTreeEditsToView(view) {
+  pendingArtistTreeEdits.forEach((changes) => applyArtistTreeDeltasToView(view, changes, 1));
+  return view;
 }
 
 // When the save ends. A failed save takes its changes back out; a saved one stays until the library's
@@ -71358,8 +71574,11 @@ function handleGalleryBootstrapClick(event) {
       const reusableHomeBrowseView = typeof getReusableRootBrowseView === 'function'
         ? getReusableRootBrowseView({ ...nextView, surface: { active: 'albums' }, surface_request: 'albums' })
         : null;
-      if (Array.isArray(reusableHomeBrowseView?.artists_sidebar)) {
+      const holdsLibraryTree = Array.isArray(reusableHomeBrowseView?.artists_sidebar);
+      if (holdsLibraryTree) {
         nextView.artists_sidebar = reusableHomeBrowseView.artists_sidebar;
+        nextView.artists_sidebar_start = reusableHomeBrowseView.artists_sidebar_start ?? null;
+        if (reusableHomeBrowseView.artist_count !== undefined) nextView.artist_count = reusableHomeBrowseView.artist_count;
         nextView.show_all_artists_sidebar_link = reusableHomeBrowseView.show_all_artists_sidebar_link;
       }
       applyViewPayload(nextView, { trackSidebarReveal: false });
@@ -71367,7 +71586,8 @@ function handleGalleryBootstrapClick(event) {
       renderSidebar();
       renderRelated();
       renderLibraryLoader(state.status);
-      Promise.resolve(fetchAndRender('/home-data', false, {
+      // Home then asks only for what it lacks: the server builds no tree for a tree already shown.
+      Promise.resolve(fetchAndRender(holdsLibraryTree ? '/home-data?omit_sidebar=1' : '/home-data', false, {
         preserveScroll: true,
         skipPendingViewTransition: true,
       })).then(resumeCoverLoads, () => resumeCoverLoads(true, true));
@@ -71685,7 +71905,9 @@ function handleSidebarArtistSelectionClick(event) {
   };
   const usingSidebarOverride = Array.isArray(state.gallery.sidebarArtistsOverride)
     && state.gallery.sidebarArtistsOverride.length > 0;
-  if (!usingSidebarOverride) {
+  // A window of the root tree (0374) stays the view's own: every later view keeps or replaces it as the root tree,
+  // and a pinned copy would lose its place in the tree.
+  if (!usingSidebarOverride && !Number.isSafeInteger(state.view.artists_sidebar_start)) {
     state.gallery.sidebarArtistsOverride = Array.isArray(state.view.artists_sidebar)
       ? state.view.artists_sidebar
       : [];
@@ -72900,7 +73122,12 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
       related_filter_artists: [...(Array.isArray(state.view.related_filter_artists) ? state.view.related_filter_artists : [])],
       primary_filter_active: Boolean(state.view.primary_filter_active),
       ...(preSearchSidebar && preSearchSidebar.length
-        ? { artists_sidebar: preSearchSidebar }
+        ? {
+          artists_sidebar: preSearchSidebar,
+          ...(Number.isSafeInteger(state.view.artists_sidebar_start)
+            ? { artists_sidebar_start: state.view.artists_sidebar_start }
+            : {}),
+        }
         : {}),
       ...(Number.isFinite(Number(state.view?.artist_count))
         ? { artist_count: Number(state.view.artist_count) }
@@ -72932,8 +73159,10 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
       clearSourceView.non_album_library_categories || clearSourceView.loaded_library_categories
         || clearSourceView.visible_library_categories || ['main_library', 'new_arrivals', 'hoard'],
     );
+    // A gallery kept on screen, whole or by request, shows the held library tree: the tree is requested
+    // only when none is held.
     const canRestoreCachedClear = Boolean(clearScopeMatches && (
-      !retainsSelectedArtist || mountedSelectedGalleryComplete
+      !retainsSelectedArtist || mountedSelectedGalleryComplete || preserveSelectedGallery
     ));
     const currentRootGallery = !retainsSelectedArtist && clearScopeMatches
       ? readCurrentRememberedRootGallery(reusableRootBrowseView)
@@ -73175,10 +73404,12 @@ function buildClearedSearchView() {
 }
 
 // Returns the saved tree itself, or a new list with the selected artist on top; never changes the saved tree.
-function buildRestoredSearchSidebar(cachedSidebar, selectedArtist) {
+// A window of the root tree (0374) is restored as it is: a selection outside it is revealed by reading the
+// window around it.
+function buildRestoredSearchSidebar(cachedSidebar, selectedArtist, { windowed = false } = {}) {
   const restoredSidebar = Array.isArray(cachedSidebar) ? cachedSidebar : [];
   const normalizedSelectedArtist = String(selectedArtist || '').trim();
-  if (!normalizedSelectedArtist) {
+  if (!normalizedSelectedArtist || windowed) {
     return restoredSidebar;
   }
   if (restoredSidebar.some((item) => String(item?.artist || '').trim() === normalizedSelectedArtist)) {
@@ -73704,6 +73935,7 @@ function tryRestoreClearedSearchView(nextView, options = {}) {
     ? buildRestoredSearchSidebar(
       sidebarRestoreSource.artists_sidebar,
       nextView.selected_artist,
+      { windowed: Number.isSafeInteger(sidebarRestoreSource.artists_sidebar_start) },
     )
     : null;
   if (!cachedSidebar || !cachedSidebar.length) {
@@ -73731,25 +73963,26 @@ function tryRestoreClearedSearchView(nextView, options = {}) {
     && Array.isArray(state.view?.family_artist_groups)
     ? state.view.family_artist_groups
     : null;
+  // The browse cache hands out its own copy of the loaded groups, so they are shown as they are.
   const cachedRootGalleryGroups = (
     !preserveRetainedSelectedArtistSidebar
     && Array.isArray(reusableRootBrowseView?.artist_groups)
     && reusableRootBrowseView.artist_groups.length
   )
-    ? deepCloneJson(reusableRootBrowseView.artist_groups)
+    ? reusableRootBrowseView.artist_groups
     : null;
   const cachedRootPrimaryGroups = cachedRootGalleryGroups
     ? (
       Array.isArray(reusableRootBrowseView?.primary_artist_groups)
       && reusableRootBrowseView.primary_artist_groups.length
-        ? deepCloneJson(reusableRootBrowseView.primary_artist_groups)
+        ? reusableRootBrowseView.primary_artist_groups
         : cachedRootGalleryGroups
     )
     : null;
   const cachedRootFamilyGroups = cachedRootGalleryGroups
     ? (
       Array.isArray(reusableRootBrowseView?.family_artist_groups)
-        ? deepCloneJson(reusableRootBrowseView.family_artist_groups)
+        ? reusableRootBrowseView.family_artist_groups
         : []
     )
     : null;
@@ -73759,6 +73992,9 @@ function tryRestoreClearedSearchView(nextView, options = {}) {
     ...state.view,
     ...nextView,
     artists_sidebar: cachedSidebar,
+    ...(Number.isSafeInteger(sidebarRestoreSource.artists_sidebar_start)
+      ? { artists_sidebar_start: sidebarRestoreSource.artists_sidebar_start }
+      : {}),
     ...(cachedRootGalleryGroups
       ? {
         artist_groups: cachedRootGalleryGroups,
@@ -75509,7 +75745,10 @@ function canLoadReturnArtist(artist) {
     && !state.view?.selected_artist && !state.view?.query;
   if (!artist || !(unreachableRoot || isPagedRootGallery())) return false;
   const sidebar = state.view?.artists_sidebar;
-  return !sidebar?.length || Boolean(state.ui.rootArtistTreeDeferred) || sidebar.some(item => item.artist === artist);
+  // A window of the tree (0374) cannot tell an artist outside it is gone: the anchored request answers that.
+  return !sidebar?.length || Boolean(state.ui.rootArtistTreeDeferred)
+    || Number.isSafeInteger(state.view?.artists_sidebar_start)
+    || sidebar.some(item => item.artist === artist);
 }
 
 async function returnToGalleryPlace(attempt, place) {
@@ -76025,7 +76264,7 @@ const shellMainContentKind = String(
   state.view?.shell_layout?.slots?.main_content?.content_kind || '',
 ).trim();
 const hasPagedRootInitialView = typeof isPagedRootGallery === 'function' && isPagedRootGallery();
-// Its whole tree follows the first screen (loadDeferredRootArtistTree, when the gallery's continuation is released).
+// Its tree's first window follows the first screen (loadDeferredRootArtistTree, when the gallery's continuation is released).
 state.ui.rootArtistTreeDeferred = Boolean(hasPagedRootInitialView && bootstrapState.view?.artists_sidebar_deferred);
 // A view standing in while the server is unreachable is refreshed once the server answers
 // (onServerAnswer below), never by a startup request that can only fail.
@@ -76203,6 +76442,18 @@ if (shouldStartImmediateHydration) {
       && !hydrationOriginQuery
       && !hydrationOriginArtist
     );
+    // The start-up tree hydration that does not apply (the user's navigation took the view first, or the gallery
+    // was still being prepared) leaves the first-start preview's few artists in the sidebar: the root tree's first
+    // window is read at once (loadDeferredRootArtistTree waits out a gallery still being prepared), and a failed
+    // read is retried by the status poll, as a paged root page's is.
+    const deferRootTreeUnlessApplied = (applied) => {
+      if (startupHydrationTier !== 'sidebar' || applied === true) return;
+      state.ui.rootArtistTreeDeferred = true;
+      if (typeof loadDeferredRootArtistTree !== 'function') return;
+      void loadDeferredRootArtistTree().catch((error) => {
+        console.error('[AlbumHaven][Gallery] Failed to load the artist tree.', error);
+      });
+    };
     const runHydration = () => {
       if (
         (
@@ -76218,13 +76469,17 @@ if (shouldStartImmediateHydration) {
         )
       ) {
         state.awaitingInitialDataRefresh = false;
+        deferRootTreeUnlessApplied(false);
         return;
       }
-      fetchAndRender(immediateHydrationEndpoint, false, {
+      void Promise.resolve(fetchAndRender(immediateHydrationEndpoint, false, {
         startupRefresh: true,
         preserveScroll: true,
         startupHydrationTier,
         startupHydrationFollowupEndpoint: resolvedStartupHydrationFollowupEndpoint,
+      })).then(deferRootTreeUnlessApplied, (error) => {
+        deferRootTreeUnlessApplied(false);
+        throw error;
       });
     };
     const scheduleHydration = () => {

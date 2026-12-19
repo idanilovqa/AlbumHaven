@@ -86,6 +86,30 @@ function applyArtistTreeDeltas(sidebar, changes, sign = 1) {
   return next;
 }
 
+// A root tree held a window at a time (artists_sidebar_start of artist_count, 0374) changes only inside its
+// window: a held artist's count, and an artist the save adds where it sorts among the held rows (or past an end
+// the window reaches). Any other artist is the next window read's to show, since the page cannot tell whether
+// an artist outside its window is new.
+function applyArtistTreeDeltasToView(view, changes, sign = 1) {
+  const start = view?.artists_sidebar_start;
+  const rows = view?.artists_sidebar;
+  if (!Number.isSafeInteger(start) || !Array.isArray(rows)) {
+    if (view) view.artists_sidebar = applyArtistTreeDeltas(rows, changes, sign);
+    return view;
+  }
+  const count = Number.isSafeInteger(Number(view.artist_count)) ? Number(view.artist_count) : start + rows.length;
+  const name = entry => String(entry?.artist_display || entry?.artist || '');
+  const compare = (left, right) => left.localeCompare(right, undefined, { sensitivity: 'base', numeric: true });
+  const held = new Set(rows.map(entry => optimisticTreeKey(String(entry?.artist || '').trim())));
+  const inside = changes.filter(([key, { artist }]) => held.has(key) || (rows.length > 0
+    && (start === 0 || compare(artist, name(rows[0])) >= 0)
+    && (start + rows.length >= count || compare(artist, name(rows[rows.length - 1])) <= 0)));
+  const next = applyArtistTreeDeltas(rows, inside, sign);
+  view.artists_sidebar = next;
+  view.artist_count = Math.max(0, count + next.length - rows.length);
+  return view;
+}
+
 // Before the optimistic apply: the edited album keeps its card when its visible card holds a file the
 // save doesn't edit (some of its tracks), or has duplicate copies (a card lists one copy, and the save
 // edits only the files it lists).
@@ -102,8 +126,7 @@ const pendingArtistTreeEdits = new Map();
 let nextArtistTreeEditId = 0;
 
 function changeArtistTreeLists(changes, sign) {
-  const view = state.view || {};
-  view.artists_sidebar = applyArtistTreeDeltas(view.artists_sidebar, changes, sign);
+  applyArtistTreeDeltasToView(state.view || {}, changes, sign);
   if (Array.isArray(state.gallery?.sidebarArtistsOverride) && state.gallery.sidebarArtistsOverride.length) {
     state.gallery.sidebarArtistsOverride = applyArtistTreeDeltas(state.gallery.sidebarArtistsOverride, changes, sign);
   }
@@ -124,6 +147,12 @@ function withPendingArtistTreeEdits(sidebar) {
   let next = sidebar;
   pendingArtistTreeEdits.forEach((changes) => { next = applyArtistTreeDeltas(next, changes, 1); });
   return next;
+}
+
+// The same for a tree window the server sends (its rows, artists_sidebar_start and artist_count).
+function applyPendingArtistTreeEditsToView(view) {
+  pendingArtistTreeEdits.forEach((changes) => applyArtistTreeDeltasToView(view, changes, 1));
+  return view;
 }
 
 // When the save ends. A failed save takes its changes back out; a saved one stays until the library's

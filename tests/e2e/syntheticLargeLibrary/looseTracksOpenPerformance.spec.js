@@ -14,8 +14,8 @@ import { startRequestTimeline } from '../helpers/requestTimeline.js';
 const LIBRARY_LOOSE_TRACKS = 926;
 const ARTIST = 'Synthetic Scale Artist 0020';
 const ARTIST_LOOSE_TRACKS = 154;
-// The library-wide list is read 200 rows at a time (owner, 2026-12-08); its header always names all 926 (2026-12-11).
-const LIBRARY_PAGE_ROWS = 200;
+// The library-wide list is read 100 rows at a time; its header always names all 926.
+const LIBRARY_PAGE_ROWS = 100;
 const LIBRARY_SUMMARY = `${LIBRARY_LOOSE_TRACKS} tracks`;
 const ARTIST_SUMMARY = `${ARTIST_LOOSE_TRACKS} tracks · ${ARTIST} and family`;
 // The main-thread freeze guard the synthetic-large interaction targets share.
@@ -59,7 +59,7 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
 
     await stepLogger.step('Open library-wide Loose Tracks to its first page of rows under the whole total', async () => {
       await artistPageSettingsActions.prepareLibraryWideNonAlbumTracks();
-      // The time is to the first page's 200 rows, under a header that already names all 926.
+      // The time is to the first page's 100 rows, under a header that already names all 926.
       await timedOpen(
         'libraryWideOpenMs',
         page,
@@ -138,8 +138,8 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
     looseTracksOpenLocalReport.recordContractCompletion();
   });
 
-  // Owner (2026-12-11): the list stays read 200 rows at a time, and its header names the whole list, never the rows
-  // read so far: after each page, across a reopen that keeps the pages read, and once every row is in.
+  // The list is read 100 rows at a time, and its header names the whole list, never the rows read so far: after
+  // each page, across a reopen that keeps the pages read, and once every row is in.
   test('FTC-LOOSE-PAGES-001 the library-wide Loose Tracks header names all 926 while its pages load', async ({
     artistPageSettingsActions,
     galleryActions,

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.174 - 2026-12-19
+
+- Faster opening and browsing on large libraries: the screens and requests that read the whole library on every open now read only what they show. This fixes the high findings of the whole-library reads audit. The gallery, sidebar, Home counts, artist tree, rules, cover lookup and repair screens read one page or one album through an index. The artist tree loads a window of artists around the one shown instead of the whole tree. Ten new migrations (0368–0372, 0374, 0377–0381) add the indexes, counts and statistics these reads use.
+- Loose Tracks loads 100 tracks at a time (was 200) and loads the next page as you scroll, so the first page reads no more rows at 20,000 tracks than at a few hundred.
+- On first start, an empty library starts its first scan again, and a library whose gallery has never been prepared shows it about 3 seconds sooner. A library of 101 to 200 artists shows every artist in the sidebar again, not only the first 100, so an artist a scan adds there appears in the list.
+- Tests: each route's row-count check now gives the same count on every run. Seeds are vacuumed and analyzed before measuring, and the cover lookup checks start from a clean in-memory task list.
+
 ## 0.12.169 - 2026-12-19
 
 - Tests only, no change to the app: the phone-layout E2E fixture app now serves on the Selector event loop, as deployments do, instead of Windows' default Proactor loop. On the Proactor loop a client that resets a connection mid-accept (WinError 64), as the fixture's own readiness probe can, stops the accept loop for good. The app then never answers again, and in PR #457's run every later phone test failed. A forced repro of 300 resets per trial left the Proactor server dead in 5 of 5 trials and the Selector server answering in 5 of 5. A new unit test fails if the fixture app goes back to the Proactor loop; no budget or assertion changed.

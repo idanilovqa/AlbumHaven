@@ -127,11 +127,8 @@ def test_album_detail_owner_preserves_the_same_concrete_selection(monkeypatch):
 @pytest.mark.parametrize("builder,kwargs,outer_scope", [
     ("_selected_artist_sql", {}, "selected_artist_albums.album_library_id"),
     ("_album_detail_sql", {}, "library.local_albums.library_id as album_library_id"),
-    ("_root_album_browse_sql", {}, "album_rows.album_library_id"),
     ("_root_gallery_page_rows_sql", {}, "album_rows.album_library_id"),
-    ("_root_startup_payload_sql", {"artist_limit": 4}, "matched_album_rows.album_library_id"),
     ("_selected_artist_preview_sql", {}, "matched_album_rows.album_library_id"),
-    ("_selected_artist_preview_sql", {"album_limit": 5, "balance_across_artists": True}, "matched_album_rows.album_library_id"),
     ("_artist_preview_rows_sql", {}, "matched_album_rows.album_library_id"),
     ("_artist_preview_rows_sql", {"family_only": True}, "matched_album_rows.album_library_id"),
     ("_search_preview_sql", {}, "matched_album_rows.album_library_id"),

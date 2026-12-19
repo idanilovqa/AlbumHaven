@@ -1,3 +1,5 @@
+import { NavigationPanel } from './navigationPanel.js';
+
 export function keepWheelActiveUntilResponseBoundary(
   ui,
   page,
@@ -429,12 +431,8 @@ export class GalleryRegressions {
   }
 
   async sidebarArtistSourceIndex(artist) {
-    // parity-check: allow-read-only-measurement-evaluate -- read canonical sidebar source index
-    return this.sidebarList.evaluate((list, targetArtist) => (
-      Array.isArray(list.albumHavenSidebarArtistsSource)
-        ? list.albumHavenSidebarArtistsSource.findIndex(item => String(item?.artist || '') === targetArtist)
-        : -1
-    ), artist);
+    // The tree's rank: a whole list's position or, for the root tree held a window at a time (0374), the route's.
+    return new NavigationPanel(this.page).readArtistTreeRank(artist);
   }
   async revealArtistWithWheel(artist) {
     const normalizedArtist = String(artist || '').trim();
@@ -915,7 +913,7 @@ export class GalleryRegressions {
 
   async readPrecedingRenderedGroupCompleteness() {
     // parity-check: allow-read-only-measurement-evaluate -- compare rendered preceding groups to authoritative totals
-    return this.page.evaluate(() => {
+    const groups = await this.page.evaluate(() => {
       const chromeArtist = document.querySelector(
         '[data-gallery-bar-instance="gallery"] [data-gallery-context-name]',
       )?.textContent?.trim();
@@ -931,10 +929,18 @@ export class GalleryRegressions {
           artist,
           renderedAlbums: heading?.closest('.artist-section')?.querySelectorAll('.album-card').length || 0,
           loadedAlbums: Array.isArray(group.albums) ? group.albums.length : 0,
-          authoritativeAlbums: Number(sidebar?.count || 0),
+          authoritativeAlbums: sidebar ? Number(sidebar.count || 0) : null,
         };
       });
     });
+    // The root tree is held a window at a time (0374): an artist outside it is counted by the tree route.
+    const tree = new NavigationPanel(this.page);
+    for (const group of groups) {
+      if (group.authoritativeAlbums !== null) continue;
+      const row = (await tree.readArtistTreeWindow({ artist: group.artist, size: 1 })).artists[0];
+      group.authoritativeAlbums = String(row?.artist || '') === group.artist ? Number(row.count || 0) : 0;
+    }
+    return groups;
   }
 
   async readRenderedArtistAlbumCount(artist) {

@@ -102,7 +102,7 @@ const shellMainContentKind = String(
   state.view?.shell_layout?.slots?.main_content?.content_kind || '',
 ).trim();
 const hasPagedRootInitialView = typeof isPagedRootGallery === 'function' && isPagedRootGallery();
-// Its whole tree follows the first screen (loadDeferredRootArtistTree, when the gallery's continuation is released).
+// Its tree's first window follows the first screen (loadDeferredRootArtistTree, when the gallery's continuation is released).
 state.ui.rootArtistTreeDeferred = Boolean(hasPagedRootInitialView && bootstrapState.view?.artists_sidebar_deferred);
 // A view standing in while the server is unreachable is refreshed once the server answers
 // (onServerAnswer below), never by a startup request that can only fail.
@@ -280,6 +280,18 @@ if (shouldStartImmediateHydration) {
       && !hydrationOriginQuery
       && !hydrationOriginArtist
     );
+    // The start-up tree hydration that does not apply (the user's navigation took the view first, or the gallery
+    // was still being prepared) leaves the first-start preview's few artists in the sidebar: the root tree's first
+    // window is read at once (loadDeferredRootArtistTree waits out a gallery still being prepared), and a failed
+    // read is retried by the status poll, as a paged root page's is.
+    const deferRootTreeUnlessApplied = (applied) => {
+      if (startupHydrationTier !== 'sidebar' || applied === true) return;
+      state.ui.rootArtistTreeDeferred = true;
+      if (typeof loadDeferredRootArtistTree !== 'function') return;
+      void loadDeferredRootArtistTree().catch((error) => {
+        console.error('[AlbumHaven][Gallery] Failed to load the artist tree.', error);
+      });
+    };
     const runHydration = () => {
       if (
         (
@@ -295,13 +307,17 @@ if (shouldStartImmediateHydration) {
         )
       ) {
         state.awaitingInitialDataRefresh = false;
+        deferRootTreeUnlessApplied(false);
         return;
       }
-      fetchAndRender(immediateHydrationEndpoint, false, {
+      void Promise.resolve(fetchAndRender(immediateHydrationEndpoint, false, {
         startupRefresh: true,
         preserveScroll: true,
         startupHydrationTier,
         startupHydrationFollowupEndpoint: resolvedStartupHydrationFollowupEndpoint,
+      })).then(deferRootTreeUnlessApplied, (error) => {
+        deferRootTreeUnlessApplied(false);
+        throw error;
       });
     };
     const scheduleHydration = () => {

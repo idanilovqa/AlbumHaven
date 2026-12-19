@@ -80,6 +80,8 @@ function loadStatusMenu({ allowed = true } = {}) {
       return pendingResponse.promise;
     },
     triggerLibraryRefresh() { rescanCalls += 1; },
+    // The progress wait elapses at once; each progress read still waits for its release.
+    setTimeout(callback) { callback(); return 0; },
   };
   vm.createContext(context);
   vm.runInContext(statusSource, context, { filename: 'status-ui-helpers.js' });
@@ -99,6 +101,11 @@ function loadStatusMenu({ allowed = true } = {}) {
     rescanCalls: () => rescanCalls,
     syncButton,
   };
+}
+
+async function settleUntil(condition) {
+  for (let turn = 0; turn < 100 && !condition(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(condition(), 'the expected request never started');
 }
 
 test('primary-owner capability adds MusicBrainz sync to the existing anchored Library menu only', () => {
@@ -133,7 +140,12 @@ test('MusicBrainz sync is a disabled single-flight artist-only POST and never st
   assert.equal(run.requests[0].options.body, undefined, 'the server derives actor and library scope');
   assert.equal(run.rescanCalls(), 0);
 
-  run.release({ enqueued_count: 4 });
+  run.release({ enqueued_count: 0, completed: false });
+  await settleUntil(() => run.requests.length === 2);
+  assert.equal(run.requests[1].url, '/api/musicbrainz/artists/sync', 'a started sync is followed by keyed progress reads');
+  assert.equal(run.requests[1].options.method, undefined);
+  assert.equal(run.syncButton.disabled, true, 'the action stays busy until the background sync completes');
+  run.release({ enqueued_count: 4, completed: true });
   await Promise.all([first, second]);
   assert.equal(run.syncButton.disabled, false);
   assert.equal(run.syncButton.getAttribute('aria-disabled'), 'false');

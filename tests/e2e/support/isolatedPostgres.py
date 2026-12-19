@@ -599,6 +599,17 @@ def _connect(database_url: str) -> Any:
     return psycopg.connect(database_url, row_factory=dict_row)
 
 
+def settle_maintenance(database_url: str) -> None:
+    """Vacuum and analyze every table, as autovacuum keeps a running server's (the CI fixture loader's
+    settle_database_maintenance does the same). Statistics for the rows as seeded, so the planner reads them
+    as production would, and a set visibility map: left to autovacuum's own timer, a table was vacuumed before
+    a measurement on some runs only, and its index-only scans' heap fetches changed a scanned-rows count."""
+    import psycopg
+
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute("vacuum (analyze)")
+
+
 def _assert_connected_role(connection: Any, expected_role: str) -> None:
     row = connection.execute(
         "select current_database() as database_name, current_user as role_name"

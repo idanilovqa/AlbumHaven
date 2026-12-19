@@ -1086,3 +1086,10 @@ def test_a_broken_file_the_user_removed_from_the_queue_is_not_proposed_again():
     album = _with_lengths([180] * 7 + [0])
     album["exceptions"] = {("file", 1, 8, "Prelude Fragment", "delete"): "removed_correction"}
     assert not [row for row in compare_album(album)["rows"] if row["kind"] == "broken_file"]
+
+
+def test_a_cue_sheets_track_is_never_proposed_for_deletion():
+    # It has no file of its own: its length comes from the sheet, and its image holds the album's other songs.
+    album = _with_lengths([180] * 7 + [0])
+    album["tracks"][7]["cue"] = True
+    assert not [row for row in compare_album(album)["rows"] if row["kind"] == "broken_file"]

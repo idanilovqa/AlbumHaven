@@ -639,12 +639,13 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     # Review whole names what waits: an album with nothing waiting is never listed as needing it.
     review_whole = review_whole and any(row["mode"] == "review" for row in rows)
     # A file the scan read no audio from (length 0) is broken on any pairing: its track is proposed for deletion,
-    # always waiting for approval, and is no part of the guard. One the user removed from the queue stays.
+    # always waiting for approval, and is no part of the guard. One the user removed from the queue stays; a CUE
+    # sheet's track has no file of its own.
     for track in album.get("tracks") or ():
         seconds = track.get("duration_seconds")
         change = ("file", int(track.get("disc_number") or 0), int(track.get("track_number") or 0),
                   str(track.get("title") or ""), BROKEN_FILE_VALUE)
-        if seconds is not None and float(seconds) <= 0 and change not in exceptions:
+        if seconds is not None and float(seconds) <= 0 and not track.get("cue") and change not in exceptions:
             rows.append({"field": "file", "disc_number": change[1], "track_number": change[2],
                          "current_value": change[3], "proposed_value": BROKEN_FILE_VALUE, "kind": "broken_file",
                          "source": source, "extra": False, "mode": "review"})

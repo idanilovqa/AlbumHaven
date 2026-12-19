@@ -865,9 +865,11 @@ def _credited_release(album: dict[str, object], local_name: str, mirror: _Mirror
 def _best_hit(album: dict[str, object], hits: list[tuple[dict[str, object], str]], mirror: _Mirror,
               fetched: dict[str, dict[str, object] | None], *, compilation: bool = False):
     """The best of the first few releases a credit search found, compared by their tracks: (evidence, release,
-    settled), or None when the budget is spent; the closest track count first. ``fetched`` keeps each tracklist looked up, so a release is asked for once. Settled: a certain release; for
-    a ``compilation`` (an album tagged Various Artists, matcher 12) only one whose lengths agree or cannot be
-    compared, one certain on its titles alone giving way to the next whose lengths agree too."""
+    settled), or None when the budget is spent; the closest track count first. ``fetched`` keeps each tracklist
+    looked up, so a release is asked for once. A multi-disc release's discs are compared one by one too: an album
+    that is one disc of it decides as that disc (matcher 12). Settled: a certain release; for a ``compilation``
+    (an album tagged Various Artists, matcher 12) only one whose lengths agree or cannot be compared, one certain
+    on its titles alone giving way to the next whose lengths agree too."""
     count = len(album.get("tracks") or [])
     local_year = year_of(album.get("year"))
     groups = {}
@@ -889,13 +891,10 @@ def _best_hit(album: dict[str, object], hits: list[tuple[dict[str, object], str]
         full = fetched[release["id"]]
         if not full:
             continue
-        remote = {"first_release_date": release.get("date"),
-                  "tracks": [track for medium in full.get("media") or [] for track in medium.get("tracks") or []]}
-        signals = album_signals(album, remote)
-        if "tracks_differ" not in signals and _names_another_version(album, release):
+        evidence = _release_or_disc(album, release, full, agreement)
+        if evidence is None:
             continue
-        evidence = {"title": agreement, "group": {"id": release["release_group_id"]}, "signals": signals,
-                    "level": album_level(agreement, signals), "release_id": release["id"], "disc": None}
+        signals, remote = evidence["signals"], evidence.pop("remote")
         if best is None or album_rank(evidence) > album_rank(best):
             best, best_release = evidence, full
         lengths_compared = local_lengths and all(track.get("length") for track in remote["tracks"])
@@ -903,6 +902,30 @@ def _best_hit(album: dict[str, object], hits: list[tuple[dict[str, object], str]
                 not compilation or "durations" in signals or not lengths_compared):
             return evidence, full, True
     return best, best_release, False
+
+
+def _release_or_disc(album: dict[str, object], release: dict[str, object], full: dict[str, object],
+                     agreement: str) -> dict[str, object] | None:
+    """The album against the whole release, and against each disc of a multi-disc one: the evidence that agrees
+    best, with the ``remote`` it compared; None for another version of the album."""
+    media = [medium for medium in full.get("media") or [] if medium.get("tracks")]
+    trials = [(None, [track for medium in media for track in medium["tracks"]])]
+    if len(media) > 1:
+        trials += [(int(medium.get("position") or index), medium["tracks"]) for index, medium in enumerate(media, 1)]
+    best = None
+    for disc, tracks in trials:
+        remote = {"first_release_date": release.get("date"), "tracks": tracks}
+        signals = album_signals(album, remote)
+        if disc is None and "tracks_differ" not in signals and _names_another_version(album, release):
+            return None
+        if disc is not None and not _CERTAIN_SIGNALS <= signals:
+            continue
+        evidence = {"title": agreement, "group": {"id": release["release_group_id"]}, "signals": signals,
+                    "level": album_level(agreement, signals), "release_id": release["id"], "disc": disc,
+                    "remote": remote}
+        if best is None or album_rank(evidence) > album_rank(best):
+            best = evidence
+    return best
 
 
 def _names_artist(local_name: str, credits: list[dict[str, object]], mirror: _Mirror, related: dict[str, bool], *,
@@ -975,6 +998,14 @@ def _release_by_title_and_artist(album: dict[str, object], local_name: str, mirr
             return _unresolved(album, "budget_exhausted"), None
         if not looked_up.get("release"):
             continue
+        if not evidence.get("disc"):
+            # One disc of the release in full: that disc, from the tracklist just looked up (matcher 12).
+            disc = _release_or_disc(album, {"id": evidence["release_id"], "release_group_id": group["id"],
+                                            "date": evidence["remote"].get("first_release_date")},
+                                    looked_up["release"], agreement)
+            if disc and disc["disc"] and album_rank(disc) > album_rank(evidence):
+                disc.pop("remote")
+                result = _decision(album, {**evidence, **disc, "group": evidence["group"]})
         if not own:
             result["signals"] = sorted(set(result["signals"]) | {"artist_differs"})
         return result, looked_up["release"]

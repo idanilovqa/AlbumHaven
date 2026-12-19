@@ -4,7 +4,9 @@ calls MusicBrainz.
 """
 from __future__ import annotations
 
-from music_app.services.musicbrainz_evidence import album_signals
+from music_app.services.musicbrainz_enrichment import _fetch_tracks
+from music_app.services.musicbrainz_evidence import album_level, album_signals
+from music_app.services.musicbrainz_release_identity import _best_hit, _release_by_title_and_artist
 from music_app.services.musicbrainz_track_order import pair_tracks
 
 TITLES = ["First Glow", "Quiet Away", "The Glass Plateau", "Above Harbour", "An Arc Of Swallows", "Not Yet Named",
@@ -30,3 +32,87 @@ def test_the_same_title_at_the_same_place_4_seconds_apart_is_that_track():
     assert (paired["quality"], paired["unpaired"], paired["missing"]) == ("order_exact", [], [])
     assert {"durations", "track_list", "track_count"} <= album_signals(_local(), {"first_release_date": "1980",
                                                                                   "tracks": remote})
+
+
+class _Lookups:
+    def __init__(self, releases):
+        self.releases = releases
+
+    def call(self, method, release_id, **_kwargs):
+        assert method == "lookup_release_tracklist", method
+        return {"classification": "complete", "release": self.releases[release_id]}
+
+
+def test_an_album_that_is_one_disc_of_a_two_disc_release_decides_as_that_disc():
+    act_one = [f"Act One Scene {number}" for number in range(1, 11)]
+    act_two = ["Sugar Hill Castle", "The Prince Arrives", "Divertimento", "Waltz Of The Petals", "Duet", "Apotheosis"]
+    act_two_seconds = [293, 270, 708, 415, 526, 314]
+    release = {"id": "rel-ballet", "release_group_id": "grp-ballet", "title": "Winter Ballet", "media": [
+        {"position": 1, "format": "CD", "tracks": _remote(act_one, [200] * 10)},
+        {"position": 2, "format": "CD", "tracks": _remote(act_two, act_two_seconds)}]}
+    album = _local(act_two, act_two_seconds, title="Winter Ballet (CD2)")
+    hit = {"id": "rel-ballet", "release_group_id": "grp-ballet", "track_count": 16, "date": "1980"}
+    evidence, full, settled = _best_hit(album, [(hit, "exact")], _Lookups({"rel-ballet": release}), {})
+    assert (evidence["release_id"], evidence["disc"], settled) == ("rel-ballet", 2, True)
+    assert {"track_count", "track_list", "durations"} <= evidence["signals"]
+    assert "incomplete" not in evidence["signals"]
+
+
+def _ballet():
+    act_one = [f"Act One Scene {number}" for number in range(1, 11)]
+    act_two = ["Sugar Hill Castle", "The Prince Arrives", "Divertimento", "Waltz Of The Petals", "Duet", "Apotheosis"]
+    act_two_seconds = [293, 270, 708, 415, 526, 314]
+    media = [{"position": 1, "format": "CD", "tracks": _remote(act_one, [200] * 10)},
+             {"position": 2, "format": "CD", "tracks": _remote(act_two, act_two_seconds)}]
+    return media, _local(act_two, act_two_seconds, title="Winter Ballet (CD2)")
+
+
+class _BalletGroup:
+    remaining = 100
+
+    def __init__(self, media):
+        self.media = media
+
+    def call(self, method, group_id, **kwargs):
+        if method == "release_group_editions":
+            return {"classification": "complete", "releases": [{"id": "rel-ballet", "media": self.media}]}
+        assert method == "release_group_tracks", method
+        if kwargs.get("exclude"):
+            return {"classification": "not_found", "tracks": []}
+        return {"classification": "complete", "release_id": "rel-ballet", "other_releases": False,
+                "tracks": [{"title": track["title"], "length": track["length"]}
+                           for medium in self.media for track in medium["tracks"]]}
+
+
+def test_an_album_pairing_as_an_incomplete_copy_is_compared_with_each_disc_too():
+    media, album = _ballet()
+    evidence = {"title": "exact", "group": {"id": "grp-ballet", "title": "Winter Ballet"},
+                "remote": {"first_release_date": "1980"}, "signals": set(), "level": album_level("exact", set()),
+                "release_id": None, "disc": None}
+    assert _fetch_tracks(evidence, album, _BalletGroup(media)) is True
+    assert (evidence["release_id"], evidence["disc"]) == ("rel-ballet", 2)
+    assert "incomplete" not in evidence["signals"]
+
+
+class _BalletSearch(_BalletGroup):
+    """The release-group index finds the group; the budget is nearly spent, so no edition listing is asked."""
+    remaining = 20
+
+    def call(self, method, *args, **kwargs):
+        if method == "search_release_groups":
+            return {"classification": "complete", "release_groups": [
+                {"id": "grp-ballet", "title": "Winter Ballet", "first_release_date": "1980",
+                 "credits": [{"name": "Harbour Radio Orchestra"}]}]}
+        if method == "lookup_release_tracklist":
+            return {"classification": "complete", "release": {"id": "rel-ballet", "release_group_id": "grp-ballet",
+                                                              "title": "Winter Ballet", "media": self.media}}
+        assert method != "release_group_editions", "no edition listing on a spent budget"
+        return super().call(method, *args, **kwargs)
+
+
+def test_the_looked_up_release_decides_which_disc_an_album_is_without_another_request():
+    media, album = _ballet()
+    result, release = _release_by_title_and_artist(album, "Harbour Radio Orchestra", _BalletSearch(media), {})
+    assert (result["state"], result["disc_position"], release["id"]) == ("release", 2, "rel-ballet")
+    assert "incomplete" not in result["signals"]
+

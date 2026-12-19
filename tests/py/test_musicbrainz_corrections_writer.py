@@ -552,3 +552,46 @@ def test_a_broken_file_that_stays_leaves_its_row_waiting_and_the_album_failed(mo
     assert ("remove", "/fixture/a/03.flac") in steps.events, "one refusal does not stop the album's other removals"
     assert "02.flac plays now, so it was not removed." in caplog.text
     assert repository.refreshed == [[5]] and writer.progress()["failed"] == 1
+
+
+def _titled(names, titles, moves=()):
+    album = _ordered(names, moves)
+    album["rows"] += [{"field": "title", "disc_number": 1, "track_number": number, "current_value": "old",
+                       "proposed_value": title, "kind": "track_title"} for number, title in titles]
+    return album
+
+
+@pytest.mark.parametrize("name,title,renamed", [
+    ("09 -  .mp3", "Amoevha", "09 - Amoevha.mp3"),  # an empty title part takes the written title
+    ("01 - Lantern Sng.flac", "Lantern Song", "01 - Lantern Song.flac"),
+    ("001 - Old.flac", 'Why? / Because: "Yes"', "001 - Why Because Yes.flac"),  # made safe for the file system
+    ("01 - Old.flac", "Trailing dots...", "01 - Trailing dots.flac"),
+])
+def test_a_written_title_renames_the_title_part_keeping_the_leading_number(name, title, renamed):
+    assert _renames(_titled([name], [(1, title)])) == [(f"/music/album/{name}", f"/music/album/{renamed}")]
+
+
+@pytest.mark.parametrize("name", ["Old Song.flac", "01 Old Song.flac", "01-Old.flac", "01 - .flac"])
+def test_a_name_without_the_number_dash_title_pattern_or_already_right_is_left_alone(name):
+    title = "" if name == "01 - .flac" else "New Song"
+    assert _renames(_titled([name], [(1, title)] if title else [])) == []
+
+
+def test_a_written_order_and_title_together_change_both_parts():
+    album = _titled(["01 - First.flac", "02 - Secnd.flac"], [(2, "Second")], moves=[(1, 2), (2, 1)])
+    assert sorted(_renames(album)) == [("/music/album/01 - First.flac", "/music/album/02 - First.flac"),
+                                       ("/music/album/02 - Secnd.flac", "/music/album/01 - Second.flac")]
+
+
+def test_a_title_that_would_take_another_files_name_stops_the_album():
+    from music_app.services.musicbrainz_corrections_write import AlbumNotWritable
+
+    with pytest.raises(AlbumNotWritable, match="would replace another file"):
+        _renames(_titled(["01 - Song.flac"], [(1, "Other")]), existing={"/music/album/01 - Other.flac"})
+
+
+def test_an_unpicked_title_renames_nothing():
+    from music_app.services.musicbrainz_corrections_write import file_renames
+
+    album = _titled(["01 - Old.flac"], [(1, "New")])
+    assert file_renames(album, [], exists=lambda _path: False) == []

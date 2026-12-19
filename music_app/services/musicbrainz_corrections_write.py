@@ -21,6 +21,7 @@ ROW_IDENTITY = ("field", "disc_number", "track_number", "current_value", "propos
 
 # A file name's leading track number ("08 - Song.flac", "8 Song.mp3"): a written track order renumbers it.
 _LEADING_NUMBER = re.compile(r"^(\d+)(?=\D)")
+_NUMBER_TITLE = re.compile(r"^(\d+) - (.*)$")
 
 
 class AlbumNotWritable(ValueError):
@@ -79,27 +80,41 @@ def broken_files(album: Mapping[str, object],
 
 def file_renames(album: Mapping[str, object], picked: Iterable[Mapping[str, object]] | None = None, *,
                  exists: Callable[[str], bool]) -> list[tuple[str, str]]:
-    """The files a written track order renames, as (from, to) paths: a moved track's file takes its new number in
-    place of its leading one, with the same padding ("12 - Song.flac" becomes "08 - Song.flac"); a name with no
-    leading number is left as it is. A name another file keeps (``exists`` says, beyond the album's renamed
-    files), or two files taking one name, stops the album's write. Renames that swap names are both made."""
+    """The files a written track order or title renames, as (from, to) paths. A moved track's file takes its new
+    number in place of its leading one, with the same padding ("12 - Song.flac" becomes "08 - Song.flac"); a
+    retitled track's "NN - Title" file takes the new title, made safe for the file system ("09 - .mp3" becomes
+    "09 - Song.mp3"). Other names are left as they are. A name another file keeps (``exists`` says, beyond the
+    album's renamed files), or two files taking one name, stops the album's write. Renames that swap names are
+    both made."""
+    from music_app.services.move_planner import safe_path_name
+
     wanted = None if picked is None else {row_identity(row) for row in picked}
-    moves = {(int(row["disc_number"] or 0), int(row["track_number"] or 0)): int(row["proposed_value"])
-             for row in album.get("rows") or ()
-             if row.get("kind") == "track_order" and row["field"] == "track_number"
-             and (wanted is None or row_identity(row) in wanted)}
+    numbers: dict[tuple[int, int], int] = {}
+    titles: dict[tuple[int, int], str] = {}
+    for row in album.get("rows") or ():
+        if wanted is not None and row_identity(row) not in wanted:
+            continue
+        place = (int(row["disc_number"] or 0), int(row["track_number"] or 0))
+        if row.get("kind") == "track_order" and row["field"] == "track_number":
+            numbers[place] = int(row["proposed_value"])
+        elif row["field"] == "title" and place[1] > 0 and str(row["proposed_value"] or "").strip():
+            titles[place] = str(row["proposed_value"])
     renames: list[tuple[str, str]] = []
     for track in album.get("tracks") or ():
-        number = moves.get((int(track["disc_number"] or 0), int(track["track_number"] or 0)))
+        place = (int(track["disc_number"] or 0), int(track["track_number"] or 0))
         path = str(track.get("path") or "")
-        if number is None or not path:
+        if not path or (place not in numbers and place not in titles):
             continue
         paths = ntpath if "\\" in path else posixpath
         folder, name = paths.split(path)
-        leading = _LEADING_NUMBER.match(name)
-        if leading is None:
-            continue
-        renamed = paths.join(folder, str(number).zfill(len(leading.group(1))) + name[leading.end():])
+        stem, extension = posixpath.splitext(name)
+        titled = _NUMBER_TITLE.match(stem) if place in titles else None
+        if titled:
+            name = f"{titled.group(1)} - {safe_path_name(titles[place])}{extension}"
+        leading = _LEADING_NUMBER.match(name) if place in numbers else None
+        if leading:
+            name = str(numbers[place]).zfill(len(leading.group(1))) + name[leading.end():]
+        renamed = paths.join(folder, name)
         if renamed != path:
             renames.append((path, renamed))
     freed = {source for source, _target in renames}

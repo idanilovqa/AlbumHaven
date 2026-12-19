@@ -977,3 +977,60 @@ def test_a_title_and_its_credit_are_separate_changes_and_the_credit_comes_from_m
     assert before == {("title", "Song"), ("artist", "Band feat. Guest Singer")}
     after = {(row[0], row[2]) for row in _rows(album("Song"))}
     assert after == {("artist", "Band feat. Guest Singer")}, "the title written alone: the credit row is unchanged"
+
+
+def _with_extras(numbers, pairing=ORDER_EXACT):
+    """Seven release songs held in order, then the album's own extras (on no release) at ``numbers``."""
+    songs = [f"Song {index}" for index in range(1, 8)]
+    album = _album(songs + [f"Extra {number}" for number in numbers], songs, pairing=pairing)
+    for track, number in zip(album["tracks"][7:], numbers):
+        track["track_number"] = number
+    return album
+
+
+@pytest.mark.parametrize("numbers,renumbered", [
+    ([12], [(12, "8")]),
+    ([12, 13], [(12, "8"), (13, "9")]),
+    ([12, 15], [(12, "8"), (15, "9")]),
+])
+def test_an_extra_after_a_gap_in_the_numbering_is_renumbered_to_follow_the_release_automatically(numbers, renumbered):
+    # The album's own song numbered past a gap (7, then 12) follows the last track: shown at once, undone in the
+    # Edits Queue.
+    assert [(row[1], row[2]) for row in _rows(_with_extras(numbers))
+            if row[0] == "track_number"] == renumbered
+    assert {row[3:] for row in _rows(_with_extras(numbers))} == {("disc_track_number", "auto")}
+
+
+@pytest.mark.parametrize("album", [
+    _with_extras([8]),  # no gap
+    _with_extras([12], pairing={"match_quality": "ambiguous", "pairing": {}}),  # no certain pairing
+    _with_extras([12], pairing=None),  # not re-checked yet
+], ids=["no-gap", "ambiguous", "unpaired"])
+def test_no_renumber_without_a_gap_or_a_certain_pairing(album):
+    assert [row for row in _rows(album) if row[0] == "track_number"] == []
+
+
+def test_a_gap_a_missing_release_song_leaves_is_kept():
+    # Local 1-7 and 12 of a 12-song release: track 12 is the release's 12th, not an extra.
+    songs = [f"Song {index}" for index in range(1, 13)]
+    album = _album(songs[:7] + ["Song 12"], songs, pairing=ORDER_EXACT)
+    album["tracks"][7]["track_number"] = 12
+    assert [row for row in _rows(album) if row[0] == "track_number"] == []
+
+
+def test_a_matchers_own_track_number_at_the_place_wins_over_the_gap_renumber():
+    album = _with_extras([12])
+    album["proposals"] = [{**_proposal("track_number", "12", "10", "track_order", disc=1, track=12), "extra": True}]
+    assert [row[1:4] for row in _rows(album) if row[0] == "track_number"] == [(12, "10", "track_order")]
+
+
+def test_a_promo_split_between_two_artists_takes_each_tracks_artist_and_various_artists_for_the_album():
+    # Tagged as one artist's album; the release credits each track to one of two artists.
+    songs = ["Sail Out", "Harbour Song", "Last Light", "Low Tide"]
+    album = _album(songs, songs, pairing=ORDER_EXACT, artist_name="Robin Example", release_credit="Various Artists")
+    for track, name in zip(album["media"][0]["tracks"], ["Robin Example", "Casey Sample"] * 2):
+        track["artist_credit"] = [{"name": name}]
+    album["tracks"] = [{**track, "artist": "Robin Example"} for track in album["tracks"]]
+    assert _rows(album) == [("album_artist", 0, "Various Artists", "album_artist_renamed", "review"),
+                            ("artist", 2, "Casey Sample", "track_artist_renamed", "review"),
+                            ("artist", 4, "Casey Sample", "track_artist_renamed", "review")]

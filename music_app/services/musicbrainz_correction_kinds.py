@@ -470,6 +470,32 @@ def paired_tracks(album: Mapping[str, object]) -> list[tuple[int, int, Mapping[s
     return pairs
 
 
+def _gap_renumbers(album: Mapping[str, object], paired: set[tuple[int, int]]) -> list[tuple[int, list[tuple[int, int]]]]:
+    """Per local disc, the album's own songs to renumber: each unpaired track numbered past the release's last
+    song on its medium and past a gap after the number before it, as (number, the number after the one before)."""
+    disc_tags = [local.get("disc_number") for local in album.get("tracks") or ()]
+    untagged = untagged_disc(disc_tags)
+    first_medium = int(album.get("disc_position") or 1)
+    release_counts = {int(medium.get("position") or 1): len(medium.get("tracks") or ()) for medium in album.get("media") or ()}
+    numbers: dict[int, set[int]] = {}
+    for local in album.get("tracks") or ():
+        numbers.setdefault(local_disc_number(local.get("disc_number"), untagged), set()).add(int(local.get("track_number") or 0))
+    found = []
+    for disc, held in sorted(numbers.items()):
+        last_release = release_counts.get(first_medium + local_medium(disc, disc_tags), 0)
+        previous, renumbered = 0, []
+        for number in sorted(held - {0}):
+            extra = (disc, number) not in paired and number > last_release
+            if extra and previous and number > previous + 1:
+                renumbered.append((number, previous + 1))
+                previous += 1
+            else:
+                previous = number
+        if renumbered:
+            found.append((disc, renumbered))
+    return found
+
+
 # The fields each kind the matcher sends may name; a proposal whose kind does not fit is left out.
 _SENT_KIND_FIELDS = {"original_year": {"year"}, "sequence_title": {"title", "track_number"},
                      "disc_split": {"disc_number", "disc_total"}, "bonus_disc": {"disc_number", "disc_total"},
@@ -589,6 +615,13 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             add("disc_number", disc, number, local.get("disc_number") or "", medium, "disc_split")
             if ("track_number", disc, number) not in proposed_places:
                 add("track_number", disc, number, str(number), position, "disc_track_number")
+    # The album's own songs (on no release) numbered past a gap after the release's last song follow it: 7, then
+    # 12, is 7, then 8. Only with a certain pairing, and never where a release song is missing (it holds no file).
+    if quality in ("order_exact", "reordered"):
+        for disc, renumbered in _gap_renumbers(album, {(disc, number) for disc, number, _local, _remote in pairs}):
+            for number, proposed in renumbered:
+                if ("track_number", disc, number) not in proposed_places:
+                    add("track_number", disc, number, str(number), str(proposed), "disc_track_number")
     for proposal, kind in proposals:
         add(proposal["field"], int(proposal.get("disc_number") or 0), int(proposal.get("track_number") or 0),
             proposal.get("current_value"), proposal.get("proposed_value"), kind, extra=bool(proposal.get("extra")))

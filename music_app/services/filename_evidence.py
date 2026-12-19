@@ -31,7 +31,8 @@ _SIDE_TRACK = re.compile(r"^[A-H]\d{1,2}\s*[-–._ ]\s*(.+)$")
 # A recorder's or camera's own file name ("AUD-2003", "DSC_0001", "REC001"): no title.
 _DEVICE_NAME = re.compile(r"^[a-z]{2,5}[-_]?\d{3,}$", re.IGNORECASE)
 _LETTER = re.compile(r"[^\W\d_]")
-_PLACEHOLDER_TITLE = re.compile(r"^(track\s*\d+|untitled|unknown|audio\s*track\s*\d*)$", re.IGNORECASE)
+# Question marks alone are a title no tag reader could read (matcher 12).
+_PLACEHOLDER_TITLE = re.compile(r"^(track\s*\d+|untitled|unknown|audio\s*track\s*\d*|\?+)$", re.IGNORECASE)
 _MAX_TRACK_NUMBER = 199
 _PLACEHOLDER_ALBUM = re.compile(r"^\[?(unknown(\s+album)?|untitled)\]?$", re.IGNORECASE)
 _PLACEHOLDER_ARTIST = re.compile(r"^\[?unknown(\s+artist)?\]?$", re.IGNORECASE)

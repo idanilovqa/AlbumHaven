@@ -262,8 +262,9 @@ def fold_copies(album: dict[str, object]) -> dict[str, object]:
     """The album with each song once: files at one disc and track place with the same title and
     lengths within a few seconds are copies of one song (``copies`` pairs each with the song kept),
     and a whole-album file is set aside. A file with no disc tag is at disc 1's place, and a copy's
-    title may differ by a guest ("(feat. …)") or a spelling, never by its part number. Files that
-    disagree at a place leave the album as it is."""
+    title may differ by a guest ("(feat. …)") or a spelling, never by its part number; two files
+    with no title (empty, a placeholder, "?") at one place are copies too. Files that disagree at a
+    place leave the album as it is."""
     tracks = list(album.get("tracks") or [])
 
     def seconds(track):
@@ -274,6 +275,8 @@ def fold_copies(album: dict[str, object]) -> dict[str, object]:
 
     def same_song(track, song):
         titles = [GUEST.sub("", str(item.get("title") or "")) for item in (track, song)]
+        if all(is_placeholder("title", title) for title in titles):
+            return True
         return same_track_title(*titles) and part_numbers(titles[0]) == part_numbers(titles[1])
 
     whole = [track for track in tracks if seconds(track) >= _WHOLE_ALBUM_SECONDS

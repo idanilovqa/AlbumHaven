@@ -1318,3 +1318,18 @@ test('AlbumTrackTable shows a credit without parts as the text it was', () => {
   assert.match(html, /<span class="album-track-table__secondary" title="feat\. Ada North"><span><span class="album-track-table__credit-feat">feat\.<\/span> Ada North<\/span><\/span>/);
   assert.doesNotMatch(html, /data-open-artist/);
 });
+
+test('a track whose title is empty or only question marks shows "[unknown]"; a title of its own shows as it is', () => {
+  const context = loadTrackTable();
+  const titleOf = (title) => {
+    const html = context.buildAlbumTrackTableHtml({
+      groups: [{ discNumber: 1, tracks: [{ path: 'C:/Music/09.mp3', title, trackNumber: 9, duration: '4:41' }] }],
+      multiDisc: false,
+    });
+    return html.match(/<span class="album-track-table__title"[^>]*>([^<]*)/)[1];
+  };
+  assert.equal(titleOf('?'), '[unknown]');
+  assert.equal(titleOf(' ?? '), '[unknown]');
+  assert.equal(titleOf(''), '[unknown]');
+  assert.equal(titleOf('Why?'), 'Why?');
+});

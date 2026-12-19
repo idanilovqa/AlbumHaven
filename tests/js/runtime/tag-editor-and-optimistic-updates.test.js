@@ -716,6 +716,33 @@ test('a main CD plays on into the next main CD in the discs and places Album Det
   assert.equal(queue.currentIndex, 0);
 });
 
+test('Album Details list a broken file proposed for deletion last, under LOCAL ONLY, and the album\'s songs under its name', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const track = (title, number, disc, shown = {}) => ({ path: `C:/Music/${disc}-${number}.flac`, title, track_number: number,
+    disc_number: disc, duration_seconds: 180, ...shown });
+  const tracks = [track('Opening', 1, 1), track('Prelude Fragment', 2, 1, { duration_seconds: 0, display_local_only: true }),
+    track('Closing', 3, 1), track('Second Disc', 1, 2), track('Found Elsewhere', 4, 1)];
+  context.buildTrackListHtml(tracks, { name: 'Harbour Lights', track_rows: [
+    { path: tracks[4].path, track_number: 4, section: 'LOCAL EXTRAS', local_extra: true }] });
+
+  const shown = [...tableConfig.groups].map((group) => [...group.tracks].map((item) => `${item.title}|${item.section}`));
+  assert.equal(JSON.stringify(shown), JSON.stringify([['Opening|Harbour Lights', 'Closing|Harbour Lights'],
+    ['Second Disc|Harbour Lights', 'Found Elsewhere|LOCAL EXTRAS', 'Prelude Fragment|LOCAL ONLY']]));
+
+  context.buildTrackListHtml(tracks.filter((item) => !item.display_local_only), { name: 'Harbour Lights', track_rows: [] });
+  assert.ok([...tableConfig.groups].every((group) => [...group.tracks].every((item) => item.section === '')),
+    'no heading while nothing is listed apart');
+});
+
 test('Album Details lists LOCAL EXTRAS once, after the album\'s own songs, whatever their disc and number', () => {
   let tableConfig = null;
   const context = loadHelper([], {

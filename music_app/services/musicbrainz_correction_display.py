@@ -124,7 +124,9 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
         track = tracks.get((_number(correction["disc_number"]), _number(correction["track_number"])))
         if track is None:
             continue
-        if field in _TRACK_PLACES:
+        if field == "file":  # A broken file proposed for deletion: listed apart until it is removed.
+            track["display_local_only"] = True
+        elif field in _TRACK_PLACES:
             if _number(proposed) and _number(track.get(field)) != _number(proposed):
                 track[_TRACK_PLACES[field]] = _number(proposed)
         elif field in _TRACK_FIELDS and track.get(field) != proposed:

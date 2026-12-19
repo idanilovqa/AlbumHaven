@@ -116,6 +116,8 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   track_order: 'MusicBrainz: track order differs',
   part_number: 'Part number named',
   disc_track_number: 'Track number on its disc',
+  // A file with no audio: its track is deleted once approved and written, never automatically.
+  broken_file: 'Broken files',
   whole_album: 'Whole albums to review',
   other_tags: 'Other tags',
 });
@@ -386,13 +388,16 @@ const EDITS_QUEUE_TABLE = {
 
 function editsQueueTableRow(row) {
   const edit = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
-    : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
+    : row.kind === 'broken_file' ? escapeHtml('track will be deleted')
+      : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
   // The user's own Edit Tags save says so after its change; the matcher's rows do not.
   const change = row.save_id ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: 'Manual edit', size: 'small' })}</span>`
     : edit;
   const selected = editsQueue.selected.has(row.id);
   const track = row.tracksLabel || (row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ') : '');
-  const field = row.kind === 'track_order' ? 'Track order' : EDITS_QUEUE_FIELDS[row.field] || row.field;
+  // A broken file's row names its track; its change says the rest.
+  const field = row.kind === 'track_order' ? 'Track order' : row.kind === 'broken_file' ? ''
+    : EDITS_QUEUE_FIELDS[row.field] || row.field;
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
     className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
@@ -400,7 +405,7 @@ function editsQueueTableRow(row) {
       field: escapeHtml(field), change, source,
       // A phone's one cell: each line keeps clear of the buttons beside it, the source of the change above it.
       summary: `<div class="edits-queue-row-line">${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</div>`
-        + `<div class="edits-queue-row-line edits-queue-row-field">${escapeHtml(field)}</div>`
+        + (field ? `<div class="edits-queue-row-line edits-queue-row-field">${escapeHtml(field)}</div>` : '')
         + `<div class="edits-queue-row-line">${change}</div>${source ? `<div class="edits-queue-row-line edits-queue-row-source">${source}</div>` : ''}`,
       actions: buildEditsQueueRowActionsHtml(row) } };
 }

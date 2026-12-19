@@ -56649,6 +56649,8 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   track_order: 'MusicBrainz: track order differs',
   part_number: 'Part number named',
   disc_track_number: 'Track number on its disc',
+  // A file with no audio: its track is deleted once approved and written, never automatically.
+  broken_file: 'Broken files',
   whole_album: 'Whole albums to review',
   other_tags: 'Other tags',
 });
@@ -56919,13 +56921,16 @@ const EDITS_QUEUE_TABLE = {
 
 function editsQueueTableRow(row) {
   const edit = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
-    : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
+    : row.kind === 'broken_file' ? escapeHtml('track will be deleted')
+      : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
   // The user's own Edit Tags save says so after its change; the matcher's rows do not.
   const change = row.save_id ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: 'Manual edit', size: 'small' })}</span>`
     : edit;
   const selected = editsQueue.selected.has(row.id);
   const track = row.tracksLabel || (row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ') : '');
-  const field = row.kind === 'track_order' ? 'Track order' : EDITS_QUEUE_FIELDS[row.field] || row.field;
+  // A broken file's row names its track; its change says the rest.
+  const field = row.kind === 'track_order' ? 'Track order' : row.kind === 'broken_file' ? ''
+    : EDITS_QUEUE_FIELDS[row.field] || row.field;
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
     className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
@@ -56933,7 +56938,7 @@ function editsQueueTableRow(row) {
       field: escapeHtml(field), change, source,
       // A phone's one cell: each line keeps clear of the buttons beside it, the source of the change above it.
       summary: `<div class="edits-queue-row-line">${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</div>`
-        + `<div class="edits-queue-row-line edits-queue-row-field">${escapeHtml(field)}</div>`
+        + (field ? `<div class="edits-queue-row-line edits-queue-row-field">${escapeHtml(field)}</div>` : '')
         + `<div class="edits-queue-row-line">${change}</div>${source ? `<div class="edits-queue-row-line edits-queue-row-source">${source}</div>` : ''}`,
       actions: buildEditsQueueRowActionsHtml(row) } };
 }
@@ -61194,6 +61199,19 @@ function placeLeftoverSets(groups, trackRowByPath) {
   return [...placed.slice(0, -1), { ...last, tracks: [...last.tracks, ...extras] }];
 }
 
+// A broken file proposed for deletion (display_local_only, from the Edits Queue's waiting row) closes the album under
+// "LOCAL ONLY" until it is removed; the album's other songs are headed with its name, unless they have a heading.
+const LOCAL_ONLY_SECTION = 'LOCAL ONLY';
+function placeLocalOnly(groups) {
+  const localOnly = groups.flatMap((group) => group.tracks.filter((track) => track.display_local_only));
+  if (!localOnly.length) return groups;
+  const placed = groups.map((group) => ({ ...group, tracks: group.tracks.filter((track) => !track.display_local_only) }))
+    .filter((group) => group.tracks.length);
+  if (!placed.length) return [{ ...groups[0], tracks: localOnly }];
+  const last = placed[placed.length - 1];
+  return [...placed.slice(0, -1), { ...last, tracks: [...last.tracks, ...localOnly] }];
+}
+
 // The matched release's CD names, as the server marks each row (release_disc, disc_name): a CD's
 // name, never a sub-section. A disc whose songs sit on one release CD takes that CD's name
 // (a tag's own disc subtitle wins); one folder holding several release CDs is shown as those CDs.
@@ -61250,7 +61268,9 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     (Array.isArray(albumPreference.disc_ratings) ? albumPreference.disc_ratings : [])
       .map((discRating) => [discRating?.disc_key, discRating?.rating])
   );
-  const discGroups = placeLeftoverSets(nameReleaseDiscs(grouped.groups, trackRowByPath), trackRowByPath);
+  const discGroups = placeLocalOnly(placeLeftoverSets(nameReleaseDiscs(grouped.groups, trackRowByPath), trackRowByPath));
+  const albumSection = discGroups.some((group) => group.tracks.some((track) => track.display_local_only))
+    ? String(album?.display_title || album?.name || '').trim() : '';
   const componentGroups = discGroups.map((group) => {
     let discLabel = String(group.discLabel || '').trim();
     if (!discLabel && Number.isInteger(group.discNumber) && group.discNumber > 0) {
@@ -61306,7 +61326,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         titleTransliteration: displayTitle === String(trackRow?.title || '').trim()
           ? String(trackRow?.title_transliteration || '').trim() : '',
         // The matched release's sub-section heading (S8); never a tag.
-        section: String(trackRow?.section || '').trim(),
+        section: track.display_local_only ? LOCAL_ONLY_SECTION : String(trackRow?.section || '').trim() || albumSection,
         isCurrent: Boolean(isCurrentTrack),
         isPlaying: Boolean(isActivelyPlaying),
         isProblematic: Boolean(track.is_problematic),

@@ -38,7 +38,9 @@ def album_updates(album: Mapping[str, object],
     track, or with a disc to that disc's tracks; a track row to the track at its place (every copy there, as
     the comparison counts copies at one place as one track)."""
     wanted = None if picked is None else {row_identity(row) for row in picked}
-    rows = [row for row in album.get("rows") or () if wanted is None or row_identity(row) in wanted]
+    # A broken file's row writes no tag: the file step removes its file.
+    rows = [row for row in album.get("rows") or ()
+            if (wanted is None or row_identity(row) in wanted) and row.get("kind") != "broken_file"]
     tracks = list(album.get("tracks") or ())
     updates: dict[str, dict[str, object]] = {}
     for row in rows:

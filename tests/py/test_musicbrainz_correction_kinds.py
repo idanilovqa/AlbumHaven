@@ -1050,3 +1050,39 @@ def test_a_promo_split_between_two_artists_takes_each_tracks_artist_and_the_rele
     assert _rows(album) == [album_row,
                             ("artist", 2, "Casey Sample", "track_artist_renamed", "review"),
                             ("artist", 4, "Casey Sample", "track_artist_renamed", "review")]
+
+
+def _with_lengths(lengths, pairing=ORDER_EXACT):
+    """Seven release songs held in order, then the album's own extra; each track's length in seconds."""
+    songs = [f"Song {index}" for index in range(1, 8)]
+    album = _album(songs + ["Prelude Fragment"], songs, pairing=pairing)
+    for track, seconds in zip(album["tracks"], lengths):
+        track["duration_seconds"] = seconds
+    return album
+
+
+def test_a_file_with_no_audio_is_proposed_for_deletion_and_always_waits():
+    # The scan read no audio from it (length 0): its track will be deleted once approved and written.
+    rows = [row for row in compare_album(_with_lengths([180] * 7 + [0]))["rows"] if row["kind"] == "broken_file"]
+    assert [(row["field"], row["disc_number"], row["track_number"], row["current_value"], row["proposed_value"],
+             row["mode"]) for row in rows] == [("file", 1, 8, "Prelude Fragment", "delete", "review")]
+    assert "broken_file" not in AUTO_KINDS
+
+
+@pytest.mark.parametrize("seconds", [None, 1, 180])
+def test_a_file_with_audio_or_an_unknown_length_is_never_proposed_for_deletion(seconds):
+    assert not [row for row in compare_album(_with_lengths([180] * 7 + [seconds]))["rows"]
+                if row["kind"] == "broken_file"]
+
+
+def test_a_broken_file_is_proposed_whatever_the_pairing():
+    # The pairing decides the album's other rows; a file with no audio is broken on any of them.
+    for pairing in (ORDER_EXACT, {"match_quality": "ambiguous", "pairing": {}}, None):
+        assert [row["track_number"] for row in compare_album(_with_lengths([180] * 7 + [0], pairing))["rows"]
+                if row["kind"] == "broken_file"] == [8]
+
+
+def test_a_broken_file_the_user_removed_from_the_queue_is_not_proposed_again():
+    album = _with_lengths([180] * 7 + [0])
+    album["exceptions"] = {("file", 1, 8, "Prelude Fragment", "delete"): "removed_correction"}
+    assert not [row for row in compare_album(album)["rows"] if row["kind"] == "broken_file"]

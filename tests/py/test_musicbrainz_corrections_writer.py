@@ -392,3 +392,10 @@ def test_only_a_track_order_renames_files():
 def test_a_name_clash_stops_the_albums_write_with_a_readable_reason(names, moves, existing):
     with pytest.raises(AlbumNotWritable, match="would replace another file"):
         _renames(_ordered(names, moves), existing)
+
+
+def test_a_broken_file_row_writes_no_tag_and_leaves_the_albums_other_rows_written():
+    # Its file is removed by the file step, not by a tag: the album's tag rows are written without it.
+    album = {**ALBUM, "rows": [*ALBUM["rows"], {**_row("file", "delete", 1, 2, "Lantern Sng"), "kind": "broken_file"}]}
+    assert album_updates(album) == album_updates(ALBUM)
+    assert album_updates(album, [{**album["rows"][-1], "album_key": "lumor"}]) == ({}, 0)

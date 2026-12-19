@@ -109,3 +109,13 @@ def test_album_details_show_the_editions_track_order_at_once_beside_the_tags(mon
     shown = [(track.get("display_disc_number"), track.get("display_track_number")) for track in album["tracks"]]
     assert shown == [(None, None), (2, 3), (None, 2), (None, 8)]
     assert [{key: track[key] for key in ("disc_number", "track_number", "title")} for track in album["tracks"]] == tracks
+
+
+def test_album_details_list_a_broken_file_proposed_for_deletion_as_local_only(monkeypatch):
+    # Until its file is removed, the track stays listed, apart from the album's own songs.
+    tracks = [{"disc_number": 1, "track_number": 1, "title": "Opening"},
+              {"disc_number": 1, "track_number": 2, "title": "Prelude Fragment"}]
+    album = _details(monkeypatch, {"name": "Album", "album_artist": "Band", "year": "1976",
+                                   "tracks": [dict(track) for track in tracks]},
+                     [{"field": "file", "disc_number": 1, "track_number": 2, "proposed_value": "delete"}])
+    assert [track.get("display_local_only") for track in album["tracks"]] == [None, True]

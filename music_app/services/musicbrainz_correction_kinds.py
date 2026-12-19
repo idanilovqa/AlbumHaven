@@ -26,6 +26,9 @@ KINDS = (
     "album_artist_joined", "leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc",
     "original_year", "track_order", "part_number", "disc_track_number",
 )
+# A broken file's row proposes deleting its track; the stored value names that change.
+BROKEN_FILE_VALUE = "delete"
+
 # Spelling alone: all a credited album artist may give way to.
 _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit"})
 # Confident changes, applied with no approval: spelling, a leading "The" in an artist name and a
@@ -635,4 +638,14 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         row["mode"] = "auto" if row["kind"] in AUTO_KINDS and not whole and not kept else "review"
     # Review whole names what waits: an album with nothing waiting is never listed as needing it.
     review_whole = review_whole and any(row["mode"] == "review" for row in rows)
+    # A file the scan read no audio from (length 0) is broken on any pairing: its track is proposed for deletion,
+    # always waiting for approval, and is no part of the guard. One the user removed from the queue stays.
+    for track in album.get("tracks") or ():
+        seconds = track.get("duration_seconds")
+        change = ("file", int(track.get("disc_number") or 0), int(track.get("track_number") or 0),
+                  str(track.get("title") or ""), BROKEN_FILE_VALUE)
+        if seconds is not None and float(seconds) <= 0 and change not in exceptions:
+            rows.append({"field": "file", "disc_number": change[1], "track_number": change[2],
+                         "current_value": change[3], "proposed_value": BROKEN_FILE_VALUE, "kind": "broken_file",
+                         "source": source, "extra": False, "mode": "review"})
     return {"rows": rows, "review_whole": review_whole}

@@ -8911,8 +8911,13 @@ def test_live_scan_snapshot_replaces_only_scan_owned_featured_artist_memberships
         assert not any(artist == "Old Guest" for _album, artist, _kind, _source in membership_facts)
         assert any(artist == "New Guest" for _album, artist, _kind, _source in membership_facts)
 
+        from music_app.services import gallery_projection_postgres as gallery
+        from music_app.services import relation_projection_postgres as relations
         from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
+        # The sidebar reads the published gallery, as startup publishes it.
+        assert relations.ensure_relation_projection_ready(config, connect=isolatedPostgres._connect).get("ready")
+        gallery.ensure_gallery_projection_ready(config, connect=isolatedPostgres._connect)
         browse_payload = PostgresLibraryBrowseRepository(
             config,
             connect=isolatedPostgres._connect,

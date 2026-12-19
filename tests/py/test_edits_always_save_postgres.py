@@ -645,7 +645,8 @@ def _journal_rows(fixture, *, connection=None):
 def _lower_one_header(fixture):
     _publish_custom_scopes(fixture)
     headers = _headers(fixture)
-    behind = sorted(headers)[0]
+    # A header that holds the album (the hoard-only scope does not); scope keys are hashes, so their order says nothing.
+    behind = sorted(set(headers) & _scopes_showing(fixture, ALBUM))[0]
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         connection.execute("""update library.gallery_membership_headers set source_generation = source_generation - 1
             where scope_key = %s""", (behind,))

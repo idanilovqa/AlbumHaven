@@ -72,6 +72,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/view-data"): "library.browse.read",
     ("GET", "/api/live/library-events"): "library.browse.read",
     ("GET", "/library/loose-tracks"): "library.browse.read",
+    ("GET", "/library/artist-tree"): "library.browse.read",
     ("GET", "/library/custom-collections"): "library.browse.read",
     ("POST", "/search/highlights"): "library.browse.read",
     ("GET", "/api/custom-collections/artwork"): "library.browse.read",

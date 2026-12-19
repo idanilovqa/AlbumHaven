@@ -32,7 +32,9 @@ create table if not exists library.musicbrainz_artist_attention (
   pending boolean not null default false,
   changed_xid xid8 not null default pg_current_xact_id(),
   primary key (library_id, local_artist_id),
-  foreign key (library_id, local_artist_id) references library.local_artists(library_id, id) on delete cascade
+  -- By id alone, as the other artist-owned tables: a key that includes library_id would answer a library move
+  -- with its own violation before local_artists_library_id_immutable does.
+  foreign key (local_artist_id) references library.local_artists(id) on delete cascade
 );
 
 create index if not exists musicbrainz_artist_attention_review_idx

@@ -715,3 +715,7 @@ do $$ begin
     grant all on library.gallery_artist_tree_blocks,library.gallery_artist_tree_upper_blocks to album_haven_migrator;
   end if;
 end $$;
+
+-- A full scope rewrite analyzes the tree tables (above); analyzed empty here as 0349 left the other gallery tables,
+-- so a database's statistics start from the state that rewrite refreshes.
+analyze library.gallery_artist_tree_blocks, library.gallery_artist_tree_upper_blocks;

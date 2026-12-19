@@ -121,8 +121,15 @@ with added as (
 insert into library.ordered_cover_source_waits (album_id, source_path)
 select album_id, source_path from added;
 
-analyze library.ordered_cover_sources;
-analyze library.ordered_cover_source_waits;
+-- Statistics now only for sources the pass added; empty tables are left unanalysed, as fresh ones are.
+do $$
+begin
+  if exists (select 1 from library.ordered_cover_sources) then
+    analyze library.ordered_cover_sources;
+    analyze library.ordered_cover_source_waits;
+  end if;
+end
+$$;
 
 revoke all on library.ordered_cover_sources from public;
 revoke all on library.ordered_cover_source_waits from public;

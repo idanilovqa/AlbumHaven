@@ -6,4 +6,11 @@ create statistics if not exists library.local_track_files_custom_collection_name
   on (coalesce(metadata #>> '{scan_cache,file_entry,custom_collection_name}', ''))
   from library.local_track_files;
 
-analyze library.local_track_files;
+-- Statistics now only for files already stored; an empty table is left unanalysed, as a fresh one is.
+do $$
+begin
+  if exists (select 1 from library.local_track_files) then
+    analyze library.local_track_files;
+  end if;
+end
+$$;

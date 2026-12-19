@@ -4370,14 +4370,14 @@ def _ordered_cover_membership_ctes_sql() -> str:
           cross join bootstrap_context
           cross join lateral (select files.track_id from library.local_track_files files
             where files.private_path = incoming.private_path offset 0) as files
-          cross join lateral (select keyed.album_id, keyed.library_id from library.local_tracks keyed
-            where keyed.id = files.track_id and keyed.library_id = bootstrap_context.library_id offset 0) as tracks
+          cross join lateral (select tracks.album_id, tracks.library_id from library.local_tracks tracks
+            where tracks.id = files.track_id and tracks.library_id = bootstrap_context.library_id offset 0) as tracks
           union all
           select tracks.album_id, tracks.library_id, incoming.album_key
           from incoming_memberships incoming
           cross join bootstrap_context
-          cross join lateral (select keyed.album_id, keyed.library_id from library.local_tracks keyed
-            where keyed.library_id = bootstrap_context.library_id and keyed.track_key = incoming.track_key
+          cross join lateral (select tracks.album_id, tracks.library_id from library.local_tracks tracks
+            where tracks.library_id = bootstrap_context.library_id and tracks.track_key = incoming.track_key
             offset 0) as tracks
         ),
         ordered_membership as (

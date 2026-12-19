@@ -161,21 +161,19 @@ function storedSourceInventory(sourceRoot, inventoryPath) {
   return source;
 }
 
-// After a restore: the writable tree holds the source's paths, and every repaired file matches its source.
-// The files the restore left alone were compared byte for byte a moment before.
+// After a restore, only what it changed is checked again: each removed path is gone and each repaired file
+// matches its source. The files it left alone were compared byte for byte a moment before.
 function verifyRestoredPaths(source, writableRoot, changed) {
-  const writable = inventoryTree(writableRoot, { hash: false });
-  if (writable.files.size !== source.files.size
-    || [...source.files.keys()].some((relativePath) => !writable.files.has(relativePath))) {
-    throw new Error('functional writable media differs from the source paths after the restore');
-  }
   for (const relativePath of changed) {
+    const destination = containedPath(writableRoot, relativePath);
     const sourceFile = source.files.get(relativePath);
-    if (!sourceFile) continue;
-    const writableFile = writable.files.get(relativePath);
-    if (!sameFile({ ...writableFile, sha256: sha256(writableFile.absolutePath) }, sourceFile)) {
-      throw new Error(`functional writable media differs: ${relativePath}`);
-    }
+    const stats = fs.lstatSync(destination, { bigint: true, throwIfNoEntry: false });
+    const matches = sourceFile
+      ? stats?.isFile() && sameFile({
+        size: Number(stats.size), mtimeNs: stats.mtimeNs, sha256: sha256(destination),
+      }, sourceFile)
+      : !stats;
+    if (!matches) throw new Error(`functional writable media differs: ${relativePath}`);
   }
 }
 

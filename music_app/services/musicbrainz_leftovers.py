@@ -1,8 +1,9 @@
 """LOCAL EXTRAS: an album's songs that its matched release lacks, searched on their own (0288).
 
 Per album, after its release is decided: the local songs that do not pair with that release,
-grouped by physical folder, each searched as a recording credited to the album's artists; the
-releases every song of a set is on are compared with the set by count, titles and lengths
+grouped by physical folder, each searched as a recording credited to the album's artists (a
+bracketed version found nowhere by its bare title too); the releases every song of a set is on
+(from five songs, all but one) are compared with the set by count, titles and lengths
 (``same_tracklist``, the certain standard). Background matcher only, within a cap per album.
 
 - ``edition_disc``: another edition of the album's release group has the set as one disc.
@@ -17,6 +18,7 @@ a copy of a leftover joins its song's set. A file as long as the whole release i
 """
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Iterable
 
@@ -26,6 +28,9 @@ from music_app.services.tracklist_sections import local_discs
 
 MAX_SEARCHES = 30
 MAX_CANDIDATES = 10
+# From this many songs, a release holding all but one is compared too: a misspelt title's search finds nothing.
+_ONE_UNFOUND_FROM = 5
+_BRACKETS = re.compile(r"\s*[(\[][^)\]]*[)\]]")
 # A whole-album file: 20 minutes or more, within 1% of the release's length.
 _WHOLE_RELEASE_SECONDS = 20 * 60
 _WHOLE_RELEASE_SHARE = 0.01
@@ -84,6 +89,14 @@ def _find(songs: list[dict[str, object]], release: dict[str, object], artists: l
     for song in songs:
         budget["searches"] -= 1
         found = mirror.call("search_recordings", song.get("title"), artists)
+        bare = _BRACKETS.sub("", str(song.get("title") or "")).strip()
+        if found is not None and not found.get("recordings") and bare and bare != song.get("title"):
+            # A version is often the release track's title only, its recording titled bare: "Starfield
+            # (Instrumental)" is the recording "Starfield" (matcher 12).
+            if budget["searches"] <= 0:
+                return waiting
+            budget["searches"] -= 1
+            found = mirror.call("search_recordings", bare, artists)
         if found is None:
             return waiting
         hits: dict[str, tuple[bool, int]] = {}
@@ -99,8 +112,10 @@ def _find(songs: list[dict[str, object]], release: dict[str, object], artists: l
             shared[mbid] += 1
             exact[mbid] += same
             rank[mbid] += position
-    candidates = sorted((mbid for mbid, count in shared.items() if count == len(songs) and mbid != release.get("id")),
-                        key=lambda mbid: (-exact[mbid], rank[mbid], mbid))
+    # Every song, or from five songs all but one; ``same_tracklist`` below still compares the whole set.
+    least = len(songs) - (1 if len(songs) >= _ONE_UNFOUND_FROM else 0)
+    candidates = sorted((mbid for mbid, count in shared.items() if count >= least and mbid != release.get("id")),
+                        key=lambda mbid: (-shared[mbid], -exact[mbid], rank[mbid], mbid))
     for candidate in candidates:
         if budget["candidates"] <= 0:
             return {"outcome": "waiting", "diagnostic": "candidate_cap"}

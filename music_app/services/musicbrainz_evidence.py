@@ -11,6 +11,8 @@ import unicodedata
 from difflib import SequenceMatcher
 from itertools import permutations
 
+from music_app.services.musicbrainz_musical_keys import key_forms
+
 # Letters NFKD does not decompose, and the Cyrillic and Greek alphabets, folded
 # to Latin so "Cønstantine", "ЯRuGa" and "Μόρσο" compare with "Constantine",
 # "YARuGA" and "Morso". Used only for comparison keys, never for display.
@@ -471,7 +473,10 @@ def ranked_title_matches(local_title: object, groups: list[tuple[dict, set[str]]
             agreements.append(comment_agreement if _AKA.match(comment) else "partial")
         if agreements:
             matches.append((group, min(agreements, key=TITLE_RANK.__getitem__)))
-    return sorted(matches, key=lambda item: (TITLE_RANK[item[1]], fold(item[0].get("title")) != local_folded))
+    # Among equal titles, the group titled exactly like the album first, and another version
+    # ("X (instrumental)") after the regular ones.
+    return sorted(matches, key=lambda item: (TITLE_RANK[item[1]], fold(item[0].get("title")) != local_folded,
+                                             alternate_version(item[0].get("title"), (), local_title)))
 
 
 def year_of(value: object) -> int | None:
@@ -501,15 +506,26 @@ def _track_title_forms(title: object) -> set[str]:
     forms = set()
     for text in {str(title or ""), repaired(title) or "", _CONTRACTION.sub(_spelled_out, str(title or "")),
                  _TIME_SPAN.sub("", str(title or ""))}:
-        # A title and its translation in brackets: "Winter (Зима)" is "Зима" too.
+        # A title and its translation in brackets: "Winter (Зима)" is "Зима" too; and beside it, in another
+        # script: "Медный Экспресс · The Copper Express" is either title (matcher 12).
         translations = {inner for inner in _BRACKETS.findall(text)
                         if _scripts(inner) and _scripts(inner).isdisjoint(_scripts(_BRACKETS.sub(" ", text)))}
+        sides = _TRANSLATION_SEPARATOR.split(text)
+        if len(sides) == 2 and all(_scripts(side) for side in sides) \
+                and _scripts(sides[0]).isdisjoint(_scripts(sides[1])):
+            translations |= set(sides)
         for form in {text, _BRACKETS.sub(" ", text), _WAVE_BRACKETS.sub(" ", text), *translations}:
             folded = fold(form)
             forms |= {folded, _EDITION_SUFFIX.sub("", folded), part_form(folded), _title_numbers(folded)}
+    # A classical title's key and work words in one language ("en Ré majeur" is "in D").
+    forms |= key_forms(title)
     # Spacing differs between tags and MusicBrainz ("Main Theme" / "MainTheme").
     forms |= {_SPACELESS + _compact(form) for form in forms}
     return forms - {"", _SPACELESS}
+
+
+# A title and its translation written side by side: "Медный Экспресс · The Copper Express".
+_TRANSLATION_SEPARATOR = re.compile(r"\s+[\u00b7=]\s+")
 
 
 # A part marker in any form: "Pt.1", "pt. I", "Part 1", "Part One" (folded "pt 1", "pt i", "part 1",
@@ -947,8 +963,12 @@ def _paired_in_order(fewer: list[dict[str, object]], more: list[dict[str, object
     slots = list(places.values())
     paired, position, renamed_at = [], 0, None
     for count, track in enumerate(fewer):
+        # Of a place's files, one naming the same kind of version first: "Starfield" pairs with
+        # "Starfield", not with "Starfield (Instrumental)" beside it (matcher 12).
+        extra = bool(_EXTRA_MATERIAL.search(fold(track.get("title"))))
         found = _first_slot(slots, position, lambda index: _same_song(track, more[index], works)
-                            or _same_song(more[index], track, works))
+                            or _same_song(more[index], track, works),
+                            prefer=lambda index: bool(_EXTRA_MATERIAL.search(fold(more[index].get("title")))) != extra)
         if found is None and renamed and renamed_at is None:
             found = _first_slot(slots, position, lambda index: _lengths_within(track, more[index], _RENAMED_SECONDS))
             renamed_at = count if found is not None else None
@@ -968,10 +988,11 @@ def _lengths_within(one: dict[str, object], other: dict[str, object], seconds: f
     return apart is not None and apart <= seconds
 
 
-def _first_slot(slots: list[list[int]], start: int, fits) -> tuple[int, int] | None:
-    """The first slot from ``start`` with an index that ``fits``: (slot, index)."""
+def _first_slot(slots: list[list[int]], start: int, fits, prefer=None) -> tuple[int, int] | None:
+    """The first slot from ``start`` with an index that ``fits``: (slot, index); within a slot, the first
+    whose ``prefer`` key is lowest."""
     for slot in range(start, len(slots)):
-        index = next((index for index in slots[slot] if fits(index)), None)
+        index = min((index for index in slots[slot] if fits(index)), key=prefer or (lambda _index: 0), default=None)
         if index is not None:
             return slot, index
     return None
@@ -992,15 +1013,19 @@ def _superset_pairing(edition: list[dict[str, object]], local_tracks: list[dict[
                       works: frozenset[str]) -> tuple[list[int], bool] | None:
     """An edition whose tracks all pair in order with local files, holding at least half the album: the
     pairing and whether a renamed track was needed. With files sharing a place (copies, other versions),
-    the album's places count, each paired with one of its files (matcher 11)."""
+    the album's places count, each paired with one of its files (matcher 11), and pairing by place wins
+    where only it leaves recognizable extras: songs 1-8 beside their instrumentals numbered 1-7 (matcher 12)."""
     if len(local_tracks) <= len(edition):
         return None
     paired = None
     if len(edition) >= max(3, _EDITION_SHARE_OF_EXTRAS * len(local_tracks)):
         paired = _pairing_in_order(edition, local_tracks, works)
     places = len({_place(track) for track in local_tracks})
-    if not paired and places < len(local_tracks) and len(edition) >= max(3, _EDITION_SHARE_OF_EXTRAS * places):
-        paired = _pairing_in_order(edition, local_tracks, works, by_place=True)
+    if (not paired or not _extras_recognizable(paired[0], local_tracks)) and places < len(local_tracks) \
+            and len(edition) >= max(3, _EDITION_SHARE_OF_EXTRAS * places):
+        by_place = _pairing_in_order(edition, local_tracks, works, by_place=True)
+        if not paired or by_place and _extras_recognizable(by_place[0], local_tracks):
+            paired = by_place
     return paired
 
 
@@ -1023,6 +1048,26 @@ def _extras_recognizable(paired: list[int], local_tracks: list[dict[str, object]
     extras = [(index, track) for index, track in enumerate(local_tracks) if index not in paired_set]
     return all(index > paired[-1] or _EXTRA_MATERIAL.search(fold(track.get("title"))) or _place(track) in places
                for index, track in extras)
+
+
+# Another version of an album's songs: "instrumental", "live", "remixes"; on a release, named in brackets
+# ("X (instrumental)", "[Live in Y]").
+_OTHER_VERSIONS = r"\b(?:instrumentals?|remix(?:es|ed)?|live|acoustic|demos?|karaoke|orchestral|unplugged|a ?cappella)\b"
+_VERSION_WORD = re.compile(_OTHER_VERSIONS, re.IGNORECASE)
+_ALTERNATE_VERSION = re.compile(r"[(\[][^)\]]*" + _OTHER_VERSIONS, re.IGNORECASE)
+
+
+def alternate_version(title: object, track_titles, album_title: object, *, local_titles=()) -> bool:
+    """Whether a release is another version of the album's songs (matcher 12): its title, or every one of its
+    tracks, names another version in brackets, while neither the album's own title nor every one of its files
+    names one. Such a release is the album's only when no regular release fits: its songs are a bonus part of
+    the regular one."""
+    local = [str(name or "") for name in local_titles]
+    if _VERSION_WORD.search(str(album_title or "")) or local and all(_VERSION_WORD.search(name) for name in local):
+        return False
+    titles = [str(name or "") for name in track_titles]
+    return bool(_ALTERNATE_VERSION.search(str(title or ""))
+                or titles and all(_ALTERNATE_VERSION.search(name) for name in titles))
 
 
 def _every_position_fits(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
@@ -1079,12 +1124,17 @@ _CONTAINED_TITLE_LETTERS = 4
 
 def _contained_with_its_length(local: dict[str, object], remote: dict[str, object]) -> bool:
     """Every word of one title inside the other ("Second Battle - Intro" and "Second Battle", "[Bonus] Tribute -
-    My Sweet Lantern (Ada North)" and "My Sweet Lantern") with the same length, within 3 s (matcher 12)."""
+    My Sweet Lantern (Ada North)" and "My Sweet Lantern") with the same length, within 3 s (matcher 12). A title
+    naming only the other's part in brackets ("Finale" of "Harbour Clan (Finale)") is another track."""
     seconds, length = float(local.get("duration_seconds") or 0), float(remote.get("length") or 0) / 1000
     if not (seconds and length) or abs(seconds - length) > 3:
         return False
-    shorter, longer = sorted((fold(local.get("title")).split(), fold(remote.get("title")).split()), key=len)
-    return len("".join(shorter)) >= _CONTAINED_TITLE_LETTERS and set(shorter) <= set(longer)
+    titles = sorted((str(local.get("title") or ""), str(remote.get("title") or "")), key=lambda title: len(fold(title).split()))
+    shorter, longer = fold(titles[0]).split(), fold(titles[1]).split()
+    unbracketed = set(fold(_BRACKETS.sub(" ", titles[1])).split())
+    return len("".join(shorter)) >= _CONTAINED_TITLE_LETTERS and set(shorter) <= set(longer) \
+        and bool(set(shorter) & unbracketed)
+
 
 
 # A medley's parts: "Main Title / Harbour Lights". One named by one of its songs has at most

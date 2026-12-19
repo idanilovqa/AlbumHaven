@@ -11,8 +11,11 @@ MusicBrainz.
 """
 from __future__ import annotations
 
-from music_app.services.musicbrainz_evidence import album_signals, title_agreement
+from music_app.services.musicbrainz_evidence import _contained_with_its_length, album_signals, title_agreement
 from music_app.services.musicbrainz_release_identity import _credited_release, fold_copies
+from music_app.services.musicbrainz_enrichment import _fetch_tracks
+from music_app.services.musicbrainz_evidence import album_level
+from music_app.services.musicbrainz_track_order import same_track_title
 from tests.py.test_musicbrainz_partial_and_extra_editions import _decided
 
 
@@ -105,6 +108,14 @@ def test_a_title_inside_the_other_counts_with_its_length():
     assert "track_list" in signals and _certain(signals)
 
 
+def test_a_title_naming_only_the_others_bracketed_part_is_another_track():
+    """"Finale" names only the part in brackets of "Harbour Clan (Finale)": another edition's track."""
+    assert not _contained_with_its_length({"title": "Harbour Clan (Finale)", "duration_seconds": 143},
+                                          {"title": "Finale", "length": 140000})
+    assert _contained_with_its_length({"title": "Harbour Clan (Finale)", "duration_seconds": 143},
+                                      {"title": "Harbour Clan", "length": 140000})
+
+
 def test_half_a_title_counts_beside_its_length_but_not_at_another_length():
     remote = ["Racing the Horizon", "Turning the Lantern", "Copper Field"]
     local = _album(["Chasing The Horizon", "Burning The Lantern", "Copper Field"], [715, 353, 200])
@@ -152,3 +163,48 @@ def test_a_one_word_title_is_partly_a_title_adding_only_an_edition_word():
     assert title_agreement("Lantern", "Live Lantern") == "partial"
     assert title_agreement("Lantern", "Lantern (Acoustic)") is not None
     assert title_agreement("Lantern", "Harbour Lantern") is None
+
+
+# A looser fit gives way -------------------------------------------------------------------------------
+
+class _TwoGroups:
+    """A compilation group retitling half the songs ("Lantern Road Beyond", "After Dune") first in line; the
+    album's own group with its titles."""
+    remaining = 100
+    titles = ["Copper Field", "Lantern Road", "Quiet Hollow", "Glass Pier", "Dune", "Ember Gate"]
+    seconds = [351, 247, 237, 160, 342, 205]
+    groups = {"compilation": ("rel-compilation", ["Copper Field", "Lantern Road Beyond", "Quiet Hollow",
+                                                  "Glass Pier Waltz", "After Dune", "Ember Gate"]),
+              "album": ("rel-album", titles)}
+
+    def call(self, method, group_id, **kwargs):
+        release, titles = self.groups[group_id]
+        tracks = [{"position": number, "title": title, "length": length * 1000}
+                  for number, (title, length) in enumerate(zip(titles, self.seconds), start=1)]
+        if method == "release_group_editions":
+            return {"classification": "complete", "releases": [{"id": release, "media": [
+                {"position": 1, "format": "CD", "tracks": tracks}]}]}
+        if kwargs.get("exclude"):
+            return {"classification": "not_found", "tracks": []}
+        return {"classification": "complete", "release_id": release, "other_releases": False,
+                "tracks": [{"title": track["title"], "length": track["length"]} for track in tracks]}
+
+
+def test_a_release_fitting_by_looser_titles_gives_way_to_one_with_every_title():
+    album = _album(_TwoGroups.titles, _TwoGroups.seconds)
+    evidence = {"title": "exact", "group": {"id": "compilation", "title": "Lantern Coast"},
+                "remote": {"first_release_date": "2014"}, "signals": set(), "level": album_level("exact", set()),
+                "release_id": None, "disc": None,
+                "alternatives": [({"id": "album", "title": "Lantern Coast", "first_release_date": "2014"}, "exact")]}
+    assert _fetch_tracks(evidence, album, _TwoGroups()) is True
+    assert evidence["release_id"] == "rel-album"
+
+
+# A title and its translation ---------------------------------------------------------------------------
+
+def test_a_title_written_beside_its_translation_is_either_title():
+    assert same_track_title("The Copper Express", "Медный Экспресс · The Copper Express")
+    assert same_track_title("Медный Экспресс", "Медный Экспресс · The Copper Express")
+    assert same_track_title("The Pain of Ash", "Ash Agrysy = The Pain Of Ash") is False, "the same script: one title"
+    assert same_track_title("Lantern Bay", "Фонарная бухта = Lantern Bay")
+

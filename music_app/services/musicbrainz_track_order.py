@@ -47,6 +47,7 @@ from music_app.services.musicbrainz_evidence import (
     without_work,
     work_titles,
 )
+from music_app.services.musicbrainz_musical_keys import keys_differ
 from music_app.services.tracklist_sections import local_disc_number, untagged_disc
 
 # The matcher's own per-track length agreement (album_signals' "durations").
@@ -69,6 +70,9 @@ def same_track_title(local: object, remote: object, works: frozenset[str] = froz
     numbers, remote_numbers = part_numbers(local), part_numbers(remote)
     if numbers and remote_numbers and numbers != remote_numbers:
         # A cut-off or bracketed title never pairs another part ("Part I" is not "Part III").
+        return False
+    if keys_differ(local, remote):
+        # Another key is another work, however close the rest ("in C major" is not "en Ré majeur").
         return False
     folded, remote_folded = fold(local), fold(remote)
     compact, remote_compact = _compact(folded), _compact(remote_folded)
@@ -191,7 +195,11 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
     misnamed: set[int] = set()
     splits = _joined_pairs(local_tracks, remote, pairs, taken, titled)
     covered = {other for run in splits.values() for other in run[1:]}
-    for index, others in titled.items():
+    # A file titled exactly like a release track claims it first: "Starfield" before "Starfield
+    # (Instrumental)" listed ahead of it at a shared place (matcher 12).
+    exactly_titled = sorted(titled.items(), key=lambda item: not any(
+        fold(local_tracks[item[0]].get("title")) == fold(remote[other].get("title")) for other in item[1]))
+    for index, others in exactly_titled:
         if index in pairs:
             continue
         agreeing = [other for other in others if other not in taken and length_agrees(index, other)]

@@ -279,6 +279,17 @@ export async function createMusicBrainzIdentityFixture() {
             '{track_list,track_count}', 'automatic', ${PINNED_MATCHER_VERSION}, now());
         commit;`);
     },
+    /** Every album of the artist without a decision gets an unresolved one, so the release worker's sweep finds
+     * nothing due for the artist and never re-decides its albums while a case reads them. */
+    async albumsDecided(artist, artistMbid) {
+      await sql(`insert into library.local_album_musicbrainz_releases (library_id, album_key, state, artist_mbid,
+          diagnostic, decision_source, matcher_version, observed_at)
+        select albums.library_id, albums.album_key, 'unresolved', '${artistMbid}', 'no_title_match', 'automatic',
+               ${PINNED_MATCHER_VERSION}, now()
+        from library.local_albums albums
+        where albums.library_id = ${artist.library} and albums.artist_id = ${artist.artist}
+        on conflict do nothing;`);
+    },
     /** Release groups MusicBrainz Info suggests for an album without a release (0427), best first. */
     async releaseSuggestions(artist, albumKey, suggestions) {
       await sql(`begin;
@@ -492,6 +503,7 @@ const CASES = {
     await fixture.discogsRelease(discogs.only.id, discogs.only);
     await fixture.discogsFallbackRelease(band.name, scenes.discogs, discogs.only.id);
     await fixture.albumTracks(artist, artist.keys[scenes.pasted], MUSICBRAINZ_INFO.pasted.tracks);
+    await fixture.albumsDecided(artist, band.mbid);
   },
 };
 

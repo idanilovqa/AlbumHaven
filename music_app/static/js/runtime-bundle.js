@@ -61403,16 +61403,21 @@ function getAlbumPlaybackContext(album) {
 function buildQueueTracksForAlbum(album, startingTrackPath = '') {
   // Played in the order Album Details shows (shownAlbumTrackPlace).
   const tracks = (Array.isArray(album?.tracks) ? album.tracks : []).map(shownAlbumTrackPlace);
-  const grouped = groupAlbumTracks(tracks);
+  const grouped = groupAlbumTracks(tracks, album);
   const matchingGroup = grouped.groups.find((group) => (
     Array.isArray(group.tracks) && group.tracks.some((track) => String(
       track.path || track.cue_segment_ref || track.cueSegmentRef || '',
     ) === String(startingTrackPath || ''))
   ));
-  const fallbackGroup = grouped.groups.find((group) => Array.isArray(group.tracks) && group.tracks.length);
-  const queueTracks = Array.isArray((matchingGroup || fallbackGroup)?.tracks)
-    ? (matchingGroup || fallbackGroup).tracks.map((track) => buildPlayerTrackPayload(track, album)).filter(Boolean)
-    : [];
+  const startingGroup = matchingGroup || grouped.groups.find((group) => Array.isArray(group.tracks) && group.tracks.length);
+  // A main CD plays on through the album's other main CDs in disc order; a bonus disc plays alone.
+  const queueGroups = startingGroup && !startingGroup.isBonus
+    ? grouped.groups.filter((group) => !group.isBonus)
+    : [startingGroup].filter(Boolean);
+  const queueTracks = queueGroups
+    .flatMap((group) => (Array.isArray(group.tracks) ? group.tracks : []))
+    .map((track) => buildPlayerTrackPayload(track, album))
+    .filter(Boolean);
   const currentIndex = queueTracks.findIndex((track) => String(track.path || '') === String(startingTrackPath || ''));
   return {
     tracks: queueTracks,

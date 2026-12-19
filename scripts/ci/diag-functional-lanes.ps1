@@ -55,7 +55,9 @@ function Invoke-BoundedStep([string]$Step, [string]$File, [string[]]$Arguments, 
     if ($process.ExitCode -ne 0) { throw "$Step failed with exit code $($process.ExitCode)." }
 }
 
-# Lane servers: lane 1 uses the service on 5432; lane n > 1 a base backup of it on 55440 + n.
+# Lane servers: lane 1 uses the service on 5432; lane n > 1 a base backup of it on 55440 + n. A lane server
+# listens on localhost (::1 and 127.0.0.1) like the service: the runner connects to "localhost", and on Windows a
+# refused ::1 connection costs about 2 s before the IPv4 fallback, longer than the app's 1 s pool timeout.
 # The runner image's disposable service password reaches pg_basebackup through the environment only.
 $env:PGPASSWORD = $env:POSTGRESQL_ADMIN_PASSWORD
 $laneServers = @{ 1 = @{ Port = 5432; DataDirectory = '' } }
@@ -69,7 +71,7 @@ for ($lane = 2; $lane -le $maxLanes; $lane++) {
         @('-h', '127.0.0.1', '-p', '5432', '-U', 'postgres', '-w', '-D', "`"$root\data`"", '-X', 'stream', '-c', 'fast') 600
     Invoke-BoundedStep "lane-$lane-grant" 'icacls.exe' @("`"$root`"", '/grant', "${env:USERNAME}:(OI)(CI)F", '/T', '/Q') 300
     Invoke-BoundedStep "lane-$lane-start" (Join-Path $Pgbin 'pg_ctl.exe') `
-        @('-D', "`"$root\data`"", '-l', "`"$root\server.log`"", '-o', "`"-p $port -c listen_addresses=127.0.0.1`"", '-w', '-t', '120', 'start') 180
+        @('-D', "`"$root\data`"", '-l', "`"$root\server.log`"", '-o', "`"-p $port -c listen_addresses=localhost`"", '-w', '-t', '120', 'start') 180
     $laneServers[$lane] = @{ Port = $port; DataDirectory = "$root\data" }
     Write-Event @{ event = 'lane-server'; lane = $lane; port = $port; seconds = [math]::Round(((Get-Date) - $started).TotalSeconds, 1) }
 }

@@ -69,7 +69,8 @@ def _corrections(monkeypatch):
             "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Amber Cedar', %s)",
             (GROUP, NOW))
         # The first track differs by a typographic apostrophe (no difference) and by case (applied
-        # automatically); the second track's artist credit waits for the owner.
+        # automatically); the second track's artist credit waits: the release has no lengths, so the match is not
+        # perfect.
         connection.execute("update library.local_tracks set title = 'don''t wander' where track_key = 'rel-cedar-1'")
         _store_release(connection, RELEASE, "Amber Cedar", _credit("Amberline"),
                        [_medium(1, ("Don’t Wander", "Amberline"), ("Song 2", "Amberline", "Guest Singer"))])
@@ -85,11 +86,14 @@ def _corrections(monkeypatch):
     return setup_url, repository, ids
 
 
-def test_another_artists_release_with_the_same_recordings_proposes_its_artist_shown_at_once_written_on_approval(
-        monkeypatch):
-    # MBID Info matches the album to another artist's release with every song and length the same, and
-    # flags the decision "artist_differs": the album needs a data correction, its artist tags show the
-    # credited artist at once, and they wait for approval before anything may write them.
+@pytest.mark.parametrize("last_length_ms,mode,state", [
+    (200_000, "auto", "applied"),  # every song and length the same: a perfect match, applied with Undo
+    (260_000, "review", "pending"),  # one length differs: the change waits for approval
+])
+def test_another_artists_release_with_the_same_recordings_shows_its_artist_at_once_applied_only_on_a_perfect_match(
+        monkeypatch, last_length_ms, mode, state):
+    # MBID Info matches the album to another artist's release and flags the decision "artist_differs": the album
+    # needs a data correction and its artist tags show the credited artist at once.
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute(
@@ -99,8 +103,13 @@ def test_another_artists_release_with_the_same_recordings_proposes_its_artist_sh
             "select tracks.title from library.local_tracks tracks join library.local_albums albums"
             " on albums.id = tracks.album_id where albums.album_key = 'rel-cedar' order by tracks.track_number")]
         album = connection.execute("select title from library.local_albums where album_key = 'rel-cedar'").fetchone()
-        _store_release(connection, RELEASE, album["title"], _credit("Robin Example"),
-                       [_medium(1, *((title, "Robin Example") for title in titles))])
+        connection.execute("update library.local_tracks set duration_seconds = 200 where album_id ="
+                           " (select id from library.local_albums where album_key = 'rel-cedar')")
+        medium = _medium(1, *((title, "Robin Example") for title in titles))
+        for track in medium["tracks"]:
+            track["length"] = 200_000
+        medium["tracks"][-1]["length"] = last_length_ms
+        _store_release(connection, RELEASE, album["title"], _credit("Robin Example"), [medium])
         _decide(connection, "rel-cedar", signals=("artist_differs",))
     repository = MusicBrainzCorrectionsPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
@@ -110,14 +119,16 @@ def test_another_artists_release_with_the_same_recordings_proposes_its_artist_sh
 
     rows = _rows(repository, "rel-cedar")
     assert {(row[0], row[2], row[3], row[4], row[5]) for row in rows} == {
-        ("album_artist", "Robin Example", "album_artist_renamed", "review", "pending"),
-        ("artist", "Robin Example", "track_artist_renamed", "review", "pending")}
+        ("album_artist", "Robin Example", "album_artist_renamed", mode, state),
+        ("artist", "Robin Example", "track_artist_renamed", mode, state)}
     assert [item["album_key"] for item in repository.list_summaries()["items"]] == ["rel-cedar"], \
         "listed as Data Correction Needed"
     with isolatedPostgres._connect(setup_url) as connection:
         shown = connection.execute("select corrected_album_artist from library.local_albums"
                                    " where album_key = 'rel-cedar'").fetchone()
     assert shown["corrected_album_artist"] == "Robin Example", "shown at once"
+    if state == "applied":
+        return
     assert service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None) == len(rows), \
         "Approve all approves artist changes too"
     assert {row[-1] for row in _rows(repository, "rel-cedar")} == {"applied"}, "written only once approved"

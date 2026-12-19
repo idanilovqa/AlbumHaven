@@ -29,8 +29,9 @@ KINDS = (
 # A broken file's row proposes deleting its track; the stored value names that change.
 BROKEN_FILE_VALUE = "delete"
 
-# An artist credit the release joins or features beside the tagged one: applied, with Undo, on an exact match.
-EXACT_MATCH_AUTO_KINDS = frozenset({"track_artist_joined", "album_artist_joined"})
+# Every artist change, joined, featured or another name: applied, with Undo, on a perfect match (perfect_match).
+PERFECT_MATCH_AUTO_KINDS = frozenset({"track_artist_joined", "track_artist_renamed", "album_artist_joined",
+                                      "album_artist_renamed"})
 # Spelling alone: all a credited album artist may give way to.
 _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit"})
 # Confident changes, applied with no approval: spelling, a leading "The" in an artist name and a
@@ -440,6 +441,20 @@ def _differs(current: object, proposed: object) -> bool:
     return bool(str(proposed or "").strip()) and comparable(current) != comparable(proposed)
 
 
+def perfect_match(album: Mapping[str, object], quality: object, pairs) -> bool:
+    """The album is its release: every local track pairs with a release track (in any order), and every pair
+    agrees on title (as the matcher compares titles) and length (within its tolerance)."""
+    if quality not in ("order_exact", "reordered") or not pairs:
+        return False
+    paired = {(disc, number) for disc, number, _local, _remote in pairs}
+    untagged = untagged_disc(local.get("disc_number") for local in album.get("tracks") or [])
+    addressed = {(local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0))
+                 for local in album.get("tracks") or []}
+    return addressed <= paired and all(
+        same_track_title(local.get("title"), remote.get("title")) and track_length_agrees(dict(local), dict(remote))
+        for _disc, _number, local, remote in pairs)
+
+
 def paired_tracks(album: Mapping[str, object]) -> list[tuple[int, int, Mapping[str, object], Mapping[str, object]]]:
     """Each local track, at its address, with the release track it is compared against: by the stored edition
     pairing (every release decision stores one); by position when an exact order stored none; without one, by
@@ -633,8 +648,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             proposal.get("current_value"), proposal.get("proposed_value"), kind, extra=bool(proposal.get("extra")))
     substantial = sum(1 for row in rows if row["field"] == "title" and row["kind"] == "track_title")
     review_whole = quality == "ambiguous" or (compared_titles > 0 and substantial / compared_titles > GUARD_SHARE)
-    # A joined or featured credit applies once every track pairs with the release (in its order or another).
-    automatic = AUTO_KINDS | (EXACT_MATCH_AUTO_KINDS if quality in ("order_exact", "reordered") else frozenset())
+    automatic = AUTO_KINDS | (PERFECT_MATCH_AUTO_KINDS if perfect_match(album, quality, pairs) else frozenset())
     for row in rows:
         kept = row.pop("kept")
         # An original year depends on the release group alone: no pairing or title guard holds it back.

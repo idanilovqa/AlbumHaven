@@ -87,6 +87,16 @@ def _album(tracks, remote, **extra):
 ORDER_EXACT = {"match_quality": "order_exact", "pairing": {}}
 
 
+def _perfect(album, seconds=200):
+    """Every track and its release track the same length: with agreeing titles, a perfect match."""
+    for track in album["tracks"]:
+        track["duration_seconds"] = seconds
+    for medium in album["media"]:
+        for track in medium["tracks"]:
+            track["length"] = seconds * 1000
+    return album
+
+
 @pytest.mark.parametrize("local,remote", [
     ("Don't Wander", "Don’t Wander"),
     ('The "Paper" Ones', "The “Paper” Ones"),
@@ -173,8 +183,8 @@ def _classical(local_artist):
 
 
 @pytest.mark.parametrize("local_artist", ["Pia Example", "Pia Example; Tomáš Vzorník"])
-def test_a_composer_first_credit_is_proposed_as_musicbrainz_orders_it_and_applies_on_an_exact_match(local_artist):
-    rows = compare_album(_classical(local_artist))["rows"]
+def test_a_composer_first_credit_is_proposed_as_musicbrainz_orders_it_and_applies_on_a_perfect_match(local_artist):
+    rows = compare_album(_perfect(_classical(local_artist)))["rows"]
     assert {(row["field"], row["proposed_value"], row["kind"], row["mode"]) for row in rows} == {
         ("album_artist", "Tomáš Vzorník; Pia Example", "album_artist_joined", "auto"),
         ("artist", "Tomáš Vzorník; Pia Example", "track_artist_joined", "auto"),
@@ -447,18 +457,22 @@ def test_a_local_position_held_by_two_different_tracks_is_not_compared(pairing):
         [("title", 2, "Second Song")] if pairing else [])
 
 
-def test_a_release_credited_to_another_artist_proposes_the_artist_tags_for_approval_only():
-    # The songs and lengths match a release credited to someone else: its artist waits for the owner.
-    album = _album(["Sail Out", "Harbour Song"], ["Sail Out", "Harbour Song"], pairing=ORDER_EXACT,
-                   artist_name="Fixture Covers", release_credit="Robin Example")
+@pytest.mark.parametrize("second_length,mode", [
+    (200, "auto"),  # every song and length agrees: the album is that release, its artist applies with Undo
+    (260, "review"),  # one length differs: the change waits for approval
+])
+def test_a_release_credited_to_another_artist_applies_its_artist_only_on_a_perfect_match(second_length, mode):
+    album = _perfect(_album(["Sail Out", "Harbour Song"], ["Sail Out", "Harbour Song"], pairing=ORDER_EXACT,
+                            artist_name="Fixture Covers", release_credit="Robin Example"))
+    album["tracks"][1]["duration_seconds"] = second_length
     for track in album["media"][0]["tracks"]:
         track["artist_credit"] = [{"name": "Robin Example"}]
     album["tracks"] = [{**track, "artist": "Fixture Covers"} for track in album["tracks"]]
     proposals = [_proposal("album_artist", "Fixture Covers", "Robin Example", "sequence_title")]
     for rows in (_rows(album), _rows({**album, "proposals": proposals})):
-        assert sorted(rows) == [("album_artist", 0, "Robin Example", "album_artist_renamed", "review"),
-                                ("artist", 1, "Robin Example", "track_artist_renamed", "review"),
-                                ("artist", 2, "Robin Example", "track_artist_renamed", "review")]
+        assert sorted(rows) == [("album_artist", 0, "Robin Example", "album_artist_renamed", mode),
+                                ("artist", 1, "Robin Example", "track_artist_renamed", mode),
+                                ("artist", 2, "Robin Example", "track_artist_renamed", mode)]
 
 
 @pytest.mark.parametrize("various", [
@@ -611,12 +625,12 @@ def test_a_release_crediting_the_artist_under_another_form_shows_it_without_a_ta
 
 
 @pytest.mark.parametrize("credit", ["Фикстура & Струнные Киева", "Fixture Band & The Fixture Strings"])
-def test_a_release_credit_that_adds_an_artist_applies_with_undo_on_an_exact_match(credit):
-    """A credit that adds an artist to the local one is the release's own credit: on an exact match it applies,
+def test_a_release_credit_that_adds_an_artist_applies_with_undo_on_a_perfect_match(credit):
+    """A credit that adds an artist to the local one is the release's own credit: on a perfect match it applies,
     and Undo keeps the tag."""
     local = credit.split(" & ")[0]
-    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, artist_name=local, release_credit=credit,
-                   release_credit_parts=[{"name": part, "artist_name": part} for part in credit.split(" & ")])
+    album = _perfect(_album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, artist_name=local, release_credit=credit,
+                            release_credit_parts=[{"name": part, "artist_name": part} for part in credit.split(" & ")]))
     album["tracks"] = [{**track, "artist": local} for track in album["tracks"]]
     album["media"][0]["tracks"][0]["artist_credit"] = [{"name": local, "join_phrase": " & "},
                                                       {"name": credit.split(" & ")[1]}]
@@ -1038,18 +1052,18 @@ def test_a_matchers_own_track_number_at_the_place_wins_over_the_gap_renumber():
     # The album artist is the release's own credit: both names where it names them,
     ("Robin Example & Casey Sample", ("album_artist", 0, "Robin Example & Casey Sample", "album_artist_joined", "auto")),
     # and Various Artists only where the release itself says so.
-    ("Various Artists", ("album_artist", 0, "Various Artists", "album_artist_renamed", "review")),
+    ("Various Artists", ("album_artist", 0, "Various Artists", "album_artist_renamed", "auto")),
 ])
 def test_a_promo_split_between_two_artists_takes_each_tracks_artist_and_the_releases_album_credit(release_credit, album_row):
     # Tagged as one artist's album; the release credits each track to one of two artists.
     songs = ["Sail Out", "Harbour Song", "Last Light", "Low Tide"]
-    album = _album(songs, songs, pairing=ORDER_EXACT, artist_name="Robin Example", release_credit=release_credit)
+    album = _perfect(_album(songs, songs, pairing=ORDER_EXACT, artist_name="Robin Example", release_credit=release_credit))
     for track, name in zip(album["media"][0]["tracks"], ["Robin Example", "Casey Sample"] * 2):
         track["artist_credit"] = [{"name": name}]
     album["tracks"] = [{**track, "artist": "Robin Example"} for track in album["tracks"]]
     assert _rows(album) == [album_row,
-                            ("artist", 2, "Casey Sample", "track_artist_renamed", "review"),
-                            ("artist", 4, "Casey Sample", "track_artist_renamed", "review")]
+                            ("artist", 2, "Casey Sample", "track_artist_renamed", "auto"),
+                            ("artist", 4, "Casey Sample", "track_artist_renamed", "auto")]
 
 
 def _with_lengths(lengths, pairing=ORDER_EXACT):
@@ -1095,22 +1109,42 @@ def test_a_cue_sheets_track_is_never_proposed_for_deletion():
     assert not [row for row in compare_album(album)["rows"] if row["kind"] == "broken_file"]
 
 
-@pytest.mark.parametrize("pairing,mode", [
-    (ORDER_EXACT, "auto"),
-    ({"match_quality": "reordered", "pairing": {(1, 1): (1, 1)}}, "auto"),
-    (None, "review"),  # not paired yet: the album is compared again once it is
-])
-def test_a_joined_or_featured_credit_from_an_exactly_matched_release_applies_with_undo(pairing, mode):
-    album = _album(["Sail Out"], ["Sail Out"], pairing=pairing, artist_name="Sam Fixture",
-                   release_credit="Sam Fixture & Alex Example")
-    album["media"][0]["tracks"][0]["artist_credit"] = [{"name": "Sam Fixture", "join_phrase": " & "}, {"name": "Alex Example"}]
-    album["tracks"][0]["artist"] = "Sam Fixture"
-    assert {(row[0], row[3], row[4]) for row in _rows(album)} == {
-        ("album_artist", "album_artist_joined", mode), ("artist", "track_artist_joined", mode)}
+def _two_artist_split(pairing=ORDER_EXACT, changes=None):
+    """Four songs tagged as one artist's; the release credits songs 2 and 4 to a wholly different artist."""
+    songs = ["Sail Out", "Harbour Song", "Last Light", "Low Tide"]
+    album = _perfect(_album(songs, songs, pairing=pairing, artist_name="Robin Example", release_credit="Robin Example"))
+    for track, name in zip(album["media"][0]["tracks"], ["Robin Example", "Мастер Пример"] * 2):
+        track["artist_credit"] = [{"name": name}]
+    album["tracks"] = [{**track, "artist": "Robin Example"} for track in album["tracks"]]
+    for (index, field), value in (changes or {}).items():
+        album["tracks"][index][field] = value
+    return album
 
 
-def test_a_joined_credit_of_an_album_sent_to_review_whole_waits():
-    songs = ["Sail Out", "Harbour Song", "Last Light"]
-    album = _album(songs, ["Other One", "Other Two", "Other Three"], pairing=ORDER_EXACT, artist_name="Sam Fixture",
-                   release_credit="Sam Fixture & Alex Example")
-    assert ("album_artist", 0, "Sam Fixture & Alex Example", "album_artist_joined", "review") in _rows(album)
+def _artist_modes(album):
+    return {(row[1], row[4]) for row in _rows(album) if row[0] in ("artist", "album_artist")}
+
+
+@pytest.mark.parametrize("pairing", [
+    ORDER_EXACT, {"match_quality": "reordered", "pairing": {(1, n): (1, n) for n in range(1, 5)}}])
+def test_every_artist_change_from_a_perfect_match_applies_with_undo(pairing):
+    # Every song pairs, in any order, and agrees on title and length: the release's credits apply.
+    assert _artist_modes(_two_artist_split(pairing)) == {(2, "auto"), (4, "auto")}
+
+
+@pytest.mark.parametrize("album", [
+    _two_artist_split(changes={(2, "duration_seconds"): 260}),  # one length differs
+    _two_artist_split(changes={(0, "title"): "Sail Away Tonight"}),  # one title differs
+    _two_artist_split(changes={(1, "duration_seconds"): None}),  # one length unknown
+    _two_artist_split({"match_quality": "ambiguous", "pairing": {}}),
+    _two_artist_split(None),  # not paired yet
+], ids=["length", "title", "unknown-length", "ambiguous", "unpaired"])
+def test_an_artist_change_from_a_less_than_perfect_match_waits(album):
+    assert {mode for _track, mode in _artist_modes(album)} <= {"review"}
+
+
+def test_an_album_track_the_release_lacks_makes_the_match_imperfect():
+    album = _two_artist_split()
+    album["tracks"].append({"disc_number": 1, "track_number": 5, "title": "Hidden Song", "artist": "Robin Example",
+                            "duration_seconds": 200})
+    assert _artist_modes(album) == {(2, "review"), (4, "review")}

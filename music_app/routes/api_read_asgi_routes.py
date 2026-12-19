@@ -673,10 +673,11 @@ async def status(request: Request) -> JSONResponse:
     payload["problematic_index_in_progress"] = (
         await run_in_threadpool(problematic_index.in_progress, repository) if repository else False
     )
-    # The one-time count of each library folder's files (migration 0362), read from this process's memory only.
+    # The one-time count of each library folder's files (migration 0362): this process's memory, or in worker
+    # mode the backfill job's row (off the event loop).
     from music_app.services.folder_file_counts import backfill_progress
 
-    payload["folder_file_counts_backfill"] = backfill_progress(_app_config(request))
+    payload["folder_file_counts_backfill"] = await run_in_threadpool(backfill_progress, _app_config(request))
     # An open Problematic Files list reads again when this moves (one keyed read, FTC-UTIL-PROBLEMS-014).
     try:
         payload["problematic_index_revision"] = (

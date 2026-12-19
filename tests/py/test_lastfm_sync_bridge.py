@@ -150,7 +150,7 @@ def test_a_listen_last_fm_can_no_longer_take_is_stored_too_old_and_never_submitt
     submissions = []
     woken = []
     monkeypatch.setattr(lastfm_sync_bridge, "measured_provider_guard", lambda *_args, **_kwargs: nullcontext())
-    monkeypatch.setattr(lastfm_sync_bridge, "wake_lastfm_retry", lambda: woken.append(True))
+    monkeypatch.setattr(lastfm_sync_bridge, "wake_lastfm_retry", lambda _config: woken.append(True))
 
     def append_entry(_config, entry, **_scope):
         stored.update(entry, id="listen-1")

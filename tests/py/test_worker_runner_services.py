@@ -111,6 +111,13 @@ def test_slice_two_registers_the_postgres_only_owners_and_keeps_musicbrainz_in_w
         "cover-provider-cache-prune": ("maintenance", False),
         "loose-track-store": ("projections", False),
         "welcome-mail": ("integrations", True),
+        "lastfm-retry": ("integrations", False),
+    }
+    assert {name: kind.lane for name, kind in registry.kinds.items()
+            if name.startswith(("lastfm.", "library.folder"))} == {
+        "lastfm.submit": "integrations",
+        "lastfm.check": "integrations",
+        "library.folder-file-counts": "scan",
     }
 
 
@@ -132,7 +139,7 @@ def test_the_web_lifespan_starts_the_moved_owners_only_while_it_hosts_background
     monkeypatch.setenv("ALBUM_HAVEN_BACKGROUND_MODE", mode)
     monkeypatch.setattr(state, "hydrate_runtime_library_state_on_startup", lambda _runtime: True)
     monkeypatch.setattr(state, "ensure_runtime_relation_projection_ready", lambda _runtime: {}, raising=False)
-    monkeypatch.setattr(lastfm_retry, "start_lastfm_retry_worker", lambda runtime: None)
+    monkeypatch.setattr(lastfm_retry, "start_lastfm_retry_worker", lambda runtime: started.append("lastfm"))
     monkeypatch.setattr(lastfm_retry, "stop_lastfm_retry_worker", lambda _runtime: None)
     monkeypatch.setattr(runtime_shutdown, "request_runtime_shutdown", lambda _runtime: None)
     monkeypatch.setattr(scan_cache_persistence, "select_scan_cache_adapter", lambda _config: TargetedRepositoryStub())
@@ -150,4 +157,4 @@ def test_the_web_lifespan_starts_the_moved_owners_only_while_it_hosts_background
             pass
 
     asyncio.run(exercise_lifespan())
-    assert sorted(started) == (["loose", "prune", "welcome"] if starts_here else [])
+    assert sorted(started) == (["lastfm", "loose", "prune", "welcome"] if starts_here else [])

@@ -97,3 +97,34 @@ def test_an_album_that_is_one_disc_of_a_box_is_proposed_that_discs_own_title():
 def test_a_disc_with_no_title_of_its_own_proposes_the_release_title():
     assert _album_title_row(4, _box_media("CD 4")) == "Harbour Tales: Treasures Collection"
     assert _album_title_row(None, _box_media("Harbour Tales: Remixed & Unreleased")) == "Harbour Tales: Treasures Collection"
+
+
+def _decided(album_id, title, signals):
+    return {"local_album_id": album_id, "local_title": title, "state": "release", "release_group_mbid": "grp-wall",
+            "release_mbid": "rel-wall-1994", "disc_position": None, "diagnostic": None, "signals": signals}
+
+
+def test_an_earlier_album_is_no_partial_copy_of_a_later_release_another_album_already_is():
+    """The 1991 original and the 1994 re-recording, whose reissue carries four 1991 songs as bonus tracks."""
+    from music_app.services.musicbrainz_release_identity import _earlier_partial_copies
+    albums = [{"id": 1, "title": "The Wall Of Rain", "year": "1991"}, {"id": 2, "title": "The Wall Of Rain", "year": "1994"}]
+    evidences = [{"remote": {"first_release_date": "1994"}}] * 2
+    results = [_decided(1, "The Wall Of Rain", ["durations", "incomplete", "partial_copy", "track_list"]),
+               _decided(2, "The Wall Of Rain", ["durations", "track_count", "track_list", "year"])]
+    _earlier_partial_copies(albums, evidences, results)
+    assert (results[0]["state"], results[0]["release_mbid"], results[0]["diagnostic"]) == ("unresolved", None,
+                                                                                            "tracks_differ")
+    assert results[1]["release_mbid"] == "rel-wall-1994"
+
+
+def test_a_partial_copy_keeps_its_release_when_its_year_is_the_releases_or_no_other_album_has_it():
+    from music_app.services.musicbrainz_release_identity import _earlier_partial_copies
+    partial = ["durations", "incomplete", "partial_copy", "track_list"]
+    full = ["durations", "track_count", "track_list", "year"]
+    for year, other in (("1994", full), ("1991", ["title_only"])):
+        albums = [{"id": 1, "title": "The Wall Of Rain", "year": year}, {"id": 2, "title": "The Wall Of Rain"}]
+        results = [_decided(1, "The Wall Of Rain", partial), {**_decided(2, "The Wall Of Rain", other)}]
+        if other != full:
+            results[1] = {**results[1], "release_mbid": "rel-other"}
+        _earlier_partial_copies(albums, [{"remote": {"first_release_date": "1994"}}] * 2, results)
+        assert results[0]["release_mbid"] == "rel-wall-1994"

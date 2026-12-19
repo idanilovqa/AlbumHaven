@@ -355,6 +355,7 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
             releases[release["id"]] = release
     _separate_releases(albums, candidate["albums"], results, local_name, candidate["mbid"], mirror, releases,
                        searches=_MAX_CREDIT_SEARCH_ALBUMS - min(len(unresolved), _MAX_CREDIT_SEARCH_ALBUMS))
+    _earlier_partial_copies(albums, candidate["albums"], results)
     for index, (album, result) in enumerate(zip(albums, results)):
         if result.get("disc_position") and result.get("release_group_mbid"):
             standalone = _standalone_release(album, result, names, candidate["mbid"], mirror)
@@ -422,6 +423,23 @@ def _separate_releases(albums: list[dict[str, object]], evidences: list[dict[str
         results[index] = {**found, "local_title": album.get("title"),
                           "signals": sorted(set(found["signals"]) | accepted)}
         releases[release["id"]] = release
+
+
+def _earlier_partial_copies(albums: list[dict[str, object]], evidences: list[dict[str, object]],
+                            results: list[dict[str, object]]) -> None:
+    """Matcher 12: an album decided as an incomplete copy of a release another of the artist's albums matches in
+    full, whose year is earlier than that release group's first release, is an earlier recording the release
+    carries a few songs of (a re-recording's reissue with the original's songs as bonus tracks): left
+    unresolved, its tracks differing, rather than called a copy of the later album."""
+    full = {result["release_mbid"] for result in results
+            if result["state"] == "release" and _CERTAIN_SIGNALS <= set(result["signals"])}
+    for index, (album, evidence, result) in enumerate(zip(albums, evidences, results)):
+        if result["state"] != "release" or "incomplete" not in result["signals"] or result["release_mbid"] not in full:
+            continue
+        local_year = year_of(album.get("year"))
+        first_year = year_of((evidence.get("remote") or {}).get("first_release_date"))
+        if local_year and first_year and local_year < first_year:
+            results[index] = _unresolved(album, "tracks_differ")
 
 
 # Standalone release groups a disc decision compares, in MusicBrainz's order.

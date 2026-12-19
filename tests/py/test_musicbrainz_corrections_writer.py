@@ -115,6 +115,12 @@ def _app(*, enabled, scanning=False):
         config={"ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": enabled}, library_state={"scan_in_progress": scanning}))
 
 
+@pytest.fixture(autouse=True)
+def no_file_steps(monkeypatch):
+    """No test reaches a database for file steps unless it gives the writer its own."""
+    monkeypatch.setattr(writer_module, "_file_steps", lambda _config: Steps())
+
+
 @pytest.fixture
 def saves(monkeypatch):
     """Every Edit Tags save the writer asks for; it completes at once without touching a file."""
@@ -399,3 +405,103 @@ def test_a_broken_file_row_writes_no_tag_and_leaves_the_albums_other_rows_writte
     album = {**ALBUM, "rows": [*ALBUM["rows"], {**_row("file", "delete", 1, 2, "Lantern Sng"), "kind": "broken_file"}]}
     assert album_updates(album) == album_updates(ALBUM)
     assert album_updates(album, [{**album["rows"][-1], "album_key": "lumor"}]) == ({}, 0)
+
+
+class Steps:
+    """The file steps, with real renames in a throwaway folder and the record kept here."""
+
+    def __init__(self, *, reason=None):
+        self.events, self.reason = [], reason
+
+    def record(self, *, library_id, album_key, kind, moves, request_id):
+        self.events.append(("record", kind, request_id, [(move["source"], move["target"]) for move in moves]))
+        return 1
+
+    def finish(self, step_id, state, reason=None):
+        self.events.append(("finish", state))
+        return True
+
+    def rename(self, step_id, moves, files=None):
+        from music_app.services.musicbrainz_file_steps import execute_renames
+
+        if self.reason:
+            return self.reason
+        (files or execute_renames)(moves)
+        self.events.append(("renamed", step_id))
+        return None
+
+    def recover(self):
+        self.events.append(("recover",))
+        return []
+
+
+def _ordered_album(tmp_path, names=("01 - Opening.flac", "02 - Middle.flac", "12 - Extra.flac")):
+    for name in names:
+        (tmp_path / name).write_bytes(b"audio")
+    tracks = [_track(str(tmp_path / name), 1, number) for number, name in zip((1, 2, 12), names)]
+    rows = [{**_row("track_number", "8", 1, 12, "12"), "kind": "disc_track_number"},
+            {**_row("track_number", "3", 1, 2, "2"), "kind": "track_order"},
+            {**_row("track_number", "2", 1, 1, "1"), "kind": "track_order"}]
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def _with_steps(monkeypatch, steps):
+    monkeypatch.setattr(writer_module, "_file_steps", lambda _config: steps)
+    return steps
+
+
+def test_a_written_track_order_renames_its_files_once_the_tags_are_saved(monkeypatch, saves, tmp_path):
+    steps = _with_steps(monkeypatch, Steps())
+    _run(_writer(monkeypatch, Repository({"lumor": _ordered_album(tmp_path)})), actor_account_id=7, total_rows=3)
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["02 - Opening.flac", "03 - Middle.flac",
+                                                                "12 - Extra.flac"]
+    [(payload, _scope)] = saves
+    record = next(event for event in steps.events if event[0] == "record")
+    assert record[1] == "rename" and payload["client_request_id"] == record[2], "the step waits on this save"
+    assert [event[0] for event in steps.events] == ["recover", "record", "renamed"], \
+        "recorded before the tags are written, renamed after"
+
+
+def test_a_tag_save_that_fails_cancels_its_renames(monkeypatch, tmp_path):
+    from music_app.routes import api_wave_a_asgi_routes
+
+    async def failing(request, payload, *, history_scope, **_kwargs):
+        return {"ok": False, "error": "refused"}
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", failing)
+    steps = _with_steps(monkeypatch, Steps())
+    writer = _writer(monkeypatch, Repository({"lumor": _ordered_album(tmp_path)}))
+    _run(writer, actor_account_id=7, total_rows=3)
+
+    assert ("finish", "cancelled") in steps.events and not any(event[0] == "renamed" for event in steps.events)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["01 - Opening.flac", "02 - Middle.flac",
+                                                                "12 - Extra.flac"]
+    assert writer.progress()["failed"] == 1
+
+
+def test_a_name_clash_stops_the_album_before_any_tag_is_written(monkeypatch, saves, tmp_path):
+    steps = _with_steps(monkeypatch, Steps())
+    album = _ordered_album(tmp_path)
+    (tmp_path / "03 - Middle.flac").write_bytes(b"another song")
+    writer = _writer(monkeypatch, Repository({"lumor": album}))
+    _run(writer, actor_account_id=7, total_rows=3)
+
+    assert saves == [] and [event[0] for event in steps.events] == ["recover"]
+    assert writer.progress()["failed"] == 1
+
+
+def test_renames_that_fail_after_the_tags_are_saved_count_the_album_as_failed(monkeypatch, saves, tmp_path, caplog):
+    _with_steps(monkeypatch, Steps(reason="02 - Middle.flac could not be renamed: in use."))
+    writer = _writer(monkeypatch, Repository({"lumor": _ordered_album(tmp_path)}))
+    with caplog.at_level(logging.WARNING):
+        _run(writer, actor_account_id=7, total_rows=3)
+
+    assert writer.progress()["failed"] == 1
+    assert "02 - Middle.flac could not be renamed: in use." in caplog.text
+
+
+def test_an_album_without_a_track_order_records_no_step(monkeypatch, saves):
+    steps = _with_steps(monkeypatch, Steps())
+    _run(_writer(monkeypatch, Repository()), actor_account_id=7, total_rows=3)
+    assert [event[0] for event in steps.events] == ["recover"] and "client_request_id" not in saves[0][0]

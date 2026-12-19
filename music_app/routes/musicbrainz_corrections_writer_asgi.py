@@ -13,14 +13,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from collections.abc import Mapping
 from datetime import datetime, timezone
+from uuid import uuid4
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
 from music_app.services.musicbrainz_corrections import next_auto_submit_at
-from music_app.services.musicbrainz_corrections_write import AlbumNotWritable, album_updates, row_identity
+from music_app.services.musicbrainz_corrections_write import AlbumNotWritable, album_updates, file_renames, row_identity
 
 _LOGGER = logging.getLogger(__name__)
 _POLL_SECONDS = 60.0
@@ -33,6 +35,12 @@ WRITES_OFF = "Writing to files is turned off on this server."
 
 def file_writes_enabled(config: Mapping[str, object]) -> bool:
     return config.get("ALBUM_HAVEN_MB_FILE_WRITES_ENABLED") is True and config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True
+
+
+def _file_steps(config):
+    from music_app.services.musicbrainz_file_steps import FileStepsPostgres
+
+    return FileStepsPostgres(config)
 
 
 def _repository(config):
@@ -103,6 +111,7 @@ class MusicBrainzCorrectionsWriter:
 
     async def _write(self, run, actor_account_id: int, picked: list[Mapping[str, object]] | None) -> None:
         try:
+            await self._recover_file_steps()
             async for album_key, album_picked in self._albums(picked):
                 while self._scan_in_progress():
                     await asyncio.sleep(_SCAN_WAIT_SECONDS)  # Resume after the scan publishes.
@@ -122,6 +131,17 @@ class MusicBrainzCorrectionsWriter:
         finally:
             run["running"] = False
             run["finished_at"] = self._now().isoformat()
+
+    async def _recover_file_steps(self) -> None:
+        """A crash may have left an album's renames half done: its tag save's outcome finishes or cancels them."""
+        try:
+            for _step, reason in await run_in_threadpool(_file_steps(self._config).recover):
+                if reason:
+                    _LOGGER.warning("MusicBrainz corrections could not finish renaming files: %s", reason)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("MusicBrainz corrections could not check for unfinished renames.")
 
     async def _albums(self, picked):
         """Each album to write once, with its picked rows (None: all of them)."""
@@ -157,6 +177,7 @@ class MusicBrainzCorrectionsWriter:
             return None
         try:
             updates, count = album_updates(album, picked)
+            renames = await run_in_threadpool(file_renames, album, picked, exists=os.path.lexists)
         except AlbumNotWritable as error:
             _LOGGER.warning("MusicBrainz corrections for one album were not written: %s", error)
             self._failed[album_key] = attempt
@@ -165,16 +186,36 @@ class MusicBrainzCorrectionsWriter:
             return 0
         payload = {"confirmed": True, "updates": updates,
                    "album": {"key": album_key, "tracks": [{"path": path} for path in updates]}}
+        # A written track order renames its files once the tags are saved; recorded first, tied to that save.
+        steps, step = _file_steps(self._config), None
+        if renames:
+            from music_app.services.musicbrainz_file_steps import plan_moves
+
+            moves = await run_in_threadpool(plan_moves, renames)
+            payload["client_request_id"] = str(uuid4())
+            step = await run_in_threadpool(steps.record, library_id=int(album["library_id"]), album_key=album_key,
+                                           kind="rename", moves=moves, request_id=payload["client_request_id"])
         request = Request({"type": "http", "app": self._app, "method": "POST", "path": "/utilities/edit-tags",
                            "headers": [], "query_string": b""})
         result = await run_edit_tags_payload(request, payload, history_scope=HistoryScope(
             library_id=int(album["library_id"]), account_id=actor_account_id, origin_kind="background"))
         response = result[0] if isinstance(result, tuple) else result
-        if not (isinstance(response, Mapping) and response.get("ok")) or not await self._save_completed(response):
+        saved = isinstance(response, Mapping) and response.get("ok")
+        if not saved or not await self._save_completed(response):
             _LOGGER.warning("MusicBrainz corrections for one album were not written: %s",
                             response.get("error") if isinstance(response, Mapping) else "no answer")
+            if step is not None and not saved:
+                # Refused outright: nothing was written. A save still going is left to recovery.
+                await run_in_threadpool(steps.finish, step, "cancelled")
             self._failed[album_key] = attempt
             return None
+        if step is not None:
+            reason = await run_in_threadpool(steps.rename, step, moves)
+            if reason:
+                _LOGGER.warning("MusicBrainz corrections for one album were written, but not its file names: %s",
+                                reason)
+                self._failed[album_key] = attempt
+                return None
         self._failed.pop(album_key, None)
         # Its tags now hold the written values: compared again, the written rows leave the queue.
         await run_in_threadpool(repository.refresh, album_ids=[int(album["album_id"])])

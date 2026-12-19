@@ -695,6 +695,27 @@ test('playing from Album Details follows the matched edition\'s order it shows',
     JSON.stringify(['Opening', 'Middle', 'Closing', 'Extra Song']));
 });
 
+test('a main CD plays on into the next main CD in the discs and places Album Details shows', () => {
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    document: { documentElement: null },
+  });
+  const track = (title, disc, number, shown = {}) => ({ path: `C:/Music/${disc}-${number}.flac`, title,
+    track_number: number, disc_number: disc, duration_seconds: 180, ...shown });
+  // Tagged CD 1: 1-3, CD 2: 1. The edition moves CD 1's third song to CD 2's second place.
+  const album = { key: 'album', name: 'Album', album_artist: 'Band', tracks: [track('One', 1, 1), track('Two', 1, 2),
+    track('Moved', 1, 3, { display_disc_number: 2, display_track_number: 2 }), track('Disc Two Opener', 2, 1)] };
+
+  const queue = context.buildQueueTracksForAlbum(album, 'C:/Music/1-1.flac');
+  assert.equal(JSON.stringify(queue.tracks.map((item) => item.title)),
+    JSON.stringify(['One', 'Two', 'Disc Two Opener', 'Moved']));
+  assert.equal(queue.currentIndex, 0);
+});
+
 test('Album Details lists LOCAL EXTRAS once, after the album\'s own songs, whatever their disc and number', () => {
   let tableConfig = null;
   const context = loadHelper([], {

@@ -175,7 +175,6 @@ function buildSidebarArtistRowsHtml(view = {}, sidebarArtists = [], options = {}
   const virtualWindow = options.virtualWindow?.virtualized
     ? options.virtualWindow
     : { virtualized: false, start: 0, end: sidebarArtists.length, before: 0, after: 0 };
-  if (options.treeBuilding) return window.NavigationTree.renderSkeleton();
   const visibleArtists = sidebarArtists.slice(virtualWindow.start, virtualWindow.end);
   let html = '';
   if (!sidebarArtists.length && String(view.query || '').trim()) {
@@ -203,6 +202,7 @@ function buildSidebarArtistRowsHtml(view = {}, sidebarArtists = [], options = {}
   if (virtualWindow.virtualized && virtualWindow.after > 0) {
     html += `<div class="sidebar-virtual-spacer" data-sidebar-virtual-spacer="after" aria-hidden="true" style="height:${virtualWindow.after}px"></div>`;
   }
+  if (options.treeBuilding) html += window.NavigationTree.renderSkeleton();
   return html;
 }
 

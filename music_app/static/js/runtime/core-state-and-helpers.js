@@ -612,9 +612,13 @@ function renderSidebar() {
     ? state.gallery.sidebarShowAllArtistsOverride
     : null;
   // While the library's tree waits for its first publication, placeholder rows stand in for its artists
-  // (awaitFirstArtistTreePublication); a search tree lists its own matches.
+  // (awaitFirstArtistTreePublication); a selected page keeps its own artist's row above them
+  // (FTC-GALLERY-PUBLICATION-001), and a search tree lists its own matches.
   const treeBuilding = Boolean(state.ui.rootArtistTreeBuilding) && !String(v?.query || '').trim();
-  const sidebarArtists = treeBuilding ? [] : resolveSidebarArtists(v, sidebarOverride);
+  const shownArtist = String(state.ui.pendingSidebarSelectedArtist || v?.selected_artist || '').trim();
+  const sidebarArtists = treeBuilding
+    ? resolveSidebarArtists(v, sidebarOverride).filter(item => shownArtist && item.artist === shownArtist)
+    : resolveSidebarArtists(v, sidebarOverride);
   const pendingSidebarSelectedArtist = String(state.ui.pendingSidebarSelectedArtist || '').trim();
   const usePendingSidebarSelection = (
     pendingSidebarSelectedArtist

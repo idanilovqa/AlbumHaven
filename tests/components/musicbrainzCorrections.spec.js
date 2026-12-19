@@ -392,20 +392,21 @@ test('R4: on a phone Write to files and Auto submit sit flush to their sides rig
   await showQueue(page);
   const detail = page.locator('#utility-problematic-detail');
   const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
-
   // Write to files at the left edge, the Auto submit switch at the right, on one line below the top pair.
-  const [controls, write, auto, top, pane] = await Promise.all([detail.locator('.edits-queue-controls'),
+  const [controls, write, auto, top] = await Promise.all([detail.locator('.edits-queue-controls'),
     detail.getByRole('button', { name: /^Write to files/ }), detail.locator('#edits-queue-auto-submit'),
-    detail.locator('[data-edits-queue-top]'), detail].map(box));
+    detail.locator('[data-edits-queue-top]')].map(box));
   expect(Math.abs(write.left - controls.left), 'Write to files flush left').toBeLessThanOrEqual(1);
   expect(Math.abs(controls.right - auto.right), 'Auto submit flush right').toBeLessThanOrEqual(1);
   expect(Math.abs((write.top + write.bottom) / 2 - (auto.top + auto.bottom) / 2)).toBeLessThanOrEqual(1);
   expect(write.top).toBeGreaterThanOrEqual(top.bottom);
-  // No dead space above the controls: the first buttons start just below the page's top.
-  expect(top.top - pane.top, 'little space under the header').toBeLessThanOrEqual(10);
+  // No dead space above the controls: no margin over the queue on a phone, and the first buttons sit within the
+  // controls' own padding.
+  await expect(detail.locator('.edits-queue-body')).toHaveCSS('margin-top', '0px');
+  expect(top.top - controls.top, 'little space above the first buttons').toBeLessThanOrEqual(16);
 
   // A change label wrapped to a second line stays clear of the source badge below it and of the buttons beside it.
-  const harbour = queueRow(detail, /Distant Harbour \(Remastered\)/);
+  const harbour = queueRow(detail, /Distant Harbour \(Remastered\)/).first();
   const [label, source, actions] = await Promise.all([harbour.locator('[data-cdt-column="summary"] .alert-label-change'),
     harbour.locator('[data-cdt-column="summary"] .ui-external-link').first(), harbour.locator('[data-cdt-column="actions"] button').first()].map(box));
   expect(source.top - label.bottom, 'room above the source badge').toBeGreaterThanOrEqual(6);

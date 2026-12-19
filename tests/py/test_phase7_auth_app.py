@@ -283,3 +283,27 @@ def test_phase7_drains_control_requests_before_database_release(tmp_path, monkey
                 thread.join(timeout=2)
                 assert not thread.is_alive()
     assert requests and requests[0][0] == 200
+
+
+def test_phase7_app_serves_on_the_selector_loop(monkeypatch):
+    # On Windows' default Proactor loop a client that resets mid-accept (WinError 64), as _ServedApp.start's
+    # readiness probe can, stops the accept loop for good (PR Gates run 50409239190, phone suite).
+    import asyncio
+
+    import music_app
+    import uvicorn
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "e2e" / "support"))
+    launcher = importlib.import_module("phase7AuthApp")
+    served_on = []
+
+    async def serve(self, sockets=None):
+        served_on.append(type(asyncio.get_running_loop()))
+        self.started = True
+
+    monkeypatch.setattr(music_app, "create_asgi_app", lambda: object())
+    monkeypatch.setattr(uvicorn.Server, "serve", serve)
+
+    launcher._serve_app(0, prepare=False)
+
+    assert served_on == [asyncio.SelectorEventLoop]

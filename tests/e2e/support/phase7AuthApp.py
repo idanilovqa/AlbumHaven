@@ -507,16 +507,25 @@ class _ServedApp:
 
 
 def _serve_app(port: int, *, prepare: bool, tls_cert: str | None = None, tls_key: str | None = None) -> None:
+    import asyncio
     import uvicorn
     from music_app import create_asgi_app
 
     app = create_asgi_app()
     if prepare:
         prepare_app_to_serve(app)
-    uvicorn.run(
+    config = uvicorn.Config(
         app, host="127.0.0.1", port=port, log_level="warning",
-        ssl_certfile=tls_cert, ssl_keyfile=tls_key,
+        ssl_certfile=tls_cert, ssl_keyfile=tls_key, loop="none",
     )
+    server = uvicorn.Server(config)
+    # The Selector loop, as deployments serve (music_app/services/child_process.py): the Proactor loop's accept
+    # loop stops for good when a client resets mid-accept (WinError 64), as the readiness probe in
+    # _ServedApp.start can, and the app then never answers again.
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        runner.run(server.serve())
+    if not server.started:
+        sys.exit(3)  # As uvicorn.run: _ServedApp.start reports a start that never served.
 
 
 def main() -> None:

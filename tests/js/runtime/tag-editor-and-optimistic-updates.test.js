@@ -7172,3 +7172,49 @@ test('Save changes the Artist Tree before the cards index the save\'s own albums
 
   assert.deepEqual(order.slice(0, 2), ['tree', 'cards']);
 });
+
+// FTC-TAGS-052 (owner, 2026-12-17): the tree read after the server answered the save already counts its album;
+// given the save's change again it showed the new artist with 2 albums until the save flow ended.
+test('a tree the server sends after it holds the save does not count the save again', async () => {
+  const trackPath = 'C:\Music\Quillmere\North Shore\01 - Harbor.flac';
+  const album = { key: 'quillmere::north shore', name: 'North Shore', album_artist: 'Quillmere',
+    track_paths: [trackPath], tracks: [{ path: trackPath, album: 'North Shore', artist: 'Quillmere' }] };
+  const moved = { ...album, key: 'quillmere collective::north shore', album_artist: 'Quillmere Collective',
+    tracks: [{ path: trackPath, album: 'North Shore', artist: 'Quillmere Collective' }] };
+  const closedModal = { hidden: true };
+  const counts = [];
+  const readCount = () => context.state.view.artists_sidebar
+    .find((entry) => entry.artist === 'Quillmere Collective')?.count ?? 0;
+  const context = loadHelper([album], {
+    document: { body: { classList: { add() {}, remove() {} } }, getElementById() { return closedModal; } },
+    getTagEditConfirmElements() { return { overlay: { hidden: false } }; },
+    getTagEditorElements() { return { overlay: { hidden: false } }; },
+    buildChangedTagEditorUpdates() { return { [trackPath]: { artist: 'Quillmere Collective', album_artist: 'Quillmere Collective' } }; },
+    deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+    buildOptimisticUpdatedAlbumsFromEdits() { return [moved]; },
+    getAlbumTrackPaths: (card) => new Set(card?.track_paths || []),
+    applyUpdatedAlbumsToCurrentView() { return [moved]; },
+    updateOpenTrackModalAfterTagEdit() {},
+    renderView() {},
+    showRepairAlert() {},
+    // The save's own refresh: the tree the server sends meanwhile was read after it committed.
+    async watchSaveTask() {
+      context.state.view.artists_sidebar = context.withPendingArtistTreeEdits([
+        { artist: 'Quillmere', artist_display: 'Quillmere', count: 1 },
+        { artist: 'Quillmere Collective', artist_display: 'Quillmere Collective', count: 1 },
+      ]);
+      counts.push(readCount());
+    },
+    async fetch() {
+      return { ok: true, async json() { return { ok: true, updated_albums: [moved], requires_view_refresh: true }; } };
+    },
+  });
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'optimistic-artist-tree.js'), 'utf8'), context);
+  context.state.view.artists_sidebar = [{ artist: 'Quillmere', artist_display: 'Quillmere', count: 2 }];
+  context.state.tagEditor = { album, tracks: album.tracks, values: {} };
+
+  await context.confirmManualTagEdit();
+
+  assert.deepEqual(counts, [1], 'the tree read after the save was acknowledged counted the album twice');
+  assert.equal(readCount(), 1);
+});

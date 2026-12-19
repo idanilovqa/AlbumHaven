@@ -71428,21 +71428,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "E2: the MusicBrainz Look Up tab lists queued look ups with when they start, in the same list",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "musicbrainz-edits-queue-lookups"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "I1: album details show the a.k.a. title dimmed, at the title size, after the title and before the year",
     "profile": null,
     "setupScope": "suite",
@@ -71458,36 +71443,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "P2: on a phone the Edits Queue MusicBrainz Look Up list keeps open/remove within the screen",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "musicbrainz-edits-queue-phone-lookups"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "R4: Waiting for approval is a table per kind with full album context, the old → new change and one top pair",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "musicbrainz-edits-queue-waiting-tables"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "R4: holding a row selects it, a click adds another, the top pair relabels in place and × resets it",
     "profile": null,
     "setupScope": "suite",
@@ -71496,21 +71451,6 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-edits-queue-row-selection"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "R4: Applied automatically offers Undo only; an undone row stays listed without actions",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "musicbrainz-edits-queue-applied-undo"
     ],
     "ownerApproval": "approved"
   },
@@ -71601,6 +71541,96 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-edits-queue-virtual-rows-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: changes waiting for approval are a table per kind with full album context, the old → new change and one top pair",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "R4: changes waiting for approval are a table per kind with full album context, the old → new change and one top pair"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: one page lists every kind, waiting first, each row with its own state, and the queued look ups last",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "R4: one page lists every kind, waiting first, each row with its own state, and the queued look ups last"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: an Edit Tags save the server never answered is listed in its fields' kinds, Applied with Undo, and Undo discards it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "R4: an Edit Tags save the server never answered is listed in its fields' kinds, Applied with Undo, and Undo discards it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "E2: the last section lists queued look ups with when they start, in the same list",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "E2: the last section lists queued look ups with when they start, in the same list"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: on a phone Write to files and Auto submit sit flush to their sides right under the header, and a wrapped change keeps clear of its neighbours",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "R4: on a phone Write to files and Auto submit sit flush to their sides right under the header, and a wrapped change keeps clear of its neighbours"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "P2: on a phone the Edits Queue look ups keep open/remove within the screen",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "P2: on a phone the Edits Queue look ups keep open/remove within the screen"
     ],
     "ownerApproval": "approved"
   },

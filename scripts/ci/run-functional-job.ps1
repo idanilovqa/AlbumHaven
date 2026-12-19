@@ -95,7 +95,9 @@ try {
             & taskkill /PID $entry.Process.Id /T /F 2>&1 | Out-Null
             $entry.Result = "stopped at the $DeadlineMinutes-minute deadline"
         }
-        Write-Host "[functional-job] lane $($entry.Lane) ($($entry.Shard)): $($entry.Result) after $([math]::Round(((Get-Date) - $entry.Started).TotalSeconds)) s"
+        # Each lane's own time: an earlier lane's wait can return after a later lane has already exited.
+        $ended = if ($entry.Process.HasExited) { $entry.Process.ExitTime } else { Get-Date }
+        Write-Host "[functional-job] lane $($entry.Lane) ($($entry.Shard)): $($entry.Result) after $([math]::Round(($ended - $entry.Started).TotalSeconds)) s"
     }
 } finally {
     # Printed in order, so each lane's masking commands reach the runner before anything they mask.

@@ -1810,6 +1810,9 @@ test('functional lanes after the first get a bounded base-backup server on local
   for (const source of [job, jobScript, lane]) assert.doesNotMatch(source, /retr(?:y|ies)\b/i);
   assert.match(jobScript, /Write-Host "::group::Lane/, 'every lane log is printed into the step log');
   assert.match(jobScript, /if \(\$processes\.Count -ne \$Lanes\.Count -or \$failed\.Count -gt 0\) \{ exit 1 \}/);
+  // A lane's time is its own process's, not when the job's in-order wait reached it.
+  assert.match(jobScript, /\$ended = if \(\$entry\.Process\.HasExited\) \{ \$entry\.Process\.ExitTime \}/);
+  assert.match(jobScript, /after \$\(\[math\]::Round\(\(\$ended - \$entry\.Started\)\.TotalSeconds\)\) s/);
 });
 
 test('PR gates run for pull requests and the merged head only and never expose heavy jobs to forked code', () => {

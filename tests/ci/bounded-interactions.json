@@ -18679,7 +18679,7 @@
     },
     {
       "id": "py:services/library_watch_worker.py#WorkerLibraryWatch._watch",
-      "action": "Run the worker library watcher while the lock is held: one keep-alive statement on the lock connection every 15 s",
+      "action": "Run the worker library watcher while the lock is held: each 15 s round runs the lock keep-alive and one roots read, and replaces the watched roots only when Settings changed them",
       "entrypoints": [
         "py:music_app/services/library_watch_worker.py#WorkerLibraryWatch._watch:background:while"
       ],
@@ -18690,8 +18690,23 @@
         "BI-07",
         "BI-08"
       ],
-      "workClass": "constant",
-      "proof": "static"
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "sql_statements": 2001,
+        "builder_calls": 1
+      },
+      "growth": {
+        "metric": "builder_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_watch_worker.py::test_each_watch_round_is_a_keep_alive_and_one_roots_read_and_replaces_roots_only_on_change",
+      "testIdentity": "test_each_watch_round_is_a_keep_alive_and_one_roots_read_and_replaces_roots_only_on_change",
+      "rollback": "Replacing the roots every round makes builder_calls grow with the rounds and the contract fails."
     },
     {
       "id": "py:services/library_watch_worker.py#build_worker_library_watch",

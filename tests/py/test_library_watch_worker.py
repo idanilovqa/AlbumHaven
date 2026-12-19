@@ -189,3 +189,157 @@ def test_waiting_for_the_watcher_lock_keeps_one_session_connection_however_long_
         budgets={"pool_leases": 1, "sql_statements": 1_000},
         growth=("pool_leases", 0),
     )
+
+
+def test_a_root_saved_in_settings_reaches_the_worker_watcher_within_a_round(monkeypatch):
+    """Web reconciles a Settings root change itself; the worker's watcher reads the roots each keep-alive round
+    and replaces its own only when they changed."""
+    from music_app.services import library_roots
+    from music_app.services.library_watch_worker import WorkerLibraryWatch
+
+    saved = [[{"id": "main", "path": "/m"}]]
+    monkeypatch.setattr(library_roots, "get_library_roots", lambda _config: [dict(root) for root in saved[0]])
+    replaced: list[list[dict[str, object]]] = []
+    watch = WorkerLibraryWatch({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, retry_seconds=0)
+    host = _Host("worker", [])
+    host.replace_roots = replaced.append
+    watch._build_host = lambda: host
+    rounds = []
+
+    class LockConnection:
+        def execute(self, _sql, _params=()):
+            rounds.append(1)
+            if len(rounds) == 2:
+                saved[0] = [{"id": "main", "path": "/m"}, {"id": "test", "path": "/t"}]
+            if len(rounds) == 4:
+                watch._stop.set()
+
+    watch._watch(LockConnection())
+
+    assert replaced == [[{"id": "main", "path": "/m"}, {"id": "test", "path": "/t"}]]
+
+
+WATCH_LOOP = "py:services/library_watch_worker.py#WorkerLibraryWatch._watch"
+
+
+def test_each_watch_round_is_a_keep_alive_and_one_roots_read_and_replaces_roots_only_on_change(monkeypatch):
+    """However long the worker watches, a round costs the lock's keep-alive and one settings read; the roots
+    are replaced (the bounded Settings path) once, when they change."""
+    from music_app.services import library_roots
+    from music_app.services.library_watch_worker import WorkerLibraryWatch
+    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+
+    def run(rounds: int) -> OperationCounts:
+        counts = OperationCounts()
+        saved = [[{"id": "main", "path": "/m"}]]
+
+        def roots(_config):
+            counts.sql_statements += 1
+            return [dict(root) for root in saved[0]]
+
+        monkeypatch.setattr(library_roots, "get_library_roots", roots)
+        watch = WorkerLibraryWatch({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, retry_seconds=0)
+        host = _Host("worker", [])
+        host.replace_roots = lambda _roots: setattr(counts, "builder_calls", counts.builder_calls + 1)
+        watch._build_host = lambda: host
+        done = [0]
+
+        class LockConnection:
+            def execute(self, _sql, _params=()):
+                counts.sql_statements += 1
+                done[0] += 1
+                if done[0] == rounds // 2:
+                    saved[0] = [{"id": "main", "path": "/m"}, {"id": "test", "path": "/t"}]
+                if done[0] == rounds:
+                    watch._stop.set()
+
+        watch._watch(LockConnection())
+        return counts
+
+    measure_scale_pair(
+        interaction_id=WATCH_LOOP,
+        small=20,
+        large=1_000,
+        run=run,
+        budgets={"sql_statements": 2_001, "builder_calls": 1},
+        growth=("builder_calls", 0),
+    )
+
+
+# -- health and admin status from the worker row ---------------------------------------------------------------
+
+
+def _worker_row(watch: dict[str, object] | None) -> dict[str, object]:
+    lanes = {"watch": {"state": "idle"}}
+    if watch is not None:
+        lanes["_services"] = {"library-watch": watch}
+    return {"mode": "worker", "stopping_at": None, "heartbeat_age_seconds": 1.0, "lanes": lanes}
+
+
+def _live_rows(monkeypatch, rows):
+    from music_app.worker import status
+
+    monkeypatch.setattr(status, "_process_started", 0.0)
+    monkeypatch.setattr(status, "_health_cache", {})
+    monkeypatch.setattr(status.WorkerInstances, "live", lambda self: rows)
+
+
+def test_health_reports_the_worker_watcher_that_cannot_restart_as_web_did(monkeypatch):
+    from music_app.worker.status import worker_problem
+
+    config = {"ALBUM_HAVEN_BACKGROUND_MODE": "worker", "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}
+    monkeypatch.setenv("ALBUM_HAVEN_BACKGROUND_MODE", "worker")
+    _live_rows(monkeypatch, [_worker_row({"watching": True, "watcher_status": "unrecoverable",
+                                          "requires_restart": True})])
+    assert worker_problem(config) == "library_watcher"
+
+    _live_rows(monkeypatch, [_worker_row({"watching": True, "watcher_status": "running", "requires_restart": False}),
+                             _worker_row(None)])
+    assert worker_problem(config) is None
+
+
+@pytest.mark.parametrize(("rows", "expected"), [
+    ([_worker_row({"watching": False, "watcher_status": None, "requires_restart": False}),
+      _worker_row({"watching": True, "watcher_status": "running", "requires_restart": False})], "running"),
+    ([_worker_row({"watching": False, "watcher_status": None, "requires_restart": False})], "waiting_for_lock"),
+    ([_worker_row(None)], "not_supervised"),
+])
+def test_admin_reads_the_watching_worker_status(monkeypatch, rows, expected):
+    from music_app.worker.status import worker_library_watch_status
+
+    _live_rows(monkeypatch, rows)
+    assert worker_library_watch_status({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}) == expected
+
+
+def test_the_worker_row_carries_the_watcher_health():
+    from music_app.services.library_watch_worker import WorkerLibraryWatch
+    from music_app.worker.runner import BackgroundRunner
+
+    watch = WorkerLibraryWatch({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"})
+    watch.host = SimpleNamespace(supervisor=SimpleNamespace(status="unrecoverable", requires_server_restart=True))
+    watch.watching.set()
+    runner = SimpleNamespace(lanes={}, version_skew=None,
+                             services=[(SimpleNamespace(name="library-watch"), watch)])
+
+    assert BackgroundRunner.lane_states(runner)["_services"] == {
+        "library-watch": {"watching": True, "watcher_status": "unrecoverable", "requires_restart": True},
+    }
+
+
+def test_the_worker_folder_check_progress_reaches_web_library_status_once_per_batch():
+    from music_app.services.library_watch_worker import _FolderCheckProgress, web_watch_announcements
+
+    announced: list[dict[str, object]] = []
+    progress = _FolderCheckProgress(lambda kind, **fields: announced.append(json.loads(json.dumps(
+        {"kind": kind, **fields}))))
+    progress.update({"folder_check_in_progress": True, "folder_check_phase": "walk",
+                     "folder_check_processed": 40, "folder_check_total": 900})
+
+    web_state: dict[str, object] = {"scan_in_progress": False}
+    handlers = web_watch_announcements(lambda _result: None, lambda *_args, **_kwargs: None, web_state)
+    for message in announced:
+        handlers[message["kind"]](message)
+
+    assert len(announced) == 1
+    assert web_state == {"scan_in_progress": False, "folder_check_in_progress": True, "folder_check_phase": "walk",
+                         "folder_check_processed": 40, "folder_check_total": 900}

@@ -960,7 +960,8 @@ def create_asgi_app():
                 **problematic_index.web_announcements(runtime.config),
                 **library_scan_job.web_announcements(runtime.library_state, runtime.config, state_cache_lock,
                                                      runtime.logger),
-                **web_watch_announcements(after_targeted_reconciliation_commit, watch_host.invalidate_cover_paths),
+                **web_watch_announcements(after_targeted_reconciliation_commit, watch_host.invalidate_cover_paths,
+                                          runtime.library_state),
             }
             try:
                 runner = build_runner(runtime.config, mode="inprocess" if web_hosts_background else "web",

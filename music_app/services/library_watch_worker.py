@@ -23,6 +23,9 @@ _LOGGER = logging.getLogger("music_app")
 
 WATCH_COMMIT_ANNOUNCEMENT = "watch_commit"
 WATCH_COVER_PATHS_ANNOUNCEMENT = "watch_cover_paths"
+WATCH_FOLDER_CHECK_ANNOUNCEMENT = "watch_folder_check"
+FOLDER_CHECK_FIELDS = ("folder_check_in_progress", "folder_check_phase", "folder_check_processed",
+                       "folder_check_total")
 # The session advisory lock (one bigint key) that makes a worker the library's only watcher.
 WATCHER_LOCK_KEY = 0x416C62756D576174  # "AlbumWat"
 LOCK_RETRY_SECONDS = 15.0
@@ -39,9 +42,28 @@ def commit_announcement_fields(result: Any) -> dict[str, object]:
     }
 
 
-def web_watch_announcements(after_commit, invalidate_cover_paths) -> dict[str, Any]:
-    """Web's handlers (worker mode): a worker publication runs web's own after-commit, and the paths of a watcher
-    request reach web's cover inventory, as when web hosted the watcher."""
+class _FolderCheckProgress(dict):
+    """The worker watcher's `library_state`: the folder check's one update per batch is announced to web, whose
+    Library status reads it as when web ran the check."""
+
+    def __init__(self, announce):
+        super().__init__()
+        self._announce = announce
+
+    def update(self, fields=(), **more) -> None:
+        super().update(fields, **more)
+        changed = {name: self[name] for name in FOLDER_CHECK_FIELDS if name in self}
+        if changed:
+            try:
+                self._announce(WATCH_FOLDER_CHECK_ANNOUNCEMENT, fields=changed)
+            except Exception:
+                _LOGGER.warning("The folder check's progress could not be announced to web.", exc_info=True)
+
+
+def web_watch_announcements(after_commit, invalidate_cover_paths, library_state=None) -> dict[str, Any]:
+    """Web's handlers (worker mode): a worker publication runs web's own after-commit, the paths of a watcher
+    request reach web's cover inventory, and the folder check's progress reaches web's library state, as when
+    web hosted the watcher."""
     from music_app.services.targeted_library_reconciliation import TargetedReconciliationResult
 
     def watch_commit(message: Mapping[str, object]) -> None:
@@ -57,7 +79,13 @@ def web_watch_announcements(after_commit, invalidate_cover_paths) -> dict[str, A
     def watch_cover_paths(message: Mapping[str, object]) -> None:
         invalidate_cover_paths(list(message.get("paths") or ()), **dict(message.get("context") or {}))
 
-    return {WATCH_COMMIT_ANNOUNCEMENT: watch_commit, WATCH_COVER_PATHS_ANNOUNCEMENT: watch_cover_paths}
+    def watch_folder_check(message: Mapping[str, object]) -> None:
+        fields = message.get("fields") or {}
+        if library_state is not None and isinstance(fields, Mapping):
+            library_state.update({name: fields[name] for name in FOLDER_CHECK_FIELDS if name in fields})
+
+    return {WATCH_COMMIT_ANNOUNCEMENT: watch_commit, WATCH_COVER_PATHS_ANNOUNCEMENT: watch_cover_paths,
+            WATCH_FOLDER_CHECK_ANNOUNCEMENT: watch_folder_check}
 
 
 class WorkerLibraryWatch:
@@ -111,16 +139,37 @@ class WorkerLibraryWatch:
 
     def _watch(self, lock_connection) -> None:
         """Runs the host while the lock's connection lives (a lost connection releases the lock: the host stops
-        so that another worker may watch)."""
+        so that another worker may watch). Each round also reads the configured roots (one settings row): a
+        root saved in Settings, which web reconciles itself, reaches this watcher within a round."""
         self.host = self._build_host()
         try:
             self.host.start(supervise=True)
             self.watching.set()
             self.logger.info("Library watcher started in the worker.")
+            roots = self._configured_roots()
             while not self._stop.wait(self.retry_seconds):
                 lock_connection.execute("select 1")  # raises when the connection, and so the lock, is gone
+                current = self._configured_roots()
+                if current != roots:
+                    self.host.replace_roots(current)
+                    roots = current
         finally:
             self._stop_host()
+
+    def _configured_roots(self) -> list[dict[str, object]]:
+        from music_app.services.library_roots import get_library_roots
+
+        return [dict(root) for root in get_library_roots(self.config)]
+
+    def health(self) -> dict[str, object]:
+        """This worker's watcher state, shown on its `ops.worker_instances` row (`BackgroundRunner.lane_states`)."""
+        host = self.host
+        supervisor = getattr(host, "supervisor", None) if self.watching.is_set() else None
+        return {
+            "watching": self.watching.is_set(),
+            "watcher_status": supervisor.status if supervisor is not None else None,
+            "requires_restart": bool(supervisor is not None and supervisor.requires_server_restart),
+        }
 
     def _stop_host(self) -> None:
         self.watching.clear()
@@ -141,7 +190,7 @@ class WorkerLibraryWatch:
         runtime = SimpleNamespace(
             config=self.config,
             logger=self.logger,
-            library_state={},
+            library_state=_FolderCheckProgress(self._announce),
             library_watch_health_service=LibraryWatchHealthService(PostgresLibraryWatchHealthStore(self.config)),
         )
         host = LibraryWatchHost(

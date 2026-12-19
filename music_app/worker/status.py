@@ -89,9 +89,31 @@ def worker_problem(config: Mapping[str, object]) -> str | None:
             and float(row.get("heartbeat_age_seconds") or 0) <= STALE_AFTER_SECONDS
         ]
         problem = None if live else "background_worker"
+        if problem is None and any(watch.get("requires_restart") for watch in _library_watches(live)):
+            problem = "library_watcher"  # as when web hosted it: the external watchdog restarts the service
     except Exception:
         # The database being away is reported by everything else; it is not the worker's fault.
         problem = None
     with _health_lock:
         _health_cache[url] = (time.monotonic(), problem)
     return problem
+
+
+def _library_watches(rows) -> list[Mapping[str, object]]:
+    return [
+        watch for row in rows
+        if isinstance(watch := ((row.get("lanes") or {}).get("_services") or {}).get("library-watch"), Mapping)
+    ]
+
+
+def worker_library_watch_status(config: Mapping[str, object]) -> str:
+    """The worker's watcher status for admin (worker mode): the watching worker's supervisor status,
+    "waiting_for_lock" when workers run but none watches yet, "not_supervised" without one."""
+    try:
+        watches = _library_watches(WorkerInstances(connection_factory(config)).live())
+    except Exception:
+        return "unknown"
+    for watch in watches:
+        if watch.get("watching"):
+            return str(watch.get("watcher_status") or "running")
+    return "waiting_for_lock" if watches else "not_supervised"

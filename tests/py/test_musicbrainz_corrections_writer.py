@@ -342,3 +342,53 @@ def test_a_finished_run_is_dismissed_once_and_a_running_one_never(monkeypatch, s
     run = asyncio.run(scenario())
     assert writer.dismiss(run["id"]) is True and writer.progress() is None
     assert musicbrainz_corrections_write.TAG_FIELDS["disc_total"] == "total_discs"
+
+
+# A written track order renames each moved file: only its leading number changes, with the same padding.
+def _ordered(names, moves, kind="track_order"):
+    tracks = [{"path": f"/music/album/{name}", "disc_number": 1, "track_number": number}
+              for number, name in enumerate(names, start=1)]
+    rows = [{"field": "track_number", "disc_number": 1, "track_number": old, "current_value": str(old),
+             "proposed_value": str(new), "kind": kind} for old, new in moves]
+    return {"tracks": tracks, "rows": rows}
+
+
+def _renames(album, existing=()):
+    from music_app.services.musicbrainz_corrections_write import file_renames
+
+    return file_renames(album, exists=lambda path: path in existing)
+
+
+@pytest.mark.parametrize("name,new,renamed", [
+    ("02 - Song.flac", 8, "08 - Song.flac"),
+    ("2 Song.mp3", 10, "10 Song.mp3"),
+    ("007-Song.ogg", 3, "003-Song.ogg"),
+    ("02.flac", 1, "01.flac"),
+])
+def test_a_written_track_order_renames_only_the_leading_number_with_its_padding(name, new, renamed):
+    album = _ordered(["01 - First.flac", name], [(2, new)])
+    assert _renames(album) == [(f"/music/album/{name}", f"/music/album/{renamed}")]
+
+
+def test_a_file_name_without_a_leading_number_is_left_alone():
+    assert _renames(_ordered(["01 - First.flac", "Song.flac"], [(2, 3)])) == []
+
+
+def test_files_that_swap_names_are_both_renamed():
+    album = _ordered(["01.flac", "02.flac"], [(1, 2), (2, 1)])
+    assert sorted(_renames(album)) == [("/music/album/01.flac", "/music/album/02.flac"),
+                                       ("/music/album/02.flac", "/music/album/01.flac")]
+
+
+def test_only_a_track_order_renames_files():
+    assert _renames(_ordered(["01.flac", "12.flac"], [(2, 2)], kind="disc_track_number")) == []
+
+
+@pytest.mark.parametrize("names,moves,existing", [
+    (["01.flac", "02.flac"], [(2, 3)], {"/music/album/03.flac"}),  # another file already has the name
+    (["01 - A.flac", "02 - A.flac"], [(1, 3), (2, 3)], set()),  # two files would take one name
+    (["01.flac", "02.flac"], [(1, 2)], set()),  # the file holding the name keeps it
+])
+def test_a_name_clash_stops_the_albums_write_with_a_readable_reason(names, moves, existing):
+    with pytest.raises(AlbumNotWritable, match="would replace another file"):
+        _renames(_ordered(names, moves), existing)

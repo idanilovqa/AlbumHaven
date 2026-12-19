@@ -512,7 +512,7 @@ _WRITE_ALBUMS_SQL = _active_library_cte() + f"""
 # its library and album ids.
 _ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + f"""
     select listed.library_id, local.id as album_id, listed.field, listed.disc_number, listed.track_number,
-           listed.current_value, listed.proposed_value
+           listed.current_value, listed.proposed_value, listed.kind
     from listed
     join library.local_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
     where listed.state in ('applied', 'approved') and (listed.chosen or %(picked)s or {_WRITES_AUTOMATIC_SQL})

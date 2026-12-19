@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.161 - 2026-12-18
+
+- CI diagnostics only, no change to the app as users run it: the Performance jobs now log what holds a server that stops answering. A gallery request on PR Gates (FTC-GALLERY-NAV-032) once waited 3.07 s before its handler ran, with nothing in the server log. On GitHub runners the app now checks its event loop and worker threads every 100 ms and logs any wait over 300 ms with every thread's stack, taken while the wait is still on, plus garbage-collector passes over 100 ms. The job also prints the Postgres server's checkpoint and error lines. The next repeat will name the cause. No budget, timeout or assertion changed, and no test was added.
+
 ## 0.12.160 - 2026-12-18
 
 - Tests only, no change to the app: the MusicBrainz link check (FTC-MBID-003) no longer depends on musicbrainz.org being up. It now checks that the new tab asks for exactly the expected MusicBrainz address and has no handle back to the app, instead of waiting for the outside page to load.

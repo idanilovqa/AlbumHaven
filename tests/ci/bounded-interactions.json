@@ -19957,6 +19957,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/stall_watch.py#StallWatch._run",
+      "action": "Every 100 ms, time one event-loop callback and one threadpool no-op and log a stall over 300 ms with thread stacks (CI performance jobs only, ALBUM_HAVEN_STALL_WATCH=1)",
+      "entrypoints": [
+        "py:music_app/services/stall_watch.py#StallWatch._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/stall_watch.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:services/state.py#_drain_watcher_cover_refresh_queue",
       "action": "Refresh covers for albums the watcher added, reading only the queued albums",
       "entrypoints": [

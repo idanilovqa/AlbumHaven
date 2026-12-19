@@ -18717,7 +18717,7 @@
     },
     {
       "id": "py:services/empty_album_retirement_backfill.py#EmptyAlbumRetirementBackfill.run",
-      "action": "Retire, once, in keyed batches of 500 album ids, the empty album rows that hold no user decision (migration 0431), with progress on /status; a completed pass reads its marker row and stops",
+      "action": "Retire, once, in keyed batches of 500 ids, the empty album rows that hold no user decision, then the artists left with no album, track, credit or owner choice, then the automatic cover-provider outcomes of albums already gone (migration 0431), with progress on /status; a completed pass reads its marker row and stops",
       "entrypoints": [
         "py:music_app/services/empty_album_retirement_backfill.py#EmptyAlbumRetirementBackfill.run:background:thread"
       ],

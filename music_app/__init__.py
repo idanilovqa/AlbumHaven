@@ -934,7 +934,7 @@ def create_asgi_app():
 
         _app.state.folder_file_count_backfill = FolderFileCountBackfill(runtime.config, logger=runtime.logger)
         _app.state.folder_file_count_backfill.start()
-        # Migration 0431: the one-time retirement of empty album rows earlier code left behind.
+        # Migration 0431: the one-time retirement of the empty album and artist rows earlier code left behind.
         from music_app.services.empty_album_retirement_backfill import EmptyAlbumRetirementBackfill
 
         _app.state.empty_album_retirement_backfill = EmptyAlbumRetirementBackfill(runtime.config, logger=runtime.logger)

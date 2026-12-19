@@ -10154,6 +10154,9 @@ def test_live_relation_snapshot_decodes_stay_on_start_up_and_saves_never_rebuild
     entries = [
         fixture.entry("Owner/Album One/01.flac", artist="Owner", album="Album One"),
         fixture.entry("Guest/Album Two/01.flac", artist="Guest", album="Album Two"),
+        # Guest keeps an album after the save below moves Album Two, so its artist row stays (0431 retires an
+        # artist left with nothing) for the later move.
+        fixture.entry("Guest/Album Three/01.flac", artist="Guest", album="Album Three"),
     ]
     fixture.seed(*entries)
     decodes = []

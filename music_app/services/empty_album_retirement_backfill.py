@@ -1,12 +1,15 @@
-"""The one-time retirement of empty local album rows earlier code left behind (migration 0431).
+"""The one-time retirement of the empty album and artist rows earlier code left behind (migration 0431).
 
 Scans, the watcher and Edit Tags saves retire the album rows they empty in their own transaction
-(``retire_vacated_local_albums``). This pass removes the rows left before they did: albums with no
-track and no user decision, by the guards of ``RETIREMENT_GUARDS`` (the rules of
-``scripts/retire_empty_local_albums.py``). It walks the library's albums in keyed batches by id, each
-batch one transaction under the inventory publication lock, and records its cursor and counts in
-``library.empty_album_retirement_backfill`` (shown on /status while it runs). Once ``completed_at`` is
-set it never runs again: a start reads that one row and stops.
+(``retire_vacated_local_albums``), and every transaction that takes an artist's last album, track or credit
+retires the artist at commit (``library.local_artist_is_retirable``). This pass removes the rows left before
+they did: first CUE tracks a newer sheet left with nothing to play (``library.retire_unplayable_cue_tracks``),
+then every album with no track of any state, whatever it holds, then artists by that
+rule, then the automatic cover-provider outcomes and cover-lookup notifications of albums already gone
+(deleting an album deletes its own since 0431). It walks each in keyed batches by id,
+each batch one transaction under the inventory publication lock, and records its cursors and counts in
+``library.empty_album_retirement_backfill`` (shown on /status while it runs). Once ``completed_at`` is set it
+never runs again: a start reads that one row and stops.
 """
 
 from __future__ import annotations
@@ -34,8 +37,9 @@ where owners.owner_key = 'local-bootstrap-owner' and libraries.name = 'Local Lib
 and libraries.library_kind = 'local' limit 1"""
 
 _START_SQL = f"""
-    insert into library.empty_album_retirement_backfill (library_id, total_albums)
-    select library_id, (select count(*) from library.local_albums where library_id = selected.library_id)
+    insert into library.empty_album_retirement_backfill (library_id, total_albums, total_artists)
+    select library_id, (select count(*) from library.local_albums where library_id = selected.library_id),
+           (select count(*) from library.local_artists where library_id = selected.library_id)
     from ({_LIBRARY_SQL}) as selected(library_id)
     where not exists (select 1 from library.empty_album_retirement_backfill as started
                       where started.library_id = selected.library_id)
@@ -45,8 +49,30 @@ _STATE_SQL = f"""
     select backfill.* from library.empty_album_retirement_backfill as backfill
     where backfill.library_id = ({_LIBRARY_SQL})
 """
-# One batch: the next albums by id; the empty ones that pass every guard are deleted (their child rows
-# cascade, and the relation journal trigger marks each for the projections).
+# First, CUE tracks whose segment a newer sheet retired: the next tracks by id, through the guarded function
+# CUE reconciliation uses.
+_CUE_TRACK_BATCH_SQL = """
+    with batch as materialized (
+      select track.id, track.track_key from library.local_tracks as track
+      where track.library_id = %(library_id)s and track.id > %(after)s
+      order by track.id limit %(limit)s
+    ), retired as materialized (
+      select retired_id from library.retire_unplayable_cue_tracks(
+        array(select batch.id from batch where batch.track_key like 'cue:%%')) as retired_id
+    )
+    select (select max(id) from batch) as last_id, (select count(*) from batch) as checked,
+           (select count(*) from retired) as retired, 0 as empty
+"""
+_ADVANCE_CUE_TRACKS_SQL = """
+    update library.empty_album_retirement_backfill
+    set after_cue_track_id = coalesce(%(last_id)s, after_cue_track_id),
+        retired_cue_tracks = retired_cue_tracks + %(retired)s,
+        cue_tracks_completed_at = case when %(completed)s then now() end
+    where library_id = %(library_id)s
+    returning *
+"""
+# One batch: the next albums by id; the empty ones are deleted (their child rows cascade, rows keyed by their
+# album key go by trigger, and the relation journal trigger marks each for the projections).
 _BATCH_SQL = f"""
     with batch as materialized (
       select album.id from library.local_albums as album
@@ -58,16 +84,80 @@ _BATCH_SQL = f"""
       returning album.id
     )
     select (select max(id) from batch) as last_id, (select count(*) from batch) as checked,
-           (select count(*) from retired) as retired,
-           (select count(*) from batch where not exists (
-              select 1 from library.local_tracks as track where track.album_id = batch.id)) as empty
+           (select count(*) from retired) as retired, 0 as empty
+"""
+# Then artists. A batch marks those the shared rule allows, and the commit retires them through the one path
+# every transaction uses (library.retire_marked_local_artist); an artist with no album, track or credit that
+# the rule keeps holds a choice of the owner.
+_ARTIST_BATCH_SQL = """
+    with batch as materialized (
+      select artist.id from library.local_artists as artist
+      where artist.library_id = %(library_id)s and artist.id > %(after)s
+      order by artist.id limit %(limit)s
+    ), empty as materialized (
+      select batch.id from batch
+      where not exists (select 1 from library.local_albums as album where album.artist_id = batch.id)
+        and not exists (select 1 from library.local_tracks as track where track.artist_id = batch.id)
+        and not exists (select 1 from library.local_album_featured_artists as featured
+                        where featured.artist_id = batch.id)
+    ), marked as (
+      insert into library.local_artist_retirement_marks (artist_id)
+      select empty.id from empty where library.local_artist_is_retirable(%(library_id)s, empty.id)
+      on conflict (artist_id) do nothing
+      returning artist_id
+    )
+    select (select max(id) from batch) as last_id, (select count(*) from batch) as checked,
+           (select count(*) from marked) as retired, (select count(*) from empty) as empty
+"""
+# Last, automatic cover-provider outcomes whose album id (the task key's first part) no longer exists, and
+# cover-lookup notifications whose album key no longer does.
+_COVER_OUTCOME_BATCH_SQL = """
+    with batch as materialized (
+      select tasks.id from ops.cover_lookup_tasks as tasks
+      where tasks.library_id = %(library_id)s and tasks.id > %(after)s
+      order by tasks.id limit %(limit)s
+    ), retired as (
+      delete from ops.cover_lookup_tasks as tasks using batch
+      where tasks.id = batch.id
+        and ((tasks.metadata ->> 'source_family' = 'automatic_cover_provider_outcomes_v1'
+              and split_part(tasks.task_key, ':', 1) ~ '^[0-9]{1,18}$'
+              and not exists (select 1 from library.local_albums as album
+                              where album.id = case when split_part(tasks.task_key, ':', 1) ~ '^[0-9]{1,18}$'
+                                                    then split_part(tasks.task_key, ':', 1)::bigint end))
+          or (tasks.metadata ->> 'source_family' in ('cover_lookup_notifications',
+                'runtime_cover_lookup_notifications_adapter', 'obsolete_cover_lookup_notifications')
+              and coalesce(tasks.album_key, '') <> ''
+              and not exists (select 1 from library.local_albums as album
+                              where album.library_id = %(library_id)s and album.album_key = tasks.album_key)))
+      returning tasks.id
+    )
+    select (select max(id) from batch) as last_id, (select count(*) from batch) as checked,
+           (select count(*) from retired) as retired, 0 as empty
 """
 _ADVANCE_SQL = """
     update library.empty_album_retirement_backfill
     set after_album_id = coalesce(%(last_id)s, after_album_id),
         checked_albums = checked_albums + %(checked)s,
         retired_albums = retired_albums + %(retired)s,
-        kept_albums = kept_albums + %(kept)s,
+        albums_completed_at = case when %(completed)s then now() end
+    where library_id = %(library_id)s
+    returning *
+"""
+_ADVANCE_ARTISTS_SQL = """
+    update library.empty_album_retirement_backfill
+    set after_artist_id = coalesce(%(last_id)s, after_artist_id),
+        checked_artists = checked_artists + %(checked)s,
+        retired_artists = retired_artists + %(retired)s,
+        kept_artists = kept_artists + %(kept)s,
+        artists_completed_at = case when %(completed)s then now() end
+    where library_id = %(library_id)s
+    returning *
+"""
+_ADVANCE_COVER_OUTCOMES_SQL = """
+    update library.empty_album_retirement_backfill
+    set after_cover_task_id = coalesce(%(last_id)s, after_cover_task_id),
+        checked_cover_tasks = checked_cover_tasks + %(checked)s,
+        retired_cover_outcomes = retired_cover_outcomes + %(retired)s,
         completed_at = case when %(completed)s then now() end
     where library_id = %(library_id)s
     returning *
@@ -96,12 +186,21 @@ def retire_batch(connection: Any, *, limit: int | None = None) -> dict[str, obje
         ).fetchone()["busy"]
         if in_flight:
             raise RuntimeError("A tag edit is in flight; empty album retirement resumes at the next start.")
-        step = connection.execute(_BATCH_SQL, {
-            "library_id": state["library_id"], "after": state["after_album_id"], "limit": limit,
+        if state["cue_tracks_completed_at"] is None:
+            batch_sql, advance_sql, after = _CUE_TRACK_BATCH_SQL, _ADVANCE_CUE_TRACKS_SQL, state["after_cue_track_id"]
+        elif state["albums_completed_at"] is None:
+            batch_sql, advance_sql, after = _BATCH_SQL, _ADVANCE_SQL, state["after_album_id"]
+        elif state["artists_completed_at"] is None:
+            batch_sql, advance_sql, after = _ARTIST_BATCH_SQL, _ADVANCE_ARTISTS_SQL, state["after_artist_id"]
+        else:
+            batch_sql, advance_sql, after = (
+                _COVER_OUTCOME_BATCH_SQL, _ADVANCE_COVER_OUTCOMES_SQL, state["after_cover_task_id"])
+        step = connection.execute(batch_sql, {
+            "library_id": state["library_id"], "limit": limit, "after": after,
         }).fetchone()
-        if step["retired"]:
+        if step["retired"] and batch_sql is not _COVER_OUTCOME_BATCH_SQL:
             connection.execute(_BUMP_INVENTORY_REVISION_SQL, {"library_id": state["library_id"]})
-        progress = connection.execute(_ADVANCE_SQL, {
+        progress = connection.execute(advance_sql, {
             "library_id": state["library_id"], "last_id": step["last_id"], "checked": step["checked"],
             "retired": step["retired"], "kept": step["empty"] - step["retired"],
             "completed": step["checked"] < limit,
@@ -110,8 +209,11 @@ def retire_batch(connection: Any, *, limit: int | None = None) -> dict[str, obje
 
 
 def _progress(row: Mapping[str, Any]) -> dict[str, object]:
-    return {"checked": int(row["checked_albums"]), "total": int(row["total_albums"]),
-            "retired": int(row["retired_albums"]), "kept": int(row["kept_albums"]),
+    return {"retired_cue_tracks": int(row["retired_cue_tracks"]), "checked": int(row["checked_albums"]), "total": int(row["total_albums"]),
+            "retired": int(row["retired_albums"]),
+            "checked_artists": int(row["checked_artists"]), "total_artists": int(row["total_artists"]),
+            "retired_artists": int(row["retired_artists"]), "kept_artists": int(row["kept_artists"]),
+            "retired_cover_outcomes": int(row["retired_cover_outcomes"]),
             "completed": row["completed_at"] is not None}
 
 
@@ -159,7 +261,7 @@ class EmptyAlbumRetirementBackfill:
                 state = connection.execute(_STATE_SQL).fetchone()
                 if state is not None and state["completed_at"] is not None:
                     return True
-                self._logger.info("Empty album retirement started.")
+                self._logger.info("Empty album and artist retirement started.")
                 step = None
                 while not self._stop.is_set() and (batch := retire_batch(connection)) is not None:
                     step = batch
@@ -168,9 +270,13 @@ class EmptyAlbumRetirementBackfill:
                     if step["completed"]:
                         break
                 if step is not None:
-                    self._logger.info("Empty album retirement %s: checked=%s retired=%s kept=%s",
-                                      "finished" if step["completed"] else "paused",
-                                      step["checked"], step["retired"], step["kept"])
+                    self._logger.info(
+                        "Empty album and artist retirement %s: CUE tracks retired=%s, albums checked=%s retired=%s, "
+                        "artists checked=%s retired=%s kept=%s, cover outcomes retired=%s",
+                        "finished" if step["completed"] else "paused", step["retired_cue_tracks"],
+                        step["checked"], step["retired"],
+                        step["checked_artists"], step["retired_artists"], step["kept_artists"],
+                        step["retired_cover_outcomes"])
                 return bool(step and step["completed"])
         except Exception:
             self._logger.warning("Empty album retirement failed; it resumes at the next start.", exc_info=True)

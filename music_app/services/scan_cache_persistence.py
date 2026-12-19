@@ -1030,6 +1030,13 @@ class PostgresScanCacheAdapter:
             "active_track_ids": persisted_ids,
         }).fetchall()
         retired_ids = tuple(int(_row_mapping(row)["track_id"]) for row in retired_rows)
+        if retired_ids:
+            # A track left with no segment and no file has nothing to play: it goes, unless the owner gave it
+            # something (migration 0431).
+            connection.execute("""
+                /* cue_retire_unplayable_tracks */
+                select library.retire_unplayable_cue_tracks(%(track_ids)s::bigint[]);
+            """, {"track_ids": list(retired_ids)})
         connection.execute("""
             /* cue_deactivate_program */
             update library.cue_programs

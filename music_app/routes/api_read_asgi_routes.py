@@ -696,7 +696,7 @@ async def status(request: Request) -> JSONResponse:
     from music_app.services.folder_file_counts import backfill_progress
 
     payload["folder_file_counts_backfill"] = backfill_progress(_app_config(request))
-    # The one-time retirement of empty album rows (migration 0431), from this process's memory only.
+    # The one-time retirement of empty album and artist rows (migration 0431), from this process's memory only.
     from music_app.services import empty_album_retirement_backfill
 
     payload["empty_album_retirement_backfill"] = empty_album_retirement_backfill.backfill_progress(

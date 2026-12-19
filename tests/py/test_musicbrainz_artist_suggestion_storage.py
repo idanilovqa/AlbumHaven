@@ -140,4 +140,4 @@ def test_the_migration_stores_suggestions_only_and_follows_the_album():
 
 
 def test_a_vacated_album_takes_its_suggestions_with_it():
-    assert TABLE in empty_local_album_retirement.ALBUM_OWNED_CHILD_TABLES
+    assert TABLE in empty_local_album_retirement.ALBUM_CHILD_TABLES

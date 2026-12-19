@@ -711,7 +711,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0423_create_musicbrainz_correction_notices.sql",
         "0424_mark_split_label_albums_not_the_gallery.sql",
         "0425_add_excluded_transliteration_languages.sql",
-        "0431_create_empty_album_retirement_backfill.sql",
+        "0431_retire_leftover_library_rows.sql",
     ]
 
 

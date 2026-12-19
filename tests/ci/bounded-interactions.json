@@ -12419,11 +12419,11 @@
       },
       "growth": {
         "metric": "scanned_rows",
-        "largeMinusSmallMax": 417
+        "largeMinusSmallMax": 428
       },
       "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_gallery_artist_tree_postgres.py",
       "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
-      "rollback": "Migration 0374: a window of at most 200 artists, read by rank over the tree's counted blocks (library.gallery_artist_tree_window, planned with sequential scans off). Its growth is capped by the tree's shape, not the library: past the window's own 200 rows it walks at most 256 upper blocks' running counts, at most 256 blocks of one upper block and at most 256 artists of one block to the rank, so it reads under about 1,000 rows at any size. Measured on this route, a 200-artist window from the middle of the tree: 34 rows at 20 artists, 451 at 20,000 (the budget and growth are those measurements; the tree's own 100-artist window reads 23 and 247, tests/py/test_gallery_artist_tree_postgres.py asserts the cap). Reverting 0374 returns the sidebar to the whole tree in the gallery header."
+      "rollback": "Migration 0374: a window of at most 200 artists, read by rank over the tree's counted blocks (library.gallery_artist_tree_window, planned with sequential scans off). Its growth is capped by the tree's shape, not the library: past the window's own 200 rows it walks at most 256 upper blocks' running counts, at most 256 blocks of one upper block and at most 256 artists of one block to the rank, so it reads under about 1,000 rows at any size. Measured on this route, a 200-artist window from the middle of the tree: 23 rows at 20 artists, 451 at 20,000 on vacuumed seeds (34 at 20 before them; approved growth 428) (the budget and growth are those measurements; the tree's own 100-artist window reads 23 and 247, tests/py/test_gallery_artist_tree_postgres.py asserts the cap). Reverting 0374 returns the sidebar to the whole tree in the gallery header."
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#library_custom_collections",

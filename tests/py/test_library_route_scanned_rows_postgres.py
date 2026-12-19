@@ -237,6 +237,10 @@ FULL_PAGE_SMALL = 60
 # (PREVIEW_SLACK): 5 on PostgreSQL 17, bounded by those six artists, never by the library.
 PREVIEW_SLACK = 5
 TREE_GROWTH = (PRODUCTION - FULL_PAGE_SMALL) // ALBUMS_PER_ARTIST + PREVIEW_SLACK
+# The sidebar tier, fresh or from a stale header, reads 9 rows fewer at the small size once its seed is vacuumed
+# (index-only scans skip heap fetches) and the same at the large one, so it grows by 99 (approved).
+SIDEBAR_TREE_GROWTH = 99
+_TREE_GROWTHS = {"view-data sidebar tier": SIDEBAR_TREE_GROWTH, "sidebar tier, stale header": SIDEBAR_TREE_GROWTH}
 
 
 def _measure_focused(published_library, monkeypatch, shapes, *, tree=()):
@@ -249,7 +253,7 @@ def _measure_focused(published_library, monkeypatch, shapes, *, tree=()):
     run = _scale_pair(published_library, monkeypatch, measured, sizes=(FULL_PAGE_SMALL, PRODUCTION))
     for name in shapes:
         budgets = {"scanned_rows": PAGE_SCANNED_ROWS}
-        growth = ("scanned_rows", TREE_GROWTH if name in tree else 0)
+        growth = ("scanned_rows", _TREE_GROWTHS.get(name, TREE_GROWTH) if name in tree else 0)
         measure_scale_pair(interaction_id=name, small=FULL_PAGE_SMALL, large=PRODUCTION, run=run(name),
                            budgets=budgets, growth=growth, registry=_focused(name, budgets, growth, FULL_PAGE_SMALL))
 
@@ -321,7 +325,7 @@ def test_live_routes_answer_pending_or_stale_without_reading_the_library(publish
     for name in (*tree, "root page, first start", "home page, pending", "news page, pending", "view-data page, pending",
                  "sidebar tier, pending", "home counts, pending", "view-data page, no projection state"):
         budgets = {"scanned_rows": PAGE_SCANNED_ROWS}
-        growth = ("scanned_rows", TREE_GROWTH if name in tree else 0)
+        growth = ("scanned_rows", _TREE_GROWTHS.get(name, TREE_GROWTH) if name in tree else 0)
         measure_scale_pair(interaction_id=name, small=FULL_PAGE_SMALL, large=PRODUCTION, run=run(name),
                            budgets=budgets, growth=growth, registry=_focused(name, budgets, growth, FULL_PAGE_SMALL))
 
@@ -488,7 +492,7 @@ def test_live_artist_tree_windows_are_the_trees_rows_in_gallery_order(published_
 
 # ---- Library-wide Loose Tracks pages (0361) ---------------------------------------------------------------------
 
-# A store large enough that the first page leaves a later one (loose_track_store.PAGE_SIZE is 200).
+# A store large enough that the first page leaves a later one (loose_track_store.PAGE_SIZE is 100).
 LOOSE_PAGED_SMALL = 260
 LOOSE_ID = "py:routes/api_read_asgi_routes.py#library_loose_tracks"
 

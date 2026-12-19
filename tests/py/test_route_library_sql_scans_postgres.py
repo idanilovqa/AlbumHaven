@@ -251,6 +251,11 @@ def _cover_lookup_doubles(library) -> None:
 
     from music_app.routes import api_wave_d_asgi_routes
     from music_app.services import cover_lookup_runtime
+    from music_app.services.cover_lookup_tasks import reset_cover_lookup_runtime_state
+
+    # Tasks are held in process memory and reconciled into the database at most every 30 s: an earlier test's
+    # tasks reached this library's tables on some runs only, and changed its task reads' counts.
+    reset_cover_lookup_runtime_state()
 
     class InlineExecutor:
         def submit(self, function, *args, **kwargs):

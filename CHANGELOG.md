@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.165 - 2026-12-19
+
+- Tests only, no change to the app: the automatic cover deadline test builds the shared SSL context before it starts its 3 s budget, so the budget measures the request and not the process's first CA bundle load, which took over 3 s on a Windows runner and failed the test whenever it was the first in its worker to need the context.
+
 ## 0.12.163 - 2026-12-18
 
 - Tests only, no change to the app: the E2E runner now stops its test app cleanly. It asks the app to shut down, so the app's own shutdown and cleanup run, and waits for its process to exit, instead of force-killing the process tree after several PowerShell identity reads. One process snapshot then shows that nothing the app started is still running, and the app and provider ports are checked for reuse at the same time under the same rule. An app that does not stop within the existing 15 seconds is still stopped by the identity-checked forced kill. After a clean stop with exit code 0, the runner no longer starts a separate process to release the database lock, which the app has already released; the test provider server notices its stop within 50 ms instead of up to half a second. Each stop now logs its time, and the app logs each step of its own shutdown. When stopping the app fails, the runner now logs the error's message, with URLs, paths and credential values replaced, and the functions it came from, instead of only the error's name. After a clean stop, the runner stops only the app's descendants created while it ran: Windows can list an older process (a boot-time system process whose dead parent's PID the app reused) as the app's child, and stopping it failed the run.

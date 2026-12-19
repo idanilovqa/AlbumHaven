@@ -71,7 +71,8 @@ def test_an_original_year_is_a_four_digit_year_replacing_another_or_none(current
 
 def test_trivial_kinds_apply_automatically_and_the_rest_wait_for_the_owner():
     assert AUTO_KINDS == {"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit", "leading_the",
-                          "placeholder", "sequence_title", "disc_split", "disc_track_number", "bonus_disc", "original_year"}
+                          "placeholder", "sequence_title", "disc_split", "disc_track_number", "bonus_disc", "original_year",
+                          "track_order"}
 
 
 def _album(tracks, remote, **extra):
@@ -249,21 +250,30 @@ def _rows(album):
             for row in compare_album(album)["rows"]]
 
 
-def test_a_track_order_proposal_always_waits_for_approval():
-    # The Edits Queue proposes the edition's track order per album, never automatically. A track that
-    # moves to another disc also has a disc number row at its place.
+def test_a_track_order_proposal_applies_automatically():
+    # No edition has the album's own order (the matcher would have matched it), so the edition's order is shown at
+    # once and listed in the Edits Queue, where Undo keeps the album's order. A track that moves to another disc
+    # also has a disc number row at its place.
     from music_app.services.musicbrainz_correction_kinds import AUTO_KINDS
 
-    album = _album(["Sail Out", "Low Tide"], ["Low Tide", "Sail Out"], pairing=ORDER_EXACT, proposals=[
+    swapped = {"match_quality": "reordered", "pairing": {(1, 1): (1, 2), (1, 2): (1, 1)}}
+    album = _album(["Sail Out", "Low Tide"], ["Low Tide", "Sail Out"], pairing=swapped, proposals=[
         _proposal("track_number", "1", "2", "track_order", disc=1, track=1),
         _proposal("track_number", "2", "1", "track_order", disc=1, track=2),
         _proposal("disc_number", "1", "2", "track_order", disc=1, track=2),
         _proposal("title", "Sail Out", "Sail Out", "track_order", disc=1, track=1)])
     assert sorted(row for row in _rows(album) if row[3] == "track_order") == [
-        ("disc_number", 2, "2", "track_order", "review"),
-        ("track_number", 1, "2", "track_order", "review"),
-        ("track_number", 2, "1", "track_order", "review")], "never a tag field"
-    assert "track_order" not in AUTO_KINDS
+        ("disc_number", 2, "2", "track_order", "auto"),
+        ("track_number", 1, "2", "track_order", "auto"),
+        ("track_number", 2, "1", "track_order", "auto")], "never a tag field"
+    assert "track_order" in AUTO_KINDS
+
+
+def test_a_track_order_of_an_album_sent_to_review_whole_waits():
+    # The title guard sends the whole album to review: its order waits with it.
+    album = _album(["Sail Out", "One", "Two", "Three"], ["Low Tide", "Uno", "Dos", "Tres"], pairing=ORDER_EXACT,
+                   proposals=[_proposal("track_number", "1", "2", "track_order", disc=1, track=1)])
+    assert [row[4] for row in _rows(album) if row[3] == "track_order"] == ["review"]
 
 
 

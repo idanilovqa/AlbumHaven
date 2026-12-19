@@ -32,9 +32,10 @@ _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "
 # placeholder filled from a certain match. The matcher's own kinds (a title from a numbered
 # sequence, a disc of a split release or a bonus disc of the edition) never come from classify();
 # nor does an album's original year, which only the matcher proposes. The edition's track order
-# (track_order) is the matcher's too, but always waits: it is one proposal for the album .
+# (track_order) is the matcher's too, one proposal for the album: no edition has the album's own order (the
+# matcher would have matched it), so the edition's order is shown at once and Undo keeps the album's.
 AUTO_KINDS = _SPELLING_KINDS | {"leading_the", "placeholder", "sequence_title", "disc_split", "disc_track_number", "bonus_disc",
-                                "original_year"}
+                                "original_year", "track_order"}
 REVIEW_KINDS = frozenset(KINDS) - AUTO_KINDS
 # The Edits Queue review group of albums the guard (or an ambiguous pairing) sends to review whole.
 WHOLE_ALBUM_GROUP = "whole_album"

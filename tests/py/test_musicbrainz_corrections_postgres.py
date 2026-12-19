@@ -907,8 +907,8 @@ def _propose(connection, album_key, field, current, proposed, kind, track=0):
 
 
 def test_the_track_order_is_one_proposal_for_the_album_decided_from_any_of_its_rows(monkeypatch):
-    # A moved order waits for approval, and approving or undoing any of its rows decides the album's
-    # whole order, never its other changes. Rows name the song (T1).
+    # A moved order applies automatically (no edition has the album's own order), and undoing any of its rows
+    # undoes the album's whole order, never its other changes. Rows name the song (T1).
     _setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(_setup_url) as connection:
         _propose(connection, "rel-cedar", "track_number", "1", "2", "track_order", track=1)
@@ -918,7 +918,7 @@ def test_the_track_order_is_one_proposal_for_the_album_decided_from_any_of_its_r
 
     order = [row for row in repository.album_rows(album_key="rel-cedar") if row["kind"] == "track_order"]
     assert [(row["track_number"], row["proposed_value"], row["mode"], row["state"]) for row in order] == [
-        (1, "2", "review", "pending"), (2, "1", "review", "pending")]
+        (1, "2", "auto", "applied"), (2, "1", "auto", "applied")]
     labels = {row["track_number"]: row["label"] for row in service.get_correction(album_key="rel-cedar")["corrections"]
               if row["kind"] == "track_order"}
     with isolatedPostgres._connect(_setup_url) as connection:
@@ -927,21 +927,16 @@ def test_the_track_order_is_one_proposal_for_the_album_decided_from_any_of_its_r
     assert labels == titles
     one = {key: order[1][key] for key in ("field", "disc_number", "track_number", "current_value", "proposed_value")}
 
-    assert service.decide_rows(action="approve", section="review", rows=[{**one, "album_key": "rel-cedar"}],
+    assert service.decide_rows(action="undo", section="applied", rows=[{**one, "album_key": "rel-cedar"}],
                                actor_account_id=None) == 2
     states = {(row["kind"], row["track_number"]): row["state"] for row in repository.album_rows(album_key="rel-cedar")}
-    assert states[("track_order", 1)] == states[("track_order", 2)] == "applied", "approved as one"
+    assert states[("track_order", 1)] == states[("track_order", 2)] == "undone", "undone as one"
     assert states[("track_artist_joined", 2)] == "pending", "the album's other changes stay as they were"
-
-    assert service.decide_rows(action="undo", section="review", rows=[{**one, "album_key": "rel-cedar"}],
-                               actor_account_id=None) == 2
-    assert {row["state"] for row in repository.album_rows(album_key="rel-cedar") if row["kind"] == "track_order"} == {
-        "undone"}
 
 
 def test_a_page_of_track_orders_holds_each_album_s_every_move_and_one_move_decides_them_all(monkeypatch):
     # The Edits Queue shows an album's order as one row: a page is cut between albums, never inside one, so
-    # the row always holds every move; and a decision named by any move writes all of them.
+    # the row always holds every move; and a decision named by any move decides all of them.
     _setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(_setup_url) as connection:
         for album_key, count in (("rel-cedar", 3), ("rel-harbor", 2)):
@@ -951,23 +946,23 @@ def test_a_page_of_track_orders_holds_each_album_s_every_move_and_one_move_decid
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
 
-    first = _kind_page(repository, section="review", kind="track_order", after=None, limit=1)
-    second = _kind_page(repository, section="review", kind="track_order",
+    first = _kind_page(repository, section="applied", kind="track_order", after=None, limit=1)
+    second = _kind_page(repository, section="applied", kind="track_order",
                         after=(first[0]["sort_title"], first[0]["album_key"]), limit=1)
     moves = {page[0]["album_key"]: [(row["track_number"], row["proposed_value"]) for row in page[0]["rows"]]
              for page in (first, second)}
     assert moves == {"rel-cedar": [(1, "2"), (2, "3"), (3, "1")], "rel-harbor": [(1, "2"), (2, "1")]}
-    assert _kind_page(repository, section="review", kind="track_order",
+    assert _kind_page(repository, section="applied", kind="track_order",
                       after=(second[0]["sort_title"], second[0]["album_key"]), limit=1) == []
 
     last = {key: first[0]["rows"][-1][key] for key in ("field", "disc_number", "track_number", "current_value",
                                                         "proposed_value")}
-    assert service.decide_rows(action="approve", section="review",
+    assert service.decide_rows(action="undo", section="applied",
                                rows=[{**last, "album_key": first[0]["album_key"]}], actor_account_id=None) == len(
         first[0]["rows"])
     states = {key: {row["state"] for row in repository.album_rows(album_key=key) if row["kind"] == "track_order"}
               for key in moves}
-    assert states == {key: {"applied" if key == first[0]["album_key"] else "pending"} for key in moves}
+    assert states == {key: {"undone" if key == first[0]["album_key"] else "applied"} for key in moves}
 
 
 
@@ -986,7 +981,7 @@ def test_an_extra_track_s_move_reads_as_extra_in_the_album_s_order_row(monkeypat
                            " where album_key = 'rel-cedar' and track_number = 2")
     repository.refresh(observed_at=NOW)
 
-    (page,) = _kind_page(repository, section="review", kind="track_order", after=None, limit=5)
+    (page,) = _kind_page(repository, section="applied", kind="track_order", after=None, limit=5)
     assert [(row["track_number"], row["extra"]) for row in page["rows"]] == [(1, False), (2, True)]
     assert {row["track_number"]: row["extra"] for row in repository.album_rows(album_key="rel-cedar")
             if row["kind"] == "track_order"} == {1: False, 2: True}

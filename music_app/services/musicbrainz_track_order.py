@@ -38,6 +38,7 @@ from music_app.services.musicbrainz_evidence import (
     consistent_offset,
     fold,
     greeklish_same,
+    is_filler,
     _remote_title_forms,
     loosely_same_song,
     medley_agrees,
@@ -88,10 +89,11 @@ def same_track_title(local: object, remote: object, works: frozenset[str] = froz
 
 
 def _flat_remote(release: dict[str, object]) -> list[dict[str, object]]:
+    """The release's tracks with their disc and place; filler tracks (``is_filler``) are no songs to pair."""
     return [{**track, "release_disc": int(medium.get("position") or 1),
              "release_position": int(track.get("position") or 0)}
             for medium in release.get("media") or [] if isinstance(medium, dict)
-            for track in medium.get("tracks") or [] if isinstance(track, dict)]
+            for track in medium.get("tracks") or [] if isinstance(track, dict) and not is_filler(track)]
 
 
 def _difference(local: dict[str, object], remote: dict[str, object]) -> float | None:

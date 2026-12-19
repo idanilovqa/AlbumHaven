@@ -729,7 +729,10 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
     "lengths_differ" when every title agrees and every length is off by one offset, and
     "tracks_differ" when its fetched tracks agree on neither titles nor lengths.
     Every length off by one factor (a PAL or tape speed shift, "speed_shifted") is compared at that speed.
+    A release's filler tracks (``is_filler``) are no songs of it.
     """
+    remote = {**remote, "tracks": [track for track in remote.get("tracks") or [] if not is_filler(track)]} \
+        if remote.get("tracks") else remote
     signals = _album_signals(local_album, remote)
     if signals & {"durations", "superset", "incomplete"}:
         return signals
@@ -740,6 +743,19 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
         {**track, "length": float(track.get("length") or 0) * factor}
         for track in remote.get("tracks") or [] if isinstance(track, dict)]})
     return shifted | {"speed_shifted"} if shifted & {"durations", "superset"} else signals
+
+
+# A filler track is at most this long (milliseconds).
+_FILLER_MS = 10_000
+
+
+def is_filler(track: object) -> bool:
+    """A release track titled only by its own position number and a few seconds long: a spacer between songs
+    (matcher 12: an edition listing one after every song), no song of the release."""
+    if not isinstance(track, dict):
+        return False
+    return str(track.get("title") or "").strip() == str(track.get("position") or "") != "" \
+        and 0 < float(track.get("length") or 0) <= _FILLER_MS
 
 
 # A speed shift: every same-titled track's lengths in one ratio, within 0.5 % of each other, between 0.95 and

@@ -174,3 +174,28 @@ def test_a_two_disc_album_prefers_the_edition_whose_second_disc_is_its_own():
             "remote": {"first_release_date": "1959"}, "signals": set(), "level": None, "release_id": None, "disc": None}
     found = _every_edition(album, best, _Editions([single, legacy]))
     assert (found["release_id"], found["disc"]) == ("rel-legacy", None)
+
+
+def _with_fillers():
+    """The release interleaves a 6-second track titled only by its own number after each song."""
+    tracks = []
+    for title, seconds in zip(TITLES, SECONDS):
+        tracks.append({"title": title, "length": seconds * 1000})
+        tracks.append({"title": str(len(tracks) + 1), "length": 6000})
+    return [{**track, "position": number} for number, track in enumerate(tracks, start=1)]
+
+
+def test_tracks_titled_only_by_their_own_number_and_a_few_seconds_long_are_no_songs():
+    remote = _with_fillers()
+    assert {"track_count", "track_list", "durations"} <= album_signals(_local(), {"first_release_date": "1980",
+                                                                                   "tracks": remote})
+    paired = pair_tracks(_local()["tracks"], {"media": [{"position": 1, "format": "CD", "tracks": remote}]})
+    assert (paired["quality"], paired["unpaired"], paired["missing"]) == ("order_exact", [], [])
+    assert [pair["release_position"] for pair in paired["pairing"]] == list(range(1, 20, 2))
+
+
+def test_a_short_track_with_a_real_title_or_another_number_is_a_song():
+    for last in ("Coda", "7"):
+        remote = _remote(TITLES + [last], SECONDS + [6])
+        paired = pair_tracks(_local()["tracks"], {"media": [{"position": 1, "format": "CD", "tracks": remote}]})
+        assert paired["missing"] == [{"release_disc": 1, "release_position": 11}]

@@ -16,7 +16,7 @@ from tests.py.test_library_reconciliation import _native_watch_health
 def test_manual_recovery_stop_timeout_restores_unhealthy_roots(tmp_path, health_write_fails):
     from datetime import datetime, timedelta, timezone
     from types import SimpleNamespace
-    from music_app import _recover_library_watch_after_manual_scan
+    from music_app.services.library_watch_host import recover_library_watch_after_manual_scan as _recover_library_watch_after_manual_scan
     from music_app.services.library_event_coordinator import CoordinatorProblem
 
     entered, release = Event(), Event()

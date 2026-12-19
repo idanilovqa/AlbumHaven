@@ -64,8 +64,16 @@ function validateFork(input) {
   };
 }
 
+// P9-CI-041: a matrix job's result is success when every job it ran succeeded, so the gate also
+// checks that the run's matrix was every functional job of the contract, not a subset.
+const FUNCTIONAL_JOBS = require('../../tests/ci/functional-shards.json').jobs.map((job) => job.name);
+
 function validateTrusted(input) {
   const errors = validateSelection(input);
+  if (input.selectedJobs?.includes?.('e2e_functional')
+    && JSON.stringify(input.functionalJobs) !== JSON.stringify(FUNCTIONAL_JOBS)) {
+    errors.push(`e2e_functional must run all ${FUNCTIONAL_JOBS.length} functional jobs`);
+  }
   const reviewExpectations = Object.hasOwn(REVIEW_EXPECTATIONS, input.reviewMode)
     ? REVIEW_EXPECTATIONS[input.reviewMode] : undefined;
   if (input.isDraft === true) errors.push('draft pull requests cannot authorize full verification');
@@ -120,4 +128,4 @@ function cli() {
 
 if (require.main === module) cli();
 
-module.exports = { ANDROID_JOBS, REQUIRED_JOBS, REVIEW_EXPECTATIONS, validateReviewPrerequisites, validateCloudVerificationGate };
+module.exports = { ANDROID_JOBS, FUNCTIONAL_JOBS, REQUIRED_JOBS, REVIEW_EXPECTATIONS, validateReviewPrerequisites, validateCloudVerificationGate };

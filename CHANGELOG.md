@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.167 - 2026-12-19
+
+- CI only, no change to the app: functional E2E (P9-CI-041, owner-approved) now runs as 40 shards, two side by side on each of 20 Windows runners instead of 9 shards on 9 runners. Each pair puts a long shard with a short one, so every runner's longer lane takes about 12 minutes. Each lane has its own process, temp root, fixture copies, ports and PostgreSQL server: lane 1 uses the runner's service, and lane 2 uses a base backup of it, taken before either lane provisions, that listens on localhost. Every setup step is bounded and nothing is retried. A lane whose setup fails fails its job, and every lane's log is printed in the job log. Blob and debug artifacts are still named by shard. The Cloud Verification Gate also checks that the run's functional matrix contained all 20 jobs. No case, budget, timeout or assertion changed. AGENTS.md now gives the account's GitHub Pro limit of 40 concurrent hosted jobs.
+
 ## 0.12.166 - 2026-12-19
 
 - Tests only, no change to the app: after a clean stop, a leftover process that refuses its kill (Windows refuses to terminate a process that is already exiting) no longer fails the run by itself. The runner logs its image and its parent's, waits for it within the existing 15 s bound, and fails only if that same process is still running.

@@ -1574,6 +1574,26 @@ validatorTest('a settle-only start runs the default functional start with no cas
   assert.match(output, /\[functional-shard-settled-start\] \{"shard":"invocation-isolation","settledInvocations":2,"secondStartWrites":0\}/);
 });
 
+validatorTest('a start report names at most three folders per write, the busiest, with how many it left out', () => {
+  const validator = loadValidator();
+  // A Full Rescan writes every seeded folder (P9-CI-033): one line per start stays readable in a job log.
+  const folders = Object.fromEntries(Array.from({ length: 600 }, (_, index) => [`Artist ${index}/Album`, index + 1]));
+  const { result, output } = runImageVariantShard(validator, {
+    startWrites: (args) => (args.includes('--variant=started') ? [] : [{
+      table: 'library.local_tracks', op: 'update', rows: 7200, owner: { folders, match: 'prefix' }, samples: ['1'],
+    }]),
+  });
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+  const line = output.split('\n').find((entry) => entry.startsWith('[functional-shard-start-writes] '));
+  assert.ok(line.length < 2000, `start report is ${line.length} characters`);
+  const [write] = JSON.parse(line.slice(line.indexOf('{'))).writes;
+  assert.deepEqual(write.owner, {
+    folders: Object.fromEntries(Array.from({ length: 3 }, (_, index) => [`Artist ${599 - index}/Album`, 600 - index])),
+    foldersOmitted: 597,
+    match: 'prefix',
+  });
+});
+
 validatorTest('a shard that does not prove the settled start makes one settle-only start and keeps its media', () => {
   const validator = loadValidator();
   const { result, calls, output } = runImageVariantShard(validator, { provesSettledStart: false });

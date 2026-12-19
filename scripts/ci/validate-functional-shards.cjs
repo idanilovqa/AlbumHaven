@@ -298,6 +298,20 @@ function lastJsonLine(output, accept) {
     .find(accept);
 }
 
+// A start report names at most this many folders per write, the busiest first: a Full Rescan writes every
+// seeded folder, and one report line must stay readable in a job log (P9-CI-033).
+const START_REPORT_FOLDER_LIMIT = 3;
+
+function boundedOwner(owner) {
+  const folders = owner?.folders;
+  if (!folders || typeof folders !== 'object') return owner;
+  const entries = Object.entries(folders);
+  if (entries.length <= START_REPORT_FOLDER_LIMIT) return owner;
+  const busiest = entries.sort(([leftName, left], [rightName, right]) => right - left || leftName.localeCompare(rightName))
+    .slice(0, START_REPORT_FOLDER_LIMIT);
+  return { ...owner, folders: Object.fromEntries(busiest), foldersOmitted: entries.length - busiest.length };
+}
+
 const TOUCHED_OPS = Object.freeze({ inserted: 'insert', updated: 'update', deleted: 'delete' });
 
 // The application tables (and operations) an invocation wrote that neither its cases' declared
@@ -867,7 +881,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       variant,
       changedTables: report.changed_tables,
       writesMs: report.writes_ms,
-      writes: report.writes.map(({ table, op, rows, owner }) => ({ table, op, rows, owner })),
+      writes: report.writes.map(({ table, op, rows, owner }) => ({ table, op, rows, owner: boundedOwner(owner) })),
       details: report.details,
     })}\n`);
     return { ok: true, report };

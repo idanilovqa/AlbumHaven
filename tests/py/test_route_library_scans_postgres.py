@@ -174,7 +174,7 @@ def test_live_fetch_unsuccessful_covers_reads_only_the_indexed_poor_art_albums(
                 "update library.local_albums set cover_path = 'cover.jpg', metadata = metadata || "
                 "'{\"local_cover_width\": 1600, \"local_cover_height\": 1600}'::jsonb where title <> 'Tender Buttons'",
             )
-            connection.execute("analyze library.local_albums")
+        isolatedPostgres.settle_maintenance(fixture.setup_url)
         app = live_app(fixture, tmp_path / f"unsuccessful-{album_count}", monkeypatch)
         counts = OperationCounts()
         with counting_library_sql(monkeypatch, counts):

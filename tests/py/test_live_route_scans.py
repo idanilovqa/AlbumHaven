@@ -58,3 +58,30 @@ def test_counting_window_holds_the_gallery_projection_work_it_queues_until_it_en
 
     assert drained.wait(timeout=30), "the held drain never ran after the window"
     assert counts.sql_statements == 0
+
+
+def test_settle_maintenance_vacuums_and_analyzes_outside_a_transaction(monkeypatch):
+    import psycopg
+
+    from tests.e2e.support import isolatedPostgres
+
+    connected, statements = [], []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, statement, params=None):
+            statements.append(statement)
+
+    monkeypatch.setattr(psycopg, "connect", lambda url, **kwargs: connected.append((url, kwargs)) or Connection())
+    isolatedPostgres.settle_maintenance("postgresql://setup@localhost/album_haven_test")
+
+    # VACUUM cannot run in a transaction block; it sets the visibility map that an analyze alone leaves to
+    # autovacuum's timer.
+    assert connected == [("postgresql://setup@localhost/album_haven_test", {"autocommit": True})]
+    assert statements == ["vacuum (analyze)"]
+

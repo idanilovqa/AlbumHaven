@@ -142,6 +142,4 @@ def add_filler_tracks(fixture, total_tracks: int) -> None:
             {"library_id": album["library_id"], "artist_id": album["artist_id"],
              "missing": missing, "first": first, "root": fixture.roots[0]["path"]},
         )
-        connection.execute("analyze library.local_albums")
-        connection.execute("analyze library.local_tracks")
-        connection.execute("analyze library.local_track_files")
+    isolatedPostgres.settle_maintenance(fixture.setup_url)

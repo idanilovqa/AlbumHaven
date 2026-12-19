@@ -148,9 +148,7 @@ def published_library(monkeypatch, tmp_path):
         loose_track_store.prepare(repository._inventory_repository, repository._owned_connection_context)
         if stored_loose > 1:
             _store_loose_copies(setup_url, stored_loose - 1)
-        # Fresh statistics, as autovacuum keeps them for a real library, so the planner reads it as production would.
-        with psycopg.connect(setup_url, autocommit=True) as connection:
-            connection.execute("analyze")
+        isolatedPostgres.settle_maintenance(setup_url)
         app.state.published = {"setup_url": setup_url, "runtime_url": runtime_url, "albums": albums,
                                "artists": artists, "first_album_key": _first_album_key(runtime_url)}
         return app

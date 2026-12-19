@@ -100,7 +100,7 @@ class _Library:
                 (self.actor.current_library_id, self.actor.account_id, row["track_id"], self.track_paths[0],
                  f"route-scans-{album_count}"),
             )
-            connection.execute("analyze")
+        isolatedPostgres.settle_maintenance(fixture.setup_url)
         self.album_id, self.album_key, self.track_id = row["id"], row["album_key"], row["track_id"]
         self.album_count = album_count
 

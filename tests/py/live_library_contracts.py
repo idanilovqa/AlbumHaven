@@ -77,10 +77,7 @@ def seed_scaled_library(
         with isolatedPostgres._connect(fixture.setup_url) as connection:
             _clone_first_album_rows(connection, fillers)
         _finish_live_startup(fixture.config)
-    # Statistics for the library as seeded, as autovacuum keeps them in production: a plan chosen on the
-    # statistics of the empty baseline would scan tables an index answers.
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        connection.execute("analyze")
+    isolatedPostgres.settle_maintenance(fixture.setup_url)
 
 
 def populate_memory_mirror(app, albums: int, counts: OperationCounts) -> None:

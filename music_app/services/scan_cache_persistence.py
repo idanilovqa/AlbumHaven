@@ -1044,6 +1044,13 @@ class PostgresScanCacheAdapter:
             "active_track_ids": persisted_ids,
         }).fetchall()
         retired_ids = tuple(int(_row_mapping(row)["track_id"]) for row in retired_rows)
+        if retired_ids:
+            # A track left with no segment and no file has nothing to play: it goes, unless the owner gave it
+            # something (migration 0431).
+            connection.execute("""
+                /* cue_retire_unplayable_tracks */
+                select library.retire_unplayable_cue_tracks(%(track_ids)s::bigint[]);
+            """, {"track_ids": list(retired_ids)})
         connection.execute("""
             /* cue_deactivate_program */
             update library.cue_programs
@@ -2401,6 +2408,7 @@ class PostgresScanCacheAdapter:
         blank_album_evidence: Callable[[set[str]], Mapping[str, dict[str, object]]] | None,
         delta_fields_by_path=None,
         identity_repairs_by_path=None,
+        vacated_album_moves: list[tuple[int, int | None]] | None = None,
     ) -> dict[str, object]:
         # Membership is kept only on sibling evidence: every entry sharing an
         # edited track's album container, the edited tracks' own entries updated.
@@ -2500,6 +2508,14 @@ class PostgresScanCacheAdapter:
                 if rebuild_relation_projection
                 else None
             )
+            source_album_id = int(result.get("source_album_id") or 0)
+            if source_album_id and not retain_album_membership:
+                # Blanked tracks leave for Loose Tracks: the row they emptied goes with them, unless it holds a
+                # user decision (the scan's own rule, in the same transaction; a multi-group save's last group).
+                if vacated_album_moves is None:
+                    retire_vacated_local_albums(connection, [(source_album_id, None)])
+                else:
+                    vacated_album_moves.append((source_album_id, None))
             if before_commit is not None:
                 before_commit(connection)
             if commit_guard is not None:
@@ -2733,6 +2749,7 @@ class PostgresScanCacheAdapter:
             # its remainder as whole); the cards are rebound after the last group, with the final tracks.
             whole_source_groups = _whole_source_album_groups(connection, groups)
             cover_lookup_rebinds = []
+            vacated_album_moves = []
             for index, paths in enumerate(groups):
                 group_fields = set(changed_field_names) & set().union(*(delta_fields[path] for path in paths))
                 result = scoped._persist_structural_tag_edit_group(
@@ -2741,7 +2758,7 @@ class PostgresScanCacheAdapter:
                     updated_file_entries={path: updated_file_entries[path] for path in paths},
                     changed_field_names=group_fields, commit_guard=lambda _commit: None,
                     rebuild_relation_projection=False, rebind_cover_lookup_tasks=index in whole_source_groups,
-                    cover_lookup_rebinds=cover_lookup_rebinds,
+                    cover_lookup_rebinds=cover_lookup_rebinds, vacated_album_moves=vacated_album_moves,
                     pending_file_entries=updated_file_entries, delta_fields_by_path=delta_fields,
                     unchanged_group=not group_fields, identity_repairs_by_path=identity_repairs,
                     blank_album_evidence=blank_album_evidence)
@@ -2750,6 +2767,7 @@ class PostgresScanCacheAdapter:
                     inherited_destination_ids.add(int(result["destination_album_id"]))
             for rebind in cover_lookup_rebinds:
                 connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
+            retire_vacated_local_albums(connection, vacated_album_moves)
             affected_ids = source_ids | {int(result[field]) for result in results
                 for field in ("source_album_id", "destination_album_id") if result.get(field)}
             selected_paths = {str(Path(value)) for path in changed_paths
@@ -2827,6 +2845,7 @@ class PostgresScanCacheAdapter:
         blank_album_evidence: Callable[[set[str]], Mapping[str, dict[str, object]]] | None = None,
         rebind_cover_lookup_tasks: bool = True,
         cover_lookup_rebinds: list[dict[str, object]] | None = None,
+        vacated_album_moves: list[tuple[int, int | None]] | None = None,
         pending_file_entries: dict[str, dict[str, object]] | None = None,
         delta_fields_by_path=None,
         unchanged_group: bool = False,
@@ -2985,6 +3004,7 @@ class PostgresScanCacheAdapter:
                 blank_album_evidence=blank_album_evidence,
                 delta_fields_by_path=delta_fields,
                 identity_repairs_by_path=identity_repairs,
+                vacated_album_moves=vacated_album_moves,
             )
         if (
             (
@@ -3261,6 +3281,15 @@ class PostgresScanCacheAdapter:
                 if rebuild_relation_projection
                 else None
             )
+            if source_album_id and source_album_id != destination_album_id:
+                # Tracks joined another album: the row they emptied goes, unless it holds a user decision; its
+                # ratings and artist identity move with the tracks first (the scan's rule, in this transaction).
+                # A multi-group save retires after its last group, once the Cover Look Up cards moved on and
+                # every destination is known (a split carries nothing).
+                if vacated_album_moves is None:
+                    retire_vacated_local_albums(connection, [(source_album_id, destination_album_id)])
+                else:
+                    vacated_album_moves.append((source_album_id, destination_album_id))
             retired_album_keys = _retired_album_keys(connection, {
                 **{album_id: str(merged["redundant_album_key"]) for album_id, merged in merged_albums.items()},
                 **({source_album_id: source_album_key} if source_album_id != destination_album_id else {}),
@@ -11860,7 +11889,10 @@ def _targeted_missing_candidates_sql() -> str:
                   nullif(library.library_roots.metadata ->> 'root_id', ''),
                   library.local_track_files.metadata ->> 'library_root_id'
                 ) = %(root_id)s
-            and library.local_track_files.metadata #>> '{scan_cache,source}' = %(source)s
+            -- A row written before the scan cache recorded its source is the scan's own, as the full scan's
+            -- candidates take it; otherwise a folder deleted outside the app never reaches "Album not found".
+            and coalesce(nullif(btrim(library.local_track_files.metadata #>> '{scan_cache,source}'), ''), %(source)s)
+              = %(source)s
             and library.local_track_files.private_path
               <> all(%(active_paths)s::text[])
             and (

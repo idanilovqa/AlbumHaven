@@ -11497,21 +11497,6 @@
       }
     },
     {
-      "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.resetScrollAtFirstLayout",
-      "action": "One scroll reset to the top at the gallery scroller's first laid-out frame, then the observer disconnects",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.resetScrollAtFirstLayout:observer:ResizeObserver"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/virtual-artist-grid.js"
-      ],
-      "rules": [
-        "BI-09"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
       "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.constructor",
       "action": "album-haven:artist-tree-settled/album-haven:artist-tree-toggle-starting/pointercancel/pointerdown/pointerup/scroll/touchcancel/touchend/touchstart/wheel listeners installed by VirtualArtistGrid.constructor",
       "entrypoints": [
@@ -11675,6 +11660,21 @@
       ],
       "rules": [
         "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.resetScrollAtFirstLayout",
+      "action": "One scroll reset to the top at the gallery scroller's first laid-out frame, then the observer disconnects",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.resetScrollAtFirstLayout:observer:ResizeObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/virtual-artist-grid.js"
+      ],
+      "rules": [
+        "BI-09"
       ],
       "workClass": "constant",
       "proof": "static"
@@ -18904,6 +18904,22 @@
       "rollback": "Resolving any path per write (for example every suppressed path) makes path_resolves exceed 0 and grow with the saves in flight, and the contract fails."
     },
     {
+      "id": "py:services/empty_album_retirement_backfill.py#EmptyAlbumRetirementBackfill.run",
+      "action": "Retire, once, in keyed batches of 500 ids, the empty album rows that hold no user decision, then the artists left with no album, track, credit or owner choice, then the automatic cover-provider outcomes of albums already gone (migration 0431), with progress on /status; a completed pass reads its marker row and stops",
+      "entrypoints": [
+        "py:music_app/services/empty_album_retirement_backfill.py#EmptyAlbumRetirementBackfill.run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/empty_album_retirement_backfill.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/file_identity_backfill.py#FileIdentityBackfillOwner._run",
       "action": "Stat the next batch of track files without a stored identity from the saved cursor and store their identities (migration 0358 one-time backfill)",
       "entrypoints": [
@@ -19767,6 +19783,76 @@
       "command": "python -m pytest tests/py/test_library_root_overlap_bounded_contracts.py::test_the_root_overlap_check_stats_only_the_root_folders_however_many_files_they_hold",
       "testIdentity": "test_the_root_overlap_check_stats_only_the_root_folders_however_many_files_they_hold",
       "rollback": "Walking a root, or statting per file under it, makes stat_calls or filesystem_enumerations grow with the files the roots hold, and the contract fails."
+    },
+    {
+      "id": "py:services/library_scan_job.py#_MusicBrainzAnnouncer.schedule",
+      "action": "Tell web to schedule MusicBrainz enrichment after a worker scan (one NOTIFY)",
+      "entrypoints": [
+        "py:music_app/services/library_scan_job.py#_MusicBrainzAnnouncer.schedule:scheduler:name"
+      ],
+      "owners": [
+        "music_app/services/library_scan_job.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_scan_job.py#run_scan_job",
+      "action": "Run a library scan in the worker (job library.scan): the same scan on the worker's own library state, its fields announced to web once a second",
+      "entrypoints": [
+        "py:music_app/services/library_scan_job.py#run_scan_job:worker:job:job library.scan"
+      ],
+      "owners": [
+        "music_app/services/library_scan_job.py",
+        "music_app/services/state.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "filesystem_enumerations": 2,
+        "stat_calls": 8,
+        "open_calls": 0,
+        "media_parses": 1
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_refresh_worker_contract_converges_without_rescanning_a_fresh_library_at_production_size",
+      "testIdentity": "test_refresh_worker_contract_converges_without_rescanning_a_fresh_library_at_production_size",
+      "performanceTargets": [
+        "utility-problematic-files",
+        "problematic-files-focused"
+      ],
+      "rollback": "Set ALBUM_HAVEN_BACKGROUND_MODE=inprocess (the default): web runs scans in its own thread again and queues no scan job."
+    },
+    {
+      "id": "py:services/library_scan_job.py#run_scan_job.<locals>.sync_or_log",
+      "action": "Announce the worker scan's fields to web once a second and stop the scan when web cancels its job: one job-state read and at most one NOTIFY per second on one connection held for the scan",
+      "entrypoints": [
+        "py:music_app/services/library_scan_job.py#run_scan_job.<locals>.sync_or_log:background:thread"
+      ],
+      "owners": [
+        "music_app/services/library_scan_job.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     },
     {
       "id": "py:services/library_settings.py#save_library_settings_and_start_refresh",
@@ -22597,76 +22683,6 @@
         "BI-08"
       ],
       "workClass": "background-batch",
-      "proof": "static"
-    },
-    {
-      "id": "py:services/library_scan_job.py#run_scan_job",
-      "action": "Run a library scan in the worker (job library.scan): the same scan on the worker's own library state, its fields announced to web once a second",
-      "entrypoints": [
-        "py:music_app/services/library_scan_job.py#run_scan_job:worker:job:job library.scan"
-      ],
-      "owners": [
-        "music_app/services/library_scan_job.py",
-        "music_app/services/state.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "background-batch",
-      "proof": "contract",
-      "cardinalities": {
-        "small": 20,
-        "production": 1000
-      },
-      "budgets": {
-        "filesystem_enumerations": 2,
-        "stat_calls": 8,
-        "open_calls": 0,
-        "media_parses": 1
-      },
-      "growth": {
-        "metric": "stat_calls",
-        "largeMinusSmallMax": 0
-      },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_refresh_worker_contract_converges_without_rescanning_a_fresh_library_at_production_size",
-      "testIdentity": "test_refresh_worker_contract_converges_without_rescanning_a_fresh_library_at_production_size",
-      "performanceTargets": [
-        "utility-problematic-files",
-        "problematic-files-focused"
-      ],
-      "rollback": "Set ALBUM_HAVEN_BACKGROUND_MODE=inprocess (the default): web runs scans in its own thread again and queues no scan job."
-    },
-    {
-      "id": "py:services/library_scan_job.py#run_scan_job.<locals>.sync_or_log",
-      "action": "Announce the worker scan's fields to web once a second and stop the scan when web cancels its job: one job-state read and at most one NOTIFY per second on one connection held for the scan",
-      "entrypoints": [
-        "py:music_app/services/library_scan_job.py#run_scan_job.<locals>.sync_or_log:background:thread"
-      ],
-      "owners": [
-        "music_app/services/library_scan_job.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
-      "id": "py:services/library_scan_job.py#_MusicBrainzAnnouncer.schedule",
-      "action": "Tell web to schedule MusicBrainz enrichment after a worker scan (one NOTIFY)",
-      "entrypoints": [
-        "py:music_app/services/library_scan_job.py#_MusicBrainzAnnouncer.schedule:scheduler:name"
-      ],
-      "owners": [
-        "music_app/services/library_scan_job.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "constant",
       "proof": "static"
     }
   ]

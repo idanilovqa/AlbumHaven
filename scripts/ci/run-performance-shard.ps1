@@ -118,6 +118,10 @@ function Write-ShardProgress([string]$Message) {
     Write-Host "[performance-shard $([DateTime]::UtcNow.ToString('o'))] $Message"
 }
 
+# FTC-GALLERY-NAV-032: a gallery request on PR Gates was held 3.07 s before its handler with a silent app log.
+# On GitHub runners only, the app logs event-loop and threadpool stalls (music_app/services/stall_watch.py).
+if ($env:GITHUB_ACTIONS -eq 'true') { $env:ALBUM_HAVEN_STALL_WATCH = '1' }
+
 function Write-CiJob([string]$Target, [string]$Conclusion) {
     $targetRoot = Join-Path $resultRoot $Target
     New-Item -ItemType Directory -Path $targetRoot -Force | Out-Null

@@ -61217,8 +61217,17 @@ function nameReleaseDiscs(groups, trackRowByPath) {
   });
 }
 
+// A track at the place a MusicBrainz correction shows it (the matched edition's order, a renumbered extra), as
+// the server sends it beside the unchanged tags; the tags change when the Edits Queue writes them.
+function shownAlbumTrackPlace(track) {
+  const number = getPositiveAlbumTrackSortNumber(track?.display_track_number);
+  const disc = getPositiveAlbumTrackSortNumber(track?.display_disc_number);
+  if (number === null && disc === null) return track;
+  return { ...track, ...(number === null ? {} : { track_number: number }), ...(disc === null ? {} : { disc_number: disc }) };
+}
+
 function buildTrackListHtml(tracks, album = null, totalLength = null) {
-  const grouped = groupAlbumTracks(tracks, album);
+  const grouped = groupAlbumTracks((Array.isArray(tracks) ? tracks : []).map(shownAlbumTrackPlace), album);
   const playback = getPlayerPlaybackSnapshot();
   const currentTrackPath = String(state.player.current?.path || '');
   const trackRows = Array.isArray(album?.track_rows) ? album.track_rows : [];

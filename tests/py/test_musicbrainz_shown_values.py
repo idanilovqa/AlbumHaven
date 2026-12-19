@@ -93,13 +93,19 @@ def test_album_details_without_the_original_year_shown_show_no_second_year(monke
     assert "display_edition_year" not in album
 
 
-def test_an_approved_track_order_leaves_album_details_in_the_files_order_until_written(monkeypatch):
-    # The files' order shows until the new order is written.
+def test_album_details_show_the_editions_track_order_at_once_beside_the_tags(monkeypatch):
+    # The matched edition's order (and a renumbered extra) shows at once: each moved track gets the number and
+    # disc it is shown at; its tags are unchanged until written. A track the order leaves in place gets none.
     tracks = [{"disc_number": 1, "track_number": 1, "title": "Opening"},
-              {"disc_number": 1, "track_number": 2, "title": "Closing"}]
+              {"disc_number": 1, "track_number": 2, "title": "Closing"},
+              {"disc_number": 1, "track_number": 3, "title": "Middle"},
+              {"disc_number": 1, "track_number": 12, "title": "Extra Song"}]
     album = _details(monkeypatch, {"name": "Album", "album_artist": "Band", "year": "1976",
                                    "tracks": [dict(track) for track in tracks]},
-                     [{"field": "track_number", "disc_number": 1, "track_number": 1, "proposed_value": "2"},
-                      {"field": "track_number", "disc_number": 1, "track_number": 2, "proposed_value": "1"},
-                      {"field": "disc_number", "disc_number": 1, "track_number": 2, "proposed_value": "2"}])
-    assert album["tracks"] == tracks
+                     [{"field": "track_number", "disc_number": 1, "track_number": 2, "proposed_value": "3"},
+                      {"field": "track_number", "disc_number": 1, "track_number": 3, "proposed_value": "2"},
+                      {"field": "disc_number", "disc_number": 1, "track_number": 2, "proposed_value": "2"},
+                      {"field": "track_number", "disc_number": 1, "track_number": 12, "proposed_value": "8"}])
+    shown = [(track.get("display_disc_number"), track.get("display_track_number")) for track in album["tracks"]]
+    assert shown == [(None, None), (2, 3), (None, 2), (None, 8)]
+    assert [{key: track[key] for key in ("disc_number", "track_number", "title")} for track in album["tracks"]] == tracks

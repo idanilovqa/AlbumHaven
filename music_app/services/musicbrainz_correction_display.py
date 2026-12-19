@@ -32,6 +32,8 @@ from music_app.services.musicbrainz_enrichment_postgres import _connect, _row_ma
 from music_app.services.tracklist_sections import local_disc_number, untagged_disc
 
 _TRACK_FIELDS = {"title": "display_title", "artist": "display_artist"}
+# A track's place in the edition's order (or a renumbered extra), shown at once; its tags change when written.
+_TRACK_PLACES = {"track_number": "display_track_number", "disc_number": "display_disc_number"}
 
 
 def _number(value: object, default: int = 0) -> int:
@@ -119,10 +121,13 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
             if str(album.get(tag_field) or "") != proposed:
                 album[display_field] = proposed
             continue
-        if field not in _TRACK_FIELDS:
-            continue  # disc and track numbers have no display field
         track = tracks.get((_number(correction["disc_number"]), _number(correction["track_number"])))
-        if track is not None and track.get(field) != proposed:
+        if track is None:
+            continue
+        if field in _TRACK_PLACES:
+            if _number(proposed) and _number(track.get(field)) != _number(proposed):
+                track[_TRACK_PLACES[field]] = _number(proposed)
+        elif field in _TRACK_FIELDS and track.get(field) != proposed:
             track[_TRACK_FIELDS[field]] = proposed
 
 

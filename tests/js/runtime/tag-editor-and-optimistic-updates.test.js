@@ -651,6 +651,30 @@ test('track modal hands each track row provider sub-section to the track table, 
   assert.ok([...tableConfig.groups[0].tracks].every((track) => !('sectionTitle' in track)));
 });
 
+test('Album Details lists tracks at the place the matched edition gives them, before their tags are written', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const track = (title, number, shown = {}) => ({ path: `C:/Music/${number}.flac`, title, track_number: number,
+    disc_number: 1, duration_seconds: 180, ...shown });
+  // Tagged 1, 2, 3 and 12: the edition swaps 2 and 3 and moves 2 to its second disc; the extra 12 follows as 8.
+  const tracks = [track('Opening', 1), track('Closing', 2, { display_track_number: 3, display_disc_number: 2 }),
+    track('Middle', 3, { display_track_number: 2 }), track('Extra Song', 12, { display_track_number: 8 })];
+  context.buildTrackListHtml(tracks, {});
+
+  const shown = [...tableConfig.groups].map((group) => [group.discNumber,
+    [...group.tracks].map((item) => `${item.trackNumber} ${item.title}`)]);
+  assert.equal(JSON.stringify(shown), JSON.stringify([[1, ['1 Opening', '2 Middle', '8 Extra Song']], [2, ['3 Closing']]]));
+  assert.deepEqual(tracks.map((item) => item.track_number), [1, 2, 3, 12], 'the tags themselves are unchanged');
+});
+
 test('Album Details lists LOCAL EXTRAS once, after the album\'s own songs, whatever their disc and number', () => {
   let tableConfig = null;
   const context = loadHelper([], {

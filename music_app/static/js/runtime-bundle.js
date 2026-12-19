@@ -40197,6 +40197,8 @@ function mountAlertsAppearanceEditor(detail) {
   function create({
     list,
     renderRow,
+    // Called with each row element the list mounts, whatever mounted it (a render, a scroll, a resize).
+    onRowMounted,
     onNearEnd,
     rowStride = DEFAULT_ROW_STRIDE,
     overscan = DEFAULT_OVERSCAN,
@@ -40298,6 +40300,7 @@ function mountAlertsAppearanceEditor(detail) {
           template.innerHTML = renderRow(item, key === selectedKey);
           row = template.content.firstElementChild;
           mountedRows.set(key, row);
+          onRowMounted?.(row, item, key === selectedKey);
         }
         if (previous.nextElementSibling !== row) list.insertBefore(row, previous.nextElementSibling);
         previous = row;
@@ -40750,6 +40753,11 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
       problematicFilesVirtualList = virtualListApi.create({
         list: els.list,
         renderRow: (album, selected) => buildProblematicAlbumListItem(album, selected),
+        // A row a scroll mounts records what it shows, as a render's rows do below: otherwise the next render
+        // (a re-read the index revision asks for) draws its unchanged artwork again (FTC-UTIL-PROBLEMS-007).
+        onRowMounted: (row, album, selected) => {
+          problematicNavigationRowContent.set(row, getProblematicAlbumNavigationOptions(album, selected));
+        },
         onNearEnd: () => {
           if (problematicServerQuery().key) void loadNextProblematicServerSearchPage();
           void loadNextProblematicFilesPage();
@@ -54846,9 +54854,10 @@ const pendingTagEdits = (() => {
         ? PENDING_TAG_EDIT_FIRST_DELAY_MS
         : Math.min(delayMs * 2, PENDING_TAG_EDIT_MAX_DELAY_MS);
       publish();
-      // What the library holds now replaces the kept edit once the server has decided.
+      // What the library holds now replaces the kept edit once the server has decided, in place: the shown
+      // gallery stays on screen at its position while the refresh loads (FTC-TAGS-043).
       if (settledAny && typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
-        void refreshCurrentViewAfterBackgroundCompletion();
+        void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
       }
       schedule(delayMs);
     }
@@ -54962,8 +54971,10 @@ const pendingTagEdits = (() => {
       entries = entries.filter((item) => item.id !== id);
       removedIds.add(id);
       publish();
-      // A discarded edit may still have landed; show what the library holds.
-      if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') void refreshCurrentViewAfterBackgroundCompletion();
+      // A discarded edit may still have landed; show what the library holds, in place.
+      if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
+        void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
+      }
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -62721,7 +62732,8 @@ function buildAlbumCardCoverHtml(album, options = {}) {
     ? options.remoteCoverUrl
     : escapeHtml(String(album?.remote_cover_thumbnail_url || album?.remote_cover_url || '').trim());
   const coverAlt = escapeHtml(`Album cover for ${album.display_name || album.name}`);
-  return `<img loading="${loadingAttribute}" fetchpriority="${fetchPriorityAttribute}" decoding="async" data-gallery-cover-priority="${coverPriority}" data-gallery-cover-src="${coverSrc}" data-production-cover-src="${coverSrc}" data-cover-visual-state="pending" aria-hidden="true" alt="${coverAlt}" data-cover-ref="${localCoverRef}" data-remote-cover-url="${remoteCoverUrl}" onload="handleAlbumDisplayCoverImageLoad(this)" onerror="handleAlbumDisplayCoverImageError(this)">`;
+  // elementtiming: the browser records when it paints each cover (the gallery-artwork performance target reads it).
+  return `<img loading="${loadingAttribute}" fetchpriority="${fetchPriorityAttribute}" decoding="async" elementtiming="gallery-cover" data-gallery-cover-priority="${coverPriority}" data-gallery-cover-src="${coverSrc}" data-production-cover-src="${coverSrc}" data-cover-visual-state="pending" aria-hidden="true" alt="${coverAlt}" data-cover-ref="${localCoverRef}" data-remote-cover-url="${remoteCoverUrl}" onload="handleAlbumDisplayCoverImageLoad(this)" onerror="handleAlbumDisplayCoverImageError(this)">`;
 }
 
 // Attributes a decoded replacement must not take over: its own address, and the loader's pending markers.

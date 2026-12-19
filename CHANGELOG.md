@@ -1,8 +1,41 @@
 # Changelog
 
-## 0.12.156 - 2026-12-17
+## 0.12.168 - 2026-12-19
 
 - After a tag edit that moves an album to another artist, the Artist Tree no longer counts that album twice for a moment. The tree kept adding the save's change to every tree the server sent until the save flow ended, including trees that already held the saved album. The change now stops once the server confirms the save, and a tree read after the save was stored no longer gets it again.
+
+## 0.12.166 - 2026-12-19
+
+- Tests only, no change to the app: after a clean stop, a leftover process that refuses its kill (Windows refuses to terminate a process that is already exiting) no longer fails the run by itself. The runner logs its image and its parent's, waits for it within the existing 15 s bound, and fails only if that same process is still running.
+
+## 0.12.165 - 2026-12-19
+
+- Tests only, no change to the app: the automatic cover deadline test builds the shared SSL context before it starts its 3 s budget, so the budget measures the request and not the process's first CA bundle load, which took over 3 s on a Windows runner and failed the test whenever it was the first in its worker to need the context.
+
+## 0.12.163 - 2026-12-18
+
+- Tests only, no change to the app: the E2E runner now stops its test app cleanly. It asks the app to shut down, so the app's own shutdown and cleanup run, and waits for its process to exit, instead of force-killing the process tree after several PowerShell identity reads. One process snapshot then shows that nothing the app started is still running, and the app and provider ports are checked for reuse at the same time under the same rule. An app that does not stop within the existing 15 seconds is still stopped by the identity-checked forced kill. After a clean stop with exit code 0, the runner no longer starts a separate process to release the database lock, which the app has already released; the test provider server notices its stop within 50 ms instead of up to half a second. Each stop now logs its time, and the app logs each step of its own shutdown. When stopping the app fails, the runner now logs the error's message, with URLs, paths and credential values replaced, and the functions it came from, instead of only the error's name. After a clean stop, the runner stops only the app's descendants created while it ran: Windows can list an older process (a boot-time system process whose dead parent's PID the app reused) as the app's child, and stopping it failed the run.
+
+## 0.12.161 - 2026-12-18
+
+- CI diagnostics only, no change to the app as users run it: the Performance jobs now log what holds a server that stops answering. A gallery request on PR Gates (FTC-GALLERY-NAV-032) once waited 3.07 s before its handler ran, with nothing in the server log. On GitHub runners the app now checks its event loop and worker threads every 100 ms and logs any wait over 300 ms with every thread's stack, taken while the wait is still on, plus garbage-collector passes over 100 ms. The job also prints the Postgres server's checkpoint and error lines. The next repeat will name the cause. No budget, timeout or assertion changed, and no test was added.
+
+## 0.12.160 - 2026-12-18
+
+- Tests only, no change to the app: the MusicBrainz link check (FTC-MBID-003) no longer depends on musicbrainz.org being up. It now checks that the new tab asks for exactly the expected MusicBrainz address and has no handle back to the app, instead of waiting for the outside page to load.
+
+## 0.12.157 - 2026-12-17
+
+- Stopping the app now waits, for up to 5 seconds, for a library watcher reconciliation that is already saving, before it closes the shared background pools. Before, such a reconciliation could save its changes after the pools closed, lose its follow-up work (projection invalidation and the Problematic Files maintenance pass), and record a false `reconciliation_failed` watcher problem. That false problem blocked removing missing albums on that library folder until a full rescan. A reconciliation that outlasts the bound is logged, and the stop goes on as before.
+
+## 0.12.154 - 2026-12-17
+
+- Flaky checks on main fixed at their cause; no retry, skip, longer timeout or relaxed budget:
+  - After a pending tag edit finishes in the background, the gallery now refreshes in place instead of briefly hiding behind the library loader and losing its scroll position (FTC-TAGS-043).
+  - An open Problematic Files list no longer redraws the artwork of unchanged rows when it re-reads the index: rows the list mounted while scrolling now record what they show, as rendered rows already did (FTC-UTIL-PROBLEMS-007).
+  - Gallery covers carry the browser's paint timing, and the gallery-artwork performance check now judges when the browser painted the first visible cover rather than when the test noticed it. The 1000 ms budget is unchanged (FTC-GALLERY-NAV-036).
+  - Tests only: the playback hand-over check waits for the tab's own heartbeat read (FTC-PLAYBACK-TAKEOVER-006), and the playback-start check no longer counts the heartbeat's claim renewal as a second claim (FTC-PLAYER-026). The breached-password redirect check now answers the redirect in memory instead of through a loopback server under a one-second deadline, which a loaded test machine could miss. The album reopen check waits until the gallery has applied the previous save's library revision before opening the album again, so that save's refresh can no longer cause a second check (FTC-ALBUM-DETAILS-045).
+  - Test tooling only: the Playwright runner no longer blocks on its Windows process snapshot when tests finish; the E2E database lock's owner record can no longer be read half written; a locked Chrome log no longer hides a test's real error. The test browsers again use Playwright's screenshot capture (`CDPScreenshotNewSurface`); the project's own `--enable-features` switch had silently replaced it. Chrome closing mid-screenshot (FTC-ANCHOR-JOIN-001/-002) is not explained by this and is still open; its failure diagnostics now tell "none found" from a query that failed.
 
 ## 0.12.153 - 2026-12-17
 

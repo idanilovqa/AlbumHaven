@@ -1771,6 +1771,13 @@ test('functional workflow runs every generated job at once on Windows, each shar
     assert.equal(new Set(values).size, contract.shards.length, `${field} must be unique per functional shard`);
   }
   assert.ok(matrix.every((entry) => Number(entry.portBase) > 1024));
+  // Run 50479496018: functional-17's base reached 6000, which Chrome refuses (ERR_UNSAFE_PORT), and all its cases failed.
+  const { isKnownUnsafeBrowserPort } = require('../../scripts/unsafe-browser-ports.cjs');
+  for (const entry of matrix) {
+    const block = Array.from({ length: 50 }, (_, offset) => entry.portBase + offset);
+    assert.deepEqual(block.filter(isKnownUnsafeBrowserPort), [], `${entry.shard} port block ${entry.portBase}`);
+  }
+  assert.ok(matrix.every((entry, index) => index === 0 || entry.portBase >= matrix[index - 1].portBase + 50), 'port blocks never overlap');
   assert.match(lane, /validate-functional-shards\.cjs "--run-shard=\$Shard" @runArguments/);
   assert.match(lane, /ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT/);
   assert.match(lane, /album-haven-e2e-functional-fixtures-/);

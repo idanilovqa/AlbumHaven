@@ -238,7 +238,7 @@ def _queue_request(account_id: int, request: _RetryRequest) -> str:
 def lastfm_submission_status(account_id: int, *, config: Any) -> dict[str, str]:
     """The account's latest requested submission: idle, queued, running, or failed with a safe error.
 
-    In worker mode, from the account's latest Submit or reconnection job (one read by key, migration 0382)."""
+    In worker mode, from the account's latest Submit or reconnection job (one read by key, migration 0383)."""
     if _in_worker(config):
         from music_app.worker import job_store
 

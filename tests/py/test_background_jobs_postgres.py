@@ -156,7 +156,7 @@ def test_a_failed_job_retries_after_its_delay_and_fails_for_good_after_its_attem
 
 
 def test_latest_keyed_job_reads_one_prefix_running_first_then_waiting_then_newest_finished(store, prefix, connect):
-    """Migration 0382: a Last.fm account's Submit state is its latest job by key prefix, through the new index."""
+    """Migration 0383: a Last.fm account's Submit state is its latest job by key prefix, through the new index."""
     kind = f"{prefix}.keyed"
     assert store.latest_keyed_job(kind, "12:") is None
     failed = store.enqueue(kind, dedupe_key="12:4", max_attempts=1)

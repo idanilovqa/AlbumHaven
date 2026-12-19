@@ -353,7 +353,7 @@ class JobStore:
 
     def latest_keyed_job(self, kind: str, key_prefix: str) -> dict[str, object] | None:
         """One kind's job whose key starts with `key_prefix`: the running one, else a waiting one, else the newest
-        finished one (index 0382; the rows of one prefix are few, since finished rows are pruned)."""
+        finished one (index 0383; the rows of one prefix are few, since finished rows are pruned)."""
         pattern = key_prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         with self._connect() as connection:
             row = connection.execute(

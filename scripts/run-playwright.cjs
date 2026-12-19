@@ -1719,13 +1719,19 @@ async function requestManagedIsolatedAppShutdown(child, providerPort, options = 
 
 // One snapshot after a clean exit: the app's descendants created before it exited that are still running. A
 // process that took the app's PID afterwards, and its children, were created after the exit and are not counted.
+// A survivor is a descendant created while the app ran: not before it, and not after it exited. Windows keeps
+// a dead parent's PID in ParentProcessId, so when the app reuses that PID, an older process (a boot-time
+// critical system process, on a hosted runner) is listed as its child; a later one can take a child's PID.
 function survivingManagedIsolatedAppProcesses(child, exitedAtMs, options = {}) {
   const readProcessTreeIdentitiesFn = options.readProcessTreeIdentitiesFn || readProcessTreeIdentities;
+  const ticks = (value) => (/^\d+$/.test(String(value || '')) ? BigInt(value) : null);
+  const startTicks = ticks(child.albumHavenCreationIdentity);
+  if (startTicks === null) return [];
   const exitTicks = creationTicksAt(exitedAtMs);
-  return readProcessTreeIdentitiesFn(child.pid).filter((identity) => (
-    identity.depth > 0 && /^\d+$/.test(String(identity.creationIdentity || ''))
-    && BigInt(identity.creationIdentity) <= exitTicks
-  ));
+  return readProcessTreeIdentitiesFn(child.pid).filter((identity) => {
+    const created = ticks(identity.creationIdentity);
+    return identity.depth > 0 && created !== null && created >= startTicks && created <= exitTicks;
+  });
 }
 
 async function stopManagedIsolatedApp(child, ports, options = {}) {

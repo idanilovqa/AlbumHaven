@@ -4114,10 +4114,11 @@ test('stopManagedIsolatedApp stops a started app cleanly, with one process snaps
   assert.equal(timing.exitMs + timing.snapshotMs, timing.processesMs);
 });
 
-test('stopManagedIsolatedApp stops a clean exit\'s surviving descendants, never a later process on its PID', async () => {
+test('stopManagedIsolatedApp stops only descendants created while the app ran, never an older or later process', async () => {
   const child = createFakeChildProcess(5702);
-  child.albumHavenCreationIdentity = 'original-python';
-  const before = _private.creationTicksAt(Date.now() - 60000).toString();
+  const bootTime = _private.creationTicksAt(Date.now() - 3600000).toString();
+  child.albumHavenCreationIdentity = _private.creationTicksAt(Date.now() - 60000).toString();
+  const before = _private.creationTicksAt(Date.now() - 30000).toString();
   const after = _private.creationTicksAt(Date.now() + 3600000).toString();
   const stopped = [];
   const waited = [];
@@ -4128,6 +4129,9 @@ test('stopManagedIsolatedApp stops a clean exit\'s surviving descendants, never 
         { pid: 5702, parentPid: 0, depth: 0, creationIdentity: after },
         { pid: 7701, parentPid: 5702, depth: 1, creationIdentity: before },
         { pid: 7702, parentPid: 5702, depth: 1, creationIdentity: after },
+        // A boot-time process whose dead parent's PID the app reused (FTC-TAGS-066, run 50428480151).
+        { pid: 5516, parentPid: 5702, depth: 1, creationIdentity: bootTime },
+        { pid: 5517, parentPid: 5516, depth: 2, creationIdentity: bootTime },
       ];
     },
     stopProcessTreeFn(pid, options) { stopped.push({ pid, options }); },

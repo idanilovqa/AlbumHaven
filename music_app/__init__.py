@@ -1203,7 +1203,8 @@ def create_asgi_app():
                     MusicBrainzEnrichmentPostgresRepository(runtime.config), logger=runtime.logger,
                 )
                 _app.state.musicbrainz_artist_sync.start()
-            start_lastfm_retry_worker(runtime)
+            if web_hosts_background:
+                start_lastfm_retry_worker(runtime)
             welcome_worker = start_welcome_retry_worker(_app) if web_hosts_background else None
             from music_app.services.library_roots_postgres import is_library_roots_postgres_available
 

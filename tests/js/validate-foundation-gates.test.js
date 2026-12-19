@@ -49,12 +49,18 @@ test('foundation workflow uses a published Chrome pin and matches component snap
     assert.match(job, /chrome-version:\s*["']151\.0\.7922\.138["']/);
     if (jobName === 'test_components') assert.match(job, /runs-on:\s*windows-2025/);
   }
-  for (const jobName of ['test_node_windows', 'test_python', 'e2e_functional']) {
+  for (const jobName of ['test_node_windows', 'test_python']) {
     const start = workflow.indexOf(`  ${jobName}:`);
     const next = workflow.slice(start + 1).match(/\n {2}[A-Za-z_][A-Za-z0-9_]*:\r?\n/);
     const job = workflow.slice(start, next ? start + 1 + next.index : workflow.length);
     assert.match(job, /name:\s*Write .*foundation version manifest[\s\S]*?run:\s*\|\r?\n\s+\$env:PGPASSWORD = \$null/);
   }
+  // Each functional lane writes its own manifest after clearing the inherited admin password (P9-CI-041).
+  const functionalJob = workflow.slice(workflow.indexOf('  e2e_functional:'), workflow.indexOf('\n  e2e_performance_ci:'));
+  assert.match(functionalJob, /run-functional-job\.ps1/);
+  assert.doesNotMatch(functionalJob, /name:\s*Write functional foundation version manifest/);
+  const functionalLane = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'ci', 'run-functional-lane.ps1'), 'utf8');
+  assert.match(functionalLane, /\$env:PGPASSWORD = \$null[\s\S]*?write-foundation-version-manifest\.cjs --profile=windows/);
   const performanceStart = workflow.indexOf('  e2e_performance_ci:');
   const performanceEnd = workflow.indexOf('\n  pr_agent_review:', performanceStart);
   const performanceJob = workflow.slice(performanceStart, performanceEnd);

@@ -71,12 +71,15 @@ function readJobs(runDirectory) {
 }
 
 // One run directory: functional-blob-<shard>-<attempt>/ folders of invocation blobs and the
-// run's jobs (for each job's whole duration). Only passing invocations measure a case.
-function measureRun(runDirectory) {
+// run's jobs (for each job's whole duration). Only passing invocations measure a case. A job
+// running shards as lanes (P9-CI-041, laneJobs: shard -> job name) is set up once; its setup is
+// what its longest lane leaves of the job's duration.
+function measureRun(runDirectory, laneJobs = new Map()) {
   const jobs = readJobs(runDirectory);
   const cases = new Map();
   const invocationSeconds = [];
   const jobSeconds = [];
+  const laneSeconds = new Map();
   for (const folder of fs.readdirSync(runDirectory)) {
     const match = folder.match(/^functional-blob-(.+)-\d+$/);
     if (!match) continue;
@@ -90,17 +93,24 @@ function measureRun(runDirectory) {
         cases.set(weightKey({ config: invocation.config, project: invocation.project, test: result.file, case: result.title }), result.seconds);
       }
     }
-    const job = jobs.find((candidate) => candidate.name === `E2E: ${match[1]}`);
-    if (job && invocations.length) {
-      const total = (Date.parse(job.completed_at) - Date.parse(job.started_at)) / 1000;
-      jobSeconds.push(total - invocations.reduce((sum, invocation) => sum + invocation.wallSeconds, 0));
-    }
+    if (!invocations.length) continue;
+    const jobName = laneJobs.get(match[1]) || match[1];
+    const wallSeconds = invocations.reduce((sum, invocation) => sum + invocation.wallSeconds, 0);
+    laneSeconds.set(jobName, Math.max(laneSeconds.get(jobName) || 0, wallSeconds));
+  }
+  for (const [jobName, wallSeconds] of laneSeconds) {
+    const job = jobs.find((candidate) => candidate.name === `E2E: ${jobName}`);
+    if (job) jobSeconds.push((Date.parse(job.completed_at) - Date.parse(job.started_at)) / 1000 - wallSeconds);
   }
   return { cases, invocationSeconds, jobSeconds };
 }
 
-function measureFunctionalWeights(runDirectories, source) {
-  const runs = runDirectories.map(measureRun);
+function laneJobsOf(contract) {
+  return new Map((contract?.jobs || []).flatMap((job) => job.lanes.map((lane) => [lane, job.name])));
+}
+
+function measureFunctionalWeights(runDirectories, source, laneJobs = new Map()) {
+  const runs = runDirectories.map((directory) => measureRun(directory, laneJobs));
   const keys = [...new Set(runs.flatMap((run) => [...run.cases.keys()]))].sort();
   return {
     schemaVersion: 1,
@@ -330,17 +340,31 @@ function rebalanceShards({ shards, matrixRows, weights, maxMoves, suitePrerequis
   };
 }
 
+// P9-CI-041 (owner-approved 2026-12-19): each CI job runs two shards side by side as lanes. The
+// longest shard shares a job with the shortest, so every job's longer lane finishes near the same time.
+const LANES_PER_JOB = 2;
+function pairShardsIntoJobs(shards) {
+  const longestFirst = [...shards].sort((left, right) => right.predictedSeconds - left.predictedSeconds);
+  const jobCount = Math.ceil(longestFirst.length / LANES_PER_JOB);
+  return Array.from({ length: jobCount }, (_, index) => ({
+    name: `functional-job-${index + 1}`,
+    lanes: [...new Set([longestFirst[index].name, longestFirst[longestFirst.length - 1 - index].name])],
+  }));
+}
+
 function repack(contract, matrixRows, weights, shardCount = contract.assignment.shardCount) {
+  const shards = packFunctionalShards({
+    cases: contractCases(contract),
+    matrixRows,
+    weights,
+    shardCount,
+    suitePrerequisites: contract.suitePrerequisites,
+  });
   return {
     ...contract,
-    assignment: { ...contract.assignment, shardCount },
-    shards: packFunctionalShards({
-      cases: contractCases(contract),
-      matrixRows,
-      weights,
-      shardCount,
-      suitePrerequisites: contract.suitePrerequisites,
-    }),
+    assignment: { ...contract.assignment, shardCount, lanesPerJob: LANES_PER_JOB },
+    shards,
+    jobs: pairShardsIntoJobs(shards),
   };
 }
 
@@ -370,7 +394,7 @@ function main(argv = process.argv.slice(2)) {
     if (!directories.length) throw new Error('refresh needs at least one run directory');
     const source = rest.find((argument) => argument.startsWith('--source='))?.slice('--source='.length)
       || directories.map((directory) => path.basename(path.resolve(directory))).join(', ');
-    writeJson(WEIGHTS_PATH, measureFunctionalWeights(directories, source));
+    writeJson(WEIGHTS_PATH, measureFunctionalWeights(directories, source, laneJobsOf(readJson(CONTRACT_PATH))));
     return 0;
   }
   const contract = readJson(CONTRACT_PATH);
@@ -427,7 +451,9 @@ function main(argv = process.argv.slice(2)) {
 if (require.main === module) process.exitCode = main();
 
 module.exports = {
+  LANES_PER_JOB,
   contractCases,
+  pairShardsIntoJobs,
   measureFunctionalWeights,
   packFunctionalShards,
   packIncrementally,

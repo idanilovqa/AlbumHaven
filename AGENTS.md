@@ -296,7 +296,7 @@ This rule outranks convenience and applies to every agent, chat, and change.
   `heavy-gate-<gate>` artifact. Locally, `scripts/run-regression-gate.ps1
   -Gate <gate>` runs the same stages.
 - Start heavy gates sparingly (owner rule, 2026-12-05). The account runs at
-  most 20 GitHub-hosted jobs at once, counted per job across every workflow,
+  most 40 GitHub-hosted jobs at once (GitHub Pro), counted per job across every workflow,
   and each gate is a `windows-2025` job that holds a slot for up to hours.
   Start one run per commit, passing every gate, case and target it needs to
   one helper call; never start one run per gate or per case. Each run title

@@ -1,11 +1,22 @@
 # Changelog
 
-## 0.12.174 - 2026-12-19
+## 0.12.179 - 2026-12-19
 
-- Faster opening and browsing on large libraries: the screens and requests that read the whole library on every open now read only what they show. This fixes the high findings of the whole-library reads audit. The gallery, sidebar, Home counts, artist tree, rules, cover lookup and repair screens read one page or one album through an index. The artist tree loads a window of artists around the one shown instead of the whole tree. Ten new migrations (0368–0372, 0374, 0377–0381) add the indexes, counts and statistics these reads use.
+- Faster opening and browsing on large libraries: the screens and requests that read the whole library on every open now read only what they show. This fixes the high findings of the whole-library reads audit. The gallery, sidebar, Home counts, artist tree, rules, cover lookup and repair screens read one page or one album through an index. The artist tree loads a window of artists around the one shown instead of the whole tree. Ten new migrations (0368вЂ“0372, 0374, 0377вЂ“0381) add the indexes, counts and statistics these reads use.
 - Loose Tracks loads 100 tracks at a time (was 200) and loads the next page as you scroll, so the first page reads no more rows at 20,000 tracks than at a few hundred.
 - On first start, an empty library starts its first scan again, and a library whose gallery has never been prepared shows it about 3 seconds sooner. A library of 101 to 200 artists shows every artist in the sidebar again, not only the first 100, so an artist a scan adds there appears in the list.
 - Tests: each route's row-count check now gives the same count on every run. Seeds are vacuumed and analyzed before measuring, and the cover lookup checks start from a clean in-memory task list.
+
+## 0.12.177 - 2026-12-19
+
+- CI only, no change to the app: functional E2E (P9-CI-041, owner-approved) now runs as 40 shards, two side by side on each of 20 Windows runners instead of 9 shards on 9 runners. Each pair puts a long shard with a short one, so every runner's longer lane takes about 12 minutes. Each lane has its own process, temp root, fixture copies, ports and PostgreSQL server: lane 1 uses the runner's service, and lane 2 uses a base backup of it, taken before either lane provisions, that listens on localhost. Every setup step is bounded and nothing is retried. A lane whose setup fails fails its job, and every lane's log is printed in the job log. Blob and debug artifacts are still named by shard. The Cloud Verification Gate also checks that the run's functional matrix contained all 20 jobs. No case, budget, timeout or assertion changed. AGENTS.md now gives the account's GitHub Pro limit of 40 concurrent hosted jobs.
+
+## 0.12.176 - 2026-12-19
+
+- Background worker, slice 2b: with `ALBUM_HAVEN_BACKGROUND_MODE=worker`, the folder file count backfill (migration 0362) and the Last.fm retry run in the worker instead of the web server. The backfill is a job on the worker's scan lane, so a sandbox on a database copy, which runs no scan lane, never walks the library; its progress is read from the job row by `/status` and the Delete dialog. A Last.fm Submit or reconnection becomes one job with one attempt: a failure is shown and never retried on its own. The page reads the account's latest Submit job through a new index (migration 0383, one index on `ops.background_jobs`, no rows changed). The status, Submit and reconnect routes now do their job reads and writes off the event loop. The default in-process mode is unchanged.
+## 0.12.172 - 2026-12-19
+
+- After a tag edit that moves an album to another artist, the Artist Tree no longer counts that album twice for a moment. The tree kept adding the save's change to every tree the server sent until the save flow ended, including trees that already held the saved album. The change now stops once the server confirms the save, and a tree read after the save was stored no longer gets it again.
 
 ## 0.12.169 - 2026-12-19
 

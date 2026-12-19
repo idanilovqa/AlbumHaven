@@ -18,8 +18,10 @@ const MUSICBRAINZ_FIXTURE_CASE = 'FTC-MBID-003 an Unconfirmed match and its filt
 const { FUNCTIONAL_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
 
 const {
+  LANES_PER_JOB,
   contractCases,
   packIncrementally,
+  pairShardsIntoJobs,
   rebalanceShards,
   summarize,
 } = require('../../scripts/ci/pack-functional-shards.cjs');
@@ -173,7 +175,10 @@ function functionalJobSource() {
   const end = workflow.indexOf('\n  e2e_performance_ci:', start);
   assert.notEqual(start, -1, 'pr-gates.yml must define e2e_functional');
   assert.notEqual(end, -1, 'e2e_functional must remain independently bounded');
-  return { workflow, job: workflow.slice(start, end) };
+  // P9-CI-041: the job runs its shards as lanes; each lane prepares, provisions, runs and tears down its shard.
+  const jobScript = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'run-functional-job.ps1'), 'utf8');
+  const lane = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'run-functional-lane.ps1'), 'utf8');
+  return { workflow, job: workflow.slice(start, end), jobScript, lane };
 }
 
 function packingInputs() {
@@ -234,6 +239,56 @@ test('functional shard contract is the stable packer assignment of all 422 cases
   assert.equal(autoplayInvocation.workers, 1);
   assert.equal(autoplayInvocation.cases.length, 1);
   assert.equal(autoplayInvocation.cases[0].suite, 'playback-utilities');
+});
+
+// P9-CI-041 (owner-approved 2026-12-19): 40 shards run two to a job on 20 runners.
+test('functional jobs pair the longest shard with the shortest, two lanes to a runner', () => {
+  const contract = readJson(shardContractPath);
+  assert.equal(contract.assignment.lanesPerJob, LANES_PER_JOB);
+  assert.equal(LANES_PER_JOB, 2);
+  assert.equal(contract.shards.length, 40);
+  assert.equal(contract.jobs.length, 20);
+  // The pairing is the approved assignment: an incremental pack keeps it while shard predictions drift.
+  assert.ok(contract.jobs.every((job) => job.lanes.length === LANES_PER_JOB));
+  assert.deepEqual(contract.jobs[0], { name: 'functional-job-1', lanes: ['functional-1', 'functional-40'] });
+  assert.deepEqual(contract.jobs[19], { name: 'functional-job-20', lanes: ['functional-20', 'functional-21'] });
+  assert.deepEqual(loadValidator().validateFunctionalShardContract(contract, null).filter((error) => /job|lane/.test(error)), []);
+
+  const odd = pairShardsIntoJobs([
+    { name: 'functional-1', predictedSeconds: 30 }, { name: 'functional-2', predictedSeconds: 20 },
+    { name: 'functional-3', predictedSeconds: 10 },
+  ]);
+  assert.deepEqual(odd, [
+    { name: 'functional-job-1', lanes: ['functional-1', 'functional-3'] },
+    { name: 'functional-job-2', lanes: ['functional-2'] },
+  ], 'an odd shard out runs alone');
+});
+
+test('functional job validation rejects a shard run twice, a missing shard, an unknown lane and too many lanes', () => {
+  const { validateFunctionalShardContract } = loadValidator();
+  const jobErrors = (mutate) => {
+    const contract = readJson(shardContractPath);
+    mutate(contract);
+    return validateFunctionalShardContract(contract, null).filter((error) => /job|lane/.test(error));
+  };
+  assert.match(jobErrors((contract) => { contract.jobs[1].lanes[1] = 'functional-1'; }).join('\n'),
+    /functional-1 runs in both functional-job-1 and functional-job-2[\s\S]*functional-39 must run in a functional job/);
+  assert.match(jobErrors((contract) => { contract.jobs[0].lanes.push('functional-41'); }).join('\n'),
+    /functional-job-1 must run 1 through 2 lanes[\s\S]*unknown shard functional-41/);
+  assert.match(jobErrors((contract) => { contract.jobs[0].name = 'functional-1'; }).join('\n'),
+    /named functional-job-1 through functional-job-N/);
+  assert.match(jobErrors((contract) => { delete contract.assignment.lanesPerJob; }).join('\n'), /must state lanesPerJob/);
+});
+
+test('a focused selection runs only the jobs of its shards, each with only its selected lanes', () => {
+  const { functionalJobsForShards } = loadValidator();
+  const contract = readJson(shardContractPath);
+  assert.deepEqual(functionalJobsForShards(contract, ['functional-40', 'functional-2', 'functional-39']), [
+    { name: 'functional-job-1', lanes: ['functional-40'] },
+    { name: 'functional-job-2', lanes: ['functional-2', 'functional-39'] },
+  ]);
+  assert.deepEqual(functionalJobsForShards(contract, []), []);
+  assert.deepEqual(functionalJobsForShards(contract, contract.shards.map((shard) => shard.name)), contract.jobs);
 });
 
 test('removing or adding one functional case moves no other case and keeps every shard name', () => {
@@ -1686,19 +1741,24 @@ validatorTest('shard runner rejects missing or root-level output ownership', () 
   );
 });
 
-test('functional workflow runs every generated shard at once on Windows with isolated names and ports', () => {
-  const { workflow, job } = functionalJobSource();
+test('functional workflow runs every generated job at once on Windows, each shard a lane with isolated names and ports', () => {
+  const { workflow, job, jobScript, lane } = functionalJobSource();
   const contract = readJson(shardContractPath);
-  assert.match(job, /name:\s*["']E2E:\s*\$\{\{\s*matrix\.shard\s*\}\}["']/);
+  assert.match(job, /name:\s*["']E2E:\s*\$\{\{\s*matrix\.job\.name\s*\}\}["']/);
   assert.match(workflow, /e2e_production_parity:\s*\r?\n\s+name:\s*["']E2E:\s*Production Parity["']/);
   assert.match(job, /runs-on:\s*windows-2025/);
   assert.match(job, /fail-fast:\s*false/);
-  assert.match(job, new RegExp(`max-parallel:\\s*${contract.shards.length}\\b`), 'every shard takes a runner at once');
+  assert.match(job, new RegExp(`max-parallel:\\s*${contract.jobs.length}\\b`), 'every job takes a runner at once');
   assert.doesNotMatch(job, /--browser(?:=|\s+)edge\b/i);
   assert.doesNotMatch(job, /if:\s*\$\{\{\s*false\s*\}\}|if:\s*false/);
 
-  assert.match(job, /shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.functional_shards_json\)\s*\}\}/);
-  assert.match(job, /resolve-ci-shard\.cjs functional \$\{\{\s*matrix\.shard\s*\}\}/);
+  assert.match(job, /job:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.functional_jobs_json\)\s*\}\}/);
+  assert.match(job, /LANES_JSON:\s*\$\{\{\s*toJSON\(matrix\.job\.lanes\)\s*\}\}/);
+  assert.match(job, /run-functional-job\.ps1[\s\S]*?-Lanes @\(\$env:LANES_JSON \| ConvertFrom-Json\)/);
+  assert.match(jobScript, /run-functional-lane\.ps1/);
+  assert.match(jobScript, /Start-Process -FilePath 'pwsh'[\s\S]*?-RedirectStandardOutput \$log/, 'every lane runs in its own process');
+  assert.match(lane, /resolve-ci-shard\.cjs functional \$Shard/);
+  assert.match(lane, /\$env:RUNNER_TEMP = \$laneTemp/, 'every lane has its own RUNNER_TEMP');
   const matrix = Object.entries(FUNCTIONAL_SHARDS).map(([shard, value]) => ({ shard, ...value }));
   assert.deepEqual(matrix.map((entry) => entry.shard), contract.shards.map((shard) => shard.name));
   assert.deepEqual(
@@ -1711,12 +1771,48 @@ test('functional workflow runs every generated shard at once on Windows with iso
     assert.equal(new Set(values).size, contract.shards.length, `${field} must be unique per functional shard`);
   }
   assert.ok(matrix.every((entry) => Number(entry.portBase) > 1024));
-  assert.match(job, /\$arguments = @\("--run-shard=\$\{\{\s*matrix\.shard\s*\}\}"\)/);
-  assert.match(job, /validate-functional-shards\.cjs @arguments/);
-  assert.match(job, /ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT/);
-  assert.match(job, /album-haven-e2e-functional-fixtures-/);
+  // Run 50479496018: functional-17's base reached 6000, which Chrome refuses (ERR_UNSAFE_PORT), and all its cases failed.
+  const { isKnownUnsafeBrowserPort } = require('../../scripts/unsafe-browser-ports.cjs');
+  for (const entry of matrix) {
+    const block = Array.from({ length: 50 }, (_, offset) => entry.portBase + offset);
+    assert.deepEqual(block.filter(isKnownUnsafeBrowserPort), [], `${entry.shard} port block ${entry.portBase}`);
+  }
+  assert.ok(matrix.every((entry, index) => index === 0 || entry.portBase >= matrix[index - 1].portBase + 50), 'port blocks never overlap');
+  assert.match(lane, /validate-functional-shards\.cjs "--run-shard=\$Shard" @runArguments/);
+  assert.match(lane, /ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT/);
+  assert.match(lane, /album-haven-e2e-functional-fixtures-/);
   assert.match(job, /FOCUSED_SUITES_JSON: \$\{\{\s*needs\.review_scope\.outputs\.focused_suites_json\s*\}\}/);
   assert.match(job, /\$arguments \+= "--run-suite=\$_"/);
+});
+
+// As measured in run 50425719251: a base backup of the service taken over 127.0.0.1 before any lane
+// provisions, served on localhost (a refused ::1 costs about 2 s, more than the app's 1 s pool timeout).
+test('functional lanes after the first get a bounded base-backup server on localhost, and nothing is retried', () => {
+  const { job, jobScript, lane } = functionalJobSource();
+  assert.match(jobScript, /pg_basebackup\.exe'\) `\s*@\('-h', '127\.0\.0\.1', '-p', '5432', '-U', 'postgres', '-w'/);
+  assert.match(jobScript, /listen_addresses=localhost/);
+  assert.match(jobScript, /Port = 9430 \+ \$lane/, 'a lane port below the expanded dynamic range');
+  for (const step of ['basebackup', 'grant', 'start', 'stop']) {
+    assert.match(jobScript, new RegExp(`Invoke-BoundedStep "lane-\\$lane-${step}"[^\\n]*(?:\\n[^\\n]*?)?\\) \\d+\\r?\\n`), step);
+  }
+  assert.ok(jobScript.indexOf('lane-$lane-basebackup') < jobScript.indexOf('$laneScript = '), 'servers start before any lane provisions');
+  // A runner's service is disabled and stopped until a provision enables and starts it. Before the base backups
+  // the job runs only the bootstrap's own preflight for that, and never a copy of it.
+  assert.match(jobScript, /Invoke-BoundedStep 'service-ready' 'pwsh' [\s\S]*?bootstrap-windows-postgres\.ps1[\s\S]*?'-Mode', 'Ready'/);
+  assert.ok(jobScript.indexOf("Invoke-BoundedStep 'service-ready'") < jobScript.indexOf('lane-$lane-basebackup'));
+  assert.doesNotMatch(jobScript, /sc\.exe|pg_isready|Start-Service|Set-Service|Get-Service/i, 'the bootstrap alone starts and waits for the service');
+  const bootstrap = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'bootstrap-windows-postgres.ps1'), 'utf8');
+  assert.match(bootstrap, /ValidateSet\('Contract', 'Ready', 'Provision', 'Teardown'\)/);
+  assert.match(bootstrap, /'Ready' \{ Wait-ServiceReady \$contract \}/);
+  assert.match(bootstrap, /function Assert-ProvisionPreflight\(\[object\]\$Contract\) \{\r?\n\s+Wait-ServiceReady \$Contract/, 'Provision waits through the same function');
+  assert.doesNotMatch(jobScript, /\|\s*Out-Null[^\n]*pg_ctl|pg_ctl[^\n]*\|/, 'pg_ctl never runs through a pipe');
+  assert.match(lane, /ExpectedDataDirectory = \$ExpectedDataDirectory/);
+  for (const source of [job, jobScript, lane]) assert.doesNotMatch(source, /retr(?:y|ies)\b/i);
+  assert.match(jobScript, /Write-Host "::group::Lane/, 'every lane log is printed into the step log');
+  assert.match(jobScript, /if \(\$processes\.Count -ne \$Lanes\.Count -or \$failed\.Count -gt 0\) \{ exit 1 \}/);
+  // A lane's time is its own process's, not when the job's in-order wait reached it.
+  assert.match(jobScript, /\$ended = if \(\$entry\.Process\.HasExited\) \{ \$entry\.Process\.ExitTime \}/);
+  assert.match(jobScript, /after \$\(\[math\]::Round\(\(\$ended - \$entry\.Started\)\.TotalSeconds\)\) s/);
 });
 
 test('PR gates run for pull requests and the merged head only and never expose heavy jobs to forked code', () => {
@@ -1730,14 +1826,15 @@ test('PR gates run for pull requests and the merged head only and never expose h
 });
 
 test('functional workflow pins fixture and toolchain safety before one-worker execution', () => {
-  const { workflow, job } = functionalJobSource();
+  const { workflow, job: jobStep, lane } = functionalJobSource();
+  const job = `${jobStep}\n${lane}`;
   assert.match(job, new RegExp(FIXTURE_RELEASE.replaceAll('.', '\\.')));
   assert.match(job, new RegExp(FIXTURE_MANIFEST_SHA256));
-  assert.match(job, /ExpectedMajorVersion(?:\s+|:\s*)17\b/);
+  assert.match(job, /ExpectedMajorVersion(?:\s+|:\s*|\s*=\s*')17\b/);
   assert.match(job, /bootstrap-windows-postgres\.ps1[\s\S]*?(?:Provision|-Mode\s+Provision)/i);
   assert.match(
     job,
-    /PLAYWRIGHT_PROVIDER_PORT[\s\S]*?steps\.shard\.outputs\.port_base[\s\S]*?\+\s*2[\s\S]*?bootstrap-windows-postgres\.ps1/i,
+    /PLAYWRIGHT_PROVIDER_PORT[\s\S]*?\$portBase[\s\S]*?\+\s*2[\s\S]*?bootstrap-windows-postgres\.ps1/i,
     'fixture loading must bind provider snapshot URLs to the job-owned provider port',
   );
   assert.match(job, /load-fixture-profile\.py/);
@@ -1747,6 +1844,8 @@ test('functional workflow pins fixture and toolchain safety before one-worker ex
   assert.match(job, /chrome-version:\s*["']151\.0\.7922\.138["']/);
   assert.match(job, /steps\.setup_functional_chrome\.outputs\.chrome-path/);
   assert.match(job, /PLAYWRIGHT_CHROME_EXECUTABLE/);
+  assert.match(lane, /write-foundation-version-manifest\.cjs --profile=windows "--output=\$\(Join-Path \$JobRunnerTemp "foundation-version-manifest-functional-\$Shard\.json"\)"/);
+  assert.match(jobStep, /path: \$\{\{ runner\.temp \}\}\\foundation-version-manifest-functional-\*\.json/);
   assert.doesNotMatch(workflow, /pull_request_target/);
 });
 
@@ -1760,26 +1859,28 @@ test('functional workflow expands the Windows IPv4 dynamic port range before exe
     portRangeStep,
     /netsh\s+interface\s+ipv4\s+set\s+dynamicport\s+tcp\s+start=10000\s+num=55535/i,
   );
-  assert.ok(job.indexOf(portRangeStep) < job.indexOf('- name: Run functional shard'));
+  assert.ok(job.indexOf(portRangeStep) < job.indexOf('- name: Run functional lanes'));
 });
 
-test('functional workflow prepares one writable shared fixture before PostgreSQL projection', () => {
-  const { job } = functionalJobSource();
-  const prepareStep = job.match(
-    /- name:\s*Prepare writable functional fixture[\s\S]*?(?=\n\s+- name:)/i,
-  )?.[0] || '';
-  assert.ok(prepareStep, 'writable fixture preparation step is required');
-  assert.ok(job.indexOf(prepareStep) < job.indexOf('- name: Provision functional PostgreSQL'));
-  assert.match(prepareStep, /ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT/);
-  assert.match(prepareStep, /ALBUM_HAVEN_FUNCTIONAL_SOURCE_FIXTURE_ROOT=\$sourceRoot/);
-  assert.match(prepareStep, /Join-Path\s+\$workRoot\s+["']shared["']/);
-  assert.match(prepareStep, /Copy-Item[\s\S]*?-Recurse/);
-  assert.match(prepareStep, /manifest\.json/);
-  assert.match(prepareStep, /Join-Path\s+\$(?:sourceRoot|sharedRoot)\s+["']database["']/);
-  assert.match(prepareStep, /Join-Path\s+\$(?:sourceRoot|sharedRoot)\s+["']media["']/);
-  assert.match(prepareStep, /ALBUM_HAVEN_FIXTURE_ROOT=/);
-  assert.match(prepareStep, /ALBUM_HAVEN_MEDIA_ROOT=/);
-  assert.equal((job.match(/Prepare writable functional fixture/g) || []).length, 1);
+test('every functional lane prepares its own immutable and writable fixture before PostgreSQL projection', () => {
+  const { lane } = functionalJobSource();
+  const provision = lane.indexOf('-Mode Provision');
+  const prepare = lane.slice(0, provision);
+  assert.ok(provision > 0, 'the lane provisions PostgreSQL after preparing its fixture');
+  assert.match(prepare, /Join-Path \$JobRunnerTemp "functional-lane-\$Shard"/);
+  assert.match(prepare, /\$immutableRoot = Join-Path \$laneTemp 'source-fixture'/);
+  assert.match(prepare, /\$workRoot = Join-Path \$laneTemp "album-haven-e2e-functional-fixtures-\$Shard"/);
+  assert.match(prepare, /\$sharedRoot = Join-Path \$workRoot 'shared'/);
+  assert.match(prepare, /Copy-Item -LiteralPath \$SourceFixtureRoot -Destination \$immutableRoot -Recurse/);
+  assert.match(prepare, /Copy-Item -LiteralPath \$SourceFixtureRoot -Destination \$sharedRoot -Recurse/);
+  assert.match(prepare, /manifest\.json/);
+  assert.match(prepare, /Join-Path \$Root 'database'/);
+  assert.match(prepare, /Join-Path \$Root 'media'/);
+  for (const root of ['Downloaded', 'Immutable', 'Writable']) assert.match(prepare, new RegExp(`Assert-Fixture \\$\\w+ '${root}'`));
+  assert.match(prepare, /\$env:ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT = \$workRoot/);
+  assert.match(prepare, /\$env:ALBUM_HAVEN_FUNCTIONAL_SOURCE_FIXTURE_ROOT = \$immutableRoot/);
+  assert.match(prepare, /\$env:ALBUM_HAVEN_FIXTURE_ROOT = \$sharedRoot/);
+  assert.match(prepare, /\$env:ALBUM_HAVEN_MEDIA_ROOT = Join-Path \$sharedRoot 'media'/);
 });
 
 test('functional workflow fetches the exact read-only fixture through a trusted base-revision downloader', () => {
@@ -1803,19 +1904,17 @@ test('functional workflow fetches the exact read-only fixture through a trusted 
   assert.match(fetchStep, new RegExp(`-ManifestSha256\\s+['"]?${FIXTURE_MANIFEST_SHA256}['"]?`));
   assert.doesNotMatch(fetchStep, /(?:Invoke-RestMethod|gh\s+api)[^\r\n]*(?:-Method|--method)\s+(?:POST|PUT|PATCH|DELETE)/i);
   assert.ok(job.indexOf('Fetch functional fixture') < job.indexOf('Install Node dependencies'));
-  assert.ok(job.indexOf('Fetch functional fixture') < job.indexOf('Resolve functional shard configuration'));
+  assert.ok(job.indexOf('Fetch functional fixture') < job.indexOf('Run functional lanes'));
   assert.doesNotMatch(job.slice(job.indexOf(fetchStep) + fetchStep.length), /ALBUM_HAVEN_FIXTURES_TOKEN/);
 });
 
-test('functional workflow teardown consumes the exact provision receipt for its shard', () => {
-  const { job } = functionalJobSource();
-  const statePaths = [...job.matchAll(/-StatePath\s+([^\r\n]+)/g)].map((match) => match[1].trim());
-  assert.equal(statePaths.length, 2, 'Provision and Teardown must each receive the state receipt');
-  assert.equal(statePaths[0], statePaths[1]);
-  assert.match(statePaths[0], /runner\.temp/);
-  assert.match(statePaths[0], /matrix\.shard/);
-  assert.match(job, /-Mode\s+Provision[\s\S]*?-StatePath/);
-  assert.match(job, /-Mode\s+Teardown[\s\S]*?-StatePath/);
+test('functional lane teardown consumes the exact provision receipt for its shard', () => {
+  const { job, lane } = functionalJobSource();
+  assert.doesNotMatch(job, /bootstrap-windows-postgres/, 'only the lanes provision and tear down');
+  assert.match(lane, /\$statePath = Join-Path \$laneTemp 'postgres\.state\.json'/);
+  assert.match(lane, /StatePath = \$statePath/);
+  assert.equal((lane.match(/bootstrap-windows-postgres\.ps1 -Mode (?:Provision|Teardown) @bootstrapCommon/g) || []).length, 2);
+  assert.match(lane, /finally \{\s*if \(Test-Path -LiteralPath \$statePath -PathType Leaf\) \{\s*& scripts\/ci\/bootstrap-windows-postgres\.ps1 -Mode Teardown @bootstrapCommon/);
 });
 
 test('all functional configs route functional-core through the preloaded preserved baseline', () => {
@@ -1855,20 +1954,25 @@ test('allowed-autoplay functional config selects installed Chrome rather than bu
   assert.match(source, /\.\.\.baseProject\.use\.launchOptions/);
 });
 
-test('functional workflow retains blobs always and debug evidence only for failed runners', () => {
+test('functional workflow retains every lane blob always and its debug evidence only for failed runners', () => {
   const { job } = functionalJobSource();
-  const uploads = [...job.matchAll(/- name:\s*Upload functional (blob|debug)[\s\S]*?(?=\n\s+- name:|$)/gi)];
-  assert.equal(uploads.length, 2);
-  const byKind = Object.fromEntries(uploads.map((match) => [match[1].toLowerCase(), match[0]]));
-  for (const source of Object.values(byKind)) {
+  const contract = readJson(shardContractPath);
+  const uploads = [...job.matchAll(/- name:\s*Upload functional (blob|debug) \(lane (\d)\)[\s\S]*?(?=\n\s+- name:|$)/gi)];
+  assert.equal(uploads.length, 2 * contract.assignment.lanesPerJob);
+  for (const [source, kind, laneNumber] of uploads) {
+    const lane = `matrix\\.job\\.lanes\\[${Number(laneNumber) - 1}\\]`;
     assert.match(source, /uses:\s*actions\/upload-artifact@v4/);
     assert.match(source, /if-no-files-found:\s*error/);
-    assert.match(source, /\$\{\{\s*matrix\.blobName\s*\}\}|\$\{\{\s*matrix\.shard\s*\}\}/);
+    assert.match(source, new RegExp(`name: functional-${kind.toLowerCase()}-\\$\\{\\{ ${lane} \\}\\}-\\$\\{\\{ github\\.run_attempt \\}\\}`));
+    assert.match(source, new RegExp(`path: \\$\\{\\{ runner\\.temp \\}\\}\\\\functional-lane-\\$\\{\\{ ${lane} \\}\\}\\\\`));
+    if (kind.toLowerCase() === 'blob') {
+      assert.match(source, new RegExp(`if:\\s*\\$\\{\\{\\s*!cancelled\\(\\)${laneNumber === '1' ? '' : ` && ${lane}`}\\s*\\}\\}`));
+      assert.match(source, /retention-days:\s*14\b/);
+    } else {
+      assert.match(source, new RegExp(`if:\\s*\\$\\{\\{\\s*failure\\(\\)\\s*&&\\s*!cancelled\\(\\)${laneNumber === '1' ? '' : ` && ${lane}`}\\s*\\}\\}`));
+      assert.match(source, /retention-days:\s*7\b/);
+    }
   }
-  assert.match(byKind.blob, /if:\s*\$\{\{\s*!cancelled\(\)\s*\}\}/);
-  assert.match(byKind.debug, /if:\s*\$\{\{\s*failure\(\)\s*&&\s*!cancelled\(\)\s*\}\}/);
-  assert.match(byKind.blob, /retention-days:\s*14\b/);
-  assert.match(byKind.debug, /retention-days:\s*7\b/);
 });
 
 // A shard that owns neither FTC-UTIL-PROBLEMS-007 nor any case of one product area.
@@ -2102,18 +2206,17 @@ validatorTest('the worker session is removed when the shard ends, however it end
 });
 
 validatorTest('the worker session root is outside every path the functional job uploads', () => {
-  const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml'), 'utf8');
-  const from = workflow.indexOf('album-haven-e2e-functional-fixtures-${{ matrix.shard }}');
-  const debug = workflow.indexOf('name: Upload functional debug', from);
-  const job = workflow.slice(from, workflow.indexOf('path:', debug) + 200);
-  const uploads = [...job.matchAll(/uses: actions\/upload-artifact@\S+\s+(?:[^\n]*\n\s+)*?path: ([^\n]+)/g)]
+  const { job } = functionalJobSource();
+  const uploads = [...job.slice(job.indexOf('name: Run functional lanes'))
+    .matchAll(/uses: actions\/upload-artifact@\S+\s+(?:[^\n]*\n\s+)*?path: ([^\n]+)/g)]
     .map((match) => match[1].trim());
-  assert.equal(uploads.length, 3, 'the functional job uploads its manifest, blobs and debug output');
+  assert.equal(uploads.length, 5, 'the functional job uploads its manifests and the blobs and debug output of each lane');
   const shardPath = (value) => value.replace(/\$\{\{ runner\.temp \}\}[\\/]?/, 'TEMP/').replace(/\\/g, '/')
-    .replace(/\$\{\{ matrix\.shard \}\}/g, 'functional-1');
-  const sessionRoot = 'TEMP/album-haven-e2e-functional-fixtures-functional-1/worker-session';
+    .replace(/\$\{\{ matrix\.job\.lanes\[\d\] \}\}/g, 'functional-1');
+  // A lane's RUNNER_TEMP is TEMP/functional-lane-<shard> (scripts/ci/run-functional-lane.ps1).
+  const sessionRoot = 'TEMP/functional-lane-functional-1/album-haven-e2e-functional-fixtures-functional-1/worker-session';
   for (const upload of uploads.map(shardPath)) {
-    if (upload.includes('steps.shard.outputs.output_dir')) continue; // the output root, which the runner checks
+    if (upload.endsWith('/functional-output-functional-1')) continue; // the output root, which the runner checks
     assert.ok(upload.startsWith('TEMP/') && !sessionRoot.startsWith(upload) && !upload.startsWith(sessionRoot), upload);
   }
   // The runner refuses a session root inside (or holding) the output or blob roots.

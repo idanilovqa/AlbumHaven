@@ -9,7 +9,7 @@ const source = fs.readFileSync(modulePath, 'utf8');
 
 function tree(sidebar, visible = [], indexed = []) {
   const context = {
-    state: { view: { artists_sidebar: sidebar }, gallery: { sidebarArtistsOverride: null } },
+    state: { view: { artists_sidebar: sidebar }, gallery: { sidebarArtistsOverride: null }, ui: {} },
     getAlbumTrackPaths: (album) => new Set(album?.track_paths || []),
     findVisibleAlbumByTrackPaths: (paths) => visible.find((card) => card.track_paths.some((path) => paths.has(path))),
     getIndexedAlbum: (key) => indexed.find((album) => album.key === key) || null,
@@ -27,6 +27,11 @@ function tree(sidebar, visible = [], indexed = []) {
     window: (start, count) => Object.assign(context.state.view, { artists_sidebar_start: start, artist_count: count }),
     state: () => context.state.view,
     serverWindow: (view) => context.applyPendingArtistTreeEditsToView(view),
+    // A tree the page shows, read at an inventory revision (refreshArtistTreeAfterInventoryMutation).
+    load: (rows, revision) => {
+      context.state.view.artists_sidebar = rows.map(([artist, count]) => entry(artist, count));
+      context.state.ui.appliedArtistTreeInventoryMutationRevision = revision;
+    },
     read: () => JSON.parse(JSON.stringify(context.state.view.artists_sidebar.map(({ artist, count }) => [artist, count]))),
   };
 }
@@ -121,6 +126,27 @@ test('a finished save leaves the trees the server sends afterwards as they are',
 
   assert.deepEqual(view.read(), [['Alpha', 1], ['Mike', 1]]);
   assert.deepEqual(view.serverTree([entry('Alpha', 1), entry('Mike', 1)]), [['Alpha', 1], ['Mike', 1]]);
+});
+
+test('FTC-TAGS-052 a tree read after the save committed, before it was acknowledged, counts the save once', () => {
+  const view = tree([entry('Alpha', 2)]);
+  const id = view.apply({ key: 'a::x', album_artist: 'Alpha' }, [{ key: 'm::x', album_artist: 'Mike' }], false);
+  // The status poll saw the commit (revision 8) and read the tree before the save's answer arrived.
+  view.load(view.serverTree([entry('Alpha', 1), entry('Mike', 1)]), 8);
+
+  view.settle(id, { committedRevision: 8 });
+
+  assert.deepEqual(view.read(), [['Alpha', 1], ['Mike', 1]]);
+});
+
+test('a tree read before the save committed keeps the save at its acknowledgement', () => {
+  const view = tree([entry('Alpha', 2)]);
+  const id = view.apply({ key: 'a::x', album_artist: 'Alpha' }, [{ key: 'm::x', album_artist: 'Mike' }], false);
+  view.load(view.serverTree([entry('Alpha', 2)]), 7);
+
+  view.settle(id, { committedRevision: 8 });
+
+  assert.deepEqual(view.read(), [['Alpha', 1], ['Mike', 1]]);
 });
 
 const shadowland = (artistOf, albumArtist = 'Dark Moor', count = 10) => ({

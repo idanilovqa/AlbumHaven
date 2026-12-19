@@ -196,6 +196,7 @@ function validateFunctionalShardContract(contract, discoveredCases, matrixRows =
       errors.push(`functional shard ${shard.name} must declare prerequisites`);
     }
   }
+  errors.push(...validateFunctionalJobs(contract, shards));
 
   const owned = flattenOwnedCases(contract || {});
   for (const ownedCase of owned) {
@@ -361,7 +362,44 @@ const FUNCTIONAL_SUITES = Object.freeze({
 // other case, because cases with different environments never share an invocation.
 const APP_ENVIRONMENT_KEYS = Object.freeze(['ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE']);
 const WRITE_DETAIL_ENV = 'ALBUM_HAVEN_FUNCTIONAL_WRITE_DETAIL';
-const MAXIMUM_FUNCTIONAL_SHARDS = 20;
+const MAXIMUM_FUNCTIONAL_SHARDS = 40;
+
+// P9-CI-041: each CI job runs up to lanesPerJob shards side by side, and every shard runs in exactly one job.
+function validateFunctionalJobs(contract, shards) {
+  const errors = [];
+  const jobs = Array.isArray(contract?.jobs) ? contract.jobs : [];
+  const lanesPerJob = contract?.assignment?.lanesPerJob;
+  if (!Number.isInteger(lanesPerJob) || lanesPerJob < 1) errors.push('functional assignment must state lanesPerJob');
+  if (jobs.length < 1 || JSON.stringify(jobs.map((job) => job.name))
+    !== JSON.stringify(jobs.map((_, index) => `functional-job-${index + 1}`))) {
+    errors.push('functional jobs must be named functional-job-1 through functional-job-N in order');
+  }
+  const shardNames = new Set(shards.map((shard) => shard.name));
+  const laneJobs = new Map();
+  for (const job of jobs) {
+    const lanes = Array.isArray(job.lanes) ? job.lanes : [];
+    if (lanes.length < 1 || lanes.length > lanesPerJob) {
+      errors.push(`functional job ${job.name} must run 1 through ${lanesPerJob} lanes`);
+    }
+    for (const lane of lanes) {
+      if (!shardNames.has(lane)) errors.push(`functional job ${job.name} names unknown shard ${lane}`);
+      if (laneJobs.has(lane)) errors.push(`functional shard ${lane} runs in both ${laneJobs.get(lane)} and ${job.name}`);
+      laneJobs.set(lane, job.name);
+    }
+  }
+  for (const name of shardNames) {
+    if (!laneJobs.has(name)) errors.push(`functional shard ${name} must run in a functional job`);
+  }
+  return errors;
+}
+
+// The jobs that run any of the selected shards, each with only its selected lanes, in contract order.
+function functionalJobsForShards(contract, selectedShardNames) {
+  const selected = new Set(selectedShardNames);
+  return contract.jobs
+    .map((job) => ({ name: job.name, lanes: job.lanes.filter((lane) => selected.has(lane)) }))
+    .filter((job) => job.lanes.length > 0);
+}
 
 function appEnvironmentKey(ownedCase) {
   return JSON.stringify(Object.entries(ownedCase.appEnvironment || {}).sort());
@@ -1308,6 +1346,7 @@ module.exports = {
   executionWavesForShard,
   failedFunctionalCases,
   filterFunctionalShardCases,
+  functionalJobsForShards,
   selectFunctionalCases,
   parseListOutput,
   unownedMediaChanges,

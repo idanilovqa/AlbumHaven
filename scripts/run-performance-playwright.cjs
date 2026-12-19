@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const childProcess = require('node:child_process');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('./playwright-exit-codes.cjs');
+const { isKnownUnsafeBrowserPort } = require('./unsafe-browser-ports.cjs');
 const crypto = require('node:crypto');
 const {
   _private: terminalSummary,
@@ -97,13 +98,6 @@ const PLAYWRIGHT_LAST_RUN_DIR_BY_CONFIG = Object.freeze({
   'playwright.performance.config.cjs': 'performance',
   'playwright.scan-performance.config.cjs': 'scan-performance',
 });
-const KNOWN_UNSAFE_BROWSER_PORTS = new Set([
-  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95,
-  101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161,
-  179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563,
-  587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061,
-  6000, 6566, 6665, 6666, 6667, 6668, 6669, 6697, 10080,
-]);
 const PERFORMANCE_GROUPS = Object.freeze({
   all: [
     'idle-memory',
@@ -1093,10 +1087,6 @@ function resolveManagedRealAppAttemptPort(basePort, attemptNumber) {
     return normalizedBasePort;
   }
   return normalizedBasePort + (attemptNumber - 1);
-}
-
-function isKnownUnsafeBrowserPort(port) {
-  return Number.isInteger(port) && KNOWN_UNSAFE_BROWSER_PORTS.has(port);
 }
 
 function managedRealAppPortBlockHasUnsafeBrowserPort(basePort, blockSize = DEFAULT_REAL_APP_PORT_BLOCK_SIZE) {

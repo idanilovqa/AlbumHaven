@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.12.176 - 2026-12-19
+
+- Background worker, slice 2b: with `ALBUM_HAVEN_BACKGROUND_MODE=worker`, the folder file count backfill (migration 0362) and the Last.fm retry run in the worker instead of the web server. The backfill is a job on the worker's scan lane, so a sandbox on a database copy, which runs no scan lane, never walks the library; its progress is read from the job row by `/status` and the Delete dialog. A Last.fm Submit or reconnection becomes one job with one attempt: a failure is shown and never retried on its own. The page reads the account's latest Submit job through a new index (migration 0383, one index on `ops.background_jobs`, no rows changed). The status, Submit and reconnect routes now do their job reads and writes off the event loop. The default in-process mode is unchanged.
 ## 0.12.172 - 2026-12-19
 
 - After a tag edit that moves an album to another artist, the Artist Tree no longer counts that album twice for a moment. The tree kept adding the save's change to every tree the server sent until the save flow ended, including trees that already held the saved album. The change now stops once the server confirms the save, and a tree read after the save was stored no longer gets it again.

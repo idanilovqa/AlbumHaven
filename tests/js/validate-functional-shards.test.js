@@ -1789,7 +1789,9 @@ test('functional lanes after the first get a bounded base-backup server on local
     assert.match(jobScript, new RegExp(`Invoke-BoundedStep "lane-\\$lane-${step}"[^\\n]*(?:\\n[^\\n]*?)?\\) \\d+\\r?\\n`), step);
   }
   assert.ok(jobScript.indexOf('lane-$lane-basebackup') < jobScript.indexOf('$laneScript = '), 'servers start before any lane provisions');
-  // A runner's service is stopped until a provision starts it; the base backup starts it first, bounded.
+  // A runner's service is disabled and stopped until a provision enables and starts it; the base backup does that first, bounded.
+  assert.ok(jobScript.indexOf("Invoke-BoundedStep 'service-enable' 'sc.exe' @('config', $ServiceName, 'start=', 'auto')") > 0);
+  assert.ok(jobScript.indexOf("Invoke-BoundedStep 'service-enable'") < jobScript.indexOf("Invoke-BoundedStep 'service-start' 'sc.exe'"));
   assert.ok(jobScript.indexOf("Invoke-BoundedStep 'service-start' 'sc.exe'") < jobScript.indexOf("Invoke-BoundedStep 'service-ready'"));
   assert.ok(jobScript.indexOf("Invoke-BoundedStep 'service-ready'") < jobScript.indexOf('lane-$lane-basebackup'));
   assert.doesNotMatch(jobScript, /\|\s*Out-Null[^\n]*pg_ctl|pg_ctl[^\n]*\|/, 'pg_ctl never runs through a pipe');

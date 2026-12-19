@@ -52,8 +52,13 @@ $servers = @(for ($lane = 1; $lane -le $Lanes.Count; $lane++) {
 $processes = @()
 try {
     if ($Lanes.Count -gt 1) {
-        # A runner starts its service only when a provision first needs it; the base backups need it before that.
-        if ((Get-Service -Name $ServiceName -ErrorAction Stop).Status -ne 'Running') {
+        # A runner's service is disabled and stopped until a provision first needs it (bootstrap-windows-postgres.ps1
+        # enables and starts it the same way); the base backups need it before that.
+        $service = Get-Service -Name $ServiceName -ErrorAction Stop
+        if ($service.StartType -ne 'Automatic') {
+            Invoke-BoundedStep 'service-enable' 'sc.exe' @('config', $ServiceName, 'start=', 'auto') 60
+        }
+        if ($service.Status -ne 'Running') {
             Invoke-BoundedStep 'service-start' 'sc.exe' @('start', $ServiceName) 60
         }
         Invoke-BoundedStep 'service-ready' (Join-Path $Pgbin 'pg_isready.exe') @('-h', '127.0.0.1', '-p', '5432', '-t', '120') 150

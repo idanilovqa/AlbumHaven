@@ -1273,6 +1273,10 @@ async function confirmManualTagEdit() {
     }
     // Before anything is awaited: a page left during the refresh must not leave the save as pending.
     if (responseIsTerminal && saveFolds?.finish(data.folds)) renderView(renderOptions);
+    // The server holds the save: a tree it sends from now on counts it (FTC-TAGS-052).
+    if (responseIsTerminal && typeof settleArtistTreeEdit === 'function') {
+      settleArtistTreeEdit(artistTreeEdit, { committedRevision: Number(data.inventory_mutation_revision) });
+    }
     const savedOptimisticAlbums = unsavedTracks.length
       ? buildOptimisticUpdatedAlbumsFromEdits(album, savedUpdates)
       : null;

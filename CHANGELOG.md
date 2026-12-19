@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.171 - 2026-12-19
+
+- Background worker, slice 2b: with `ALBUM_HAVEN_BACKGROUND_MODE=worker`, the folder file count backfill (migration 0362) and the Last.fm retry run in the worker instead of the web server. The backfill is a job on the worker's scan lane, so a sandbox on a database copy, which runs no scan lane, never walks the library; its progress is read from the job row by `/status` and the Delete dialog. A Last.fm Submit or reconnection becomes one job with one attempt: a failure is shown and never retried on its own. The page reads the account's latest Submit job through a new index (migration 0383, one index on `ops.background_jobs`, no rows changed). The status, Submit and reconnect routes now do their job reads and writes off the event loop. The default in-process mode is unchanged.
+
 ## 0.12.169 - 2026-12-19
 
 - Tests only, no change to the app: the phone-layout E2E fixture app now serves on the Selector event loop, as deployments do, instead of Windows' default Proactor loop. On the Proactor loop a client that resets a connection mid-accept (WinError 64), as the fixture's own readiness probe can, stops the accept loop for good. The app then never answers again, and in PR #457's run every later phone test failed. A forced repro of 300 resets per trial left the Proactor server dead in 5 of 5 trials and the Selector server answering in 5 of 5. A new unit test fails if the fixture app goes back to the Proactor loop; no budget or assertion changed.

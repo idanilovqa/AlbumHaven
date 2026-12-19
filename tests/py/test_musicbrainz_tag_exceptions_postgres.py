@@ -205,6 +205,10 @@ def test_a_removed_change_on_an_untagged_disc_beside_a_tagged_one_stays_kept_end
         {"ALBUM_HAVEN_APP_DATABASE_URL": url}, connect=lambda _url: isolatedPostgres._connect(url))
     repository.refresh(observed_at=NOW)
     assert _shown(url, "rel-cedar-2") == ("Score One", None)
+    # The untagged track also takes its paired disc's number: a change of its own, from the first refresh.
+    disc_change = [(row["kind"], row["current_value"], row["proposed_value"], row["state"])
+                   for row in repository.album_rows(album_key="rel-cedar") if row["field"] == "disc_number"]
+    assert disc_change == [("disc_split", "", "2", "applied")]
 
     with isolatedPostgres._connect(url) as connection:
         assert record_removed_correction(

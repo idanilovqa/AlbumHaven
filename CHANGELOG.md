@@ -4,6 +4,10 @@
 
 - CI only, no change to the app: functional E2E (P9-CI-041, owner-approved) now runs as 40 shards, two side by side on each of 20 Windows runners instead of 9 shards on 9 runners. Each pair puts a long shard with a short one, so every runner's longer lane takes about 12 minutes. Each lane has its own process, temp root, fixture copies, ports and PostgreSQL server: lane 1 uses the runner's service, and lane 2 uses a base backup of it, taken before either lane provisions, that listens on localhost. Every setup step is bounded and nothing is retried. A lane whose setup fails fails its job, and every lane's log is printed in the job log. Blob and debug artifacts are still named by shard. The Cloud Verification Gate also checks that the run's functional matrix contained all 20 jobs. No case, budget, timeout or assertion changed. AGENTS.md now gives the account's GitHub Pro limit of 40 concurrent hosted jobs.
 
+## 0.12.172 - 2026-12-19
+
+- After a tag edit that moves an album to another artist, the Artist Tree no longer counts that album twice for a moment. The tree kept adding the save's change to every tree the server sent until the save flow ended, including trees that already held the saved album. The change now stops once the server confirms the save, and a tree read after the save was stored no longer gets it again.
+
 ## 0.12.169 - 2026-12-19
 
 - Tests only, no change to the app: the phone-layout E2E fixture app now serves on the Selector event loop, as deployments do, instead of Windows' default Proactor loop. On the Proactor loop a client that resets a connection mid-accept (WinError 64), as the fixture's own readiness probe can, stops the accept loop for good. The app then never answers again, and in PR #457's run every later phone test failed. A forced repro of 300 resets per trial left the Proactor server dead in 5 of 5 trials and the Selector server answering in 5 of 5. A new unit test fails if the fixture app goes back to the Proactor loop; no budget or assertion changed.

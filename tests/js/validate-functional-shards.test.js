@@ -19,15 +19,16 @@ const { FUNCTIONAL_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
 
 const {
   contractCases,
-  packFunctionalShards,
+  packIncrementally,
+  rebalanceShards,
   summarize,
 } = require('../../scripts/ci/pack-functional-shards.cjs');
 
 const EXPECTED_SUITE_COUNTS = new Map([
   ['gallery-search-visual', 162],
-  ['cover-providers', 72],
+  ['cover-providers', 73],
   ['metadata-mutations', 64],
-  ['playback-utilities', 121],
+  ['playback-utilities', 122],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.config.js',
@@ -175,35 +176,42 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract is the measured packer assignment of all 419 cases', () => {
+function packingInputs() {
   const contract = readJson(shardContractPath);
-  const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
-  const weights = readJson(path.join(repoRoot, 'tests', 'ci', 'functional-shard-weights.json'));
+  return {
+    contract,
+    matrix: readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json')),
+    weights: readJson(path.join(repoRoot, 'tests', 'ci', 'functional-shard-weights.json')),
+  };
+}
+
+function shardOfEachCase(shards) {
+  return new Map(shards.flatMap((shard) => shard.invocations.flatMap((invocation) => (
+    invocation.cases.map((ownedCase) => [`${invocation.config}|${ownedCase.test}|${ownedCase.case}`, shard.name])
+  ))));
+}
+
+test('functional shard contract is the stable packer assignment of all 421 cases', () => {
+  const { contract, matrix, weights } = packingInputs();
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
   assert.equal(contract.assignment.item, 'P9-CI-034');
   assert.equal(contract.shards.length, contract.assignment.shardCount);
   // Regenerate with: node scripts/ci/pack-functional-shards.cjs pack
-  assert.deepEqual(contract.shards, packFunctionalShards({
+  assert.equal(packIncrementally({
+    baseShards: contract.shards,
     cases: contractCases(contract),
     matrixRows: matrix,
     weights,
-    shardCount: contract.assignment.shardCount,
     suitePrerequisites: contract.suitePrerequisites,
-  }), 'the checked-in assignment must be the packer output for the checked-in weights');
+  }), contract.shards, 'packing the checked-in assignment again must leave it exactly as it is');
 
-  const summary = summarize(contract, matrix, weights);
-  assert.deepEqual(
-    summary.shards.map((shard) => shard.minutes),
-    [...summary.shards.map((shard) => shard.minutes)].sort((left, right) => right - left),
-    'the longest shard is listed first so it takes a runner slot first',
-  );
   for (const shard of contract.shards) {
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 419);
+  assert.equal(cases.length, 421);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -226,6 +234,58 @@ test('functional shard contract is the measured packer assignment of all 419 cas
   assert.equal(autoplayInvocation.workers, 1);
   assert.equal(autoplayInvocation.cases.length, 1);
   assert.equal(autoplayInvocation.cases[0].suite, 'playback-utilities');
+});
+
+test('removing or adding one functional case moves no other case and keeps every shard name', () => {
+  const { contract, matrix, weights } = packingInputs();
+  const cases = contractCases(contract);
+  const before = shardOfEachCase(contract.shards);
+  const pack = (baseShards, packedCases) => packIncrementally({
+    baseShards, cases: packedCases, matrixRows: matrix, weights, suitePrerequisites: contract.suitePrerequisites,
+  });
+  // One case of every suite, config and setup kind (shared read-only, owned or global mutation,
+  // isolated app process), so each kind of placement unit is removed and added once.
+  const rowOf = (ownedCase) => matrix.find((row) => row.case === ownedCase.case && row.test === ownedCase.test);
+  const samples = [...new Map(cases.map((ownedCase) => {
+    const row = rowOf(ownedCase);
+    return [[ownedCase.suite, ownedCase.config, row.stateMode, row.appProcessScope || ''].join('|'), ownedCase];
+  })).values()];
+  assert.ok(['read-only', 'owned-mutation', 'global-mutation'].every((mode) => (
+    samples.some((ownedCase) => rowOf(ownedCase).stateMode === mode)
+  )));
+  for (const target of samples) {
+    const targetKey = `${target.config}|${target.test}|${target.case}`;
+    const without = pack(contract.shards, cases.filter((ownedCase) => ownedCase !== target));
+    const afterRemoval = shardOfEachCase(without);
+    assert.equal(afterRemoval.has(targetKey), false);
+    const readded = pack(without, cases);
+    const afterAddition = shardOfEachCase(readded);
+    assert.ok(afterAddition.has(targetKey), `${target.case} is placed again`);
+    for (const shards of [without, readded]) {
+      assert.deepEqual(shards.map((shard) => shard.name), contract.shards.map((shard) => shard.name));
+    }
+    for (const [key, shard] of before) {
+      if (key === targetKey) continue;
+      assert.equal(afterRemoval.get(key), shard, `removing ${target.case} moved ${key}`);
+      assert.equal(afterAddition.get(key), shard, `adding ${target.case} moved ${key}`);
+    }
+  }
+});
+
+test('a requested rebalance moves only the cases it reports and lowers the critical path', () => {
+  const { contract, matrix, weights } = packingInputs();
+  const before = summarize(contract, matrix, weights).criticalPathMinutes;
+  const { shards, moved } = rebalanceShards({
+    shards: contract.shards, matrixRows: matrix, weights, maxMoves: 2, suitePrerequisites: contract.suitePrerequisites,
+  });
+  if (!moved.length) {
+    assert.equal(shards, contract.shards);
+    return;
+  }
+  assert.ok(summarize({ ...contract, shards }, matrix, weights).criticalPathMinutes < before);
+  const after = shardOfEachCase(shards);
+  const changed = [...shardOfEachCase(contract.shards)].filter(([key, shard]) => after.get(key) !== shard);
+  assert.deepEqual(changed.map(([key]) => key.split('|').pop()).sort(), [...moved].sort());
 });
 
 validatorTest('every functional case is owned exactly once and every invocation group stays on one shard', () => {
@@ -1099,6 +1159,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
     waveInvocations(3).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(),
     [
       'FTC-PLAYER-037 an OGG Vorbis, an Opus and an AAC track each play and seek to the middle in the browser as their own audio',
+      'FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place',
       'FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms missing-album removal',
       'FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search, the Artist Tree and Problematic Files until it is added back',
       'FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal',

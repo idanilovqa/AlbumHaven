@@ -394,16 +394,23 @@ def _published_library(app, root: Path, album_count: int) -> None:
     "py:services/state.py#refresh_library_for_state",
     "py:services/state.py#_refresh_library_worker",
     "py:services/scan_state.py#refresh_library_state",
+    "py:services/library_scan_job.py#run_scan_job",
 ])
 def test_refresh_worker_contract_converges_without_rescanning_a_fresh_library_at_production_size(
     library_app, tmp_path, monkeypatch, interaction_id,
 ):
-    from music_app.services import state as state_service
+    from music_app.services import library_scan_job, state as state_service
 
     def run(album_count: int) -> OperationCounts:
         _published_library(library_app, tmp_path / f"library-{album_count}", album_count)
         state, config, logger = library_app.state.library_state, library_app.state.config, library_app.state.logger
-        if interaction_id.endswith("#_refresh_library_worker"):
+        if interaction_id.endswith("#run_scan_job"):
+            # The worker's job on the published state; the job's own load of it reads Postgres only (outside this
+            # contract's filesystem and media counts), and its announcements go to a connection that records nothing.
+            monkeypatch.setattr(library_scan_job, "_hydrated_library_state", lambda _config, _logger: state)
+            monkeypatch.setattr(library_scan_job, "_connection", lambda _config: _AnnouncementSink())
+            refresh = lambda: library_scan_job.run_scan_job(_ScanJobContext(config, logger))  # noqa: E731
+        elif interaction_id.endswith("#_refresh_library_worker"):
             refresh = lambda: state_service._refresh_library_worker(state, config, logger, False)  # noqa: E731
         else:
             refresh = lambda: state_service.refresh_library_for_state(state, config, logger, force=False)  # noqa: E731
@@ -413,6 +420,37 @@ def test_refresh_worker_contract_converges_without_rescanning_a_fresh_library_at
         return counts
 
     measure_scale_pair(run=run, **_registered(interaction_id))
+
+
+class _AnnouncementSink:
+    """The worker's connection for a scan job's announcements and job-state reads: the job stays running."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def execute(self, _sql, _params=None):
+        return type("Result", (), {"fetchone": lambda _self: {"state": "running"}})()
+
+    def commit(self):
+        pass
+
+
+class _ScanJobContext:
+    """A claimed `library.scan` job as the scan lane hands it to its handler."""
+
+    def __init__(self, config, logger):
+        self.config, self.logger, self.payload = config, logger, {"force": False, "scan_mode": "background"}
+        self.job = type("Job", (), {"id": 1})()
+        self.lease_lost = False
+
+    def stop_requested(self):
+        return False
+
+    def progress(self, **_fields):
+        pass
 
 
 class _CountingAlbums(list):
@@ -1078,6 +1116,11 @@ def _stand_in_ordered_cover_preflight(monkeypatch, routes, selected: dict[str, o
         def demote_single_ordered_cover_selection(self, *, track_paths):
             assert set(track_paths) == set(selected["track_paths"])
             return False
+
+        def prepare_single_cover_save(self, *, track_paths):
+            # Local select and save remote check and demote in this one read.
+            assert set(track_paths) == set(selected["track_paths"])
+            checked.append(set(track_paths))
 
     monkeypatch.setattr(routes, "select_scan_cache_adapter", lambda _config: PreflightAdapter())
     return checked

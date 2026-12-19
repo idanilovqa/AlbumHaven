@@ -20,6 +20,8 @@ except ImportError:
 from music_app.services.utils import safe_int, clamp_rating_10, repair_display_text, title_case_tag_value
 from music_app.services.file_write_access import clear_read_only_flag
 from music_app.services.storage_devices import file_identity
+from music_app.services.artist_credits import track_artist_credit_members
+from music_app.services.music_identity_matching import same_artist_credit_spelling
 
 
 def preload_tag_formats() -> None:
@@ -419,7 +421,14 @@ def derive_readable_artist_credits(entry: dict[str, object]) -> dict[str, object
     track_artist = " & ".join(credits) if credits else None
     album_artist = repair_artist_text(raw_album_artist) or track_artist or "Unknown Artist"
     track_artist = track_artist or album_artist
-    derived = {"album_artist": album_artist, "artist": track_artist, "artists": credits or [track_artist]}
+    # Each tag value is split by the rule a tag edit applies to the edited text, with the same owner
+    # (the entry's album_artist), so a scan and an edit credit one file alike (owner, 2026-12-15).
+    members: list[str] = []
+    for credit in credits:
+        for member in track_artist_credit_members(credit, album_artist):
+            if not any(same_artist_credit_spelling(member, existing) for existing in members):
+                members.append(member)
+    derived = {"album_artist": album_artist, "artist": track_artist, "artists": members or [track_artist]}
     # What the tags say versus what the app shows, kept so the correction can
     # be listed in Problematic Files and, when the library asks, written back.
     # A placeholder is absence, never a correction to write into tags.

@@ -998,3 +998,16 @@ keys are a hash of the root and source, never its path. The migration changes
 no rows: sheets stored before it are listed by the index backfill (builder
 version 10, with its progress). Rollback: drop the trigger, the three
 functions and the table; builder version 9 lists none of these entries.
+
+## 0382: a transaction's first change writes its pending row
+
+`library.note_change` (0189) now inserts the transaction's
+`library.change_event_pending` row only on its first change. A later change in
+the same transaction skipped nothing it needed: the row already exists, and the
+transaction-local hints it adds to are read at commit as before. Before, every
+write statement repeated the insert, and its conflict check read the existing
+row back, one table row per write (owner option 2, 2026-12-15: cut the reads
+before setting row limits). The hints and the row roll back together with a
+savepoint, so a change undone there still leaves the next change its row. The
+migration changes no rows. Rollback: re-run 0189's `create or replace function
+library.note_change`.

@@ -68,6 +68,7 @@ function page(account, { version = 'v1', body = 'Library', cacheControl = 'priva
 // [mode] 'app' is the Android app (the copy answers at once); 'web' a browser (the server first).
 function setup({
   respond = () => page('acct-a'), maxCoverBytes, mode, caches = fakeCaches(), noAnswerMs, dataLimits, checkMs, keptWaitMs, keptCheckMs,
+  clients,
 } = {}) {
   const calls = [];
   const pending = [];
@@ -80,6 +81,7 @@ function setup({
   };
   const worker = createAppCopyWorker({
     caches, fetch, origin: ORIGIN, now: () => clock, maxCoverBytes, mode, noAnswerMs, dataLimits, checkMs, keptWaitMs, keptCheckMs,
+    clients,
   });
   // Work the worker keeps doing after it answered (event.waitUntil).
   const event = { waitUntil: promise => pending.push(promise) };
@@ -2713,4 +2715,103 @@ test('IAR-W26: behind a silent server, kept data opens from the device after the
   const after = await handle(resource(url));
   assert.equal(after.headers.get('X-Album-Haven-Server'), 'unavailable');
   assert.ok(Date.now() - started < 700);
+});
+
+// ---- A deploy since the copy was kept (owner, 2026-12-14) ----
+
+// The app's server at [build]: the app page, and gallery data marked with the build it runs.
+function buildServer() {
+  const server = { build: 'v1' };
+  server.respond = (request) => {
+    const url = new URL(request.url);
+    if (url.pathname === '/view-data') {
+      const answer = dataAnswer(galleryPage(['Broadcast']));
+      answer.headers.set(VERSION_HEADER, server.build);
+      return answer;
+    }
+    return page('acct-a', { version: server.build, body: `Library ${server.build}` });
+  };
+  return server;
+}
+
+// Window clients the worker may load again, by id; [navigated] lists each reload.
+function fakeClients() {
+  const navigated = [];
+  return {
+    navigated,
+    async get(id) {
+      return { id, url: `${ORIGIN}/`, navigate: async (url) => { navigated.push([id, url]); } };
+    },
+  };
+}
+
+// The app opening [pathAndQuery] in a new tab with client id [id].
+async function openInApp(harness, pathAndQuery, id) {
+  const request = navigation(pathAndQuery);
+  const response = await harness.worker.handle(harness.worker.route(request), request, { ...harness.event, resultingClientId: id });
+  await harness.settled();
+  return response;
+}
+
+test('the app opens a page kept before a deploy once, then loads the new build from the server and keeps it', async () => {
+  const server = buildServer();
+  const clients = fakeClients();
+  const harness = setup({ respond: server.respond, clients });
+  await openInApp(harness, '/', 'tab-1');
+  server.build = 'v2';
+
+  const opened = await openInApp(harness, '/', 'tab-2');
+  assert.match(await opened.text(), /content="cache"[\s\S]*Library v1/, 'still opens at once from the kept page');
+  await harness.handle(resource(ROOT));
+
+  assert.deepEqual(clients.navigated, [['tab-2', `${ORIGIN}/`]], 'the tab opened from the old build loads once more');
+  const reloaded = await openInApp(harness, '/', 'tab-3');
+  assert.match(await reloaded.text(), /content="network"[\s\S]*Library v2/, 'from the server, not the old copy');
+  const next = await openInApp(harness, '/', 'tab-4');
+  assert.match(await next.text(), /content="cache"[\s\S]*Library v2/, 'the new build is kept for the next start');
+  await harness.handle(resource(ROOT));
+  assert.equal(clients.navigated.length, 1, 'a page of the running build is never loaded again');
+});
+
+test('kept pages of an earlier build go even when the open tab came from the server', async () => {
+  const server = buildServer();
+  const clients = fakeClients();
+  const harness = setup({ respond: server.respond, clients });
+  await openInApp(harness, '/', 'tab-1');
+  await harness.worker.message({ type: 'save', url: `${ORIGIN}/albums` });
+  server.build = 'v2';
+  await openInApp(harness, '/?artist=Broadcast', 'tab-2');
+
+  await harness.handle(resource(ROOT));
+
+  assert.deepEqual(clients.navigated, [], 'no tab was opened from a kept page');
+  assert.match(await (await openInApp(harness, '/', 'tab-3')).text(), /content="network"[\s\S]*Library v2/);
+  assert.match(await (await openInApp(harness, '/albums', 'tab-4')).text(), /content="network"[\s\S]*Library v2/);
+});
+
+test('with the same build on the server, the kept page stays and nothing loads again', async () => {
+  const server = buildServer();
+  const clients = fakeClients();
+  const harness = setup({ respond: server.respond, clients });
+  await openInApp(harness, '/', 'tab-1');
+  await openInApp(harness, '/', 'tab-2');
+
+  await harness.handle(resource(ROOT));
+
+  assert.deepEqual(clients.navigated, []);
+  assert.match(await (await openInApp(harness, '/', 'tab-3')).text(), /content="cache"/);
+});
+
+test('in a browser, a data answer of another build changes nothing: its page always comes from the server', async () => {
+  const server = buildServer();
+  const clients = fakeClients();
+  const harness = setup({ respond: server.respond, clients, mode: 'web' });
+  await harness.handle(navigation('/'));
+  server.build = 'v2';
+
+  await harness.handle(resource(ROOT));
+
+  assert.deepEqual(clients.navigated, []);
+  const meta = await (await harness.caches.stores.get(`${CACHE_PREFIX}acct-a`).match(`${ORIGIN}/__app-copy__/meta`)).json();
+  assert.equal(meta.pages['/'].version, 'v1');
 });

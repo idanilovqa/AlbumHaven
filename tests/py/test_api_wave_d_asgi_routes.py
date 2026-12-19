@@ -252,6 +252,7 @@ def no_ordered_cover_selection(monkeypatch):
             assert_legacy_cover_mutation_allowed=allowed,
             # Nothing to give way: these albums hold no ordered selection.
             demote_single_ordered_cover_selection=lambda *, track_paths: False,
+            prepare_single_cover_save=lambda *, track_paths: preflights.append({"prepare": track_paths}),
         ),
     )
     return preflights
@@ -1060,6 +1061,38 @@ def test_asgi_cover_lookup_task_list_mark_clear_and_cancel(app):
     assert canceled["id"] == cancel_id
     assert canceled["status"] == "canceled"
     assert canceled["cancel_requested"] is True
+
+
+def test_asgi_cancel_of_a_finished_cover_search_answers_finished_and_leaves_it_as_it_ended(app):
+    # FTC-COVERS-012 (hosted, 2026-12-16): a Cancel that reached a search after it ended answered ok and put
+    # "Canceling..." on the finished task; the drawer then showed "No covers found" where Canceled was expected.
+    from music_app.services import cover_lookup_tasks
+
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    reset_cover_lookup_runtime_state()
+    task_id, _ = cover_lookup_tasks.create_cover_lookup_task(_album_payload(track_path), {str(track_path)})
+    cover_lookup_tasks.update_cover_lookup_task(
+        task_id, status="completed", progress=100, progress_label="Completed",
+        message="No better results found on the Internet.", result_kind="no-results",
+    )
+    before = deepcopy(cover_lookup_tasks.cover_lookup_result(task_id))
+
+    status, _headers, body = _run_asgi_request(
+        _make_wave_d_app(app), "POST", f"/utilities/cover-lookup/task/{task_id}/cancel",
+    )
+
+    assert status == 409
+    answer = _decode_json(body)
+    assert answer["ok"] is False
+    assert answer["code"] == "cover_lookup_task_finished"
+    assert answer["error"] == "This search had already finished."
+    assert answer["task"]["id"] == task_id
+    assert answer["task"]["status"] == "completed"
+    assert answer["task"]["progress_label"] == "Completed"
+    assert answer["task"]["cancel_requested"] is False
+    assert cover_lookup_tasks.cover_lookup_result(task_id) == before
 
 
 def test_asgi_cover_lookup_notification_routes_use_asgi_config_without_flask_bridge(app):
@@ -7888,10 +7921,16 @@ def _reject_ordered_selection(monkeypatch, no_ordered_cover_selection):
         no_ordered_cover_selection.append({"demote": kwargs["track_paths"]})
         return False
 
+    def refuses_stack(**kwargs):
+        # The single-cover save's guard and demotion in one read: a stack is refused, never demoted.
+        no_ordered_cover_selection.append({"prepare": kwargs["track_paths"]})
+        raise OrderedCoverSelectionConflict("Reload this album and use the full cover selection to change its artwork.")
+
     monkeypatch.setattr(
         asgi_routes, "select_scan_cache_adapter",
         lambda _config: SimpleNamespace(
             assert_legacy_cover_mutation_allowed=ordered, demote_single_ordered_cover_selection=keeps_stack,
+            prepare_single_cover_save=refuses_stack,
         ),
     )
 
@@ -7959,14 +7998,12 @@ def test_asgi_single_cover_saves_refuse_an_album_with_an_ordered_selection(
 
     assert status == 409, body
     assert _decode_json(body)["code"] == "ordered_cover_selection_conflict"
-    # Each single-cover save first lets a saved selection of at most one cover give way (owner, 2026-12-05).
-    demoted = {"demote": {str(track_path)}}
+    # Each single-cover save first lets a saved selection of at most one cover give way (owner, 2026-12-05);
+    # local select and save remote check and demote in one read of the album.
     if pasted:
-        assert refusals == [{str(track_path)}] and no_ordered_cover_selection == [demoted]
+        assert refusals == [{str(track_path)}] and no_ordered_cover_selection == [{"demote": {str(track_path)}}]
     else:
-        assert no_ordered_cover_selection == [
-            demoted, {"track_paths": {str(track_path)}, "deleting_source_path": None},
-        ]
+        assert no_ordered_cover_selection == [{"prepare": {str(track_path)}}]
     assert not (track_path.parent / "cover.jpg").exists()
 
 

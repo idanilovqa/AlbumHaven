@@ -19,6 +19,7 @@ import {
   readRuntimeView,
   requirePostgresRuntimeEnv,
   waitForPostgresBrowseWarmRoot,
+  waitForStartupWarmupComplete,
 } from '../helpers/realAppBenchmarkHelpers.js';
 import { readStartupDiagnostics } from '../helpers/appOpenAllArtistsHelpers.js';
 import { markRelationProjectionStale } from '../helpers/postgresProjectionFixture.js';
@@ -208,6 +209,13 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
 
     await stepLogger.step('Warm the real app root through the visible sidebar and gallery path', async () => {
       await galleryActions.goto('/');
+      // The app this test shares may still be rebuilding the projection the previous test staled, when that test
+      // stopped before its own wait. The root is then loaded again once the rebuild is done, so the refresh that
+      // follows a rebuild can't land in the selection measured below.
+      if ((await galleryActions.galleryPage.readStatusPayload())?.startup_warmup_complete !== true) {
+        await waitForStartupWarmupComplete(galleryActions.galleryPage);
+        await galleryActions.goto('/');
+      }
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
     });
 

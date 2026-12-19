@@ -944,7 +944,7 @@ def test_watcher_cover_refresh_waits_out_a_long_scan_and_runs_when_it_ends(
         refreshed.append(set(kwargs["get_state"]()["file_cache"]))
         return {"changed": False, "failed": 0}
 
-    def finish_scan(state, _config, _logger, *, force):
+    def finish_scan(state, _config, _logger, *, force, request_relation_catch_up=None):
         state["scan_in_progress"] = False
         state["scan_generation"] = 5
 
@@ -2251,7 +2251,7 @@ def test_start_background_refresh_for_state_submits_explicit_worker_dependencies
 def test_refresh_library_worker_uses_explicit_dependencies_without_flask_context(config, logger, library_state, monkeypatch):
     calls = []
 
-    def fake_refresh_library_for_state(library_state, config, logger, *, force=False):
+    def fake_refresh_library_for_state(library_state, config, logger, *, force=False, request_relation_catch_up=None):
         calls.append(
             {
                 "library_state": library_state,

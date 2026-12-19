@@ -39,6 +39,7 @@ from music_app.services.exception_overrides import load_exception_overrides
 from music_app.services.library_album_index import publish_library_albums
 from music_app.services.library_hydration import hydrate_library_state_from_disk
 from music_app.services.library_indexing import ScanCancelled, scan_library_file_cache
+from music_app.services.library_scan_job import ROOT_CHANGE_SCAN_MODE, SCAN_RUNS_IN_WORKER_KEY, scan_starting_fields
 from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 from music_app.services import ignored_repair_intents, problematic_index
 from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
@@ -937,7 +938,11 @@ def _call_hydrate_library_state_from_disk(
     )
 
 def init_state(app) -> None:
-    app.library_state = {
+    app.library_state = empty_library_state()
+
+
+def empty_library_state() -> dict[str, object]:
+    return {
         "albums": [],
         "file_cache": {},
         "last_scan": 0.0,
@@ -1933,7 +1938,9 @@ def refresh_library_for_state(
     logger: object,
     *,
     force: bool = False,
+    request_relation_catch_up: Callable[[], object] | None = None,
 ) -> None:
+    """``request_relation_catch_up`` replaces the in-process hand-off (the worker announces it to web)."""
     def refresh_relation_views(
         *,
         final_scan_publication: bool = False,
@@ -2037,7 +2044,7 @@ def refresh_library_for_state(
             recover_library_watch_health=config.get(
                 "_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK"
             ),
-            request_relation_catch_up=(
+            request_relation_catch_up=request_relation_catch_up or (
                 (lambda: request_relation_catch_up_for_state(library_state, config, logger))
                 if str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip() else None
             ),
@@ -2092,6 +2099,11 @@ def start_background_refresh_for_state(
 ) -> bool:
     if config.get("SHARED_LIBRARY_BROWSE_ONLY") is True:
         raise RuntimeError("Shared browsing cannot start a library scan")
+    worker_scan = library_state.get(SCAN_RUNS_IN_WORKER_KEY)
+    if worker_scan is not None and not library_state.get("scan_in_progress") and not worker_scan.scan_worker_running():
+        # Worker mode with no worker running scans here (a sandbox on a database copy): nothing would run it.
+        logger.warning("Library scan not started: no background worker runs the scan lane here.")
+        return False
     with _CACHE_LOCK:
         if library_state.get("scan_in_progress"):
             return False
@@ -2101,14 +2113,19 @@ def start_background_refresh_for_state(
             library_state.pop(QUEUED_ROOT_CHANGE_KEY, None)
         if accepted_state_updates:
             library_state.update(accepted_state_updates)
-        library_state["scan_in_progress"] = True
-        library_state["scan_phase"] = "discovering"
-        library_state["scan_mode"] = str(scan_mode or "background")
-        library_state["scan_outcome"] = "running"
-        library_state["last_error"] = None
+        library_state.update(scan_starting_fields(scan_mode))
         if not library_state.get("scan_started_at"):
             library_state["scan_started_at"] = time.time()
-    _SCAN_EXECUTOR.submit(_refresh_library_worker, library_state, config, logger, force)
+    if worker_scan is None:
+        _SCAN_EXECUTOR.submit(_refresh_library_worker, library_state, config, logger, force)
+        return True
+    try:
+        worker_scan.enqueue(force=force, scan_mode=scan_mode)  # the worker's announcements take over the fields
+    except Exception:
+        with _CACHE_LOCK:
+            library_state.update({"scan_in_progress": False, "scan_phase": "idle", "scan_mode": "idle",
+                                  "scan_outcome": "failed", "last_error": "The scan could not be queued."})
+        raise
     return True
 
 
@@ -2124,8 +2141,12 @@ def run_authoritative_cover_commit_for_state(
     threads hold the runtime lock across unbounded work (snapshot hydration,
     relation builds). Waiting is therefore bounded: on timeout nothing has
     committed and the caller's transaction rolls back.
+
+    A scan in the worker is not superseded: its publication adopts covers chosen while it ran.
     """
     with _runtime_state_lock(COVER_COMMIT_RUNTIME_LOCK_WAIT_SECONDS):
+        if library_state.get(SCAN_RUNS_IN_WORKER_KEY) is not None:
+            return commit_action()
         interrupted_scan = bool(library_state.get("scan_in_progress"))
         interrupted_mode = str(library_state.get("scan_mode") or "background")
         result = commit_action()
@@ -2159,6 +2180,10 @@ def take_cover_selection_interrupted_scan_mode_for_state(
 
 
 def cancel_background_refresh_for_state(library_state: dict[str, object]) -> bool:
+    worker_scan = library_state.get(SCAN_RUNS_IN_WORKER_KEY)
+    if worker_scan is not None and library_state.get("scan_in_progress"):
+        # The worker stops its scan within a second; its announcement then reports the scan cancelled.
+        worker_scan.cancel()
     with _CACHE_LOCK:
         if not library_state.get("scan_in_progress"):
             return False
@@ -2199,8 +2224,13 @@ def queue_root_change_scan_for_state(
     with _CACHE_LOCK:
         if not library_state.get("scan_in_progress"):
             return False
-        library_state[QUEUED_ROOT_CHANGE_KEY] = root_identity
-        return True
+        worker_scan = library_state.get(SCAN_RUNS_IN_WORKER_KEY)
+        if worker_scan is None:
+            library_state[QUEUED_ROOT_CHANGE_KEY] = root_identity
+            return True
+    # Worker mode: the forced scan waits in the queue behind the running one.
+    worker_scan.enqueue(force=True, scan_mode=ROOT_CHANGE_SCAN_MODE)
+    return True
 
 
 def _start_queued_root_change_scan(library_state: dict[str, object], config: dict[str, object], logger) -> None:
@@ -2213,7 +2243,7 @@ def _start_queued_root_change_scan(library_state: dict[str, object], config: dic
             return
     try:
         start_background_refresh_for_state(
-            library_state, config, logger, force=True, scan_mode="library_settings_update",
+            library_state, config, logger, force=True, scan_mode=ROOT_CHANGE_SCAN_MODE,
         )
     except Exception:
         # Shutdown closed the executor; the persisted flag starts this scan at the next start.
@@ -2225,9 +2255,12 @@ def _refresh_library_worker(
     config: dict[str, object],
     logger,
     force: bool,
+    request_relation_catch_up: Callable[[], object] | None = None,
 ):
     try:
-        refresh_library_for_state(library_state, config, logger, force=force)
+        refresh_library_for_state(
+            library_state, config, logger, force=force, request_relation_catch_up=request_relation_catch_up,
+        )
     finally:
         # Completed, failed or cancelled: the scan's cover lookup finishes what it has, and roots saved
         # during that scan still get theirs.

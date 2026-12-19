@@ -30,7 +30,9 @@ export class TrackModal extends BasePage {
     this.mobileBackButton = page.locator('#mobile-back-button');
     this.title = page.locator(this.titleSelector);
     this.subtitle = page.locator(this.subtitleSelector);
-    this.splitChooser = this.dialog.getByRole('group', { name: 'Current releases' });
+    // An open album regrouped into several albums asks which one to open; nothing else shows this dialog.
+    this.splitChooser = page.getByRole('dialog', { name: 'Album regrouped' });
+    this.splitChooserChoices = this.splitChooser.locator('[data-album-release-choice]');
     this.changedAlbumNotice = page.locator('#toast-layer .toast', {
       hasText: 'This album changed—choose it again in the gallery.',
     });

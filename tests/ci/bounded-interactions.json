@@ -3499,10 +3499,10 @@
       "proof": "static"
     },
     {
-      "id": "js:runtime/cover-lookup-modal-and-drawer.js#presentCoverLookupSplitChoice",
-      "action": "click listeners installed by presentCoverLookupSplitChoice",
+      "id": "js:runtime/cover-lookup-modal-and-drawer.js#chooseCurrentAlbumRelease",
+      "action": "A click on a current release in the shared chooser marks it chosen and enables the submit button",
       "entrypoints": [
-        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#presentCoverLookupSplitChoice:event:click"
+        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#chooseCurrentAlbumRelease:event:click"
       ],
       "owners": [
         "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"

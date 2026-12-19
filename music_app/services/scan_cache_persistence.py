@@ -44,6 +44,7 @@ from music_app.services.cache import (
     serialize_file_entry,
     serialize_relation_views,
 )
+from music_app.services.album_separation_postgres import record_edit_tags_keep_together
 from music_app.services.empty_local_album_retirement import HOLDS_ALBUM_IDENTITY_SQL, retire_vacated_local_albums
 from music_app.services.library import (
     _is_various_artist,
@@ -170,6 +171,19 @@ def edit_save_lock_wait(seconds: float | None):
         yield
     finally:
         _edit_save_lock_wait.reset(token)
+
+
+_edit_save_actor: ContextVar[int | None] = ContextVar("album_haven_edit_save_actor", default=None)
+
+
+@contextmanager
+def edit_save_actor(account_id: int | None):
+    """The account whose Edit Tags save this thread persists: its keep-together decisions name it."""
+    token = _edit_save_actor.set(account_id)
+    try:
+        yield
+    finally:
+        _edit_save_actor.reset(token)
 
 
 def _take_inventory_lock_for_a_save(connection: Any) -> None:
@@ -3204,6 +3218,11 @@ class PostgresScanCacheAdapter:
                 destination_album_key = str(canonical["canonical_album_key"])
                 if rebind is not None:  # a multi-group save rebinds after its last group
                     rebind.update(destination_album_id=destination_album_id, destination_album_key=destination_album_key)
+            with persistence_stage("album_keep_together"):
+                # Tracks the user put on another album: folders now on one album stay one album.
+                record_edit_tags_keep_together(
+                    connection, source_album_id=source_album_id, destination_album_id=destination_album_id,
+                    account_id=_edit_save_actor.get())
             with persistence_stage("album_credit_refresh"):
                 # Moved tracks change who the albums they leave and join credit: an artist whose
                 # last track left is no longer credited, and neither album inherits the other's.
@@ -7283,6 +7302,9 @@ def _hydrated_file_entry(row_payload: dict[str, object]) -> tuple[str, dict[str,
     )
     _hydrate_ordered_album_cover(hydrated_entry, row_payload)
     hydrated_entry["album_id"] = row_payload.get("album_id")
+    # A track on a separated part's own album (0429) keeps that album when albums are built from the cache.
+    if "::part::" in (album_key := str(row_payload.get("album_key") or "")):
+        hydrated_entry["album_part_key"] = album_key
     return path, hydrated_entry
 
 

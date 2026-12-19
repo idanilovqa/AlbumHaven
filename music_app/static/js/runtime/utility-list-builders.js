@@ -4512,11 +4512,24 @@ function isMusicBrainzAlbumProblem(item) {
   return item?.entity_kind === 'musicbrainz_album';
 }
 
+// The exact edition's tracks and discs the files lack: the labels (musicbrainz_problem_labels.py names them too) and
+// their detail lines, kept together.
+const MUSICBRAINZ_EDITION_GAP_WORDING = {
+  missingTracks: 'MBID: Missing tracks',
+  missingCd: 'MBID: Missing CD',
+  videoAbsent: 'MBID: Video disc not in your files',
+  tracksLine: (count, disc) => `MusicBrainz's edition has ${count} tracks on disc ${disc}; these aren't in your files:`,
+  discLine: (disc, count, tracks) => `${disc} of ${count} isn't in your files (${tracks} tracks).`,
+  videoLine: (disc, tracks) => `${disc} (${tracks} tracks) isn't in your files. The album still matches this edition.`,
+};
+
 // An album MusicBrainz has no info on (S5): its label and lookups. A listed album shows
 // them beneath its detected problems; an album listed only for this has this detail.
 // MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
 const MUSICBRAINZ_ALBUM_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Extra local tracks', 'MBID: No matching edition',
-  'MBID: Local album holds fewer tracks than every MusicBrainz edition', 'MBID: Remote info update needed'];
+  'MBID: Local album holds fewer tracks than every MusicBrainz edition', 'MBID: Remote info update needed',
+  MUSICBRAINZ_EDITION_GAP_WORDING.missingTracks, MUSICBRAINZ_EDITION_GAP_WORDING.missingCd,
+  MUSICBRAINZ_EDITION_GAP_WORDING.videoAbsent];
 function buildMusicBrainzLabelRowHtml(album, shown = []) {
   return (Array.isArray(album?.problem_reasons) ? album.problem_reasons : [])
     .filter(reason => MUSICBRAINZ_ALBUM_LABELS.includes(reason) && !shown.includes(reason))
@@ -4545,7 +4558,38 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_unlinked ? buildMusicBrainzUnlinkedBodyHtml(album.musicbrainz_unlinked) : '',
     album?.musicbrainz_album_key && reasons.includes(MUSICBRAINZ_HAS_NO_INFO_LABEL) ? buildMusicBrainzAlbumLookupHtml(album) : '',
     album?.musicbrainz_remote_lengths ? buildMusicBrainzRemoteLengthsHtml(album.musicbrainz_remote_lengths) : '',
+    album?.musicbrainz_edition_gaps ? buildMusicBrainzEditionGapsHtml(album.musicbrainz_edition_gaps) : '',
   ].join('');
+}
+
+// An album matched to an exact edition: the edition's tracks its files lack, disc by disc, and its discs no file
+// holds; a video disc is only noted.
+function buildMusicBrainzEditionGapsHtml(gaps) {
+  const link = buildMusicBrainzExternalLinkHtml(gaps.musicbrainz_url, 'Open the edition on MusicBrainz',
+    { title: 'Open release page' });
+  const tracks = Array.isArray(gaps.missing_tracks) ? gaps.missing_tracks : [];
+  const discs = [...new Set(tracks.map((track) => track.disc))];
+  const trackTables = discs.map((disc) => {
+    const lacking = tracks.filter((track) => track.disc === disc);
+    const table = buildUtilityCompactTable({
+      id: `problematic-musicbrainz-missing-tracks-${disc}`, ariaLabel: `Tracks missing from disc ${disc}`,
+      columns: '56px minmax(0,1fr)',
+      columnsConfig: [{ key: 'track', label: 'Track' }, { key: 'title', label: 'Title on MusicBrainz' }],
+      headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline',
+      rows: lacking.map((track) => ({ key: `${disc}.${track.position}`, cells: {
+        track: escapeHtml(track.position), title: escapeHtml(track.title || '—'),
+      } })),
+    });
+    return `<p class="utility-detail-meta">${escapeHtml(MUSICBRAINZ_EDITION_GAP_WORDING.tracksLine(lacking[0].disc_track_count, disc))}</p>
+      <div class="utility-detected-table">${table}</div>`;
+  });
+  const disc = (item) => `${item.format || 'Disc'} ${item.position}`;
+  const line = (text) => `<p class="utility-detail-meta">${escapeHtml(text)}</p>`;
+  const missing = (Array.isArray(gaps.missing_discs) ? gaps.missing_discs : []).map((item) => (
+    line(MUSICBRAINZ_EDITION_GAP_WORDING.discLine(disc(item), item.disc_count, item.track_count))));
+  const video = (Array.isArray(gaps.absent_video_discs) ? gaps.absent_video_discs : []).map((item) => (
+    line(MUSICBRAINZ_EDITION_GAP_WORDING.videoLine(disc(item), item.track_count))));
+  return `${[...trackTables, ...missing, ...video].join('')}<div class="utility-detected-actions">${link}</div>`;
 }
 
 // An album the user unlinked from MusicBrainz (Edit Tags' Continue & Unlink, a cleared MBID): no match is picked

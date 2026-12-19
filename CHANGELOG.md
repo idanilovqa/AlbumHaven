@@ -1,8 +1,28 @@
 # Changelog
 
-## 0.12.159 - 2026-12-17
+## 0.12.170 - 2026-12-19
 
-- The Artists tree no longer recounts the whole library when it loads while the library is being updated. After an edit or scan, and while the artist relations rebuild after start-up, the tree used to count every file's albums again for each request (about 2 seconds on a library of about 15,000 albums, longer on larger ones), which slowed the gallery opened at the same time. It now shows its last published list at once, the same one the gallery shows, and updates in place once the rebuild has published the rest, without a reload and without reading the tree again while the rebuild runs. A library whose gallery has never been published shows the tree once it is published, asking for it once rather than on every status check. The All artists row at the top of the tree now stays in place while the artists below it change, so a click on it is never lost while the tree fills in or scrolls (migration 0416).
+- The Artists tree no longer recounts the whole library when it loads while the library is being updated. After an edit or scan, and while the artist relations rebuild after start-up, the tree used to count every file's albums again for each request (about 2 seconds on a library of about 15,000 albums, longer on larger ones), which slowed the gallery opened at the same time. It now shows its last published list at once, the same one the gallery shows, and updates in place once the rebuild has published the rest, without a reload and without reading the tree again while the rebuild runs. A library whose gallery has never been published shows placeholder rows in the tree until it is, then fills the tree in, asking for it once rather than on every status check, and still fills it in if you open an artist meanwhile. The All artists row at the top of the tree now stays in place while the artists below it change, so a click on it is never lost while the tree fills in or scrolls (migration 0416).
+
+## 0.12.166 - 2026-12-19
+
+- Tests only, no change to the app: after a clean stop, a leftover process that refuses its kill (Windows refuses to terminate a process that is already exiting) no longer fails the run by itself. The runner logs its image and its parent's, waits for it within the existing 15 s bound, and fails only if that same process is still running.
+
+## 0.12.165 - 2026-12-19
+
+- Tests only, no change to the app: the automatic cover deadline test builds the shared SSL context before it starts its 3 s budget, so the budget measures the request and not the process's first CA bundle load, which took over 3 s on a Windows runner and failed the test whenever it was the first in its worker to need the context.
+
+## 0.12.163 - 2026-12-18
+
+- Tests only, no change to the app: the E2E runner now stops its test app cleanly. It asks the app to shut down, so the app's own shutdown and cleanup run, and waits for its process to exit, instead of force-killing the process tree after several PowerShell identity reads. One process snapshot then shows that nothing the app started is still running, and the app and provider ports are checked for reuse at the same time under the same rule. An app that does not stop within the existing 15 seconds is still stopped by the identity-checked forced kill. After a clean stop with exit code 0, the runner no longer starts a separate process to release the database lock, which the app has already released; the test provider server notices its stop within 50 ms instead of up to half a second. Each stop now logs its time, and the app logs each step of its own shutdown. When stopping the app fails, the runner now logs the error's message, with URLs, paths and credential values replaced, and the functions it came from, instead of only the error's name. After a clean stop, the runner stops only the app's descendants created while it ran: Windows can list an older process (a boot-time system process whose dead parent's PID the app reused) as the app's child, and stopping it failed the run.
+
+## 0.12.161 - 2026-12-18
+
+- CI diagnostics only, no change to the app as users run it: the Performance jobs now log what holds a server that stops answering. A gallery request on PR Gates (FTC-GALLERY-NAV-032) once waited 3.07 s before its handler ran, with nothing in the server log. On GitHub runners the app now checks its event loop and worker threads every 100 ms and logs any wait over 300 ms with every thread's stack, taken while the wait is still on, plus garbage-collector passes over 100 ms. The job also prints the Postgres server's checkpoint and error lines. The next repeat will name the cause. No budget, timeout or assertion changed, and no test was added.
+
+## 0.12.160 - 2026-12-18
+
+- Tests only, no change to the app: the MusicBrainz link check (FTC-MBID-003) no longer depends on musicbrainz.org being up. It now checks that the new tab asks for exactly the expected MusicBrainz address and has no handle back to the app, instead of waiting for the outside page to load.
 
 ## 0.12.157 - 2026-12-17
 

@@ -1626,6 +1626,10 @@ jobs:
           }
           .\scripts\ci\run-performance-shard.ps1 @runnerArguments
 
+      - name: Print Postgres server log
+        if: ${{ always() }}
+        run: .\scripts\ci\write-postgres-server-log.ps1
+
       - name: Upload performance foundation 1 foundation-versions-performance-${{ steps.shard.outputs.target1 }}
         if: ${{ always() && steps.shard.outputs.target1 != 'none' }}
         uses: actions/upload-artifact@v4

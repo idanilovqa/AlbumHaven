@@ -1148,3 +1148,17 @@ def test_an_album_track_the_release_lacks_makes_the_match_imperfect():
     album["tracks"].append({"disc_number": 1, "track_number": 5, "title": "Hidden Song", "artist": "Robin Example",
                             "duration_seconds": 200})
     assert _artist_modes(album) == {(2, "review"), (4, "review")}
+
+
+def test_a_question_mark_title_filled_from_the_release_renames_its_file():
+    # A "?" title is no title: the release's title fills it, and the written fill names the "NN - " file.
+    from music_app.services.musicbrainz_corrections_write import file_renames
+
+    album = _perfect(_album(["Opening", "?"], ["Opening", "Amoevha"], pairing=ORDER_EXACT))
+    [row] = compare_album(album)["rows"]
+    # Its kind is a placeholder fill once "?" reads as no title; the rename follows any written title.
+    assert (row["field"], row["current_value"], row["proposed_value"]) == ("title", "?", "Amoevha")
+    album["rows"] = [row]
+    album["tracks"][1]["path"] = "C:\\fixture\\Album\\09 -  .mp3"
+    assert file_renames(album, exists=lambda _path: False) == [
+        ("C:\\fixture\\Album\\09 -  .mp3", "C:\\fixture\\Album\\09 - Amoevha.mp3")]

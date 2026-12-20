@@ -587,12 +587,12 @@ _TRUNCATED_TAG_LENGTHS = range(28, 31)
 _SUITE_MOVEMENTS = re.compile(r":\s| / |\s+[-–—]\s+")
 
 
-def _remote_title_forms(title: object, works: frozenset[str] = frozenset()) -> set[str]:
+def _remote_title_forms(title: object, works: frozenset[str] = frozenset(), *, bare_numbers: bool = True) -> set[str]:
     """A remote track title's forms, those of the suite title before its movements, and those
     of the movement after a work title several tracks share (``works``)."""
     head = _SUITE_MOVEMENTS.split(str(title or ""), maxsplit=1)[0]
     return _track_title_forms(title) | (_track_title_forms(head) if head != str(title or "") else set()) \
-        | _track_title_forms(without_work(title, works))
+        | _track_title_forms(without_work(title, works, bare_numbers=bare_numbers))
 
 
 # A work's title before its movement: "Mass: Kyrie", "Suite No. 2 : Masks", "Suite - Swing".
@@ -630,11 +630,15 @@ _NUMBERED_MOVEMENT = re.compile(
 _LEADING_NUMBER = re.compile(r"^(?:\d{1,2}|[ivx]{1,5}) (?=\S)")
 
 
-def without_work(title: object, works: frozenset[str]) -> str:
-    """The folded title after one of ``works`` it starts with and the movement number after it, else ""."""
+def without_work(title: object, works: frozenset[str], *, bare_numbers: bool = True) -> str:
+    """The folded title after one of ``works`` it starts with and the movement number after it, else "".
+    Without ``bare_numbers`` a number alone after the work names no song: "" (both lists headed, "Other song 3"
+    and "Night Three" share only it; "Vela Part III" still meets a release titling it "III" alone)."""
     folded = fold(title)
     rest = next((folded[len(work) + 1:] for work in sorted(works, key=len, reverse=True)
                  if folded.startswith(work + " ")), "")
+    if not bare_numbers and (rest.strip() in _ROMAN or rest.strip().isdigit()):
+        return ""
     return _LEADING_NUMBER.sub("", rest)
 
 
@@ -815,12 +819,16 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
     if local_tracks and remote_count and abs(len(sounding) - remote_count) <= 1:
         signals.add("track_count")
     if local_tracks and remote_tracks:
-        works = work_titles(track.get("title") for track in remote_tracks) | work_titles(
-            track.get("title") for track in local_tracks)
+        remote_works = work_titles(track.get("title") for track in remote_tracks)
+        local_works = work_titles(track.get("title") for track in local_tracks)
+        works = remote_works | local_works
+        # Both lists headed: what follows each head must name a song, not a number alone (matcher 12).
+        bare = not (remote_works and local_works)
         remote_by_title = {form: track for track in remote_tracks
-                           for form in _remote_title_forms(track.get("title"), works)}
+                           for form in _remote_title_forms(track.get("title"), works, bare_numbers=bare)}
         remote_compacts = {_compact(fold(track.get("title"))) for track in remote_tracks} - {""}
-        local_forms = [_track_title_forms(track.get("title")) | _track_title_forms(without_work(track.get("title"), works))
+        local_forms = [_track_title_forms(track.get("title"))
+                       | _track_title_forms(without_work(track.get("title"), works, bare_numbers=bare))
                        for track in local_tracks]
         local_titles = [forms for forms in local_forms if forms]
         greek = [track.get("title") for track in remote_tracks if _GREEK.search(str(track.get("title") or ""))]

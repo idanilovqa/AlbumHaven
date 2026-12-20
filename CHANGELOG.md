@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.12.180 - 2026-12-19
+## 0.12.185 - 2026-12-19
 
 - The Artists tree no longer recounts the whole library when it loads while the library is being updated. After an edit or scan, and while the artist relations rebuild after start-up, the tree used to count every file's albums again for each request (about 2 seconds on a library of about 15,000 albums, longer on larger ones), which slowed the gallery opened at the same time. It now shows its last published list at once, the same one the gallery shows, and updates in place once the rebuild has published the rest, without a reload and without reading the tree again while the rebuild runs. A library whose gallery has never been published shows placeholder rows in the tree until it is, then fills the tree in, asking for it once rather than on every status check, and still fills it in if you open an artist meanwhile. The All artists row at the top of the tree now stays in place while the artists below it change, so a click on it is never lost while the tree fills in or scrolls (migration 0416).
+
+## 0.12.182 - 2026-12-19
+
+- CI only, no change to the app: Android Auto Stable, which decides after each release whether it needs a new stable APK, failed on every release since v0.12.130. It asked GitHub's compare API which files changed since the last stable promotion, and that API lists files on its first page only: past 100 commits, a later page had no file list and the check stopped with a TypeError. It now checks out the full history and compares the stable tag's commit with the pull request's head using `git diff`, which has no page or 300-file limit and names both paths of a rename. When the clone lacks the stable tag or the head, the run fails with a message naming it, never skipping the promotion silently. None of the failed checks missed a stable APK: nothing that goes into the APK changed since `android/stable/27`.
 
 ## 0.12.177 - 2026-12-19
 

@@ -11813,6 +11813,24 @@ _ALBUM_ARTIST_COLUMN = """(
       left join split_album_groups artist_group on artist_group.album_id = album.id
       where identity.library_id = album.library_id and identity.album_key = album.album_key
       limit 1)"""
+# The other local album of the same artist whose release group this album is decided to as a bonus disc
+# (album_bonus_discs): its key and title, with the disc's position and MusicBrainz title. Read through the
+# decisions' release-group index (0408) and the albums' key; null for every other album.
+BONUS_DISC_OF_SQL = """(case when decision.diagnostic = 'bonus_disc_of_local_album' and decision.disc_position is not null then (
+          select jsonb_build_object('album_key', main.album_key, 'title', main.title,
+                                    'disc_position', decision.disc_position,
+                                    'disc_title', (select nullif(btrim(medium ->> 'title'), '')
+                                                   from jsonb_array_elements(coalesce(release.media, '[]'::jsonb)) medium
+                                                   where (medium ->> 'position')::integer = decision.disc_position
+                                                   limit 1))
+          from library.local_album_musicbrainz_releases main_decision
+          join library.local_albums main
+            on main.library_id = main_decision.library_id and main.album_key = main_decision.album_key
+          where main_decision.release_group_mbid = decision.release_group_mbid
+            and main_decision.library_id = decision.library_id and main_decision.state = 'release'
+            and main_decision.disc_position is null and main_decision.album_key <> decision.album_key
+            and main.artist_id is not distinct from album.artist_id
+          order by main.album_key limit 1) end)"""
 _ALBUM_RELEASE_COLUMN = """(
       select jsonb_build_object(
                'state', decision.state, 'release_group_mbid', decision.release_group_mbid::text,
@@ -11825,6 +11843,7 @@ _ALBUM_RELEASE_COLUMN = """(
                'group_title', release_group.title, 'media', release.media, 'track_pairing', decision.track_pairing,
                'match_quality', decision.match_quality, 'track_order_differs', decision.track_order_differs,
                'disc_position', decision.disc_position,
+               'bonus_disc_of', """ + BONUS_DISC_OF_SQL + """,
                'credit_artists', """ + credit_artists_sql("release.artist_credit", "album.library_id") + """)
       from library.local_album_musicbrainz_releases decision
       join integration.musicbrainz_release_groups release_group
@@ -11991,6 +12010,8 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
         "original_year": row.get("original_year"), "edition_year": row.get("edition_year"),
         # What Edit Tags warns against as you type (Delivery 2 tag warnings).
         "tag_values": editor_values(row, [track for track in tracks if isinstance(track, Mapping)]),
+        # The other local album this one is the bonus disc of, until the Edits Queue item adds it there.
+        "bonus_disc_of": row.get("bonus_disc_of") or None,
     }
 
 

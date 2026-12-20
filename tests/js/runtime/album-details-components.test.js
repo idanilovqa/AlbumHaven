@@ -1005,3 +1005,25 @@ test('Album Details names each credited artist as a link to its gallery, on desk
     artist: 'Harbor Lights & Quay Choir', artistCredit: credit }));
   assert.match(phone, /album-details-header__eyebrow"><button[^>]*data-open-artist="Harbor Lights"[^>]*>Harbor Lights<\/button> &amp; <span title="Not in your library">Quay Choir<\/span> • 2001</);
 });
+
+test('A bonus disc of another album shows one line naming the main album and its disc, as text only', () => {
+  const context = loadComponents();
+  const album = {
+    musicbrainz_release: {
+      bonus_disc_of: { album_key: 'lanternfish orchard::ten floors below', title: 'Ten Floors Below <Deluxe>',
+                       disc_position: 2, disc_title: 'Nine Nights After' },
+    },
+  };
+  const inline = context.buildAlbumDetailsBonusDiscHtml(album, { inline: true });
+  assert.match(inline, /data-album-details-bonus-disc/);
+  assert.match(inline, /Bonus disc of:<\/span> <span class="album-details-series__names">Ten Floors Below &lt;Deluxe&gt;, CD 2 • Nine Nights After<\/span>/);
+  assert.doesNotMatch(inline, /<button/, 'text only: the Edits Queue item is where the user acts');
+  const stacked = context.buildAlbumDetailsBonusDiscHtml(album, { inline: false });
+  assert.match(stacked, /<div class="section-split-label">Bonus disc of<\/div>/);
+  assert.match(stacked, /Ten Floors Below &lt;Deluxe&gt;, CD 2 • Nine Nights After/);
+  // No medium title: the disc number alone.
+  const untitled = { musicbrainz_release: { bonus_disc_of: { title: 'Ten Floors Below', disc_position: 3 } } };
+  assert.match(context.buildAlbumDetailsBonusDiscHtml(untitled, { inline: true }), /Ten Floors Below, CD 3</);
+  assert.equal(context.buildAlbumDetailsBonusDiscHtml({ musicbrainz_release: {} }, { inline: true }), '');
+  assert.equal(context.buildAlbumDetailsBonusDiscHtml({}, { inline: true }), '');
+});

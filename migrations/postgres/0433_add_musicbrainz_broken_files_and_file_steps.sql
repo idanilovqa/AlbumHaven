@@ -46,6 +46,7 @@ where tracks.duration_seconds <= 0
 -- The Edits Queue's file step: the files one album's write renames (a written track order) or moves to the
 -- trash (a broken file), recorded before anything is written, so a crash part way is finished from the record.
 -- One row per album write; a planned step waits on its tag save (request_id, the save's intent).
+-- jsonb-bound: per album write, one entry per file it renames or removes
 create table if not exists library.musicbrainz_file_steps (
   id bigint generated always as identity primary key,
   library_id bigint not null,

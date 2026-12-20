@@ -1246,3 +1246,44 @@ def test_a_lone_disc_tagged_disc_1_of_2_keeps_the_one_disc_edition_it_equals():
     album = {"title": "Harbour Lights", "year": 2001, "tracks": tracks}
     assert preferred_release(album, two_discs, [two_discs, one_disc], ("Example Band",)) == one_disc
     assert preferred_release(album, one_disc, [two_discs, one_disc], ("Example Band",)) is None
+
+
+_BONUS = {"album_key": "bonus-nine-nights", "release_mbid": "rel-two-discs", "disc_position": 2}
+
+
+def test_a_local_bonus_disc_of_the_album_is_one_item_that_always_waits():
+    # Another local album is disc 2 of this album's edition: one row on this album adds it, never by itself.
+    from music_app.services.musicbrainz_correction_kinds import AUTO_KINDS, PERFECT_MATCH_AUTO_KINDS
+
+    album = _perfect(_album(["Sail Out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT,
+                            bonus_discs=[_BONUS]))
+    [row] = compare_album(album)["rows"]
+
+    assert (row["field"], row["disc_number"], row["track_number"], row["current_value"], row["proposed_value"],
+            row["kind"], row["mode"]) == ("bonus_disc", 0, 0, "bonus-nine-nights", "rel-two-discs:2",
+                                          "bonus_disc_of_album", "review")
+    assert "bonus_disc_of_album" not in AUTO_KINDS | PERFECT_MATCH_AUTO_KINDS
+
+
+def test_each_local_bonus_disc_is_its_own_item():
+    second = {"album_key": "bonus-ten-mornings", "release_mbid": "rel-three-discs", "disc_position": 3}
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, bonus_discs=[_BONUS, second])
+
+    assert [(row[0], row[2]) for row in _rows(album)] == [("bonus_disc", "rel-two-discs:2"),
+                                                          ("bonus_disc", "rel-three-discs:3")]
+
+
+def test_a_bonus_disc_album_proposes_no_disc_rows_of_its_own_while_its_item_waits():
+    # Disc 2 of the main album's edition: its disc number, subtitle and track numbers come with the main album's
+    # item. Once that item is dismissed it is its own album again, disc 2 of the edition.
+    def bonus_album(**extra):
+        album = _album(["Evening One", "Evening Two"], [], pairing=ORDER_EXACT, disc_position=2, **extra)
+        album["media"] = [{"position": 1, "tracks": [{"position": 1, "title": "Sail Out"}]},
+                          {"position": 2, "title": "Nine Nights After", "tracks": [
+                              {"position": index, "title": title, "artist_credit": [{"name": "Band"}]}
+                              for index, title in enumerate(["Evening One", "Evening Two"], start=1)]}]
+        return album
+
+    disc_fields = {"disc_number", "disc_subtitle", "track_number"}
+    assert {row[0] for row in _rows(bonus_album())} >= {"disc_number", "disc_subtitle"}
+    assert not {row[0] for row in _rows(bonus_album(bonus_disc_waiting=True))} & disc_fields

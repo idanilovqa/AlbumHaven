@@ -120,6 +120,49 @@ _DISCOGS_RELEASE = f"""left join lateral (
     ) discogs on true"""
 _COMPARED = "(decision.album_key is not null or discogs.id is not null)"
 
+
+# A bonus disc of another local album (album_bonus_discs, 0440): a later disc of an edition, decided so by the
+# matcher. Its main album is the other album of the same artist decided to the same release group on no single
+# disc, the lowest key when several (as Problematic Files names it); the release-group index finds both.
+def _bonus_decision_sql(decision: str) -> str:
+    return (f"({decision}.state = 'release' and {decision}.diagnostic = 'bonus_disc_of_local_album'"
+            f" and {decision}.disc_position is not null)")
+
+
+def _main_album_key_sql(decision: str, album: str) -> str:
+    return f"""(select main.album_key from library.local_album_musicbrainz_releases main_decision
+       join library.local_albums main
+         on main.library_id = main_decision.library_id and main.album_key = main_decision.album_key
+       where main_decision.release_group_mbid = {decision}.release_group_mbid
+         and main_decision.library_id = {decision}.library_id and main_decision.state = 'release'
+         and main_decision.disc_position is null and main_decision.album_key <> {decision}.album_key
+         and main.artist_id is not distinct from {album}.artist_id
+       order by main.album_key limit 1)"""
+
+
+# The Edits Queue's Remove of a bonus-disc item keeps the bonus album apart: an exception on it (0440).
+def _kept_apart_sql(album: str) -> str:
+    return f"""exists (select 1 from library.local_album_tag_exceptions kept_apart
+       where kept_apart.library_id = {album}.library_id and kept_apart.album_key = {album}.album_key
+         and kept_apart.field = 'bonus_disc')"""
+
+
+# The compared album's bonus discs, each another local album its item adds (null when none).
+_BONUS_DISCS_SQL = f"""(select json_agg(json_build_object(
+         'album_key', bonus.album_key, 'release_mbid', bonus_decision.release_mbid,
+         'disc_position', bonus_decision.disc_position) order by bonus.album_key)
+       from library.local_album_musicbrainz_releases bonus_decision
+       join library.local_albums bonus
+         on bonus.library_id = bonus_decision.library_id and bonus.album_key = bonus_decision.album_key
+       where decision.state = 'release' and decision.disc_position is null
+         and bonus_decision.release_group_mbid = decision.release_group_mbid
+         and bonus_decision.library_id = albums.library_id and {_bonus_decision_sql("bonus_decision")}
+         and {_main_album_key_sql("bonus_decision", "bonus")} = albums.album_key
+         and not {_kept_apart_sql("bonus")})"""
+# Whether the compared album is a bonus disc whose item waits on its main album.
+_BONUS_DISC_WAITING_SQL = (f"({_bonus_decision_sql('decision')} and {_main_album_key_sql('decision', 'albums')}"
+                           f" is not null and not {_kept_apart_sql('albums')})")
+
 # The given albums' signatures: everything a comparison reads. A new input needs a mark in 0260's
 # (MusicBrainz) or 0404's (Discogs) triggers. Null parts are skipped, so a MusicBrainz album's holds.
 _SIGNATURES_SQL = _active_library_cte() + f"""
@@ -150,7 +193,10 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
                                           -- Null unless set, so the signatures stored before 0414 hold.
                                           case when proposal.extra then 'extra' end), E'\\x1d'
                                 order by proposal.field, proposal.disc_number, proposal.track_number)
-              {_COMPARED_PROPOSALS}))) as signature,
+              {_COMPARED_PROPOSALS}),
+             -- Both null unless the album is a bonus disc or has one, so other signatures hold.
+             {_BONUS_DISCS_SQL}::text,
+             case when {_BONUS_DISC_WAITING_SQL} then 'bonus-disc-waiting' end)) as signature,
            stored.signature as stored_signature
     from library.local_albums albums
     join active_library on active_library.library_id = albums.library_id
@@ -192,7 +238,8 @@ _COMPARE_SQL = f"""
                        'field', proposal.field, 'disc_number', proposal.disc_number,
                        'track_number', proposal.track_number, 'current_value', proposal.current_value,
                        'proposed_value', proposal.proposed_value, 'kind', proposal.kind, 'extra', proposal.extra))
-              {_COMPARED_PROPOSALS}), '[]'::json) as proposals
+              {_COMPARED_PROPOSALS}), '[]'::json) as proposals,
+           {_BONUS_DISCS_SQL} as bonus_discs, coalesce({_BONUS_DISC_WAITING_SQL}, false) as bonus_disc_waiting
     from library.local_albums albums
     {_MUSICBRAINZ_DECISION}
     {_DISCOGS_RELEASE}
@@ -801,7 +848,8 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         remote = {"release_title": row.get("release_title"), "release_credit_parts": _json(row.get("artist_credit")),
                   "media": _json(row.get("media"))}
         local = {"disc_position": row.get("disc_position"), "pairing": parse_track_pairing(row),
-                 "proposals": _json(row.get("proposals")) or []}
+                 "proposals": _json(row.get("proposals")) or [], "bonus_discs": _json(row.get("bonus_discs")) or [],
+                 "bonus_disc_waiting": bool(row.get("bonus_disc_waiting"))}
     release = collapsed_release(remote["release_credit_parts"], remote["media"])
     compared = compare_album({
         **remote, **release, **local, "title": row.get("title"), "artist_name": row.get("artist_name"),

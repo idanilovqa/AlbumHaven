@@ -1485,3 +1485,69 @@ def test_a_broken_file_that_stayed_shows_why_on_its_waiting_row(monkeypatch):
     assert broken_row() == (2, "pending", "Song 2.flac plays now, so it was not removed.")
     removal("cancelled", None)
     assert broken_row() == (2, "pending", None), "only its latest removal speaks for it"
+
+
+def _bonus_disc(setup_url, diagnostic="bonus_disc_of_local_album"):
+    """rel-harbor, disc 2 of the box set, is decided as the bonus disc of rel-cedar, the other album of its artist
+    decided to the same release group."""
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_releases set diagnostic = %s"
+                           " where album_key = 'rel-harbor'", (diagnostic,))
+
+
+def _keep_apart(setup_url):
+    """The Edits Queue's Remove of the bonus-disc item: an exception on the bonus album itself."""
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_album_tag_exceptions (library_id, album_key, field, local_track_id, user_value,"
+            " musicbrainz_value, release_mbid, origin, created_at)"
+            " select library_id, 'rel-harbor', 'bonus_disc', null, 'rel-cedar', %s, %s, 'removed_correction', %s"
+            " from library.local_albums where album_key = 'rel-harbor'", (f"{BOX}:2", BOX, NOW))
+
+
+def _disc_rows(repository, album_key):
+    return {row[0] for row in _rows(repository, album_key)} & {"disc_number", "disc_subtitle", "track_number"}
+
+
+def test_a_bonus_disc_of_another_local_album_is_one_waiting_item_on_that_album(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    assert "bonus_disc" not in {row[0] for row in _rows(repository, "rel-cedar")}
+
+    _bonus_disc(setup_url)  # the decision's diagnostic alone marks both albums
+    repository.refresh(observed_at=NOW)
+
+    assert [row for row in _rows(repository, "rel-cedar") if row[0] == "bonus_disc"] == [
+        ("bonus_disc", "rel-harbor", f"{BOX}:2", "bonus_disc_of_album", "review", "pending")]
+    # The bonus album's own disc number and track numbers come with the item.
+    assert not _disc_rows(repository, "rel-harbor")
+
+
+def test_a_bonus_disc_kept_apart_drops_the_item_and_is_its_own_disc_again(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    _bonus_disc(setup_url)
+    repository.refresh(observed_at=NOW)
+
+    _keep_apart(setup_url)  # marks the bonus album (0271) and its main album (0440)
+    repository.refresh(observed_at=NOW)
+
+    assert "bonus_disc" not in {row[0] for row in _rows(repository, "rel-cedar")}
+    assert _disc_rows(repository, "rel-harbor")
+
+
+@pytest.mark.parametrize("change", [
+    "update library.local_album_musicbrainz_releases set diagnostic = null where album_key = 'rel-harbor'",
+    "delete from library.local_album_musicbrainz_releases where album_key = 'rel-harbor'",
+    # Another artist's album is no main album of this one.
+    "update library.local_albums set artist_id = (select id from library.local_artists where artist_key = 'other')"
+    " where album_key = 'rel-cedar'",
+], ids=["no-longer-bonus", "undecided", "other-artist"])
+def test_the_item_goes_when_the_album_is_no_longer_a_bonus_disc_of_it(monkeypatch, change):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    _bonus_disc(setup_url)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(change)
+    repository.refresh(observed_at=NOW)
+
+    assert "bonus_disc" not in {row[0] for row in _rows(repository, "rel-cedar")}

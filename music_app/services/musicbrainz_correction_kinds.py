@@ -31,6 +31,14 @@ KINDS = (
 )
 # A broken file's row proposes deleting its track; the stored value names that change.
 BROKEN_FILE_VALUE = "delete"
+# Another local album that is a later disc of this album's edition: one item adds it (album_bonus_discs),
+# always waiting for approval. Its row names the pair: the bonus album's key, and its release and disc position.
+BONUS_DISC_KIND = "bonus_disc_of_album"
+
+
+def bonus_disc_value(release_mbid: object, disc_position: object) -> str:
+    """A bonus-disc row's proposed value: the edition and the disc the bonus album is."""
+    return f"{release_mbid}:{int(disc_position)}"
 
 # Every artist change, joined, featured or another name: applied, with Undo, on a perfect match (perfect_match).
 PERFECT_MATCH_AUTO_KINDS = frozenset({"track_artist_joined", "track_artist_renamed", "album_artist_joined",
@@ -634,7 +642,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     # that is one disc of a release (a "(CD2)" folder, whose title loses the marker through the album title row
     # above), and an album holding several discs' tracks on one level, whose tracks moving to another disc are
     # numbered on it ("14" is "1" of CD2). A matcher's own disc or track number at a place wins.
-    if int(album.get("disc_position") or 0) or len(album.get("media") or ()) > 1:
+    # A bonus disc of another local album waits in that album's item, which numbers and names its disc.
+    if not album.get("bonus_disc_waiting") and (
+            int(album.get("disc_position") or 0) or len(album.get("media") or ()) > 1):
         names = {str(int(medium.get("position") or 1)): str(medium.get("title") or "").strip()
                  for medium in album.get("media") or ()}
         for disc, number, local, remote in pairs:
@@ -682,4 +692,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             rows.append({"field": "file", "disc_number": change[1], "track_number": change[2],
                          "current_value": change[3], "proposed_value": BROKEN_FILE_VALUE, "kind": "broken_file",
                          "source": source, "extra": False, "mode": "review"})
+    for bonus in album.get("bonus_discs") or ():
+        rows.append({"field": "bonus_disc", "disc_number": 0, "track_number": 0,
+                     "current_value": str(bonus["album_key"]),
+                     "proposed_value": bonus_disc_value(bonus["release_mbid"], bonus["disc_position"]),
+                     "kind": BONUS_DISC_KIND, "source": source, "extra": False, "mode": "review"})
     return {"rows": rows, "review_whole": review_whole}

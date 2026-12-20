@@ -8346,18 +8346,18 @@ function buildAlbumDetailsSeriesHtml(album, { inline = false } = {}) {
   }).join('');
 }
 
-// An album the matcher found to be the bonus disc of another local album's edition: one line naming that album
-// and the disc, text only (the Edits Queue item that adds the disc to it is where the user acts). It goes once
-// the item is applied, when the disc is part of that album.
+// An album the matcher found to be the bonus disc of another local album's edition: one line naming that album,
+// as a link that opens it, and the disc. It goes once the Edits Queue item adds the disc to that album.
 function buildAlbumDetailsBonusDiscHtml(album, { inline = false } = {}) {
   const bonus = album?.musicbrainz_release?.bonus_disc_of;
   const title = String(bonus?.title || '').trim();
   const position = Number(bonus?.disc_position);
   if (!title || !Number.isInteger(position) || position < 1) return '';
   const discTitle = String(bonus.disc_title || '').trim();
-  const text = escapeHtml(`${title}, CD ${position}${discTitle ? ` • ${discTitle}` : ''}`);
+  const link = `<button type="button" class="ui-text-link album-details-series__link" title="Open this album" data-open-album-key="${escapeHtml(bonus.album_key || '')}" data-open-album-title="${escapeHtml(title)}">${escapeHtml(title)}</button>`;
+  const text = `${link}${escapeHtml(`, CD ${position}${discTitle ? ` • ${discTitle}` : ''}`)}`;
   return inline
-    ? `<div class="album-details-series album-details-series--inline" data-album-details-bonus-disc><span class="album-details-series__label">Bonus disc of:</span> <span class="album-details-series__names">${text}</span></div>`
+    ? `<div class="album-details-series album-details-series--inline" data-album-details-bonus-disc><span class="album-details-series__label">Bonus disc of</span> <span class="album-details-series__names">${text}</span></div>`
     : `<div class="album-details-series" data-album-details-bonus-disc><div class="section-split-label">Bonus disc of</div><span class="album-details-series__names">${text}</span></div>`;
 }
 
@@ -11652,6 +11652,14 @@ function handleSplitAlbumsSwitchKeydown(event) {
 function handleGalleryMainClick(event) {
   const seriesLink = event.target.closest?.('[data-open-series]');
   if (seriesLink) { event.preventDefault(); openSeriesGallery(seriesLink.dataset.openSeries); return true; }
+  // Another local album named by key (a bonus disc's main album): its Album Details, loaded by key.
+  const albumLink = event.target.closest?.('[data-open-album-key]');
+  if (albumLink) {
+    event.preventDefault();
+    const key = albumLink.dataset.openAlbumKey;
+    openTrackModal({ album_key: key, key, title: albumLink.dataset.openAlbumTitle || '', preview_only: true, tracks: [] });
+    return true;
+  }
   const artistLink = event.target.closest?.('[data-open-artist]');
   if (artistLink) { event.preventDefault(); event.stopPropagation?.(); openArtistGallery(artistLink.dataset.openArtist); return true; }
   if (event.target.closest?.('[data-close-mobile-artist-info]')) { event.preventDefault(); closeGalleryMainSurface(true); return true; }

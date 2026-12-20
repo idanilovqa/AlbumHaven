@@ -1006,7 +1006,7 @@ test('Album Details names each credited artist as a link to its gallery, on desk
   assert.match(phone, /album-details-header__eyebrow"><button[^>]*data-open-artist="Harbor Lights"[^>]*>Harbor Lights<\/button> &amp; <span title="Not in your library">Quay Choir<\/span> • 2001</);
 });
 
-test('A bonus disc of another album shows one line naming the main album and its disc, as text only', () => {
+test('A bonus disc of another album shows one line naming the main album, as a link to it, and its disc', () => {
   const context = loadComponents();
   const album = {
     musicbrainz_release: {
@@ -1014,16 +1014,33 @@ test('A bonus disc of another album shows one line naming the main album and its
                        disc_position: 2, disc_title: 'Nine Nights After' },
     },
   };
+  const link = '<button type="button" class="ui-text-link album-details-series__link" title="Open this album" data-open-album-key="lanternfish orchard::ten floors below" data-open-album-title="Ten Floors Below &lt;Deluxe&gt;">Ten Floors Below &lt;Deluxe&gt;</button>';
   const inline = context.buildAlbumDetailsBonusDiscHtml(album, { inline: true });
-  assert.match(inline, /data-album-details-bonus-disc/);
-  assert.match(inline, /Bonus disc of:<\/span> <span class="album-details-series__names">Ten Floors Below &lt;Deluxe&gt;, CD 2 • Nine Nights After<\/span>/);
-  assert.doesNotMatch(inline, /<button/, 'text only: the Edits Queue item is where the user acts');
+  assert.equal(inline, `<div class="album-details-series album-details-series--inline" data-album-details-bonus-disc><span class="album-details-series__label">Bonus disc of</span> <span class="album-details-series__names">${link}, CD 2 • Nine Nights After</span></div>`);
   const stacked = context.buildAlbumDetailsBonusDiscHtml(album, { inline: false });
-  assert.match(stacked, /<div class="section-split-label">Bonus disc of<\/div>/);
-  assert.match(stacked, /Ten Floors Below &lt;Deluxe&gt;, CD 2 • Nine Nights After/);
+  assert.equal(stacked, `<div class="album-details-series" data-album-details-bonus-disc><div class="section-split-label">Bonus disc of</div><span class="album-details-series__names">${link}, CD 2 • Nine Nights After</span></div>`);
   // No medium title: the disc number alone.
-  const untitled = { musicbrainz_release: { bonus_disc_of: { title: 'Ten Floors Below', disc_position: 3 } } };
-  assert.match(context.buildAlbumDetailsBonusDiscHtml(untitled, { inline: true }), /Ten Floors Below, CD 3</);
+  const untitled = { musicbrainz_release: { bonus_disc_of: { album_key: 'k', title: 'Ten Floors Below', disc_position: 3 } } };
+  assert.match(context.buildAlbumDetailsBonusDiscHtml(untitled, { inline: true }), /<\/button>, CD 3<\/span>/);
   assert.equal(context.buildAlbumDetailsBonusDiscHtml({ musicbrainz_release: {} }, { inline: true }), '');
   assert.equal(context.buildAlbumDetailsBonusDiscHtml({}, { inline: true }), '');
+});
+
+test('The bonus disc link opens the main album through the gallery click owner', () => {
+  const source = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'gallery-main-interactions.js'), 'utf8');
+  const context = loadComponents();
+  const opened = [];
+  context.openTrackModal = (album, options) => opened.push([album, options]);
+  context.document = { querySelector: () => null, addEventListener() {} };
+  vm.runInContext(source, context, { filename: 'gallery-main-interactions.js' });
+  const button = { dataset: { openAlbumKey: 'lanternfish orchard::ten floors below', openAlbumTitle: 'Ten Floors Below' } };
+  let prevented = false;
+  const event = { preventDefault: () => { prevented = true; },
+                  target: { closest: (selector) => (selector === '[data-open-album-key]' ? button : null) } };
+  assert.equal(context.handleGalleryMainClick(event), true);
+  assert.equal(prevented, true);
+  assert.equal(opened.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(opened[0][0])), {
+    album_key: 'lanternfish orchard::ten floors below', key: 'lanternfish orchard::ten floors below',
+    title: 'Ten Floors Below', preview_only: true, tracks: [] });
 });

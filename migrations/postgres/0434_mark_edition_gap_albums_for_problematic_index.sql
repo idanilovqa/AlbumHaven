@@ -2,13 +2,16 @@
 -- MusicBrainz Delivery 2: an album decided on an exact edition lists in the Problematic Files index the edition's
 -- tracks its files lack ("MBID: Missing tracks"), its audio discs no file holds ("MBID: Missing CD"; a video disc no
 -- file holds is a bonus disc and no problem), read from the decision's stored pairing (0410) and the release's discs.
+-- The same inputs give two more: a best-fit decision (no edition matches) lists the release tracks several local
+-- tracks add up to ("MBID: No matching edition"), and a release repeating one title and one length to the second
+-- (a length copied on MusicBrainz) is "MBID: Remote info update needed".
 --
 -- Their inputs mark the album through the journal the index drains (0188), in the writer's own transaction:
 --   * the album's decision: 0393's trigger, with one more watched table and the columns the labels read;
 --   * another album's decision on the same release, which may hold a disc this album lacks: the albums decided on
 --     the release, found through 0190's index on decisions by release;
 --   * the release's discs: the albums decided on it, through the same index.
--- An update that changes nothing read marks nothing. The albums that may lack a track or a disc now are marked once
+-- An update that changes nothing read marks nothing. The albums any of the three may list now are marked once
 -- below: that recomputes their items, and infers nothing from the data.
 
 -- 0430's body with the decisions (each column the labels read).
@@ -138,7 +141,7 @@ create trigger musicbrainz_releases_problematic_update after update on integrati
   referencing old table as old_rows new table as new_rows
   for each statement execute function library.mark_edition_gap_albums();
 
--- Once: the albums decided on an exact edition that may lack a track or a disc now.
+-- Once: the albums decided on an edition that may lack a track or a disc, sum tracks or repeat a length now.
 do $$
 declare selected record;
 begin
@@ -148,10 +151,22 @@ begin
     join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
     join library.local_albums albums
       on albums.library_id = decisions.library_id and albums.album_key = decisions.album_key
-    where decisions.state = 'release' and not decisions.no_matching_edition
-      and (exists (select 1 from jsonb_array_elements(decisions.unpaired_release_positions) unpaired(pair)
-                   where not (pair ? 'track_number'))
-           or jsonb_array_length(coalesce(releases.media, '[]'::jsonb)) > 1)
+    where decisions.state = 'release'
+      and (not decisions.no_matching_edition
+           and (exists (select 1 from jsonb_array_elements(decisions.unpaired_release_positions) unpaired(pair)
+                        where not (pair ? 'track_number'))
+                or jsonb_array_length(coalesce(releases.media, '[]'::jsonb)) > 1)
+           or decisions.no_matching_edition
+              and jsonb_array_length(decisions.track_pairing) > (
+                    select count(distinct (pair ->> 'release_disc', pair ->> 'release_position'))
+                    from jsonb_array_elements(decisions.track_pairing) pairs(pair))
+           or exists (select 1
+                      from jsonb_array_elements(coalesce(releases.media, '[]'::jsonb)) media(medium)
+                      cross join lateral jsonb_array_elements(coalesce(medium -> 'tracks', '[]'::jsonb)) tracks(track)
+                      where (track ->> 'length')::numeric > 0
+                      group by library.duplicate_identity_text(track ->> 'title'),
+                               round((track ->> 'length')::numeric / 1000)
+                      having count(*) > 1))
   loop
     perform library.mark_problematic_album_dirty(selected.library_id, selected.id);
   end loop;

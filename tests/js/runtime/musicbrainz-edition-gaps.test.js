@@ -87,3 +87,34 @@ test('a listed album keeps its edition labels when its problem detail arrives', 
   const merged = context.withRowMusicBrainzLabels(row, { key: 'album-9', problem_reasons: ['Missing year'] });
   assert.deepEqual([...merged.problem_reasons], ['Missing year', 'MBID: Missing tracks']);
 });
+
+test('a best-fit edition lists the longer tracks your tracks add up to, past an hour too', () => {
+  const item = { ...gapsItem({}), musicbrainz_edition_gaps: undefined,
+    problem_reasons: ['MBID: No matching edition'],
+    musicbrainz_edition_mapping: { album_key: 'harbor', release_mbid: RELEASE,
+      musicbrainz_url: `https://musicbrainz.org/release/${RELEASE}`, tracks: [
+        { disc: 1, position: 1, title: 'First Act', length_s: 2365, local_tracks: [1, 2, 3], local_s: 2363.5 },
+        { disc: 2, position: 1, title: 'Fourth Act', length_s: 4132, local_tracks: [7, 8, 9, 11], local_s: 4131 }] } };
+  const html = loadContext().buildMusicBrainzAlbumProblemDetail(item);
+
+  assert.match(html, /MBID: No matching edition/);
+  assert.match(text(html), /No MusicBrainz edition has your tracklist\. On the closest edition, your tracks add up to these longer tracks:/);
+  assert.match(text(html), /First Act 39:25 1, 2, 3 39:24/);
+  assert.match(text(html), /Fourth Act 1:08:52 7, 8, 9, 11 1:08:51/);
+  assert.match(html, new RegExp(`https://musicbrainz.org/release/${RELEASE}`));
+});
+
+test('an edition repeating a title and its length lists those tracks beside your files', () => {
+  const item = { ...gapsItem({}), musicbrainz_edition_gaps: undefined,
+    problem_reasons: ['MBID: Remote info update needed'],
+    musicbrainz_copied_lengths: { album_key: 'harbor', release_mbid: RELEASE,
+      musicbrainz_url: `https://musicbrainz.org/release/${RELEASE}`, tracks: [
+        { disc: 1, position: 7, title: 'Interlude', length_s: 162, local_s: 100 },
+        { disc: 1, position: 9, title: 'Interlude', length_s: 162, local_s: null }] } };
+  const html = text(loadContext().buildMusicBrainzAlbumProblemDetail(item));
+
+  assert.match(html, /MBID: Remote info update needed/);
+  assert.match(html, /MusicBrainz gives these tracks the same title and the same length to the second, so the length is likely copied from one to another:/);
+  assert.match(html, /7 Interlude 2:42 1:40/);
+  assert.match(html, /9 Interlude 2:42 —/);
+});

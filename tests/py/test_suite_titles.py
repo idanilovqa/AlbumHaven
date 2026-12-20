@@ -20,6 +20,9 @@ from music_app.services.suite_titles import (
     ("Lantern Field Part III", "Lantern Field", 3, "part", "III", "", "suffix"),
     ("Lantern Field (Part 1)", "Lantern Field", 1, "part", "1", "", "suffix"),
     ("Lantern Field (Part II)", "Lantern Field", 2, "part", "II", "", "suffix"),
+    ("Vela (Part 1) Tide", "Vela", 1, "part", "1", "Tide", "suffix"),
+    ("Vela (Part II) Gulls", "Vela", 2, "part", "II", "Gulls", "suffix"),
+    ("Vela (Part 3): Gulls", "Vela", 3, "part", "3", "Gulls", "suffix"),
     ("Lantern Field Part One: The Crossing", "Lantern Field", 1, "part", "One", "The Crossing", "suffix"),
     ("Lantern Field, Pt. 2", "Lantern Field", 2, "part", "2", "", "suffix"),
     ("Lantern Field A) The Crossing", "Lantern Field", 1, "letter", "A", "The Crossing", "suffix"),
@@ -45,7 +48,7 @@ def test_a_part_index_says_how_its_number_is_written(title, part_numeral):
 
 @pytest.mark.parametrize("title", [
     "Glass Harbor", "", "   ", "Part 2", "1. Glass Harbor", "01 - Glass Harbor", "Lantern Field (Live)",
-    "Lantern Field Part Zero", "Lantern Field 0", "Lantern Field a) The Crossing",
+    "Lantern Field Part Zero", "Lantern Field 0", "Lantern Field a) The Crossing", "Lantern Field Part 2 Tide",
 ])
 def test_a_title_without_a_suite_index_is_no_part(title):
     assert parse_suite_title(title) is None
@@ -119,6 +122,8 @@ def test_a_suite_part_is_a_frozen_value():
     ("Lantern Field A) The Crossing", "Lantern Field, Part I - The Crossing"),
     ("Lantern Field B): Low Tide", "Lantern Field, Part II: Low Tide"),
     ("Lantern Field (Part 2)", "Lantern Field, Part 2"),
+    ("Vela (Part 1) Tide", "Vela, Part 1 - Tide"),
+    ("Vela (Part II) Gulls", "Vela, Part II - Gulls"),
     ("Lantern Field Part III", "Lantern Field, Part III"),
     ("Lantern Field Part One: The Crossing", "Lantern Field, Part One: The Crossing"),
     ("Lantern Field: Part 4 - Low Tide", "Lantern Field, Part 4 - Low Tide"),
@@ -207,3 +212,11 @@ def test_a_title_names_a_suite_when_it_holds_the_name_as_whole_words():
     assert suite_name_in("CORDS: a suite", "Cords")
     assert not suite_name_in("Discords", "Cords")
     assert not suite_name_in("Cords", "")
+
+
+def test_a_bracketed_part_followed_by_its_song_is_a_suite_part():
+    found = album_suites(["Vela (Part 1) Tide", "Vela (Part 2) Gulls", "Vela (Part 3)"])
+
+    assert [(part.name, part.index, part.song) for part in found] == [
+        ("Vela", 1, "Tide"), ("Vela", 2, "Gulls"), ("Vela", 3, "")]
+    assert suite_runs(["Vela (Part 1) Tide", "Vela (Part 2) Gulls"]) == [(0, 2, "Vela")]

@@ -1,8 +1,9 @@
 """A suite's parts in track titles, read one way for the matcher and the Edits Queue's compare.
 
 A suite is two or more tracks sharing a name, each with an index that ascends: "One: X", "X, Part 1 - Y",
-"X, Part I - Y", "X I: Y", "X 1: Y", "X1", "X Part 1", "X (Part I)", "X Part One: Y", "X A) Y", with any
-separator. An index is a number word, a Roman or Arabic numeral, a letter, or one of those after "Part".
+"X, Part I - Y", "X I: Y", "X 1: Y", "X1", "X Part 1", "X (Part I)", "X (Part 1) Y", "X Part One: Y",
+"X A) Y", with any separator. An index is a number word, a Roman or Arabic numeral, a letter, or one of
+those after "Part".
 Pure text work: nothing here reads a file or the database.
 """
 from __future__ import annotations
@@ -27,10 +28,11 @@ _WORD = "|".join(_WORDS)
 
 # "One: X", "Two - X", "IV. X": the index first, then the rest of the title.
 _PREFIX = re.compile(rf"^(?P<index>{_WORD}|[IVX]{{1,6}})\s*{_SEPARATOR}\s+(?P<rest>\S.*)$", re.IGNORECASE)
-# "X, Part 1 - Y", "X (Part II)", "X Part One: Y", "X, Pt. 2".
+# "X, Part 1 - Y", "X (Part II)", "X (Part 1) Y", "X Part One: Y", "X, Pt. 2". A song follows a separator, or a
+# closing bracket alone.
 _PART = re.compile(
     rf"^(?P<name>.*?[^\s,:{_DASHES}(])[\s,:{_DASHES}]*\(?\s*\b(?:part|pt\.?)\s*"
-    rf"(?P<index>\d{{1,2}}|[ivx]{{1,6}}\b|(?:{_WORD})\b)\s*\)?\s*(?:{_SEPARATOR}\s*(?P<song>.*))?$",
+    rf"(?P<index>\d{{1,2}}|[ivx]{{1,6}}\b|(?:{_WORD})\b)\s*\)?\s*(?:(?:{_SEPARATOR}|(?<=\))|(?<=\)\s))\s*(?P<song>.*))?$",
     re.IGNORECASE)
 # "X A) Y": a capital letter closed by a bracket.
 _LETTER = re.compile(rf"^(?P<name>.*?\S)\s+(?P<index>[A-Z])\)\s*(?:{_SEPARATOR}?\s*(?P<song>.*))?$")

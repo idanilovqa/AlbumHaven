@@ -294,7 +294,7 @@ def test_a_found_release_is_stored_whole_with_how_the_tracks_pair(seeded):
     assert (release["release_year"], release["genres"], release["styles"], release["country"], release["released"]) == (
         "2010", ["Rock"], ["Art Rock"], "Germany", "2010-03")
     assert release["labels"] == _FOUND["labels"] and release["formats"] == _FOUND["formats"]
-    assert release["details_version"] == 1
+    assert release["details_version"] == 2
 
 
 def test_a_not_found_answer_has_no_pairing(seeded):

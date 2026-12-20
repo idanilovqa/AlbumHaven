@@ -136,3 +136,20 @@ def test_an_artist_record_keeps_the_country_its_profile_states():
 
     assert stated.artist(42)["artist"]["country"] == "SE"
     assert unclear.artist(42)["artist"]["country"] is None
+
+
+def test_a_suites_index_entry_lists_its_sub_tracks_named_suite_numeral_and_song():
+    payload = _payload()
+    payload["tracklist"] = [
+        {"position": "1", "type_": "track", "title": "Opening", "duration": "3:20"},
+        {"position": "2", "type_": "index", "title": "Cedar Suite", "duration": "16:40", "sub_tracks": [
+            {"position": "2.a", "type_": "track", "title": "I. Roots", "duration": "4:00"},
+            {"position": "2.b", "type_": "track", "title": "II - Bark", "duration": "3:20"},
+            {"position": "2.c", "type_": "track", "title": "Leaves", "duration": "4:20"},
+            {"position": "2.d", "type_": "track", "title": "4: Crown", "duration": "5:00"}]},
+        {"position": "3", "type_": "track", "title": "Closing", "duration": "5:00"}]
+    tracks = _client(payload).release(600)["release"]["tracks"]
+    assert [(track["position"], track["title"], track["length"]) for track in tracks] == [
+        ("1", "Opening", 200000), ("2.a", "Cedar Suite - I - Roots", 240000), ("2.b", "Cedar Suite - II - Bark", 200000),
+        ("2.c", "Cedar Suite - III - Leaves", 260000), ("2.d", "Cedar Suite - IV - Crown", 300000),
+        ("3", "Closing", 300000)]

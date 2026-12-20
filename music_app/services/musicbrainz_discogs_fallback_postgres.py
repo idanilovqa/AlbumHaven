@@ -175,8 +175,9 @@ class DiscogsFallbackPostgresRepository(EnrichmentJobQueue):
         return bool(_row_mapping(row).get("requeued"))
 
 
-# A release row written with everything the release request returns (0405); older rows are 0.
-RELEASE_DETAILS_VERSION = 1
+# A release row written with everything the release request returns (0405); older rows are 0. 2: a suite's
+# index entry lists its sub-tracks (matcher 12), so each stored release is fetched again once.
+RELEASE_DETAILS_VERSION = 2
 
 
 def upsert_discogs_artist(connection, artist: dict[str, object], observed: datetime) -> None:

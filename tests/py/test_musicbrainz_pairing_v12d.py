@@ -107,3 +107,21 @@ def test_an_unresolved_album_that_is_another_local_albums_bonus_disc_is_decided_
     # Without a main album decided to the group, nothing is asked.
     results[0] = {"local_album_id": 1, "state": "unresolved", "diagnostic": "tracks_differ", "signals": []}
     assert bonus_disc_decisions(albums, results, editions) == {}
+
+
+def test_titles_agree_with_their_suite_part_dropped_on_either_side():
+    from music_app.services.musicbrainz_track_order import pair_tracks
+    songs = [("Harbour Lights", 240), ("Cedar Hall", 200), ("Amber Road", 260), ("Quiet Water", 300)]
+    for local_titles in (["One: Harbour Lights", "Two: Cedar Hall", "Three: Amber Road", "Quiet Water"],
+                         ["Vela Suite, Part 1 - Harbour Lights", "Vela Suite, Part 2 - Cedar Hall",
+                          "Vela Suite, Part 3 - Amber Road", "Quiet Water"],
+                         ["Vela Suite A) Harbour Lights", "Vela Suite B) Cedar Hall", "Vela Suite C) Amber Road",
+                          "Quiet Water"]):
+        local = _files([(title, seconds) for title, (_song, seconds) in zip(local_titles, songs)])
+        release = _release(songs)
+        signals = album_signals({"tracks": local}, {"tracks": release["media"][0]["tracks"]})
+        assert {"track_list", "track_count", "durations"} <= signals, local_titles
+        assert pair_tracks(local, release)["quality"] == "order_exact"
+        # And the other way: the release names the suite, the files only the songs.
+        reverse = _release([(title, seconds) for title, (_song, seconds) in zip(local_titles, songs)])
+        assert "track_list" in album_signals({"tracks": _files(songs)}, {"tracks": reverse["media"][0]["tracks"]})

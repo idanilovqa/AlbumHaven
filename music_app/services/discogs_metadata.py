@@ -121,6 +121,33 @@ def release_date(value: object) -> str | None:
     return "-".join(parts)
 
 
+# A suite part's own numeral before its song: "I. Roots", "II - Bark", "4: Crown".
+_PART_NUMERAL = re.compile(r"^\s*(?P<numeral>[IVXL]{1,6}|\d{1,2})\s*[.:)\-–—]\s*(?P<song>\S.*)$")
+_ROMAN_VALUES = (("L", 50), ("XL", 40), ("X", 10), ("IX", 9), ("V", 5), ("IV", 4), ("I", 1))
+
+
+def _roman(number: int) -> str:
+    text = ""
+    for numeral, value in _ROMAN_VALUES:
+        while number >= value:
+            text, number = text + numeral, number - value
+    return text
+
+
+def _suite_part_title(suite: str, number: int, title: object) -> str:
+    """A suite's sub-track as "<Suite> - <Roman> - <song>": the numeral its own title leads with,
+    in Roman, else its place in the suite."""
+    song = str(title or "").strip()
+    found = _PART_NUMERAL.match(song)
+    if found:
+        numeral, song = found.group("numeral"), found.group("song").strip()
+        number = int(numeral) if numeral.isdigit() else number
+        roman = _roman(number) if numeral.isdigit() else numeral
+    else:
+        roman = _roman(number)
+    return " - ".join(part for part in (suite, roman, song) if part)
+
+
 class DiscogsMetadataClient:
     def __init__(self, get_json: DiscogsGetter) -> None:
         self._get_json = get_json
@@ -209,13 +236,25 @@ class DiscogsMetadataClient:
             return found
         payload = found["payload"]
         tracks, section = [], None
+        listed = []
         for track in payload.get("tracklist") or []:
+            kind = str(track.get("type_") or "track") if isinstance(track, dict) else ""
+            if kind == "index":
+                # A suite's index entry lists its parts as sub-tracks: each is a track, named
+                # "<Suite> - <Roman> - <song>" (matcher 12).
+                suite = str(track.get("title") or "").strip()
+                parts = [part for part in track.get("sub_tracks") or []
+                         if isinstance(part, dict) and str(part.get("type_") or "track") == "track"]
+                listed += [{**part, "title": _suite_part_title(suite, number, part.get("title"))}
+                           for number, part in enumerate(parts, 1)]
+            else:
+                listed.append(track)
+        for track in listed:
             kind = str(track.get("type_") or "track") if isinstance(track, dict) else ""
             if kind == "heading":
                 # A heading names the tracks after it, up to the next heading (S8 sub-sections).
                 section = str(track.get("title") or "").strip() or None
             elif kind == "track":
-                # Index entries are not tracks either.
                 tracks.append({"position": str(track.get("position") or ""), "disc": _disc(track.get("position")),
                                "title": str(track.get("title") or ""), "length": duration_ms(track.get("duration")),
                                "artists": _credits(track.get("artists")), "section": section,

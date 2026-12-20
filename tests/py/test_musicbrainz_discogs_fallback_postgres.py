@@ -229,7 +229,7 @@ def test_a_fallback_album_keeps_its_whole_release_and_how_its_tracks_pair(monkey
     assert (stored["disc_position"], stored["signals"], stored["match_quality"]) == (
         2, ["track_count", "track_list"], "order_exact")
     assert stored["track_pairing"] == _PAIRED["track_pairing"]
-    assert (stored["details_version"], stored["labels"]) == (1, _PAIRED["labels"])
+    assert (stored["details_version"], stored["labels"]) == (2, _PAIRED["labels"])
 
 
 def _release_payload():
@@ -275,7 +275,7 @@ def test_a_fallback_release_found_before_its_details_is_fetched_again_by_its_id_
     assert processor.process_next(worker_id="w")["state"] == "succeeded"
     assert calls == ["/releases/601"]
     stored = _stored(setup_url)
-    assert (stored["details_version"], stored["match_quality"], stored["disc_position"]) == (1, "order_exact", None)
+    assert (stored["details_version"], stored["match_quality"], stored["disc_position"]) == (2, "order_exact", None)
     assert [pair["position"] for pair in stored["track_pairing"]] == ["1"]
 
 

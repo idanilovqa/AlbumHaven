@@ -606,6 +606,13 @@ def _ask_once(asked: dict[tuple[str, str], object], mirror: _Mirror, method: str
     return asked[(method, mbid)]
 
 
+def _date_order(date: object) -> int:
+    """A release date's order, earliest lowest: "1998" after "1998-07-09"; an unknown part ("1998-??-09") as if
+    missing; an undated release last."""
+    parts = (str(date or "").split("-") + ["", ""])[:3]
+    return int("".join(part.zfill(width) if part.isdigit() else "9" * width for part, width in zip(parts, (4, 2, 2))))
+
+
 def preferred_release(album: dict[str, object], release: dict[str, object], editions: list[dict[str, object]],
                       names: tuple[str, ...], original_year: int | None = None) -> dict[str, object] | None:
     """The release of the group, from its browse (``editions``), to choose over ``release``, or
@@ -624,12 +631,7 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     dates = {edition["id"]: edition.get("date") for edition in editions}
 
     def earliness(candidate: dict[str, object]) -> int:
-        # "1998" sorts after "1998-07-09"; an unknown part ("1998-??-09") as if missing; an undated release last.
-        date = str(candidate.get("date") or dates.get(candidate["id"]) or "")
-        parts = (date.split("-") + ["", ""])[:3]
-        widths = (4, 2, 2)
-        return -int("".join(part.zfill(width) if part.isdigit() else "9" * width
-                            for part, width in zip(parts, widths)))
+        return -_date_order(candidate.get("date") or dates.get(candidate["id"]))
 
     def signals_of(candidate: dict[str, object]) -> set[str]:
         remote = [track for part in candidate.get("media") or [] for track in part.get("tracks") or []]
@@ -670,6 +672,40 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     return choice
 
 
+# An edition a local title names in brackets ("[Deluxe Edition]"), and the disc it names ("(Disc 2)", "CD2").
+_EDITION_WORDS = re.compile(r"\b(?:deluxe|expanded|anniversary|legacy|remaster(?:ed)?|special|collector'?s|super)\b",
+                            re.IGNORECASE)
+_BRACKETED = re.compile(r"[(\[]([^)\]]*)[)\]]")
+_DISC_NUMBER = re.compile(r"\b(?:disc|disk|cd)\s*(\d{1,2})\b", re.IGNORECASE)
+
+
+def named_edition_disc(album: dict[str, object],
+                       editions: list[dict[str, object]]) -> tuple[dict[str, object], int] | None:
+    """The edition and disc a local title names ("X [Deluxe Edition] (Disc 2)"), from the group's browse: an
+    edition whose MusicBrainz name holds the title's, whose named disc holds the files (count, titles and
+    lengths). Named exactly first, then the earliest. A specific edition is the album's, not the group's
+    original (matcher 12); None when the title names none or no such disc fits."""
+    title = str(album.get("title") or "")
+    names = {fold(inner) for inner in _BRACKETED.findall(title) if _EDITION_WORDS.search(inner)}
+    disc = _DISC_NUMBER.search(title)
+    if not names or not disc:
+        return None
+    position = int(disc.group(1))
+    tracks = [track for part in local_discs(album.get("tracks") or []) for track in part]
+    fitting = []
+    for edition in editions:
+        label = fold(edition.get("disambiguation"))
+        medium = next((part for part in edition.get("media") or [] if int(part.get("position") or 0) == position), None)
+        if not medium or not any(name in label for name in names):
+            continue
+        signals = album_signals({"tracks": tracks}, {"tracks": medium.get("tracks") or []})
+        if _CERTAIN_SIGNALS <= signals and "tracks_differ" not in signals:
+            fitting.append(edition)
+    chosen = min(fitting, default=None, key=lambda edition: (
+        fold(edition.get("disambiguation")) not in names, _date_order(edition.get("date"))))
+    return (chosen, position) if chosen else None
+
+
 def _choose_edition(album: dict[str, object], result: dict[str, object], release: dict[str, object],
                     mirror: _Mirror, releases: dict[str, dict[str, object]],
                     asked: dict[tuple[str, str], object], names: tuple[str, ...], *,
@@ -677,18 +713,25 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
     """The release of the decided group that fits the local album best (``preferred_release``),
     read from one browse of the group, shared by its albums. Only a newly chosen release's whole
     data is fetched. One disc of a larger release is compared with its own medium and keeps its
-    release."""
+    release; a title naming an edition and its disc is that edition's disc (``named_edition_disc``)."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
     disc = result.get("disc_position")
     medium = next((part for part in release.get("media") or [] if int(part.get("position") or 0) == disc), None)
     best_release, best = release, pair_tracks(tracks, {"media": [medium]} if medium else release)
     listing = _ask_once(asked, mirror, "release_group_editions", result["release_group_mbid"])
     editions = (listing or {}).get("releases") or []
-    choice = preferred_release(album, release, editions, names, original_year) if editions and not disc else None
+    named = choice = None
+    if editions and not disc:
+        named = named_edition_disc(album, editions)
+        choice = named[0] if named else preferred_release(album, release, editions, names, original_year)
     found = _ask_once(asked, mirror, "lookup_release_tracklist", choice["id"]) if choice else None
     if found and found.get("release"):
         best_release = found["release"]
-        best = pair_tracks(tracks, best_release)
+        if named:
+            disc = result["disc_position"] = named[1]
+            medium = next((part for part in best_release.get("media") or []
+                           if int(part.get("position") or 0) == disc), None)
+        best = pair_tracks(tracks, {"media": [medium]} if medium else best_release)
     if best_release.get("status") == "Pseudo-Release" and editions and not disc:
         # A pseudo-release only spells another release's tracks; that release is the album's.
         # Its tracks keep the pairing made through the pseudo-release's titles: the same recordings.
@@ -704,7 +747,7 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
                          "track_order_differs": best["quality"] != "order_exact",
                          "unpaired_release_positions": best["missing"], "track_order_cause": best["cause"],
                          "no_matching_edition": no_matching_edition(
-                             best, tracks, {"media": [medium]} if medium and best_release is release else best_release)}
+                             best, tracks, {"media": [medium]} if medium else best_release)}
     return best_release
 
 

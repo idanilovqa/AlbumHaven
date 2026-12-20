@@ -293,6 +293,8 @@ def _group_release(release: JsonDict) -> JsonDict:
     return {"id": _valid_mbid(release.get("id")), "date": _text(release.get("date")) or None,
             "track_count": sum(_integer(medium.get("track-count")) for medium in media),
             "title": _text(release.get("title")),
+            # The edition MusicBrainz names ("deluxe edition"): a local title naming it is that edition.
+            "disambiguation": _text(release.get("disambiguation")) or None,
             "artist_credit": [{key: part[key] for key in ("name", "artist_mbid", "join_phrase")}
                               for part in _artist_credit(release.get("artist-credit"))],
             "media": [{"position": _integer(medium.get("position")), "tracks": [

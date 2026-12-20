@@ -325,7 +325,8 @@ def test_the_edition_browse_counts_audio_tracks_only():
 
     client = MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)
     assert client.release_group_editions(GROUP)["releases"] == [
-        {"id": EXACT, "date": "2004-05-03", "track_count": 12, "title": "The Book of Tin Lanterns", "artist_credit": [],
+        {"id": EXACT, "date": "2004-05-03", "track_count": 12, "title": "The Book of Tin Lanterns", "disambiguation": None,
+         "artist_credit": [],
          "media": [{"position": 0, "tracks": []}]}]
 
 

@@ -169,9 +169,13 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   const mobileTitleSupplement = typeof config.mobileTitleSupplement === 'function'
     ? String(config.mobileTitleSupplement(track, index) || '')
     : '';
+  // A file the matched release lacks, kept in the album order (placeLeftoverSets): labelled beside its title.
+  const localOnlyHtml = track.localOnly && typeof buildStatusBadgeHtml === 'function'
+    ? buildStatusBadgeHtml({ label: 'Local only', title: 'Not on the MusicBrainz release.' })
+    : '';
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(albumTrackDisplayTitle(track.title))}${latinHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(albumTrackDisplayTitle(track.title))}${latinHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${localOnlyHtml}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.

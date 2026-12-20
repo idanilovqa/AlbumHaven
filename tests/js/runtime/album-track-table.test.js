@@ -15,7 +15,7 @@ function loadTrackTable() {
     formatTrackDuration: (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`,
   };
   vm.createContext(context);
-  for (const filename of ['compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
+  for (const filename of ['alert-components.js', 'compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
     vm.runInContext(
       fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', filename), 'utf8'),
       context,
@@ -1348,4 +1348,13 @@ test('rows written after render keep a shown title when a row carries none, and 
   const unreadable = rowFor('?');
   context.applyAlbumTrackRows({ querySelectorAll: () => [unreadable.row] }, [{ path: 'C:/Music/09.mp3', title: '?' }]);
   assert.equal(unreadable.text.nodeValue, '[unknown]');
+});
+
+test('a local-only track kept in the album order shows a "Local only" StatusBadge with its tooltip beside its title', () => {
+  const context = loadTrackTable();
+  const row = (track) => context.buildAlbumTrackTableRow({ path: 'C:/Music/02.mp3', title: 'Salt Bell', trackNumber: 2,
+    ...track }, 1, {});
+  const html = JSON.stringify(row({ localOnly: true }));
+  assert.match(html, /<span class=\\"ui-status-badge ui-status-badge--neutral\\" title=\\"Not on the MusicBrainz release.\\">Local only<\/span>/);
+  assert.doesNotMatch(JSON.stringify(row({})), /Local only/);
 });

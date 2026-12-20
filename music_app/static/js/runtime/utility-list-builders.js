@@ -4530,7 +4530,8 @@ const MUSICBRAINZ_EDITION_WORDING = {
 // MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
 const MUSICBRAINZ_ALBUM_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Extra local tracks', 'MBID: No matching edition',
   'MBID: Local album holds fewer tracks than every MusicBrainz edition', 'MBID: Remote info update needed',
-  MUSICBRAINZ_EDITION_WORDING.missingTracks, MUSICBRAINZ_EDITION_WORDING.missingCd];
+  MUSICBRAINZ_EDITION_WORDING.missingTracks, MUSICBRAINZ_EDITION_WORDING.missingCd,
+  'MBID: Bonus disc of another album'];
 function buildMusicBrainzLabelRowHtml(album, shown = []) {
   return (Array.isArray(album?.problem_reasons) ? album.problem_reasons : [])
     .filter(reason => MUSICBRAINZ_ALBUM_LABELS.includes(reason) && !shown.includes(reason))
@@ -4562,7 +4563,19 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_edition_gaps ? buildMusicBrainzEditionGapsHtml(album.musicbrainz_edition_gaps) : '',
     album?.musicbrainz_edition_mapping ? buildMusicBrainzEditionMappingHtml(album.musicbrainz_edition_mapping) : '',
     album?.musicbrainz_copied_lengths ? buildMusicBrainzCopiedLengthsHtml(album.musicbrainz_copied_lengths) : '',
+    album?.musicbrainz_bonus_disc_of ? buildMusicBrainzBonusDiscHtml(album.musicbrainz_bonus_disc_of) : '',
   ].join('');
+}
+
+// "MBID: Bonus disc of another album": the local album whose edition holds this disc, as a link that opens it, and
+// the disc. The Edits Queue item that adds the disc to that album clears it.
+function buildMusicBrainzBonusDiscHtml(bonus) {
+  const title = String(bonus?.title || '').trim();
+  const position = Number(bonus?.disc_position);
+  if (!title || !Number.isInteger(position) || position < 1) return '';
+  const discTitle = String(bonus.disc_title || '').trim();
+  const link = `<button type="button" class="ui-text-link" data-open-album-key="${escapeHtml(bonus.album_key || '')}" data-open-album-title="${escapeHtml(title)}">${escapeHtml(title)}</button>`;
+  return `<p class="utility-detail-meta">Bonus disc of ${link}${escapeHtml(`, CD ${position}${discTitle ? ` • ${discTitle}` : ''}`)}</p>`;
 }
 
 // An album matched to an exact edition: the edition's tracks its files lack, disc by disc, and its discs no file

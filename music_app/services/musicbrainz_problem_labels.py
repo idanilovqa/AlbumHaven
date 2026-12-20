@@ -34,14 +34,17 @@ PARTIAL_ALBUM_LABEL = "MBID: Local album holds fewer tracks than every MusicBrai
 MISSING_TRACKS_LABEL = "MBID: Missing tracks"
 # An audio disc of the exact edition no file holds; a video disc no file holds (a bonus DVD) is no problem.
 MISSING_CD_LABEL = "MBID: Missing CD"
+# The album is the bonus disc of another local album's edition (album_bonus_discs): the Edits Queue item that adds
+# it to that album is waiting.
+BONUS_DISC_LABEL = "MBID: Bonus disc of another album"
 LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
                     NO_MATCHING_EDITION_LABEL, PARTIAL_ALBUM_LABEL, MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
-                    MUSICBRAINZ_ARTIST_UNDECIDED_LABEL})
+                    MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, BONUS_DISC_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths",
                  "musicbrainz_artist_undecided", "musicbrainz_unlinked", "musicbrainz_edition_gaps",
-                 "musicbrainz_edition_mapping", "musicbrainz_copied_lengths")
+                 "musicbrainz_edition_mapping", "musicbrainz_copied_lengths", "musicbrainz_bonus_disc_of")
 _CORRECTION_FIELDS = ("correction_count", "auto_count", "review_count", "review_whole")
 
 # A flagged album's release tracks without a length (its compared disc, or every disc), each with the local track
@@ -261,6 +264,31 @@ _UNLINKED_SUGGESTIONS_SQL = """
       group by unlinks.album_key
 """
 
+# The other local album of the same artist this album is the bonus disc of: the album decided to the same release
+# group on no single disc, through 0408's release-group index. Only for a decision the matcher marked so (0439).
+_BONUS_DISC_OF_SQL = """
+      select jsonb_build_object('album_key', main.album_key, 'title', main.title,
+                                'disc_position', decision.disc_position,
+                                'disc_title', (select nullif(btrim(medium ->> 'title'), '')
+                                               from integration.musicbrainz_releases release
+                                               cross join lateral jsonb_array_elements(coalesce(release.media, '[]'::jsonb)) medium
+                                               where release.mbid = decision.release_mbid
+                                                 and (medium ->> 'position')::integer = decision.disc_position
+                                               limit 1)) as main
+      from library.local_album_musicbrainz_releases decision
+      join library.local_album_musicbrainz_releases main_decision
+        on main_decision.release_group_mbid = decision.release_group_mbid
+       and main_decision.library_id = decision.library_id and main_decision.state = 'release'
+       and main_decision.disc_position is null and main_decision.album_key <> decision.album_key
+      join library.local_albums main
+        on main.library_id = main_decision.library_id and main.album_key = main_decision.album_key
+       and main.artist_id is not distinct from albums.artist_id
+      where decision.library_id = albums.library_id and decision.album_key = albums.album_key
+        and decision.state = 'release' and decision.diagnostic = 'bonus_disc_of_local_album'
+        and decision.disc_position is not null
+      order by main.album_key limit 1
+"""
+
 # An album's labels, each read by key (0191's flag index, 0288's, 0196's and 0259's primary keys).
 _ALBUM_LABELS_ROW_SQL = f"""
     select albums.id as album_id, albums.album_key, albums.title as album_title, albums.release_year as year,
@@ -288,7 +316,10 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(missing_tracks)s::text, 1 where jsonb_array_length(gaps.missing_tracks) > 0
                union
-               select %(missing_cd)s::text, 1 where jsonb_array_length(gaps.missing_discs) > 0
+               -- A bonus disc's edition holds the main album's disc too: it is no missing CD of this album.
+               select %(missing_cd)s::text, 1 where jsonb_array_length(gaps.missing_discs) > 0 and bonus.main is null
+               union
+               select %(bonus_disc)s::text, 1 where bonus.main is not null
                union
                select %(edition)s::text, 1 where mapping.tracks is not null
                union
@@ -299,7 +330,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
                select %(undecided)s::text, 4 where undecided.evidence is not null
              ) found order by found.position) as labels,
            undecided.evidence as artist_undecided, unlinked.suggestions as unlinked_suggestions,
-           gaps.release_mbid as gaps_release_mbid, gaps.missing_tracks, gaps.missing_discs,
+           gaps.release_mbid as gaps_release_mbid, gaps.missing_tracks, gaps.missing_discs, bonus.main as bonus_disc_of,
            mapping.release_mbid as mapping_release_mbid, mapping.tracks as mapping_tracks,
            copied.release_mbid as copied_release_mbid, copied.tracks as copied_tracks,
            exists (select 1 from library.local_album_musicbrainz_correction_groups groups
@@ -317,6 +348,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
     left join lateral ({_EDITION_GAPS_SQL}) gaps on true
     left join lateral ({_EDITION_MAPPING_SQL}) mapping on true
     left join lateral ({_COPIED_LENGTHS_SQL}) copied on true
+    left join lateral ({_BONUS_DISC_OF_SQL}) bonus on true
 """
 # For the index backfill (once, with its progress): the albums listed by a label alone.
 LABELLED_ALBUM_IDS_SQL = f"""
@@ -337,7 +369,8 @@ LABELLED_ALBUM_IDS_SQL = f"""
       or exists (select 1 from ({_EDITION_GAPS_SQL}) gaps
                  where jsonb_array_length(gaps.missing_tracks) + jsonb_array_length(gaps.missing_discs) > 0)
       or exists ({_EDITION_MAPPING_SQL})
-      or exists ({_COPIED_LENGTHS_SQL}))
+      or exists ({_COPIED_LENGTHS_SQL})
+      or exists ({_BONUS_DISC_OF_SQL}))
 """
 # The library owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
 # the stored totals, one row per group (0260).
@@ -353,7 +386,8 @@ PAGE_OWNER_FILTER = f"""
 LABEL_PARAMETERS = {"no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL,
                     "remote": REMOTE_INFO_LABEL, "edition": NO_MATCHING_EDITION_LABEL, "partial": PARTIAL_ALBUM_LABEL,
                     "undecided": MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, "correction": DATA_CORRECTION_LABEL,
-                    "missing_tracks": MISSING_TRACKS_LABEL, "missing_cd": MISSING_CD_LABEL}
+                    "missing_tracks": MISSING_TRACKS_LABEL, "missing_cd": MISSING_CD_LABEL,
+                    "bonus_disc": BONUS_DISC_LABEL}
 
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:
@@ -450,6 +484,9 @@ def unlinked(album_key: str, album: Mapping[str, object]) -> dict[str, object]:
 def edition_gaps(album: Mapping[str, object]) -> dict[str, object] | None:
     """The exact edition's tracks and discs the files lack, with its MusicBrainz page; none when it lacks nothing."""
     lacking = {field: list(album.get(field) or []) for field in ("missing_tracks", "missing_discs")}
+    if album.get("bonus_disc_of"):
+        # A bonus disc's edition holds the main album's disc too: it lacks no CD.
+        lacking["missing_discs"] = []
     if not any(lacking.values()):
         return None
     release = album.get("gaps_release_mbid")
@@ -459,7 +496,8 @@ def edition_gaps(album: Mapping[str, object]) -> dict[str, object] | None:
 
 def edition_details(album: Mapping[str, object]) -> dict[str, object]:
     """What the decided edition says about the album's tracklist: its gaps, the tracks a best fit sums local tracks
-    into, and its tracks repeating one title and one length; each with the release's MusicBrainz page."""
+    into, and its tracks repeating one title and one length, each with the release's MusicBrainz page; and the
+    album whose edition holds it as a bonus disc."""
     details: dict[str, object] = {}
     if gaps := edition_gaps(album):
         details["musicbrainz_edition_gaps"] = gaps
@@ -468,6 +506,8 @@ def edition_details(album: Mapping[str, object]) -> dict[str, object]:
             release = album.get(f"{prefix}_release_mbid")
             details[field] = {"album_key": str(album["album_key"]), "release_mbid": release,
                               "musicbrainz_url": release_url(release), "tracks": list(tracks)}
+    if album.get("bonus_disc_of"):
+        details["musicbrainz_bonus_disc_of"] = dict(album["bonus_disc_of"])
     return details
 
 

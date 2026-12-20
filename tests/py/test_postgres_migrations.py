@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-238:] == [
+    assert migration_names[-240:] == [
         "0044_create_tag_edit_intents.sql",
         "0045_add_non_album_candidate_index.sql",
         "0046_add_local_auth_lifecycle.sql",
@@ -716,7 +716,35 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0428_keep_discogs_artist_header_details.sql",
         "0435_allow_musicbrainz_named_edition_kind.sql",
         "0436_mark_musicbrainz_corrections_for_split_disc_siblings.sql",
+        "0437_add_musicbrainz_other_edition_leftovers.sql",
+        "0438_version_discogs_lookup_searches.sql",
     ]
+
+
+def test_other_edition_migration_adds_the_outcome_its_edition_tracks_and_a_refresh_mark():
+    sql = (MIGRATIONS_DIR / "0437_add_musicbrainz_other_edition_leftovers.sql").read_text(encoding="utf-8")
+
+    assert sql.startswith("-- depends on: 0288_create_album_musicbrainz_leftovers.sql")
+    assert "add column if not exists edition_tracks jsonb not null default '[]'::jsonb" in sql
+    assert "jsonb_array_length(edition_tracks) <= 500" in sql
+    assert "check (outcome in ('edition_disc', 'own_release', 'other_edition', 'none', 'waiting'))" in sql
+    assert "check (outcome not in ('edition_disc', 'own_release', 'other_edition') or release_mbid is not null)" in sql
+    # Only a set on another edition refreshes the album's corrections, one mark per changed row.
+    assert "'other_edition' not in (coalesce(new.outcome, ''), coalesce(old.outcome, ''))" in sql
+    assert "after insert or update or delete on library.local_album_musicbrainz_leftovers" in sql
+    assert "for each row execute function library.mark_musicbrainz_correction_edition_bonus()" in sql
+
+
+def test_discogs_search_version_migration_versions_answers_and_marks_release_group_albums_once():
+    sql = (MIGRATIONS_DIR / "0438_version_discogs_lookup_searches.sql").read_text(encoding="utf-8")
+
+    assert sql.startswith("-- depends on: 0404_compare_discogs_only_albums.sql")
+    assert "add column if not exists search_version smallint not null default 1 check (search_version > 0)" in sql
+    # Insert-only marks, keyed: albums decided to a release group with a found Discogs release.
+    assert "insert into library.musicbrainz_correction_refresh_marks (album_id)" in sql
+    assert "where decision.state = 'release_group'" in sql
+    assert "lookup.state = 'found'" in sql
+    assert "update " not in sql and "delete " not in sql
 
 
 def test_discogs_header_migration_keeps_country_genres_and_change_events_and_marks_found_identities():

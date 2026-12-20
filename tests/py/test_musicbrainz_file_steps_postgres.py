@@ -137,3 +137,15 @@ def test_recovery_retires_a_file_moved_out_before_a_crash_and_cancels_one_never_
     _steps_service(setup_url, tmp_path, published, None).recover()
     assert published == [("main", str(tmp_path / "gone.flac"))]
     assert _trash_steps(setup_url) == [("done", None), ("cancelled", None)]
+
+
+def test_files_moved_into_disc_folders_keep_their_tracks_with_the_new_relative_paths(monkeypatch):
+    setup_url, *_rest = _seed(monkeypatch)
+    moves = [{"source": f"{FOLDER}\\0{number}.flac", "target": f"{FOLDER}\\CD{number} - Side\\0{number}.flac",
+              "temp": f"{FOLDER}\\.t{number}.flac", "volume_id": 7, "object_id": number} for number in (1, 2)]
+    with isolatedPostgres._connect(setup_url) as connection:
+        (first, second), _library_id = _files(connection)
+        assert repoint_renamed(connection, moves) == 2
+        assert _paths(connection, [first, second]) == [
+            (first, f"{FOLDER}\\CD1 - Side\\01.flac", "Swap\\CD1 - Side\\01.flac", f"{FOLDER}\\CD1 - Side\\01.flac"),
+            (second, f"{FOLDER}\\CD2 - Side\\02.flac", "Swap\\CD2 - Side\\02.flac", f"{FOLDER}\\CD2 - Side\\02.flac")]

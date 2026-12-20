@@ -15,6 +15,8 @@ from collections.abc import Callable, Iterable, Mapping
 TAG_FIELDS = {"album": "album", "album_artist": "album_artist", "title": "title", "artist": "artist",
               "year": "year", "track_number": "track_number", "disc_number": "disc_number",
               "disc_total": "total_discs", "disc_subtitle": "disc_subtitle"}
+# The bonus-disc item's row: applied by musicbrainz_bonus_disc_apply, never as a tag of its own.
+BONUS_DISC_FIELD = "bonus_disc"
 # A picked row is named by its change (the Edits Queue's row identity).
 ROW_IDENTITY = ("field", "disc_number", "track_number", "current_value", "proposed_value")
 
@@ -39,9 +41,10 @@ def album_updates(album: Mapping[str, object],
     track, or with a disc to that disc's tracks; a track row to the track at its place (every copy there, as
     the comparison counts copies at one place as one track)."""
     wanted = None if picked is None else {row_identity(row) for row in picked}
-    # A broken file's row writes no tag: the file step removes its file.
+    # A broken file's row writes no tag: the file step removes its file. A bonus disc's item is its own write.
     rows = [row for row in album.get("rows") or ()
-            if (wanted is None or row_identity(row) in wanted) and row.get("kind") != "broken_file"]
+            if (wanted is None or row_identity(row) in wanted) and row.get("kind") != "broken_file"
+            and row["field"] != BONUS_DISC_FIELD]
     tracks = list(album.get("tracks") or ())
     updates: dict[str, dict[str, object]] = {}
     for row in rows:

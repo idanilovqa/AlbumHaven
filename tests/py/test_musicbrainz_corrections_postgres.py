@@ -1535,6 +1535,85 @@ def test_a_bonus_disc_kept_apart_drops_the_item_and_is_its_own_disc_again(monkey
     assert _disc_rows(repository, "rel-harbor")
 
 
+_BONUS_ITEM = {"album_key": "rel-cedar", "field": "bonus_disc", "disc_number": 0, "track_number": 0,
+               "current_value": "rel-harbor", "proposed_value": f"{BOX}:2"}
+
+
+def _kept_apart(setup_url):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return [(row["album_key"], row["user_value"], row["musicbrainz_value"], row["origin"])
+                for row in connection.execute(
+                    "select album_key, user_value, musicbrainz_value, origin from library.local_album_tag_exceptions"
+                    " where field = 'bonus_disc'").fetchall()]
+
+
+def test_removing_the_bonus_disc_item_keeps_the_bonus_album_apart(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    _bonus_disc(setup_url)
+    repository.refresh(observed_at=NOW)
+
+    assert repository.decide(decision="undone", from_states=("pending",), rows=[_BONUS_ITEM],
+                             actor_account_id=None, observed_at=NOW) == 1
+
+    # The dismissal is kept on the bonus album itself, one per pair, so a second bonus album keeps its own.
+    assert _kept_apart(setup_url) == [("rel-harbor", "rel-cedar", f"{BOX}:2", "removed_correction")]
+    repository.refresh(observed_at=NOW)
+    assert "bonus_disc" not in {row[0] for row in _rows(repository, "rel-cedar")}
+    assert _disc_rows(repository, "rel-harbor")
+
+
+def test_approving_the_bonus_disc_item_keeps_nothing_apart(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    _bonus_disc(setup_url)
+    repository.refresh(observed_at=NOW)
+
+    assert repository.decide(decision="approved", from_states=("pending",), rows=[_BONUS_ITEM],
+                             actor_account_id=None, observed_at=NOW) == 1
+
+    assert _kept_apart(setup_url) == []
+    assert [row[5] for row in _rows(repository, "rel-cedar") if row[0] == "bonus_disc"] == ["applied"]
+
+
+def _bonus_files(setup_url):
+    """Each track of rel-cedar and rel-harbor gets a file in its album's own folder, read with the main album's tags."""
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where album_key = 'rel-cedar'"
+                                        ).fetchone()["library_id"]
+        root_id = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+            " values (%s, 'C:\\fixture', 'main_library', true) returning id", (library_id,)).fetchone()["id"]
+        entry = json.dumps({"scan_cache": {"file_entry": {"genre": "Art Rock", "album_artist": "Amberline"}}})
+        for album_key, folder in (("rel-cedar", "Cedar"), ("rel-harbor", "Harbor")):
+            for track in connection.execute(
+                    "select tracks.id, tracks.track_number from library.local_tracks tracks join library.local_albums"
+                    " albums on albums.id = tracks.album_id where albums.album_key = %s", (album_key,)).fetchall():
+                name = f"{folder}\\{track['track_number']:02}.flac"
+                connection.execute(
+                    "insert into library.local_track_files (track_id, library_root_id, private_path, relative_path,"
+                    " metadata) values (%s, %s, %s, %s, %s::jsonb)",
+                    (track["id"], root_id, f"C:\\fixture\\{name}", name, entry))
+
+
+def test_the_bonus_disc_item_reads_both_albums_and_the_edition_again_by_key(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    _bonus_disc(setup_url)
+    _bonus_files(setup_url)
+
+    item = repository.bonus_disc_item(album_key="rel-cedar", bonus_key="rel-harbor", value=f"{BOX}:2")
+
+    assert (item["disc_position"], [medium["position"] for medium in item["media"]]) == (2, [1, 2])
+    assert (item["main"]["folder"], item["main"]["album_artist"], item["main"]["genres"]) == (
+        "C:\\fixture\\Cedar", "Amberline", ["Art Rock"])
+    assert [track["path"] for track in item["main"]["tracks"]] == ["C:\\fixture\\Cedar\\01.flac",
+                                                                   "C:\\fixture\\Cedar\\02.flac"]
+    assert [track["path"] for track in item["bonus"]["tracks"]] == ["C:\\fixture\\Harbor\\01.flac",
+                                                                    "C:\\fixture\\Harbor\\02.flac"]
+    # Another disc, or a pair kept apart since, is no longer the item: nothing is read.
+    assert repository.bonus_disc_item(album_key="rel-cedar", bonus_key="rel-harbor", value=f"{BOX}:3") is None
+    _keep_apart(setup_url)
+    assert repository.bonus_disc_item(album_key="rel-cedar", bonus_key="rel-harbor", value=f"{BOX}:2") is None
+
+
 @pytest.mark.parametrize("change", [
     "update library.local_album_musicbrainz_releases set diagnostic = null where album_key = 'rel-harbor'",
     "delete from library.local_album_musicbrainz_releases where album_key = 'rel-harbor'",

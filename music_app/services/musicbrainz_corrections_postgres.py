@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import logging
+import ntpath
+import posixpath
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
@@ -581,6 +583,38 @@ _ALBUM_WRITE_FILES_SQL = _active_library_cte() + f"""
     join library.local_tracks tracks on tracks.album_id = local.id
     where local.album_key = %(album_key)s and {COMPARED_TRACK_SQL};
 """
+# One album's compared tracks with their live files (a CUE track has none), for the bonus-disc item.
+def _item_tracks_sql(album: str) -> str:
+    return f"""coalesce((select json_agg(json_build_object(
+                 'track_id', tracks.id, 'path', files.private_path, 'file_entry', files.file_entry)
+                 order by tracks.disc_number, tracks.track_number, tracks.id)
+               from library.local_tracks tracks
+               left join lateral (
+                 select files.private_path, files.metadata -> 'scan_cache' -> 'file_entry' as file_entry
+                 from library.local_track_files files
+                 where files.track_id = tracks.id and files.scan_cache_stale is false order by files.id limit 1
+               ) files on true
+               where tracks.album_id = {album}.id and {COMPARED_TRACK_SQL}), '[]'::json)"""
+
+
+# A bonus-disc item as its writer applies it, read again by key: both albums with their files and the bonus
+# album's edition. Nothing when the pair no longer holds (another disc, another main album, or kept apart).
+_BONUS_DISC_ITEM_SQL = _active_library_cte() + f"""
+    select main.library_id, main.id as main_album_id, bonus.id as bonus_album_id, main.title as main_title,
+           main_artist.name as main_artist, main.release_year, bonus.title as bonus_title, releases.media,
+           decision.disc_position, {_item_tracks_sql("main")} as main_tracks,
+           {_item_tracks_sql("bonus")} as bonus_tracks
+    from library.local_albums main
+    join active_library on active_library.library_id = main.library_id
+    join library.local_albums bonus on bonus.library_id = main.library_id and bonus.album_key = %(bonus_key)s
+    join library.local_album_musicbrainz_releases decision
+      on decision.library_id = bonus.library_id and decision.album_key = bonus.album_key
+    join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
+    left join library.local_artists main_artist on main_artist.id = main.artist_id
+    where main.album_key = %(album_key)s and {_bonus_decision_sql("decision")}
+      and decision.release_mbid::text || ':' || decision.disc_position = %(value)s
+      and {_main_album_key_sql("decision", "bonus")} = main.album_key and not {_kept_apart_sql("bonus")};
+"""
 # Auto submit: whether it is on, since when, and whether whoever switched it on still owns the library.
 _AUTO_SUBMIT_SQL = _active_library_cte() + """
     select active_library.library_id, coalesce(settings.auto_submit_bulks, false) as auto_submit_bulks,
@@ -700,6 +734,25 @@ _QUEUE_STATE_SQL = f"""case when correction.mode = 'review' and exists (
       where {_DECISION_MATCH} and decision.decision = 'approved') then 'approved' else ({_STATE_SQL}) end"""
 # The rows the library owner picked, each named by its change, in one of the given states; a row of an album's track
 # order brings the whole order with it.
+# Remove on a bonus-disc item keeps its bonus album apart: an exception on the bonus album itself, one per pair, so a
+# second bonus album of the same main album keeps its own (0440 marks both albums). Only this call's decisions.
+_KEEP_BONUS_DISCS_APART_SQL = """
+    insert into library.local_album_tag_exceptions (
+      library_id, album_key, field, local_track_id, user_value, musicbrainz_value, release_mbid, origin,
+      created_by_account_id, created_at)
+    select decision.library_id, decision.current_value, 'bonus_disc', null, decision.album_key,
+           decision.proposed_value, split_part(decision.proposed_value, ':', 1)::uuid, 'removed_correction',
+           decision.decided_by_account_id, decision.decided_at
+    from library.local_album_musicbrainz_correction_decisions decision
+    join library.local_albums bonus
+      on bonus.library_id = decision.library_id and bonus.album_key = decision.current_value
+    where decision.album_key = any(%(album_keys)s::text[]) and decision.field = 'bonus_disc'
+      and decision.decision = 'undone' and decision.decided_at = %(now)s
+    on conflict (library_id, album_key, field, coalesce(local_track_id, 0)) do update
+    set user_value = excluded.user_value, musicbrainz_value = excluded.musicbrainz_value,
+        release_mbid = excluded.release_mbid, origin = excluded.origin,
+        created_by_account_id = excluded.created_by_account_id, created_at = excluded.created_at;
+"""
 _CHOSEN_ROWS_SQL = _active_library_cte() + f"""
     , picked as (
       select * from jsonb_to_recordset(%(rows)s::jsonb) as picked(
@@ -998,6 +1051,34 @@ class MusicBrainzCorrectionsPostgresRepository:
         return {"library_id": rows[0]["library_id"] if rows else None,
                 "album_id": rows[0]["album_id"] if rows else None, "rows": rows, "tracks": files}
 
+    def bonus_disc_item(self, *, album_key: str, bonus_key: str, value: str) -> dict[str, object] | None:
+        """The bonus-disc item of ``album_key`` for ``bonus_key`` (its row's proposed ``value``), as
+        musicbrainz_bonus_disc_apply takes it: both albums with their tracks' files, the main album's tags its
+        bonus disc takes, and the edition's media. None when the pair no longer holds."""
+        with self._connect(self._database_url) as connection:
+            row = _row_mapping(connection.execute(_BONUS_DISC_ITEM_SQL, {
+                "album_key": str(album_key), "bonus_key": str(bonus_key), "value": str(value)}).fetchone())
+        if not row:
+            return None
+        main_tracks, bonus_tracks = _json(row["main_tracks"]) or [], _json(row["bonus_tracks"]) or []
+        entry = next((track["file_entry"] for track in main_tracks if track.get("file_entry")), None) or {}
+        genre = str(entry.get("genre") or "").strip()
+
+        def album(title, tracks, **tags):
+            path = next((str(track["path"]) for track in tracks if track.get("path")), "")
+            return {"title": str(title), "folder": (ntpath if "\\" in path else posixpath).dirname(path),
+                    "tracks": [{"track_id": int(track["track_id"]), "path": track.get("path")} for track in tracks],
+                    **tags}
+
+        return {"library_id": int(row["library_id"]), "main_album_id": int(row["main_album_id"]),
+                "bonus_album_id": int(row["bonus_album_id"]), "disc_position": int(row["disc_position"]),
+                "media": [{"position": int(medium.get("position") or index), "title": medium.get("title")}
+                          for index, medium in enumerate(_json(row["media"]) or [], 1)],
+                "main": album(row["main_title"], main_tracks,
+                              album_artist=str(entry.get("album_artist") or row["main_artist"] or ""),
+                              year=row["release_year"] or entry.get("year"), genres=[genre] if genre else []),
+                "bonus": album(row["bonus_title"], bonus_tracks)}
+
     def auto_submit(self) -> dict[str, object]:
         with self._connect(self._database_url) as connection:
             return _row_mapping(connection.execute(_AUTO_SUBMIT_SQL).fetchone()) or {}
@@ -1025,8 +1106,10 @@ class MusicBrainzCorrectionsPostgresRepository:
                 connection.execute(_LOCK_SQL)
                 result = _row_mapping(connection.execute(statement, params).fetchone())
                 decided = int(result.get("decided") or 0)
-                changed = self._store_derived(
-                    connection, sorted(str(key) for key in result["album_keys"])) if decided else ()
+                decided_keys = sorted(str(key) for key in result["album_keys"])
+                if decided and decision == "undone":
+                    connection.execute(_KEEP_BONUS_DISCS_APART_SQL, {"album_keys": decided_keys, "now": params["now"]})
+                changed = self._store_derived(connection, decided_keys) if decided else ()
         self._changed(changed)
         return decided
 

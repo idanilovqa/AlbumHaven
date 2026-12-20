@@ -16,7 +16,7 @@ def _album(tmp_path, *names):
 
 
 def _content(tmp_path):
-    return {path.name: path.read_bytes().decode() for path in tmp_path.iterdir()}
+    return {path.name: None if path.is_dir() else path.read_bytes().decode() for path in tmp_path.iterdir()}
 
 
 def test_a_moved_track_takes_its_new_name(tmp_path):
@@ -79,6 +79,33 @@ def test_roll_forward_of_finished_renames_changes_nothing(tmp_path):
     execute_renames(moves)
     roll_forward(moves)
     assert _content(tmp_path) == {"01.flac": "audio of 02.flac", "02.flac": "audio of 01.flac"}
+
+
+def test_a_file_moves_into_a_new_folder_of_its_album(tmp_path):
+    _album(tmp_path, "01.flac")
+    execute_renames(plan_moves([(str(tmp_path / "01.flac"), str(tmp_path / "CD2 - Extras" / "01.flac"))]))
+    assert _content(tmp_path / "CD2 - Extras") == {"01.flac": "audio of 01.flac"}
+    assert not (tmp_path / "01.flac").exists()
+
+
+def test_a_stopped_move_puts_its_files_back_and_removes_the_folders_it_made(tmp_path):
+    _album(tmp_path, "01.flac", "02.flac")
+    (tmp_path / "CD1").mkdir()
+    (tmp_path / "CD1" / "02.flac").write_bytes(b"other")
+    moves = plan_moves([(str(tmp_path / "01.flac"), str(tmp_path / "CD2" / "01.flac")),
+                        (str(tmp_path / "02.flac"), str(tmp_path / "CD1" / "02.flac"))])
+    with pytest.raises(FileStepFailed, match="would replace another file"):
+        execute_renames(moves)
+    assert _content(tmp_path) == {"01.flac": "audio of 01.flac", "02.flac": "audio of 02.flac", "CD1": None}
+    assert not (tmp_path / "CD2").exists()
+
+
+def test_roll_forward_makes_the_new_folder_a_crash_left_unmade(tmp_path):
+    _album(tmp_path, "01.flac")
+    moves = plan_moves([(str(tmp_path / "01.flac"), str(tmp_path / "CD2" / "01.flac"))])
+    os.rename(moves[0]["source"], moves[0]["temp"])
+    roll_forward(moves)
+    assert _content(tmp_path / "CD2") == {"01.flac": "audio of 01.flac"}
 
 
 def test_a_temporary_name_stays_in_the_files_folder_and_is_hidden(tmp_path):

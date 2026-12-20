@@ -595,3 +595,78 @@ def test_an_unpicked_title_renames_nothing():
 
     album = _titled(["01 - Old.flac"], [(1, "New")])
     assert file_renames(album, [], exists=lambda _path: False) == []
+
+
+BONUS_ROW = {**_row("bonus_disc", "box:2", current="harbor"), "kind": "bonus_disc_of_album"}
+
+
+class BonusRepository(Repository):
+    """The album "lumor" with its approved bonus-disc item for "harbor", read again by key."""
+
+    def __init__(self, item):
+        super().__init__({"lumor": {"library_id": 1, "album_id": 5, "rows": [BONUS_ROW], "tracks": []}})
+        self.item, self.item_reads = item, []
+
+    def bonus_disc_item(self, *, album_key, bonus_key, value):
+        self.item_reads.append((album_key, bonus_key, value))
+        return self.item
+
+
+def _bonus_item(tmp_path):
+    main, bonus = tmp_path / "Ten Floors Below", tmp_path / "Nine Nights After"
+    for folder, names in ((main, ("01 - Glass Stairwell.flac",)), (bonus, ("01 - Night One.flac",))):
+        folder.mkdir()
+        for name in names:
+            (folder / name).write_bytes(b"audio")
+    return {"library_id": 1, "main_album_id": 5, "bonus_album_id": 6, "disc_position": 2,
+            "media": [{"position": 1, "title": None}, {"position": 2, "title": None}],
+            "main": {"title": "Ten Floors Below", "album_artist": "Lanternfish Orchard", "year": 2008, "genres": [],
+                     "folder": str(main), "tracks": [{"track_id": 1, "path": str(main / "01 - Glass Stairwell.flac")}]},
+            "bonus": {"title": "Nine Nights After", "folder": str(bonus),
+                      "tracks": [{"track_id": 10, "path": str(bonus / "01 - Night One.flac")}]}}
+
+
+def test_an_approved_bonus_disc_item_saves_both_albums_then_moves_their_files_into_disc_folders(
+        monkeypatch, saves, tmp_path):
+    steps = _with_steps(monkeypatch, Steps())
+    repository = BonusRepository(_bonus_item(tmp_path))
+    _run(_writer(monkeypatch, repository), actor_account_id=7, total_rows=1)
+
+    main = tmp_path / "Ten Floors Below"
+    assert repository.item_reads == [("lumor", "harbor", "box:2")]
+    # The main album's disc tags first, then the bonus album's: its save is the one the moves wait on.
+    assert [payload["album"]["key"] for payload, _scope in saves] == ["lumor", "harbor"]
+    assert saves[1][0]["updates"] == {str(tmp_path / "Nine Nights After" / "01 - Night One.flac"): {
+        "album": "Ten Floors Below", "album_artist": "Lanternfish Orchard", "year": "2008", "disc_number": "2",
+        "total_discs": "2", "disc_subtitle": "Nine Nights After"}}
+    record = next(event for event in steps.events if event[0] == "record")
+    assert record[1] == "move" and saves[1][0]["client_request_id"] == record[2]
+    assert [event[0] for event in steps.events] == ["recover", "record", "renamed"]
+    assert sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*.flac")) == [
+        str(main.relative_to(tmp_path) / "CD1 - Ten Floors Below" / "01 - Glass Stairwell.flac"),
+        str(main.relative_to(tmp_path) / "CD2 - Nine Nights After" / "01 - Night One.flac")]
+    assert not (tmp_path / "Nine Nights After").exists(), "the emptied bonus folder is removed"
+    assert repository.refreshed == [[6], [5]]
+
+
+def test_a_bonus_disc_item_that_cannot_move_cleanly_writes_nothing(monkeypatch, saves, tmp_path, caplog):
+    steps = _with_steps(monkeypatch, Steps())
+    item = _bonus_item(tmp_path)
+    (tmp_path / "Nine Nights After" / "album.cue").write_text("FILE")
+    _run(_writer(monkeypatch, BonusRepository(item)), actor_account_id=7, total_rows=1)
+
+    assert saves == [] and [event[0] for event in steps.events] == ["recover"]
+    assert "CUE sheet" in caplog.text
+    assert (tmp_path / "Nine Nights After" / "01 - Night One.flac").exists()
+
+
+def test_a_bonus_disc_item_that_no_longer_holds_writes_nothing_and_is_compared_again(monkeypatch, saves):
+    repository = BonusRepository(None)
+    _run(_writer(monkeypatch, repository), actor_account_id=7, total_rows=1)
+
+    assert saves == [] and repository.refreshed == [[5]]
+
+
+def test_a_bonus_disc_row_writes_no_tag_of_its_own():
+    album = {**ALBUM, "rows": [*ALBUM["rows"], BONUS_ROW]}
+    assert album_updates(album) == album_updates(ALBUM)

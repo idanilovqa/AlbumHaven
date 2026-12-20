@@ -23,7 +23,7 @@ from starlette.requests import Request
 
 from music_app.services.musicbrainz_corrections import next_auto_submit_at
 from music_app.services.musicbrainz_corrections_write import (
-    AlbumNotWritable, album_updates, broken_files, file_renames, row_identity)
+    BONUS_DISC_FIELD, AlbumNotWritable, album_updates, broken_files, file_renames, row_identity)
 
 _LOGGER = logging.getLogger(__name__)
 _POLL_SECONDS = 60.0
@@ -181,7 +181,10 @@ class MusicBrainzCorrectionsWriter:
             self._failed[album_key] = attempt
             return None
         broken = broken_files(album, picked)
-        if not updates and not broken:
+        wanted = None if picked is None else {row_identity(row) for row in picked}
+        bonus_items = [row for row in album["rows"] if row["field"] == BONUS_DISC_FIELD
+                       and (wanted is None or row_identity(row) in wanted)]
+        if not updates and not broken and not bonus_items:
             return 0
         if updates and await self._write_tags(album, album_key, updates, renames, actor_account_id) is False:
             self._failed[album_key] = attempt
@@ -197,6 +200,12 @@ class MusicBrainzCorrectionsWriter:
                 refused = True
             else:
                 removed += 1
+        applied = 0
+        for row in bonus_items:
+            if await self._write_bonus_disc(album, album_key, row, actor_account_id):
+                applied += 1
+            else:
+                refused = True
         # Its tags now hold the written values and its removed tracks are gone: compared again, the written rows
         # leave the queue.
         await run_in_threadpool(repository.refresh, album_ids=[int(album["album_id"])])
@@ -204,10 +213,42 @@ class MusicBrainzCorrectionsWriter:
             self._failed[album_key] = attempt
             return None
         self._failed.pop(album_key, None)
-        return (count if updates else 0) + removed
+        return (count if updates else 0) + removed + applied
 
-    async def _write_tags(self, album, album_key: str, updates, renames, actor_account_id: int) -> bool:
-        """Save the album's tag updates as one Edit Tags save, then make its renames; False when either failed."""
+    async def _write_bonus_disc(self, album, album_key: str, row, actor_account_id: int) -> bool:
+        """Apply one approved bonus-disc item: the main album's disc tags, then the bonus album's tags with the moves
+        into disc folders recorded on its save, then the emptied bonus folder removed. False when it was refused or
+        failed; True when done or when the pair no longer holds (the album's refresh drops the row)."""
+        from pathlib import Path
+
+        from music_app.services.album_folder_combine import remove_if_empty
+        from music_app.services.musicbrainz_bonus_disc_apply import bonus_disc_writes
+
+        repository, bonus_key = _repository(self._config), str(row["current_value"])
+        item = await run_in_threadpool(repository.bonus_disc_item, album_key=album_key, bonus_key=bonus_key,
+                                       value=str(row["proposed_value"]))
+        if item is None:
+            return True
+        try:
+            writes = await run_in_threadpool(bonus_disc_writes, item, exists=os.path.lexists,
+                                             folder_names=_file_names)
+        except AlbumNotWritable as error:
+            _LOGGER.warning("A MusicBrainz bonus disc was not added to its album: %s", error)
+            return False
+        if not await self._write_tags(album, album_key, writes["main_updates"], [], actor_account_id):
+            return False
+        if not await self._write_tags(album, bonus_key, writes["bonus_updates"], writes["moves"], actor_account_id,
+                                      kind="move"):
+            return False
+        for folder in writes["bonus_folders"]:
+            await run_in_threadpool(remove_if_empty, Path(folder), Path(folder).parent)
+        await run_in_threadpool(repository.refresh, album_ids=[int(item["bonus_album_id"])])
+        return True
+
+    async def _write_tags(self, album, album_key: str, updates, renames, actor_account_id: int, *,
+                          kind: str = "rename") -> bool:
+        """Save the album's tag updates as one Edit Tags save, then make its renames (or a bonus disc's moves,
+        ``kind`` "move"); False when either failed."""
         from music_app.routes.api_wave_a_asgi_routes import run_edit_tags_payload
         from music_app.services.log_history import HistoryScope
 
@@ -221,7 +262,7 @@ class MusicBrainzCorrectionsWriter:
             moves = await run_in_threadpool(plan_moves, renames)
             payload["client_request_id"] = str(uuid4())
             step = await run_in_threadpool(steps.record, library_id=int(album["library_id"]), album_key=album_key,
-                                           kind="rename", moves=moves, request_id=payload["client_request_id"])
+                                           kind=kind, moves=moves, request_id=payload["client_request_id"])
         request = Request({"type": "http", "app": self._app, "method": "POST", "path": "/utilities/edit-tags",
                            "headers": [], "query_string": b""})
         result = await run_edit_tags_payload(request, payload, history_scope=HistoryScope(
@@ -305,6 +346,15 @@ class MusicBrainzCorrectionsWriter:
             return None
         return self.start_run(actor_account_id=int(settings["changed_by_account_id"]), total_rows=total,
                               origin="auto_submit")
+
+
+def _file_names(folder: str) -> list[str]:
+    """The files directly in one of an album's own folders (not its subfolders)."""
+    try:
+        with os.scandir(folder) as entries:
+            return [entry.name for entry in entries if entry.is_file()]
+    except OSError:
+        return []
 
 
 def corrections_writer(app) -> MusicBrainzCorrectionsWriter | None:

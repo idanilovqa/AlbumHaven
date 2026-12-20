@@ -1,4 +1,5 @@
-"""The Edits Queue's file step: the renames a written track order makes, on disk.
+"""The Edits Queue's file step: the renames a written track order makes, and the moves into disc folders a bonus
+disc's item makes, on disk.
 
 Each moved file first takes a hidden temporary name in its own folder, then its new name, so files that swap
 names both move. A name is never replaced: a file found at a new name stops the step, and every name changed
@@ -6,10 +7,12 @@ so far is put back. A step is recorded (its files' identities included) before i
 after a crash, ``roll_forward`` finds each file by its identity at its old, temporary or new name and
 finishes the renames.
 
-Only the given files are touched: no folder is listed.
+Only the given files are touched: no folder is listed. A new name's folder that does not exist yet is made, and
+made folders are removed again when the step is put back.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import ntpath
 import os
@@ -62,6 +65,20 @@ def _rename(source: str, target: str) -> None:
     os.rename(source, target)
 
 
+def _make_folders(moves: Iterable[Mapping[str, object]]) -> list[str]:
+    """The new names' folders not there yet, made; returns them, outermost first."""
+    made: list[str] = []
+    for move in moves:
+        missing, folder = [], _paths(str(move["target"])).dirname(str(move["target"]))
+        while folder and not os.path.isdir(folder):
+            missing.append(folder)
+            folder = _paths(folder).dirname(folder)
+        for folder in reversed(missing):
+            os.mkdir(folder)
+            made.append(folder)
+    return made
+
+
 def execute_renames(moves: list[Mapping[str, object]]) -> None:
     """Every move's file from its old name through its temporary one to its new one; on any failure every name
     is put back and ``FileStepFailed`` says why."""
@@ -71,7 +88,13 @@ def execute_renames(moves: list[Mapping[str, object]]) -> None:
         if target not in sources and os.path.lexists(target):
             raise FileStepFailed(f"Renaming {_name(str(move['source']))} to {_name(target)} would replace another file.")
     done: list[tuple[str, str]] = []
+    made: list[str] = []
     try:
+        try:
+            made = _make_folders(moves)
+        except OSError as error:
+            raise FileStepFailed(f"A folder for {_name(str(moves[0]['source']))} could not be made: "
+                                 f"{error.strerror or error}.") from error
         for phase in (("source", "temp"), ("temp", "target")):
             for move in moves:
                 source, target = str(move[phase[0]]), str(move[phase[1]])
@@ -87,6 +110,9 @@ def execute_renames(moves: list[Mapping[str, object]]) -> None:
     except FileStepFailed:
         for source, target in reversed(done):
             os.rename(target, source)
+        for folder in reversed(made):
+            with contextlib.suppress(OSError):
+                os.rmdir(folder)
         raise
 
 
@@ -107,6 +133,7 @@ def roll_forward(moves: list[Mapping[str, object]]) -> None:
             raise FileStepFailed(f"{_name(str(move['source']))} is no longer in its folder.")
         places.append(place)
     try:
+        _make_folders(move for move, place in zip(moves, places) if place != "target")
         for move, place in zip(moves, places):
             if place == "source":
                 _rename(str(move["source"]), str(move["temp"]))
@@ -252,10 +279,12 @@ def repoint_renamed(connection, moves: list[Mapping[str, object]]) -> int:
                                               {"paths": [str(move["source"]) for move in moves]}).fetchall()}
 
     def renamed(move):
-        old = relative.get(str(move["source"]))
-        if not old:
+        # The new path under the same root: the old path less its relative part is the root.
+        source, target, old = str(move["source"]), str(move["target"]), relative.get(str(move["source"]))
+        if not old or not source.endswith(old):
             return None
-        return _paths(old).join(_paths(old).dirname(old), _name(str(move["target"])))
+        root = source[:len(source) - len(old)]
+        return target[len(root):] if target.startswith(root) else None
 
     repoint_track_files(connection, [{"old_path": move["source"], "new_path": move["temp"]} for move in moves])
     return len(repoint_track_files(connection, [
@@ -266,6 +295,8 @@ def repoint_renamed(connection, moves: list[Mapping[str, object]]) -> int:
 # still in progress (or in recovery), it waits.
 _SAVE_DONE = frozenset({"completed"})
 _SAVE_GONE = frozenset({None, "rolled_back", "reconciled_external"})
+# The steps that rename files after their tag save: a track order's renames, a bonus disc's moves.
+_RENAMES = frozenset({"rename", "move"})
 
 
 class FileStepsPostgres:
@@ -390,9 +421,9 @@ class FileStepsPostgres:
         resolved = []
         for step in steps:
             status = statuses.get(str(step["request_id"])) if step["request_id"] else None
-            if step["kind"] == "rename" and status in _SAVE_DONE:
+            if step["kind"] in _RENAMES and status in _SAVE_DONE:
                 resolved.append((int(step["id"]), self.rename(int(step["id"]), list(step["moves"]), roll_forward)))
-            elif step["kind"] == "rename" and status in _SAVE_GONE:
+            elif step["kind"] in _RENAMES and status in _SAVE_GONE:
                 self.finish(int(step["id"]), "cancelled")
                 resolved.append((int(step["id"]), None))
             elif step["kind"] == "trash":

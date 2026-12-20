@@ -1,4 +1,5 @@
 -- depends on: 0433_add_musicbrainz_broken_files_and_file_steps.sql
+-- depends on: 0439_mark_bonus_disc_albums_for_problematic_index.sql
 -- MusicBrainz Delivery 2. No stored row is changed here.
 --
 -- A local album the release matcher decides as a later disc of another local album's edition (its disc position,
@@ -28,14 +29,6 @@ alter table library.local_album_tag_exceptions
   add constraint local_album_tag_exceptions_field_check check (field in (
     'album', 'album_artist', 'title', 'artist', 'disc_number', 'disc_total', 'track_number', 'year', 'file',
     'bonus_disc'));
-
--- The same values as 0439, which may be applied before or after this one: the matcher's bonus-disc decision.
-alter table library.local_album_musicbrainz_releases
-  drop constraint if exists local_album_musicbrainz_releases_diagnostic_check,
-  add constraint local_album_musicbrainz_releases_diagnostic_check check (
-    diagnostic is null
-    or diagnostic in ('no_title_match', 'tracks_differ', 'title_only', 'budget_exhausted', 'artist_differs',
-                      'duplicate', 'musicbrainz_tracklist_malformed', 'bonus_disc_of_local_album'));
 
 alter table library.musicbrainz_file_steps
   drop constraint if exists musicbrainz_file_steps_kind_check,

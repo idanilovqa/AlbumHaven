@@ -82,11 +82,12 @@ def _box_media(fourth_title):
                                               "Harbour Tales: Last Light", fourth_title], start=1)]
 
 
-def _album_title_row(disc_position, media):
+def _album_title_row(disc_position, media, *, other_discs_local=False):
     from music_app.services.musicbrainz_correction_kinds import compare_album
     rows = compare_album({"title": "Harbour Tales Treasures Collection CD4", "artist_name": "Ada North",
                           "release_title": "Harbour Tales: Treasures Collection", "media": media,
-                          "disc_position": disc_position, "tracks": [], "pairing": None})["rows"]
+                          "disc_position": disc_position, "other_discs_local": other_discs_local,
+                          "tracks": [], "pairing": None})["rows"]
     return next(row["proposed_value"] for row in rows if row["field"] == "album")
 
 
@@ -139,3 +140,10 @@ def test_a_partial_copy_decided_in_another_group_than_its_evidence_dates_keeps_i
                _decided(2, "The Wall Of Rain", ["durations", "track_count", "track_list", "year"])]
     _earlier_partial_copies(albums, evidences, results)
     assert results[0]["release_mbid"] == "rel-wall-1994"
+
+
+def test_a_disc_whose_release_other_local_albums_hold_too_keeps_the_release_title():
+    # A double album split into a CD1 and a CD2 album is one album split in two: they are proposed to be combined,
+    # not renamed after their discs.
+    media = _box_media("Harbour Tales: Remixed & Unreleased")
+    assert _album_title_row(4, media, other_discs_local=True) == "Harbour Tales: Treasures Collection"

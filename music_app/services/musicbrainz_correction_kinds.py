@@ -560,9 +560,11 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                          "kind": kind or classify(field, current, proposed), "kept": change in exceptions,
                          "source": source, "extra": extra})
 
-    # An album that is one disc of a larger release is that disc's own title where it has one (matcher 12).
-    disc_title = next((disc["name"] for disc in musicbrainz_disc_names({"media": album.get("media")})
-                       if disc["position"] == int(album.get("disc_position") or 0)), None)
+    # An album that is one disc of a larger release is that disc's own title where it has one (matcher 12), unless
+    # other local albums hold the release's other discs: one album split in two, proposed to be combined instead.
+    disc_title = None if album.get("other_discs_local") else next(
+        (disc["name"] for disc in musicbrainz_disc_names({"media": album.get("media")})
+         if disc["position"] == int(album.get("disc_position") or 0)), None)
     add("album", 0, 0, album.get("title"), disc_title or album.get("release_title"))
     # "Various Artists" is proposed like any album artist; tracks keep their own.
     if not (_credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or [])

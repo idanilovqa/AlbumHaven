@@ -177,6 +177,12 @@ _COMPARE_SQL = f"""
            decision.release_mbid::text, decision.match_quality, decision.track_pairing, decision.track_order_differs,
            discogs.id as discogs_release_id, discogs.title as discogs_title, discogs.tracks as discogs_tracks,
            discogs.artists as discogs_artists,
+           -- Another local album decided as another disc of the same release (a double album split in two),
+           -- by the decisions' release index.
+           exists (select 1 from library.local_album_musicbrainz_releases sibling
+                   where sibling.release_mbid = decision.release_mbid and sibling.library_id = decision.library_id
+                     and sibling.album_key <> decision.album_key and sibling.state = 'release'
+                     and sibling.disc_position <> decision.disc_position) as other_discs_local,
            coalesce((select json_agg(json_build_object(
                        'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,
                        'title', tracks.title, 'artist', track_artists.name,
@@ -789,7 +795,8 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
     else:
         remote = {"release_title": row.get("release_title"), "release_credit_parts": _json(row.get("artist_credit")),
                   "media": _json(row.get("media"))}
-        local = {"disc_position": row.get("disc_position"), "pairing": parse_track_pairing(row),
+        local = {"disc_position": row.get("disc_position"), "other_discs_local": bool(row.get("other_discs_local")),
+                 "pairing": parse_track_pairing(row),
                  "proposals": _json(row.get("proposals")) or []}
     release = collapsed_release(remote["release_credit_parts"], remote["media"])
     compared = compare_album({

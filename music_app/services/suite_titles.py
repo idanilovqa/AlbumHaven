@@ -18,22 +18,25 @@ Numeral = Literal["word", "roman", "arabic"]
 _WORDS = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen"
           " seventeen eighteen nineteen twenty").split()
 _WORD_INDEX = {word: number for number, word in enumerate(_WORDS, start=1)}
-_ROMAN_VALUES = {"i": 1, "v": 5, "x": 10, "l": 50}
+_ROMAN_VALUES = {"i": 1, "v": 5, "x": 10}
+# Roman indexes run from I to XXXIX.
+_ROMAN_MAX = 39
 _DASHES = "\\-\u2013\u2014"
 _SEPARATOR = rf"[:.{_DASHES}]"
 _WORD = "|".join(_WORDS)
 
 # "One: X", "Two - X", "IV. X": the index first, then the rest of the title.
-_PREFIX = re.compile(rf"^(?P<index>{_WORD}|[IVXL]{{1,5}})\s*{_SEPARATOR}\s+(?P<rest>\S.*)$", re.IGNORECASE)
+_PREFIX = re.compile(rf"^(?P<index>{_WORD}|[IVX]{{1,6}})\s*{_SEPARATOR}\s+(?P<rest>\S.*)$", re.IGNORECASE)
 # "X, Part 1 - Y", "X (Part II)", "X Part One: Y", "X, Pt. 2".
 _PART = re.compile(
     rf"^(?P<name>.*?[^\s,:{_DASHES}(])[\s,:{_DASHES}]*\(?\s*\b(?:part|pt\.?)\s*"
-    rf"(?P<index>\d{{1,2}}|[ivxl]{{1,5}}\b|(?:{_WORD})\b)\s*\)?\s*(?:{_SEPARATOR}\s*(?P<song>.*))?$",
+    rf"(?P<index>\d{{1,2}}|[ivx]{{1,6}}\b|(?:{_WORD})\b)\s*\)?\s*(?:{_SEPARATOR}\s*(?P<song>.*))?$",
     re.IGNORECASE)
 # "X A) Y": a capital letter closed by a bracket.
 _LETTER = re.compile(rf"^(?P<name>.*?\S)\s+(?P<index>[A-Z])\)\s*(?:{_SEPARATOR}?\s*(?P<song>.*))?$")
-# "X II: Y", "X III": a capital Roman numeral after the name.
-_ROMAN = re.compile(rf"^(?P<name>.*?[^\s,])[\s,]+(?P<index>[IVXL]{{1,5}})\s*(?:{_SEPARATOR}\s*(?P<song>.*))?$")
+# "X II: Y", "X III", "X (II)": a capital Roman numeral after the name.
+_ROMAN = re.compile(
+    rf"^(?P<name>.*?[^\s,(])[\s,]+\(?(?P<index>[IVX]{{1,6}})\)?\s*(?:{_SEPARATOR}\s*(?P<song>.*))?$")
 # "X 3: Y", "X1", "X (3)": an Arabic number after the name.
 _ARABIC = re.compile(
     rf"^(?P<name>.*?[^\s\d,(])[\s,]*\(?(?P<index>\d{{1,2}})\)?\s*(?:{_SEPARATOR}\s*(?P<song>.*))?$")
@@ -66,12 +69,12 @@ def _roman(text: str) -> int | None:
     """A Roman numeral's value, or None for letters that are not one written canonically."""
     values = [_ROMAN_VALUES[letter] for letter in text.lower()]
     total = sum(-value if later > value else value for value, later in zip(values, [*values[1:], 0]))
-    return total if total > 0 and _to_roman(total) == text.lower() else None
+    return total if 0 < total <= _ROMAN_MAX and _to_roman(total) == text.lower() else None
 
 
 def _to_roman(number: int) -> str:
     out = ""
-    for value, letters in ((50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")):
+    for value, letters in ((10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")):
         while number >= value:
             out, number = out + letters, number - value
     return out
@@ -202,7 +205,7 @@ def song_separator(part: SuitePart | None) -> str | None:
 
 def suite_form(title: object, part: SuitePart | None, song: str | None = None, separator: str = " - ") -> str:
     """A suite title in the one form for its index, with ``song`` in place of its own song (after " - " when it names none). A
-    bare number is Roman ("X1" is "X I"); a letter, a bracketed number and any "Part" read ", Part" ("X A)" is
+    bare number is Roman ("X1" is "X I"); a letter, a bracketed index and any "Part" read ", Part" ("X A)" is
     "X, Part I", "X (3)" is "X, Part 3"); number words, Roman numerals and an index in front stay as written."""
     if part is None:
         return str(title or "")
@@ -216,7 +219,7 @@ def suite_form(title: object, part: SuitePart | None, song: str | None = None, s
     if tail.strip() and not _SONG_SEPARATOR.match(tail):
         tail = " - " + tail.strip()
     index = {
-        "roman": f" {part.numeral}",
+        "roman": f", Part {part.numeral}" if part.bracketed else f" {part.numeral}",
         "word": f" {part.numeral}",
         "arabic": f", Part {part.index}" if part.bracketed else f" {_to_roman(part.index).upper()}",
         "letter": f", Part {_to_roman(part.index).upper()}",
@@ -246,3 +249,26 @@ def suite_title(local_title: object, local_part: SuitePart | None, remote_title:
     if remote_part is not None:
         return suite_form(remote_title, remote_part)
     return str(remote_title or "")
+
+
+def suite_runs(titles: Iterable[object]) -> list[tuple[int, int, str]]:
+    """The album's runs of consecutive suite parts: (start, end exclusive, suite name), each run one suite whose
+    indexes rise by one from track to track. A track between two parts, or a skipped index, ends a run; a run
+    of one track is still a part of a suite the album holds elsewhere."""
+    runs: list[tuple[int, int, str]] = []
+    previous: SuitePart | None = None
+    for position, part in enumerate(album_suites(titles)):
+        if part is not None and previous is not None and runs and runs[-1][1] == position \
+                and fold(part.name) == fold(previous.name) and part.index == previous.index + 1:
+            runs[-1] = (runs[-1][0], position + 1, runs[-1][2])
+        elif part is not None:
+            runs.append((position, position + 1, part.name))
+        previous = part
+    return runs
+
+
+def suite_name_in(title: object, name: object) -> bool:
+    """Whether a title holds a suite's name as whole words, folded as suites group: "Cords" is in "Cords (Suite
+    in Five Parts)", not in "Discords"."""
+    folded = fold(name)
+    return bool(folded) and f" {folded} " in f" {fold(title)} "

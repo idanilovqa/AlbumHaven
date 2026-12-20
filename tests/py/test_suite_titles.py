@@ -4,7 +4,8 @@ from __future__ import annotations
 import pytest
 
 from music_app.services.suite_titles import (
-    SuitePart, album_suites, parse_suite_title, song_separator, strip_suite, suite_form, suite_key, suite_title)
+    SuitePart, album_suites, parse_suite_title, song_separator, strip_suite, suite_form, suite_key, suite_name_in,
+    suite_runs, suite_title)
 
 
 @pytest.mark.parametrize("title,name,index,kind,numeral,song,placement", [
@@ -168,3 +169,41 @@ def test_a_song_added_to_a_part_follows_the_separator_its_suite_already_uses():
     assert song_separator(parse_suite_title("Lantern Field II: Low Tide")) == ": "
     assert song_separator(parse_suite_title("Lantern Field - II - Low Tide")) == " - "
     assert song_separator(part) is None
+
+
+@pytest.mark.parametrize("title,index,kind", [
+    ("Lantern Field Part III", 3, "part"), ("Lantern Field Part I", 1, "part"),  # III never reads as I
+    ("Lantern Field, Pt.1", 1, "part"), ("Lantern Field (II)", 2, "roman"), ("Lantern Field XXXIX", 39, "roman"),
+])
+def test_the_matchers_cases_read_their_index(title, index, kind):
+    part = parse_suite_title(title)
+
+    assert (part.name, part.index, part.kind) == ("Lantern Field", index, kind)
+
+
+def test_a_bracketed_roman_index_reads_part_like_a_bracketed_number():
+    assert suite_form("Lantern Field (II)", parse_suite_title("Lantern Field (II)")) == "Lantern Field, Part II"
+
+
+@pytest.mark.parametrize("titles", [
+    ["I Wonder", "Here Am I"],  # the pronoun "I" is no index
+    ["One Way Out", "Two Way Street"],  # a number word counts only in front of a separator or after "Part"
+    ["Lantern Field XL", "Lantern Field XLI"],  # Roman indexes run 1 to 39
+])
+def test_words_that_only_look_like_indexes_hold_no_suite(titles):
+    assert album_suites(titles) == [None] * len(titles)
+
+
+def test_suite_runs_are_consecutive_tracks_of_one_suite_with_indexes_rising_by_one():
+    titles = ["Opening", "Cords I", "Cords II", "Cords III", "Interlude", "Cords IV", "Coda",
+              "One: Glass Harbor", "Two: Salt Road"]
+
+    # end is exclusive; a track between two parts ends the run, and the parts after it start another.
+    assert suite_runs(titles) == [(1, 4, "Cords"), (5, 6, "Cords"), (7, 9, "")]
+
+
+def test_a_title_names_a_suite_when_it_holds_the_name_as_whole_words():
+    assert suite_name_in("Cords (Suite in Five Parts)", "cords")
+    assert suite_name_in("CORDS: a suite", "Cords")
+    assert not suite_name_in("Discords", "Cords")
+    assert not suite_name_in("Cords", "")

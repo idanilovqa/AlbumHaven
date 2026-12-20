@@ -8,6 +8,10 @@ bracketed version found nowhere by its bare title too); the releases every song 
 
 - ``edition_disc``: another edition of the album's release group has the set as one disc.
 - ``own_release``: a release has exactly the set (an EP, a single, a live album).
+- ``other_edition``: another edition of the album's own release group holds every song of the set
+  among its tracks (a bonus track of an anniversary or expanded edition), each song paired with
+  that edition's track by title, its length preferred (``edition_tracks``); editions whose lengths
+  fit come first, then the earliest (matcher 12). Shown as "BONUS FROM ANOTHER EDITION".
 - ``none``: every search answered and nothing holds the set.
 - ``waiting``: the cap, the request budget or an outage stopped the search (``candidate_cap`` names
   the cap), or the pairing with the release is ambiguous (``pairing_ambiguous``) and nothing else holds
@@ -55,8 +59,14 @@ def album_leftovers(album: dict[str, object], release: dict[str, object], artist
     artists = [mbid for mbid in artist_mbids if mbid]
     budget = {"searches": MAX_SEARCHES, "candidates": MAX_CANDIDATES}
     entries = []
+    editions: list[dict[str, object]] | None = None
     for folder in sorted(sets):
         found = _find(sets[folder], release, artists, mirror, budget) if artists else {"outcome": "none"}
+        if found["outcome"] == "none" and release.get("release_group_id"):
+            if editions is None:
+                listed = mirror.call("release_group_editions", release["release_group_id"])
+                editions = (listed or {}).get("releases") or []
+            found = _other_edition(sets[folder], release, editions) or found
         if found["outcome"] == "none" and paired["quality"] == "ambiguous":
             # Which songs the release lacks is not known yet: no "extra" until it is.
             found = {"outcome": "waiting", "diagnostic": "pairing_ambiguous"}
@@ -67,6 +77,58 @@ def album_leftovers(album: dict[str, object], release: dict[str, object], artist
                         "release_mbid": None, "release_group_mbid": None, "disc_position": None, "signals": [],
                         "diagnostic": None, **found, **({"observed_at": observed_at} if observed_at else {})})
     return entries
+
+
+def _edition_date(edition: dict[str, object]) -> tuple[bool, str]:
+    """Dated editions first, then the earliest; "2001" sorts with its year, before "2001-03-27"."""
+    date = str(edition.get("date") or "")
+    return not date, date
+
+
+def _other_edition(songs: list[dict[str, object]], release: dict[str, object],
+                   editions: list[dict[str, object]]) -> dict[str, object] | None:
+    """The edition of the release's group holding every song of the set among its tracks, each on a
+    track of its own: by title, the closest length first; editions whose every length fits within
+    3 s lead, then the earliest. None when no edition holds them all, or when a song is one the matched
+    release holds too (left over only by an unsure pairing): every edition has the release's own songs."""
+    own = [track.get("title") for medium in release.get("media") or [] for track in medium.get("tracks") or []]
+    if any(same_track_title(song.get("title"), title) for song in songs for title in own):
+        return None
+    best = None
+    for edition in editions:
+        if edition.get("id") == release.get("id"):
+            continue
+        tracks = [(int(medium.get("position") or 0), int(track.get("position") or 0), track)
+                  for medium in edition.get("media") or [] for track in medium.get("tracks") or []]
+        taken: set[tuple[int, int]] = set()
+        chosen = []
+        for song in songs:
+            seconds = float(song.get("duration_seconds") or 0)
+            fitting = sorted(((abs(seconds - (track.get("length") or 0) / 1000)
+                               if seconds and track.get("length") else float("inf"), disc, position,
+                               str(track.get("title") or ""))
+                              for disc, position, track in tracks
+                              if (disc, position) not in taken and same_track_title(song.get("title"),
+                                                                                     track.get("title"))))
+            if not fitting:
+                break
+            gap, disc, position, title = fitting[0]
+            taken.add((disc, position))
+            chosen.append((song, disc, position, gap, title))
+        if len(chosen) != len(songs):
+            continue
+        lengths_fit = all(gap <= 3 for *_, gap, _title in chosen)
+        key = (not lengths_fit, _edition_date(edition), str(edition.get("id")))
+        if best is None or key < best[0]:
+            best = (key, edition, chosen, lengths_fit)
+    if best is None:
+        return None
+    _, edition, chosen, lengths_fit = best
+    return {"outcome": "other_edition", "release_mbid": edition.get("id"),
+            "release_group_mbid": release.get("release_group_id"),
+            "signals": ["durations", "track_list"] if lengths_fit else ["track_list"],
+            "edition_tracks": [{"track_id": int(song["id"]), "release_disc": disc, "release_position": position,
+                                "title": title} for song, disc, position, _gap, title in chosen]}
 
 
 def _whole_release(track: dict[str, object], release_seconds: float) -> bool:

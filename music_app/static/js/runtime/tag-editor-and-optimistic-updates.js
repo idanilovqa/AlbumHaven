@@ -3484,9 +3484,14 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
           && (typeof latinFormShown !== 'function' || latinFormShown(trackRow?.title_transliteration_language))
           ? String(trackRow?.title_transliteration || '').trim() : '',
         titleTransliterationLanguage: String(trackRow?.title_transliteration_language || ''),
+        // Its translation, from a Latin-titled edition of the same recordings; none beside a corrected title.
+        titleTranslation: displayTitle === String(trackRow?.title || '').trim()
+          ? String(trackRow?.title_translation || '').trim() : '',
         // The matched release's sub-section heading (S8); never a tag.
         section: localOnly.has(track) ? '' : String(trackRow?.section || '').trim(),
         localOnly: localOnly.has(track),
+        // A bonus track from another edition of the album (BONUS FROM ANOTHER EDITION): that edition's MBID.
+        editionReleaseMbid: String(trackRow?.edition_release_mbid || ''),
         isCurrent: Boolean(isCurrentTrack),
         isPlaying: Boolean(isActivelyPlaying),
         isProblematic: Boolean(track.is_problematic),

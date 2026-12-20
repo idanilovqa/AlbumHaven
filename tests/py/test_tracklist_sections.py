@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 from music_app.services import musicbrainz_release_identity as release_identity
 from music_app.services.discogs_metadata import DiscogsMetadataClient
-from music_app.services.library_browse_postgres import _apply_disc_names, _apply_track_sections
+from music_app.services.library_browse_postgres import _apply_disc_names, _apply_track_sections, _leftover_placement
 from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_discogs_fallback import resolve_with_discogs
 from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumReleaseProcessor
@@ -499,3 +499,14 @@ def test_a_pairing_over_renumbered_discs_names_each_file_by_its_own_tag_place():
     untouched = {"track_pairing": [{"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 1}]}
     tag_places(matchable_tracks(tagged), {"edition": untouched})
     assert untouched["track_pairing"][0]["disc_number"] == 1
+
+
+def test_a_set_on_another_edition_is_a_bonus_from_that_edition_linking_it():
+    edition = "00000000-0000-4000-8000-0000000000c4"
+    placed = _leftover_placement({"path": "a/12", "outcome": "other_edition", "release_mbid": edition})
+    assert placed == {"path": "a/12", "section": "BONUS FROM ANOTHER EDITION", "release_set": True,
+                      "edition_release_mbid": edition}
+    album = {"track_rows": [{"path": "a/12", "track_number": 12}]}
+    assert _apply_track_sections(album, [placed])["track_rows"] == [
+        {"path": "a/12", "track_number": 12, "section": "BONUS FROM ANOTHER EDITION", "release_set": True,
+         "edition_release_mbid": edition}]

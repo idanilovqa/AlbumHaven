@@ -594,6 +594,16 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         # keeps its tag where the credit is only another form of it ("LBN" for "Long Band Name").
         if not _various_artists_only(credit) and not _credited_form_of(local.get("artist"), credit):
             add("artist", disc, number, local.get("artist"), credit_text(credit))
+    # A bonus track found on another edition of the album (BONUS FROM ANOTHER EDITION, matcher 12) takes that
+    # edition's title: "edition_titles" holds each one's local place and the edition track's title.
+    # Each is addressed as the pairs are (``paired_tracks``).
+    untagged = untagged_disc(track.get("disc_number") for track in album.get("tracks") or ())
+    titles = {(local_disc_number(track.get("disc_number"), untagged), int(track.get("track_number") or 0)):
+              track.get("title") for track in album.get("tracks") or ()}
+    for item in album.get("edition_titles") or ():
+        place = (local_disc_number(item.get("disc_number"), untagged), int(item.get("track_number") or 0))
+        if place in titles:
+            add("title", *place, titles[place], item.get("proposed"))
     # Each track takes the number and name of the release disc it is paired with: an album
     # that is one disc of a release (a "(CD2)" folder, whose title loses the marker through the album title row
     # above), and an album holding several discs' tracks on one level, whose tracks moving to another disc are

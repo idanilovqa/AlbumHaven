@@ -1358,3 +1358,23 @@ test('a local-only track kept in the album order shows a "Local only" StatusBadg
   assert.match(html, /<span class=\\"ui-status-badge ui-status-badge--neutral\\" title=\\"Not on the MusicBrainz release.\\">Local only<\/span>/);
   assert.doesNotMatch(JSON.stringify(row({})), /Local only/);
 });
+
+test('a bonus track from another edition links that edition on MusicBrainz with an icon beside its title', () => {
+  const context = loadTrackTable();
+  const row = (track) => JSON.stringify(context.buildAlbumTrackTableRow({ path: 'C:/Music/12.mp3', title: 'Night Ferry',
+    trackNumber: 12, ...track }, 11, {}));
+  const html = row({ editionReleaseMbid: '00000000-0000-4000-8000-0000000000c4' });
+  assert.match(html, /class=\\"ui-external-link ui-external-link--musicbrainz ui-external-link--icon-only\\" href=\\"https:\/\/musicbrainz.org\/release\/00000000-0000-4000-8000-0000000000c4\\"/);
+  assert.match(html, /aria-label=\\"Open the edition with this track on MusicBrainz\\"/);
+  assert.doesNotMatch(row({}), /ui-external-link/);
+});
+
+test('a title in another script shows its translation as a dimmed line of its own under it, apart from the credit line', () => {
+  const context = loadTrackTable();
+  const row = (track) => context.buildAlbumTrackTableRow({ path: 'C:/Music/01.mp3', title: '森の歌', trackNumber: 1,
+    titleTransliteration: 'Mori no Uta', ...track }, 0, {});
+  const html = JSON.stringify(row({ titleTranslation: 'Song of the Forest', secondaryArtist: 'Guest Voice' }));
+  assert.match(html, /Mori no Uta<\/span><span class=\\"album-track-table__translation\\">Song of the Forest<\/span><span class=\\"album-track-table__secondary\\"/);
+  assert.match(JSON.stringify(row({ titleTranslation: 'Song of the Forest' })), /album-track-table__row--translated/);
+  assert.doesNotMatch(JSON.stringify(row({})), /album-track-table__translation|row--translated/);
+});

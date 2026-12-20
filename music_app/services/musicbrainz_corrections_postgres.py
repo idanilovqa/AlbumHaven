@@ -63,8 +63,9 @@ DECISIONS = frozenset({"undone", "approved"})
 # a credit holding every artist of the other, no track artist under another credited form of its own,
 # wrapper-only titles only on a release group's consensus, numerals and featured artists kept, and version
 # words only where a track's length agrees: 0407); 9, a Discogs release pairs by position where each track
-# keeps its title or its length in place (0428).
-COMPARE_RULES_VERSION = 9
+# keeps its title or its length in place (0428); 10, an album MusicBrainz decided only to a release group compares
+# its found Discogs release, and a bonus track from another edition takes that edition's title (0437, 0438).
+COMPARE_RULES_VERSION = 10
 
 _DECISION_MATCH = """
     decision.library_id = correction.library_id and decision.album_key = correction.album_key
@@ -106,16 +107,17 @@ _COMPARED_PROPOSALS = """from library.local_album_musicbrainz_proposals proposal
 # The compared MusicBrainz decision of ``albums``, if any.
 _MUSICBRAINZ_DECISION = f"""left join library.local_album_musicbrainz_releases decision
       on decision.library_id = albums.library_id and decision.album_key = albums.album_key and {_COMPARED_DECISION}"""
-# Where MusicBrainz has no release or release group for ``albums``, its Discogs release: the artist
-# fallback's, else a per-album lookup's. MusicBrainz wins wherever it has one, except a
-# release with a malformed tracklist. 0404's triggers mark these inputs.
+# Where MusicBrainz has no release for ``albums``, its Discogs release: the artist fallback's, else a
+# per-album lookup's. MusicBrainz wins wherever it has a release, except one with a malformed tracklist;
+# a release group alone has no tracks to compare, so its album takes the Discogs release and keeps the
+# group's original year (matcher 12). 0404's triggers mark these inputs.
 _DISCOGS_RELEASE = f"""left join lateral (
       select discogs.id, discogs.title, discogs.tracks, discogs.artists
       from integration.discogs_releases discogs
       where discogs.id = {discogs_release_id_sql("albums")}
         and not exists (select 1 from library.local_album_musicbrainz_releases musicbrainz
                         where musicbrainz.library_id = albums.library_id and musicbrainz.album_key = albums.album_key
-                          and musicbrainz.state in ('release', 'release_group')
+                          and musicbrainz.state = 'release'
                           and not '{MALFORMED_TRACKLIST_SIGNAL}' = any(musicbrainz.signals))
     ) discogs on true"""
 _COMPARED = "(decision.album_key is not null or discogs.id is not null)"
@@ -183,6 +185,14 @@ _COMPARE_SQL = f"""
                    where sibling.release_mbid = decision.release_mbid and sibling.library_id = decision.library_id
                      and sibling.album_key <> decision.album_key and sibling.state = 'release'
                      and sibling.disc_position <> decision.disc_position) as other_discs_local,
+           -- Bonus tracks found on another edition (0437): each one's local place and that edition's title.
+           (select json_agg(json_build_object('disc_number', nullif(tracks.disc_number, 0),
+                                              'track_number', tracks.track_number, 'proposed', placed ->> 'title'))
+            from library.local_album_musicbrainz_leftovers leftovers
+            cross join lateral jsonb_array_elements(leftovers.edition_tracks) as edition(placed)
+            join library.local_tracks tracks on tracks.id = (placed ->> 'track_id')::bigint
+            where leftovers.library_id = albums.library_id and leftovers.album_key = albums.album_key
+              and leftovers.outcome = 'other_edition') as edition_titles,
            coalesce((select json_agg(json_build_object(
                        'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,
                        'title', tracks.title, 'artist', track_artists.name,
@@ -791,11 +801,15 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
     if row.get("discogs_release_id") is not None:
         remote = discogs_remote({"title": row.get("discogs_title"), "tracks": _json(row.get("discogs_tracks")),
                                  "artists": _json(row.get("discogs_artists"))})
-        local = {"pairing": discogs_pairing(_json(row.get("tracks")) or [], remote["media"])}
+        # A release group's original year still holds (the matcher's own year proposal).
+        local = {"pairing": discogs_pairing(_json(row.get("tracks")) or [], remote["media"]),
+                 "proposals": [proposal for proposal in _json(row.get("proposals")) or []
+                               if proposal.get("field") == "year"]}
     else:
         remote = {"release_title": row.get("release_title"), "release_credit_parts": _json(row.get("artist_credit")),
                   "media": _json(row.get("media"))}
         local = {"disc_position": row.get("disc_position"), "other_discs_local": bool(row.get("other_discs_local")),
+                 "edition_titles": _json(row.get("edition_titles")) or [],
                  "pairing": parse_track_pairing(row),
                  "proposals": _json(row.get("proposals")) or []}
     release = collapsed_release(remote["release_credit_parts"], remote["media"])

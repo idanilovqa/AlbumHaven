@@ -101,6 +101,10 @@ def _find_release(album: dict[str, object], *, discogs) -> dict[str, object]:
     if local_name:
         result = search_certain_release(album, artist_name=local_name, barcode=None, discogs=discogs,
                                         title_alone=True)
+    if result["classification"] == "not_found" and names:
+        # Last, one free-text search of the first name and the title (matcher 12).
+        result = search_certain_release(album, artist_name=next(iter(names.values())), barcode=None,
+                                        discogs=discogs, free_text=True)
     return result
 
 

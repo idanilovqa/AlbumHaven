@@ -109,7 +109,8 @@ def test_a_found_release_that_no_longer_fits_is_searched_again():
     result = lookup_album(_album(known_release_id=600), discogs=discogs)
     assert result["classification"] == "not_found"
     assert discogs.calls[0] == ("/releases/600", {})
-    assert [path for path, _params in discogs.calls].count("/database/search") == 2
+    # The artist and title, the title alone, then free text.
+    assert [path for path, _params in discogs.calls].count("/database/search") == 3
 
 
 def test_the_release_request_is_the_only_one_a_found_album_costs():

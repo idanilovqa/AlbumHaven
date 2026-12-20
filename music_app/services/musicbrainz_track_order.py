@@ -58,6 +58,11 @@ _TITLED_LENGTH_SHARE = 0.03
 # it ("Anthem, Pt.2" is not "Anthem (pt. I)"); its length decides.
 _TYPO_TITLE_LENGTH = 10
 _JOINED = re.compile(r"\s+/\s+")
+_NOT_LETTERS = re.compile(r"[\W_]+")
+
+
+def _letters_only(title: object) -> str:
+    return _NOT_LETTERS.sub("", fold(title))
 # A release leftover without a length pairs in order only with a title this similar.
 _LOOSE_TITLE_SHARE = 0.6
 
@@ -277,8 +282,11 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
     def joined(index: int, other: int) -> str | bool:
         if index in splits:
             return "split"
+        # A release track joining parts ("Andante / Long Road") whose file names only some of them; a file naming
+        # every part, joined its own way ("Andante&Long Road"), is that one track (matcher 12).
         hidden = _JOINED.search(str(remote[other].get("title") or "")) \
-            and not _JOINED.search(str(local_tracks[index].get("title") or ""))
+            and not _JOINED.search(str(local_tracks[index].get("title") or "")) \
+            and _letters_only(local_tracks[index].get("title")) != _letters_only(remote[other].get("title"))
         return "merged" if len(sharing[other]) > 1 or hidden else False
 
     pairing = [{"disc_number": local_disc_number(local_tracks[index].get("disc_number"), untagged),

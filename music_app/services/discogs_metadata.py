@@ -145,11 +145,11 @@ class DiscogsMetadataClient:
             for item in found["payload"].get("results") or [] if isinstance(item, dict) and item.get("id")]}
 
     def search_releases(self, *, barcode: str | None = None, artist: str | None = None,
-                        title: str | None = None, limit: int = 5) -> JsonDict:
-        """Releases by barcode, or by artist and title (S8 sub-sections). Candidates only: a
-        release counts once its title, track titles and track count agree."""
+                        title: str | None = None, query: str | None = None, limit: int = 5) -> JsonDict:
+        """Releases by barcode, by artist and title (S8 sub-sections), or by free text (``query``).
+        Candidates only: a release counts once its title, track titles and track count agree."""
         found = self._get("/database/search", type="release", barcode=barcode or None, artist=artist or None,
-                          release_title=title or None, per_page=limit)
+                          release_title=title or None, q=query or None, per_page=limit)
         if found["classification"] != "complete":
             return found
         return {"classification": "complete", "releases": [

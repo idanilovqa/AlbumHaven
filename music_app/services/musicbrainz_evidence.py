@@ -669,6 +669,10 @@ def greeklish_same(local: object, remote: object) -> bool:
     return sum(map(len, remote_words)) >= 4 and local_words[:len(remote_words)] == remote_words
 
 
+# A rip's own length offset: every track longer, or every one shorter, by at most this much.
+_RIP_OFFSET_SECONDS = 10
+
+
 def consistent_offset(differences: list[float]) -> float | None:
     """The offset shared by three or more length differences (local minus release) that all
     lie within 3 s of their median, else None."""
@@ -847,10 +851,19 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
                 if sum(gap <= 3 for gap in gaps) >= 0.8 * len(gaps) and max(kept or [0]) <= 15:
                     signals.add("durations")
                 elif len(shared) == len(local_tracks) and consistent_offset(
-                        [a - b for a, b in zip(local_lengths, remote_lengths)]) is not None:
-                    # Every title agrees and every length is off by about the same: another master
-                    # or trimmed gaps of the same album. Not evidence; no lengths are proposed.
-                    signals.add("lengths_differ")
+                        differences := [a - b for a, b in zip(local_lengths, remote_lengths)]) is not None:
+                    # Every title agrees and every length is off by about the same. Up to 10 s one way
+                    # (each track longer, or each shorter) is a rip's own offset, gaps kept or trimmed:
+                    # the lengths agree (matcher 12), marked "length_offset" so an edition whose lengths
+                    # fit as they are still leads, unless they share one ratio (a speed shift, compared
+                    # at that speed by album_signals). Further off is another master: not evidence, and
+                    # no lengths are proposed.
+                    if (all(d > 0 for d in differences) or all(d < 0 for d in differences)) \
+                            and max(map(abs, differences)) <= _RIP_OFFSET_SECONDS \
+                            and _speed_factor({"tracks": local_tracks}, {"tracks": remote_tracks}) is None:
+                        signals |= {"durations", "length_offset"}
+                    else:
+                        signals.add("lengths_differ")
             else:
                 pairs = [(float(track.get("duration_seconds") or 0),
                           float(remote_by_title[next(iter(forms & remote_by_title.keys()))].get("length") or 0) / 1000)

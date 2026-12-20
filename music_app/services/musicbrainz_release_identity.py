@@ -212,7 +212,8 @@ class _LeftoverMirror:
     """A per-album budget for the leftover search; an outage leaves the album's sets waiting."""
 
     def __init__(self, client) -> None:
-        self._mirror = _Mirror(client, MAX_SEARCHES + MAX_CANDIDATES)
+        # One more request: the album's group editions, for a set found on no other release.
+        self._mirror = _Mirror(client, MAX_SEARCHES + MAX_CANDIDATES + 1)
 
     def call(self, method: str, *args, **kwargs):
         try:
@@ -652,8 +653,9 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
         return (paired["quality"] != "ambiguous", paired["quality"] == "order_exact", paired["aligned"], in_place,
                 not paired["missing"] and not paired["unpaired"],
                 bool(original_year) and year_of(candidate.get("date") or dates.get(candidate["id"])) == original_year,
-                # Lengths that agree only at another speed are no better than lengths that do not.
-                "durations" in signals and "speed_shifted" not in signals,
+                # Lengths that agree only at another speed, or only by a rip's offset, are no better than
+                # lengths that do not.
+                "durations" in signals and not signals & {"speed_shifted", "length_offset"},
                 _same_text_rank(album.get("title"), candidate.get("title")),
                 2 if credit and credit == tag_name else 1 if credit and credit == own_name else 0,
                 bool(tag_year) and year_of(candidate.get("date")) == tag_year,

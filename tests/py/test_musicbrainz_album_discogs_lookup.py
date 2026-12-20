@@ -102,15 +102,16 @@ def test_the_musicbrainz_name_is_tried_before_saying_not_found():
 def test_one_name_is_never_searched_twice():
     discogs = _discogs(hits=0)
     _run(_Repository([_album(local_name="Vela", canonical_name="vela")]), discogs)
-    # One artist search, then the title alone.
-    assert [params.get("artist") for _path, params in discogs.calls] == ["Vela", None]
+    # One artist search, then the title alone, then one free-text search.
+    assert [(params.get("artist"), params.get("q")) for _path, params in discogs.calls] == [
+        ("Vela", None), (None, None), (None, "Vela Kingdom")]
 
 
-def test_one_album_costs_at_most_nine_requests():
-    # Two names and the title alone: a search and two releases each.
+def test_one_album_costs_at_most_thirteen_requests():
+    # Two names and the title alone: a search and two releases each; then one free-text search and three releases.
     discogs = _discogs(hits=5, tracks=[("Alpha", 91)])
     _run(_Repository([_album()]), discogs)
-    assert len(discogs.calls) == 9
+    assert len(discogs.calls) == 13
 
 
 @pytest.mark.parametrize("fail_after", [0, 1])
@@ -142,7 +143,7 @@ def test_a_job_asks_about_a_bounded_number_of_albums(waiting):
     asked = min(waiting, MAX_ALBUMS_PER_JOB)
     assert repository.limit == MAX_ALBUMS_PER_JOB
     assert len(repository.recorded) == asked
-    assert len(discogs.calls) == 3 * asked
+    assert len(discogs.calls) == 4 * asked  # three fielded searches and one free-text search each
     # A full job queues its artist again; a short one is done.
     assert len(repository.enqueued) == (1 if waiting >= MAX_ALBUMS_PER_JOB else 0)
 

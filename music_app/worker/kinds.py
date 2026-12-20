@@ -34,6 +34,12 @@ def _loose_track_store_owner(runner):
     return LooseTrackStoreOwner(runner.config, logger=runner.logger)
 
 
+def _library_watch(runner):
+    from music_app.services.library_watch_worker import build_worker_library_watch
+
+    return build_worker_library_watch(runner)
+
+
 def _lastfm_retry_worker(runner):
     from music_app.services.lastfm_retry import LastfmRetryService
 
@@ -66,3 +72,6 @@ def register(registry: Registry) -> None:
     # Slice 4: library scans; the worker's own library state holds the file cache. A scan whose worker died runs
     # again when its lease expires (a scan is safe to repeat).
     registry.add_kind(JobKind(SCAN_JOB_KIND, "scan", run_scan_job))
+    # Slice 5: the library watcher, one per library (a session advisory lock); web keeps the reconciles its
+    # requests wait on.
+    registry.add_service(HostedService("library-watch", "watch", _library_watch))

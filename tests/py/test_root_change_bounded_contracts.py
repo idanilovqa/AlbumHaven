@@ -1,7 +1,7 @@
 """Save and index after a root change does work per changed root, never per library album (BI-07, BI-08).
 
-Owner, 2026-12-01: "Yes, only changed folders". The root-change worker (run_root_changes, in the app's
-lifespan) and its orchestrator (root_change_reconciliation.reconcile_root_changes) reconcile an added root
+Owner, 2026-12-01: "Yes, only changed folders". The root-change worker (LibraryWatchHost._run_root_changes, in the
+watcher host) and its orchestrator (root_change_reconciliation.reconcile_root_changes) reconcile an added root
 folder by folder through the watcher's targeted publication. The contract adds the same one-album root to a
 library of two sizes and counts every SQL statement and reconcile pass: both stay flat.
 """
@@ -17,7 +17,7 @@ from tests.py.test_isolated_postgres_live import (  # noqa: F401 (live fixture)
     watcher_repair_inventory,
 )
 
-WORKER = "py:__init__.py#run_root_changes"
+WORKER = "py:services/library_watch_host.py#LibraryWatchHost._run_root_changes"
 ORCHESTRATOR = "py:services/root_change_reconciliation.py#reconcile_root_changes"
 
 

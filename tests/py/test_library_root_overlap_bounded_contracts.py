@@ -16,7 +16,7 @@ from tests.py.filesystem_operation_counting import count_filesystem_and_media
 from tests.py.test_library_root_identity_overlap import _link
 
 _REFRESH = "py:services/library_root_overlaps.py#refresh_root_overlaps"
-_STARTUP = "py:__init__.py#create_asgi_app.<locals>.lifespan.<locals>.check_root_overlaps_after_start"
+_STARTUP = "py:services/library_watch_host.py#LibraryWatchHost.check_root_overlaps"
 
 
 def _registered(interaction_id: str) -> dict[str, object]:

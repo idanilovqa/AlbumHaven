@@ -882,8 +882,8 @@ def test_reconciliation_admission_overflow_blocks_destructive_work_until_manual_
 def test_app_wires_coordinator_and_reconciliation_problems_to_persistent_watcher_health(
     monkeypatch, tmp_path, reconciliation_health,
 ):
-    import music_app
     from types import SimpleNamespace
+    from music_app.services import library_watch_host
     from music_app import create_asgi_app
     from music_app.services import (
         lastfm_retry,
@@ -1109,8 +1109,8 @@ def test_app_wires_coordinator_and_reconciliation_problems_to_persistent_watcher
         lambda **_kwargs: InlineExecutor(),
     )
     monkeypatch.setattr(
-        music_app,
-        "_BoundedExecutorAdmission",
+        library_watch_host,
+        "BoundedExecutorAdmission",
         lambda executor, **_kwargs: executor,
     )
 
@@ -1383,7 +1383,7 @@ def test_problematic_files_endpoint_includes_path_free_operational_health_when_a
 
 
 def test_manual_recovery_clears_observed_health_and_reattaches_current_roots():
-    from music_app import _recover_library_watch_after_manual_scan
+    from music_app.services.library_watch_host import recover_library_watch_after_manual_scan as _recover_library_watch_after_manual_scan
 
     calls = []
 

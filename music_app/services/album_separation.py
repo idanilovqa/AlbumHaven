@@ -3,7 +3,8 @@
 Folders whose files carry the same album artist and album tags stay one album unless the same disc and track
 number holds different songs in them and they share no song title (generic titles such as "Intro" ignored).
 They always stay together when one folder is inside the other, or when their names differ only by a CD, Disc,
-Part, Volume or Bonus marker under the same parent (the parts of one album folder). Interleaving numbers and
+Part, Volume or Bonus marker under the same parent, or both start with a different CD / Disc number there,
+whatever subtitle follows (the parts of one album folder). Interleaving numbers and
 different discs stay one album; the same songs twice stay one album, which the duplicate check then reads.
 
 Decided from the given tracks alone (folder, disc, track number, title), never from stored choices; the caller
@@ -25,6 +26,8 @@ _FOLDER_MARKER = re.compile(
     r"[\s\-_.,:]*[\(\[\{]?\s*(?:(?:cd|disc|disk|part|pt|vol|volume)\s*\.?\s*(?:\d+|[ivx]+)"
     r"|bonus(?:\s+(?:cd|disc|disk|tracks?))?)\s*[\)\]\}]?\s*$",
     re.IGNORECASE)
+# A folder name starting with a CD / Disc / Disk number, whatever follows: "CD2 - Nine Nights After", "Disc 1".
+_LEADING_DISC = re.compile(r"^(?:cd|disc|disk)[\s_.\-]*(\d{1,2})(?!\d)", re.IGNORECASE)
 
 
 def _title(value: object) -> str:
@@ -61,6 +64,10 @@ def _parts_of_one_folder(left: str, right: str) -> bool:
     (left_parent, left_name), (right_parent, right_name) = _parent_and_name(left), _parent_and_name(right)
     if left_parent != right_parent or left_name.casefold() == right_name.casefold():
         return False
+    # The numbered disc folders of one album folder, each with its own subtitle.
+    left_disc, right_disc = _LEADING_DISC.match(left_name), _LEADING_DISC.match(right_name)
+    if left_disc and right_disc:
+        return int(left_disc.group(1)) != int(right_disc.group(1))
     marked = _FOLDER_MARKER.search(left_name) or _FOLDER_MARKER.search(right_name)
     return bool(marked) and _unmarked_name(left_name) == _unmarked_name(right_name)
 

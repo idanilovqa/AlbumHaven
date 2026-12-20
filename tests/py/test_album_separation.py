@@ -168,3 +168,26 @@ def test_album_folder_groups_join_disc_and_nested_folders_and_list_unrelated_one
     tampa = _tracks("Band/Solenium (Tampa)", [f"Tampa song {n}" for n in range(1, 10)])
     polish = _tracks("Band/Solenium (Polish)", [f"Polish song {n}" for n in range(1, 11)])
     assert album_folder_groups(tampa + polish) == []
+
+
+def test_sibling_folders_starting_with_a_disc_number_are_parts_of_one_album_folder():
+    """A bonus disc's folder carries its own subtitle ("CD2 - Nine Nights After"): siblings whose names both start
+    with a CD, Disc or Disk number are the discs of their parent album folder, whatever follows the number."""
+    from music_app.services.album_separation import album_folder_groups
+
+    for names in (("CD1 - Ten Floors Below", "CD2 - Nine Nights After"), ("Disc 1 - Main", "Disc 2 - Extras"),
+                  ("CD1", "CD2 (Live)"), ("Disk 1", "Disk 2 - Demos")):
+        main = _tracks(f"Band/Ten Floors Below/{names[0]}", ["Alpha", "Beta"], disc=1)
+        bonus = _tracks(f"Band/Ten Floors Below/{names[1]}", ["Gamma", "Delta"], disc=2)
+        folders = sorted(f"Band/Ten Floors Below/{name}" for name in names)
+        assert folder_separation_parts(main + bonus) == [folders], names
+        assert album_folder_groups(main + bonus) == [folders], names
+        assert album_in_multiple_folders(main + bonus) is False, names
+    # The same disc number twice, or a name that only contains "cd", is no disc folder of one album.
+    for names in (("CD1 - Ten Floors Below", "CD1 - Nine Nights After"), ("Ten Floors Below", "CDs I Own")):
+        tracks = (_tracks(f"Band/Ten Floors Below/{names[0]}", ["Alpha"], disc=1)
+                  + _tracks(f"Band/Ten Floors Below/{names[1]}", ["Gamma"], disc=2))
+        assert album_in_multiple_folders(tracks) is True, names
+    # Under different parents they are different album folders.
+    tracks = _tracks("Band/Ten Floors Below/CD1 - Main", ["Alpha"], disc=1) + _tracks("Band/Other/CD2 - Bonus", ["Gamma"], disc=2)
+    assert album_in_multiple_folders(tracks) is True

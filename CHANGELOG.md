@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.12.181 - 2026-12-19
+## 0.12.183 - 2026-12-19
 
 - Background worker, slice 5: with `ALBUM_HAVEN_BACKGROUND_MODE=worker`, the library watcher, its catch-up and its folder check run in the worker instead of the web server. The default in-process mode is unchanged. One worker watches each library (a Postgres session lock); another worker takes over when it stops or dies. Web keeps the reconciles a user waits on: Album Details Re-scan, root changes saved in Settings and media-write reconciles. The worker skips a file whose stored size and modified time already match the disk, so the app's own saves, which store these before releasing their write lock, are not read twice; a failed save is read as before. Web still refreshes the gallery, caches, covers and MusicBrainz after each worker publication, shows folder-check progress, and returns /health 503 `library_watcher` when the worker's watcher cannot restart. Readers that decide whether a worker runs now ignore rows of processes that stopped heartbeating, so a row left by a killed process never counts as a running worker. The watcher's assembly moved from the web start-up code to `music_app/services/library_watch_host.py`.
+
+## 0.12.182 - 2026-12-19
+
+- CI only, no change to the app: Android Auto Stable, which decides after each release whether it needs a new stable APK, failed on every release since v0.12.130. It asked GitHub's compare API which files changed since the last stable promotion, and that API lists files on its first page only: past 100 commits, a later page had no file list and the check stopped with a TypeError. It now checks out the full history and compares the stable tag's commit with the pull request's head using `git diff`, which has no page or 300-file limit and names both paths of a rename. When the clone lacks the stable tag or the head, the run fails with a message naming it, never skipping the promotion silently. None of the failed checks missed a stable APK: nothing that goes into the APK changed since `android/stable/27`.
 
 ## 0.12.177 - 2026-12-19
 

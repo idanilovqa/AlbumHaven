@@ -27,6 +27,15 @@ export async function readRuntimeView(page) {
   return viewHandle.jsonValue();
 }
 
+// A paged root's first screen carries only its tree's first rows (artists_sidebar_deferred); the page reads
+// the tree's first window once the browser is idle after the first render. Wait for it before asserting the
+// runtime view's tree; nothing timed waits here.
+export async function waitForRootArtistTreeWindow(page, { timeout = 10000 } = {}) {
+  await page.waitForFunction(() => (
+    typeof state !== 'undefined' && state.view && state.view.artists_sidebar_deferred !== true
+  ), null, { timeout });
+}
+
 export function readLibraryStartupEntrySnapshot(selectors) {
   const loader = document.getElementById('library-loader');
   const title = document.getElementById('library-loader-title');
@@ -314,7 +323,7 @@ export function expectPagedRootBrowseAuthority(payload, { accumulated = false, e
   expect(payload.artist_count).toBeGreaterThan(0);
   // The root tree is read a window at a time (0374): a page carries its first window, at most 100 artists from
   // rank 0, with the whole tree's count; the embedded first screen carries only its first rows, flagged as
-  // deferred, and reads that window after its first paint (waitForLibraryStartupEntryVisible waits for it). A
+  // deferred, and reads that window after its first paint (waitForRootArtistTreeWindow waits for it). A
   // runtime view (accumulated) holds whichever window its sidebar last read.
   expect(payload.artists_sidebar.length).toBeGreaterThan(0);
   expect(payload.artists_sidebar.length).toBeLessThanOrEqual(Math.min(payload.artist_count, 200));

@@ -2,7 +2,7 @@
 persisted Problematic Files index (real Postgres).
 
 The decision's stored pairing names the release tracks no file holds; a disc with some files lists its lacking tracks,
-an audio disc with none is a missing CD, and a video disc with none is noted while the album still matches. The
+an audio disc with none is a missing CD, and a video disc with none (a bonus DVD) is no problem at all. The
 decision and a changed release each mark the album through the database journal in the writer's own transaction.
 """
 from __future__ import annotations
@@ -22,7 +22,8 @@ from tests.py.test_problematic_index_musicbrainz_labels_postgres import (  # noq
 
 MISSING_TRACKS = "MBID: Missing tracks"
 MISSING_CD = "MBID: Missing CD"
-VIDEO_ABSENT = "MBID: Video disc not in your files"
+# A video disc no file holds is a bonus disc: no label names it.
+NO_LONGER_A_LABEL = "MBID: Video disc not in your files"
 GROUP = "00000000-0000-4000-8000-000000000441"
 RELEASE = "00000000-0000-4000-8000-000000000442"
 
@@ -61,7 +62,7 @@ def _gap(release_disc, release_position):
 
 
 def _labels(item):
-    return [reason for reason in item["problem_reasons"] if reason in (MISSING_TRACKS, MISSING_CD, VIDEO_ABSENT)]
+    return [reason for reason in item["problem_reasons"] if reason in (MISSING_TRACKS, MISSING_CD, NO_LONGER_A_LABEL)]
 
 
 def test_live_an_exact_edition_lists_the_tracks_its_files_lack_and_a_changed_decision_marks_it(labelled_library):
@@ -80,7 +81,7 @@ def test_live_an_exact_edition_lists_the_tracks_its_files_lack_and_a_changed_dec
         "musicbrainz_url": f"https://musicbrainz.org/release/{RELEASE}",
         "missing_tracks": [{"disc": 1, "position": 2, "title": "Second Light", "disc_track_count": 3},
                            {"disc": 1, "position": 3, "title": "Third Tide", "disc_track_count": 3}],
-        "missing_discs": [], "absent_video_discs": []}
+        "missing_discs": []}
     assert [row["name"] for row in _page(fixture, reasons=(MISSING_TRACKS,), query="quiet")["items"]] == [
         "Quiet Album"]
     hidden = _by_name(_page(fixture, owner=False))["Quiet Album"]
@@ -97,7 +98,7 @@ def test_live_an_exact_edition_lists_the_tracks_its_files_lack_and_a_changed_dec
     assert not _labels(item) and "musicbrainz_edition_gaps" not in item
 
 
-def test_live_an_audio_disc_no_file_holds_is_a_missing_cd_and_a_video_disc_is_only_noted(labelled_library):
+def test_live_an_audio_disc_no_file_holds_is_a_missing_cd_and_a_video_disc_is_no_problem(labelled_library):
     fixture = labelled_library
     quiet = _album(fixture, "Quiet Album")
     _release(fixture, [_medium(1, ["Opening", "Morning"]), _medium(2, ["Quiet Album"]),
@@ -105,11 +106,17 @@ def test_live_an_audio_disc_no_file_holds_is_a_missing_cd_and_a_video_disc_is_on
     _decide(fixture, quiet, pairing=[_pair(2, 1)], unpaired=[_gap(1, 1), _gap(1, 2)])
 
     item = _by_name(_page(fixture))["Quiet Album"]
-    assert _labels(item) == [MISSING_CD, VIDEO_ABSENT], "a whole lacking disc is no list of missing tracks"
+    assert _labels(item) == [MISSING_CD], "a whole lacking disc is no list of missing tracks; the DVD is no problem"
     gaps = item["musicbrainz_edition_gaps"]
-    assert (gaps["missing_tracks"], gaps["missing_discs"], gaps["absent_video_discs"]) == (
-        [], [{"position": 1, "format": "CD", "title": None, "track_count": 2, "disc_count": 3}],
-        [{"position": 3, "format": "DVD-Video", "title": "Live in Harbor", "track_count": 15, "disc_count": 3}])
+    assert (gaps["missing_tracks"], gaps["missing_discs"]) == (
+        [], [{"position": 1, "format": "CD", "title": None, "track_count": 2, "disc_count": 3}])
+    assert set(gaps) == {"album_key", "release_mbid", "musicbrainz_url", "missing_tracks", "missing_discs"}
+
+    _sql(fixture, "update library.local_album_musicbrainz_releases set track_pairing = %(pairing)s,"
+                  " unpaired_release_positions = '[]' where album_key = %(album_key)s",
+         {**quiet, "pairing": Jsonb([_pair(1, 1), _pair(1, 2, track=2), _pair(2, 1, track=3)])})
+    item = _by_name(_page(fixture))["Quiet Album"]
+    assert not _labels(item) and "musicbrainz_edition_gaps" not in item, "only the video disc lacks: no problem"
 
     _clear_marks(fixture)
     _release(fixture, [_medium(1, ["Quiet Album"])])

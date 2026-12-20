@@ -1,8 +1,8 @@
 """The library owner's MusicBrainz album labels in Problematic Files, stored in the persisted index (migration 0393).
 
 "MusicBrainz has no info" (an automatic album flag), "MBID: Extra local tracks" (a leftover song set MusicBrainz
-has on no release), the exact edition's tracks and discs the files lack ("MBID: Missing tracks", "MBID: Missing CD",
-and a video disc noted), "Data Correction Needed" (an album in the stored "needed" correction group, or one the user
+has on no release), the exact edition's tracks and audio discs the files lack ("MBID: Missing tracks", "MBID: Missing
+CD"), "Data Correction Needed" (an album in the stored "needed" correction group, or one the user
 unlinked from MusicBrainz, with its suggested releases, until a match is picked) and "MusicBrainz:
 artist undecided" (a split name's album with suggested artists, with its candidates) are read here for the albums
 one index batch evaluates, and written into their items: a page reads them with its items and adds no statement. A
@@ -32,12 +32,11 @@ NO_MATCHING_EDITION_LABEL = "MBID: No matching edition"
 PARTIAL_ALBUM_LABEL = "MBID: Local album holds fewer tracks than every MusicBrainz edition"
 # The exact edition's tracks no file holds, on a disc that holds files.
 MISSING_TRACKS_LABEL = "MBID: Missing tracks"
-# A disc of the exact edition no file holds: an audio disc is missing, a video disc (a bonus DVD) only noted.
+# An audio disc of the exact edition no file holds; a video disc no file holds (a bonus DVD) is no problem.
 MISSING_CD_LABEL = "MBID: Missing CD"
-VIDEO_DISC_ABSENT_LABEL = "MBID: Video disc not in your files"
 LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
                     NO_MATCHING_EDITION_LABEL, PARTIAL_ALBUM_LABEL, MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
-                    VIDEO_DISC_ABSENT_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL})
+                    MUSICBRAINZ_ARTIST_UNDECIDED_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths",
@@ -90,19 +89,17 @@ _REMOTE_LENGTH_ROWS_SQL = """
 
 # An album decided on an exact edition (a release, not a best fit), by key (the decision's and the release's primary
 # keys, and 0190's index on decisions by release for the release's other albums): the release tracks its stored
-# pairing leaves without a file, on a disc that holds files, and the discs no file holds; no row when the decision is
-# another. An album matched as one disc of a larger release lacks only that disc's tracks, and the release's other
-# discs unless the disc is a work of its own (it has its own title), the album's title names its disc ("CD2",
-# "(Disc 2)"), or another album holds them. 0434 marks it when its decision, a decision on its release or the
-# release's discs change.
+# pairing leaves without a file, on a disc that holds files, and the audio discs no file holds (a video disc is a
+# bonus disc); no row when the decision is another. An album matched as one disc of a larger release lacks only that
+# disc's tracks, and the release's other discs unless the disc is a work of its own (it has its own title), the
+# album's title names its disc ("CD2", "(Disc 2)"), or another album holds them. 0434 marks it when its decision, a
+# decision on its release or the release's discs change.
 _VIDEO_FORMATS_SQL = ", ".join(f"'{name}'" for name in sorted(VIDEO_FORMATS))
 _EDITION_GAPS_SQL = f"""
       select decisions.release_mbid,
              jsonb_path_query_array(jsonb_agg(media.gaps order by media.disc), '$[*][*]') as missing_tracks,
              coalesce(jsonb_agg(media.disc_info order by media.disc)
-                      filter (where media.missing and not media.video), '[]'::jsonb) as missing_discs,
-             coalesce(jsonb_agg(media.disc_info order by media.disc)
-                      filter (where media.missing and media.video), '[]'::jsonb) as absent_video_discs
+                      filter (where media.missing and not media.video), '[]'::jsonb) as missing_discs
       from library.local_album_musicbrainz_releases decisions
       join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
       cross join lateral (
@@ -226,14 +223,12 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(missing_cd)s::text, 1 where jsonb_array_length(gaps.missing_discs) > 0
                union
-               select %(video_absent)s::text, 2 where jsonb_array_length(gaps.absent_video_discs) > 0
-               union
                select %(correction)s::text, 3 where unlinked.suggestions is not null
                union
                select %(undecided)s::text, 4 where undecided.evidence is not null
              ) found order by found.position) as labels,
            undecided.evidence as artist_undecided, unlinked.suggestions as unlinked_suggestions,
-           gaps.release_mbid as gaps_release_mbid, gaps.missing_tracks, gaps.missing_discs, gaps.absent_video_discs,
+           gaps.release_mbid as gaps_release_mbid, gaps.missing_tracks, gaps.missing_discs,
            exists (select 1 from library.local_album_musicbrainz_correction_groups groups
                    where groups.library_id = albums.library_id and groups.album_key = albums.album_key
                      and groups.section = '{NEEDED_SECTION}') as needs_correction,
@@ -265,8 +260,7 @@ LABELLED_ALBUM_IDS_SQL = f"""
       or exists (select 1 from library.local_album_release_unlinks unlinks
                  where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key)
       or exists (select 1 from ({_EDITION_GAPS_SQL}) gaps
-                 where jsonb_array_length(gaps.missing_tracks) + jsonb_array_length(gaps.missing_discs)
-                       + jsonb_array_length(gaps.absent_video_discs) > 0))
+                 where jsonb_array_length(gaps.missing_tracks) + jsonb_array_length(gaps.missing_discs) > 0))
 """
 # The library owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
 # the stored totals, one row per group (0260).
@@ -282,8 +276,7 @@ PAGE_OWNER_FILTER = f"""
 LABEL_PARAMETERS = {"no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL,
                     "remote": REMOTE_INFO_LABEL, "edition": NO_MATCHING_EDITION_LABEL, "partial": PARTIAL_ALBUM_LABEL,
                     "undecided": MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, "correction": DATA_CORRECTION_LABEL,
-                    "missing_tracks": MISSING_TRACKS_LABEL, "missing_cd": MISSING_CD_LABEL,
-                    "video_absent": VIDEO_DISC_ABSENT_LABEL}
+                    "missing_tracks": MISSING_TRACKS_LABEL, "missing_cd": MISSING_CD_LABEL}
 
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:
@@ -380,8 +373,7 @@ def unlinked(album_key: str, album: Mapping[str, object]) -> dict[str, object]:
 
 def edition_gaps(album: Mapping[str, object]) -> dict[str, object] | None:
     """The exact edition's tracks and discs the files lack, with its MusicBrainz page; none when it lacks nothing."""
-    lacking = {field: list(album.get(field) or [])
-               for field in ("missing_tracks", "missing_discs", "absent_video_discs")}
+    lacking = {field: list(album.get(field) or []) for field in ("missing_tracks", "missing_discs")}
     if not any(lacking.values()):
         return None
     release = album.get("gaps_release_mbid")

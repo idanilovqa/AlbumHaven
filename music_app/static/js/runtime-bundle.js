@@ -39401,10 +39401,8 @@ function isMusicBrainzAlbumProblem(item) {
 const MUSICBRAINZ_EDITION_GAP_WORDING = {
   missingTracks: 'MBID: Missing tracks',
   missingCd: 'MBID: Missing CD',
-  videoAbsent: 'MBID: Video disc not in your files',
   tracksLine: (count, disc) => `MusicBrainz's edition has ${count} tracks on disc ${disc}; these aren't in your files:`,
   discLine: (disc, count, tracks) => `${disc} of ${count} isn't in your files (${tracks} tracks).`,
-  videoLine: (disc, tracks) => `${disc} (${tracks} tracks) isn't in your files. The album still matches this edition.`,
 };
 
 // An album MusicBrainz has no info on (S5): its label and lookups. A listed album shows
@@ -39412,8 +39410,7 @@ const MUSICBRAINZ_EDITION_GAP_WORDING = {
 // MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
 const MUSICBRAINZ_ALBUM_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Extra local tracks', 'MBID: No matching edition',
   'MBID: Local album holds fewer tracks than every MusicBrainz edition', 'MBID: Remote info update needed',
-  MUSICBRAINZ_EDITION_GAP_WORDING.missingTracks, MUSICBRAINZ_EDITION_GAP_WORDING.missingCd,
-  MUSICBRAINZ_EDITION_GAP_WORDING.videoAbsent];
+  MUSICBRAINZ_EDITION_GAP_WORDING.missingTracks, MUSICBRAINZ_EDITION_GAP_WORDING.missingCd];
 function buildMusicBrainzLabelRowHtml(album, shown = []) {
   return (Array.isArray(album?.problem_reasons) ? album.problem_reasons : [])
     .filter(reason => MUSICBRAINZ_ALBUM_LABELS.includes(reason) && !shown.includes(reason))
@@ -39447,7 +39444,7 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
 }
 
 // An album matched to an exact edition: the edition's tracks its files lack, disc by disc, and its discs no file
-// holds; a video disc is only noted.
+// holds (the server lists audio discs only).
 function buildMusicBrainzEditionGapsHtml(gaps) {
   const link = buildMusicBrainzExternalLinkHtml(gaps.musicbrainz_url, 'Open the edition on MusicBrainz',
     { title: 'Open release page' });
@@ -39471,9 +39468,7 @@ function buildMusicBrainzEditionGapsHtml(gaps) {
   const line = (text) => `<p class="utility-detail-meta">${escapeHtml(text)}</p>`;
   const missing = (Array.isArray(gaps.missing_discs) ? gaps.missing_discs : []).map((item) => (
     line(MUSICBRAINZ_EDITION_GAP_WORDING.discLine(discName(item), item.disc_count, item.track_count))));
-  const video = (Array.isArray(gaps.absent_video_discs) ? gaps.absent_video_discs : []).map((item) => (
-    line(MUSICBRAINZ_EDITION_GAP_WORDING.videoLine(discName(item), item.track_count))));
-  return `${[...trackTables, ...missing, ...video].join('')}<div class="utility-detected-actions">${link}</div>`;
+  return `${[...trackTables, ...missing].join('')}<div class="utility-detected-actions">${link}</div>`;
 }
 
 // An album the user unlinked from MusicBrainz (Edit Tags' Continue & Unlink, a cleared MBID): no match is picked

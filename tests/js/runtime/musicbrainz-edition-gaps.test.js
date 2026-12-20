@@ -18,11 +18,9 @@ function gapsItem(gaps) {
     problem_reasons: [
       ...(gaps.missing_tracks?.length ? ['MBID: Missing tracks'] : []),
       ...(gaps.missing_discs?.length ? ['MBID: Missing CD'] : []),
-      ...(gaps.absent_video_discs?.length ? ['MBID: Video disc not in your files'] : []),
     ],
     musicbrainz_edition_gaps: { album_key: 'harbor', release_mbid: RELEASE,
-      musicbrainz_url: `https://musicbrainz.org/release/${RELEASE}`, missing_tracks: [], missing_discs: [],
-      absent_video_discs: [], ...gaps },
+      musicbrainz_url: `https://musicbrainz.org/release/${RELEASE}`, missing_tracks: [], missing_discs: [], ...gaps },
   };
 }
 
@@ -57,17 +55,23 @@ test('an exact edition lists the tracks its files lack, by disc and position, wi
   assert.match(html, new RegExp(`https://musicbrainz.org/release/${RELEASE}`));
 });
 
-test('an audio disc no file holds is a missing CD; a video disc is only noted and the album still matches', () => {
+test('an audio disc no file holds is a missing CD, with no missing-track list', () => {
   const item = gapsItem({
-    missing_discs: [{ position: 1, format: 'CD', title: null, track_count: 11, disc_count: 2 }],
-    absent_video_discs: [{ position: 3, format: 'DVD-Video', title: 'Live in Harbor', track_count: 15, disc_count: 3 }],
-  });
+    missing_discs: [{ position: 1, format: 'CD', title: null, track_count: 11, disc_count: 2 }] });
   const html = text(loadContext().buildMusicBrainzAlbumProblemDetail(item));
 
   assert.match(html, /MBID: Missing CD/);
   assert.match(html, /CD 1 of 2 isn't in your files \(11 tracks\)\./);
-  assert.match(html, /DVD-Video 3 \(15 tracks\) isn't in your files\. The album still matches this edition\./);
   assert.doesNotMatch(html, /these aren't in your files:/, 'no missing-track list');
+});
+
+test('a video disc is no edition label: neither the label row nor a kept row label names it', () => {
+  const context = loadContext();
+  const label = 'MBID: Video disc not in your files';
+  const row = { key: 'album-9', problem_reasons: ['Missing year', label] };
+  assert.doesNotMatch(context.buildMusicBrainzLabelRowHtml(row), /Video disc/);
+  const merged = context.withRowMusicBrainzLabels(row, { key: 'album-9', problem_reasons: [] });
+  assert.deepEqual([...merged.problem_reasons], []);
 });
 
 test('a vinyl side or digital medium no file holds names its own format', () => {

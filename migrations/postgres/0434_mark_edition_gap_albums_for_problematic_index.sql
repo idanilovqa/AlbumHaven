@@ -1,7 +1,7 @@
 -- depends on: 0430_mark_unlinked_albums_for_problematic_index.sql
 -- MusicBrainz Delivery 2: an album decided on an exact edition lists in the Problematic Files index the edition's
--- tracks its files lack ("MBID: Missing tracks"), its audio discs no file holds ("MBID: Missing CD") and its video
--- discs no file holds (noted), read from the decision's stored pairing (0410) and the release's discs.
+-- tracks its files lack ("MBID: Missing tracks"), its audio discs no file holds ("MBID: Missing CD"; a video disc no
+-- file holds is a bonus disc and no problem), read from the decision's stored pairing (0410) and the release's discs.
 --
 -- Their inputs mark the album through the journal the index drains (0188), in the writer's own transaction:
 --   * the album's decision: 0393's trigger, with one more watched table and the columns the labels read;

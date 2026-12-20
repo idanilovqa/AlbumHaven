@@ -408,6 +408,22 @@ def _artist_area(payload: Mapping[str, object]) -> JsonDict:
     return {"area_mbid": _valid_mbid(area.get("id")) if name else None, "area_name": name or None}
 
 
+def _searched_release(raw: JsonDict) -> JsonDict:
+    """A release as a search lists it: its title, date, track count, release group and credits."""
+    group = raw.get("release-group") if isinstance(raw.get("release-group"), dict) else {}
+    credits = [
+        {"name": _text(credit.get("name")), "artist_mbid": _valid_mbid(credit["artist"].get("id")),
+         "artist_name": _text(credit["artist"].get("name"))}
+        for credit in raw.get("artist-credit") or []
+        if isinstance(credit, dict) and isinstance(credit.get("artist"), dict)
+    ]
+    return {"id": _valid_mbid(raw.get("id")), "title": _text(raw.get("title")),
+            "date": _text(raw.get("date")) or None, "track_count": _integer(raw.get("track-count")),
+            "release_group_id": _valid_mbid(group.get("id")),
+            "release_group_title": _text(group.get("title")) or None,
+            "credits": [credit for credit in credits if credit["artist_mbid"]]}
+
+
 class MusicBrainzClient:
     def __init__(
         self,
@@ -540,25 +556,27 @@ class MusicBrainzClient:
         payload, transport = self.get_json(f"{self.base_url}/release/?{query}", self.user_agent)
         if not isinstance(payload, dict):
             return {"classification": _transport_classification(transport), "releases": [], "transport": transport}
-        releases: list[JsonDict] = []
-        for raw in payload.get("releases") or []:
-            if not isinstance(raw, dict):
-                continue
-            group = raw.get("release-group") if isinstance(raw.get("release-group"), dict) else {}
-            credits = [
-                {"name": _text(credit.get("name")), "artist_mbid": _valid_mbid(credit["artist"].get("id")),
-                 "artist_name": _text(credit["artist"].get("name"))}
-                for credit in raw.get("artist-credit") or []
-                if isinstance(credit, dict) and isinstance(credit.get("artist"), dict)
-            ]
-            releases.append({
-                "id": _valid_mbid(raw.get("id")), "title": _text(raw.get("title")),
-                "date": _text(raw.get("date")) or None, "track_count": _integer(raw.get("track-count")),
-                "release_group_id": _valid_mbid(group.get("id")),
-                "release_group_title": _text(group.get("title")) or None,
-                "credits": [credit for credit in credits if credit["artist_mbid"]],
-            })
+        releases = [_searched_release(raw) for raw in payload.get("releases") or [] if isinstance(raw, dict)]
         return {"classification": "complete" if releases else "not_found", "releases": releases}
+
+    def search_recording_releases(self, title: object, *, limit: int = 50) -> JsonDict:
+        """The releases of the recordings titled like a local track, whoever is credited, each once, in the
+        search's order (matcher 12: an album with no release titled like it is found by its songs)."""
+        query_title = _text(title)
+        if not query_title:
+            return {"classification": "invalid_request", "releases": []}
+        query = urllib.parse.urlencode({"query": f'recording:"{_escape_phrase(query_title)}"', "fmt": "json",
+                                        "limit": max(1, min(int(limit), 100))})
+        payload, transport = self.get_json(f"{self.base_url}/recording/?{query}", self.user_agent)
+        if not isinstance(payload, dict):
+            return {"classification": _transport_classification(transport), "releases": [], "transport": transport}
+        releases: dict[str, JsonDict] = {}
+        for recording in payload.get("recordings") or []:
+            for raw in (recording.get("releases") or []) if isinstance(recording, dict) else []:
+                release = _searched_release(raw) if isinstance(raw, dict) else {}
+                if release.get("id") and release["id"] not in releases:
+                    releases[release["id"]] = release
+        return {"classification": "complete" if releases else "not_found", "releases": list(releases.values())}
 
     def search_release_groups(self, title: object, artist_name: object, *, limit: int = 10) -> JsonDict:
         """Release groups titled like a local album and credited like its artist, by the words of each

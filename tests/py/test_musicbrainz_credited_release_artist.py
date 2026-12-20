@@ -57,6 +57,9 @@ def _client(credited, *, by_name=False, remote=TRACKS, aliases=()):
             return {"id": GROUP, "title": "Won't Say Why", "primary-type": "Single", "first-release-date": "2002"}, OK
         if parsed.path.endswith("/release-group/"):
             return {"release-groups": []}, OK
+        if parsed.path.endswith("/recording/"):
+            # The songs of an album left unresolved, searched as recordings: on no other release.
+            return {"recordings": []}, OK
         raise AssertionError(f"unexpected request {url}")
     return MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)
 

@@ -77,8 +77,24 @@ def test_an_album_of_one_or_two_songs_is_decided_only_on_its_titles():
 
     assert decided(["Glass Song"], {"durations", "year", "track_count"}) == "unresolved"
     assert decided(["Glass Song", "Other Song"], {"durations", "year", "track_count"}) == "unresolved"
-    assert decided(["Glass Song"], {"track_list", "track_count", "year"}) == "release"
+    assert decided(["Glass Song", "Other Song"], {"track_list", "track_count", "year"}) == "release"
     assert decided(["A", "B", "C"], {"durations", "year", "track_count"}) == "release_group"
+    # One song matches only on everything: its title, its length and the year (and, below, its artist).
+    assert decided(["Glass Song"], {"track_list", "track_count", "year"}) == "unresolved"
+    assert decided(["Glass Song"], {"track_list", "track_count", "durations"}) == "unresolved"
+    assert decided(["Glass Song"], {"track_list", "track_count", "durations", "year"}) == "release"
+
+
+def test_a_one_song_album_credited_to_another_artist_is_never_decided():
+    from music_app.services.musicbrainz_release_identity import _one_song_credited_elsewhere
+    one = {"id": 1, "title": "Lantern Gate", "tracks": [{"title": "Glass Song", "duration_seconds": 200}]}
+    two = {**one, "tracks": one["tracks"] * 2}
+    found = {"local_album_id": 1, "state": "release", "signals": ["artist_differs", "durations", "track_list", "year"]}
+    assert _one_song_credited_elsewhere(one, found)
+    assert not _one_song_credited_elsewhere(two, found)
+    assert not _one_song_credited_elsewhere(one, {**found, "signals": ["durations", "track_list", "year"]})
+    # The artist the song's folder names, credited with it, is the album's own (G-ROW-20).
+    assert not _one_song_credited_elsewhere(one, {**found, "signals": [*found["signals"], "folder_artist"]})
 
 
 def test_an_unresolved_album_that_is_another_local_albums_bonus_disc_is_decided_to_that_disc():
@@ -125,3 +141,43 @@ def test_titles_agree_with_their_suite_part_dropped_on_either_side():
         # And the other way: the release names the suite, the files only the songs.
         reverse = _release([(title, seconds) for title, (_song, seconds) in zip(local_titles, songs)])
         assert "track_list" in album_signals({"tracks": _files(songs)}, {"tracks": reverse["media"][0]["tracks"]})
+
+
+def test_a_greek_letter_agrees_with_its_name_in_any_script():
+    from music_app.services.musicbrainz_evidence import title_agreement
+    assert title_agreement("Пси", "Ψ") == "exact"
+    assert title_agreement("Omega", "Ω") == "exact"
+    assert title_agreement("Альфа и Омега", "Α и Ω") == "exact"
+    assert title_agreement("Hi Fi", "Χ Φ") is None, "a Latin word keeps its own meaning"
+
+
+def test_music_from_a_title_agrees_with_the_title():
+    from music_app.services.musicbrainz_evidence import title_agreement
+    assert title_agreement("Lantern Gate", "Music From Lantern Gate") == "exact"
+    assert title_agreement("Music from Lantern Gate", "Lantern Gate") == "exact"
+    assert title_agreement("Lantern", "Music From Lantern Gate") != "exact"
+
+
+def test_near_titles_in_place_agree_with_lengths_within_three_percent():
+    local = [("Glass Witness", 698), ("The Greatone's Dreams", 462), ("All This Time Togther", 431),
+             ("Brught Back to Harbour", 231), ("The Messenger", 243), ("Source of the Rivers", 332),
+             ("Raise Your Lanterns", 626)]
+    remote = [("Glass Witnesses: a). Sea Song / b). Shore", 696), ("The Great One's Dream: a). Flood", 460),
+              ("All This Time Together: a). Our World", 429), ("Brought Back to Harbour", 225),
+              ("The Messenger", 239), ("Source of the River", 324), ("Raise Your Lanterns: a). Dawn", 616)]
+    signals = album_signals({"tracks": _files(local)}, {"tracks": _release(remote)["media"][0]["tracks"]})
+    assert "track_list" in signals and "tracks_differ" not in signals
+    # Past 3 % a length still differs.
+    far = [(title, seconds + 30) for title, seconds in remote]
+    assert "track_list" not in album_signals({"tracks": _files(local)}, {"tracks": _release(far)["media"][0]["tracks"]})
+
+
+def test_suite_parts_agree_by_their_songs_whatever_marks_the_part():
+    local = [("Harbour Lights Part I", 71), ("Harbour Lights Part II", 207), ("Quiet Water", 452),
+             ("Cedar Hall Part I - Roots", 264), ("Cedar Hall Part II - Bark", 200),
+             ("Amber Road Part I - The Long Mile", 663), ("Amber Road Part II - Home", 506)]
+    remote = [("Harbour Lights, Part I", 72), ("Harbour Lights, Part II", 207), ("Quiet Water", 479),
+              ("Cedar Hall A) Roots", 263), ("Cedar Hall B) Bark", 201), ("Amber Road A) The Long Mile", 663),
+              ("Amber Road B) Home", 507)]
+    signals = album_signals({"tracks": _files(local)}, {"tracks": _release(remote)["media"][0]["tracks"]})
+    assert {"track_list", "track_count"} <= signals

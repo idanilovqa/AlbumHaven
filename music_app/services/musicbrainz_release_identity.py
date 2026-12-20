@@ -361,6 +361,13 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
     _separate_releases(albums, candidate["albums"], results, local_name, candidate["mbid"], mirror, releases,
                        searches=max(0, _MAX_CREDIT_SEARCH_ALBUMS - len(unresolved)))
     _earlier_partial_copies(albums, candidate["albums"], results)
+
+    def artists_own(release: dict[str, object]) -> bool:
+        credit = release.get("artist_credit") or []
+        return candidate["mbid"] in {part.get("artist_mbid") for part in credit} \
+            or _contained_names_artist(local_name, credit)
+
+    _sample_unresolved(albums, results, releases, mirror, credited=artists_own)
     for index, (album, result) in enumerate(zip(albums, results)):
         if result.get("disc_position") and result.get("release_group_mbid"):
             standalone = _standalone_release(album, result, names, candidate["mbid"], mirror)
@@ -500,6 +507,8 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
     """Each decided album's release group and release data, its main-album end and the
     track artists its tags lost. ``releases`` holds tracklists already fetched; ``names`` are
     the album artist as tagged, then MusicBrainz's own name for it."""
+    results[:] = [_unresolved(album, "artist_differs") if _one_song_credited_elsewhere(album, result) else result
+                  for album, result in zip(albums, results)]
     release_groups = {}
     for result in results:
         group_id = result.get("release_group_mbid")
@@ -929,6 +938,11 @@ def _resolve_by_credit(albums: list[dict[str, object]], local_name: str, mirror:
         results.append(result)
         if release:
             releases[release["id"]] = release
+    # A display name accepts any credit; another local name only one naming it.
+    display_name = " ".join(local_name.casefold().split()) in VA_NAMES
+    _sample_unresolved(albums, results, releases, mirror,
+                       credited=lambda release: display_name or credit_names_artist(
+                           local_name, release.get("artist_credit") or []))
     return _complete(albums, results, mirror, releases, names=(local_name,))
 
 
@@ -1048,6 +1062,79 @@ def _best_hit(album: dict[str, object], hits: list[tuple[dict[str, object], str]
                 not compilation or "durations" in signals or not lengths_compared):
             return evidence, full, True
     return best, best_release, False
+
+
+# Songs a recording-sample search asks for, and how many of them a release must hold.
+_SAMPLED_SONGS = 4
+_SHARED_SONGS = 2
+# Titles that name no one song: never sampled.
+_GENERIC_SONG = re.compile(r"^(?:intro|outro|interlude|prelude|overture|untitled|reprise|bonus(?: track)?|hidden track"
+                           r"|(?:track|part|chapter) \d+|\d+)$")
+
+
+def sampled_titles(album: dict[str, object]) -> list[str]:
+    """The album's most distinctive song titles, longest first (in album order among equals), at most
+    ``_SAMPLED_SONGS``: brackets dropped, each once, none generic or shorter than six letters."""
+    seen, titles = set(), []
+    for track in album.get("tracks") or []:
+        title = " ".join((without_brackets(track.get("title")) or str(track.get("title") or "")).split())
+        key = fold(title)
+        if len(key.replace(" ", "")) >= 6 and not _GENERIC_SONG.match(key) and key not in seen:
+            seen.add(key)
+            titles.append(title)
+    return sorted(titles, key=lambda title: -len(fold(title)))[:_SAMPLED_SONGS]
+
+
+def _recording_sample_release(album: dict[str, object], mirror: _Mirror, fetched: dict[str, dict[str, object] | None]
+                              ) -> tuple[dict[str, object] | None, dict[str, object] | None]:
+    """Matcher 12: an album no title search finds, found by its songs. A few distinctive titles are searched as
+    recordings (``sampled_titles``); the releases at least two of them are on, those sharing the most first, are
+    compared by their whole tracklists as a credit search's are, a release titled like the album, then the
+    closest track count first. Only a certain release decides: (decision, release), else (None, None)."""
+    titles = sampled_titles(album)
+    if len(titles) < _SHARED_SONGS:
+        return None, None
+    shared: dict[str, tuple[dict[str, object], set[str]]] = {}
+    for title in titles:
+        found = mirror.call("search_recording_releases", title)
+        if found is None:
+            return None, None
+        for release in found.get("releases") or []:
+            if release.get("id") and release.get("release_group_id"):
+                shared.setdefault(release["id"], (release, set()))[1].add(fold(title))
+    most = max((len(songs) for _release, songs in shared.values()), default=0)
+    hits = [(release, min({title_agreement(album.get("title"), title) for title in
+                           (release.get("title"), release.get("release_group_title")) if title} - {None},
+                          key=TITLE_RANK.__getitem__, default="tracks"))
+            for release, songs in shared.values() if len(songs) >= max(_SHARED_SONGS, most - 1)]
+    compared = _best_hit(album, hits, mirror, fetched, compilation=True) if hits else None
+    if not compared or compared[0] is None:
+        return None, None
+    best, release, _settled = compared
+    result = _decision(album, {**best, "signals": set(best["signals"]) | {"recording_sample"}})
+    return (result, release) if result["state"] == "release" else (None, None)
+
+
+# Albums a job searches by their songs.
+_MAX_SAMPLED_ALBUMS = 3
+_SAMPLED_DIAGNOSTICS = frozenset({"no_title_match", "tracks_differ", "title_only"})
+
+
+def _sample_unresolved(albums: list[dict[str, object]], results: list[dict[str, object]],
+                       releases: dict[str, dict[str, object]], mirror: _Mirror, *, credited) -> None:
+    """The recording-sample search for the first few albums still unresolved; a release whose credit
+    ``credited`` does not accept as the album's is decided all the same, flagged ``artist_differs``."""
+    unresolved = [index for index, result in enumerate(results)
+                  if result["state"] == "unresolved" and result.get("diagnostic") in _SAMPLED_DIAGNOSTICS]
+    fetched: dict[str, dict[str, object] | None] = {}
+    for index in unresolved[:_MAX_SAMPLED_ALBUMS]:
+        found, release = _recording_sample_release(albums[index], mirror, fetched)
+        if found is None:
+            continue
+        if not credited(release):
+            found["signals"] = sorted(set(found["signals"]) | {"artist_differs"})
+        results[index] = found
+        releases[release["id"]] = release
 
 
 def _release_or_disc(album: dict[str, object], release: dict[str, object], full: dict[str, object],
@@ -1328,6 +1415,15 @@ def _unresolved(album: dict[str, object], diagnostic: str) -> dict[str, object]:
 _TRACK_EVIDENCE = frozenset({"track_list", "durations"})
 _NEAR_TITLES = frozenset({"fuzzy", "typo", "partial"})
 _DECIDING_SIGNALS = frozenset({"durations", "track_count", "track_list", "year"})
+_ONE_SONG_SIGNALS = frozenset({"durations", "track_list", "year"})
+
+
+def _one_song_credited_elsewhere(album: dict[str, object], result: dict[str, object]) -> bool:
+    """A one-song album decided to a release credited to another artist: never the album's (matcher 12). The
+    artist its folder names, credited with the song (``folder_artist``, G-ROW-20), is the album's own."""
+    signals = result.get("signals") or ()
+    return len(album.get("tracks") or []) == 1 and result.get("state") in {"release", "release_group"} \
+        and "artist_differs" in signals and "folder_artist" not in signals
 
 
 def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str, object]:
@@ -1340,6 +1436,10 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
         return _unresolved(album, "musicbrainz_tracklist_malformed" if malformed else "tracks_differ")
     if 0 < len(album.get("tracks") or []) <= 2 and "track_list" not in signals:
         # One or two songs prove nothing by a length, a year or a count: only their titles decide (matcher 12).
+        return _unresolved(album, "tracks_differ")
+    if len(album.get("tracks") or []) == 1 and not _ONE_SONG_SIGNALS <= signals:
+        # One song matches only on everything: its title, its length and the year (its credit: see
+        # _one_song_credited_elsewhere).
         return _unresolved(album, "tracks_differ")
     near = evidence.get("title") in _NEAR_TITLES
     if near:

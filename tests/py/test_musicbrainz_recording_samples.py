@@ -1,0 +1,84 @@
+"""Matcher 12: an album no title search finds is found by a few of its songs searched as recordings, through
+the release they share (soundtracks and Various Artists compilations above all)."""
+from __future__ import annotations
+
+from music_app.services.musicbrainz_enrichment import _Mirror
+from music_app.services.musicbrainz_release_identity import _recording_sample_release, sampled_titles
+
+SONGS = [("Intro", 60), ("Glass Stairwell", 200), ("Lower Ground Floor", 240), ("Fire Exit Blues", 180),
+         ("Night Porter", 220), ("Lantern Gate Reprise", 90)]
+GROUP = "00000000-0000-4000-8000-0000000000d1"
+ALBUM_RELEASE, OTHER_RELEASE = "00000000-0000-4000-8000-0000000000d2", "00000000-0000-4000-8000-0000000000d3"
+
+
+def _album(songs=SONGS, title="Lantern Gate Soundtrack"):
+    return {"id": 7, "title": title, "year": 2004,
+            "tracks": [{"title": song, "track_number": n, "disc_number": 1, "duration_seconds": seconds}
+                       for n, (song, seconds) in enumerate(songs, 1)]}
+
+
+class Client:
+    get_json = None
+
+    def __init__(self, songs=SONGS):
+        self.asked = []
+        self.songs = songs
+
+    def search_recording_releases(self, title):
+        self.asked.append(("search", title))
+        listed = {"id": ALBUM_RELEASE, "title": "Lantern Gate (Music From the Film)", "date": "2004",
+                  "track_count": len(self.songs), "release_group_id": GROUP, "release_group_title": "Lantern Gate",
+                  "credits": []}
+        other = {**listed, "id": OTHER_RELEASE, "title": "Best of Stairwells", "track_count": 18,
+                 "release_group_id": "00000000-0000-4000-8000-0000000000d4"}
+        return {"classification": "complete", "releases": [listed] + ([other] if title == "Glass Stairwell" else [])}
+
+    def lookup_release_tracklist(self, release_id):
+        self.asked.append(("lookup", release_id))
+        return {"classification": "complete", "release": {"id": release_id, "media": [{"position": 1, "tracks": [
+            {"position": n, "title": song, "length": seconds * 1000, "recording_id": None}
+            for n, (song, seconds) in enumerate(self.songs, 1)]}]}}
+
+
+def test_a_few_distinctive_songs_are_sampled_longest_first_and_generic_ones_never():
+    assert sampled_titles(_album()) == ["Lantern Gate Reprise", "Lower Ground Floor", "Glass Stairwell",
+                                        "Fire Exit Blues"]
+    assert sampled_titles(_album([("Intro", 60), ("Track 2", 60), ("Outro", 60)])) == []
+
+
+def test_the_release_the_sampled_songs_share_decides_the_album_on_its_whole_tracklist():
+    client = Client()
+    result, release = _recording_sample_release(_album(), _Mirror(client, 20), {})
+    assert (result["state"], result["release_mbid"], result["release_group_mbid"]) == ("release", ALBUM_RELEASE, GROUP)
+    assert "recording_sample" in result["signals"] and release["id"] == ALBUM_RELEASE
+    # Four searches and the shared release's tracklist; the release only one song is on is never fetched.
+    assert [kind for kind, _value in client.asked] == ["search"] * 4 + ["lookup"]
+
+
+def test_a_shared_release_whose_tracklist_differs_decides_nothing():
+    client = Client([(song, seconds + 90) for song, seconds in SONGS[:3]] + [("Other", 100), ("Songs", 100)])
+    result, release = _recording_sample_release(_album(), _Mirror(client, 20), {})
+    assert result is None and release is None
+
+
+def test_an_album_without_two_distinctive_songs_is_not_searched():
+    client = Client()
+    assert _recording_sample_release(_album([("Intro", 60), ("Glass Stairwell", 200)]), _Mirror(client, 20), {}) \
+        == (None, None)
+    assert client.asked == []
+
+
+def test_only_albums_left_unresolved_are_sampled_a_few_a_job_and_another_credit_is_flagged():
+    from music_app.services.musicbrainz_release_identity import _sample_unresolved
+    albums = [_album(), {**_album(), "id": 8}, {**_album(), "id": 9}]
+    results = [{"local_album_id": 7, "state": "unresolved", "diagnostic": "no_title_match", "signals": []},
+               {"local_album_id": 8, "state": "release_group", "diagnostic": None, "signals": ["track_count"]},
+               {"local_album_id": 9, "state": "unresolved", "diagnostic": "budget_exhausted", "signals": []}]
+    releases = {}
+    _sample_unresolved(albums, results, releases, _Mirror(Client(), 40), credited=lambda release: False)
+    assert results[0]["state"] == "release" and "artist_differs" in results[0]["signals"]
+    assert ALBUM_RELEASE in releases
+    assert results[1]["state"] == "release_group" and results[2]["diagnostic"] == "budget_exhausted"
+    results[0] = {"local_album_id": 7, "state": "unresolved", "diagnostic": "tracks_differ", "signals": []}
+    _sample_unresolved(albums, results, {}, _Mirror(Client(), 40), credited=lambda release: True)
+    assert "artist_differs" not in results[0]["signals"]

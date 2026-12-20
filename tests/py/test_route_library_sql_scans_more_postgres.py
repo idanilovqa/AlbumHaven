@@ -106,7 +106,9 @@ class _MoreLibrary(_Library):
                 "select a.album_key from library.local_track_files f join library.local_tracks t on t.id = f.track_id "
                 "join library.local_albums a on a.id = t.album_id where f.private_path = %s",
                 (self.copies[1][0]["path"],)).fetchone()["album_key"]
-            connection.execute("analyze")
+        # The writes above follow the base seed's settle: vacuum them too, or the visibility map (and with it
+        # an index-only scan's heap reads) depends on whether autovacuum ran before the measurement.
+        isolatedPostgres.settle_maintenance(fixture.setup_url)
         browse.invalidate_postgres_utility_projection_cache()
 
 

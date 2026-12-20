@@ -1449,7 +1449,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
         : String(node?.nodeName || ''));
       const observer = new MutationObserver((records) => {
         snapshot.listMutations += 1;
-        records.slice(0, 10 - snapshot.listMutationRecords.length).forEach((record) => {
+        Array.from(records || []).slice(0, 10 - snapshot.listMutationRecords.length).forEach((record) => {
           snapshot.listMutationRecords.push({
             type: record.type,
             target: describeNode(record.target),

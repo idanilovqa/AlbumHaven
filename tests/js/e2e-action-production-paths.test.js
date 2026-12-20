@@ -164,6 +164,8 @@ test('sidebar selection actions show the Artists tree before using its links', a
     async click() { calls.push('indexed-click'); },
   };
   const namedArtist = {
+    // Mounted: the action selects it without scrolling the tree to its rank.
+    async count() { return 1; },
     async click() { calls.push('named-click'); },
   };
   const actions = new NavigationPanelActions({

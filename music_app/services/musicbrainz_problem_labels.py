@@ -6,8 +6,8 @@ and a video disc noted), "Data Correction Needed" (an album in the stored "neede
 unlinked from MusicBrainz, with its suggested releases, until a match is picked) and "MusicBrainz:
 artist undecided" (a split name's album with suggested artists, with its candidates) are read here for the albums
 one index batch evaluates, and written into their items: a page reads them with its items and adds no statement. A
-flagged album with no other problem is listed by its labels alone. 0393's, 0424's, 0425's, 0430's and 0434's triggers mark
-an album whenever one of these inputs changes. Only the library owner sees them: ``owner_view`` takes them out of
+flagged album with no other problem is listed by its labels alone. 0393's, 0424's, 0425's, 0430's and 0434's
+triggers mark an album whenever one of these inputs changes. Only the library owner sees them: ``owner_view`` takes them out of
 an item for anyone else, and ``PAGE_OWNER_FILTER`` keeps the label-only items off their pages.
 """
 from __future__ import annotations
@@ -93,8 +93,8 @@ _REMOTE_LENGTH_ROWS_SQL = """
 # pairing leaves without a file, on a disc that holds files, and the discs no file holds; no row when the decision is
 # another. An album matched as one disc of a larger release lacks only that disc's tracks, and the release's other
 # discs unless the disc is a work of its own (it has its own title), the album's title names its disc ("CD2",
-# "(Disc 2)"), or another album holds them. 0434 marks it when its decision, a decision on its release, its title or
-# the release's discs change.
+# "(Disc 2)"), or another album holds them. 0434 marks it when its decision, a decision on its release or the
+# release's discs change.
 _VIDEO_FORMATS_SQL = ", ".join(f"'{name}'" for name in sorted(VIDEO_FORMATS))
 _EDITION_GAPS_SQL = f"""
       select decisions.release_mbid,
@@ -380,7 +380,8 @@ def unlinked(album_key: str, album: Mapping[str, object]) -> dict[str, object]:
 
 def edition_gaps(album: Mapping[str, object]) -> dict[str, object] | None:
     """The exact edition's tracks and discs the files lack, with its MusicBrainz page; none when it lacks nothing."""
-    lacking = {field: list(album.get(field) or []) for field in ("missing_tracks", "missing_discs", "absent_video_discs")}
+    lacking = {field: list(album.get(field) or [])
+               for field in ("missing_tracks", "missing_discs", "absent_video_discs")}
     if not any(lacking.values()):
         return None
     release = album.get("gaps_release_mbid")

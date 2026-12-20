@@ -39467,12 +39467,12 @@ function buildMusicBrainzEditionGapsHtml(gaps) {
     return `<p class="utility-detail-meta">${escapeHtml(MUSICBRAINZ_EDITION_GAP_WORDING.tracksLine(lacking[0].disc_track_count, disc))}</p>
       <div class="utility-detected-table">${table}</div>`;
   });
-  const disc = (item) => `${item.format || 'Disc'} ${item.position}`;
+  const discName = (item) => `${item.format || 'Disc'} ${item.position}`;
   const line = (text) => `<p class="utility-detail-meta">${escapeHtml(text)}</p>`;
   const missing = (Array.isArray(gaps.missing_discs) ? gaps.missing_discs : []).map((item) => (
-    line(MUSICBRAINZ_EDITION_GAP_WORDING.discLine(disc(item), item.disc_count, item.track_count))));
+    line(MUSICBRAINZ_EDITION_GAP_WORDING.discLine(discName(item), item.disc_count, item.track_count))));
   const video = (Array.isArray(gaps.absent_video_discs) ? gaps.absent_video_discs : []).map((item) => (
-    line(MUSICBRAINZ_EDITION_GAP_WORDING.videoLine(disc(item), item.track_count))));
+    line(MUSICBRAINZ_EDITION_GAP_WORDING.videoLine(discName(item), item.track_count))));
   return `${[...trackTables, ...missing, ...video].join('')}<div class="utility-detected-actions">${link}</div>`;
 }
 

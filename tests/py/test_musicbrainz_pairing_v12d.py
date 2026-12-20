@@ -55,3 +55,27 @@ def test_one_file_holding_a_whole_suite_pairs_with_the_releases_parts_and_length
     # A suite part's sum far from the file's length is not that suite.
     paired = pair_tracks(_files([("Prologue", 180), ("Cedar Suite", 700), ("Epilogue", 210)]), _release(SUITE_LOCAL))
     assert all(entry["joined"] != "split" for entry in paired["pairing"])
+
+
+def test_an_instrumental_album_and_the_regular_one_never_agree_by_title_either_way():
+    from music_app.services.musicbrainz_evidence import title_agreement
+    assert title_agreement("Lantern Gate - The Instrumentals", "Lantern Gate") is None
+    assert title_agreement("Lantern Gate", "Lantern Gate (instrumental)") is None
+    assert title_agreement("Lantern Gate (Instrumental)", "Lantern Gate - The Instrumentals") is not None
+    assert title_agreement("Lantern Gate", "Lantern Gate (Deluxe)") is not None
+
+
+def test_an_album_of_one_or_two_songs_is_decided_only_on_its_titles():
+    from music_app.services.musicbrainz_release_identity import _decision
+    group = {"id": "00000000-0000-4000-8000-0000000000f1", "title": "Lantern Gate"}
+
+    def decided(titles, signals):
+        album = {"id": 1, "title": "Lantern Gate", "tracks": [{"title": title, "duration_seconds": 200}
+                                                             for title in titles]}
+        return _decision(album, {"title": "exact", "group": group, "signals": set(signals), "level": "strong",
+                                 "release_id": "00000000-0000-4000-8000-0000000000f2"})["state"]
+
+    assert decided(["Glass Song"], {"durations", "year", "track_count"}) == "unresolved"
+    assert decided(["Glass Song", "Other Song"], {"durations", "year", "track_count"}) == "unresolved"
+    assert decided(["Glass Song"], {"track_list", "track_count", "year"}) == "release"
+    assert decided(["A", "B", "C"], {"durations", "year", "track_count"}) == "release_group"

@@ -456,12 +456,18 @@ def _reordered_agreement(local_title: object, remote_title: object) -> str | Non
     return "different" if all(numbers) and rests[0] == rests[1] and rests[0] else None
 
 
+_INSTRUMENTAL = re.compile(r"\binstrumentals?\b", re.IGNORECASE)
+
+
 def _agreement(local: set[str], local_title: object, remote: set[str], remote_title: object) -> str | None:
     """As ``_numbered_agreement``; but two titles agreeing only by the name before their two
     subtitles ("Sky Vela: Return of the Harbor", "Sky Vela: The Harbor Strikes Back") are two
     albums of one series, never exact; one title that is the other with a further subtitle is not. A franchise number before a subtitle is no volume when
     only one title prints it: "Sky Vela Episode V: The Harbor" is "Sky Vela: The Harbor". The same
-    parts in another order are the same title."""
+    parts in another order are the same title. An instrumental album and the regular one never agree, either way
+    ("Lantern Gate - The Instrumentals", "Lantern Gate"; matcher 12)."""
+    if bool(_INSTRUMENTAL.search(str(local_title or ""))) != bool(_INSTRUMENTAL.search(str(remote_title or ""))):
+        return None
     reordered = _reordered_agreement(local_title, remote_title)
     if reordered:
         return "exact" if reordered == "exact" else None

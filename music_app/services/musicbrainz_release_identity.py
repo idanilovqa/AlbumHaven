@@ -1291,6 +1291,9 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
     if "tracks_differ" in signals and level is None:
         malformed = _heading_listed_as_track(album, evidence)
         return _unresolved(album, "musicbrainz_tracklist_malformed" if malformed else "tracks_differ")
+    if 0 < len(album.get("tracks") or []) <= 2 and "track_list" not in signals:
+        # One or two songs prove nothing by a length, a year or a count: only their titles decide (matcher 12).
+        return _unresolved(album, "tracks_differ")
     near = evidence.get("title") in _NEAR_TITLES
     if near:
         # A wrong match is worse than none: a title that only contains the album's or is

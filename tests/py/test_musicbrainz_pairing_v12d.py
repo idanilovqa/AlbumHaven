@@ -79,3 +79,31 @@ def test_an_album_of_one_or_two_songs_is_decided_only_on_its_titles():
     assert decided(["Glass Song", "Other Song"], {"durations", "year", "track_count"}) == "unresolved"
     assert decided(["Glass Song"], {"track_list", "track_count", "year"}) == "release"
     assert decided(["A", "B", "C"], {"durations", "year", "track_count"}) == "release_group"
+
+
+def test_an_unresolved_album_that_is_another_local_albums_bonus_disc_is_decided_to_that_disc():
+    from music_app.services.musicbrainz_release_identity import bonus_disc_decisions
+    main_titles = ["Glass Stairwell", "Lower Ground", "Fire Exit"]
+    bonus_titles = ["Night One", "Night Two", "Night Three"]
+    group = "00000000-0000-4000-8000-0000000000a1"
+    single, deluxe = "00000000-0000-4000-8000-0000000000a2", "00000000-0000-4000-8000-0000000000a3"
+
+    def stored(mbid, *media):
+        return {"release_mbid": mbid, "tracks": {f"{m}:{p}": [f"rec-{m}-{p}", title] for m, titles in
+                                                  enumerate(media, 1) for p, title in enumerate(titles, 1)}}
+
+    albums = [{"id": 1, "title": "Ten Floors", "tracks": _files([(title, 200) for title in main_titles])},
+              {"id": 2, "title": "Night Sessions", "tracks": _files([(title, 200) for title in bonus_titles])},
+              {"id": 3, "title": "Elsewhere", "tracks": _files([("Other", 200), ("Songs", 200)])}]
+    results = [{"local_album_id": 1, "state": "release", "release_group_mbid": group, "release_mbid": single,
+                "disc_position": None, "signals": ["track_count", "track_list"], "diagnostic": None},
+               {"local_album_id": 2, "state": "unresolved", "diagnostic": "no_title_match", "signals": []},
+               {"local_album_id": 3, "state": "unresolved", "diagnostic": "tracks_differ", "signals": []}]
+    editions = {group: [stored(single, main_titles), stored(deluxe, main_titles, bonus_titles)]}
+    assert bonus_disc_decisions(albums, results, editions) == {1: {
+        "release_group_mbid": group, "release_mbid": deluxe, "disc_position": 2, "main_album_key": "1"}}
+    from music_app.services.musicbrainz_release_identity import DIAGNOSTICS
+    assert "bonus_disc_of_local_album" in DIAGNOSTICS, "stored with its decision, not dropped"
+    # Without a main album decided to the group, nothing is asked.
+    results[0] = {"local_album_id": 1, "state": "unresolved", "diagnostic": "tracks_differ", "signals": []}
+    assert bonus_disc_decisions(albums, results, editions) == {}

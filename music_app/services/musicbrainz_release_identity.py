@@ -25,6 +25,7 @@ import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
+from music_app.services.album_bonus_discs import find_bonus_disc
 from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.family import VA_NAMES
 from music_app.services.filename_evidence import identify_by_disc_toc, is_placeholder, parse_album_folder
@@ -177,6 +178,8 @@ DIAGNOSTICS = {
     "budget_exhausted": "MusicBrainz was not asked about this album yet; it is retried on the next sync.",
     "duplicate": "A copy of tracks in another local album, which holds the release.",
     "musicbrainz_tracklist_malformed": "MusicBrainz lists a heading as a track of this release; Discogs is asked.",
+    # A release decision's own diagnostic (0439): the album is a bonus disc of another local album's edition.
+    "bonus_disc_of_local_album": "A bonus disc of another local album's edition.",
 }
 
 
@@ -548,8 +551,52 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
     group_editions = {mbid: release_group_edition_rows(found.get("releases") or [])
                       for (method, mbid), found in asked.items()
                       if method == "release_group_editions" and found.get("classification") == "complete"}
+    # An album left unresolved that is a bonus disc of another local album's edition: that disc, read from the
+    # editions just browsed (album grouping decides the move and the label from it).
+    for index, hit in bonus_disc_decisions(albums, results, group_editions).items():
+        looked_up = _ask_once(asked, mirror, "lookup_release_tracklist", hit["release_mbid"])
+        if not (looked_up and looked_up.get("release")):
+            continue
+        album = albums[index]
+        results[index] = {"local_album_id": album.get("id"), "local_title": album.get("title"),
+                          "local_year": album.get("year"), "state": "release",
+                          "release_group_mbid": hit["release_group_mbid"], "release_mbid": hit["release_mbid"],
+                          "disc_position": hit["disc_position"], "signals": ["track_count", "track_list"],
+                          "diagnostic": "bonus_disc_of_local_album", "title_agreement": None,
+                          "local_track_count": len(album.get("tracks") or [])}
+        releases[hit["release_mbid"]] = looked_up["release"]
+        release = _choose_edition(album, results[index], looked_up["release"], mirror, releases, asked, names)
+        results[index]["track_artists"] = display_track_artists(
+            album.get("tracks") or [], release, pairing=results[index]["edition"]["track_pairing"])
+        results[index]["disc_names"] = musicbrainz_disc_names(release)
+        results[index]["main_disc"] = main_disc_count(local_discs(album.get("tracks") or []), original=None,
+                                                      matched=release, fewest_discs=None)
     return {"classification": "complete", "albums": results, "release_groups": release_groups, "releases": releases,
             "group_editions": group_editions}
+
+
+def bonus_disc_decisions(albums: list[dict[str, object]], results: list[dict[str, object]],
+                         group_editions: dict[str, list[dict[str, object]]]) -> dict[int, dict[str, object]]:
+    """Each unresolved album (by index) that is the bonus disc of another album's edition (``find_bonus_disc``):
+    the groups are those of the albums decided to a whole release, with their stored editions."""
+    groups, seen = [], set()
+    for album, result in zip(albums, results):
+        group = result.get("release_group_mbid")
+        if result["state"] == "release" and not result.get("disc_position") and group in group_editions \
+                and group not in seen:
+            seen.add(group)
+            groups.append({"release_group_mbid": group, "main_album_key": str(album.get("id")),
+                           "main_release_mbid": result.get("release_mbid"), "releases": group_editions[group]})
+    if not groups:
+        return {}
+    hits = {}
+    for index, (album, result) in enumerate(zip(albums, results)):
+        if result["state"] == "unresolved" and result.get("diagnostic") in {"no_title_match", "tracks_differ",
+                                                                           "title_only"}:
+            hit = find_bonus_disc(album.get("tracks") or [], groups)
+            if hit:
+                hits[index] = hit
+    return hits
 
 
 def _rival_by_lengths(album: dict[str, object], result: dict[str, object], release: dict[str, object],

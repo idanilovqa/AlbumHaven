@@ -121,8 +121,9 @@ def test_another_artists_release_with_the_same_recordings_shows_its_artist_at_on
     assert {(row[0], row[2], row[3], row[4], row[5]) for row in rows} == {
         ("album_artist", "Robin Example", "album_artist_renamed", mode, state),
         ("artist", "Robin Example", "track_artist_renamed", mode, state)}
-    assert [item["album_key"] for item in repository.list_summaries()["items"]] == ["rel-cedar"], \
-        "listed as Data Correction Needed"
+    # Data Correction Needed lists an album with a change waiting; one whose changes all applied has none.
+    assert [item["album_key"] for item in repository.list_summaries()["items"]] == (
+        [] if state == "applied" else ["rel-cedar"]), "listed as Data Correction Needed only while a change waits"
     with isolatedPostgres._connect(setup_url) as connection:
         shown = connection.execute("select corrected_album_artist from library.local_albums"
                                    " where album_key = 'rel-cedar'").fetchone()

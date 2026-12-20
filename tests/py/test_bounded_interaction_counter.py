@@ -11,6 +11,7 @@ from tests.py.bounded_interactions import (
     CountingConnection,
     LeaseTracker,
     OperationCounts,
+    _plan_outline,
     assert_plateau,
     explain_actual_rows,
     measure_scale_pair,
@@ -476,6 +477,29 @@ def test_a_scanned_rows_contract_allows_no_unmeasured_read():
             interaction_id=interaction_id, small=1, large=2, run=lambda _size: OperationCounts(unmeasured_reads=1),
             budgets={"scanned_rows": 10}, growth=("scanned_rows", 0), registry={"interactions": [entry]},
         )
+
+
+def test_a_scanned_rows_failure_shows_the_largest_reads_plan_with_its_estimates():
+    # A plan the planner picks differently on another machine reads the same table another way; the failure
+    # prints the plan with its estimates, so the hosted log shows which choice changed.
+    plan = {"Node Type": "Hash Join", "Plan Rows": 1, "Actual Rows": 1, "Actual Loops": 1, "Total Cost": 4.5, "Plans": [
+        {"Node Type": "Seq Scan", "Relation Name": "local_track_files", "Plan Rows": 29, "Actual Rows": 29,
+         "Actual Loops": 1, "Total Cost": 3.3},
+        {"Node Type": "Index Scan", "Relation Name": "local_track_files", "Index Name": "files_by_track",
+         "Plan Rows": 1, "Actual Rows": 1, "Actual Loops": 1, "Total Cost": 0.3},
+    ]}
+    counts = OperationCounts(scanned_rows=30)
+    counts.scanned_by_statement = [(30, "select files.id [Seq Scan:local_track_files=29]")]
+    counts.plan_by_statement = [(30, _plan_outline(plan))]
+
+    with pytest.raises(AssertionError) as failure:
+        _self_registered_pair(interaction_id="py:routes/example.py#largest_plan", small=1, large=2,
+                              run=lambda _size: counts, budgets={"scanned_rows": 20})
+    assert (
+        "largest plan:\nHash Join (est 1, actual 1 x1, removed 0, cost 4.5)\n"
+        "  Seq Scan on local_track_files (est 29, actual 29 x1, removed 0, cost 3.3)\n"
+        "  Index Scan on local_track_files using files_by_track (est 1, actual 1 x1, removed 0, cost 0.3)"
+    ) in str(failure.value)
 
 
 def test_a_scanned_rows_failure_names_the_statements_that_read_the_most_rows():

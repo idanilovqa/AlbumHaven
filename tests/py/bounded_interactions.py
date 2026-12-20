@@ -173,6 +173,8 @@ def _count_scanned_rows(connection, counts: OperationCounts, query, params) -> N
     counts.scanned_rows += rows
     # Each statement's share, so a count that differs between runs or machines names the statement (largest_reads).
     counts.__dict__.setdefault("scanned_by_statement", []).append((rows, _statement_label(text, plan)))
+    # Its plan too, with the planner's estimates: a count that changes between runs shows which choice changed.
+    counts.__dict__.setdefault("plan_by_statement", []).append((rows, _plan_outline(plan)))
 
 
 def _statement_label(text: str | None, plan: Mapping[str, object]) -> str:
@@ -188,6 +190,23 @@ def _statement_label(text: str | None, plan: Mapping[str, object]) -> str:
 
     walk(plan)
     return f"{' '.join(str(text or '').split())[:90]} [{', '.join(scans)}]"
+
+
+def _plan_outline(node: Mapping[str, object], depth: int = 0) -> str:
+    """One line per plan node: its type, relation and index, estimated against actual rows (times loops), cost."""
+    name = " ".join(str(part) for part in (
+        node.get("Node Type"), node.get("Relation Name") and f"on {node['Relation Name']}",
+        node.get("Index Name") and f"using {node['Index Name']}") if part)
+    line = (f"{'  ' * depth}{name} (est {node.get('Plan Rows')}, actual {node.get('Actual Rows')}"
+            f" x{node.get('Actual Loops')}, removed {node.get('Rows Removed by Filter', 0)},"
+            f" cost {node.get('Total Cost')})")
+    return "\n".join([line, *(_plan_outline(child, depth + 1) for child in node.get("Plans", ()))])
+
+
+def largest_plan(counts: OperationCounts) -> str:
+    """The plan of the statement that read the most rows, for a failed scanned_rows budget."""
+    plans = sorted(getattr(counts, "plan_by_statement", ()), key=lambda read: -read[0])
+    return plans[0][1] if plans else ""
 
 
 def largest_reads(counts: OperationCounts, limit: int = 5) -> str:
@@ -320,7 +339,8 @@ def _check_budgets(interaction_id: str, label: str, size: int, counts: Operation
             violations.append(
                 f"{interaction_id}: {metric}={values[metric]} at cardinality {size} ({label}) exceeds budget {budget}"
                 f"{_thread_breakdown(counts, metric)}"
-                + (f"; largest reads: {largest_reads(counts)}" if metric == "scanned_rows" else "")
+                + (f"; largest reads: {largest_reads(counts)}\nlargest plan:\n{largest_plan(counts)}"
+                   if metric == "scanned_rows" else "")
             )
     return violations
 

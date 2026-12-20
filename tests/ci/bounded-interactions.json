@@ -10572,21 +10572,6 @@
       }
     },
     {
-      "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.resetScrollAtFirstLayout",
-      "action": "One scroll reset to the top at the gallery scroller's first laid-out frame, then the observer disconnects",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.resetScrollAtFirstLayout:observer:ResizeObserver"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/virtual-artist-grid.js"
-      ],
-      "rules": [
-        "BI-09"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
       "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.constructor",
       "action": "album-haven:artist-tree-settled/album-haven:artist-tree-toggle-starting/pointercancel/pointerdown/pointerup/scroll/touchcancel/touchend/touchstart/wheel listeners installed by VirtualArtistGrid.constructor",
       "entrypoints": [
@@ -10750,6 +10735,21 @@
       ],
       "rules": [
         "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.resetScrollAtFirstLayout",
+      "action": "One scroll reset to the top at the gallery scroller's first laid-out frame, then the observer disconnects",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.resetScrollAtFirstLayout:observer:ResizeObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/virtual-artist-grid.js"
+      ],
+      "rules": [
+        "BI-09"
       ],
       "workClass": "constant",
       "proof": "static"
@@ -11398,74 +11398,6 @@
       ],
       "workClass": "background-batch",
       "proof": "static"
-    },
-    {
-      "id": "py:__init__.py#create_asgi_app.<locals>.lifespan.<locals>.check_root_overlaps_after_start",
-      "action": "Once after startup, compare the three test roots by folder identity (one stat per root folder and each parent, up to 16 levels deep) and hold an overlapping root",
-      "entrypoints": [
-        "py:music_app/__init__.py#create_asgi_app.<locals>.lifespan.<locals>.check_root_overlaps_after_start:background:thread"
-      ],
-      "owners": [
-        "music_app/__init__.py",
-        "music_app/services/library_root_overlaps.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "background-batch",
-      "proof": "contract",
-      "cardinalities": {
-        "small": 10,
-        "production": 2000
-      },
-      "budgets": {
-        "stat_calls": 48,
-        "filesystem_enumerations": 0,
-        "path_resolves": 0,
-        "sql_statements": 1,
-        "pool_leases": 1
-      },
-      "growth": {
-        "metric": "stat_calls",
-        "largeMinusSmallMax": 0
-      },
-      "command": "python -m pytest tests/py/test_library_root_overlap_bounded_contracts.py::test_the_startup_root_overlap_check_holds_the_overlapping_root_without_walking_any",
-      "testIdentity": "test_the_startup_root_overlap_check_holds_the_overlapping_root_without_walking_any",
-      "rollback": "Walking a root, or statting per file under it, makes stat_calls or filesystem_enumerations grow with the files the roots hold, and the contract fails."
-    },
-    {
-      "id": "py:__init__.py#run_root_changes",
-      "action": "Index a Save and index root change: reconcile each added root folder by folder through the targeted publication, then drain the journal",
-      "entrypoints": [
-        "py:music_app/__init__.py#create_asgi_app.<locals>.lifespan.<locals>.run_root_changes:background:executor"
-      ],
-      "owners": [
-        "music_app/__init__.py",
-        "music_app/services/root_change_reconciliation.py",
-        "music_app/services/targeted_library_reconciliation.py",
-        "music_app/services/scan_cache_persistence.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "background-batch",
-      "proof": "contract",
-      "cardinalities": {
-        "small": 10,
-        "production": 400
-      },
-      "budgets": {
-        "sql_statements": 125
-      },
-      "growth": {
-        "metric": "sql_statements",
-        "largeMinusSmallMax": 0
-      },
-      "command": "python -m pytest tests/py/test_root_change_bounded_contracts.py::test_the_root_change_worker_publishes_an_added_root_with_flat_statements",
-      "testIdentity": "test_the_root_change_worker_publishes_an_added_root_with_flat_statements",
-      "rollback": "Revert to the full rescan after a root change: Save and index then reads every root and publishes the whole snapshot."
     },
     {
       "id": "py:routes/account_asgi.py#get_account",
@@ -18313,6 +18245,76 @@
       "rollback": "Walking a root, or statting per file under it, makes stat_calls or filesystem_enumerations grow with the files the roots hold, and the contract fails."
     },
     {
+      "id": "py:services/library_scan_job.py#_MusicBrainzAnnouncer.schedule",
+      "action": "Tell web to schedule MusicBrainz enrichment after a worker scan (one NOTIFY)",
+      "entrypoints": [
+        "py:music_app/services/library_scan_job.py#_MusicBrainzAnnouncer.schedule:scheduler:name"
+      ],
+      "owners": [
+        "music_app/services/library_scan_job.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_scan_job.py#run_scan_job",
+      "action": "Run a library scan in the worker (job library.scan): the same scan on the worker's own library state, its fields announced to web once a second",
+      "entrypoints": [
+        "py:music_app/services/library_scan_job.py#run_scan_job:worker:job:job library.scan"
+      ],
+      "owners": [
+        "music_app/services/library_scan_job.py",
+        "music_app/services/state.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "filesystem_enumerations": 2,
+        "stat_calls": 8,
+        "open_calls": 0,
+        "media_parses": 1
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_refresh_worker_contract_converges_without_rescanning_a_fresh_library_at_production_size",
+      "testIdentity": "test_refresh_worker_contract_converges_without_rescanning_a_fresh_library_at_production_size",
+      "performanceTargets": [
+        "utility-problematic-files",
+        "problematic-files-focused"
+      ],
+      "rollback": "Set ALBUM_HAVEN_BACKGROUND_MODE=inprocess (the default): web runs scans in its own thread again and queues no scan job."
+    },
+    {
+      "id": "py:services/library_scan_job.py#run_scan_job.<locals>.sync_or_log",
+      "action": "Announce the worker scan's fields to web once a second and stop the scan when web cancels its job: one job-state read and at most one NOTIFY per second on one connection held for the scan",
+      "entrypoints": [
+        "py:music_app/services/library_scan_job.py#run_scan_job.<locals>.sync_or_log:background:thread"
+      ],
+      "owners": [
+        "music_app/services/library_scan_job.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:services/library_settings.py#save_library_settings_and_start_refresh",
       "action": "Run refresh save_library_settings_and_start_refresh",
       "entrypoints": [
@@ -18409,6 +18411,237 @@
       "proof": "static"
     },
     {
+      "id": "py:services/library_watch_host.py#LibraryWatchHost._queue_media_write_reconcile",
+      "action": "Hand one file a media write found replaced or gone to the watcher coordinator (one normalized event)",
+      "entrypoints": [
+        "py:music_app/services/library_watch_host.py#LibraryWatchHost._queue_media_write_reconcile:reconciler:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_host.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_watch_host.py#LibraryWatchHost._run_root_changes",
+      "action": "Index a Save and index root change: reconcile each added root folder by folder through the targeted publication, then drain the journal",
+      "entrypoints": [
+        "py:music_app/services/library_watch_host.py#LibraryWatchHost._run_root_changes:background:executor"
+      ],
+      "owners": [
+        "music_app/services/library_watch_host.py",
+        "music_app/services/root_change_reconciliation.py",
+        "music_app/services/targeted_library_reconciliation.py",
+        "music_app/services/scan_cache_persistence.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 400
+      },
+      "budgets": {
+        "sql_statements": 125
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_root_change_bounded_contracts.py::test_the_root_change_worker_publishes_an_added_root_with_flat_statements",
+      "testIdentity": "test_the_root_change_worker_publishes_an_added_root_with_flat_statements",
+      "rollback": "Revert to the full rescan after a root change: Save and index then reads every root and publishes the whole snapshot."
+    },
+    {
+      "id": "py:services/library_watch_host.py#LibraryWatchHost.check_root_overlaps",
+      "action": "Once after startup, compare the three test roots by folder identity (one stat per root folder and each parent, up to 16 levels deep) and hold an overlapping root",
+      "entrypoints": [
+        "py:music_app/services/library_watch_host.py#LibraryWatchHost.check_root_overlaps:background:thread"
+      ],
+      "owners": [
+        "music_app/services/library_watch_host.py",
+        "music_app/services/library_root_overlaps.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 2000
+      },
+      "budgets": {
+        "stat_calls": 48,
+        "filesystem_enumerations": 0,
+        "path_resolves": 0,
+        "sql_statements": 1,
+        "pool_leases": 1
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_root_overlap_bounded_contracts.py::test_the_startup_root_overlap_check_holds_the_overlapping_root_without_walking_any",
+      "testIdentity": "test_the_startup_root_overlap_check_holds_the_overlapping_root_without_walking_any",
+      "rollback": "Walking a root, or statting per file under it, makes stat_calls or filesystem_enumerations grow with the files the roots hold, and the contract fails."
+    },
+    {
+      "id": "py:services/library_watch_host.py#LibraryWatchHost.reconcile_paths",
+      "action": "Publish one watcher request or Album Details Re-scan: tell the cover inventory the event paths, then reconcile only the event album",
+      "entrypoints": [
+        "py:music_app/services/library_watch_host.py#LibraryWatchHost.reconcile_paths:reconciler:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_host.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "filesystem_enumerations": 2,
+        "stat_calls": 36,
+        "open_calls": 5,
+        "media_parses": 2,
+        "sql_statements": 1
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_watch_host_bounded_contracts.py::test_a_watcher_request_reads_only_its_album_however_large_the_library",
+      "testIdentity": "test_a_watcher_request_reads_only_its_album_however_large_the_library",
+      "rollback": "Reading sibling albums or walking the root makes stat_calls grow with the library and the contract fails."
+    },
+    {
+      "id": "py:services/library_watch_host.py#LibraryWatchHost.reconcile_root_changes",
+      "action": "Queue a Save and index root change on the one-thread root-change executor (no disk or database work here)",
+      "entrypoints": [
+        "py:music_app/services/library_watch_host.py#LibraryWatchHost.reconcile_root_changes:reconciler:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_host.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_watch_host.py#LibraryWatchHost.stop_watcher",
+      "action": "Stop the watcher, its coordinator, the reconciler and the scheduler at shutdown",
+      "entrypoints": [
+        "py:music_app/services/library_watch_host.py#LibraryWatchHost.stop_watcher:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_host.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_watch_host.py#recover_library_watch_after_manual_scan",
+      "action": "After a manual scan, clear the watcher health it covered and hand the configured roots back to the reconciler and the watcher, without walking them",
+      "entrypoints": [
+        "py:music_app/services/library_watch_host.py#recover_library_watch_after_manual_scan:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_host.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "filesystem_enumerations": 0,
+        "stat_calls": 0,
+        "open_calls": 0,
+        "sql_statements": 1
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_watch_host_bounded_contracts.py::test_recovery_after_a_manual_scan_hands_the_roots_back_without_walking_them",
+      "testIdentity": "test_recovery_after_a_manual_scan_hands_the_roots_back_without_walking_them",
+      "rollback": "Walking or statting the roots makes the counts grow with the files on disk and the contract fails."
+    },
+    {
+      "id": "py:services/library_watch_host.py#start_library_watch_supervisor",
+      "action": "Build and start the watcher supervisor and the folder check (their own threads do the work)",
+      "entrypoints": [
+        "py:music_app/services/library_watch_host.py#start_library_watch_supervisor:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_host.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_watch_host.py#stop_library_watch_runtime",
+      "action": "Stop the watcher, its coordinator, the reconciler and the scheduler, each even if an earlier one failed",
+      "entrypoints": [
+        "py:music_app/services/library_watch_host.py#stop_library_watch_runtime:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_host.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_watch_host.py#stop_targeted_reconciliation",
+      "action": "Stop the targeted reconciliation executor, waiting at most 5 s for a publication in flight",
+      "entrypoints": [
+        "py:music_app/services/library_watch_host.py#stop_targeted_reconciliation:reconciler:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_host.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:services/library_watch_supervisor.py#LibraryWatchSupervisor._run",
       "action": "Once a minute check the watcher and restart it if it died; at startup, after a restart and every 15 minutes, reconcile only the library folders the drives' change journals report (changes outside the library roots are dropped before counting), or request the background folder check when a journal cannot say; never a full library scan",
       "entrypoints": [
@@ -18495,6 +18728,100 @@
       "command": "python -m pytest tests/py/test_library_watch_suppression.py::test_suppression_contract_resolves_no_path_however_many_are_suppressed",
       "testIdentity": "test_suppression_contract_resolves_no_path_however_many_are_suppressed",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:services/library_watch_worker.py#WorkerLibraryWatch._run",
+      "action": "In the worker, wait on one session connection for the library watcher lock (one statement per 15 s attempt), then run the watcher while the lock is held",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#WorkerLibraryWatch._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "pool_leases": 1,
+        "sql_statements": 1000
+      },
+      "growth": {
+        "metric": "pool_leases",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_watch_worker.py::test_waiting_for_the_watcher_lock_keeps_one_session_connection_however_long_it_waits",
+      "testIdentity": "test_waiting_for_the_watcher_lock_keeps_one_session_connection_however_long_it_waits",
+      "rollback": "A connection opened per lock attempt makes pool_leases grow with the wait and the contract fails."
+    },
+    {
+      "id": "py:services/library_watch_worker.py#WorkerLibraryWatch._watch",
+      "action": "Run the worker library watcher while the lock is held: each 15 s round runs the lock keep-alive and one roots read, and replaces the watched roots only when Settings changed them",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#WorkerLibraryWatch._watch:background:while"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "sql_statements": 2001,
+        "builder_calls": 1
+      },
+      "growth": {
+        "metric": "builder_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_watch_worker.py::test_each_watch_round_is_a_keep_alive_and_one_roots_read_and_replaces_roots_only_on_change",
+      "testIdentity": "test_each_watch_round_is_a_keep_alive_and_one_roots_read_and_replaces_roots_only_on_change",
+      "rollback": "Replacing the roots every round makes builder_calls grow with the rounds and the contract fails."
+    },
+    {
+      "id": "py:services/library_watch_worker.py#build_worker_library_watch",
+      "action": "Build the worker library-watch service from its config (no disk or database work)",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#build_worker_library_watch:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_watch_worker.py#web_watch_announcements",
+      "action": "Apply a worker watcher publication or cover-path announcement through web's own after-commit (the event's albums and paths only)",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#web_watch_announcements:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
     },
     {
       "id": "py:services/local_cover_inventory.py#LocalCoverInventoryRepository.publish",
@@ -20883,76 +21210,6 @@
         "BI-08"
       ],
       "workClass": "background-batch",
-      "proof": "static"
-    },
-    {
-      "id": "py:services/library_scan_job.py#run_scan_job",
-      "action": "Run a library scan in the worker (job library.scan): the same scan on the worker's own library state, its fields announced to web once a second",
-      "entrypoints": [
-        "py:music_app/services/library_scan_job.py#run_scan_job:worker:job:job library.scan"
-      ],
-      "owners": [
-        "music_app/services/library_scan_job.py",
-        "music_app/services/state.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "background-batch",
-      "proof": "contract",
-      "cardinalities": {
-        "small": 20,
-        "production": 1000
-      },
-      "budgets": {
-        "filesystem_enumerations": 2,
-        "stat_calls": 8,
-        "open_calls": 0,
-        "media_parses": 1
-      },
-      "growth": {
-        "metric": "stat_calls",
-        "largeMinusSmallMax": 0
-      },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_refresh_worker_contract_converges_without_rescanning_a_fresh_library_at_production_size",
-      "testIdentity": "test_refresh_worker_contract_converges_without_rescanning_a_fresh_library_at_production_size",
-      "performanceTargets": [
-        "utility-problematic-files",
-        "problematic-files-focused"
-      ],
-      "rollback": "Set ALBUM_HAVEN_BACKGROUND_MODE=inprocess (the default): web runs scans in its own thread again and queues no scan job."
-    },
-    {
-      "id": "py:services/library_scan_job.py#run_scan_job.<locals>.sync_or_log",
-      "action": "Announce the worker scan's fields to web once a second and stop the scan when web cancels its job: one job-state read and at most one NOTIFY per second on one connection held for the scan",
-      "entrypoints": [
-        "py:music_app/services/library_scan_job.py#run_scan_job.<locals>.sync_or_log:background:thread"
-      ],
-      "owners": [
-        "music_app/services/library_scan_job.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
-      "id": "py:services/library_scan_job.py#_MusicBrainzAnnouncer.schedule",
-      "action": "Tell web to schedule MusicBrainz enrichment after a worker scan (one NOTIFY)",
-      "entrypoints": [
-        "py:music_app/services/library_scan_job.py#_MusicBrainzAnnouncer.schedule:scheduler:name"
-      ],
-      "owners": [
-        "music_app/services/library_scan_job.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "constant",
       "proof": "static"
     }
   ]

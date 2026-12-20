@@ -349,7 +349,7 @@ def test_native_windows_overflow_blocks_destruction_until_manual_recovery(
         pytest.skip("Exercises the installed Windows Watchdog native backend")
     from watchdog.observers import read_directory_changes, winapi
 
-    from music_app import _recover_library_watch_after_manual_scan
+    from music_app.services.library_watch_host import recover_library_watch_after_manual_scan as _recover_library_watch_after_manual_scan
     from music_app.services.library_event_coordinator import LibraryEventCoordinator
     from music_app.services.library_watch import (
         LibraryEventKind, LibraryWatchService, WatchdogLibraryEventSource,
@@ -687,7 +687,7 @@ def test_linux_default_watcher_stays_idle_through_manual_recovery(
 
     import watchdog.observers
 
-    from music_app import _recover_library_watch_after_manual_scan
+    from music_app.services.library_watch_host import recover_library_watch_after_manual_scan as _recover_library_watch_after_manual_scan
     from music_app.services.library_watch import (
         LibraryEvent, LibraryEventKind, LibraryWatchService, WatchdogLibraryEventSource,
     )

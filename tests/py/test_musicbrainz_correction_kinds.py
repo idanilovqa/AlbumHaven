@@ -835,8 +835,12 @@ def test_a_version_word_is_added_only_to_a_track_whose_length_agrees():
 @pytest.mark.parametrize("local", [["Titania Part 1", "Titania Part 2"], ["Titania, Part I", "Titania, Part II"],
                                    ["Titania: Pt. 1", "Titania: Pt. 2"], ["Titania (Part 1)", "Titania (Part 2)"]])
 def test_a_named_part_is_never_turned_into_a_bare_number(local):
-    # "Part 1" is the preferred way to show a part; MusicBrainz's "(1)" never replaces it.
-    assert _rows(_album(local, ["Titania (1)", "Titania (2)"], pairing=ORDER_EXACT)) == []
+    # "Part 1" is the preferred way to show a part; MusicBrainz's "(1)" never replaces it. A "Part" index reads
+    # ", Part" as written, Roman staying Roman.
+    numeral = "I" if "Part I" in local[0] else "1"
+    assert [row[2:4] for row in _rows(_album(local, ["Titania (1)", "Titania (2)"], pairing=ORDER_EXACT))] == (
+        [] if local[0] == "Titania, Part I" else
+        [(f"Titania, Part {numeral}", "part_number"), (f"Titania, Part {numeral.replace('1', '2')}", "part_number")])
 
 
 def test_a_bare_number_of_another_part_or_title_is_still_proposed():
@@ -875,11 +879,11 @@ def test_a_disc_already_numbered_as_the_release_numbers_it_proposes_no_disc_numb
 
 
 def test_a_suites_parts_numbered_bare_are_proposed_as_named_parts_waiting_for_approval():
-    # "Titania (1)" becomes "Titania: Part 1", whatever MusicBrainz numbers.
+    # "Titania (1)" becomes "Titania, Part 1", whatever MusicBrainz numbers.
     suite = ["Titania (1)", "Titania (2)", "Oberon"]
     for remote in (suite, ["Titania (1)", "Titania (2)", "Oberon"]):
         assert _rows(_album(suite, remote, pairing=ORDER_EXACT)) == [
-            ("title", 1, "Titania: Part 1", "part_number", "review"), ("title", 2, "Titania: Part 2", "part_number", "review")]
+            ("title", 1, "Titania, Part 1", "part_number", "review"), ("title", 2, "Titania, Part 2", "part_number", "review")]
     # A release naming its parts is proposed as it writes them.
     assert [row[2] for row in _rows(_album(suite[:2], ["Titania, Part 1", "Titania, Part 2"], pairing=ORDER_EXACT))] == [
         "Titania, Part 1", "Titania, Part 2"]
@@ -908,15 +912,61 @@ def test_an_album_holding_several_discs_on_one_level_takes_each_tracks_disc_numb
 
 
 def test_a_release_naming_its_parts_is_proposed_in_its_own_form():
-    # Roman numerals and ", " where MusicBrainz writes them so; "Title: Part N" only
+    # Roman numerals and ", " where MusicBrainz writes them so; "Title, Part N" only
     # where MusicBrainz numbers bare or names no part.
     local = ["Sanctuary (1)", "Sanctuary (2)"]
     assert [row[2:4] for row in _rows(_album(local, ["Sanctuary, Part I", "Sanctuary, Part II"], pairing=ORDER_EXACT))] == [
-        ("Sanctuary, Part I", "track_title"), ("Sanctuary, Part II", "track_title")]
+        ("Sanctuary, Part I", "part_number"), ("Sanctuary, Part II", "part_number")]
     assert _rows(_album(["Sanctuary, Part I", "Sanctuary, Part II"], ["Sanctuary, Part I", "Sanctuary, Part II"],
                         pairing=ORDER_EXACT)) == []
     assert [row[2:4] for row in _rows(_album(local, ["Sanctuary", "Sanctuary"], pairing=ORDER_EXACT))] == [
-        ("Sanctuary: Part 1", "part_number"), ("Sanctuary: Part 2", "part_number")]
+        ("Sanctuary, Part 1", "part_number"), ("Sanctuary, Part 2", "part_number")]
+
+
+def test_a_suite_the_local_tags_name_keeps_its_name_and_index_and_takes_the_releases_songs():
+    # The release lists the songs alone: the suite's number words stay, the song's spelling is corrected.
+    local = ["One: Glass Harbor", "Two: Salt Road", "Three: Open Water"]
+    assert [row[1:3] for row in _rows(_album(local, ["Glass Harbour", "Salt Road", "Open Water"], pairing=ORDER_EXACT))] == [
+        (1, "One: Glass Harbour")]
+    # Its name stays too, a bare number becoming Roman.
+    local = ["Lantern Field 1 - Glass Harbor", "Lantern Field 2 - Salt Road"]
+    assert [row[1:3] for row in _rows(_album(local, ["Glass Harbor", "Salt Road"], pairing=ORDER_EXACT))] == [
+        (1, "Lantern Field I - Glass Harbor"), (2, "Lantern Field II - Salt Road")]
+
+
+def test_a_suite_only_the_release_names_is_taken_with_a_letter_index_read_as_part():
+    rows = _rows(_album(["Glass Harbor", "Salt Road"], ["Lantern Field A) Glass Harbor", "Lantern Field B) Salt Road"],
+                        pairing=ORDER_EXACT))
+    assert [row[1:3] for row in rows] == [(1, "Lantern Field, Part I - Glass Harbor"), (2, "Lantern Field, Part II - Salt Road")]
+
+
+def test_a_suite_numbered_bare_on_both_sides_takes_roman_numerals():
+    assert _rows(_album(["Lantern Field1", "Lantern Field2"], ["Lantern Field 1", "Lantern Field 2"], pairing=ORDER_EXACT)) == [
+        ("title", 1, "Lantern Field I", "part_number", "review"), ("title", 2, "Lantern Field II", "part_number", "review")]
+
+
+def test_number_words_stay_from_whichever_side_writes_them():
+    words = ["Lantern Field, Part One", "Lantern Field, Part Two"]
+    numbers = ["Lantern Field, Part 1", "Lantern Field, Part 2"]
+    assert _rows(_album(words, numbers, pairing=ORDER_EXACT)) == []
+    assert [row[2] for row in _rows(_album(numbers, words, pairing=ORDER_EXACT))] == words
+
+
+def test_a_suite_part_naming_no_song_takes_the_releases_song_after_the_separator_its_suite_uses():
+    local = ["Lantern Field I: Glass Harbor", "Lantern Field II"]
+    assert [row[1:3] for row in _rows(_album(local, ["Glass Harbor", "Salt Road"], pairing=ORDER_EXACT))] == [
+        (2, "Lantern Field II: Salt Road")]
+
+
+def test_a_suite_written_with_bare_numbers_on_both_sides_takes_roman_numerals_and_a_lone_number_does_not():
+    assert [row[2] for row in _rows(_album(["Interlude 1", "Interlude 2"], ["Interlude 1", "Interlude 2"],
+                                           pairing=ORDER_EXACT))] == ["Interlude I", "Interlude II"]
+    assert _rows(_album(["Interlude 1", "Closing"], ["Interlude 1", "Closing"], pairing=ORDER_EXACT)) == []
+
+
+def test_placeholder_titles_numbered_like_a_suite_take_the_releases_titles():
+    assert [row[2:4] for row in _rows(_album(["Track 1", "Track 2"], ["Glass Harbor", "Salt Road"], pairing=ORDER_EXACT))] == [
+        ("Glass Harbor", "placeholder"), ("Salt Road", "placeholder")]
 
 
 def test_a_flat_album_of_a_two_disc_release_takes_each_discs_number_track_numbers_and_names():

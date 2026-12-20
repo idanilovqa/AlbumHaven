@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from music_app.services.suite_titles import SuitePart, album_suites, parse_suite_title, strip_suite, suite_key
+from music_app.services.suite_titles import (
+    SuitePart, album_suites, parse_suite_title, song_separator, strip_suite, suite_form, suite_key, suite_title)
 
 
 @pytest.mark.parametrize("title,name,index,kind,numeral,song,placement", [
@@ -63,6 +64,10 @@ def test_a_suite_holds_two_or_more_titles_sharing_its_name_with_ascending_indexe
     ["Lantern Field 2", "Closing"],  # a lone number is a take or a sequel
     ["Lantern Field 2", "Lantern Field 1"],  # descending: not one suite
     ["Lantern Field 1", "Lantern Field 1"],  # the same index twice
+    ["Lantern Field 2", "Lantern Field 3"],  # a suite is numbered from its first part
+    ["Symphony No. 1", "Symphony No. 2"],  # a catalogue number is no suite index
+    ["Track 1", "Track 2"], ["Song 1", "Song 2"], ["Untitled 1", "Untitled 2"],  # generic numbered titles are no suite
+    ["Two: Glass Harbor", "Three: Salt Road"],
 ])
 def test_titles_that_only_look_numbered_hold_no_suite(titles):
     assert album_suites(titles) == [None] * len(titles)
@@ -104,3 +109,62 @@ def test_a_suite_part_is_a_frozen_value():
     assert isinstance(part, SuitePart)
     with pytest.raises(AttributeError):
         part.index = 3  # type: ignore[misc]
+
+
+@pytest.mark.parametrize("title,form", [
+    ("Lantern Field1", "Lantern Field I"),
+    ("Lantern Field 2: Low Tide", "Lantern Field II: Low Tide"),
+    ("Lantern Field (3)", "Lantern Field, Part 3"),
+    ("Lantern Field A) The Crossing", "Lantern Field, Part I - The Crossing"),
+    ("Lantern Field B): Low Tide", "Lantern Field, Part II: Low Tide"),
+    ("Lantern Field (Part 2)", "Lantern Field, Part 2"),
+    ("Lantern Field Part III", "Lantern Field, Part III"),
+    ("Lantern Field Part One: The Crossing", "Lantern Field, Part One: The Crossing"),
+    ("Lantern Field: Part 4 - Low Tide", "Lantern Field, Part 4 - Low Tide"),
+    ("Lantern Field II: Low Tide", "Lantern Field II: Low Tide"),
+    ("One: Glass Harbor", "One: Glass Harbor"),
+])
+def test_a_suite_title_takes_the_one_form_for_its_index(title, form):
+    # A bare number becomes Roman; a letter, a bracketed number and any "Part" read ", Part"; words, Roman
+    # numerals and an index in front stay as written.
+    assert suite_form(title, parse_suite_title(title)) == form
+
+
+def _rule(local, remote):
+    local_part, remote_part = parse_suite_title(local), parse_suite_title(remote)
+    return suite_title(local, local_part, remote, remote_part)
+
+
+@pytest.mark.parametrize("local,remote,proposed", [
+    # The local tags name the suite and the release does not: its name and index stay, the song is corrected.
+    ("One: Glass Harbor", "Glass Harbour", "One: Glass Harbour"),
+    ("Lantern Field 1 - Glass Harbor", "Glass Harbour", "Lantern Field I - Glass Harbour"),
+    # One naming no song of its own keeps its name and index and takes the release's song after it.
+    ("Lantern Field III", "The Crossing", "Lantern Field III - The Crossing"),
+    ("Lantern Field (3)", "Lantern Field", "Lantern Field, Part 3"),
+    # The release names the suite and the local tags do not: the release's titles, in the one form.
+    ("Glass Harbor", "Lantern Field, Part 1 - Glass Harbour", "Lantern Field, Part 1 - Glass Harbour"),
+    ("Glass Harbor", "Lantern Field A) Glass Harbour", "Lantern Field, Part I - Glass Harbour"),
+    # Both name it: the release's form, number words kept from either side, a song kept where only one has it.
+    ("Lantern Field 1", "Lantern Field A)", "Lantern Field, Part I"),
+    ("Lantern Field Part One", "Lantern Field, Part 1", "Lantern Field, Part One"),
+    ("Lantern Field, Part 1", "Lantern Field, Part One", "Lantern Field, Part One"),
+    ("Lantern Field, Part 1 - Glass Harbor", "Lantern Field, Part I", "Lantern Field, Part I - Glass Harbor"),
+    ("Lantern Field II: Low Tyde", "Lantern Field II: Low Tide", "Lantern Field II: Low Tide"),
+    # A named index stays against a release form that is rewritten anyway.
+    ("Lantern Field, Part I", "Lantern Field (1)", "Lantern Field, Part I"),
+    ("Lantern Field Part 1", "Lantern Field (1)", "Lantern Field, Part 1"),
+    # Neither: the release's title.
+    ("Glass Harbor", "Glass Harbour", "Glass Harbour"),
+])
+def test_whichever_side_names_the_suite_keeps_it(local, remote, proposed):
+    assert _rule(local, remote) == proposed
+
+
+def test_a_song_added_to_a_part_follows_the_separator_its_suite_already_uses():
+    part = parse_suite_title("Lantern Field III")
+
+    assert suite_title("Lantern Field III", part, "The Crossing", None, separator=": ") == "Lantern Field III: The Crossing"
+    assert song_separator(parse_suite_title("Lantern Field II: Low Tide")) == ": "
+    assert song_separator(parse_suite_title("Lantern Field - II - Low Tide")) == " - "
+    assert song_separator(part) is None

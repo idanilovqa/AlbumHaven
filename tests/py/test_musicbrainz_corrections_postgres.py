@@ -1260,7 +1260,7 @@ def test_a_suite_numbered_bare_flags_its_album_beside_mbid_infos_own_reason(monk
 
 
 def test_a_suites_parts_numbered_bare_in_the_tags_are_stored_as_named_parts(monkeypatch):
-    # "Suite (1)" is proposed as "Suite: Part 1", kind part_number.
+    # "Suite (1)" is proposed as "Suite, Part 1", kind part_number.
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update library.local_tracks set title = 'Suite (' || track_number || ')'"
@@ -1271,8 +1271,8 @@ def test_a_suites_parts_numbered_bare_in_the_tags_are_stored_as_named_parts(monk
     repository.refresh(observed_at=NOW)
 
     assert {row for row in _rows(repository, "rel-cedar") if row[0] == "title"} == {
-        ("title", "Suite (1)", "Suite: Part 1", "part_number", "review", "pending"),
-        ("title", "Suite (2)", "Suite: Part 2", "part_number", "review", "pending")}
+        ("title", "Suite (1)", "Suite, Part 1", "part_number", "review", "pending"),
+        ("title", "Suite (2)", "Suite, Part 2", "part_number", "review", "pending")}
 
 
 def test_a_flat_album_of_a_two_disc_release_stores_disc_numbers_track_numbers_and_disc_names(monkeypatch):

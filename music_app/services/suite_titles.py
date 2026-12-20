@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable, Literal
 
 IndexKind = Literal["word", "roman", "arabic", "letter", "part"]
@@ -37,8 +37,12 @@ _ROMAN = re.compile(rf"^(?P<name>.*?[^\s,])[\s,]+(?P<index>[IVXL]{{1,5}})\s*(?:{
 # "X 3: Y", "X1", "X (3)": an Arabic number after the name.
 _ARABIC = re.compile(
     rf"^(?P<name>.*?[^\s\d,(])[\s,]*\(?(?P<index>\d{{1,2}})\)?\s*(?:{_SEPARATOR}\s*(?P<song>.*))?$")
-# A name ending in "Part" holds no suite name: "Part 2" alone, "X Part Zero".
-_PART_WORD_LAST = re.compile(r"(?:^|\s)(?:part|pt\.?)$", re.IGNORECASE)
+# A name ending in "Part" or a catalogue word holds no suite name: "Part 2" alone, "Symphony No. 2".
+_NOT_A_NAME_END = re.compile(r"(?:^|\s)(?:part|pt|no|nr|op|opus|vol|bwv|kv|hob)\.?$", re.IGNORECASE)
+# Generic numbered titles name no suite: "Track 3", "Song 3", "Untitled 2".
+_GENERIC_NAMES = frozenset({"track", "song", "untitled", "unknown", "audio track"})
+# The separator a song follows: a title written "X A) Song" takes " - ".
+_SONG_SEPARATOR = re.compile(rf"^\s*{_SEPARATOR}")
 
 
 @dataclass(frozen=True)
@@ -53,6 +57,9 @@ class SuitePart:
     song: str
     placement: Literal["prefix", "suffix"]
     part_numeral: Numeral | None = None
+    # The title after the index as written (its separator and song), and whether a bare number was bracketed.
+    tail: str = ""
+    bracketed: bool = False
 
 
 def _roman(text: str) -> int | None:
@@ -88,23 +95,32 @@ def parse_suite_title(title: object) -> SuitePart | None:
         index = _index(found.group("index"))
         if index:
             name, song = _head_and_song(found.group("rest"))
-            return SuitePart(name, index[0], index[1], found.group("index"), song, "prefix")
+            return SuitePart(name, index[0], index[1], found.group("index"), song, "prefix",
+                             tail=text[found.end("index"):])
     if found := _PART.match(text):
         index = _index(found.group("index"))
         return SuitePart(found.group("name"), index[0], "part", found.group("index"), _song(found), "suffix",
-                         index[1]) if index else None
+                         index[1], _tail(text, found)) if index else None
     if found := _LETTER.match(text):
         return SuitePart(found.group("name"), ord(found.group("index")) - ord("A") + 1, "letter",
-                         found.group("index"), _song(found), "suffix")
+                         found.group("index"), _song(found), "suffix", tail=_tail(text, found))
     for pattern, kind in ((_ROMAN, "roman"), (_ARABIC, "arabic")):
         if (found := pattern.match(text)) and (index := _index(found.group("index"))) and index[1] == kind \
-                and not _PART_WORD_LAST.search(found.group("name")):
-            return SuitePart(found.group("name"), index[0], kind, found.group("index"), _song(found), "suffix")
+                and not _NOT_A_NAME_END.search(found.group("name")):
+            bracketed = text[found.start("index") - 1:found.start("index")] == "("
+            return SuitePart(found.group("name"), index[0], kind, found.group("index"), _song(found), "suffix",
+                             tail=_tail(text, found), bracketed=bracketed)
     return None
 
 
 def _song(found: re.Match[str]) -> str:
     return (found.group("song") or "").strip()
+
+
+def _tail(text: str, found: re.Match[str]) -> str:
+    """The title after a suffix index, past its closing bracket."""
+    tail = text[found.end("index"):]
+    return tail.lstrip()[1:] if tail.lstrip().startswith(")") else tail
 
 
 _HEAD = re.compile(rf"^(?P<head>.*?\S)\s*(?::\s|\s[{_DASHES}]\s)\s*(?P<song>\S.*)$")
@@ -144,10 +160,11 @@ def album_suites(titles: Iterable[object]) -> list[SuitePart | None]:
     found: list[SuitePart | None] = [None] * len(parts)
     named: dict[str, list[int]] = {}
     for position, part in enumerate(parts):
-        if part is not None and part.name:
+        if part is not None and part.name and fold(part.name) not in _GENERIC_NAMES:
             named.setdefault(fold(part.name), []).append(position)
     for positions in named.values():
-        if len(positions) > 1 and _ascending(parts[position].index for position in positions):
+        if len(positions) > 1 and parts[positions[0]].index == 1 \
+                and _ascending(parts[position].index for position in positions):
             for position in positions:
                 found[position] = parts[position]
     # An index in front whose head no other title shares: the head is the song, the suite has no name.
@@ -157,11 +174,10 @@ def album_suites(titles: Iterable[object]) -> list[SuitePart | None]:
         if unnamed and (not run or (part.kind == parts[run[-1]].kind and part.index > parts[run[-1]].index)):
             run.append(position)
             continue
-        if len(run) > 1:
+        if len(run) > 1 and parts[run[0]].index == 1:
             for kept in run:
                 prefix = parts[kept]
-                found[kept] = SuitePart("", prefix.index, prefix.kind, prefix.numeral,
-                                        " - ".join(filter(None, (prefix.name, prefix.song))), "prefix")
+                found[kept] = replace(prefix, name="", song=" - ".join(filter(None, (prefix.name, prefix.song))))
         run = [position] if unnamed else []
     return found
 
@@ -169,3 +185,64 @@ def album_suites(titles: Iterable[object]) -> list[SuitePart | None]:
 def _ascending(indexes: Iterable[int]) -> bool:
     indexes = list(indexes)
     return all(later > earlier for earlier, later in zip(indexes, indexes[1:]))
+
+
+# Index forms written another way: a bare number, a letter.
+_REWRITTEN = frozenset({"arabic", "letter"})
+
+
+def _in_words(part: SuitePart) -> bool:
+    return part.kind == "word" or part.part_numeral == "word"
+
+
+def song_separator(part: SuitePart | None) -> str | None:
+    """The text a suite part writes between its index and its song (": ", " - "), or None when it names no song."""
+    return part.tail[:len(part.tail) - len(part.song)] if part is not None and part.song else None
+
+
+def suite_form(title: object, part: SuitePart | None, song: str | None = None, separator: str = " - ") -> str:
+    """A suite title in the one form for its index, with ``song`` in place of its own song (after " - " when it names none). A
+    bare number is Roman ("X1" is "X I"); a letter, a bracketed number and any "Part" read ", Part" ("X A)" is
+    "X, Part I", "X (3)" is "X, Part 3"); number words, Roman numerals and an index in front stay as written."""
+    if part is None:
+        return str(title or "")
+    tail = part.tail
+    if song and part.song:
+        tail = tail[:len(tail) - len(part.song)] + song
+    elif song:
+        tail = f"{tail}{separator}{song}"
+    if part.placement == "prefix":
+        return part.numeral + tail
+    if tail.strip() and not _SONG_SEPARATOR.match(tail):
+        tail = " - " + tail.strip()
+    index = {
+        "roman": f" {part.numeral}",
+        "word": f" {part.numeral}",
+        "arabic": f", Part {part.index}" if part.bracketed else f" {_to_roman(part.index).upper()}",
+        "letter": f", Part {_to_roman(part.index).upper()}",
+        "part": f", Part {part.numeral}",
+    }[part.kind]
+    return part.name + index + tail
+
+
+def suite_title(local_title: object, local_part: SuitePart | None, remote_title: object,
+                remote_part: SuitePart | None, *, separator: str = " - ") -> str:
+    """The title a track takes when the release's is ``remote_title``: whichever side names the suite keeps its
+    name and index, in the one form (``suite_form``). A local suite part keeps its name and index and takes the
+    release's song in place of its own, or after ``separator`` when it names none ("X III - Song"). The
+    release's suite is taken whole. With both, the release's form wins, but number words
+    stay from whichever side writes them, and a song only one side names is kept."""
+    if local_part is not None and remote_part is not None:
+        # The release's form, unless the tags write the index in words where it does not, or name it ("Part 1",
+        # Roman) where the release writes a form that is rewritten anyway ("X (1)", "X A)").
+        if (_in_words(local_part) and not _in_words(remote_part)) or (
+                remote_part.kind in _REWRITTEN and local_part.kind not in _REWRITTEN):
+            return suite_form(local_title, local_part, remote_part.song or None)
+        return suite_form(remote_title, remote_part, None if remote_part.song else local_part.song or None)
+    if local_part is not None:
+        # The release names the suite alone ("Sanctuary" for "Sanctuary (1)"): the part keeps its index.
+        song = None if fold(remote_title) == fold(local_part.name) else str(remote_title or "").strip()
+        return suite_form(local_title, local_part, song, separator)
+    if remote_part is not None:
+        return suite_form(remote_title, remote_part)
+    return str(remote_title or "")

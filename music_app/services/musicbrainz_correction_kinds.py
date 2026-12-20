@@ -18,6 +18,9 @@ from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MB
 from music_app.services.musicbrainz_evidence import collaboration_participants, name_keys
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
+from music_app.services.suite_titles import (
+    SuitePart, album_suites, parse_suite_title, song_separator, suite_key, suite_title)
+from music_app.services.suite_titles import fold as suite_fold
 from music_app.services.tracklist_sections import local_disc_number, local_medium, untagged_disc
 
 KINDS = (
@@ -390,14 +393,12 @@ def numbers_parts_bare(media: object) -> bool:
     return any(_bare_suites(track.get("title") for track in medium.get("tracks") or ()) for medium in media or ())
 
 
-def _named_part(title: object, suites: set[tuple[str, ...]]) -> str | None:
-    """A bare-numbered part of one of the album's suites as a named part ("Titania (1)" is "Titania: Part 1"), the
-    form the owner chose (2026-12-15); None for any other title."""
-    found = _part(_BARE_PART, title)
-    if found is None or tuple(found[0]) not in suites:
-        return None
-    named = _BARE_PART.match(str(title or "").strip())
-    return f"{named.group('base')}: Part {int(named.group('number'))}" if named else None
+def _index_form_only(local_part: SuitePart | None, proposed: str) -> bool:
+    """Whether a proposal only writes a local suite part's index in the one form ("Titania (1)" as "Titania,
+    Part 1"): the same suite, index and song."""
+    found = parse_suite_title(proposed)
+    return local_part is not None and found is not None and suite_key(found) == suite_key(local_part) \
+        and suite_fold(found.song) == suite_fold(local_part.song)
 
 
 def _part_to_bare_number(current: object, proposed: object) -> bool:
@@ -606,15 +607,24 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             copies.add(copy)
             pairs.append((copy[0], copy[1], local, remote))
     compared_titles = len(pairs)
-    local_suites = _bare_suites(local.get("title") for local in album.get("tracks") or ())
+    local_tracks = list(album.get("tracks") or ())
+    suite_parts = dict(zip(map(id, local_tracks), album_suites(track.get("title") for track in local_tracks)))
+    remote_tracks = [track for medium in album.get("media") or () for track in medium.get("tracks") or ()]
+    suite_parts |= dict(zip(map(id, remote_tracks), album_suites(track.get("title") for track in remote_tracks)))
+    # A song added to a local part follows the separator its suite's other parts use.
+    separators = {}
+    for part in map(suite_parts.get, map(id, local_tracks)):
+        if (separator := song_separator(part)) is not None:
+            separators.setdefault(suite_key(part)[0], separator)
     for disc, number, local, remote in pairs:
-        # A release naming the part is proposed in its own form, numerals and separator included;
-        # "Title: Part N" only where it numbers bare or names no part.
-        named = _named_part(local.get("title"), local_suites)
-        if named and _part(_NAMED_PART, remote.get("title")) is None:
-            add("title", disc, number, local.get("title"), named, "part_number")
+        # Whichever side names a suite keeps its name and index, in the one form for the index.
+        local_part, remote_part = suite_parts.get(id(local)), suite_parts.get(id(remote))
+        proposed = suite_title(local.get("title"), local_part, remote.get("title"), remote_part,
+                               separator=separators.get(suite_key(local_part)[0], " - ") if local_part else " - ")
+        if _index_form_only(local_part, proposed):
+            add("title", disc, number, local.get("title"), proposed, "part_number")
         else:
-            add("title", disc, number, local.get("title"), remote.get("title"), remote=remote, local=local)
+            add("title", disc, number, local.get("title"), proposed, remote=remote, local=local)
         credit = remote.get("artist_credit") or []
         # "Various Artists" names no one; a track takes only its own artist, and
         # keeps its tag where the credit is only another form of it ("LBN" for "Long Band Name").

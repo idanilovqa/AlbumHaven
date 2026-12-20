@@ -2,7 +2,7 @@
 -- MusicBrainz Delivery 2, album grouping: a local album that is the bonus disc of another local album's edition.
 --
 -- The release matcher decides such an album on that edition with its disc position (0190) and the diagnostic
--- 'bonus_disc_of_local_album' (album_bonus_discs). Problematic Files lists it as "MBID: Bonus disc of another
+-- 'bonus_disc_of_local_album' (album_bonus_discs), which a release decision may now carry. Problematic Files lists it as "MBID: Bonus disc of another
 -- album" until the Edits Queue item that adds the disc to the main album is applied, and Album Details names the
 -- main album. The diagnostic is one of the decision's columns the album's labels read, so 0434's trigger on the
 -- decisions marks the album when it changes; no other trigger is added.
@@ -18,6 +18,20 @@ alter table library.local_album_musicbrainz_releases
     diagnostic is null
     or diagnostic in ('no_title_match', 'tracks_differ', 'title_only', 'budget_exhausted', 'artist_differs',
                       'duplicate', 'musicbrainz_tracklist_malformed', 'bonus_disc_of_local_album')
+  );
+
+-- 0190's state check kept every release decision's diagnostic null; a release may now name this one, the only
+-- diagnostic that describes a decided release rather than why none was decided.
+alter table library.local_album_musicbrainz_releases
+  drop constraint if exists local_album_musicbrainz_releases_check;
+
+alter table library.local_album_musicbrainz_releases
+  add constraint local_album_musicbrainz_releases_check check (
+    (state = 'release' and release_group_mbid is not null and release_mbid is not null
+     and (diagnostic is null or (diagnostic = 'bonus_disc_of_local_album' and disc_position is not null)))
+    or (state = 'release_group' and release_group_mbid is not null and release_mbid is null and diagnostic is null)
+    or (state = 'unresolved' and release_group_mbid is null and release_mbid is null and diagnostic is not null
+        and diagnostic <> 'bonus_disc_of_local_album')
   );
 
 -- 0434's body, with the decision's diagnostic among the columns the labels read.

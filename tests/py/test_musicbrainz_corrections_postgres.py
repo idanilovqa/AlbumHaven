@@ -805,6 +805,32 @@ def test_search_finds_an_applied_correction_and_after_undo_only_the_tag(monkeypa
     assert "rel-cedar" in changed[-1]
 
 
+def test_an_albums_own_song_numbered_again_follows_the_last_track_on_a_row_naming_it(monkeypatch):
+    # rel-cedar holds the release's two songs; its own song is tagged 1 again.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        extra = connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, metadata) select library_id, album_id, artist_id, 'rel-cedar-extra', 'Night One', 1, 1,"
+            " '{}'::jsonb from library.local_tracks where track_key = 'rel-cedar-1' returning id").fetchone()["id"]
+
+    repository.refresh(observed_at=NOW)
+
+    assert ("track_number", "1", "3", "disc_track_number", "auto", "applied") in _rows(repository, "rel-cedar")
+    with isolatedPostgres._connect(setup_url) as connection:
+        named = {(row["field"], row["local_track_id"]) for row in connection.execute(
+            "select field, local_track_id from library.local_album_musicbrainz_correction_rows"
+            " where album_key = 'rel-cedar' and track_number = 1").fetchall()}
+    first = _track_id(setup_url, "rel-cedar-1")
+    assert named == {("track_number", extra), ("title", first)}
+
+
+def _track_id(setup_url, track_key):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return connection.execute("select id from library.local_tracks where track_key = %s",
+                                  (track_key,)).fetchone()["id"]
+
+
 def test_copies_of_a_song_at_one_position_never_fail_the_refresh_or_a_decision(monkeypatch):
     # One such album used to fail the whole refresh, which then stored nothing.
     setup_url, repository, _ids = _corrections(monkeypatch)

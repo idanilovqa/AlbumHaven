@@ -370,6 +370,7 @@ def _renames(album, existing=()):
     ("2 Song.mp3", 10, "10 Song.mp3"),
     ("007-Song.ogg", 3, "003-Song.ogg"),
     ("02.flac", 1, "01.flac"),
+    ("(02) - Song.mp3", 7, "(07) - Song.mp3"),  # a bracketed number keeps its brackets
 ])
 def test_a_written_track_order_renames_only_the_leading_number_with_its_padding(name, new, renamed):
     album = _ordered(["01 - First.flac", name], [(2, new)])
@@ -566,6 +567,7 @@ def _titled(names, titles, moves=()):
     ("01 - Lantern Sng.flac", "Lantern Song", "01 - Lantern Song.flac"),
     ("001 - Old.flac", 'Why? / Because: "Yes"', "001 - Why Because Yes.flac"),  # made safe for the file system
     ("01 - Old.flac", "Trailing dots...", "01 - Trailing dots.flac"),
+    ("(01) - Old.mp3", "Lantern Song", "(01) - Lantern Song.mp3"),
 ])
 def test_a_written_title_renames_the_title_part_keeping_the_leading_number(name, title, renamed):
     assert _renames(_titled([name], [(1, title)])) == [(f"/music/album/{name}", f"/music/album/{renamed}")]
@@ -670,3 +672,27 @@ def test_a_bonus_disc_item_that_no_longer_holds_writes_nothing_and_is_compared_a
 def test_a_bonus_disc_row_writes_no_tag_of_its_own():
     album = {**ALBUM, "rows": [*ALBUM["rows"], BONUS_ROW]}
     assert album_updates(album) == album_updates(ALBUM)
+
+
+def _shared_place(extra_file):
+    """Track 1 held twice on an untagged disc: the release song (id 1) and the album's own song (id 11)."""
+    tracks = [_track("/fixture/a/01 Opening.mp3", 1, 1), {**_track(f"/fixture/a/{extra_file}", 1, 1), "track_id": 11}]
+    rows = [{**_row("track_number", "11", 1, 1, "1"), "kind": "disc_track_number", "local_track_id": 11},
+            {**_row("title", "Opening", 1, 1, "opening"), "kind": "case", "local_track_id": 1}]
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def test_a_row_naming_its_track_writes_that_track_alone_where_two_share_a_place():
+    updates, count = album_updates(_shared_place("11 Night One.mp3"))
+    assert (updates, count) == ({"/fixture/a/01 Opening.mp3": {"title": "Opening"},
+                                 "/fixture/a/11 Night One.mp3": {"track_number": "11"}}, 2)
+
+
+@pytest.mark.parametrize("extra_file,renamed", [
+    ("11 Night One.mp3", None),  # the file already says its new number
+    ("01 Night One.mp3", "11 Night One.mp3"),  # the file says the number it leaves
+    ("Night One.mp3", None),
+])
+def test_a_renumbered_track_at_a_shared_place_renames_its_file_only_from_its_old_number(extra_file, renamed):
+    renames = _renames(_shared_place(extra_file))
+    assert renames == ([] if renamed is None else [(f"/fixture/a/{extra_file}", f"/fixture/a/{renamed}")])

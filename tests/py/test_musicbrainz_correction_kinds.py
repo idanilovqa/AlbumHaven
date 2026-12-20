@@ -1110,6 +1110,47 @@ def test_a_gap_a_missing_release_song_leaves_is_kept():
     assert [row for row in _rows(album) if row[0] == "track_number"] == []
 
 
+def _with_duplicate_extras(pairing=ORDER_EXACT):
+    """Ten release songs held in order on an untagged disc, then two of the album's own songs tagged 1 and 2 again."""
+    songs = [f"Song {index}" for index in range(1, 11)]
+    album = _album(songs + ["Night One (Bonus Track)", "Night Two (Bonus Track)"], songs, pairing=pairing)
+    for track_id, track in enumerate(album["tracks"], start=101):
+        track.update(disc_number=None, track_id=track_id)
+    album["tracks"][10]["track_number"], album["tracks"][11]["track_number"] = 1, 2
+    return album
+
+
+def _renumbers(album):
+    return [(row["disc_number"], row["track_number"], row["current_value"], row["proposed_value"],
+             row.get("local_track_id"), row["kind"], row["mode"])
+            for row in compare_album(album)["rows"] if row["field"] == "track_number"]
+
+
+def test_the_albums_own_songs_tagged_with_a_release_songs_number_follow_the_last_track():
+    # Two tracks at one place: the one whose title is the release song's pairs, the other is the album's own song,
+    # renumbered after the last track held. Its row names its track, as its place names two.
+    assert _renumbers(_with_duplicate_extras()) == [
+        (1, 1, "1", "11", 111, "disc_track_number", "auto"), (1, 2, "2", "12", 112, "disc_track_number", "auto")]
+
+
+def test_a_release_song_sharing_its_number_with_an_extra_takes_its_own_corrections_on_its_own_track():
+    album = _with_duplicate_extras()
+    album["tracks"][0]["title"] = "song 1"
+    [row] = [row for row in compare_album(album)["rows"] if row["field"] == "title"]
+    assert (row["track_number"], row["proposed_value"], row["local_track_id"]) == (1, "Song 1", 101)
+
+
+@pytest.mark.parametrize("pairing", [None, {"match_quality": "ambiguous", "pairing": {}}], ids=["unpaired", "ambiguous"])
+def test_no_duplicate_renumber_without_a_certain_pairing(pairing):
+    assert _renumbers(_with_duplicate_extras(pairing)) == []
+
+
+def test_two_tracks_at_one_place_neither_the_release_songs_stay_unpaired():
+    album = _with_duplicate_extras()
+    album["tracks"][0]["title"] = "Another Song"
+    assert [row for row in compare_album(album)["rows"] if row["track_number"] == 1] == []
+
+
 def test_a_matchers_own_track_number_at_the_place_wins_over_the_gap_renumber():
     album = _with_extras([12])
     album["proposals"] = [{**_proposal("track_number", "12", "10", "track_order", disc=1, track=12), "extra": True}]

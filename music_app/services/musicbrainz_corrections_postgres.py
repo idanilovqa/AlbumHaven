@@ -65,8 +65,9 @@ DECISIONS = frozenset({"undone", "approved"})
 # a credit holding every artist of the other, no track artist under another credited form of its own,
 # wrapper-only titles only on a release group's consensus, numerals and featured artists kept, and version
 # words only where a track's length agrees: 0407); 9, a Discogs release pairs by position where each track
-# keeps its title or its length in place (0428).
-COMPARE_RULES_VERSION = 9
+# keeps its title or its length in place (0428); 10, of two different tracks at one place only the release song's
+# pairs, the other follows the last track, and their rows name their tracks (0440).
+COMPARE_RULES_VERSION = 10
 
 _DECISION_MATCH = """
     decision.library_id = correction.library_id and decision.album_key = correction.album_key
@@ -226,6 +227,7 @@ _COMPARE_SQL = f"""
            discogs.id as discogs_release_id, discogs.title as discogs_title, discogs.tracks as discogs_tracks,
            discogs.artists as discogs_artists,
            coalesce((select json_agg(json_build_object(
+                       'track_id', tracks.id,
                        'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,
                        'title', tracks.title, 'artist', track_artists.name,
                        'disc_subtitle', tracks.metadata ->> 'disc_subtitle',
@@ -345,12 +347,13 @@ _STORE_SQL = f"""
 """
 _STORE_ROWS_SQL = """
     insert into library.local_album_musicbrainz_correction_rows (
-      library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode, extra)
+      library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode, extra,
+      local_track_id)
     select library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode,
-           coalesce(extra, false)
+           coalesce(extra, false), local_track_id
     from jsonb_to_recordset(%(rows)s::jsonb) as rows(
       library_id bigint, album_key text, field text, disc_number integer, track_number integer,
-      current_value text, proposed_value text, kind text, mode text, extra boolean);
+      current_value text, proposed_value text, kind text, mode text, extra boolean, local_track_id bigint);
 """
 
 # An album needs a correction in Problematic Files while a change waits for approval, or one the library owner
@@ -563,7 +566,7 @@ _WRITE_ALBUMS_SQL = _active_library_cte() + f"""
 # its library and album ids.
 _ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + f"""
     select listed.library_id, local.id as album_id, listed.field, listed.disc_number, listed.track_number,
-           listed.current_value, listed.proposed_value, listed.kind
+           listed.current_value, listed.proposed_value, listed.kind, listed.local_track_id
     from listed
     join library.local_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
     where listed.state in ('applied', 'approved') and (listed.chosen or %(picked)s or {_WRITES_AUTOMATIC_SQL})

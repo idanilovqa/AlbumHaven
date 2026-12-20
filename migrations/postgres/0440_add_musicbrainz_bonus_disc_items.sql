@@ -1,6 +1,6 @@
 -- depends on: 0433_add_musicbrainz_broken_files_and_file_steps.sql
 -- depends on: 0439_mark_bonus_disc_albums_for_problematic_index.sql
--- MusicBrainz Delivery 2. No stored row is changed here.
+-- MusicBrainz Delivery 2. No stored row is changed here; one set of refresh marks is added.
 --
 -- A local album the release matcher decides as a later disc of another local album's edition (its disc position,
 -- diagnostic 'bonus_disc_of_local_album') is added to that main album by one Edits Queue item on the main album:
@@ -11,6 +11,12 @@
 -- The Edits Queue's Remove keeps the bonus album apart: an exception on the bonus album itself (field
 -- 'bonus_disc'), one per bonus album, so each pair is remembered on its own. Applying the item moves both albums'
 -- files into disc folders under the main album's folder: file step kind 'move'.
+--
+-- Comparison rules version 10: of two different tracks at one place (an album's own song numbered again, as a
+-- release song's number), the one whose title is the release song's pairs, and the other follows the last track.
+-- Rows at such a place name their track (local_track_id), so each writes its own. Albums decided to a release
+-- with two different titles at one place are marked once for the background refresh, in one pass over their
+-- tracks.
 
 alter table library.local_album_musicbrainz_correction_rows
   drop constraint if exists local_album_musicbrainz_correction_rows_kind_check,
@@ -107,3 +113,17 @@ create trigger musicbrainz_correction_bonus_disc_exception_delete
   after delete on library.local_album_tag_exceptions
   for each row when (old.field = 'bonus_disc')
   execute function library.mark_musicbrainz_bonus_disc_exception();
+
+alter table library.local_album_musicbrainz_correction_rows
+  add column if not exists local_track_id bigint references library.local_tracks(id) on delete cascade;
+
+insert into library.musicbrainz_correction_refresh_marks (album_id)
+select albums.id
+from library.local_album_musicbrainz_releases decision
+join library.local_albums albums
+  on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+where decision.state = 'release'
+  and exists (select 1 from library.local_tracks tracks
+              where tracks.album_id = albums.id
+              group by coalesce(tracks.disc_number, 0), tracks.track_number
+              having count(distinct lower(tracks.title)) > 1);

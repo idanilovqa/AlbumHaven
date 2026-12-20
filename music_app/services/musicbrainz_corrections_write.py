@@ -21,9 +21,10 @@ BONUS_DISC_FIELD = "bonus_disc"
 ROW_IDENTITY = ("field", "disc_number", "track_number", "current_value", "proposed_value")
 
 
-# A file name's leading track number ("08 - Song.flac", "8 Song.mp3"): a written track order renumbers it.
-_LEADING_NUMBER = re.compile(r"^(\d+)(?=\D)")
-_NUMBER_TITLE = re.compile(r"^(\d+) - (.*)$")
+# A file name's leading track number ("08 - Song.flac", "8 Song.mp3", "(08) - Song.mp3"): a written track order
+# renumbers it, keeping its brackets.
+_LEADING_NUMBER = re.compile(r"^\(?(\d+)(?=\D)")
+_NUMBER_TITLE = re.compile(r"^(\(?\d+\)?) - (.*)$")
 
 
 class AlbumNotWritable(ValueError):
@@ -39,7 +40,8 @@ def album_updates(album: Mapping[str, object],
     """The tag updates of ``album`` (its rows and compared tracks, as ``album_write`` reads them) by file path,
     and how many rows they write. ``picked`` limits them to those rows. An album row (track 0) applies to every
     track, or with a disc to that disc's tracks; a track row to the track at its place (every copy there, as
-    the comparison counts copies at one place as one track)."""
+    the comparison counts copies at one place as one track), or to the one track it names where two different
+    tracks share the place."""
     wanted = None if picked is None else {row_identity(row) for row in picked}
     # A broken file's row writes no tag: the file step removes its file. A bonus disc's item is its own write.
     rows = [row for row in album.get("rows") or ()
@@ -53,8 +55,7 @@ def album_updates(album: Mapping[str, object],
             raise AlbumNotWritable(f"{row['field']} cannot be written to files.")
         disc, number = int(row["disc_number"] or 0), int(row["track_number"] or 0)
         if number:  # A track's place as the comparison addresses it (tracklist_sections.local_disc_number).
-            targets = [track for track in tracks
-                       if int(track["disc_number"] or 0) == disc and int(track["track_number"] or 0) == number]
+            targets = [track for track in tracks if _at(track, row, disc, number)]
             if not targets:
                 raise AlbumNotWritable(f"The album has no disc {disc} track {number}.")
         else:
@@ -69,6 +70,13 @@ def album_updates(album: Mapping[str, object],
                 raise AlbumNotWritable(f"Two changes write different values to one track's {field}.")
             tags[field] = row["proposed_value"]
     return updates, len(rows)
+
+
+def _at(track: Mapping[str, object], row: Mapping[str, object], disc: int, number: int) -> bool:
+    """Whether a track row writes ``track``: the track it names, else every track at its place."""
+    if row.get("local_track_id"):
+        return int(track.get("track_id") or 0) == int(row["local_track_id"])
+    return int(track["disc_number"] or 0) == disc and int(track["track_number"] or 0) == number
 
 
 def broken_files(album: Mapping[str, object],
@@ -88,35 +96,41 @@ def file_renames(album: Mapping[str, object], picked: Iterable[Mapping[str, obje
     retitled track's "NN - Title" file takes the new title, made safe for the file system ("09 - .mp3" becomes
     "09 - Song.mp3"). Other names are left as they are. A name another file keeps (``exists`` says, beyond the
     album's renamed files), or two files taking one name, stops the album's write. Renames that swap names are
-    both made."""
+    both made. A track renumbered at a place it shared with a release song (a row naming its track) is renamed only
+    from the number it leaves: a file already saying another number keeps its name."""
     from music_app.services.move_planner import safe_path_name
 
     wanted = None if picked is None else {row_identity(row) for row in picked}
-    numbers: dict[tuple[int, int], int] = {}
-    titles: dict[tuple[int, int], str] = {}
+    # Each change by its track's place, or by ("track", id) for a row naming its track.
+    numbers: dict[tuple[object, int], tuple[int, int | None]] = {}
+    titles: dict[tuple[object, int], str] = {}
     for row in album.get("rows") or ():
         if wanted is not None and row_identity(row) not in wanted:
             continue
-        place = (int(row["disc_number"] or 0), int(row["track_number"] or 0))
-        if row.get("kind") == "track_order" and row["field"] == "track_number":
-            numbers[place] = int(row["proposed_value"])
-        elif row["field"] == "title" and place[1] > 0 and str(row["proposed_value"] or "").strip():
+        named = row.get("local_track_id")
+        place = ("track", int(named)) if named else (int(row["disc_number"] or 0), int(row["track_number"] or 0))
+        if row["field"] == "track_number" and (row.get("kind") == "track_order"
+                                               or (named and row.get("kind") == "disc_track_number")):
+            numbers[place] = (int(row["proposed_value"]), int(row["current_value"]) if named else None)
+        elif row["field"] == "title" and int(row["track_number"] or 0) > 0 and str(row["proposed_value"] or "").strip():
             titles[place] = str(row["proposed_value"])
     renames: list[tuple[str, str]] = []
     for track in album.get("tracks") or ():
+        by_id = ("track", int(track.get("track_id") or 0))
         place = (int(track["disc_number"] or 0), int(track["track_number"] or 0))
         path = str(track.get("path") or "")
-        if not path or (place not in numbers and place not in titles):
+        number, title = numbers.get(by_id) or numbers.get(place), titles.get(by_id) or titles.get(place)
+        if not path or (number is None and title is None):
             continue
         paths = ntpath if "\\" in path else posixpath
         folder, name = paths.split(path)
         stem, extension = posixpath.splitext(name)
-        titled = _NUMBER_TITLE.match(stem) if place in titles else None
+        titled = _NUMBER_TITLE.match(stem) if title is not None else None
         if titled:
-            name = f"{titled.group(1)} - {safe_path_name(titles[place])}{extension}"
-        leading = _LEADING_NUMBER.match(name) if place in numbers else None
-        if leading:
-            name = str(numbers[place]).zfill(len(leading.group(1))) + name[leading.end():]
+            name = f"{titled.group(1)} - {safe_path_name(title)}{extension}"
+        leading = _LEADING_NUMBER.match(name) if number is not None else None
+        if leading and number[1] in (None, int(leading.group(1))):
+            name = name[:leading.start(1)] + str(number[0]).zfill(len(leading.group(1))) + name[leading.end(1):]
         renamed = paths.join(folder, name)
         if renamed != path:
             renames.append((path, renamed))

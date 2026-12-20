@@ -265,7 +265,8 @@ _UNLINKED_SUGGESTIONS_SQL = """
 """
 
 # The other local album of the same artist this album is the bonus disc of: the album decided to the same release
-# group on no single disc, through 0408's release-group index. Only for a decision the matcher marked so (0439).
+# group on no single disc, through 0408's release-group index. Only for a decision the matcher marked so, and not
+# once the user dismissed the Edits Queue item: a 'bonus_disc' exception on this album, read by its key (0439).
 _BONUS_DISC_OF_SQL = """
       select jsonb_build_object('album_key', main.album_key, 'title', main.title,
                                 'disc_position', decision.disc_position,
@@ -286,6 +287,9 @@ _BONUS_DISC_OF_SQL = """
       where decision.library_id = albums.library_id and decision.album_key = albums.album_key
         and decision.state = 'release' and decision.diagnostic = 'bonus_disc_of_local_album'
         and decision.disc_position is not null
+        and not exists (select 1 from library.local_album_tag_exceptions dismissed
+                        where dismissed.library_id = albums.library_id and dismissed.album_key = albums.album_key
+                          and dismissed.field = 'bonus_disc')
       order by main.album_key limit 1
 """
 

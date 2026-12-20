@@ -5,7 +5,9 @@
 -- 'bonus_disc_of_local_album' (album_bonus_discs), which a release decision may now carry. Problematic Files lists it as "MBID: Bonus disc of another
 -- album" until the Edits Queue item that adds the disc to the main album is applied, and Album Details names the
 -- main album. The diagnostic is one of the decision's columns the album's labels read, so 0434's trigger on the
--- decisions marks the album when it changes; no other trigger is added.
+-- decisions marks the album when it changes. Dismissing that item stores a 'bonus_disc' exception on the bonus
+-- album (the Edits Queue's field), which ends the label, so the exceptions table marks its album too; its other
+-- fields say nothing about the labels and mark nothing.
 --
 -- Data only for new decisions: no album holds this diagnostic before the matcher writes it, so nothing is marked
 -- or re-indexed here and nothing is inferred from existing rows.
@@ -57,5 +59,23 @@ returns jsonb language sql immutable set search_path = pg_catalog as $$
       then jsonb_build_array(row_value -> 'release_mbid', row_value -> 'disc_position',
                              row_value -> 'track_pairing', row_value -> 'unpaired_release_positions',
                              row_value -> 'no_matching_edition', row_value -> 'diagnostic') end
+    when 'local_album_tag_exceptions' then case when row_value ->> 'field' = 'bonus_disc'
+      then jsonb_build_array(row_value -> 'user_value', row_value -> 'musicbrainz_value') end
   end
 $$;
+
+do $$
+declare operation text;
+begin
+  foreach operation in array array['insert', 'update', 'delete'] loop
+    execute format('drop trigger if exists %I on library.local_album_tag_exceptions',
+                   'local_album_tag_exceptions_problematic_' || operation);
+    execute format(
+      'create trigger %I after %s on library.local_album_tag_exceptions referencing %s for each statement'
+      ' execute function library.mark_musicbrainz_label_albums()',
+      'local_album_tag_exceptions_problematic_' || operation, operation,
+      case operation when 'insert' then 'new table as new_rows'
+                     when 'delete' then 'old table as old_rows'
+                     else 'old table as old_rows new table as new_rows' end);
+  end loop;
+end $$;

@@ -109,7 +109,8 @@ def test_live_an_audio_disc_no_file_holds_is_a_missing_cd_and_a_video_disc_is_no
     assert _labels(item) == [MISSING_CD], "a whole lacking disc is no list of missing tracks; the DVD is no problem"
     gaps = item["musicbrainz_edition_gaps"]
     assert (gaps["missing_tracks"], gaps["missing_discs"]) == (
-        [], [{"position": 1, "format": "CD", "title": None, "track_count": 2, "disc_count": 3}])
+        [], [{"position": 1, "format": "CD", "title": None, "track_count": 2, "disc_count": 2}]), (
+        "the bonus DVD is no disc of the count")
     assert set(gaps) == {"album_key", "release_mbid", "musicbrainz_url", "missing_tracks", "missing_discs"}
 
     _sql(fixture, "update library.local_album_musicbrainz_releases set track_pairing = %(pairing)s,"

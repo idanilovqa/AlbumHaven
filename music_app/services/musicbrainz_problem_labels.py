@@ -87,6 +87,11 @@ _REMOTE_LENGTH_ROWS_SQL = """
                       and flags.reason = 'musicbrainz_track_length_missing')
 """
 
+# A video medium (a bonus DVD) is no disc of the album: it is never missing and never counted.
+_VIDEO_FORMATS_SQL = ", ".join(f"'{name}'" for name in sorted(VIDEO_FORMATS))
+_VIDEO_MEDIUM_SQL = (f"(lower(coalesce(medium ->> 'format', '')) in ({_VIDEO_FORMATS_SQL})"
+                     " or lower(coalesce(medium ->> 'format', '')) like '%%video side%%')")
+
 # An album decided on an exact edition (a release, not a best fit), by key (the decision's and the release's primary
 # keys, and 0190's index on decisions by release for the release's other albums): the release tracks its stored
 # pairing leaves without a file, on a disc that holds files, and the audio discs no file holds (a video disc is a
@@ -94,7 +99,6 @@ _REMOTE_LENGTH_ROWS_SQL = """
 # disc's tracks, and the release's other discs unless the disc is a work of its own (it has its own title), the
 # album's title names its disc ("CD2", "(Disc 2)"), or another album holds them. 0434 marks it when its decision, a
 # decision on its release or the release's discs change.
-_VIDEO_FORMATS_SQL = ", ".join(f"'{name}'" for name in sorted(VIDEO_FORMATS))
 _EDITION_GAPS_SQL = f"""
       select decisions.release_mbid,
              jsonb_path_query_array(jsonb_agg(media.gaps order by media.disc), '$[*][*]') as missing_tracks,
@@ -107,7 +111,9 @@ _EDITION_GAPS_SQL = f"""
                  albums.title ~* '(^|[^[:alnum:]])(cd|disc|disk)[[:space:]]*[0-9]+'
                  or exists (select 1 from jsonb_array_elements(coalesce(releases.media, '[]'::jsonb)) media(medium)
                             where (medium ->> 'position')::integer = decisions.disc_position
-                              and btrim(coalesce(medium ->> 'title', '')) <> '')) as own_disc
+                              and btrim(coalesce(medium ->> 'title', '')) <> '')) as own_disc,
+               (select count(*) from jsonb_array_elements(coalesce(releases.media, '[]'::jsonb)) media(medium)
+                where not {_VIDEO_MEDIUM_SQL}) as audio_disc_count
       ) matched
       cross join lateral (
         select listed.disc, listed.video,
@@ -121,7 +127,7 @@ _EDITION_GAPS_SQL = f"""
                  as missing,
                jsonb_build_object('position', listed.disc, 'format', listed.medium ->> 'format',
                                   'title', listed.medium ->> 'title', 'track_count', listed.track_count,
-                                  'disc_count', jsonb_array_length(releases.media)) as disc_info,
+                                  'disc_count', matched.audio_disc_count) as disc_info,
                case when listed.held then (
                  select coalesce(jsonb_agg(jsonb_build_object(
                           'disc', listed.disc, 'position', gaps.position,
@@ -136,8 +142,7 @@ _EDITION_GAPS_SQL = f"""
         from (
           select medium, (medium ->> 'position')::integer as disc,
                  jsonb_array_length(coalesce(medium -> 'tracks', '[]'::jsonb)) as track_count,
-                 lower(coalesce(medium ->> 'format', '')) in ({_VIDEO_FORMATS_SQL})
-                   or lower(coalesce(medium ->> 'format', '')) like '%%video side%%' as video,
+                 {_VIDEO_MEDIUM_SQL} as video,
                  (medium ->> 'position')::integer is not distinct from decisions.disc_position
                    or exists (select 1 from jsonb_array_elements(
                                 decisions.track_pairing || decisions.unpaired_release_positions) pairs(pair)

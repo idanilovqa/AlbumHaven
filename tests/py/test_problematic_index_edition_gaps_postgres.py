@@ -128,6 +128,19 @@ def test_live_an_audio_disc_no_file_holds_is_a_missing_cd_and_a_video_disc_is_no
     assert not _labels(_by_name(_page(fixture))["Quiet Album"])
 
 
+def test_live_a_video_disc_before_the_cds_leaves_the_cds_numbered_among_themselves(labelled_library):
+    fixture = labelled_library
+    quiet = _album(fixture, "Quiet Album")
+    _release(fixture, [_medium(1, ["Concert"] * 15, "DVD-Video"), _medium(2, ["Opening", "Morning"]),
+                       _medium(3, ["Quiet Album", "Evening"])])
+    _decide(fixture, quiet, pairing=[_pair(3, 1)], unpaired=[_gap(2, 1), _gap(2, 2), _gap(3, 2)])
+
+    gaps = _by_name(_page(fixture))["Quiet Album"]["musicbrainz_edition_gaps"]
+    assert gaps["missing_discs"] == [
+        {"position": 1, "format": "CD", "title": None, "track_count": 2, "disc_count": 2}], "CD 1 of 2, never 2 of 2"
+    assert gaps["missing_tracks"] == [{"disc": 2, "position": 2, "title": "Evening", "disc_track_count": 2}]
+
+
 def test_live_one_disc_matched_alone_lacks_the_releases_other_cd(labelled_library):
     fixture = labelled_library
     quiet = _album(fixture, "Quiet Album")

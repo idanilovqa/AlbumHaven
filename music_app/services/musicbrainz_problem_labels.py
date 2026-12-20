@@ -125,12 +125,12 @@ _EDITION_GAPS_SQL = f"""
                                and others.album_key <> decisions.album_key and others.state = 'release'
                                and (others.disc_position is null or others.disc_position = listed.disc)))
                  as missing,
-               jsonb_build_object('position', listed.disc, 'format', listed.medium ->> 'format',
+               jsonb_build_object('position', listed.number, 'format', listed.medium ->> 'format',
                                   'title', listed.medium ->> 'title', 'track_count', listed.track_count,
                                   'disc_count', matched.audio_disc_count) as disc_info,
                case when listed.held then (
                  select coalesce(jsonb_agg(jsonb_build_object(
-                          'disc', listed.disc, 'position', gaps.position,
+                          'disc', listed.number, 'position', gaps.position,
                           'title', (select track ->> 'title' from jsonb_array_elements(listed.medium -> 'tracks')
                                       tracks(track)
                                     where (track ->> 'position')::integer = gaps.position limit 1),
@@ -140,6 +140,10 @@ _EDITION_GAPS_SQL = f"""
                        where not (pair ? 'track_number') and (pair ->> 'release_disc')::integer = listed.disc) gaps)
                else '[]'::jsonb end as gaps
         from (
+         -- A disc is named by its place among the audio discs: a bonus DVD before the CDs leaves them CD 1 and 2.
+         select raw.*, case when raw.video then raw.disc
+                            else count(*) filter (where not raw.video) over (order by raw.disc) end as number
+         from (
           select medium, (medium ->> 'position')::integer as disc,
                  jsonb_array_length(coalesce(medium -> 'tracks', '[]'::jsonb)) as track_count,
                  {_VIDEO_MEDIUM_SQL} as video,
@@ -149,6 +153,7 @@ _EDITION_GAPS_SQL = f"""
                               where (pair ->> 'release_disc')::integer = (medium ->> 'position')::integer
                                 and pair ? 'track_number') as held
           from jsonb_array_elements(coalesce(releases.media, '[]'::jsonb)) media(medium)
+         ) raw
         ) listed
       ) media
       where decisions.library_id = albums.library_id and decisions.album_key = albums.album_key

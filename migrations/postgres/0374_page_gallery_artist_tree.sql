@@ -83,12 +83,13 @@ begin
     where library_id=target_library_id and scope_key=target_scope_key;
   delete from library.gallery_artist_tree_blocks
     where library_id=target_library_id and scope_key=target_scope_key;
+  -- Each numbered row is updated by its own row address: a scope just rewritten has no statistics yet, and
+  -- a join on artist_id planned for one row filtered every row against every row.
   update library.gallery_membership_artists artist set tree_block=numbered.ordinal/128
-    from (select artist_id, row_number() over (order by artist_sort, artist_id collate "C")-1 as ordinal
+    from (select ctid as row_address, row_number() over (order by artist_sort, artist_id collate "C")-1 as ordinal
           from library.gallery_membership_artists
           where library_id=target_library_id and scope_key=target_scope_key) numbered
-    where artist.library_id=target_library_id and artist.scope_key=target_scope_key
-      and artist.artist_id=numbered.artist_id;
+    where artist.ctid=numbered.row_address;
   -- Each block's first artist and counts (array_agg would nest the text[] sort keys).
   insert into library.gallery_artist_tree_blocks
     (library_id,scope_key,block_id,upper_block,first_sort,first_artist_id,artist_count)

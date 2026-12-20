@@ -30,6 +30,7 @@ from bisect import bisect_left
 from collections.abc import Iterable, Mapping
 
 from music_app.services.musicbrainz_evidence import (
+    joined_suites,
     _compact,
     _contained_with_its_length,
     _starts_remote_title,
@@ -389,6 +390,17 @@ def _joined_pairs(local_tracks: list[dict[str, object]], remote: list[dict[str, 
                                                                          _TITLED_LENGTH_SHARE * length)
 
     splits: dict[int, list[int]] = {}
+    # A suite's parts against the one track naming it, either way (matcher 12).
+    merged, split = joined_suites(local_tracks, remote)
+    for run, other in merged:
+        if other not in taken and not any(index in pairs for index in run):
+            pairs.update({index: other for index in run})
+            taken.add(other)
+    for index, run in split:
+        if index not in pairs and not any(other in taken for other in run):
+            pairs[index] = run.start
+            taken.update(run)
+            splits[index] = list(run)
     for other, track in enumerate(remote):
         parts = _JOINED.split(str(track.get("title") or ""))
         if len(parts) < 2 or other in taken:

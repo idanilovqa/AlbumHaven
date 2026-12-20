@@ -12,6 +12,7 @@ from difflib import SequenceMatcher
 from itertools import permutations
 
 from music_app.services.musicbrainz_musical_keys import key_forms
+from music_app.services.suite_titles import parse_suite_title, suite_name_in, suite_runs
 
 # Letters NFKD does not decompose, and the Cyrillic and Greek alphabets, folded
 # to Latin so "Cønstantine", "ЯRuGa" and "Μόρσο" compare with "Constantine",
@@ -89,6 +90,74 @@ def repaired(value: object) -> str | None:
             except UnicodeError:
                 return None
     return " ".join(words) if changed else None
+
+
+# The code pages a Windows-1252 tag is also misread in: Baltic and Central European, whose letters stand
+# where Latin-1's did ("Prelśdio" for "Prelúdio", "Canēćo" for "Canção").
+_MISREAD_AS = ("cp1257", "cp1250")
+_NOT_WORD = re.compile(r"\W+")
+
+
+def misread_forms(value: object) -> set[str]:
+    """The tag as each of ``_MISREAD_AS`` would have misread it, restored. These are real letters in
+    those languages ("Wiśniewski"), so a form only compares (it agrees only with a title spelt so) and is
+    written only through ``mojibake_repair``."""
+    forms = set()
+    for code_page in _MISREAD_AS:
+        try:
+            forms.add(str(value or "").encode(code_page).decode("cp1252"))
+        except UnicodeError:
+            continue
+    return forms - {str(value or "")}
+
+
+def _plain_words(text: str) -> list[str]:
+    return [word for word in (_NOT_WORD.sub("", part.casefold()) for part in text.split()) if word]
+
+
+def mojibake_repair(value: object, reference: object) -> str | None:
+    """``value`` with its misread letters restored (``misread_forms``), when ``reference`` (the paired
+    release track's title) spells every word the repair changes so; else None."""
+    spelt = set(_plain_words(str(reference or "")))
+    for form in sorted(misread_forms(value)):
+        changed = [new for old, new in zip(_plain_words(str(value or "")), _plain_words(form)) if old != new]
+        if changed and all(word in spelt for word in changed):
+            return form
+    return None
+
+
+def _seconds(track: dict[str, object], field: str) -> float:
+    value = float(track.get(field) or 0)
+    return value / 1000 if field == "length" else value
+
+
+def joined_suites(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]],
+                  ) -> tuple[list[tuple[range, int]], list[tuple[int, range]]]:
+    """A suite one side holds as consecutive parts ("Cedar Suite I - Roots" … "IV - Crown") and the
+    other as one track naming it ("Cedar Suite"), their lengths adding up within 3 s or 3 % (matcher 12):
+    ``merged`` pairs each local run with its release track, ``split`` each local track with the
+    release's run. Every length must be known: only the sum proves it."""
+    def adds_up(seconds: float, length: float) -> bool:
+        return bool(seconds and length) and abs(seconds - length) <= max(3.0, 0.03 * length)
+
+    def joins(parts_side, whole_side, parts_field, whole_field):
+        found, used = [], set()
+        for start, end, name in suite_runs(track.get("title") for track in parts_side):
+            run = range(start, end)
+            if not name or len(run) < 2 or any(not _seconds(parts_side[index], parts_field) for index in run):
+                continue
+            total = sum(_seconds(parts_side[index], parts_field) for index in run)
+            whole = next((index for index, track in enumerate(whole_side) if index not in used
+                          and suite_name_in(track.get("title"), name) and parse_suite_title(track.get("title")) is None
+                          and adds_up(total, _seconds(track, whole_field))), None)
+            if whole is not None:
+                used.add(whole)
+                found.append((run, whole))
+        return found
+
+    merged = joins(local_tracks, remote_tracks, "duration_seconds", "length")
+    split = [(whole, run) for run, whole in joins(remote_tracks, local_tracks, "length", "duration_seconds")]
+    return merged, split
 
 
 def _numbers_as_digits(text: str, words: dict[str, int] | None = None) -> str:
@@ -505,7 +574,7 @@ def _track_title_forms(title: object) -> set[str]:
     (2020 remastered)"), repaired when its tag was misread, and without a leading time span."""
     forms = set()
     for text in {str(title or ""), repaired(title) or "", _CONTRACTION.sub(_spelled_out, str(title or "")),
-                 _TIME_SPAN.sub("", str(title or ""))}:
+                 _TIME_SPAN.sub("", str(title or "")), *misread_forms(title)}:
         # A title and its translation in brackets: "Winter (Зима)" is "Зима" too; and beside it, in another
         # script: "Медный Экспресс · The Copper Express" is either title (matcher 12).
         translations = {inner for inner in _BRACKETS.findall(text)
@@ -810,13 +879,17 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
     local_tracks = [track for track in local_album.get("tracks") or [] if isinstance(track, dict)]
     remote_tracks = [track for track in remote.get("tracks") or [] if isinstance(track, dict)]
     remote_count = len(remote_tracks) or int(remote.get("track_count") or 0)
+    # A suite one side joins in one track counts once on both sides (``joined_suites``).
+    merged, split = joined_suites(local_tracks, remote_tracks) if local_tracks and remote_tracks else ([], [])
+    joined_away = sum(len(run) - 1 for run, _whole in merged)
+    remote_count -= sum(len(run) - 1 for _whole, run in split)
     if len(local_tracks) == 1 and local_tracks[0].get("image") and remote_count != 1:
         # The whole disc in one image file: its songs have no files to compare, so the
         # tracklist neither agrees nor differs; the title and the year decide.
         return signals
     # A file of no length beside songs that have one is a broken file, no song (matcher 12).
     sounding = [track for track in local_tracks if float(track.get("duration_seconds") or 0)] or local_tracks
-    if local_tracks and remote_count and abs(len(sounding) - remote_count) <= 1:
+    if local_tracks and remote_count and abs(len(sounding) - joined_away - remote_count) <= 1:
         signals.add("track_count")
     if local_tracks and remote_tracks:
         remote_works = work_titles(track.get("title") for track in remote_tracks)
@@ -832,8 +905,9 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
                        for track in local_tracks]
         local_titles = [forms for forms in local_forms if forms]
         greek = [track.get("title") for track in remote_tracks if _GREEK.search(str(track.get("title") or ""))]
-        shared = [forms for forms, track in zip(local_forms, local_tracks) if forms and (
-            forms & remote_by_title.keys() or _starts_remote_title(track.get("title"), remote_compacts)
+        joined = {index for run, _whole in merged for index in run} | {whole for whole, _run in split}
+        shared = [forms for position, (forms, track) in enumerate(zip(local_forms, local_tracks)) if forms and (
+            position in joined or forms & remote_by_title.keys() or _starts_remote_title(track.get("title"), remote_compacts)
             or any(greeklish_same(track.get("title"), title) for title in greek)
             or any(_misspelt_with_its_length(track, remote) or _contained_with_its_length(track, remote)
                    for remote in remote_tracks)

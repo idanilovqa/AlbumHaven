@@ -15,7 +15,7 @@ from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.filename_evidence import is_placeholder
 from music_app.services.music_identity_matching import transliterate_cyrillic
 from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID
-from music_app.services.musicbrainz_evidence import collaboration_participants, name_keys
+from music_app.services.musicbrainz_evidence import collaboration_participants, mojibake_repair, name_keys
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
 from music_app.services.tracklist_sections import local_disc_number, local_medium, musicbrainz_disc_names, untagged_disc
@@ -427,6 +427,10 @@ def _proposed_value(field: str, current: object, proposed: object, album: Mappin
     """The value to propose for a compared change, or None for none. A Roman against an Arabic numeral
     is no change, nor is a named part against a bare number; a title drops "feat. X" only where the track's credit names X, else keeps it. An album title is proposed as the release has it, series words or not."""
     proposed = str(proposed or "").strip()
+    if field in ("album", "title") and (repaired := mojibake_repair(current, proposed)):
+        # Letters misread in another code page ("Prelśdio"): repaired, a richer local title kept whole
+        # ("Prelúdio - Vidro" for the release's "Prelúdio", matcher 12).
+        return repaired if comparable(repaired).startswith(comparable(proposed)) else proposed
     if field in ("album", "title") and (_numerals_only(current, proposed) or _part_to_bare_number(current, proposed)):
         return None
     if field == "title" and remote is not None and _adds_version(current, proposed) and not (

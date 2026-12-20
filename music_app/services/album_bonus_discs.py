@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 import re
 
-from music_app.services.album_separation import _LEADING_DISC
+from music_app.services.album_local_membership import DISC_FOLDER
 from music_app.services.musicbrainz_evidence import album_signals
 from music_app.services.tracklist_sections import local_discs
 
@@ -70,7 +70,7 @@ def _folder_name(disc: int, title: str) -> str:
 
 def _album_root(folder: str) -> str:
     parent, _, name = folder.replace("\\", "/").rstrip("/").rpartition("/")
-    return parent if parent and _LEADING_DISC.match(name) else folder.replace("\\", "/").rstrip("/")
+    return parent if parent and DISC_FOLDER.match(name) else folder.replace("\\", "/").rstrip("/")
 
 
 def bonus_disc_plan(main: Mapping[str, object], bonus: Mapping[str, object], *, media: list[Mapping[str, object]],

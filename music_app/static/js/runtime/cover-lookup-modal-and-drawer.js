@@ -5087,7 +5087,11 @@ function reconcileCoverLookupLocalInventory(album, gallery, confirmLocalInventor
       localCovers = localCovers.filter((cover) => !coverLookupLocalPathMatches(cover?.candidate_cover_ref, path));
       otherArt = otherArt.filter((cover) => !coverLookupLocalPathMatches(cover?.candidate_cover_ref, path));
     }
-    else if (confirmLocalInventory) mutation.deletedPaths.delete(path);
+    // A listing can answer before the folder index catches up and still name the file once more: forget the
+    // deletion only once no delete of that path awaits its answer.
+    else if (confirmLocalInventory && !getCoverLookupAlbumMutations(album).some(
+      (pending) => pending.deletedRef && coverLookupLocalPathMatches(pending.deletedRef, path),
+    )) mutation.deletedPaths.delete(path);
   });
   const selectedPath = String(gallery.selected_source_cover_ref || gallery.active_cover_ref || '');
   // A save in flight, or a reply that still describes the replaced file, never confirms the new card.
@@ -5451,10 +5455,23 @@ function forgetCoverLookupRemoteSave(taskId) {
   if (mutation) releaseCoverLookupMutation(mutation);
 }
 
-function buildCoverLookupMutationKey(album) {
+function coverLookupMutationAliases(album) {
   const albumId = Number(album?.album_id);
-  return Number.isSafeInteger(albumId) && albumId > 0
-    ? `album-id:${albumId}` : buildCoverLookupGalleryCacheKey(album);
+  return [
+    Number.isSafeInteger(albumId) && albumId > 0 ? `album-id:${albumId}` : '',
+    buildCoverLookupGalleryCacheKey(album),
+  ].filter(Boolean);
+}
+
+// One album reaches the lookup as different objects: a reopened lookup's album can lack the album_id the saving
+// lookup's album carried, while both name the same gallery. A pending queue answers to every name its mutations'
+// albums gave it, so a delete still waits for the save it follows (FTC-COVERS-028).
+function buildCoverLookupMutationKey(album) {
+  const aliases = coverLookupMutationAliases(album);
+  for (const [key, mutations] of coverLookupAlbumMutations) {
+    if (mutations.some((pending) => pending.aliases.some((alias) => aliases.includes(alias)))) return key;
+  }
+  return aliases[0] || '';
 }
 
 function getCoverLookupAlbumMutations(album) {
@@ -5568,7 +5585,9 @@ function beginCoverLookupMutation(mutation) {
     if (mutations.at(-1)?.choice === mutation.choice) return null;
   }
   const previous = mutations.at(-1) || null;
-  const begun = { ...mutation, key, baseAlbum, previous, sent: !previous, superseded: false };
+  const begun = {
+    ...mutation, key, aliases: coverLookupMutationAliases(mutation.album), baseAlbum, previous, sent: !previous, superseded: false,
+  };
   begun.done = new Promise((resolve) => { begun.release = resolve; });
   mutations.push(begun);
   coverLookupAlbumMutations.set(key, mutations);
@@ -5596,10 +5615,11 @@ function releaseCoverLookupMutation(mutation) {
 }
 
 async function finishCoverLookupMutation(mutation) {
+  // Asked while the queue still answers to every name of the album.
+  const showsAlbum = buildCoverLookupMutationKey(state.coverLookup.modal.album) === mutation.key;
   releaseCoverLookupMutation(mutation);
-  if (mutation.superseded) return;
-  const { key: mutationKey, session } = mutation;
-  if (buildCoverLookupMutationKey(state.coverLookup.modal.album) !== mutationKey) return;
+  if (mutation.superseded || !showsAlbum) return;
+  const { session } = mutation;
   state.coverLookup.modal.saving = false;
   syncCoverLookupSaveButton();
   const overlay = getCoverLookupModalElements().overlay;
@@ -6073,7 +6093,7 @@ function handleCoverLookupSplitResponse(releases) {
   void presentCoverLookupSplitChoice(releases, { taskId, mobileSheet });
 }
 
-function buildCoverLookupSplitReleaseItemsHtml(releases) {
+function buildCoverLookupSplitReleaseItemsHtml(releases, itemAttribute = 'data-cover-lookup-split-release') {
   return releases.map((release) => {
     const album = (typeof getIndexedAlbum === 'function' && getIndexedAlbum(release.key)) || release;
     const label = String(release.name || album.name || 'Album');
@@ -6087,7 +6107,7 @@ function buildCoverLookupSplitReleaseItemsHtml(releases) {
       year: String(release.year || ''),
       artworkHtml: buildUtilityAlbumArtbox(album, { label: `Artwork for ${label}` }),
       count: `${Number(release.track_count || 0)} ${Number(release.track_count) === 1 ? 'track' : 'tracks'}`,
-      attributes: { 'data-cover-lookup-split-release': String(release.album_id || release.key || '') },
+      attributes: { [itemAttribute]: String(release.album_id || release.key || '') },
     });
   }).join('');
 }
@@ -6095,37 +6115,51 @@ function buildCoverLookupSplitReleaseItemsHtml(releases) {
 // A notification whose album was split asks which current release it belongs to in a compact
 // dialog, then opens Cover Look Up for that release only.
 async function presentCoverLookupSplitChoice(releases, { taskId = '', mobileSheet = false } = {}) {
-  // Owner (2026-12-11): the releases are listed as the gallery lists them (artist, then year, then album name).
+  const found = await chooseCurrentAlbumRelease(releases, {
+    title: 'Choose the current release',
+    message: 'This album was split. Choose the release this notification belongs to.',
+    submitLabel: 'Open Cover Look Up',
+    ariaLabel: 'Split releases',
+    itemAttribute: 'data-cover-lookup-split-release',
+  });
+  if (!found) return false;
+  const release = { ...found, identity_resolution: 'album_split_choice' };
+  if (taskId) coverLookupSplitChoiceByTask.set(taskId, release);
+  await openCoverLookupModal(release, { taskId, mobileSheet });
+  return true;
+}
+
+// The current albums an album became, listed as the gallery lists them (artist, then year, then album name)
+// in the shared dialog; resolves to the chosen one, or null when the dialog is closed. `message` and
+// `ariaLabel` are the caller's fixed text, inserted as markup.
+async function chooseCurrentAlbumRelease(releases, {
+  title, message, submitLabel, ariaLabel, itemAttribute = 'data-album-release-choice',
+} = {}) {
   if (typeof groupAlbumsForCurrentView === 'function') {
     releases = groupAlbumsForCurrentView(releases).flatMap((group) => group.albums);
   }
   let chosenId = '';
   const chosen = await showAppFormDialog({
-    title: 'Choose the current release',
-    contentHtml: `<p class="confirm-modal-text">This album was split. Choose the release this notification belongs to.</p><nav class="navigation-tree navigation-tree--choice" aria-label="Split releases">${buildCoverLookupSplitReleaseItemsHtml(releases)}</nav>`,
-    submitLabel: 'Open Cover Look Up',
+    title,
+    contentHtml: `<p class="confirm-modal-text">${message}</p><nav class="navigation-tree navigation-tree--choice" aria-label="${ariaLabel}">${buildCoverLookupSplitReleaseItemsHtml(releases, itemAttribute)}</nav>`,
+    submitLabel,
     submitEnabled: false,
     onMount: (content, dialog) => {
       content.addEventListener('click', (event) => {
-        const item = event.target.closest('[data-cover-lookup-split-release]');
+        const item = event.target.closest(`[${itemAttribute}]`);
         if (!item) return;
         event.preventDefault();
-        chosenId = item.getAttribute('data-cover-lookup-split-release') || '';
-        content.querySelectorAll('[data-cover-lookup-split-release]')
+        chosenId = item.getAttribute(itemAttribute) || '';
+        content.querySelectorAll(`[${itemAttribute}]`)
           .forEach((node) => window.NavigationTree.setItemSelected(node, node === item));
         dialog?.setSubmitEnabled(Boolean(chosenId));
       });
     },
     onSubmit: () => chosenId,
   });
-  const found = releases.find((candidate) => (
+  return releases.find((candidate) => (
     String(candidate?.album_id || candidate?.key || '') === String(chosen || '')
-  ));
-  if (!found) return false;
-  const release = { ...found, identity_resolution: 'album_split_choice' };
-  if (taskId) coverLookupSplitChoiceByTask.set(taskId, release);
-  await openCoverLookupModal(release, { taskId, mobileSheet });
-  return true;
+  )) || null;
 }
 
 // As for the navigation drawer: a keyboard open moves focus to the panel's first enabled
@@ -6841,7 +6875,7 @@ async function deleteLocalCoverFromLookup(sourceRef) {
       return;
     }
     if (!response.ok || !data.ok) {
-      throw new Error(data.error || 'Failed to delete local cover art');
+      throw Object.assign(new Error(data.error || 'Failed to delete local cover art'), { status: response.status });
     }
     const updatedAlbums = Array.isArray(data.updated_albums) ? data.updated_albums : [data.updated_album].filter(Boolean);
     // The selection is the card the new cover came from; the album's cover is cover.jpg's copy of it. A listing
@@ -6881,10 +6915,29 @@ async function deleteLocalCoverFromLookup(sourceRef) {
   } catch (error) {
     const showLater = rewindLaterCoverLookupMutations(mutation);
     if (buildCoverLookupMutationKey(state.coverLookup.modal.album) === mutationKey) coverLookupGalleryRequest += 1;
-    if (mutation.before?.inventory) coverLookupLocalInventoryMutations.set(inventoryKey, mutation.before.inventory);
+    // Everything below starts from what the album showed when the delete was sent (`mutation.before`), which a
+    // failed save it waited for may have changed since the click.
+    const before = mutation.before || {};
+    const matchesDeleted = (item) => coverLookupLocalPathMatches(item?.candidate_cover_ref, sourceRef);
+    // 404: no such file (a failed paste save never wrote its cover.jpg). The delete stands: the cards and the
+    // fallback selection stay, and the deletion is kept so a lagging listing cannot bring the card back.
+    const fileIsGone = error?.status === 404;
+    const inventory = before.inventory || { addedCovers: new Map(), deletedPaths: new Set(), selectedPath: '' };
+    if (fileIsGone) {
+      inventory.addedCovers.delete(String(sourceRef));
+      inventory.deletedPaths.add(String(sourceRef));
+    }
+    if (fileIsGone || before.inventory) coverLookupLocalInventoryMutations.set(inventoryKey, inventory);
     else coverLookupLocalInventoryMutations.delete(inventoryKey);
-    if (ownsModal()) {
-      state.coverLookup.modal.localCovers = previousLocalCovers;
+    // Otherwise the file's own card comes back where it stood, never a pending save's card at its path.
+    const clickedCard = previousLocalCovers.find(matchesDeleted);
+    const knownCards = clickedCard && !clickedCard.pending_save ? previousLocalCovers : before.gallery?.local_covers || [];
+    const restoredIndex = fileIsGone ? -1 : knownCards.findIndex(matchesDeleted);
+    const restoredCard = knownCards[restoredIndex] || null;
+    if (ownsModal() && restoredCard) {
+      const localCovers = (state.coverLookup.modal.localCovers || []).filter((item) => !matchesDeleted(item));
+      localCovers.splice(restoredIndex, 0, restoredCard);
+      state.coverLookup.modal.localCovers = localCovers;
       if (keepsSelection()) {
         state.coverLookup.modal.pendingLocalRef = previousPendingLocalPath;
         state.coverLookup.modal.activeLocalSelectionRef = previousActiveLocalSelectionPath;
@@ -6898,8 +6951,12 @@ async function deleteLocalCoverFromLookup(sourceRef) {
     }
     showLater(previousAlbum);
     if (ownsModal()) renderCoverLookupModal();
-    console.error('[AlbumHaven][CoverLookup] Failed to delete local cover.', error);
-    showToast(error.message || 'Failed to delete local cover art.', 'error', 2800);
+    if (!fileIsGone) {
+      console.error('[AlbumHaven][CoverLookup] Failed to delete local cover.', error);
+      showToast(error.message || 'Failed to delete local cover art.', 'error', 2800);
+      // No card is known for the file: the server says what the folder holds.
+      if (ownsModal() && !restoredCard) await refreshCoverLookupGallery(false);
+    }
   } finally {
     await finishCoverLookupMutation(mutation);
   }

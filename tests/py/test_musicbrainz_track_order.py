@@ -362,6 +362,28 @@ def test_an_album_in_cyrillic_prefers_a_cyrillic_release_over_an_earlier_latin_e
     assert _browse_client(releases).release_group_tracks(GROUP, track_count=10)["release_id"] == LATIN
 
 
+
+def test_the_closest_releases_tracks_come_from_the_one_group_browse_the_edition_choice_reads():
+    from music_app.services.musicbrainz_client import MusicBrainzClient
+
+    urls = []
+    releases = [{**_browsed(ORIGINAL, date="1996"), "media": [{"format": "CD", "track-count": 2, "tracks": [
+        {"title": "Навигатор", "length": 200000}, {"title": "[data track]", "length": 1000}]}]},
+                {**_browsed(LATIN, date="1997"), "media": [{"format": "CD", "track-count": 5, "tracks": []}]}]
+
+    def get_json(url, _agent):
+        urls.append(url)
+        return {"releases": releases, "release-count": 2}, {}
+
+    client = MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)
+    assert client.release_group_tracks(GROUP, track_count=1) == {
+        "classification": "complete", "release_id": ORIGINAL, "other_releases": True,
+        "tracks": [{"title": "Навигатор", "length": 200000}]}
+    assert [edition["id"] for edition in client.release_group_editions(GROUP)["releases"]] == [ORIGINAL, LATIN]
+    # No lookup of the closest release: one browse URL, asked again by the edition choice (the
+    # HTTP layer's cache answers that one).
+    assert len(urls) == 2 and urls[0] == urls[1] and "/release?" in urls[0]
+
 # Track artists where the tag lost them -------------------------------------------------
 
 def _credited(release):

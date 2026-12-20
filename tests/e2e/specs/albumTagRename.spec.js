@@ -70,7 +70,7 @@ const POST_EDIT_DEGRADATION_BUDGET = defineTimingBudget({
   graceMs: POST_EDIT_DEGRADATION_GRACE_MS,
 });
 
-test("FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser", { tag: '@area:tag-edit' }, async ({
+test("FTC-ALBUM-DETAILS-029 an open Album Details whose album is regrouped into several albums elsewhere asks which one to open and opens it; one merged back follows its album; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the chooser", { tag: '@area:tag-edit' }, async ({
   freshBrowserSession,
   galleryActions,
   page,
@@ -131,7 +131,6 @@ test("FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged
     liveSession.page.on('framenavigated', recordLiveNavigation);
   });
 
-  const staleSplitNotice = staleSplitSession.trackModalActions.watchForChangedAlbumNotice();
   let splitSavedAt = 0;
   await stepLogger.step('Split both tracks into distinct current releases', async () => {
     await galleryActions.goto(ARTIST_VIEW_URL);
@@ -186,13 +185,12 @@ test("FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged
     }
   });
 
-  // Owner rule: a gallery-opened album never offers the split chooser, because the
-  // gallery shows every release the split produced. Owner (2026-11-21): only a modal that was
-  // already open on the old album says "This album changed"; a stale card clicked afterwards
-  // just gives way to the refreshed gallery.
-  for (const [label, session, comeOnline, notice] of [
-    ['open source album', staleSplitSession, false, staleSplitNotice],
-    ['rendered stale card', staleCardSession, true, undefined],
+  // A gallery-opened album never offers the chooser, because the gallery shows every album the split
+  // produced. Only Album Details already open on the old album asks which of them to open; a stale card
+  // clicked afterwards just gives way to the refreshed gallery.
+  for (const [label, session, comeOnline] of [
+    ['open source album', staleSplitSession, false],
+    ['rendered stale card', staleCardSession, true],
   ]) {
     await stepLogger.step(`Send the ${label} back to the refreshed gallery`, async () => {
       if (comeOnline) {
@@ -213,7 +211,12 @@ test("FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged
         await expect(session.trackModalActions.trackModal.changedAlbumNotice).toHaveCount(0);
         await expect(session.trackModalActions.trackModal.splitChooser).toHaveCount(0);
       } else {
-        await session.trackModalActions.waitForChangedAlbumNotice(notice);
+        await session.trackModalActions.chooseRegroupedAlbum({ count: 2, album: LINEAGE_SPLIT_ALBUM_B });
+        const chosen = await session.trackModalActions.waitForInteractiveSummary();
+        expect(chosen.title).toBe(albumDetailsTitle(LINEAGE_SPLIT_ALBUM_B));
+        expect(chosen.trackRows).toBe(1);
+        await expect(session.trackModalActions.trackModal.changedAlbumNotice).toHaveCount(0);
+        await session.trackModalActions.close();
       }
       await session.galleryActions.waitForAlbumHidden(FAILURE_FIXTURE_ALBUM);
       for (const album of [LINEAGE_SPLIT_ALBUM_A, LINEAGE_SPLIT_ALBUM_B]) {

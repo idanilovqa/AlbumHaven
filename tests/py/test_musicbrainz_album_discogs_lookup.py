@@ -280,3 +280,30 @@ def test_a_release_found_by_its_title_alone_never_counts_for_an_unrelated_credit
     album = {**_album(local_name="Ilya Orinov & Solar Lantern", canonical_name=None), "title": "Quiet Light"}
     assert lookup_album(album, discogs=_credited_elsewhere("Пётр Ветров"))["classification"] == "not_found"
 
+
+
+def test_an_artist_the_discogs_fallback_identified_has_its_albums_asked_and_one_it_did_not_none():
+    from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
+
+    queued = []
+
+    class Idle:
+        def process_next(self, **_options):
+            return {"processed": False}
+
+    class Fallback:
+        def __init__(self, classification):
+            self.classification = classification
+
+        def process_next(self, **_options):
+            return {"processed": True, "state": "succeeded", "local_artist_id": 12,
+                    "classification": self.classification}
+
+    class Lookups(Idle):
+        def queue_artist(self, local_artist_id):
+            queued.append(local_artist_id)
+
+    for classification in ("found", "not_found"):
+        MusicBrainzEnrichmentChain(Idle(), Idle(), Fallback(classification),
+                                   album_discogs_processor=Lookups()).process_next(worker_id="w")
+    assert queued == [12]

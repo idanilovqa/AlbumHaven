@@ -47,13 +47,6 @@
     },
     {
       "case": "FTC-ALBUM-DETAILS-022 touch artwork controls open full cover and Cover Lookup without hover",
-      "fix": "d",
-      "violations": [
-        "app.playback_last_played:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-ALBUM-DETAILS-022 touch artwork controls open full cover and Cover Lookup without hover",
       "fix": "f",
       "violations": [
         "library.local_albums:unowned-folder",
@@ -177,7 +170,7 @@
       ]
     },
     {
-      "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser",
+      "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is regrouped into several albums elsewhere asks which one to open and opens it; one merged back follows its album; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the chooser",
       "fix": "c",
       "violations": [
         "app.album_ratings:unowned-folder",
@@ -193,7 +186,7 @@
       ]
     },
     {
-      "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser",
+      "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is regrouped into several albums elsewhere asks which one to open and opens it; one merged back follows its album; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the chooser",
       "fix": "f",
       "violations": [
         "app.album_ratings:unowned-folder",
@@ -315,27 +308,6 @@
         "library.local_artists:unresolved",
         "library.local_relation_dirty_albums:unresolved",
         "ops.cover_lookup_tasks:unresolved"
-      ]
-    },
-    {
-      "case": "FTC-APPEARANCE-001 applies every Appearance control family to real UI and preserves it across reload",
-      "fix": "d",
-      "violations": [
-        "app.user_client_layout_preferences:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-ARTIST-TREE-001 folding reflows the virtual gallery without losing browse or player state",
-      "fix": "d",
-      "violations": [
-        "app.user_client_layout_preferences:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-ARTIST-TREE-002 preserves collapsed and expanded preferences after reload",
-      "fix": "d",
-      "violations": [
-        "app.user_client_layout_preferences:worker-account"
       ]
     },
     {
@@ -831,13 +803,6 @@
       ]
     },
     {
-      "case": "FTC-GALLERY-031 preserves startup totals, search suggestions, covers and hover-year interactions",
-      "fix": "d",
-      "violations": [
-        "app.user_client_layout_preferences:worker-account"
-      ]
-    },
-    {
       "case": "FTC-GALLERY-032 hydrates version tracks and preserves table playback, selection and fixed modal identity",
       "fix": "e",
       "violations": [
@@ -955,7 +920,6 @@
       "case": "FTC-GALLERY-SOURCES-001 switching to only New Arrivals shows loading, never an empty Library",
       "fix": "d",
       "violations": [
-        "app.user_client_layout_preferences:worker-account",
         "integration.lastfm_settings:worker-account"
       ]
     },
@@ -986,7 +950,6 @@
       "case": "FTC-GALLERY-SOURCES-002 the Sources selection follows Back and Forward and reload and is remembered for the account",
       "fix": "d",
       "violations": [
-        "app.user_client_layout_preferences:worker-account",
         "integration.lastfm_settings:worker-account"
       ]
     },
@@ -1018,7 +981,6 @@
       "case": "FTC-GALLERY-SOURCES-003 New Arrivals alone and empty says No new arrivals until an album arrives",
       "fix": "d",
       "violations": [
-        "app.user_client_layout_preferences:worker-account",
         "integration.lastfm_settings:worker-account"
       ]
     },
@@ -1042,7 +1004,6 @@
       "case": "FTC-GALLERY-SOURCES-010 every source switch shows its exact count on the first frame and the subheader never moves",
       "fix": "d",
       "violations": [
-        "app.user_client_layout_preferences:worker-account",
         "integration.lastfm_settings:worker-account"
       ]
     },
@@ -1107,25 +1068,11 @@
     },
     {
       "case": "FTC-IAR-W09 after the first visit, a new tab opened offline shows the saved library, never a connection error",
-      "fix": "d",
-      "violations": [
-        "app.playback_last_played:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-IAR-W09 after the first visit, a new tab opened offline shows the saved library, never a connection error",
       "fix": "f",
       "violations": [
         "library.local_albums:unowned-folder",
         "library.local_cover_inventories:unowned-folder",
         "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-IAR-W11 a slow connection that is still online never shows the Offline notice while the library loads",
-      "fix": "d",
-      "violations": [
-        "app.playback_last_played:worker-account"
       ]
     },
     {
@@ -1370,13 +1317,6 @@
       ]
     },
     {
-      "case": "FTC-LOOSE-NAV-002 reopening the Artist Tree over Loose Tracks selects no artist after a search",
-      "fix": "d",
-      "violations": [
-        "app.user_client_layout_preferences:worker-account"
-      ]
-    },
-    {
       "case": "FTC-LOOSE-SCAN-NOTE-001 Loose Tracks notes that a running scan may add tracks and drops the note when it ends",
       "fix": "b",
       "violations": [
@@ -1410,13 +1350,6 @@
     },
     {
       "case": "FTC-LOOSE-SCAN-NOTE-001 Loose Tracks notes that a running scan may add tracks and drops the note when it ends",
-      "fix": "d",
-      "violations": [
-        "app.user_client_layout_preferences:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-LOOSE-SCAN-NOTE-001 Loose Tracks notes that a running scan may add tracks and drops the note when it ends",
       "fix": "e",
       "violations": [
         "library.libraries:global"
@@ -1431,13 +1364,6 @@
         "library.local_track_files:unowned-folder",
         "library.local_tracks:unowned-folder",
         "library.non_album_track_rows:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-LOOSE-SEARCH-001 a loose-only artist's track opens from search and its page lists its loose tracks, before and after a 0300 store rebuild",
-      "fix": "d",
-      "violations": [
-        "app.user_client_layout_preferences:worker-account"
       ]
     },
     {
@@ -1477,13 +1403,6 @@
         "library.local_albums:unresolved",
         "library.local_cover_inventories:unowned-folder",
         "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-MOBILE-HOME-006 phone empty search submit restores the full Artists tree and keeps the selected band instead of going Home",
-      "fix": "d",
-      "violations": [
-        "app.playback_last_played:worker-account"
       ]
     },
     {
@@ -1598,13 +1517,6 @@
       ]
     },
     {
-      "case": "FTC-NON-ALBUM-016 keeps named Custom Collections out of Gallery and in library-wide Loose Tracks",
-      "fix": "d",
-      "violations": [
-        "app.user_client_layout_preferences:worker-account"
-      ]
-    },
-    {
       "case": "FTC-PATH-VIS-001 the owner sees library paths as one indented Paths list in Problematic Files and in Loose Tracks and Album Details",
       "fix": "b",
       "violations": [
@@ -1632,13 +1544,6 @@
         "library.problematic_index_items:unowned-folder",
         "library.problematic_index_items:unresolved",
         "ops.cover_lookup_tasks:unresolved"
-      ]
-    },
-    {
-      "case": "FTC-PATH-VIS-001 the owner sees library paths as one indented Paths list in Problematic Files and in Loose Tracks and Album Details",
-      "fix": "d",
-      "violations": [
-        "app.user_client_layout_preferences:worker-account"
       ]
     },
     {
@@ -1740,55 +1645,10 @@
       ]
     },
     {
-      "case": "FTC-PLAYBACK-OFFLINE-003 under full CPU load, each seek past the received audio in an outage shows its place at once with one click and keeps the waveform, playback goes on by itself when the network returns, and one press plays another song",
-      "fix": "d",
-      "violations": [
-        "app.user_appearance_preferences:worker-account",
-        "app.user_client_layout_preferences:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-PLAYBACK-OFFLINE-004 owner round 7 with Wi-Fi off and on: a click in the received audio plays at once, the head never jumps to the start, the song plays on by itself when the server is back, one Play continues it, and one press plays another song",
-      "fix": "d",
-      "violations": [
-        "app.user_appearance_preferences:worker-account",
-        "app.user_client_layout_preferences:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-PLAYBACK-OFFLINE-005 owner round 7 with the server answering 530 for a minute after Wi-Fi returns: a click in the received audio plays at once, the head never jumps to the start, the song plays on by itself when the server is back, one Play continues it, and one press plays another song",
-      "fix": "d",
-      "violations": [
-        "app.user_appearance_preferences:worker-account",
-        "app.user_client_layout_preferences:worker-account"
-      ]
-    },
-    {
       "case": "FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and the listen is saved once the network returns",
       "fix": "d",
       "violations": [
         "integration.lastfm_settings:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-PLAYBACK-TAKEOVER-001 Play on the playing-elsewhere overlay continues the other device's song here at its place and stops the other device",
-      "fix": "d",
-      "violations": [
-        "app.user_appearance_preferences:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the other browser was sounding, right after a seek, after next, after previous, during a switch and while paused, under full CPU load, with never both browsers sounding at once and without a glitch",
-      "fix": "f",
-      "violations": [
-        "integration.listen_history:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYBACK-TAKEOVER-007 right after a browser pauses, one press on a song in another browser plays it at once while the paused one stays silent, and Play after Pause asks the server before it sounds",
-      "fix": "f",
-      "violations": [
-        "integration.listen_history:unowned-folder"
       ]
     },
     {
@@ -1799,74 +1659,12 @@
       ]
     },
     {
-      "case": "FTC-PLAYBACK-TAKEOVER-011 Play here on a song the other browser played to its end starts it from 0:00, and on a song whose closed browser would be past its end continues where it was last heard",
-      "fix": "f",
-      "violations": [
-        "integration.listen_history:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-017 / FTC-UTIL-LOOPS-024 loop creation expires through the shared production session controller",
-      "fix": "f",
-      "violations": [
-        "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-017 paused reload restores the current waveform",
-      "fix": "d",
-      "violations": [
-        "app.user_appearance_preferences:worker-account",
-        "app.user_client_layout_preferences:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-017 scissors remains available after saving a loop",
-      "fix": "f",
-      "violations": [
-        "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-019 / FTC-PLAYER-020 / FTC-PLAYER-021 / FTC-PLAYER-022 switches expanded, docked, and floating player views without sharing runner state",
-      "fix": "d",
-      "violations": [
-        "app.user_appearance_preferences:worker-account",
-        "app.user_client_layout_preferences:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-019 / FTC-PLAYER-020 / FTC-PLAYER-021 / FTC-PLAYER-022 switches expanded, docked, and floating player views without sharing runner state",
-      "fix": "f",
-      "violations": [
-        "integration.listen_history:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-024 the playing song draws its waveform while a prefetch build runs and keeps it through a seek",
-      "fix": "d",
-      "violations": [
-        "app.user_appearance_preferences:worker-account",
-        "app.user_client_layout_preferences:worker-account"
-      ]
-    },
-    {
       "case": "FTC-PLAYER-024 the playing song draws its waveform while a prefetch build runs and keeps it through a seek",
       "fix": "f",
       "violations": [
         "library.local_artists:unresolved",
         "library.local_track_waveform_peaks:unowned-folder",
         "library.mp3_stream_maps:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-PLAYER-025 the first song played right after sign-in draws its own waveform about a second after it starts",
-      "fix": "d",
-      "violations": [
-        "app.user_appearance_preferences:worker-account",
-        "app.user_client_layout_preferences:worker-account"
       ]
     },
     {
@@ -2004,25 +1802,11 @@
     },
     {
       "case": "FTC-SEARCH-NAV-004A and FTC-SEARCH-NAV-007A (BUG-06) hide stale Artist Family content while an unrelated artist selection loads",
-      "fix": "d",
-      "violations": [
-        "app.playback_last_played:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-004A and FTC-SEARCH-NAV-007A (BUG-06) hide stale Artist Family content while an unrelated artist selection loads",
       "fix": "f",
       "violations": [
         "library.local_albums:unowned-folder",
         "library.local_cover_inventories:unowned-folder",
         "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-004A keeps a clicked related-family artist selected as the primary artist",
-      "fix": "d",
-      "violations": [
-        "app.playback_last_played:worker-account"
       ]
     },
     {
@@ -2036,25 +1820,11 @@
     },
     {
       "case": "FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover",
-      "fix": "d",
-      "violations": [
-        "app.playback_last_played:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover",
       "fix": "f",
       "violations": [
         "library.local_albums:unowned-folder",
         "library.local_cover_inventories:unowned-folder",
         "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-025 persists only an explicitly submitted completed query after debounced prefixes",
-      "fix": "d",
-      "violations": [
-        "app.playback_last_played:worker-account"
       ]
     },
     {
@@ -2334,14 +2104,6 @@
       "fix": "e",
       "violations": [
         "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-SETTINGS-L02 native panel drag persists order while another loop retains playback and its pending range",
-      "fix": "f",
-      "violations": [
-        "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder"
       ]
     },
     {
@@ -2652,13 +2414,6 @@
         "library.gallery_membership_entries:unresolved",
         "library.local_album_identity_transitions:unresolved",
         "library.local_relation_dirty_albums:unresolved"
-      ]
-    },
-    {
-      "case": "FTC-TAGS-022 derives Start at from filename then deterministic editor position",
-      "fix": "d",
-      "violations": [
-        "app.playback_last_played:worker-account"
       ]
     },
     {
@@ -3665,54 +3420,6 @@
       ]
     },
     {
-      "case": "FTC-UTIL-LOOPS-021 / FTC-UTIL-LOOPS-023 / FTC-UTIL-LOOPS-024 / FTC-UTIL-LOOPS-026 / FTC-PLAYER-017 / FTC-PLAYER-011 fake-data bottom-player loop save and Utility Loops playback stay grouped under one track",
-      "fix": "d",
-      "violations": [
-        "app.user_appearance_preferences:worker-account",
-        "app.user_client_layout_preferences:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-LOOPS-021 / FTC-UTIL-LOOPS-023 / FTC-UTIL-LOOPS-024 / FTC-UTIL-LOOPS-026 / FTC-PLAYER-017 / FTC-PLAYER-011 fake-data bottom-player loop save and Utility Loops playback stay grouped under one track",
-      "fix": "f",
-      "violations": [
-        "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-LOOPS-024 Enter opens naming from the active saved-loop editor",
-      "fix": "f",
-      "violations": [
-        "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-LOOPS-026 delete confirmation foregrounds the open Utility modal",
-      "fix": "f",
-      "violations": [
-        "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-LOOPS-028 five paused saved loops render waveforms after a cold reload",
-      "fix": "d",
-      "violations": [
-        "app.user_appearance_preferences:worker-account",
-        "app.user_client_layout_preferences:worker-account"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-LOOPS-028 five paused saved loops render waveforms after a cold reload",
-      "fix": "f",
-      "violations": [
-        "app.saved_loop_orders:unowned-folder",
-        "app.saved_loops:unowned-folder"
-      ]
-    },
-    {
       "case": "FTC-UTIL-PROBLEMS-007 preserves the selected list during mutation and removes stale identity",
       "fix": "c",
       "violations": [
@@ -3868,13 +3575,6 @@
         "library.local_artists:unresolved",
         "library.local_relation_dirty_albums:unresolved",
         "ops.cover_lookup_tasks:unresolved"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and opens that exact entry from Album Details and Loose Tracks",
-      "fix": "d",
-      "violations": [
-        "app.user_client_layout_preferences:worker-account"
       ]
     },
     {

@@ -119,12 +119,15 @@ def _if_none_match_revisions(request: Request) -> set[str]:
 
 @router.get("/romanized-names")
 async def list_romanized_artist_names(request: Request):
-    """Original-script artist names and their Latin forms for the tree and gallery (J3),
-    plus the split same-name groups' qualifiers ("Twin Name (Poland)": "Poland", D2 S2), which
-    are dimmed the same way. Display only; a failure shows the names alone."""
-    names = await _display_names(request, "list_romanized_artist_names", "Romanized artist names")
+    """Original-script artist names and their Latin forms for the tree and gallery (J3), each
+    form's language for Settings "Exclude languages" (D2 row 21), plus the split same-name groups'
+    qualifiers ("Twin Name (Poland)": "Poland", D2 S2), which are dimmed the same way. Display only;
+    a failure shows the names alone."""
+    forms = await _display_names(request, "list_romanized_artist_forms", "Romanized artist names")
     split_artists = await _display_names(request, "list_split_artist_qualifiers", "Split artist qualifiers")
-    return {"names": names, **({"split_artists": split_artists} if split_artists else {})}
+    languages = forms.get("languages") or {}
+    return {"names": forms.get("names") or {}, **({"languages": languages} if languages else {}),
+            **({"split_artists": split_artists} if split_artists else {})}
 
 
 async def _display_names(request: Request, method_name: str, label: str) -> dict[str, str]:
@@ -322,8 +325,8 @@ def project_artist_problems_into_problematic_files(
 
 
 def load_problematic_album_items(request: Request, *, album_key: str | None = None) -> list[dict[str, object]]:
-    """The primary owner's albums MusicBrainz has no info on, as Problematic Files rows
-    (S5), owner-only like the artist rows. A failure yields no rows."""
+    """The primary owner's albums MusicBrainz has no info on (S5) or whose artist is
+    undecided, as Problematic Files rows, owner-only like the artist rows. A failure yields no rows."""
     if not _is_current_library_owner(getattr(request.state, "current_actor", None)):
         return []
     service = getattr(request.app.state, "musicbrainz_enrichment_api_service", None)
@@ -344,7 +347,7 @@ def project_album_problems_into_problematic_files(
     payload: object,
     album_items: list[dict[str, object]] | None = None,
 ) -> object:
-    """An album already listed gains the "MusicBrainz has no info" label and its lookups;
+    """An album already listed gains its MusicBrainz labels, with their lookups or artists;
     any other flagged album is added as a row of its own, by name."""
     if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
         return payload
@@ -353,14 +356,14 @@ def project_album_problems_into_problematic_files(
     by_key = {item["musicbrainz_album_key"]: item for item in album_items}
     initial_detail = payload.get("initial_detail")
     if isinstance(initial_detail, dict):
-        # The client spreads it over its summary row, so it carries the same label.
-        album_key = _problematic_album_key(initial_detail.get("key"))
-        if album_key in by_key:
-            _label_flagged_album(initial_detail, album_key, by_key[album_key]["problem_reasons"])
+        # The client spreads it over its summary row, so it carries the same labels.
+        flagged = by_key.get(_problematic_album_key(initial_detail.get("key")))
+        if flagged is not None:
+            _label_flagged_album(initial_detail, flagged)
     for item in payload["items"]:
         flagged = by_key.pop(_problematic_album_key(item.get("key")), None)
         if flagged is not None:
-            _label_flagged_album(item, flagged["musicbrainz_album_key"], flagged["problem_reasons"])
+            _label_flagged_album(item, flagged)
     if by_key:
         payload["items"] = sorted([*payload["items"], *by_key.values()],
                                   key=lambda item: str(item.get("name") or "").lower())
@@ -372,9 +375,8 @@ def project_album_problem_into_problematic_detail(request: Request, payload: obj
     """A loaded album detail keeps the label its summary row carried."""
     if isinstance(payload, dict) and payload.get("key"):
         album_key = _problematic_album_key(payload["key"])
-        flagged = load_problematic_album_items(request, album_key=album_key)
-        if flagged:
-            _label_flagged_album(payload, album_key, flagged[0]["problem_reasons"])
+        for flagged in load_problematic_album_items(request, album_key=album_key):
+            _label_flagged_album(payload, flagged)
     return payload
 
 
@@ -383,10 +385,12 @@ def _problematic_album_key(key: object) -> str:
     return re.sub(r"::year::\d{4}$", "", str(key or ""))
 
 
-def _label_flagged_album(item: dict[str, object], album_key: str, labels: list[str]) -> None:
+def _label_flagged_album(item: dict[str, object], flagged: Mapping[str, object]) -> None:
     reasons = list(item.get("problem_reasons") or [])
-    item["problem_reasons"] = [*reasons, *(label for label in labels if label not in reasons)]
-    item["musicbrainz_album_key"] = album_key
+    item["problem_reasons"] = [*reasons, *(label for label in flagged["problem_reasons"] if label not in reasons)]
+    item["musicbrainz_album_key"] = flagged["musicbrainz_album_key"]
+    if flagged.get("musicbrainz_artist_undecided"):
+        item["musicbrainz_artist_undecided"] = flagged["musicbrainz_artist_undecided"]
 
 
 def _problematic_artist_item(row: Mapping[str, object]) -> dict[str, object]:
@@ -505,7 +509,7 @@ def _unavailable() -> HTTPException:
     return HTTPException(503, _UNAVAILABLE)
 
 
-# The owner's manual MusicBrainz lookups (Delivery 2, S5): queue or search one artist or
+# The library owner's manual MusicBrainz lookups (Delivery 2, S5): queue or search one artist or
 # album, list the waiting queue and the batch notification cards, open and dismiss a batch.
 lookup_router = APIRouter(prefix="/api/musicbrainz/lookups")
 
@@ -578,7 +582,12 @@ async def lookup_target(album_key: str, request: Request):
     row = await _call_service(request, "lookup_target", album_key=album_key)
     if not isinstance(row, Mapping):
         raise HTTPException(404, "Album was not found.")
-    return {"target": _fields(row, _TARGET_FIELDS)}
+    # The menu's MusicBrainz Info item asks the evaluator its route uses (refused on TV).
+    from music_app.services.policy_asgi import allowed_actions_for_request
+
+    editable = "library.album_identity.edit" in allowed_actions_for_request(
+        request, ("library.album_identity.edit",)).keys
+    return {"target": {**_fields(row, _TARGET_FIELDS), "identity_editable": editable}}
 
 
 @lookup_router.get("/batches/{batch_id}")

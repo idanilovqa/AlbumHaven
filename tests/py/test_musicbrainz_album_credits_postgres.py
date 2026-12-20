@@ -22,8 +22,8 @@ from tests.py.test_musicbrainz_artist_migration_postgres import (
 pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
 
 NOW = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
-MENKEN = "0f8ae2f4-4b3a-4f33-8f0c-b5eae4a54e95"
-ASHMAN = "1e9a4c0b-9f34-4a3b-9cb6-2b1d3e4f5a6b"
+ADA_MBID = "0f8ae2f4-4b3a-4f33-8f0c-b5eae4a54e95"
+BEN_MBID = "1e9a4c0b-9f34-4a3b-9cb6-2b1d3e4f5a6b"
 GROUP = "067d7c43-0000-4000-8000-000000000001"
 RELEASE = "130c7791-2b1b-4065-bfde-65228c7d88c6"
 AVELOK_PL = "6b1f0c2e-1111-4000-8000-000000000001"
@@ -95,26 +95,26 @@ def test_a_collaboration_without_an_identity_gets_its_releases_credit_per_album_
     setup_url, library_id = _database(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         duo = _artist(connection, library_id, "Ada North & Ben South", state="manual_review")
-        _album(connection, library_id, duo, "s2-mermaid", "The Little Mermaid")
+        _album(connection, library_id, duo, "s2-lighthouse", "The Glass Lighthouse")
         _album(connection, library_id, duo, "s2-other", "Other Songs")
     seen = []
 
     def resolve(context, client):
         seen.append(context)
-        mermaid, other = sorted(context["albums"], key=lambda album: album["title"] != "The Little Mermaid")
+        lighthouse, other = sorted(context["albums"], key=lambda album: album["title"] != "The Glass Lighthouse")
         return {"classification": "complete", "albums": [
-            {"local_album_id": mermaid["id"], "local_title": mermaid["title"], "state": "release",
+            {"local_album_id": lighthouse["id"], "local_title": lighthouse["title"], "state": "release",
              "release_group_mbid": GROUP, "release_mbid": RELEASE, "disc_position": None,
              "signals": ["track_count", "track_list"], "diagnostic": None},
             {"local_album_id": other["id"], "local_title": other["title"], "state": "release_group",
              "release_group_mbid": GROUP, "release_mbid": None, "disc_position": None,
              "signals": ["year"], "diagnostic": None}],
-            "release_groups": {GROUP: {"id": GROUP, "title": "The Little Mermaid"}},
-            "releases": {RELEASE: {"id": RELEASE, "title": "The Little Mermaid", "release_group_id": GROUP,
+            "release_groups": {GROUP: {"id": GROUP, "title": "The Glass Lighthouse"}},
+            "releases": {RELEASE: {"id": RELEASE, "title": "The Glass Lighthouse", "release_group_id": GROUP,
                                    "artist_credit": [
-                                       {"name": "Ada North", "artist_mbid": MENKEN, "artist_name": "Ada North",
+                                       {"name": "Ada North", "artist_mbid": ADA_MBID, "artist_name": "Ada North",
                                         "join_phrase": " & "},
-                                       {"name": "Ben South", "artist_mbid": ASHMAN,
+                                       {"name": "Ben South", "artist_mbid": BEN_MBID,
                                         "artist_name": "Ben South", "join_phrase": ""}], "media": []}}}
 
     from music_app.services import musicbrainz_release_identity as module
@@ -133,12 +133,13 @@ def test_a_collaboration_without_an_identity_gets_its_releases_credit_per_album_
             " from library.local_album_musicbrainz_credits order by album_key, position").fetchall()
         # The credit names no matched artist of ours: the album row keeps no artist link.
         assert connection.execute("select artist_mbid from library.local_album_musicbrainz_releases"
-                                  " where album_key = 's2-mermaid'").fetchone()["artist_mbid"] is None
+                                  " where album_key = 's2-lighthouse'").fetchone()["artist_mbid"] is None
     assert [tuple(row.values()) for row in credits] == [
-        ("s2-mermaid", 1, MENKEN, "Ada North", " & "), ("s2-mermaid", 2, ASHMAN, "Ben South", "")]
+        ("s2-lighthouse", 1, ADA_MBID, "Ada North", " & "), ("s2-lighthouse", 2, BEN_MBID, "Ben South", "")]
 
 
-def test_owner_decisions_split_names_and_undecided_artists_are_not_searched_by_credit(monkeypatch):
+def test_owner_decisions_and_undecided_artists_are_not_searched_by_credit_but_a_split_names_albums_are(monkeypatch):
+    # A split name's albums no identity files yet are decided by their own releases (matcher 11).
     setup_url, library_id = _database(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         owner = _artist(connection, library_id, "Owner & Said No", state="not_found", source="manual")
@@ -151,7 +152,11 @@ def test_owner_decisions_split_names_and_undecided_artists_are_not_searched_by_c
         _album(connection, library_id, never, "s2-never", "Never Album")
     repository = MusicBrainzReleaseIdentityPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
-    assert repository.enqueue(reason="test", observed_at=NOW) == 0
+    assert repository.enqueue(reason="test", observed_at=NOW) == 1
+    with isolatedPostgres._connect(setup_url) as connection:
+        queued = [row["local_artist_id"] for row in connection.execute(
+            "select local_artist_id from ops.metadata_enrichment_jobs where job_kind = 'musicbrainz_album_releases'")]
+    assert queued == [split]
 
 
 # Rule 4: a split local name's albums group per proven MusicBrainz artist.

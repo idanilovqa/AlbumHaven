@@ -1,4 +1,4 @@
-"""The owner's MusicBrainz labels as the Problematic Files index stores them in its items (0393)."""
+"""The library owner's MusicBrainz labels as the Problematic Files index stores them in its items (0393)."""
 from __future__ import annotations
 
 from music_app.services import musicbrainz_problem_labels as labels
@@ -65,3 +65,23 @@ def test_an_album_without_a_matching_edition_is_listed_with_its_label_for_the_ow
 
     assert item["problem_reasons"] == [edition]
     assert labels.owner_view(item, False)["problem_reasons"] == []
+
+
+def test_a_partial_album_is_listed_with_its_label_in_the_summary_and_its_detail_for_the_owner_only():
+    partial = labels.PARTIAL_ALBUM_LABEL
+    assert partial == "MBID: Local album holds fewer tracks than every MusicBrainz edition"
+    [(_id, item)] = labels.labelled_items([], {7: _album(7, partial)})
+
+    assert item["problem_reasons"] == [partial]
+    assert labels.owner_view(item, False)["problem_reasons"] == []
+    detail = labels.carry_labels(item, {"key": item["key"], "problem_reasons": []})
+    assert detail["problem_reasons"] == [partial]
+
+
+def test_only_the_release_matcher_writes_the_partial_album_reason():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "music_app"
+    writers = sorted(str(path.relative_to(root)).replace("\\", "/") for path in root.rglob("*.py")
+                     if "'musicbrainz_incomplete'" in path.read_text(encoding="utf-8"))
+    assert writers == ["services/musicbrainz_problem_labels.py", "services/musicbrainz_release_identity_postgres.py"]

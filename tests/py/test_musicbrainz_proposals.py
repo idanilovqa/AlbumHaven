@@ -34,7 +34,7 @@ def test_a_proposal_change_marks_its_album_for_the_edits_queue_refresh():
 
 
 def test_an_emptied_albums_proposals_go_with_it():
-    assert TABLE in empty_local_album_retirement.ALBUM_OWNED_CHILD_TABLES
+    assert TABLE in empty_local_album_retirement.ALBUM_CHILD_TABLES
 
 
 def test_the_matcher_proposes_the_original_year_for_its_batch_only():

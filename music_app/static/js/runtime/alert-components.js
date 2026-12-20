@@ -37,7 +37,9 @@ function buildSmallAlertHtml(config = {}) {
   const interactive = config.interactive === true;
   // A tone recolors the edge for a domain meaning while preserving the shared alert behavior.
   const tone = ['hoard', 'new_arrivals'].includes(String(config.tone || '')) ? String(config.tone) : '';
-  const toneClass = `${tone ? ` small-alert--tone-${tone}` : ''}${config.presentation === 'badge' ? ' small-alert--badge' : ''}`;
+  // presentation: 'badge' is the framed icon marker; 'glyph' is that badge without its frame (D2 rows 38/39).
+  const presentationClass = { badge: ' small-alert--badge', glyph: ' small-alert--badge small-alert--glyph' }[config.presentation] || '';
+  const toneClass = `${tone ? ` small-alert--tone-${tone}` : ''}${presentationClass}`;
   const classes = `small-alert small-alert--${severity}${toneClass}${className ? ` ${escapeAlertHtml(className)}` : ''}`;
   const attributes = buildSmallAlertAttributes(config.attributes);
   const iconHtml = String(config.iconHtml || '') || buildAlertIconHtml(severity);
@@ -113,9 +115,11 @@ function buildOnPageAlertHtml(config = {}) {
   ]
     .filter(Boolean).join(' ');
   const actionsHtml = String(config.actionsHtml || '');
+  // Trusted markup shown under the message, such as a list of the lines it summarises.
+  const detailsHtml = String(config.detailsHtml || '');
   const role = config.role === 'status' ? 'status' : 'alert';
   const messageId = config.messageId ? ` id="${escapeAlertHtml(String(config.messageId))}"` : '';
-  return `<section class="on-page-alert on-page-alert--${severity}${className ? ` ${escapeAlertHtml(className)}` : ''}" role="${role}" data-on-page-alert="${severity}"><span class="on-page-alert__icon">${buildAlertIconHtml(severity)}</span><div class="on-page-alert__content">${title ? `<strong class="on-page-alert__title">${escapeAlertHtml(title)}</strong>` : ''}<p class="on-page-alert__message"${messageId}>${escapeAlertHtml(message)}</p>${actionsHtml ? `<div class="on-page-alert__actions">${actionsHtml}</div>` : ''}${buildAlertProgressHtml(config.progress)}</div></section>`;
+  return `<section class="on-page-alert on-page-alert--${severity}${className ? ` ${escapeAlertHtml(className)}` : ''}" role="${role}" data-on-page-alert="${severity}"><span class="on-page-alert__icon">${buildAlertIconHtml(severity)}</span><div class="on-page-alert__content">${title ? `<strong class="on-page-alert__title">${escapeAlertHtml(title)}</strong>` : ''}<p class="on-page-alert__message"${messageId}>${escapeAlertHtml(message)}</p>${detailsHtml}${actionsHtml ? `<div class="on-page-alert__actions">${actionsHtml}</div>` : ''}${buildAlertProgressHtml(config.progress)}</div></section>`;
 }
 
 // StatusBadge: short, non-interactive state text. Consumers choose only its label and variant;

@@ -18,21 +18,18 @@
 .album-details-header__tag--missing { --album-details-tag-accent: var(--appearance-error, #ef5350); }
 .album-details-source-markers { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 .album-details-cover-source-markers { justify-content: flex-start; min-height: 24px; margin: 0; }
-/* MusicBrainz series (approved 1B and 4A): the section label, then each series as a link. */
-.album-details-series { display: flex; flex-direction: column; gap: 4px; margin-top: 14px; }
+/* MusicBrainz series (layouts 1B and 4A): the label on its own line, then each series under it,
+   indented, one per line, across the panel's full width; Series and Featured In alike, on web and phone. A name
+   longer than the line wraps one indent deeper (by margin: the shared text link owns its padding), so it is never
+   read as the next series. Each name is the shared text link: plain text, underlined only on hover. */
+.album-details-series { display: flex; flex-direction: column; align-items: stretch; gap: 2px; margin-top: 14px; }
+.album-details-series--inline + .album-details-series--inline { margin-top: 6px; }
 .album-details-series > .section-split-label { margin: 0; padding: 0; }
-.album-details-series__link { text-align: left; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
-/* Web (X5): "Series: <name>"; the label keeps its own column and every series
-   is its own block in the next column, never comma-separated. A name that wraps continues one
-   indent deeper, so it is never read as the next series. Top-aligned: a long wrapped name never
-   pulls the label down. */
-.album-details-series--inline { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 0.3em; align-items: start; }
-.album-details-series--inline + .album-details-series--inline { margin-top: 4px; }
 .album-details-series__label { color: var(--muted); white-space: nowrap; }
-.album-details-series--inline .album-details-series__names { min-width: 0; }
-.album-details-series--inline .album-details-series__link {
-  display: block; max-width: 100%; padding-left: 1.25em; text-indent: -1.25em; white-space: normal; overflow-wrap: anywhere;
-}
+.album-details-series__names { display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-width: 0; }
+.album-details-series__link { display: block; width: auto; margin-left: 2.25em; text-indent: -1.25em; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+/* Phone: the album's genres under the cover (the page header carries none). */
+.album-details-genres { margin-top: 10px; }
 :root[data-library-source-icons="false"] .album-details-source-markers { display: none; }
 /* Release pages under the album art: one line, official icon, only the name underlines on hover. */
 .album-details-service-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 10px; }

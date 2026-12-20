@@ -198,7 +198,7 @@ def test_a_new_builder_version_backfills_again(monkeypatch):
 
 
 def test_with_the_musicbrainz_worker_off_the_tree_fills_in_the_background_pass_a_read_queues(monkeypatch):
-    """Owner default and Sandbox2: MusicBrainz enrichment is off. The tree's first read queues the
+    """By default MusicBrainz enrichment is off. The tree's first read queues the
     projections pass, which backfills it; the next read is the tree."""
     from music_app.services import series_tree_projection
 

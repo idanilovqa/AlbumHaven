@@ -678,6 +678,9 @@ export class ProductionViewObserver {
     events.on('requestfailed', (request) => {
       const detail = this.requestDetails.get(request);
       finishRequest(request);
+      // The page cancels its own root continuation when a local view claim replaces the gallery it would extend
+      // (Browse from the Scan Page, FTC-OPS-017). Only a failure the page did not ask for is evidence.
+      if (detail?.gallery && detail.append && request.canceled?.() === true) return;
       if (detail && (detail.mutationGeneration !== this.mutationGeneration
         || detail.galleryGeneration !== this.galleryGeneration)) return;
       if (detail?.gallery && detail.documentGeneration === this.documentGeneration

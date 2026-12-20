@@ -23,6 +23,7 @@
       "js/runtime/notification-ui-helpers.js",
       "js/runtime/render-markup-helpers.js",
       "js/runtime/alert-components.js",
+      "js/runtime/hover-label.js",
       "js/runtime/offline-notice.js",
       "js/runtime/album-artbox.js",
       "js/runtime/album-additional-artbox.js",
@@ -82,8 +83,10 @@
       "js/runtime/save-fold-decisions.js",
       "js/runtime/optimistic-artist-tree.js",
       "js/runtime/musicbrainz-lookups.js",
+      "js/runtime/musicbrainz-album-info.js",
       "js/runtime/musicbrainz-corrections.js",
       "js/runtime/musicbrainz-tag-warnings.js",
+      "js/runtime/tag-editor-musicbrainz-hints.js",
       "js/runtime/tag-editor-and-optimistic-updates.js",
       "js/runtime/player-saved-tokens.js",
       "js/runtime/player-state-persistence-helpers.js",
@@ -230,6 +233,19 @@
       ],
       "css": [
         "css/runtime/alert-components.css"
+      ],
+      "reads": []
+    },
+    "HoverLabel": {
+      "templates": [],
+      "modules": [
+        "js/runtime/hover-label.js"
+      ],
+      "selectors": [
+        "hover-label"
+      ],
+      "css": [
+        "css/runtime/hover-label.css"
       ],
       "reads": []
     },
@@ -689,6 +705,7 @@
     },
     "js/runtime/browser-dialog-helpers.js": {
       "requires": [
+        "js/runtime/mobile-navigation.js",
         "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/trigger-anchor.js"
       ],
@@ -772,6 +789,10 @@
       ],
       "hostReads": []
     },
+    "js/runtime/hover-label.js": {
+      "requires": [],
+      "hostReads": []
+    },
     "js/runtime/offline-notice.js": {
       "requires": [
         "js/runtime/markup-format-helpers.js"
@@ -819,6 +840,7 @@
         "js/runtime/pending-projection-fetch.js",
         "js/runtime/render-markup-helpers.js",
         "js/runtime/session-csrf-fetch.js",
+        "js/runtime/trigger-anchor.js",
         "js/runtime/virtual-artist-grid.js"
       ],
       "hostReads": []
@@ -908,6 +930,7 @@
         "js/runtime/mobile-home.js",
         "js/runtime/mobile-navigation.js",
         "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/musicbrainz-corrections.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/session-csrf-fetch.js",
@@ -1119,6 +1142,7 @@
         "js/runtime/response-state-helpers.js",
         "js/runtime/shell-navigation-drawer.js",
         "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/tag-editor-musicbrainz-hints.js",
         "js/runtime/trigger-anchor.js",
         "js/runtime/utility-list-builders.js",
         "js/runtime/utility-loaders-and-cover-lookup.js",
@@ -1302,6 +1326,7 @@
         "js/runtime/library-settings.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/musicbrainz-album-info.js",
         "js/runtime/musicbrainz-corrections.js",
         "js/runtime/musicbrainz-lookups.js",
         "js/runtime/notification-ui-helpers.js",
@@ -1480,6 +1505,7 @@
         "js/runtime/shell-navigation-drawer.js",
         "js/runtime/status-ui-helpers.js",
         "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/tag-editor-musicbrainz-hints.js",
         "js/runtime/tag-editor-reorder.js",
         "js/runtime/track-modal-lightbox-helpers.js",
         "js/runtime/trigger-anchor.js",
@@ -1509,6 +1535,7 @@
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",
         "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/musicbrainz-corrections.js",
         "js/runtime/musicbrainz-lookups.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/preview-move-attention.js",
@@ -1574,12 +1601,26 @@
         "js/runtime/cover-lookup-notification-helpers.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/musicbrainz-album-info.js",
+        "js/runtime/musicbrainz-corrections.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/utility-list-builders.js",
         "js/runtime/utility-loaders-and-cover-lookup.js",
         "js/runtime/utility-loop-playback.js",
         "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/musicbrainz-album-info.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/utility-list-builders.js"
       ],
       "hostReads": []
     },
@@ -1592,14 +1633,20 @@
         "js/runtime/alert-components.js",
         "js/runtime/compact-data-table.js",
         "js/runtime/core-state-and-helpers.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/cover-lookup-notification-helpers.js",
         "js/runtime/gallery-main-components.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/musicbrainz-lookups.js",
         "js/runtime/notification-ui-helpers.js",
+        "js/runtime/pending-tag-edits.js",
+        "js/runtime/problematic-files-virtual-list.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/track-modal-lightbox-helpers.js",
         "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js",
+        "js/runtime/utility-loop-playback.js",
         "js/runtime/utility-renderers-and-actions.js",
         "js/runtime/virtual-artist-grid.js"
       ],
@@ -1609,6 +1656,24 @@
       "requires": [],
       "hostReads": []
     },
+    "js/runtime/tag-editor-musicbrainz-hints.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/navigation-tree.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/musicbrainz-corrections.js",
+        "js/runtime/musicbrainz-tag-warnings.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/tag-editor-and-optimistic-updates.js": {
       "requires": [
         "js/button-component.js",
@@ -1616,7 +1681,6 @@
         "js/runtime/album-artbox.js",
         "js/runtime/album-details-components.js",
         "js/runtime/album-track-table.js",
-        "js/runtime/alert-components.js",
         "js/runtime/browser-dialog-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/client-preferences-helpers.js",
@@ -1639,10 +1703,12 @@
         "js/runtime/player-loop-playback.js",
         "js/runtime/player-track-source.js",
         "js/runtime/problem-exclusion-mutations.js",
+        "js/runtime/render-markup-helpers.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/save-fold-decisions.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/shell-navigation-drawer.js",
+        "js/runtime/tag-editor-musicbrainz-hints.js",
         "js/runtime/track-modal-lightbox-helpers.js",
         "js/runtime/trigger-anchor.js",
         "js/runtime/utility-list-builders.js",
@@ -1818,6 +1884,7 @@
         "js/runtime/player-and-waveform.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/tag-editor-musicbrainz-hints.js",
         "js/runtime/tag-editor-reorder.js",
         "js/runtime/track-modal-lightbox-helpers.js",
         "js/runtime/utility-list-builders.js",

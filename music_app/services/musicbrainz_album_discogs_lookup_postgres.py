@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
+from music_app.services.discogs_artist_genres_postgres import refresh_artist_discogs_genres
 from music_app.services.musicbrainz_discogs_fallback_postgres import RELEASE_DETAILS_VERSION, upsert_discogs_release
 from music_app.services.musicbrainz_enrichment_postgres import (
     _active_library_cte,
@@ -34,15 +35,17 @@ _ASK_AGAIN_AFTER = "30 days"
 
 # The artist's albums that are due, each with why it is asked and the signature of what would be
 # searched: a matched band's album MusicBrainz lacks; any other album MusicBrainz left unresolved
-# or decided only to a release group, of a matched artist or one it is unsure of
+# or decided only to a release group, of a matched artist, one it is unsure of or a split name's (per_album)
 # (``musicbrainz_unresolved``); a decided release
 # credited to another artist (``credit_disagrees``); a release decided for an artist MusicBrainz is
 # unsure of (``artist_unsure``). An album without a local artist (0403) is asked only when
 # MusicBrainz left it without a release, and only under its album artist tag. An artist MusicBrainz did not find stays with the artist
-# fallback, and an owner's choice, of the album's release or the artist's match, is never asked.
+# fallback, and a library owner's choice, of the album's release or the artist's match, is never asked.
 # A found release kept before it was stored whole, or without its pairing, is due again and is
 # fetched by its id (``known_release_id``). A decided release whose files follow no MusicBrainz
-# edition's order (``order_differs``) is asked once for a Discogs version in their order.
+# edition's order (``order_differs``) is asked once for a Discogs version in their order. An artist
+# MusicBrainz did not find but the artist fallback identified on Discogs has each album the fallback
+# kept no release for asked (``discogs_artist_only``), unless the library owner chose the album's release.
 _DUE_ALBUMS = f"""
     select albums.id, albums.album_key, albums.title, albums.release_year as year, named.local_name,
            remote.canonical_name, asked.reason, asked.order_differs, searched.signature, searched.tracks,
@@ -53,7 +56,7 @@ _DUE_ALBUMS = f"""
     left join library.local_artists artists
       on artists.library_id = albums.library_id and artists.id = albums.artist_id
     cross join lateral (select coalesce(artists.name, albums.metadata->>'album_artist') as local_name) named
-    join library.local_album_musicbrainz_releases decision
+    left join library.local_album_musicbrainz_releases decision
       on decision.library_id = albums.library_id and decision.album_key = albums.album_key
     left join library.local_album_artist_identities identities
       on identities.library_id = albums.library_id and identities.album_key = albums.album_key
@@ -63,12 +66,21 @@ _DUE_ALBUMS = f"""
       identities.artist_mbid, case when matches.state = 'matched' then matches.artist_mbid end)
     cross join lateral (
       select case
-        when decision.decision_source <> 'automatic' then null
+        when decision.decision_source = 'manual' then null
+        when matches.state = 'not_found' then
+          case when exists (select 1 from library.local_artist_discogs_identities discogs
+                            where discogs.library_id = artists.library_id and discogs.local_artist_id = artists.id
+                              and discogs.state = 'found')
+                and not exists (select 1 from library.local_album_discogs_releases kept
+                                where kept.library_id = albums.library_id and kept.album_key = albums.album_key)
+               then 'discogs_artist_only' end
+        when decision.album_key is null or decision.decision_source <> 'automatic' then null
         when decision.state in ('unresolved', 'release_group') then
           case when decision.diagnostic in ('budget_exhausted', 'duplicate') then null
                when remote.mbid is not null and decision.diagnostic = any(%(diagnostics)s::text[])
                  then decision.diagnostic
-               when remote.mbid is not null or {_UNSURE_ARTIST} then 'musicbrainz_unresolved' end
+               when remote.mbid is not null or {_UNSURE_ARTIST} or matches.state = 'per_album'
+                 then 'musicbrainz_unresolved' end
         when artists.id is null then null
         when 'artist_differs' = any(decision.signals) then 'credit_disagrees'
         when remote.mbid is null and {_UNSURE_ARTIST} then 'artist_unsure'
@@ -201,6 +213,8 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
                 if found:
                     upsert_discogs_release(connection, found, observed)
                 connection.execute(sql, params)
+                if found:
+                    refresh_artist_discogs_genres(connection, job_id=params["job_id"])
                 if params["order_release_id"]:
                     # The files follow a Discogs version's order: no reorder is proposed.
                     connection.execute(_DROP_REORDER_PROPOSALS, {"album_id": params["album_id"]})

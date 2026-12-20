@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
+from datetime import datetime, timezone
 from typing import Any
 import uuid
 
+from music_app.services.musicbrainz_tag_edit_choice import RECORD_CHOICE_SQL, apply_tag_edit_match_choice
 from music_app.services.postgres_connections import leased_connection as _leased_connection
 from music_app.services.postgres_connections import session_connection
 
@@ -142,11 +144,12 @@ class PostgresTagEditIntentRepository:
         status: str,
         last_error: str | None = None,
         unsaved_paths: Collection[str] = (),
-    ) -> None:
+    ) -> bool:
+        """True when the completed save holds a MusicBrainz answer to apply."""
         normalized_status = str(status or "").strip().casefold()
         if normalized_status not in _TERMINAL_STATUSES:
             raise ValueError("Tag edit intent terminal status is invalid.")
-        _require_updated_intent(
+        return _require_updated_intent(
             connection.execute(
                 _mark_terminal_sql(),
                 {
@@ -220,13 +223,16 @@ class PostgresTagEditIntentRepository:
                         ),
                     },
                 )
-        self.mark_terminal_in_transaction(
+        # After the terminal mark, which refuses an intent already finished: the answer applies once, and a
+        # save without one reads nothing more.
+        if self.mark_terminal_in_transaction(
             connection,
             intent_id,
             status=status,
             last_error=last_error,
             unsaved_paths=unsaved_paths,
-        )
+        ):
+            apply_tag_edit_match_choice(connection, intent_id, datetime.now(timezone.utc))
         return outcome
 
     def complete(
@@ -345,7 +351,10 @@ class _TagEditIntentLease:
         self._locked = wait or bool(_row_mapping(row).get("locked"))
         return self._locked
 
-    def prepare_intent(self, *, library_root_identity: str, changes: list[dict[str, object]]) -> str:
+    def prepare_intent(self, *, library_root_identity: str, changes: list[dict[str, object]],
+                       match_choice: tuple[str, int | None] | None = None) -> str:
+        """``match_choice``: the save's answer to "This edit no longer matches MusicBrainz" and who gave it,
+        stored with the intent so completing it, recovery included, applies the same answer."""
         normalized_changes = _validate_changes(changes)
         identity = str(library_root_identity or "").strip()
         if not identity:
@@ -358,6 +367,9 @@ class _TagEditIntentLease:
                     "library_root_identity": identity,
                     "changes": _jsonb(normalized_changes),
                 }))
+                if inserted is not None and match_choice is not None:
+                    self._connection.execute(RECORD_CHOICE_SQL, {
+                        "intent_id": self._intent_id, "choice": match_choice[0], "account_id": match_choice[1]})
             if inserted is None:
                 # The same save arrived twice: the first one owns it, so this one writes nothing.
                 raise DuplicateTagEditRequest(self._intent_id)
@@ -462,9 +474,12 @@ def _intent_from_row(row: object) -> dict[str, object]:
     return payload
 
 
-def _require_updated_intent(cursor: object, intent_id: object) -> None:
-    if _first_row(cursor) is None:
+def _require_updated_intent(cursor: object, intent_id: object) -> bool:
+    """The updated row's ``has_match_choice`` (false where a statement does not return it)."""
+    row = _first_row(cursor)
+    if row is None:
         raise RuntimeError(f"Tag edit intent {intent_id!s} was not updated.")
+    return bool(_row_mapping(row).get("has_match_choice"))
 
 
 def _prepare_intent_sql() -> str:
@@ -535,7 +550,11 @@ def _mark_terminal_sql() -> str:
           on conflict (track_file_id) do update
             set text_corrections = excluded.text_corrections, written_at = now()
         )
-        select id::text as id from terminal
+        -- Whether the save holds an answer to "This edit no longer matches MusicBrainz" (rows 7–8).
+        select terminal.id::text as id, exists (
+          select 1 from ops.tag_edit_match_choices choice
+          where choice.intent_id = terminal.id and terminal.status = 'completed') as has_match_choice
+        from terminal
     """
 
 

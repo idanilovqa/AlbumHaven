@@ -223,9 +223,10 @@ const pendingTagEdits = (() => {
         ? PENDING_TAG_EDIT_FIRST_DELAY_MS
         : Math.min(delayMs * 2, PENDING_TAG_EDIT_MAX_DELAY_MS);
       publish();
-      // What the library holds now replaces the kept edit once the server has decided.
+      // What the library holds now replaces the kept edit once the server has decided, in place: the shown
+      // gallery stays on screen at its position while the refresh loads (FTC-TAGS-043).
       if (settledAny && typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
-        void refreshCurrentViewAfterBackgroundCompletion();
+        void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
       }
       schedule(delayMs);
     }
@@ -339,8 +340,10 @@ const pendingTagEdits = (() => {
       entries = entries.filter((item) => item.id !== id);
       removedIds.add(id);
       publish();
-      // A discarded edit may still have landed; show what the library holds.
-      if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') void refreshCurrentViewAfterBackgroundCompletion();
+      // A discarded edit may still have landed; show what the library holds, in place.
+      if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
+        void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
+      }
     },
     // Saves the server has not taken (waiting, being sent again, or refused) with their album and edits: the
     // Edits Queue lists them as data corrections not yet written. A finishing save the server already holds.

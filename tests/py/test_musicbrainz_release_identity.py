@@ -153,8 +153,8 @@ RELEASE = {"media": [{"position": 1, "tracks": [
     {"position": 1, "title": "Opening", "artist_credit": [
         {"name": "天門", "artist_mbid": TENMON, "artist_name": "天門", "join_phrase": ""}]},
     {"position": 2, "title": "Closing", "artist_credit": [
-        {"name": "Alan Menken", "artist_mbid": ARTIST, "artist_name": "Alan Menken", "join_phrase": " & "},
-        {"name": "Howard Ashman", "artist_mbid": TENMON, "artist_name": "Howard Ashman", "join_phrase": ""}]},
+        {"name": "Alden Marsh", "artist_mbid": ARTIST, "artist_name": "Alden Marsh", "join_phrase": " & "},
+        {"name": "Howard Ashby", "artist_mbid": TENMON, "artist_name": "Howard Ashby", "join_phrase": ""}]},
 ]}]}
 
 
@@ -162,7 +162,7 @@ def test_an_unreadable_track_artist_shows_the_matched_release_credit():
     shown = display_track_artists([{"title": "Opening", "artist": "??", "disc_number": 1, "track_number": 1},
                                    {"title": "Closing", "artist": "", "disc_number": 1, "track_number": 2}], RELEASE)
     assert [(item["track_number"], item["artist"]) for item in shown] == [
-        (1, "天門"), (2, "Alan Menken & Howard Ashman")]
+        (1, "天門"), (2, "Alden Marsh & Howard Ashby")]
 
 
 def test_a_readable_track_artist_or_another_title_is_never_replaced():
@@ -184,7 +184,7 @@ def _album(title: str, tracks=TRACKS, album_id: int = 1) -> dict[str, object]:
                        for number, (name, seconds) in enumerate(tracks, start=1)]}
 
 
-def _client(*, remote_tracks=TRACKS, group_genres=(("power metal", 2),), titles=("Angels Cry",)):
+def _client(*, remote_tracks=TRACKS, group_genres=(("power metal", 2),), titles=("Ashen Wings",)):
     def get_json(url, _agent, **_kwargs):
         parsed = urlparse(url)
         query = parse_qs(parsed.query)
@@ -198,50 +198,54 @@ def _client(*, remote_tracks=TRACKS, group_genres=(("power metal", 2),), titles=
                     "genres": [{"name": name, "count": count} for name, count in group_genres]}, OK
         if parsed.path.endswith("/release") and "release-group" in query:
             return {"releases": [{"id": RELEASE_ID, "date": "2000", "status": "Official",
-                                  "media": [{"track-count": len(remote_tracks)}]}]}, OK
+                                  "media": [{"track-count": len(remote_tracks), "tracks": [
+                                      {"title": name, "length": seconds * 1000}
+                                      for name, seconds in remote_tracks]}]}]}, OK
         if "/release/" in parsed.path:
             return {"id": RELEASE_ID, "title": titles[0], "date": "2000", "barcode": "731452340221",
                     "release-group": {"id": group_id(ARTIST, titles[0])},
-                    "artist-credit": [{"name": "Angra", "joinphrase": "", "artist": {"id": ARTIST, "name": "Angra"}}],
+                    "artist-credit": [{"name": "Varrow", "joinphrase": "", "artist": {"id": ARTIST, "name": "Varrow"}}],
                     "media": [{"position": 1, "track-count": len(remote_tracks), "tracks": [
                         {"position": number, "title": name, "length": seconds * 1000,
-                         "artist-credit": [{"name": "Angra", "joinphrase": "", "artist": {"id": ARTIST, "name": "Angra"}}]}
+                         "artist-credit": [{"name": "Varrow", "joinphrase": "", "artist": {"id": ARTIST, "name": "Varrow"}}]}
                         for number, (name, seconds) in enumerate(remote_tracks, start=1)]}]}, OK
         if parsed.path.endswith("/recording/"):
             return {"count": 0, "recordings": []}, OK
+        if parsed.path.endswith("/release-group/"):
+            return {"release-groups": []}, OK
         raise AssertionError(f"unexpected request {url}")
 
     return MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)
 
 
 def _resolve(album, **client_options):
-    return resolve_album_releases({"artist_mbid": ARTIST, "canonical_name": "Angra", "local_name": "Angra",
+    return resolve_album_releases({"artist_mbid": ARTIST, "canonical_name": "Varrow", "local_name": "Varrow",
                                    "albums": [album]}, client=_client(**client_options))
 
 
 def test_title_tracks_and_count_make_a_certain_release_with_its_group_data():
-    outcome = _resolve(_album("Angels Cry"))
+    outcome = _resolve(_album("Ashen Wings"))
     [album] = outcome["albums"]
     assert album["state"] == "release" and album["release_mbid"] == RELEASE_ID
-    assert album["release_group_mbid"] == group_id(ARTIST, "Angels Cry")
+    assert album["release_group_mbid"] == group_id(ARTIST, "Ashen Wings")
     group = outcome["release_groups"][album["release_group_mbid"]]
     assert (group["primary_type"], group["secondary_types"], group["genres"][0]["name"]) == (
         "Album", ["Live"], "power metal")
     assert outcome["releases"][RELEASE_ID]["barcode"] == "731452340221"
-    assert album["track_artists"] == [{"disc_number": 1, "track_number": 1, "artist": "Angra",
+    assert album["track_artists"] == [{"disc_number": 1, "track_number": 1, "artist": "Varrow",
                                        "artist_mbids": [ARTIST]}]
     assert album["main_disc"] == {"main_disc_count": 1, "source": "single_disc"}
 
 
 def test_a_same_titled_release_with_other_tracks_stays_unresolved():
-    outcome = _resolve(_album("Angels Cry"), remote_tracks=[("Else", 100), ("Other", 400), ("Third", 90)])
+    outcome = _resolve(_album("Ashen Wings"), remote_tracks=[("Else", 100), ("Other", 400), ("Third", 90)])
     [album] = outcome["albums"]
     assert (album["state"], album["diagnostic"], album["release_group_mbid"]) == ("unresolved", "tracks_differ", None)
     assert outcome["release_groups"] == {} and outcome["releases"] == {}
 
 
 def test_an_album_no_release_is_titled_like_stays_unresolved_with_its_reason():
-    outcome = _resolve(_album("Holy Land"))
+    outcome = _resolve(_album("Sacred Shore"))
     assert [(album["state"], album["diagnostic"]) for album in outcome["albums"]] == [("unresolved", "no_title_match")]
 
 
@@ -249,7 +253,7 @@ def test_a_spent_budget_is_retried_never_stored_as_absent(monkeypatch):
     from music_app.services import musicbrainz_release_identity as module
     monkeypatch.setattr(module, "_BASE_REQUESTS", 0)
     monkeypatch.setattr(module, "_REQUESTS_PER_ALBUM", 0)
-    outcome = _resolve(_album("Angels Cry"))
+    outcome = _resolve(_album("Ashen Wings"))
     assert [album["diagnostic"] for album in outcome["albums"]] == ["budget_exhausted"]
 
 
@@ -258,14 +262,14 @@ def test_an_album_the_artist_matcher_left_without_tracks_still_gets_them_compare
     # needs them, so the release pass fetches them itself.
     from music_app.services import musicbrainz_release_identity as module
     monkeypatch.setattr(module, "_compare_tracks", lambda *args, **kwargs: None)
-    [album] = _resolve(_album("Angels Cry"))["albums"]
+    [album] = _resolve(_album("Ashen Wings"))["albums"]
     assert (album["state"], album["release_mbid"]) == ("release", RELEASE_ID)
 
 
 def test_without_a_tracklist_to_compare_an_album_is_only_a_release_group():
     # MusicBrainz lists the release but not its tracks: the title and year agree, nothing
     # proves which release it is.
-    [album] = _resolve(_album("Angels Cry"), remote_tracks=[])["albums"]
+    [album] = _resolve(_album("Ashen Wings"), remote_tracks=[])["albums"]
     assert (album["state"], album["release_mbid"], album["diagnostic"]) == ("release_group", None, None)
 
 
@@ -385,7 +389,7 @@ def test_a_partial_title_the_per_artist_tracklist_cap_skipped_is_compared_before
     # contains its title has no level until its tracks are compared, and is still compared.
     from music_app.services import musicbrainz_enrichment
     monkeypatch.setattr(musicbrainz_enrichment, "_MAX_TRACKLISTS_PER_CANDIDATE", 0)
-    [album] = _resolve(_album("The Lantern Keeper"), titles=("Angra's New Production of the Lantern Keeper",))["albums"]
+    [album] = _resolve(_album("The Lantern Keeper"), titles=("Varrow's New Production of the Lantern Keeper",))["albums"]
     assert (album["state"], album["release_mbid"], album["diagnostic"]) == ("release", RELEASE_ID, None)
     assert {"track_list", "durations"} <= set(album["signals"])
 
@@ -404,7 +408,7 @@ def test_matching_tracks_are_never_given_up_for_a_near_title_alone():
     first_disc = _evidence("fuzzy", "set", {"track_count", "year"}, disc=1)
     assert (whole_set["level"], first_disc["level"]) == ("strong", "strong")
     assert _better_than(first_disc, whole_set) is False
-    # An exact title still wins (the owner's "Contain Us 10"" rule), and so does a disc whose
+    # An exact title still wins (the exact-title rule), and so does a disc whose
     # own tracks match as well.
     assert _better_than(_evidence("exact", "set", {"track_count", "year"}, disc=7), whole_set) is True
     assert _better_than(_evidence("fuzzy", "set", {"track_list", "durations", "track_count"}, disc=1), whole_set) is True
@@ -418,10 +422,32 @@ def test_a_release_title_match_keeps_the_groups_it_replaces_next_in_line():
         ({"id": "first part", "title": "first part"}, "partial"), ({"id": "second part", "title": "second part"}, "partial")])
     candidate = {"albums": [best], "release_browse": [
         {"id": "r-live", "title": "Lantern Keeper Live", "release_group_id": "live", "date": "2000", "discs": []}]}
-    _match_release_titles(candidate, [_album("Lantern Keeper Live (Recorded at Home)")], ("Angra",), mirror=None)
+    _match_release_titles(candidate, [_album("Lantern Keeper Live (Recorded at Home)")], ("Varrow",), mirror=None)
     [evidence] = candidate["albums"]
     assert evidence["group"]["id"] == "live"
     assert [group["id"] for group, _title in evidence["alternatives"]] == ["single", "first part", "second part"]
+
+
+def test_a_group_found_by_a_reissues_title_keeps_the_groups_own_year():
+    """A self-titled debut whose group is named after its hit single is found by its releases' own
+    title, first by a reissue of another decade: the group, and every group in line after it, is
+    dated by its own first release, so the album's year still agrees with it."""
+    from music_app.services.musicbrainz_enrichment import _match_release_titles
+
+    best = _evidence("partial", "best-of", {"durations"})
+    reissue = {"id": "r-1986", "title": "Harbour Lights", "date": "1986", "release_group_id": "debut",
+               "release_group_first_release_date": "1967-09-01", "discs": []}
+    original = {**reissue, "id": "r-1967", "date": "1967"}
+    elsewhere = {"id": "r-live", "title": "Harbour Lights", "date": "1990", "release_group_id": "live",
+                 "release_group_first_release_date": "1985", "discs": []}
+    candidate = {"albums": [best], "release_browse": [reissue, original, elsewhere]}
+    album = {**_album("Harbour Lights"), "year": 1967}
+    _match_release_titles(candidate, [album], ("Varrow",), mirror=None)
+    [evidence] = candidate["albums"]
+    groups = [evidence["group"], *(group for group, _title in evidence["alternatives"])]
+    assert {group["id"]: group["first_release_date"] for group in groups} == {
+        "debut": "1967-09-01", "live": "1985", "best-of": "2000"}
+    assert "year" in evidence["signals"]
 
 
 def test_a_partial_or_near_title_decides_an_album_only_with_strong_evidence():
@@ -474,8 +500,8 @@ def test_a_copy_album_decides_no_release_and_asks_nothing():
     asked = []
     client = MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test",
                                get_json=lambda url, _agent, **_kwargs: (asked.append(url), (None, {}))[1])
-    copy = {**_album("Angels Cry"), "duplicate_of": {"album_id": 9, "album_key": "various::angels cry"}}
-    outcome = resolve_album_releases({"artist_mbid": ARTIST, "canonical_name": "Angra", "local_name": "Angra",
+    copy = {**_album("Ashen Wings"), "duplicate_of": {"album_id": 9, "album_key": "various::ashen wings"}}
+    outcome = resolve_album_releases({"artist_mbid": ARTIST, "canonical_name": "Varrow", "local_name": "Varrow",
                                       "albums": [copy]}, client=client)
     assert outcome["classification"] == "complete"
     assert [(album["state"], album["diagnostic"]) for album in outcome["albums"]] == [("unresolved", "duplicate")]
@@ -483,9 +509,9 @@ def test_a_copy_album_decides_no_release_and_asks_nothing():
 
 
 def test_a_copy_beside_other_albums_is_set_aside_and_they_are_decided():
-    copy = {**_album("Holy Land", album_id=2), "duplicate_of": {"album_id": 9, "album_key": "various::holy land"}}
-    outcome = resolve_album_releases({"artist_mbid": ARTIST, "canonical_name": "Angra", "local_name": "Angra",
-                                      "albums": [_album("Angels Cry"), copy]}, client=_client())
+    copy = {**_album("Sacred Shore", album_id=2), "duplicate_of": {"album_id": 9, "album_key": "various::sacred shore"}}
+    outcome = resolve_album_releases({"artist_mbid": ARTIST, "canonical_name": "Varrow", "local_name": "Varrow",
+                                      "albums": [_album("Ashen Wings"), copy]}, client=_client())
     assert sorted((album["local_album_id"], album["state"], album["diagnostic"]) for album in outcome["albums"]) == [
         (1, "release", None), (2, "unresolved", "duplicate")]
 

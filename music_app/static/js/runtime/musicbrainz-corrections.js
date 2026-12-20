@@ -615,7 +615,7 @@ function renderEditsQueueKind(kind) {
   }
   const group = editsQueueGroup(kind);
   const slot = key === 'flat' || !group || !editsQueueVirtualList() ? null
-    : detail?.querySelector?.(`[data-edits-queue-kind-body="${CSS.escape(kind)}"]`);
+    : detail?.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(kind)}"]`);
   if (!slot) {
     renderUtilityEditsQueue();
     return;
@@ -1161,6 +1161,13 @@ async function removeEditsQueueLookup(id) {
 }
 
 // Open: an album in album details; an artist at its Problematic Files entry.
+// Edit Tags' footer note: Edits Queue opened on Data Correction.
+function openEditsQueueDataCorrection() {
+  editsQueue.tab = 'data-correction';
+  setUtilityActiveTab('edits-queue');
+  openUtilityModal({ resetSearch: true, resetSelection: false, forceLoad: true });
+}
+
 function openEditsQueueLookup(id) {
   const item = (editsQueue.lookups || []).find((entry) => String(entry.request_id) === String(id));
   if (!item) return;

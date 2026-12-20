@@ -72,7 +72,7 @@ object SessionMapping {
             SessionItem(
                 uid = "${snapshot.queueRevision}:$position",
                 title = item.title,
-                artist = mediaCardArtistLine(item.artist, item.album, item.year),
+                artist = mediaCardArtistLine(item.displayArtist.ifEmpty { item.artist }, item.album, item.year),
                 album = item.album,
                 artworkUri = item.artworkUrl?.let { origin + it },
                 durationMs = item.durationMs,
@@ -131,7 +131,7 @@ object SessionMapping {
                 SessionItem(
                     uid = "restored:$position",
                     title = item.title,
-                    artist = mediaCardArtistLine(item.artist, item.album, item.year),
+                    artist = mediaCardArtistLine(item.displayArtist.ifEmpty { item.artist }, item.album, item.year),
                     album = item.album,
                     artworkUri = item.artworkUrl?.let { queue.origin + it },
                     durationMs = item.durationMs,

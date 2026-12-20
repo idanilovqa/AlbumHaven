@@ -44,6 +44,29 @@ export class UtilityEditsQueueActions {
     return { kinds: kinds.length, mounted: total };
   }
 
+  // The text of each listed row of a kind, once its first row is filled in.
+  async readKindRows(kind, options = {}) {
+    await this.waitForUsable(kind, options);
+    // Each row's visible text, whitespace collapsed.
+    return (await this.utilityEditsQueueTab.kindRows(kind).allInnerTexts()).map((text) => text.replace(/\s+/g, ' ').trim());
+  }
+
+  // The one row of `kind` naming `album` shows its own state: an applied change says Applied and offers only Undo;
+  // a change waiting for approval offers Approve, not yet pressed, beside Undo, and says nothing is applied.
+  async expectRowState(kind, album, state) {
+    const tab = this.utilityEditsQueueTab;
+    const row = tab.kindRows(kind).filter({ hasText: album });
+    await expect(row).toHaveCount(1);
+    if (state === 'applied') {
+      await expect(tab.rowStateBadge(row), 'applied automatically').toHaveText('Applied');
+      await expect(row.getByRole('button'), 'its one decision is Undo').toHaveText(['Undo']);
+      return;
+    }
+    await expect(tab.rowStateBadge(row), 'nothing applied yet').toHaveCount(0);
+    await expect(row.getByRole('button'), 'waits for approval').toHaveText(['Approve', 'Undo']);
+    await expect(row.getByRole('button', { name: 'Approve' })).toHaveAttribute('aria-pressed', 'false');
+  }
+
   // An Edit Tags save the server never took: listed in its field's kind (`kind`) like any applied change, marked as
   // a Manual edit, with Applied and Undo, and Write to files is usable and counts it. Returns its rows' text.
   async expectUnsavedSaveListed({ kind, artist, album, field, to, timeout = 30000 }) {

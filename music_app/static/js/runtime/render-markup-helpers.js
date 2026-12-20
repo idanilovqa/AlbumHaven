@@ -42,17 +42,6 @@ function resolveSidebarSelectedArtist(view = {}, options = {}) {
   return '';
 }
 
-function resolveSidebarSurface(view = {}) {
-  if (typeof resolveViewSurface === 'function') {
-    return resolveViewSurface(view);
-  }
-  const normalizedSurface = String(view?.surface?.active ?? '').trim().toLowerCase();
-  if (normalizedSurface === 'home' || normalizedSurface === 'albums' || normalizedSurface === 'playlists') {
-    return normalizedSurface;
-  }
-  return 'home';
-}
-
 function resolveSidebarArtistCount(view = {}, sidebarArtists = []) {
   const explicitArtistCount = Number(view?.artist_count);
   if (Number.isFinite(explicitArtistCount) && explicitArtistCount >= 0) {
@@ -126,17 +115,32 @@ function resolveSidebarVirtualWindow(sidebarArtists = [], options = {}) {
 // Romanized artist names (J3): the Latin form MusicBrainz gives an
 // original-script name, shown in parentheses beside it. Display only.
 let romanizedArtistNames = new Map();
+let romanizedArtistLanguages = new Map();
 // Bumped whenever either label map is replaced, so a drawn tree knows to redraw.
 let artistDisplayLabelsVersion = 0;
 
-function setRomanizedArtistNames(names = {}) {
+// Settings "Exclude languages" (D2 row 21): applyTheme lists the excluded languages on the root.
+function excludedLatinLanguages() {
+  return String(document?.documentElement?.getAttribute?.('data-excluded-latin-languages') || '');
+}
+
+// Whether a Latin form from this language shows; a form with no language always does.
+function latinFormShown(language) {
+  const code = String(language || '').trim();
+  return !code || !excludedLatinLanguages().split(' ').includes(code);
+}
+
+function setRomanizedArtistNames(names = {}, languages = {}) {
   romanizedArtistNames = new Map(Object.entries(names || {}).map(([name, latin]) => [String(name).trim(), String(latin || '').trim()]));
+  romanizedArtistLanguages = new Map(Object.entries(languages || {}).map(([name, language]) => [String(name).trim(), String(language || '')]));
   artistDisplayLabelsVersion += 1;
 }
 
-// "Yoake" for "夜明け" (hover text); empty for every other name.
+// "Yoake" for "夜明け" (hover text); empty for every other name and for an excluded language.
 function romanizedArtistName(name) {
-  return romanizedArtistNames.get(String(name || '').trim()) || '';
+  const key = String(name || '').trim();
+  const latin = romanizedArtistNames.get(key) || '';
+  return latin && latinFormShown(romanizedArtistLanguages.get(key)) ? latin : '';
 }
 
 // "(Yoake)" for "夜明け" (visible text); empty for every other name.
@@ -166,7 +170,6 @@ function artistDisplayParts(artist) {
 }
 
 function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
-  const activeSurface = resolveSidebarSurface(view);
   const showAllArtistsLink = Object.prototype.hasOwnProperty.call(options, 'showAllArtistsOverride')
     && options.showAllArtistsOverride !== null
     ? Boolean(options.showAllArtistsOverride)
@@ -175,7 +178,7 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
   const artistCount = resolveSidebarArtistCount(view, sidebarArtists);
   const allArtistsActive = Object.prototype.hasOwnProperty.call(options, 'allArtistsActiveOverride')
     ? Boolean(options.allArtistsActiveOverride)
-    : Boolean(activeSurface === 'albums' && (view.all_artists_active || (!view.query && !selectedArtist)));
+    : !selectedArtist && isAllArtistsViewShown(view);
   const renderItem = window.NavigationTree.renderItem;
   const virtualWindow = options.virtualWindow?.virtualized
     ? options.virtualWindow
@@ -291,7 +294,7 @@ function buildSidebarStructureSignature(sidebarArtists = [], options = {}) {
   // An empty search answer shows "No match found", so whether a search is on is part of an empty tree's shape.
   const emptySearch = !sidebarArtists.length && String(options.view?.query || '').trim() ? '1' : '0';
   // The dimmed text (romanized names, split qualifiers) arrives apart from the list.
-  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${artistDisplayLabelsVersion}:${virtualWindow}:${emptySearch}`;
+  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${artistDisplayLabelsVersion}:${excludedLatinLanguages()}:${virtualWindow}:${emptySearch}`;
 }
 
 function applySidebarSelectionMarkup(container, options = {}) {

@@ -219,10 +219,19 @@
 .gallery-card-info .album-subtitle { white-space: nowrap; text-overflow: ellipsis; }
 /* The romanized name beside an original-script artist name, dimmed (approved J3). */
 .gallery-artist-romanized { color: var(--muted); }
-/* A card's romanized artist name: desktop shows only its hover text; phones show this line (J3). */
-.gallery-card-info .gallery-card__romanized { display: none; }
-/* An album title's Latin form: phone album rows only (b3-1d3, mobile-layout.css). */
+/* An album title's Latin form: its own line on phone album rows only (b3-1d3, mobile-layout.css); desktop cards carry
+   it in the title, lighter than the title (.gallery-card__title-latin-inline, D2 U1). */
 .gallery-card-info .gallery-card__title-latin { display: none; }
+.gallery-card__title-latin-inline { font-weight: 500; }
+/* Settings "Exclude languages" (D2 row 21) hides a shown Latin form at once; the next render drops it. */
+:root[data-excluded-latin-languages~="jpn"] .gallery-card-info :is(.gallery-card__title-latin, .gallery-card__title-latin-inline)[data-latin-language="jpn"],
+:root[data-excluded-latin-languages~="zho"] .gallery-card-info :is(.gallery-card__title-latin, .gallery-card__title-latin-inline)[data-latin-language="zho"],
+:root[data-excluded-latin-languages~="kor"] .gallery-card-info :is(.gallery-card__title-latin, .gallery-card__title-latin-inline)[data-latin-language="kor"],
+:root[data-excluded-latin-languages~="ell"] .gallery-card-info :is(.gallery-card__title-latin, .gallery-card__title-latin-inline)[data-latin-language="ell"],
+:root[data-excluded-latin-languages~="ara"] .gallery-card-info :is(.gallery-card__title-latin, .gallery-card__title-latin-inline)[data-latin-language="ara"],
+:root[data-excluded-latin-languages~="heb"] .gallery-card-info :is(.gallery-card__title-latin, .gallery-card__title-latin-inline)[data-latin-language="heb"],
+:root[data-excluded-latin-languages~="tha"] .gallery-card-info :is(.gallery-card__title-latin, .gallery-card__title-latin-inline)[data-latin-language="tha"],
+:root[data-excluded-latin-languages~="other"] .gallery-card-info :is(.gallery-card__title-latin, .gallery-card__title-latin-inline)[data-latin-language="other"] { display: none; }
 .album-card .album-subtitle.gallery-card__metadata { display: flex; align-items: baseline; gap: 4px; }
 .gallery-card__artist { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .gallery-card__year { flex: 0 0 auto; }
@@ -408,7 +417,6 @@ body[data-gallery-view-unreachable] #app-copy-offline-notice { display: none; }
   max-width: calc(100% - 18px);
   pointer-events: none;
 }
-.gallery-card__source-actions--details { display: none; }
 .gallery-card__status-group { display: contents; }
 .album-card .gallery-source-action { flex: none; pointer-events: none; }
 .album-card .gallery-source-action--duplicate { position: absolute; right: 9px; bottom: 9px; }

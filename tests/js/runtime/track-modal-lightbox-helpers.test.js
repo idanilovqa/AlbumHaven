@@ -824,7 +824,9 @@ test('inventory refresh keeps an album this session renamed open until its save 
   assert.deepEqual(context.showToastCalls, []);
 });
 
-test('inventory refresh closes Album Details when the open album is gone', async () => {
+// An open album regrouped elsewhere: its lineage decides. Split into several albums, it asks which one to open;
+// one album it became opens at once; with none, Album Details closes back to the gallery's cards.
+function loadRegroupedOpenAlbum(lineageAnswer) {
   const open = {
     album_id: 17,
     key: 'artist::old',
@@ -833,21 +835,80 @@ test('inventory refresh closes Album Details when the open album is gone', async
     preview_only: false,
     tracks: [{ path: 'one' }],
   };
+  const urls = [];
   const { context } = loadHelper({
     initialAlbums: [open],
-    onFetchAlbumDetails: async () => ({
-      ok: false,
-      status: 404,
-      json: async () => ({ ok: false, error: 'Album not found' }),
-    }),
+    onFetchAlbumDetails: async ({ url }) => {
+      urls.push(url);
+      if (!url.includes('resolve_lineage=1')) {
+        return { ok: false, status: 404, json: async () => ({ ok: false, error: 'Album not found' }) };
+      }
+      return lineageAnswer;
+    },
   });
   context.state.modalReleases = [open];
   context.state.modalReleaseIndex = 0;
   context.getTrackModalElements().overlay.hidden = false;
+  const opened = [];
+  context.openTrackModal = (album) => { opened.push(album); };
+  const chooser = [];
+  return { context, urls, opened, chooser };
+}
 
-  assert.equal(await context.refreshOpenTrackModalAfterInventoryMutation(), true);
-  assert.equal(context.getTrackModalElements().overlay.hidden, true);
-  assert.deepEqual(context.showToastCalls.map(({ message }) => message), [
+test('an open album regrouped into several albums asks which one to open, and opens the chosen one', async () => {
+  const releases = [
+    { album_id: 31, album_key: 'artist::part one', name: 'Part One', year: '2001', track_count: 1 },
+    { album_id: 32, album_key: 'artist::part two', name: 'Part Two', year: '2001', track_count: 1 },
+  ];
+  const run = loadRegroupedOpenAlbum({ ok: false, status: 409, json: async () => ({
+    ok: false, resolution_kind: 'album_split', current_releases: releases }) });
+  run.context.chooseCurrentAlbumRelease = async (choices, options) => {
+    run.chooser.push({ choices, options, overlayHidden: run.context.getTrackModalElements().overlay.hidden });
+    return choices[1];
+  };
+
+  assert.equal(await run.context.refreshOpenTrackModalAfterInventoryMutation(), true);
+
+  assert.match(run.urls.at(-1), /album_id=17&resolve_lineage=1/);
+  assert.equal(run.chooser.length, 1);
+  assert.equal(run.chooser[0].options.title, 'Album regrouped');
+  assert.equal(run.chooser[0].options.message,
+    'This album was regrouped and is now split into 2 albums. Choose the one you want to open.');
+  assert.equal(run.chooser[0].overlayHidden, true, 'the stale album closes before the choice');
+  assert.deepEqual(run.opened.map((album) => [album.key, album.preview_only]), [['artist::part two', true]]);
+  assert.deepEqual(run.context.showToastCalls, []);
+});
+
+test('closing the regroup chooser leaves Album Details closed on the refreshed gallery', async () => {
+  const releases = [{ album_id: 31, album_key: 'a::1', name: 'One' }, { album_id: 32, album_key: 'a::2', name: 'Two' }];
+  const run = loadRegroupedOpenAlbum({ ok: false, status: 409, json: async () => ({
+    ok: false, resolution_kind: 'album_split', current_releases: releases }) });
+  run.context.chooseCurrentAlbumRelease = async () => null;
+
+  assert.equal(await run.context.refreshOpenTrackModalAfterInventoryMutation(), true);
+  assert.equal(run.context.getTrackModalElements().overlay.hidden, true);
+  assert.deepEqual(run.opened, []);
+  assert.deepEqual(run.context.showToastCalls, []);
+});
+
+test('an open album that became one other album opens that album without asking', async () => {
+  const successor = { album_id: 40, key: 'artist::merged', name: 'Merged', tracks: [{ path: 'one' }, { path: 'two' }] };
+  const run = loadRegroupedOpenAlbum({ ok: true, status: 200, json: async () => ({ ok: true, album: successor }) });
+  run.context.chooseCurrentAlbumRelease = async () => { throw new Error('a single successor never asks'); };
+
+  assert.equal(await run.context.refreshOpenTrackModalAfterInventoryMutation(), true);
+  assert.deepEqual(run.opened.map((album) => album.key), ['artist::merged']);
+  assert.deepEqual(run.context.showToastCalls, []);
+});
+
+test('inventory refresh closes Album Details when the open album is gone with no album it became', async () => {
+  const run = loadRegroupedOpenAlbum({ ok: false, status: 404, json: async () => ({ ok: false, error: 'Album not found' }) });
+  run.context.chooseCurrentAlbumRelease = async () => { throw new Error('nothing to choose'); };
+
+  assert.equal(await run.context.refreshOpenTrackModalAfterInventoryMutation(), true);
+  assert.equal(run.context.getTrackModalElements().overlay.hidden, true);
+  assert.deepEqual(run.opened, []);
+  assert.deepEqual(run.context.showToastCalls.map(({ message }) => message), [
     'This album changed—choose it again in the gallery.',
   ]);
 });
@@ -3790,7 +3851,7 @@ async function run() {
     await flushMicrotasks();
 
     // An indexed selected-artist album still opens at once, without a loading shell; its
-    // details then load in the background (acceptance 2026-11-16) and, when that fails, the
+    // details then load in the background and, when that fails, the
     // gallery album stays as shown with no error.
     assert.equal(opened, true);
     assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha']);
@@ -3907,7 +3968,7 @@ for (const interruption of ['cancel', 'pinch', 'zoom', 'close', 'remaining-touch
   });
 }
 
-// Acceptance 2026-11-16: a gallery album carries its tracks but not the details the server
+// Regression: a gallery album carries its tracks but not the details the server
 // adds (MusicBrainz type, Series / Featured In, a.k.a. titles), so details opened from an
 // artist's gallery showed "ALBUM" and no series while search results showed both.
 test('a gallery album with its tracks opens at once, then takes the server details', async () => {

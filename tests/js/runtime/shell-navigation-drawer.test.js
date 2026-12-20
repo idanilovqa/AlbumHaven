@@ -712,6 +712,24 @@ test('drawer hamburger selects the mode of the tree already displayed', () => {
   assert.deepEqual(modes, ['artists', 'custom-collections']);
 });
 
+test('on a phone, a tree entry that opens a view closes the drawer; a folding group heading keeps it open', () => {
+  const linkSelector = '#sidebar-list a[data-navigation-tree-item]:not([aria-disabled="true"])';
+  for (const [entry, closes] of [['an artist, All artists, a series or a collection link', true], ['a group heading', false]]) {
+    const { context, drawerRail } = loadHelper({ isMobile: true });
+    context.state.ui.artistsDrawerOpen = true;
+    drawerRail.contains = () => true;
+    let prevented = false;
+    const handled = context.handleArtistsDrawerClick({
+      target: { closest: selector => (closes && selector === linkSelector ? {} : null) },
+      preventDefault() { prevented = true; },
+    });
+    // The entry's own handler still opens its view.
+    assert.equal(handled, false, entry);
+    assert.equal(prevented, false, entry);
+    assert.equal(context.state.ui.artistsDrawerOpen, !closes, entry);
+  }
+});
+
 // Owner 2026-11-18: the side bar follows the main panel, from one owner (syncLibraryNavigationToMainPanel).
 function openLibraryPage(context, { libraryWide = true, collectionName = '' } = {}) {
   let open = true;
@@ -1142,6 +1160,32 @@ for (const pendingArtist of ['', 'Latest Artist']) {
   frames.forEach((callback) => callback());
   assert.equal(documentElement.getAttribute('data-shell-motion'), null);
 }
+
+test('collapsing the side bar shows the tree of the page on screen, not one only browsed', () => {
+  // A tree the user opened without picking an item must not stay highlighted in the collapsed rail.
+  const cases = [
+    { name: 'Series browsed over an artist gallery', browsing: 'series', view: { selected_artist: 'Artist A' }, expected: ['artists'] },
+    { name: 'Custom Collections browsed over the gallery', browsing: 'custom-collections', view: { all_artists_active: true }, expected: ['artists'] },
+    { name: 'a series on screen keeps its tree', browsing: 'series', view: { series: 'series-1', selected_series: 'series-1' }, expected: [] },
+  ];
+  for (const { name, browsing, view, expected } of cases) {
+    const { context } = loadHelper({ isMobile: false });
+    context.scheduleBrowserAnimationFrame = (callback) => callback();
+    const modes = [];
+    context.setLibraryNavigationMode = async (mode) => { modes.push(mode); };
+    context.state.view = { ...context.state.view, ...view };
+    context.state.ui.libraryNavigationMode = browsing;
+    context.state.ui.artistTreeFolded = false;
+    context.syncArtistTreeFoldVisibility();
+
+    assert.equal(context.toggleArtistTreeFold({ instant: true }), true, name);
+    assert.deepEqual(modes, expected, name);
+
+    modes.length = 0;
+    context.toggleArtistTreeFold({ instant: true });
+    assert.deepEqual(modes, [], `${name}: expanding keeps the tree as it is`);
+  }
+});
 
 test('desktop Collapse button shares the "Artists" heading centre line', () => {
   // Owner 2026-11-16: "the back fold button in navigation tree is not aligned with Artists".

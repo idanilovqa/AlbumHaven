@@ -109,6 +109,18 @@
 .small-alert--badge .small-alert__icon { width: 22px; height: 22px; color: inherit; }
 .small-alert--badge .small-alert__icon svg { stroke: currentColor; stroke-width: 2.2; }
 .small-alert--badge .small-alert__text { display: none; }
+/* presentation: 'glyph' (D2 rows 38/39) — the badge without its frame, fill or outline: its glyph alone, smaller, with a
+   dark halo so it reads over any cover. An expanded glyph is drawn as the framed badge. */
+.small-alert.small-alert--glyph:not(.is-expanded) {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.small-alert--glyph:not(.is-expanded) .small-alert__icon { width: 14px; height: 14px; filter: drop-shadow(0 0 1px rgb(0 0 0)) drop-shadow(0 0 3px rgb(0 0 0 / .65)); }
+.small-alert--glyph:not(.is-expanded) .small-alert__icon svg { stroke-width: 2.8; }
 
 /* An edit: the old value, the arrow and the new-value label share one center line. */
 .alert-label-change {

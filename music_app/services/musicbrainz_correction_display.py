@@ -30,6 +30,7 @@ from music_app.services.musicbrainz_correction_kinds import credited_album_artis
 from music_app.services.musicbrainz_corrections_postgres import album_display_rows
 from music_app.services.musicbrainz_enrichment_postgres import _connect, _row_mapping
 from music_app.services.tracklist_sections import local_disc_number, untagged_disc
+from music_app.services.track_transliteration import latin_form_language
 
 _TRACK_FIELDS = {"title": "display_title", "artist": "display_artist"}
 # A track's place in the edition's order (or a renumbered extra), shown at once; its tags change when written.
@@ -135,9 +136,15 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
 
 _PAYLOAD_SQL = """
     select albums.album_key, albums.corrected_title, albums.corrected_album_artist, albums.corrected_release_year,
-           latin.latin as title_latin, releases.artist_credit, decision.original_year, decision.edition_year,
-           """ + credit_artists_sql("releases.artist_credit", "albums.library_id") + """ as credit_artists
+           latin.latin as title_latin, latin.reading_evidence as title_latin_evidence, releases.artist_credit, decision.original_year, decision.edition_year,
+           """ + credit_artists_sql("releases.artist_credit", "albums.library_id") + """ as credit_artists,
+           coalesce(identity.artist_mbid, artist_match.artist_mbid)::text as artist_mbid
     from library.local_albums albums
+    left join library.local_album_artist_identities identity
+      on identity.library_id = albums.library_id and identity.album_key = albums.album_key
+    left join library.local_artist_musicbrainz_matches artist_match
+      on artist_match.library_id = albums.library_id and artist_match.local_artist_id = albums.artist_id
+     and artist_match.state = 'matched'
     left join library.local_album_musicbrainz_releases decision
       on decision.library_id = albums.library_id and decision.album_key = albums.album_key
      and decision.state <> 'unresolved'
@@ -150,7 +157,8 @@ _PAYLOAD_SQL = """
     where albums.album_key = any(%(album_keys)s::text[])
       and (albums.corrected_title is not null or albums.corrected_album_artist is not null
            or albums.corrected_release_year is not null
-           or latin.album_id is not null or releases.mbid is not null or decision.edition_year is not null);
+           or latin.album_id is not null or releases.mbid is not null or decision.edition_year is not null
+           or identity.artist_mbid is not null or artist_match.artist_mbid is not null);
 """
 
 
@@ -158,8 +166,10 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
     """Gallery cards: each album in a view payload gets ``display_title``, ``display_artist`` and
     ``display_year`` from its stored corrected values, only when they differ from what it shows
     (album keys, sorting and the tag fields are unchanged), ``display_edition_year`` beside the
-    original year, and ``title_latin`` when its tag title
-    shows and has a stored Latin form. One indexed read per response; a failure changes nothing."""
+    original year, ``title_latin`` (with ``title_latin_language``) when its tag title
+    shows and has a stored Latin form, and ``album_artist_mbid``, the MusicBrainz artist the album resolves to
+    (its own identity, else its artist's match), by which a gallery header joins only one artist's spellings.
+    One indexed read per response; a failure changes nothing."""
     albums: list[MutableMapping[str, object]] = []
 
     def visit(value: object) -> None:
@@ -186,10 +196,15 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
         row = rows.get(str(album["key"]))
         if not row:
             continue
+        if row.get("artist_mbid"):
+            album["album_artist_mbid"] = row["artist_mbid"]
         if row.get("corrected_title") and row["corrected_title"] != album.get("name"):
             album["display_title"] = row["corrected_title"]
         elif row.get("title_latin"):
             album["title_latin"] = row["title_latin"]
+            # D2 row 21: the language Settings "Exclude languages" hides it by.
+            album["title_latin_language"] = latin_form_language(album.get("name"),
+                                                                evidence=row.get("title_latin_evidence") or "")
         credited = credited_artist_name(row.get("artist_credit"))
         shown = row.get("corrected_album_artist") or credited
         if shown and shown != album.get("album_artist"):

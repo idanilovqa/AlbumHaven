@@ -72,7 +72,7 @@ def _barcode_release():
 
 def test_discogs_durations_and_numbered_names():
     assert (duration_ms("3:20"), duration_ms("1:02:03"), duration_ms("")) == (200_000, 3_723_000, None)
-    assert (artist_name("Amarok (2)"), artist_name("Amarok (Poland)")) == ("Amarok", "Amarok (Poland)")
+    assert (artist_name("Varnok (2)"), artist_name("Varnok (Poland)")) == ("Varnok", "Varnok (Poland)")
 
 
 def test_a_discogs_release_with_the_albums_tracks_is_certain_and_keeps_its_ids():
@@ -185,7 +185,7 @@ def test_a_local_album_can_be_one_disc_of_a_two_disc_discogs_release():
 
 def test_an_edition_with_other_tracks_never_proves_the_album():
     # Yossi Sassi Band "Roots and Roads": Discogs has only a 15-track limited edition and the
-    # local album has 12 tracks, so the owner's certainty bar (title, titles, count) is not met.
+    # local album has 12 tracks, so the certainty bar (title, titles, count) is not met.
     outcome = _replayed("Yossi Sassi Band")
     assert (outcome["classification"], outcome["albums"]) == ("not_found", [])
 

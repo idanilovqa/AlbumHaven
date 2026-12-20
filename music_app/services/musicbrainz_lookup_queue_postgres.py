@@ -1,10 +1,10 @@
-"""PostgreSQL authority for the owner's manual MusicBrainz lookups (Delivery 2, S5).
+"""PostgreSQL authority for the library owner's manual MusicBrainz lookups (Delivery 2, S5).
 
 A lookup names one local artist or one local album. It runs as a job in the shared
 enrichment queue (``ops.metadata_enrichment_jobs``) at manual priority, so it goes before
 the sync backlog: an artist lookup is the artist's own enrichment job, an album lookup
 re-resolves its artist's albums. "Queue" lookups wait together and start as one batch when
-the oldest is an hour old or the owner runs Library -> MusicBrainz sync; a "Search" starts
+the oldest is an hour old or the library owner runs Library -> MusicBrainz sync; a "Search" starts
 at once in a batch of its own. Each batch is one notification card, and every request keeps
 its result: the MBID found, or the Problematic Files label saying why not.
 """
@@ -76,7 +76,7 @@ class MusicBrainzLookupQueuePostgresRepository:
                 "batch_id": int(row["batch_id"]) if row.get("batch_id") else None}
 
     def start_queued(self, *, observed_at: datetime, due_only: bool) -> int | None:
-        """Start every waiting "Queue" lookup as one batch: always (the owner ran MusicBrainz
+        """Start every waiting "Queue" lookup as one batch: always (the library owner ran MusicBrainz
         sync), or only once the oldest has waited an hour. Returns the batch id."""
         observed = _aware_utc(observed_at)
         with self._connect(self._database_url) as connection:

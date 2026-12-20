@@ -9248,6 +9248,26 @@ test('Problematic Files keeps complete filter types while a bounded refresh is p
   assert.doesNotMatch(elements.problemFilterMenu.innerHTML, /Loading more problem types/);
 });
 
+test('Problematic Files keeps a picked filter in its menu after the last row of its type leaves', () => {
+  // A Retry that resolves the last "Provider unavailable" row leaves the type picked with nothing
+  // listing it: the menu still offers it, marked, so the user can clear the filter hiding every row.
+  const { context } = loadProblematicTrackNavigationHelpers();
+  context.state.utility.problematicFilesComplete = false;
+  context.state.utility.completeProblemReasonTypes = ['Missing year'];
+  context.state.utility.problematicFiles = [{ key: 'missing-year', problem_reasons: ['Missing year'] }];
+  context.state.utility.selectedProblemFilters = ['MusicBrainz: Provider unavailable'];
+  const elements = {
+    problemFilterButton: { disabled: true, classList: { toggle() {} }, setAttribute() {} },
+    problemFilterMenu: { hidden: true, innerHTML: '' },
+  };
+
+  context.renderProblemFilterControls(elements);
+
+  assert.equal(elements.problemFilterButton.disabled, false);
+  assert.match(elements.problemFilterMenu.innerHTML, /data-problem-filter-value="MusicBrainz: Provider unavailable"/);
+  assert.match(elements.problemFilterMenu.innerHTML, /data-problem-filter-value="Missing year"/);
+});
+
 test('Problematic Files keeps a cold incomplete problem filter disabled and closed', () => {
   const { context } = loadProblematicTrackNavigationHelpers();
   context.state.utility.problematicFilesComplete = false;

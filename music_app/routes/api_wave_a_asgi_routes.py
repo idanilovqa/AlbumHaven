@@ -79,6 +79,7 @@ from music_app.services.metadata import build_text_repairs_for_entry, normalize_
 from music_app.services.stray_fold_decision import decide_committed_folds, decide_stray_folds_for_save
 from music_app.services.tag_editor_folder import load_tag_editor_folder_files
 from music_app.services.move_executor import AlbumMoveError, execute_album_move
+from music_app.services.album_folder_combine import AlbumCombineConflict, album_combine_service
 from music_app.services.duplicate_copy_removal import (
     DuplicateCopyRemovalCleanupPending,
     DuplicateCopyRemovalConflict,
@@ -102,6 +103,7 @@ from music_app.services.save_tasks import (
     update_save_task,
 )
 from music_app.services.separate_releases import load_separate_release_keys, save_separate_release_keys
+from music_app.services.musicbrainz_tag_edit_choice import CHOICES as MATCH_CHOICES
 from music_app.services.tag_edit_intents_postgres import (
     PostgresTagEditIntentRepository,
     normalize_client_request_id,
@@ -703,6 +705,19 @@ def _bridge_queue_finalize_save_task(**kwargs: Any) -> None:
         catch_up_verified_save=intent.catch_up,
         **kwargs,
     )
+
+
+def _tag_edit_match_choice(request: Request, choice: object):
+    """Rows 7–8: the answer to "This edit no longer matches MusicBrainz", with who gave it. Continue & Unlink
+    removes a match, so it takes the right to review matches; an answer the page could not have sent is refused."""
+    if choice in (None, ""):
+        return None, None
+    if choice not in MATCH_CHOICES:
+        return None, ({"ok": False, "error": "Invalid MusicBrainz choice."}, 400)
+    if choice == "unlink" and not allowed_actions_for_request(
+            request, ("library.metadata_matches.review",)).allows("library.metadata_matches.review"):
+        return None, ({"ok": False, "error": "You can't remove this album's MusicBrainz match."}, 403)
+    return (choice, request.state.current_actor.account_id), None
 
 
 class _TagEditIntentFinalizer:
@@ -2068,8 +2083,11 @@ async def utilities_remove_duplicate_copy(request: Request) -> JSONResponse:
         or not 1 <= len(values["copy_ref"]) <= 128
         or not isinstance(values["confirmation_ref"], str)
         or not 1 <= len(values["confirmation_ref"]) <= 128
+        or not isinstance(payload.get("copy_extra_files", False), bool)
     ):
         return _json_response(_invalid_payload_response("Invalid duplicate-copy removal request"))
+    # Yes to "Copy the extra file to the remaining folder?": the copy's own songs move to the kept copy.
+    values["copy_extra_files"] = payload.get("copy_extra_files", False)
     try:
         removal = DuplicateCopyRemovalService({
             **_app_config(request),
@@ -2104,6 +2122,37 @@ async def utilities_remove_duplicate_copy(request: Request) -> JSONResponse:
         {"ok": True, "result": result},
         headers={"Cache-Control": "private, no-store"},
     )
+
+
+@router.post("/utilities/problematic-files/album-combine")
+async def utilities_combine_album_folders(request: Request) -> JSONResponse:
+    """Combine: the album's other folders' music files move into the kept folder."""
+    # Moving music (capability.move) is not available yet, so Combine
+    # asks what deleting a copy asks, plus Edit Tags for the renames.
+    await require_action("library.inventory.manage", refresh_actor=True)(request)
+    await require_action("library.files.edit_tags")(request)
+    payload = await _json_payload(request)
+    if payload is None or payload.get("confirmed") is not True:
+        return _json_response(_invalid_payload_response("Combine was not confirmed"))
+    album_key, keep_ref = payload.get("album_key"), payload.get("keep_ref")
+    if (not isinstance(album_key, str) or not 1 <= len(album_key) <= 2048
+            or not isinstance(keep_ref, str) or not 1 <= len(keep_ref) <= 128):
+        return _json_response(_invalid_payload_response("Invalid combine request"))
+    config = _app_config(request)
+    try:
+        # Built in the worker thread too: it reads the library roots.
+        result = await run_in_threadpool(
+            lambda: album_combine_service(config, request.app.state.auth_policy_config).combine(
+                library_id=request.state.current_actor.current_library_id, album_key=album_key, keep_ref=keep_ref),
+        )
+    except AlbumCombineConflict as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    await run_in_threadpool(
+        log_app_event, config, _asgi_logger(request), "Album folders combined", level="info",
+        album_key=album_key, moved_file_count=int(result.get("moved") or 0),
+    )
+    return JSONResponse({"ok": True, "moved": result["moved"], "kept_folder_count": len(result["kept_folders"])},
+                        headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/utilities/save-task/{task_id}")
@@ -2358,6 +2407,9 @@ async def _run_edit_tags_payload(
         return album_error
     if not isinstance(updates, dict) or not updates:
         return ({"ok": False, "error": "No tag edits were provided"}, 400)
+    match_choice, choice_error = _tag_edit_match_choice(request, payload.get("musicbrainz_choice"))
+    if choice_error is not None:
+        return choice_error
     # Owner (2026-11-17): a save the page got no answer for is kept and sent again with the same id;
     # the server never applies it twice, so a save it already received is refused before any work.
     client_request_id = normalize_client_request_id(payload.get("client_request_id"))
@@ -2521,6 +2573,7 @@ async def _run_edit_tags_payload(
         "prepare_tag_edit_intent": (
             lambda *, changes: intent_lease.prepare_intent(
                 library_root_identity=library_root_cache_identity(config),
+                **({"match_choice": match_choice} if match_choice else {}),
                 changes=[
                     {**change, "text_correction_write": text_correction_writes[change["path"]]}
                     if text_correction_writes and change["path"] in text_correction_writes

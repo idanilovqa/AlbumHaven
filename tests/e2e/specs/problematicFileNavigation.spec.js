@@ -293,6 +293,7 @@ test('FTC-UTIL-PROBLEMS-001 scopes exclusions with optimistic persistence and re
       await settingsModalAppBarActions.closeSettings();
       await settingsModalAppBarActions.openSettings();
       await utilityTabBarActions.openTab('problematic-files');
+      await utilityProblematicFilesActions.expectSearchQueryShown(LEGACY_IGNORED_ALBUM);
       await utilityProblematicFilesActions.search(LEGACY_IGNORED_ALBUM);
       await utilityProblematicFilesActions.waitForNoSearchResults(LEGACY_IGNORED_ALBUM);
       await utilityTabBarActions.openTab('rules');

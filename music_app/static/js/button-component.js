@@ -60,12 +60,15 @@
       attributes.disabled = true;
       attributes['aria-disabled'] = 'true';
     }
-    const renderedAttributes = Object.entries(attributes).map(([name, value]) => {
+    return `<button type="${type}" class="${escape(classes.join(' '))}"${renderAttributes(attributes)}>${contentHtml}</button>`;
+  }
+
+  function renderAttributes(attributes = {}) {
+    return Object.entries(attributes).map(([name, value]) => {
       if (!validAttribute(name)) throw new TypeError('Invalid Button attribute.');
       if (value === false || value == null) return '';
       return value === true ? ` ${name}` : ` ${name}="${escape(value)}"`;
     }).join('');
-    return `<button type="${type}" class="${escape(classes.join(' '))}"${renderedAttributes}>${contentHtml}</button>`;
   }
 
   function renderButton(options = {}) {
@@ -115,10 +118,10 @@
   }
 
   // External services shown as an icon and plain text, like MusicBrainz's own links list.
-  // Each accepts only its own public page URL shape (a MusicBrainz artist, release or series, a
+  // Each accepts only its own public page URL shape (a MusicBrainz artist, release group, release or series, a
   // Discogs artist or release, any Wikipedia article).
   const externalServices = Object.freeze({
-    musicbrainz: { label: 'MusicBrainz', href: /^https:\/\/musicbrainz\.org\/(?:artist|release|series)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ },
+    musicbrainz: { label: 'MusicBrainz', href: /^https:\/\/musicbrainz\.org\/(?:artist|release-group|release|series)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ },
     discogs: { label: 'Discogs', href: /^https:\/\/www\.discogs\.com\/(?:artist|release)\/[1-9][0-9]{0,11}$/ },
     wikipedia: { label: 'Wikipedia', href: /^https:\/\/[a-z0-9-]+\.wikipedia\.org\/wiki\/[^\s"<>]+$/ },
   });
@@ -132,9 +135,11 @@
     const subject = String(options.subject || '').trim();
     const ariaLabel = subject ? `Open ${subject} on ${service.label}` : `Open on ${service.label}`;
     const iconOnly = options.variant === 'icon';
+    // text: the linked thing's own name in place of the service's (a band or release inside a sentence).
+    const text = String(options.text || '').trim();
     return `<a class="ui-external-link ui-external-link--${escape(options.service)}${iconOnly ? ' ui-external-link--icon-only' : ''}" href="${escape(href)}" target="_blank" rel="noopener noreferrer" aria-label="${escape(ariaLabel)}"${iconOnly ? ` title="${escape(service.label)}"` : ''}>`
       + '<span class="ui-external-link__icon" aria-hidden="true"></span>'
-      + (iconOnly ? '' : `<span class="ui-external-link__text">${escape(service.label)}</span>`) + '</a>';
+      + (iconOnly ? '' : `<span class="ui-external-link__text">${escape(text || service.label)}</span>`) + '</a>';
   }
 
   // Text Switch (owner 2026-11-18): one On/Off setting shown as text, On solid green.
@@ -161,6 +166,27 @@
     return `<div class="ui-text-switch ui-text-switch--full${options.choice ? ' ui-text-switch--choice' : ''}" role="group" aria-label="${escape(label)}">${choices.map(choice => (
       `<button type="button" class="ui-text-switch__option ui-text-switch__option--${choice.state}" ${attribute}="${escape(choice.value)}" aria-pressed="${String(options.on !== undefined && (choice.state === 'on') === Boolean(options.on))}">${escape(choice.text)}</button>`
     )).join('')}</div>`;
+  }
+
+  // Switch: one setting as a labelled track and knob (styled by .gallery-switch), for anchored menus
+  // and rows of controls. inline: as wide as its label and track, for a switch in a row of controls.
+  function renderSwitch(config = {}) {
+    const attributes = {
+      disabled: Boolean(config.disabled),
+      'data-gallery-source': config.source || null,
+      ...(config.attributes || {}),
+    };
+    return `<button class="gallery-switch${config.inline ? ' gallery-switch--inline' : ''}" id="${escape(config.id || '')}" type="button" role="switch" aria-checked="${config.checked ? 'true' : 'false'}"${renderAttributes(attributes)}>
+    <span>${escape(config.label || '')}</span><span class="gallery-switch__track" aria-hidden="true"><span class="gallery-switch__knob"></span></span>
+  </button>`;
+  }
+
+  // Removable pill: a neutral metadata pill with an x that removes the value it names.
+  // The page owns what removing does; attributes go on the x button.
+  function renderRemovablePill(config = {}) {
+    const label = String(config.label || '').trim();
+    if (!label) throw new TypeError('A removable pill needs a label.');
+    return `<span class="ui-metadata-pill ui-metadata-pill--removable">${escape(label)}<button type="button" class="ui-metadata-pill__remove" aria-label="Remove ${escape(label)}"${renderAttributes(config.attributes)}>×</button></span>`;
   }
 
   // Shows a Text Switch (either variant) as on or off.
@@ -208,7 +234,7 @@
     event.stopImmediatePropagation();
   }, true);
 
-  const api = { renderButton, renderActionButton, renderIconSvg, renderExternalServiceLink, renderTextSwitch, syncTextSwitch, setDisabled, setBusy };
+  const api = { renderButton, renderActionButton, renderIconSvg, renderExternalServiceLink, renderTextSwitch, syncTextSwitch, renderSwitch, renderRemovablePill, setDisabled, setBusy };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (scope) scope.ButtonComponent = api;
 })(typeof window !== 'undefined' ? window : null);

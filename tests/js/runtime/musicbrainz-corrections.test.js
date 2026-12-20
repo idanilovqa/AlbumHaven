@@ -863,7 +863,7 @@ test('the album details header shows a.k.a. titles dimmed after the title and be
   const context = { console, ButtonComponent };
   vm.createContext(context);
   for (const file of ['music_app/static/js/runtime/markup-format-helpers.js', 'music_app/static/js/runtime/alert-components.js',
-    'music_app/static/js/runtime/album-details-components.js']) vm.runInContext(read(file), context);
+    'music_app/static/js/runtime/gallery-main-components.js', 'music_app/static/js/runtime/album-details-components.js']) vm.runInContext(read(file), context);
 
   const html = context.buildAlbumDetailsHeaderHtml({ artist: 'Fixture Singer', album: 'Lumor Ïvel', year: '1974',
     alternativeTitles: ['Other Fixture Title'] });

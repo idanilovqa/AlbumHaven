@@ -649,12 +649,45 @@ function sameAlbumTrackPaths(first, second) {
   return left.length === right.length && left.every((path, index) => path === right[index]);
 }
 
-// The album an open modal shows was split or merged meanwhile. The refreshed gallery shows every
-// current release as its own card, so the choice is made there, never in a chooser here. Only a
-// modal already open on the old album says so (owner, 2026-11-21).
+// The album an open modal shows is gone and no current album descends from it: the refreshed
+// gallery's cards are where it is chosen again.
 function closeTrackModalForChangedAlbum() {
   closeTrackModal();
   showToast('This album changed—choose it again in the gallery.', 'info', 4200);
+}
+
+// The album an open modal shows was regrouped elsewhere; its lineage decides what opens. The one album it
+// became opens at once. Split into several, the stale album closes and a chooser asks which to open
+// (closing the chooser leaves the refreshed gallery). With no descendant, it goes back to the gallery.
+async function followRegroupedOpenAlbum(albumKey, album) {
+  let successor = null;
+  let releases = [];
+  try {
+    successor = await fetchTrackModalAlbumDetails(albumKey, {
+      albumId: album?.album_id || album?.id,
+      resolveLineage: true,
+    });
+  } catch (error) {
+    releases = Array.isArray(error.currentReleases) ? error.currentReleases : [];
+  }
+  if (successor) {
+    openTrackModal(successor);
+    return;
+  }
+  if (releases.length < 2 || typeof chooseCurrentAlbumRelease !== 'function') {
+    closeTrackModalForChangedAlbum();
+    return;
+  }
+  closeTrackModal();
+  const chosen = await chooseCurrentAlbumRelease(releases, {
+    title: 'Album regrouped',
+    message: `This album was regrouped and is now split into ${releases.length} albums. Choose the one you want to open.`,
+    submitLabel: 'Open album',
+    ariaLabel: 'Current releases',
+  });
+  if (!chosen) return;
+  const key = chosen.album_key || chosen.key;
+  openTrackModal({ ...chosen, key, preview_only: true, tracks: [] });
 }
 
 function albumDetailsAnswerIsComplete(album) {
@@ -733,6 +766,7 @@ function loadTrackModalAlbumDetails(albumKey, options = {}) {
       getTrackModalAlbumKeyAliases(normalizedAlbumKey, album).forEach((alias) => {
         trackModalAlbumDetailsLoads.set(alias, load);
       });
+      if (typeof refreshTagEditorMusicBrainzRelease === 'function') refreshTagEditorMusicBrainzRelease(normalizedAlbumKey, album);
       return album;
     })
     .finally(() => {
@@ -828,8 +862,7 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
     // This session's own save rebinds the modal when it completes; a key derived before the server
     // added a release discriminator (::year::) is not an album that changed elsewhere.
     if (editedLocally) return false;
-    // Otherwise the view that triggered this refresh already shows the current releases.
-    closeTrackModalForChangedAlbum();
+    await followRegroupedOpenAlbum(albumKey, openAlbum);
     return true;
   }
   if (loadError) throw loadError;
@@ -1346,7 +1379,7 @@ function openTrackModal(album, options = {}) {
 // opened from one still renders at once, and its keyed, shared /album-details request completes it
 // when it answers, if the album is still the one open:
 // - details with MusicBrainz or Discogs data draw the page again with them (it recomposes the phone
-//   page too; acceptance 2026-11-16), never with other tracks than the open album's: details cached
+//   page too), never with other tracks than the open album's: details cached
 //   before a move or split still list the old tracks;
 // - otherwise the track rows are added in place. The gallery copy can also predate a cover the
 //   server has applied since (an automatic provider cover): when the page shows no cover and the

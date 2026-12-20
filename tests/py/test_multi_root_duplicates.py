@@ -1042,3 +1042,13 @@ def test_two_paths_of_one_stored_file_are_one_copy_not_a_duplicate(same_file):
     ]
     sources = _duplicate_sources_from_rows(rows).get("main", {}).get("duplicate_sources") or []
     assert bool(sources) is not same_file
+
+
+def test_folders_with_completely_different_tracklists_are_never_duplicates():
+    # The duplicate check reads tracklists: same tags, year and positions, but no song in common, is no copy.
+    left = [_track("main/original", number, title=f"First song {number}") for number in range(1, 6)]
+    right = [_track("hoard/other", number, title=f"Second song {number}") for number in range(1, 6)]
+    assert _sources(*left, *right) == []
+    # One shared song makes them copies of one album again.
+    right[2] = _track("hoard/other", 3, title="First song 3")
+    assert len(_sources(*left, *right)) == 2

@@ -63,8 +63,9 @@ class Repository:
 
 
 class Worker:
-    def __init__(self):
+    def __init__(self, running=True):
         self.wakes = 0
+        self.running = running
 
     def wake(self):
         self.wakes += 1
@@ -171,6 +172,65 @@ def test_preview_storage_get_says_in_plain_words_why_the_last_file_failed(tmp_pa
 
         assert status == 200
         assert payload["failure_reason"] == reason, error
+
+
+def _failed_move_state():
+    return _state(operation_state="completed_with_failures", requested_mode="custom", requested_root="P",
+                  failed_count=1, failure_summary=[{"item_id": 7, "error": "Published preview failed checksum verification."}])
+
+
+# A failed move needs the library owner only while relocation runs: Retry does nothing on a server whose relocation is
+# switched off, so the state says whether it runs, and the failure itself stays reported for diagnostics.
+def test_preview_storage_get_says_relocation_is_enabled_while_its_worker_runs(tmp_path):
+    app, _repository, _worker = _app(tmp_path, _failed_move_state())
+
+    status, payload = _request(app, "GET", "/admin/server/preview-storage")
+
+    assert status == 200
+    assert payload["relocation_enabled"] is True
+
+
+def test_preview_storage_get_says_relocation_is_disabled_and_keeps_the_failure(tmp_path):
+    app, _repository, worker = _app(tmp_path, _failed_move_state())
+    worker.running = False
+
+    status, payload = _request(app, "GET", "/admin/server/preview-storage")
+
+    assert status == 200
+    assert payload["relocation_enabled"] is False
+    assert payload["operation_state"] == "completed_with_failures"
+    assert payload["failed_count"] == 1
+    assert payload["failure_reason"] == "the copy did not match the original"
+
+    app.state.generated_preview_relocation = None
+    status, payload = _request(app, "GET", "/admin/server/preview-storage")
+    assert payload["relocation_enabled"] is False
+
+
+def test_preview_relocation_worker_runs_only_between_start_and_stop():
+    from music_app.services.generated_preview_relocation import GeneratedPreviewRelocationWorker
+
+    class IdleRepository:
+        def load(self):
+            return {}
+
+    worker = GeneratedPreviewRelocationWorker(IdleRepository(), refresh_seconds=0.01)
+    assert worker.running is False
+    worker.start()
+    try:
+        assert worker.running is True
+    finally:
+        asyncio.run(worker.stop(timeout_seconds=5))
+    assert worker.running is False
+
+    # A host may switch relocation off by never starting the worker's thread.
+    class NoRelocation(GeneratedPreviewRelocationWorker):
+        def start(self):
+            return None
+
+    switched_off = NoRelocation(IdleRepository())
+    switched_off.start()
+    assert switched_off.running is False
 
 
 def test_preview_storage_put_requires_confirmation_and_uses_revision(tmp_path):

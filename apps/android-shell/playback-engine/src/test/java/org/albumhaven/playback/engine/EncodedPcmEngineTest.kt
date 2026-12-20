@@ -288,6 +288,29 @@ class EncodedPcmEngineTest {
     }
 
     @Test
+    fun aDeviceThatStopsKeepingTheBytesHandsTheSeekTheRestAndPlaysOnExactly() {
+        val long = SyntheticTrack(tag = 3, frames = 48_000L * 60)
+        val kept = mutableListOf<MemoryKeptBytes>()
+        val harness = PcmHarness(long, keptBytes = { MemoryKeptBytes().also(kept::add) })
+        harness.engine.start(long.pcm)
+        harness.playUntil { harness.sink.writtenFrames >= 48_000 }
+        harness.engine.seek(200_000)
+        harness.playUntil { harness.emitted<PcmEngineEvent.Boundary>().isNotEmpty() }
+        val bytes = kept.single()
+        assertTrue("the track was still arriving", bytes.size < long.frames * FAKE_CODEC_FRAME_BYTES)
+
+        // The device fills up: the seek's decoder takes what was kept, then the arriving bytes.
+        bytes.full = true
+        harness.playToEnd()
+
+        assertEquals(null, harness.failure())
+        assertTrue("the stream let its kept bytes go", bytes.closed)
+        assertEquals("the seek stayed on the device", 1, harness.sent<PcmClientControl.Open>().size)
+        assertEquals(Run(3, 200_000, long.frames - 200_000), harness.sink.runs().last())
+        assertEquals(emptyList<String>(), harness.server.violations)
+    }
+
+    @Test
     fun aLostSocketPlaysOnFromTheReceivedAudioAndTheNextSocketTakesOverWithoutAGap() {
         val long = SyntheticTrack(tag = 3, frames = 48_000L * 60)
         val harness = PcmHarness(long, second)

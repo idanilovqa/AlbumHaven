@@ -801,6 +801,17 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await this.utilityProblematicFilesTab.listItemByTitle(artistName).waitFor({ state: 'detached', timeout: 60000 });
   }
 
+  async readMusicBrainzIdentityChoiceChecked(name) {
+    return this.utilityProblematicFilesTab.musicBrainzIdentityChoice(name).isChecked();
+  }
+
+  async assignMusicBrainzAlbumArtist(albumTitle) {
+    await expect(this.utilityProblematicFilesTab.musicBrainzAssignAlbumArtistButton).toBeEnabled();
+    await this.utilityProblematicFilesTab.musicBrainzAssignAlbumArtistButton.click();
+    await expect(this.utilityProblematicFilesTab.musicBrainzAlbumArtistAssignedToast).toBeVisible({ timeout: 60000 });
+    await this.utilityProblematicFilesTab.listItemByTitle(albumTitle).waitFor({ state: 'detached', timeout: 60000 });
+  }
+
   async keepCurrentMusicBrainzIdentity(artistName) {
     await this.utilityProblematicFilesTab.musicBrainzKeepCurrentButton.click();
     await expect(this.utilityProblematicFilesTab.musicBrainzKeptToast).toBeVisible({ timeout: 60000 });
@@ -832,8 +843,10 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       if (expected.key && String(selectedAlbum?.key || '') !== expected.key) {
         return false;
       }
-      // An artist or a CUE sheet without album is its own entry: no album detail loads for it.
-      if (!['artist', 'cue_sheet'].includes(selectedAlbum?.entity_kind) && selectedAlbum?.detail_loaded === false) {
+      // An artist, a CUE sheet without album, or an album listed only for MusicBrainz labels is its own
+      // entry: no album detail loads for it.
+      if (!['artist', 'cue_sheet', 'musicbrainz_album'].includes(selectedAlbum?.entity_kind)
+          && selectedAlbum?.detail_loaded === false) {
         return false;
       }
       if (selectedAlbum?.entity_kind === 'artist') {
@@ -1009,6 +1022,11 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
 
   async readVisibleResultCount() {
     return Number(await this.utilityProblematicFilesTab.sidebar.count.textContent());
+  }
+
+  // Read at once, without retrying: the tab switch itself must show the kept query, not a later render.
+  async expectSearchQueryShown(searchTerm) {
+    expect(await this.readSearchQuery()).toBe(searchTerm);
   }
 
   async readSearchQuery() {

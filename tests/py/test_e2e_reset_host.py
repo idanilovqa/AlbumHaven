@@ -38,7 +38,15 @@ def token(monkeypatch):
     monkeypatch.setattr(e2eResetHost, "_is_server_task",
                         lambda task: getattr(task.get_coro(), "cr_code", None) is EventLoopWatchdog._beat.__code__)
     yield TOKEN
-    # A failed round trip must not leave this process's executors shut down for later tests.
+    # A failed round trip must not leave this process's executors shut down for later tests. A shut-down
+    # executor's idle workers end only once each takes its stop signal, so reopening waits for them first.
+    with runtime_shutdown._EXECUTOR_REGISTRY_LOCK:
+        stopped_workers = [thread for executor in runtime_shutdown._REGISTERED_EXECUTORS if executor._shutdown
+                           for thread in tuple(executor._threads)]
+    # Threads only: holding the executors themselves would keep the stopped app's alive past reopening.
+    for thread in stopped_workers:
+        thread.join(30)
+    del stopped_workers
     runtime_shutdown.reopen_runtime()
 
 
@@ -223,6 +231,10 @@ def test_quiesce_stops_the_app_and_resume_serves_a_new_one(token):
         await _shutdown(*lifespan)
 
     asyncio.run(scenario())
+    # The last app's shutdown signals its threads and does not wait (wait=False, as production's): each
+    # ends once it wakes, which a loaded machine can delay past this line.
+    for thread in [thread for thread in threading.enumerate() if thread.name.startswith("stub-")]:
+        thread.join(5)
     assert not [thread for thread in threading.enumerate() if thread.name.startswith("stub-")]
 
 

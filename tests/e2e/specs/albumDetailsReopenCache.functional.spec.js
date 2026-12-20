@@ -46,8 +46,16 @@ test('FTC-ALBUM-DETAILS-045 an album opened again shows at once from memory, ask
     await tagEditorActions.waitForOpen({ expectedTrackCount: TRACK_COUNT });
     await tagEditorActions.selectTrackByFilename(filename);
     await apply();
-    expect((await tagEditorActions.applyAndWaitForSavedFiles()).save_task_status).toBe('completed');
+    let savedRevision = null;
+    const saved = await tagEditorActions.applyAndWaitForSavedFiles({
+      onSaveTaskCompleted: ({ task }) => { savedRevision = Number(task?.inventory_mutation_revision); },
+    });
+    expect(saved.save_task_status).toBe('completed');
     await trackModalActions.closeIfOpen();
+    // The save's gallery refresh lands after the save ends; a check started before it asks again by design
+    // (checkOpenedAlbumDetails), so the next open waits until the gallery has applied the save's revision.
+    expect(Number.isSafeInteger(savedRevision) && savedRevision > 0).toBe(true);
+    await galleryActions.galleryPage.waitForAppliedInventoryRevision(savedRevision);
   };
 
   try {

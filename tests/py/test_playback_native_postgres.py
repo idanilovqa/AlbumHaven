@@ -2149,7 +2149,7 @@ def _show_corrections(fixture, path, *, album, album_artist, title):
 
 def test_listen_writes_send_and_store_the_names_the_app_shows_and_the_tag_once_undone(
         playback_inventory, playback_app, monkeypatch):
-    # Owner rule: Last.fm and listen history get the corrected names, written to files or not. The track artist
+    # Rule: Last.fm and listen history get the corrected names, written to files or not. The track artist
     # follows the shown album artist where it is the album artist's tag, as the player names it.
     from music_app.routes import api_wave_b_asgi_routes as routes
 

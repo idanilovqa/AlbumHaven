@@ -23,7 +23,7 @@ NOW = datetime(2026, 11, 17, 12, 0, tzinfo=timezone.utc)
 @pytest.fixture
 def fallbacks(monkeypatch):
     """Stand-ins answering as cutlet 0.5.2 and pypinyin 0.55.0 do for these titles."""
-    romaji = {"センチメートル": "Senchimeetoru", "天門": "Tenmon", "ジャイアニズム叱": "Jaianizumu ?"}
+    romaji = {"センチメートル": "Senchimeetoru", "天門": "Tenmon", "モラニズム叱": "Moranizumu ?"}
     pinyin = {"天門": ["tiān", "mén"], "天门": ["tiān", "mén"]}
     monkeypatch.setitem(sys.modules, "cutlet", types.SimpleNamespace(
         Cutlet=lambda: types.SimpleNamespace(romaji=lambda text: romaji[text], add_exception=lambda word, latin: None)))
@@ -53,10 +53,10 @@ def test_only_the_japanese_runs_are_read_and_a_run_cutlet_cannot_read_gives_none
     assert album_title_transliteration("Best of 天門", stored={"evidence": "jpn"}) == "Best of tenmon"
     # This title already gives its reading, so it shows no romanized form.
     assert album_title_transliteration("Tenmon Best (天門)", stored={"evidence": "jpn"}) is None
-    assert album_title_transliteration("Gianizm (ジャイアニズム叱)", stored={"evidence": "jpn"}) is None
+    assert album_title_transliteration("Moranizm (モラニズム叱)", stored={"evidence": "jpn"}) is None
 
 
-@pytest.mark.parametrize("title", ["Hoshi no Koe", "Кино", "Album 2", "", None])
+@pytest.mark.parametrize("title", ["Tsuki no Michi", "Вокзал", "Album 2", "", None])
 def test_latin_and_cyrillic_album_titles_get_no_latin_form(fallbacks, title):
     assert album_title_transliteration(title, stored={"evidence": "jpn"}) is None
 
@@ -262,7 +262,7 @@ def test_a_release_whose_album_title_alone_needs_a_latin_form_is_asked_for_its_l
 
 def test_a_release_with_latin_track_and_album_titles_is_still_stored_without_asking():
     stored, asked = _lane({"release_mbid": CASES["release_without_transliteration"], "titles": ["Kiss"],
-                           "album_titles": ["Кино"]})
+                           "album_titles": ["Вокзал"]})
     assert asked == [] and (stored[0]["transliteration_mbid"], stored[0]["language"]) == (None, "")
 
 

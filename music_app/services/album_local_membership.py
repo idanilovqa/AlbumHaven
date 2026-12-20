@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import PurePosixPath, PureWindowsPath
 from collections.abc import Mapping, Iterable
 
@@ -48,6 +48,8 @@ def rejected_local_album_paths(
 
     physical_sources: dict[tuple[str, str], list[Mapping[str, object]]] = defaultdict(list)
     physical_roots_by_folder: dict[tuple[str, str, str], str] = {}
+    # Each tagged file with its folder: the literal parent memo above, else its path (derived only if needed).
+    placed: list[tuple[Mapping[str, object], object]] = []
     untagged: dict[str, str] = {}
     for count, entry in enumerate(entries, start=1):
         if cooperative:  # a whole-library build steps aside for requests (2026-12-02)
@@ -90,13 +92,14 @@ def rejected_local_album_paths(
                 if folder_identity is not None:
                     physical_roots_by_folder[folder_identity] = physical_root
             physical_sources[(str(entry.get("library_root_id") or ""), physical_root)].append(entry)
+            placed.append((entry, folder_identity or ("", "path", path)))
     rejected: dict[str, str] = {}
     sources: dict[tuple[str, str, str, str], list[list[Mapping[str, object]]]] = defaultdict(list)
 
     for files in physical_sources.values():
         groups: dict[tuple[str, str, str, str], list[Mapping[str, object]]] = defaultdict(list)
         for entry in files:
-            groups[(_text(entry.get("album_artist") or entry.get("artist")), _text(entry.get("album")), _text(entry.get("edition")), _text(entry.get("year")))].append(entry)
+            groups[_identity(entry)].append(entry)
         for identity, group in groups.items():
             sources[identity].append(group)
     for source_groups in sources.values():
@@ -117,8 +120,52 @@ def rejected_local_album_paths(
         for files, signatures in copies:
             if signatures and any(signatures < other for _files, other in copies):
                 rejected.update((str(entry["path"]), "Duplicate track outside album folder") for entry in files)
+    rejected.update(_lone_tracks_in_mixed_folders(
+        [(entry, folder) for entry, folder in placed if str(entry["path"]) not in rejected],
+        {identity: sum(len(group) for group in groups) for identity, groups in sources.items()},
+        cooperative=cooperative))
     rejected.update(untagged)
     return rejected
+
+
+LONE_TRACK_LABEL = "Single track in a folder of unrelated tracks"
+# The album titles a folder holds before its lone files are loose tracks rather than albums (two is an album plus
+# one stray, which stays an album).
+_MIXED_FOLDER_TITLES = 3
+
+
+def _identity(entry: Mapping[str, object]) -> tuple[str, str, str, str]:
+    return (_text(entry.get("album_artist") or entry.get("artist")), _text(entry.get("album")),
+            _text(entry.get("edition")), _text(entry.get("year")))
+
+
+def _lone_tracks_in_mixed_folders(
+    placed: list[tuple[Mapping[str, object], object]], files_by_identity: Mapping[tuple[str, str, str, str], int],
+    *, cooperative: bool,
+) -> dict[str, str]:
+    """The files that are their album's only file and sit in a physical folder of at least three album titles
+    (album and edition, whatever the album artist) where no other file has their title, outside a strict
+    multi-album folder. ``placed`` pairs each file with its folder key."""
+    from music_app.services.multi_album_folders import strict_multi_album_folders
+
+    by_folder: dict[object, list[Mapping[str, object]]] = defaultdict(list)
+    for count, (entry, folder) in enumerate(placed, start=1):
+        if cooperative:
+            foreground_requests.pause_every(count)
+        by_folder[folder].append(entry)
+    titles = {folder: Counter((_text(entry.get("album")), _text(entry.get("edition"))) for entry in files)
+              for folder, files in by_folder.items()}
+    mixed = [folder for folder, counted in titles.items() if len(counted) >= _MIXED_FOLDER_TITLES]
+    if not mixed:
+        return {}
+    strict = strict_multi_album_folders(
+        {**entry, "_album_files_elsewhere": files_by_identity[_identity(entry)] > 1}
+        for folder in mixed for entry in by_folder[folder])
+    return {str(entry["path"]): LONE_TRACK_LABEL
+            for folder in mixed if physical_album_folder(by_folder[folder][0]["path"]) not in strict
+            for entry in by_folder[folder]
+            if files_by_identity[_identity(entry)] == 1
+            and titles[folder][(_text(entry.get("album")), _text(entry.get("edition")))] == 1}
 
 
 _PLACEHOLDER_ARTISTS = frozenset({"", "unknown artist"})

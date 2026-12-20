@@ -1450,3 +1450,67 @@ def test_0421_marks_only_albums_with_an_approved_decision_once(monkeypatch):
             "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
             " join library.local_albums albums on albums.id = marks.album_id")]
     assert marked == ["rel-cedar"]
+
+
+SPLIT_MIGRATION = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+                   / "0436_mark_musicbrainz_corrections_for_split_disc_siblings.sql")
+
+
+def _marked(connection):
+    return {row["album_key"] for row in connection.execute(
+        "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+        " join library.local_albums albums on albums.id = marks.album_id")}
+
+
+def test_a_disc_decision_marks_the_albums_holding_the_releases_other_discs(monkeypatch):
+    # A double album split into two local albums: deciding, moving or dropping one half refreshes the other, whose
+    # disc title depends on it (matcher 12).
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    other = "00000000-0000-4000-8000-0000000000c3"
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_release(connection, RELEASE, "Amber Cedar", _credit("Amberline"),
+                       [_medium(1, ("one", "Amberline")), _medium(2, ("two", "Amberline"))])
+        _store_release(connection, other, "Amber Cedar (Reissue)", _credit("Amberline"), [_medium(1, ("one", "Amberline"))])
+        _decide(connection, "rel-cedar", disc_position=1)
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        _decide(connection, "rel-harbor", disc_position=2)
+        assert _marked(connection) == {"rel-cedar", "rel-harbor"}
+
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("update library.local_album_musicbrainz_releases set release_mbid = %s, disc_position = 1"
+                           " where album_key = 'rel-harbor'", (other,))
+        assert _marked(connection) == {"rel-cedar", "rel-harbor"}, "the half it left"
+
+        connection.execute("update library.local_album_musicbrainz_releases set release_mbid = %s, disc_position = 2"
+                           " where album_key = 'rel-harbor'", (RELEASE,))
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("update library.local_album_musicbrainz_releases set match_quality = 'order_differs'"
+                           " where album_key = 'rel-harbor'")
+        assert "rel-cedar" not in _marked(connection), "a change that keeps the disc marks no sibling"
+
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("delete from library.local_album_musicbrainz_releases where album_key = 'rel-harbor'")
+        assert _marked(connection) == {"rel-cedar", "rel-harbor"}
+
+        # The migration marks the halves already stored once.
+        _decide(connection, "rel-harbor", disc_position=2)
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(SPLIT_MIGRATION.read_text(encoding="utf-8"))
+        assert _marked(connection) == {"rel-cedar", "rel-harbor"}
+
+
+        # 0435: a named edition's year is stored with its own kind; only the three kinds are.
+        connection.execute("update library.local_album_musicbrainz_releases set edition_year = 2001,"
+                           " edition_kind = 'edition' where album_key = 'rel-cedar'")
+        with pytest.raises(Exception, match="edition_kind"):
+            with connection.transaction():
+                connection.execute("update library.local_album_musicbrainz_releases set edition_year = 2001,"
+                                   " edition_kind = 'reissue' where album_key = 'rel-cedar'")
+
+
+def test_the_split_sibling_migration_adds_one_keyed_trigger_and_marks_only():
+    sql = " ".join(SPLIT_MIGRATION.read_text(encoding="utf-8").lower().split())
+    assert sql.startswith("-- depends on: 0260_bound_musicbrainz_correction_reads.sql")
+    assert "sibling.release_mbid in (" in sql, "found through the decisions' release index"
+    assert "after update of state, release_mbid, disc_position" in sql
+    assert "update library." not in sql and "delete from" not in sql

@@ -283,7 +283,7 @@ def test_a_release_found_by_its_title_alone_never_counts_for_an_unrelated_credit
 
 
 
-def test_an_artist_the_discogs_fallback_identified_has_its_albums_asked_and_one_it_did_not_none():
+def test_an_artist_the_discogs_fallback_answered_has_its_albums_asked_and_an_outage_none():
     from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
 
     queued = []
@@ -307,7 +307,8 @@ def test_an_artist_the_discogs_fallback_identified_has_its_albums_asked_and_one_
         def queue_artist(self, local_artist_id):
             queued.append(local_artist_id)
 
-    for classification in ("found", "not_found"):
+    # Found or not (G8: an album Discogs has is the album's source, whoever Discogs credits); a retry, none.
+    for classification in ("found", "not_found", "retry_wait"):
         MusicBrainzEnrichmentChain(Idle(), Idle(), Fallback(classification),
                                    album_discogs_processor=Lookups()).process_next(worker_id="w")
-    assert queued == [12]
+    assert queued == [12, 12]

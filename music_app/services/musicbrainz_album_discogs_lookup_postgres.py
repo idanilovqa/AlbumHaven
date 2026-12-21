@@ -51,7 +51,8 @@ SEARCH_VERSION = 3
 # files' tracks, or listing tracks they lack, is asked for an edition that has them (``musicbrainz_tracks_missing``,
 # G8). An artist
 # MusicBrainz did not find but the artist fallback identified on Discogs has each album the fallback
-# kept no release for asked (``discogs_artist_only``), unless the library owner chose the album's release.
+# kept no release for asked (``discogs_artist_only``), unless the library owner chose the album's release; one
+# Discogs did not find either has each album searched alone, once until it changes (``no_artist_found``, G8).
 _DUE_ALBUMS = f"""
     select albums.id, albums.album_key, albums.title, albums.release_year as year, named.local_name,
            remote.canonical_name, asked.reason, asked.order_differs, searched.signature, searched.tracks,
@@ -71,6 +72,8 @@ _DUE_ALBUMS = f"""
       on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
     left join integration.musicbrainz_artists remote on remote.mbid = coalesce(
       identities.artist_mbid, case when matches.state = 'matched' then matches.artist_mbid end)
+    left join library.local_artist_discogs_identities fallback
+      on fallback.library_id = artists.library_id and fallback.local_artist_id = artists.id
     join lateral (
       select md5(concat_ws(E'\\x1f', albums.title, named.local_name, remote.canonical_name,
                            string_agg(concat_ws(E'\\x1e', tracks.disc_number, tracks.track_number, tracks.title,
@@ -90,12 +93,11 @@ _DUE_ALBUMS = f"""
       select case
         when decision.decision_source = 'manual' then null
         when matches.state = 'not_found' then
-          case when exists (select 1 from library.local_artist_discogs_identities discogs
-                            where discogs.library_id = artists.library_id and discogs.local_artist_id = artists.id
-                              and discogs.state = 'found')
-                and not exists (select 1 from library.local_album_discogs_releases kept
-                                where kept.library_id = albums.library_id and kept.album_key = albums.album_key)
-               then 'discogs_artist_only' end
+          case when exists (select 1 from library.local_album_discogs_releases kept
+                            where kept.library_id = albums.library_id and kept.album_key = albums.album_key)
+                 then null
+               when fallback.state = 'found' then 'discogs_artist_only'
+               when fallback.state = 'not_found' then 'no_artist_found' end
         when decision.album_key is null or decision.decision_source <> 'automatic' then null
         when decision.state in ('unresolved', 'release_group') then
           case when decision.diagnostic in ('budget_exhausted', 'duplicate') then null
@@ -122,8 +124,11 @@ _DUE_ALBUMS = f"""
     where asked.reason is not null and named.local_name is not null
       and (stored.album_key is null
            or stored.searched_signature <> searched.signature
-           or stored.observed_at < %(observed_at)s - interval '{_ASK_AGAIN_AFTER}'
-           or (stored.state = 'not_found' and stored.search_version < %(search_version)s)
+           -- An unfound artist's album keeps its answer until the album changes (G8).
+           or (stored.observed_at < %(observed_at)s - interval '{_ASK_AGAIN_AFTER}'
+               and asked.reason <> 'no_artist_found')
+           or (stored.state = 'not_found' and stored.search_version < %(search_version)s
+               and asked.reason <> 'no_artist_found')
            or (stored.state = 'found'
                and (stored.match_quality is null or stored_release.details_version < %(details_version)s))
            or (asked.order_differs and not stored.order_checked))

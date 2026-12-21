@@ -4411,15 +4411,18 @@ def test_discogs_release_link_migration_keeps_one_answer_per_discogs_release():
     assert "insert into" not in sql
 
 
-def test_editions_musicbrainz_lacks_migration_adds_the_reason_and_the_fact_and_backfills_nothing():
+def test_editions_musicbrainz_lacks_migration_adds_the_reasons_the_fact_and_queues_unfound_artists_once():
     sql = (MIGRATIONS_DIR / "0452_record_editions_musicbrainz_lacks.sql").read_text(encoding="utf-8")
 
     assert sql.startswith("-- depends on: 0438_version_discogs_lookup_searches.sql")
     # 0419's reasons are kept and one is added.
     for reason in ("'no_title_match'", "'credit_disagrees'", "'artist_unsure'", "'musicbrainz_unresolved'",
                    "'musicbrainz_tracklist_malformed'", "'order_differs'", "'discogs_artist_only'",
-                   "'musicbrainz_tracks_missing'"):
+                   "'musicbrainz_tracks_missing'", "'no_artist_found'"):
         assert reason in sql
     assert "check (mb_needs_update is null or mb_needs_update in ('discogs_edition', 'files_edition'))" in sql
-    for forbidden in ("insert into", "update library.", "create trigger"):
+    # The only write: one queued lookup per artist neither provider found, insert-only and idempotent.
+    assert sql.casefold().count("insert into") == 1
+    assert "insert into ops.metadata_enrichment_jobs" in sql and "on conflict do nothing;" in sql
+    for forbidden in ("update library.", "delete from", "create trigger", "create or replace function"):
         assert forbidden not in sql.casefold(), forbidden

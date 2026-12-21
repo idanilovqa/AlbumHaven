@@ -21,6 +21,7 @@ from music_app.services.musicbrainz_discogs_fallback import (
     pair_discogs_tracks,
     refresh_certain_release,
     release_by_lengths,
+    search_album_alone,
     search_certain_release,
 )
 
@@ -31,6 +32,8 @@ from music_app.services.musicbrainz_discogs_fallback import (
 MAX_ALBUMS_PER_JOB = 20
 MAX_ORDER_VERSIONS = 6
 _NOT_AUDIO = ("dvd", "blu-ray", "vhs", "video")
+# An album whose artist neither MusicBrainz nor Discogs found: searched alone, strictly (``search_album_alone``).
+NO_ARTIST_FOUND = "no_artist_found"
 
 
 def lookup_album(album: dict[str, object], *, discogs) -> dict[str, object]:
@@ -88,6 +91,8 @@ def _find_release(album: dict[str, object], *, discogs) -> dict[str, object]:
         result = refresh_certain_release(album, release_id=int(album["known_release_id"]), discogs=discogs)
         if result["classification"] != "not_found":
             return result
+    if album.get("reason") == NO_ARTIST_FOUND:
+        return search_album_alone(album, artist_name=str(album.get("local_name") or "").strip(), discogs=discogs)
     names = {}
     for value in (album.get("local_name"), album.get("canonical_name")):
         name = str(value or "").strip()

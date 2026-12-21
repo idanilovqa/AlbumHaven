@@ -340,6 +340,33 @@ def search_certain_release(album: dict[str, object], *, artist_name: str, barcod
     return {"classification": "not_found"}
 
 
+def search_album_alone(album: dict[str, object], *, artist_name: str,
+                       discogs: DiscogsMetadataClient) -> dict[str, object]:
+    """The Discogs release of an album whose artist neither MusicBrainz nor Discogs found (G8): one search of its
+    title, then one of its title and the local artist name, two releases from each. Under any credit (Discogs may
+    spell the artist otherwise), a release counts only when its title, track titles, track count and lengths all
+    agree. ``classification`` "found" (with ``album``), "not_found", or why Discogs did not answer."""
+    budget = _Budget(_SEARCH_REQUESTS)
+    local_title = str(album.get("title") or "")
+    title = discogs_search_title(local_title)
+    asked: set[int] = set()
+    try:
+        for search in ({"title": title}, {"artist": artist_name, "title": title}):
+            found = _call(budget, discogs.search_releases, **search)
+            for candidate in ((found or {}).get("releases") or [])[:_SEARCH_RELEASES]:
+                if candidate["id"] in asked:
+                    continue
+                asked.add(candidate["id"])
+                release = (_call(budget, discogs.release, candidate["id"]) or {}).get("release")
+                agreement = release and _agreement(local_title, release["title"], (artist_name,))
+                certain = agreement and _certain_album(album, agreement, release, release.get("year"))
+                if certain and "durations" in certain["signals"]:
+                    return {"classification": "found", "album": certain}
+    except _Failure as failure:
+        return {"classification": failure.classification}
+    return {"classification": "not_found"}
+
+
 def _musicbrainz(method, *args):
     """A MusicBrainz outage retries the fallback; it never reads as "MusicBrainz lacks it"."""
     result = method(*args)

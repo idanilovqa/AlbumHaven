@@ -460,7 +460,9 @@ function buildUtilityCollapsibleSection(sectionKey, title, contentHtml) {
   `;
 }
 
-function buildDetectedProblemsHtml(album, musicBrainzHtml = '') {
+// The entry's problem labels sit under its info block (owner, 2026-12-11); sectionsHtml (its copies and album
+// folders) follows them, before Detected problems.
+function buildDetectedProblemsHtml(album, musicBrainzHtml = '', sectionsHtml = '') {
   const albumMissing = String(album?.inventory_status || '').trim().toLowerCase() === 'missing';
   if (albumMissing) {
     const canRemove = Boolean(album?.allowed_actions?.['library.inventory.manage']);
@@ -472,6 +474,7 @@ function buildDetectedProblemsHtml(album, musicBrainzHtml = '') {
           ${buildAlertLabelHtml({ severity: 'error', message: 'Album not found' })}
         </div>
       </div>
+      ${sectionsHtml}
       ${buildMissingAlbumDetailsHtml({
         canRemove,
         albumKey: album.key,
@@ -570,6 +573,7 @@ function buildDetectedProblemsHtml(album, musicBrainzHtml = '') {
   const selected = Object.values(state.utility.proposalSelections || {}).some(Boolean);
   return `<div class="sr-only" data-problem-exclusion-status role="status" tabindex="-1"></div>
     <div class="utility-album-problem-labels">${albumProblems}</div>
+    ${sectionsHtml}
     ${table || musicBrainzHtml ? '<h4 class="utility-detail-section-title">Detected problems</h4>' : ''}
     ${table ? `<div class="utility-detected-table">${table}</div>` : ''}
     ${musicBrainzHtml}
@@ -824,9 +828,8 @@ function buildProblematicAlbumDetail(album) {
       </div>
     </div>
     ${moveActionsHtml ? buildUtilityCollapsibleSection('moves', 'Move Album', moveActionsHtml) : ''}
-    ${buildDuplicateCopyReviewHtml(album)}
-    ${buildAlbumFolderReviewHtml(album)}
-    ${buildDetectedProblemsHtml(album, buildMusicBrainzAlbumSectionsHtml(album))}
+    ${buildDetectedProblemsHtml(album, buildMusicBrainzAlbumSectionsHtml(album),
+    buildDuplicateCopyReviewHtml(album) + buildAlbumFolderReviewHtml(album))}
     ${album.musicbrainz_correction ? buildMusicBrainzCorrectionHtml(album) : ''}
   `;
 }

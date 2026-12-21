@@ -157,7 +157,7 @@ test('an album already listed shows the entry beneath its detected problems, wit
   assert.match(sections, /Assign artist/);
   assert.doesNotMatch(sections, /data-musicbrainz-lookup-album/);
   assert.match(read('music_app/static/js/runtime/utility-list-builders.js'),
-    /buildDetectedProblemsHtml\(album, buildMusicBrainzAlbumSectionsHtml\(album\)\)/);
+    /buildDetectedProblemsHtml\(album, buildMusicBrainzAlbumSectionsHtml\(album\),/);
   assert.equal(choose(context, UK), true, 'its rows are selectable there too');
 });
 

@@ -62,6 +62,9 @@ class MusicBrainzCorrectionsWriter:
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._next_auto_run: datetime | None = None
+        # An edition Combine's tag saves (one job at a time), run by this task like a run's saves.
+        self._tag_job: dict[str, object] | None = None
+        self._tag_requested: tuple | None = None
 
     @property
     def _config(self):
@@ -105,11 +108,61 @@ class MusicBrainzCorrectionsWriter:
         self._wake.set()
         return self.progress()
 
+    def start_tag_job(self, *, actor_account_id: int, library_id: int,
+                      albums: list[Mapping[str, object]]) -> dict[str, object] | None:
+        """Ask the writer's own task to save each album's tags ({title, paths, updates}) as ``actor_account_id``,
+        one Edit Tags save after another: an edition Combine's step after its moves. None while a job runs."""
+        if self.tag_job_running():
+            return None
+        self._tag_job = {"id": uuid4().hex, "running": True, "albums": len(albums), "saved": 0, "error": None}
+        self._tag_requested = (self._tag_job, int(actor_account_id), int(library_id), list(albums))
+        self._wake.set()
+        return dict(self._tag_job)
+
+    def tag_job_running(self) -> bool:
+        return self._tag_job is not None and bool(self._tag_job["running"])
+
+    def tag_job(self, job_id: str) -> dict[str, object] | None:
+        """The tag job as its Combine follows it, or None when it is not the latest one."""
+        job = self._tag_job
+        return dict(job) if job is not None and job["id"] == job_id else None
+
     async def write_requested(self) -> None:
-        """Write the run asked for, if any (the writer's own task)."""
+        """Write the run asked for, if any, then the tag job asked for, if any (the writer's own task)."""
         requested, self._requested = self._requested, None
         if requested is not None:
             await self._write(*requested)
+        tag_requested, self._tag_requested = self._tag_requested, None
+        if tag_requested is not None:
+            await self._write_tag_job(*tag_requested)
+
+    async def _write_tag_job(self, job, actor_account_id: int, library_id: int, albums) -> None:
+        """Each album's save under the key its files hold just before it runs (an earlier save can change it);
+        the first that fails ends the job with a reason naming the album, and Combine again writes the rest."""
+        from music_app.services import album_folder_combine
+
+        title = None
+        try:
+            for album in albums:
+                title = str(album.get("title") or "")
+                while self._scan_in_progress():
+                    await asyncio.sleep(_SCAN_WAIT_SECONDS)
+                key = await run_in_threadpool(album_folder_combine.current_album_key, self._config, library_id,
+                                              list(album["paths"]))
+                if not key or not await self._write_tags({"library_id": library_id}, key, dict(album["updates"]), [],
+                                                         actor_account_id):
+                    break
+                job["saved"] += 1
+                title = None
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("An edition's Combine could not write its tags.")
+        finally:
+            if job["saved"] < job["albums"]:
+                job["error"] = (f'The tags of "{title}" were not written. ' if title else
+                                "Not all the tags were written. ") + "Combine again to write the tags that are left."
+            job["running"] = False
 
     async def _write(self, run, actor_account_id: int, picked: list[Mapping[str, object]] | None) -> None:
         try:

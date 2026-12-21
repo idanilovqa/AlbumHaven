@@ -1,0 +1,150 @@
+"""The edition's Combine through its route: the preview moves nothing; confirming moves the files and hands each
+album's tag saves to the Edits Queue writer's task as one job the client follows; nothing moves while another
+Combine still writes its tags or where no writer runs."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from music_app.routes import api_wave_a_asgi_routes as routes
+from tests.py.asgi_testing import decode_json, run_asgi_request
+from tests.py.test_library_route_bounded_contracts import library_app  # noqa: F401 - fixture
+
+_PATH = "/utilities/problematic-files/album-combine"
+_BODY = {"album_key": "harbor field::tidal atlas (cd 1)", "keep_ref": "ref", "edition": True}
+_UPDATES = [{"album_key": "a1", "title": "Tidal Atlas (CD 1)", "paths": ["K/01.flac"], "updates": {"K/01.flac": {}}},
+            {"album_key": "a2", "title": "Tidal Atlas (CD 2)", "paths": ["K/2-01.flac"], "updates": {"K/2-01.flac": {}}}]
+
+
+class _Service:
+    def __init__(self, calls):
+        self.calls = calls
+
+    def combine_edition(self, *, library_id, album_key, keep_ref, preview=False):
+        self.calls.append(("combine_edition", album_key, keep_ref, preview))
+        if preview:
+            return {"title": "Tidal Atlas", "total_discs": 2, "moved": 2, "kept_folder": "K",
+                    "discs": [{"disc_number": 1, "track_numbers": [1, 2]}]}
+        return {"moved": 2, "kept_folders": [], "tag_updates": _UPDATES}
+
+
+class _Writer:
+    def __init__(self):
+        self.jobs: list[dict] = []
+        self.running = False
+
+    def tag_job_running(self):
+        return self.running
+
+    def start_tag_job(self, *, actor_account_id, library_id, albums):
+        self.jobs.append({"actor": actor_account_id, "library_id": library_id, "albums": albums})
+        return {"id": "job-1", "running": True, "albums": len(albums), "saved": 0, "error": None}
+
+    def tag_job(self, job_id):
+        return {"id": job_id, "running": False, "albums": 2, "saved": 2, "error": None} if job_id == "job-1" else None
+
+
+@pytest.fixture
+def combine(library_app, monkeypatch):  # noqa: F811 - fixture
+    calls: list[tuple] = []
+    monkeypatch.setattr(routes, "album_combine_service", lambda _config, _policy: _Service(calls))
+    writer = _Writer()
+    library_app.state.musicbrainz_corrections_writer = writer
+    return SimpleNamespace(app=library_app, calls=calls, writer=writer)
+
+
+def test_the_preview_answers_the_plan_and_starts_no_job(combine):
+    status, _headers, body = run_asgi_request(combine.app, "POST", _PATH, json_body={**_BODY, "confirmed": False})
+    assert status == 200
+    assert decode_json(body)["preview"]["discs"] == [{"disc_number": 1, "track_numbers": [1, 2]}]
+    assert combine.calls == [("combine_edition", _BODY["album_key"], "ref", True)] and combine.writer.jobs == []
+
+
+def test_confirming_moves_then_hands_every_albums_tags_to_one_job(combine):
+    status, _headers, body = run_asgi_request(combine.app, "POST", _PATH, json_body={**_BODY, "confirmed": True})
+    assert status == 200
+    assert decode_json(body) == {"ok": True, "moved": 2, "kept_folder_count": 0, "tags_job": "job-1"}
+    assert combine.calls == [("combine_edition", _BODY["album_key"], "ref", False)]
+    [job] = combine.writer.jobs
+    assert job["albums"] == _UPDATES
+
+    status, _headers, body = run_asgi_request(combine.app, "GET", "/utilities/album-combine-tags/job-1")
+    assert status == 200 and decode_json(body)["saved"] == 2
+    status, _headers, _body = run_asgi_request(combine.app, "GET", "/utilities/album-combine-tags/other")
+    assert status == 404
+
+
+@pytest.mark.parametrize("case", ["still-writing", "no-writer"])
+def test_nothing_moves_while_tags_are_written_or_where_no_writer_runs(combine, case):
+    if case == "still-writing":
+        combine.writer.running = True
+    else:
+        combine.app.state.musicbrainz_corrections_writer = None
+    status, _headers, body = run_asgi_request(combine.app, "POST", _PATH, json_body={**_BODY, "confirmed": True})
+    assert status == 409 and decode_json(body)["error"]
+    assert combine.calls == [] and combine.writer.jobs == []
+
+
+# Combine moves files: only the owner preset's library.files.move (with Edit Tags for the renames) may run it, on
+# the web or the desktop, never on a phone or TV.
+_MOVER = ("library.files.move", "library.files.edit_tags", "capability.admin")
+
+
+def _app_as(actor, monkeypatch, calls):
+    from tests.py.test_musicbrainz_enrichment_asgi import Service, app_for
+
+    class Plain(_Service):
+        def combine(self, **values):
+            self.calls.append(("combine", values["album_key"]))
+            return {"moved": 1, "kept_folders": []}
+
+    monkeypatch.setattr(routes, "album_combine_service", lambda _config, _policy: Plain(calls))
+    app = app_for(actor, Service())
+    app.state.musicbrainz_corrections_writer = _Writer()
+    return app
+
+
+def test_combine_and_its_tag_job_need_the_move_permission():
+    from music_app.services.private_route_boundary import private_action_for_route
+
+    assert private_action_for_route("POST", _PATH) == "library.files.move"
+    assert private_action_for_route("GET", "/utilities/album-combine-tags/{job_id}") == "library.files.move"
+
+
+_PLAIN = {"album_key": "band::album", "keep_ref": "ref", "confirmed": True}
+
+
+@pytest.mark.parametrize("body", [_PLAIN, {**_BODY, "confirmed": True}], ids=["one-album", "edition"])
+def test_a_member_without_the_move_permission_is_refused_and_nothing_moves(monkeypatch, body):
+    from tests.py.test_musicbrainz_enrichment_asgi import actor_with
+
+    calls: list[tuple] = []
+    member = actor_with("library.files.edit_tags", "library.inventory.manage", "capability.admin", owner=False)
+    status, _headers, _body = run_asgi_request(_app_as(member, monkeypatch, calls), "POST", _PATH, json_body=body)
+    assert status == 403 and calls == []
+
+
+@pytest.mark.parametrize("body", [_PLAIN, {**_BODY, "confirmed": True}], ids=["one-album", "edition"])
+def test_the_phone_app_is_refused_and_nothing_moves(monkeypatch, body):
+    from tests.py.test_musicbrainz_enrichment_asgi import actor_with
+
+    calls: list[tuple] = []
+    app = _app_as(actor_with(*_MOVER), monkeypatch, calls)
+    status, _headers, _body = run_asgi_request(app, "POST", _PATH, json_body=body,
+                                               headers={"User-Agent": "AlbumHaven/1.0 (Linux; Android 15) Mobile"})
+    assert status == 403 and calls == []
+
+
+@pytest.mark.parametrize("surface", ["private_web", "desktop"])
+@pytest.mark.parametrize("body", [_PLAIN, {**_BODY, "confirmed": True}], ids=["one-album", "edition"])
+def test_the_owner_combines_on_the_web_and_the_desktop(monkeypatch, surface, body):
+    from music_app.services import policy_asgi
+    from tests.py.test_musicbrainz_enrichment_asgi import actor_with
+
+    monkeypatch.setattr(policy_asgi, "client_surface_from_request", lambda _request: surface)
+    calls: list[tuple] = []
+    app = _app_as(actor_with(*_MOVER), monkeypatch, calls)
+    status, _headers, payload = run_asgi_request(app, "POST", _PATH, json_body=body)
+    assert status == 200, payload
+    assert calls and calls[0][0] in {"combine", "combine_edition"}

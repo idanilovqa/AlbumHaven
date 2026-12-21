@@ -10111,6 +10111,28 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/utility-list-builders.js#approveProblematicCorrection",
+      "action": "Approve in a Problematic Files album's data correction: its waiting rows, sent to Edits Queue's approve route in pages of at most 500",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-list-builders.js#approveProblematicCorrection:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-list-builders.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/rows/approve"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/utility-list-builders.js#assignMusicBrainzAlbumArtist",
       "action": "fetch requests installed by assignMusicBrainzAlbumArtist",
       "entrypoints": [
@@ -10337,28 +10359,6 @@
       "rollback": "Revert the held gallery scroll; a post-save root refresh then still requests one window, but the gallery's scroll offset drops by the height of the artists above it."
     },
     {
-      "id": "js:runtime/utility-list-builders.js#approveProblematicCorrection",
-      "action": "Approve in a Problematic Files album's data correction: its waiting rows, sent to Edits Queue's approve route in pages of at most 500",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/utility-list-builders.js#approveProblematicCorrection:request:fetch"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/utility-list-builders.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/musicbrainz/corrections/rows/approve"
-        ],
-        "forbidden": []
-      }
-    },
-    {
       "id": "js:runtime/utility-loaders-and-cover-lookup.js#cancelAlbumCoverScan",
       "action": "fetch requests installed by cancelAlbumCoverScan",
       "entrypoints": [
@@ -10487,6 +10487,28 @@
       "requestOwnership": {
         "allowed": [
           "/utilities/fetch-covers-unsuccessful"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/utility-loaders-and-cover-lookup.js#followAlbumCombineTags",
+      "action": "An edition Combine follows its tag job: one GET of the job's in-memory progress every 500 ms while it runs, ending at its success or failure",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#followAlbumCombineTags:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/album-combine-tags/*"
         ],
         "forbidden": []
       }
@@ -10829,7 +10851,6 @@
       "id": "js:runtime/utility-loaders-and-cover-lookup.js#performAlbumFolderCombine",
       "action": "Combine posts the kept folder once, then reloads the Problematic Files list and the gallery in the background",
       "entrypoints": [
-        "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#performAlbumFolderCombine:request:fetch",
         "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#performAlbumFolderCombine:request:fetchAndRender"
       ],
       "owners": [
@@ -10919,6 +10940,28 @@
       "requestOwnership": {
         "allowed": [
           "/utilities/integrations/lastfm"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/utility-loaders-and-cover-lookup.js#postAlbumCombine",
+      "action": "Combine's one POST to its route: an edition's preview, or the confirmed Combine of one album's folders or of an edition's albums",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#postAlbumCombine:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/problematic-files/album-combine"
         ],
         "forbidden": []
       }
@@ -14021,6 +14064,22 @@
       "command": "python -m pytest tests/py/test_duplicate_copy_bounded_contracts.py::test_album_combine_route_contract_moves_only_the_albums_other_folder_at_production_library_size",
       "testIdentity": "test_album_combine_route_contract_moves_only_the_albums_other_folder_at_production_library_size",
       "rollback": "Revert the Combine feature with its contract."
+    },
+    {
+      "id": "py:routes/api_wave_a_asgi_routes.py#utilities_combine_tags_job",
+      "action": "Serve GET /utilities/album-combine-tags/{job_id}: the Edits Queue writer's latest tag job, read from memory (no database, no files)",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_a_asgi_routes.py#utilities_combine_tags_job:route:GET /utilities/album-combine-tags/{job_id}"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_a_asgi_routes.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#utilities_edit_tags",
@@ -17510,6 +17569,22 @@
       ],
       "owners": [
         "music_app/services/album_cover_candidate_snapshots_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/album_folder_combine.py#AlbumFolderCombineService._move_and_publish",
+      "action": "Combine's moves as one recorded relocation under the caller's reservation, then one publication of the moved files' reread tags and covers",
+      "entrypoints": [
+        "py:music_app/services/album_folder_combine.py#AlbumFolderCombineService._move_and_publish:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/album_folder_combine.py"
       ],
       "rules": [
         "BI-07",

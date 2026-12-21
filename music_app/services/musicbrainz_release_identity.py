@@ -813,6 +813,14 @@ def closest_edition(album: dict[str, object], editions: list[dict[str, object]],
     return best
 
 
+def _within_three_seconds(tracks: list[dict[str, object]], release: dict[str, object]) -> bool:
+    """Nearly all of the files (four in five) within 3 s of the release's track at their place, every length known."""
+    remote = [track for medium in release.get("media") or [] for track in medium.get("tracks") or []]
+    gaps = [abs(float(track.get("duration_seconds") or 0) - float(other.get("length") or 0) / 1000)
+            for track, other in zip(tracks, remote) if track.get("duration_seconds") and other.get("length")]
+    return len(remote) == len(tracks) == len(gaps) and sum(gap <= 3 for gap in gaps) >= 0.8 * len(gaps)
+
+
 def preferred_release(album: dict[str, object], release: dict[str, object], editions: list[dict[str, object]],
                       names: tuple[str, ...], original_year: int | None = None) -> dict[str, object] | None:
     """The release of the group, from its browse (``editions``), to choose over ``release``, or
@@ -820,7 +828,7 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     track paired, then the local track order, then the files' own disc and number, then an edition listing exactly
     the files: no track missing, no file extra), then (fitting equally well) an edition of the
     group's ``original_year`` (the original year comes first, even one listing no
-    lengths), lengths that agree (not only at another speed), the album's own title,
+    lengths), lengths that agree (not only at another speed), then within 3 s, the album's own title,
     a credit naming the album artist as tagged and then as MusicBrainz names it, the tag's year,
     a title in the album title's script, the earliest release (the original edition, while
     ``EARLIEST_EDITION_STEP``) and the release first chosen. A closer title or credit never
@@ -855,6 +863,8 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
                 # Lengths that agree only at another speed, or only by a rip's offset, are no better than
                 # lengths that do not.
                 "durations" in signals and not signals & {"speed_shifted", "length_offset"},
+                # Agreeing within 3 s, not only within 1 % of a long track: the closer edition.
+                "durations" in signals and _within_three_seconds(tracks, candidate),
                 _same_text_rank(album.get("title"), candidate.get("title")),
                 2 if credit and credit == tag_name else 1 if credit and credit == own_name else 0,
                 bool(tag_year) and year_of(candidate.get("date")) == tag_year,

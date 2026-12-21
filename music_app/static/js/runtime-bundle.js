@@ -39877,8 +39877,78 @@ function syncMusicBrainzManualStatus(ui) {
   if (assign) ButtonComponent.setDisabled(assign, !ui.validated || Boolean(ui.busy));
 }
 
+// An album's MusicBrainz or Discogs changes that wait for approval in Settings > Edits Queue.
+function problematicPendingCorrectionRows(album) {
+  const rows = album?.musicbrainz_correction?.corrections;
+  return Array.isArray(rows) ? rows.filter((row) => row.mode === 'review' && row.state === 'pending') : [];
+}
+
+// Waiting changes offer the queue at their row and Approve, through Edits Queue's own approve route.
+function buildProblematicCorrectionActionsHtml(album) {
+  if (!problematicPendingCorrectionRows(album).length || !canReviewMusicBrainzCorrections()) return '';
+  return `<div class="utility-detected-actions">${ButtonComponent.renderButton({
+    label: 'Go to Edits Queue', variant: 'secondary', attributes: { 'data-problematic-edits-queue-open': '1' } })}${
+    ButtonComponent.renderButton({ label: 'Approve', variant: 'primary', attributes: { 'data-problematic-edits-queue-approve': '1' } })}</div>`;
+}
+
+function selectedProblematicItem() {
+  const key = String(state.utility.selectedProblematicKey || '');
+  return [...(state.utility.problematicFiles || []), ...(state.utility.problematicArtistItems || []),
+    ...(state.utility.problematicServerSearchItems || [])].find((item) => String(item?.key || '') === key) || null;
+}
+
+// The queue's row key: the album's key and the change's own five fields.
+function problematicCorrectionRowKey(album, row) {
+  return Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, key === 'album_key' ? album.musicbrainz_correction.album_key : row[key]]));
+}
+
+async function reloadProblematicCorrectionAlbum(album) {
+  if (isMusicBrainzCorrectionProblem(album)) {
+    album.musicbrainz_correction = { ...album.musicbrainz_correction, corrections: undefined };
+    await loadMusicBrainzCorrectionDetail(album);
+  } else {
+    await loadProblematicAlbumDetail(album.key, true);
+  }
+  renderProblematicFiles();
+}
+
+async function approveProblematicCorrection(album) {
+  const rows = problematicPendingCorrectionRows(album).map((row) => problematicCorrectionRowKey(album, row));
+  if (!rows.length || album.musicbrainz_correction_approving) return;
+  album.musicbrainz_correction_approving = true;
+  let decided = 0;
+  try {
+    for (let start = 0; start < rows.length; start += EDITS_QUEUE_PICK_LIMIT) {
+      const response = await fetch('/api/musicbrainz/corrections/rows/approve', { method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ section: 'review', rows: rows.slice(start, start + EDITS_QUEUE_PICK_LIMIT) }) });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload?.detail || 'The changes could not be approved.');
+      decided += Number(payload?.decided || 0);
+    }
+    showToast(`${decided} change${decided === 1 ? '' : 's'} approved.`, 'success', 2200);
+  } catch (error) {
+    showToast(error?.message || 'The changes could not be approved.', 'error', 3200);
+    // Turns already sent are saved: show what is stored.
+    if (!decided) return;
+  } finally {
+    album.musicbrainz_correction_approving = false;
+  }
+  await reloadProblematicCorrectionAlbum(album);
+}
+
 function handleMusicBrainzArtistProblemEvent(event) {
   const target = event.target;
+  const queueAction = event.type === 'click' && (target?.closest?.('[data-problematic-edits-queue-approve]') ? 'approve'
+    : target?.closest?.('[data-problematic-edits-queue-open]') ? 'open' : '');
+  const queued = queueAction && selectedProblematicItem();
+  if (queued) {
+    event.preventDefault();
+    const [first] = problematicPendingCorrectionRows(queued);
+    if (queueAction === 'approve') void approveProblematicCorrection(queued);
+    else if (first) openEditsQueueRow({ ...problematicCorrectionRowKey(queued, first), kind: first.kind });
+    return true;
+  }
   const externalLink = target?.closest?.('[data-open-musicbrainz-url]');
   if (event.type === 'click' && externalLink) {
     event.preventDefault();
@@ -57834,7 +57904,8 @@ function buildMusicBrainzCorrectionHtml(album, { heading = false } = {}) {
   return `<div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_DATA_CORRECTION_LABEL })}</div>
     ${heading ? '<h4 class="utility-detail-section-title">Detected problems</h4>' : ''}
     <p class="utility-detail-meta">${escapeHtml(describeMusicBrainzCorrection(summary, musicBrainzCorrectionSource(rows)))}</p>
-    <div class="utility-detected-table">${buildMusicBrainzCorrectionTableHtml(rows)}</div>`;
+    <div class="utility-detected-table">${buildMusicBrainzCorrectionTableHtml(rows)}</div>
+    ${buildProblematicCorrectionActionsHtml(album)}`;
 }
 
 // An album listed only because it needs a correction: the row's facts, then its stored rows,

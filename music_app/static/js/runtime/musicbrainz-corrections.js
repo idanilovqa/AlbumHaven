@@ -173,7 +173,8 @@ function buildMusicBrainzCorrectionHtml(album, { heading = false } = {}) {
   return `<div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_DATA_CORRECTION_LABEL })}</div>
     ${heading ? '<h4 class="utility-detail-section-title">Detected problems</h4>' : ''}
     <p class="utility-detail-meta">${escapeHtml(describeMusicBrainzCorrection(summary, musicBrainzCorrectionSource(rows)))}</p>
-    <div class="utility-detected-table">${buildMusicBrainzCorrectionTableHtml(rows)}</div>`;
+    <div class="utility-detected-table">${buildMusicBrainzCorrectionTableHtml(rows)}</div>
+    ${buildProblematicCorrectionActionsHtml(album)}`;
 }
 
 // An album listed only because it needs a correction: the row's facts, then its stored rows,

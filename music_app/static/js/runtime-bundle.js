@@ -39557,6 +39557,7 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_copied_lengths ? buildMusicBrainzCopiedLengthsHtml(album.musicbrainz_copied_lengths) : '',
     album?.musicbrainz_tracks_to_combine ? buildMusicBrainzTracksToCombineHtml(album.musicbrainz_tracks_to_combine) : '',
     album?.musicbrainz_one_file ? buildMusicBrainzOneFileHtml(album.musicbrainz_one_file) : '',
+    album?.musicbrainz_edition_missing ? buildMusicBrainzEditionMissingHtml(album.musicbrainz_edition_missing) : '',
     reasons.includes('MBID: Rare edition')
       ? '<p class="utility-detail-meta">This album matches a rare edition: a bootleg, a pseudo-release or an unofficial release. It is kept as it is.</p>' : '',
   ].join('');
@@ -39588,6 +39589,15 @@ function buildMusicBrainzEditionGapsHtml(gaps) {
   const missing = (Array.isArray(gaps.missing_discs) ? gaps.missing_discs : []).map((item) => (
     line(MUSICBRAINZ_EDITION_WORDING.discLine(discName(item), item.disc_count, item.track_count))));
   return `${[...trackTables, ...missing].join('')}<div class="utility-detected-actions">${link}</div>`;
+}
+
+// An edition MusicBrainz lacks: Discogs lists it (with its release), or only the files hold it.
+function buildMusicBrainzEditionMissingHtml(missing) {
+  const link = missing.discogs_url && typeof ButtonComponent !== 'undefined'
+    ? ButtonComponent.renderExternalServiceLink({ service: 'discogs', variant: 'icon', subject: 'this edition', href: missing.discogs_url })
+    : '';
+  const where = missing.source === 'discogs_edition' ? 'Discogs has it' : 'your files hold it';
+  return `<p class="utility-detail-meta">${escapeHtml(`MusicBrainz lacks this edition; ${where}.`)}</p>${link ? `<div class="utility-detected-actions">${link}</div>` : ''}`;
 }
 
 // An album of one file holding a whole release by length: split it into the release's tracks.

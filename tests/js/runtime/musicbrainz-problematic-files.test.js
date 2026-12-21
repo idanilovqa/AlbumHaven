@@ -739,3 +739,16 @@ test('an album of one file holding a whole release suggests splitting it, with t
   assert.match(html, /<p class="utility-detail-meta">This file is the whole release by length \(52:17\)\. Split it into its 9 tracks\?<\/p>/);
   assert.match(html, new RegExp(`<div class="utility-detected-actions">[^]*data-open-musicbrainz-url="https://musicbrainz.org/release/${GERMAN}"`));
 });
+
+test('an edition MusicBrainz lacks says where it is known, with the Discogs release when there is one', () => {
+  const { context } = loadContext();
+  const reasons = ['MBID: Edition missing on MusicBrainz'];
+  const discogs = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: reasons,
+    musicbrainz_edition_missing: { source: 'discogs_edition', discogs_url: 'https://www.discogs.com/release/14129724' } });
+  assert.match(discogs, /<p class="utility-detail-meta">MusicBrainz lacks this edition; Discogs has it\.<\/p>/);
+  assert.match(discogs, /<div class="utility-detected-actions"><a class="ui-external-link ui-external-link--discogs ui-external-link--icon-only" href="https:\/\/www\.discogs\.com\/release\/14129724"/);
+  const files = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: reasons,
+    musicbrainz_edition_missing: { source: 'files_edition', discogs_url: null } });
+  assert.match(files, /<p class="utility-detail-meta">MusicBrainz lacks this edition; your files hold it\.<\/p>/);
+  assert.doesNotMatch(files, /discogs|utility-detected-actions/);
+});

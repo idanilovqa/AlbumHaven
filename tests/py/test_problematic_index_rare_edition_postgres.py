@@ -120,3 +120,38 @@ def test_live_an_album_of_one_file_holding_a_whole_release_suggests_splitting_it
     _sql(fixture, "update library.local_album_musicbrainz_releases set signals = '{}' where album_key = %(album_key)s",
          quiet)
     assert ONE_FILE not in _by_name(_page(fixture))["Quiet Album"]["problem_reasons"]
+
+
+EDITION_MISSING = "MBID: Edition missing on MusicBrainz"
+
+
+def test_live_an_edition_musicbrainz_lacks_is_labelled_with_where_it_is_known(labelled_library):
+    fixture = labelled_library
+    quiet = _album(fixture, "Quiet Album")
+    _discogs_release(fixture, ["Album"])
+    _discogs_lookup(fixture, quiet)
+    assert EDITION_MISSING not in _by_name(_page(fixture))["Quiet Album"]["problem_reasons"]
+
+    _clear_marks(fixture)
+    _sql(fixture, "update library.local_album_discogs_lookups set mb_needs_update = 'discogs_edition'"
+                  " where album_key = %(album_key)s", quiet)
+    assert _marked(fixture, quiet), "the lookup's answer marks the album"
+    item = _by_name(_page(fixture))["Quiet Album"]
+    assert EDITION_MISSING in item["problem_reasons"]
+    assert item["musicbrainz_edition_missing"] == {
+        "source": "discogs_edition", "discogs_url": f"https://www.discogs.com/release/{DISCOGS_RELEASE}"}
+    assert "musicbrainz_edition_missing" not in _by_name(_page(fixture, owner=False))["Quiet Album"]
+
+    # No Discogs release: only the files hold the edition. A lookup that found nothing still marks the album.
+    _clear_marks(fixture)
+    _sql(fixture, "update library.local_album_discogs_lookups set state = 'not_found', discogs_release_id = null,"
+                  " mb_needs_update = 'files_edition' where album_key = %(album_key)s", quiet)
+    assert _marked(fixture, quiet)
+    item = _by_name(_page(fixture))["Quiet Album"]
+    assert item["musicbrainz_edition_missing"] == {"source": "files_edition", "discogs_url": None}
+
+    _clear_marks(fixture)
+    _sql(fixture, "update library.local_album_discogs_lookups set mb_needs_update = null"
+                  " where album_key = %(album_key)s", quiet)
+    assert _marked(fixture, quiet)
+    assert EDITION_MISSING not in _by_name(_page(fixture))["Quiet Album"]["problem_reasons"]

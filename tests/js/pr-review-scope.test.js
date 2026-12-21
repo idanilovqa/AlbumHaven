@@ -619,6 +619,22 @@ const REPO = {
 const repo = { files: Object.keys(REPO), read: (file) => REPO[file] ?? '', npmScripts: JSON.parse(REPO['package.json']).scripts };
 const ci = (changedPaths, workflowDiff = '') => selectCiJobs({ changedPaths, workflowDiff, headWorkflow: PIPELINE, repo });
 
+test('a change to the performance library image job runs the performance job it prepares', () => {
+  const pipeline = [
+    'name: PR Gates', 'on:', '  pull_request:', 'jobs:', //                  1-4
+    '  review_scope:', '    run: node scripts/ci/classify-pr-review-scope.cjs', // 5-6
+    '  test_js:', '    run: npm run test:js:all', //                           7-8
+    '  e2e_performance_library_image:', '    run: ./scripts/ci/image-only.ps1', // 9-10
+    '  e2e_performance_ci:', '    run: ./scripts/ci/shard-only.ps1', //          11-12
+  ].join('\n');
+  const files = { ...REPO, 'scripts/ci/image-only.ps1': '', 'scripts/ci/shard-only.ps1': '' };
+  const imageRepo = { files: Object.keys(files), read: (file) => files[file] ?? '', npmScripts: repo.npmScripts };
+  const select = (changedPaths, workflowDiff = '') => selectCiJobs({ changedPaths, workflowDiff, headWorkflow: pipeline, repo: imageRepo });
+  assert.deepEqual(select(['.github/workflows/pr-gates.yml'], '@@ -10 +10 @@\n'), ['test_js', 'e2e_performance_ci']);
+  assert.deepEqual(select(['scripts/ci/image-only.ps1']), ['test_js', 'e2e_performance_ci']);
+  assert.deepEqual(select(['scripts/ci/shard-only.ps1']), ['test_js', 'e2e_performance_ci']);
+});
+
 test('each change class maps to the approved job set', () => {
   const docs = (file) => isDocumentationPath(file);
   for (const [paths, changeClass] of [

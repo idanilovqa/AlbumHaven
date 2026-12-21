@@ -103,6 +103,76 @@ function namedWorkflowStep(job, name) {
   return job.match(new RegExp(`\\n\\s{6}- name:\\s*${escapedName}\\r?\\n([\\s\\S]*?)(?=\\n\\s{6}- name:|$)`))?.[0] || '';
 }
 
+// The run's shared synthetic-library image (P9-CI-047, owner question 47): one job builds and dumps it, cached
+// under the fixture release and manifest, the migration set and the preparation code; only the production-calibration
+// shards restore it.
+const LIBRARY_IMAGE_JOB = 'e2e_performance_library_image';
+const LIBRARY_IMAGE_SHARD_PREFIX = 'synthetic-production-library-';
+const LIBRARY_IMAGE_KEY_INPUTS = Object.freeze([
+  "hashFiles('album-haven-app/migrations/postgres/**')",
+  "hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py')",
+]);
+
+function workflowJob(workflow, name) {
+  const start = workflow.indexOf(`\n  ${name}:`);
+  if (start === -1) return '';
+  const next = workflow.slice(start + 1).search(/\n {2}[a-z0-9_]+:\s*\n/);
+  return next === -1 ? workflow.slice(start) : workflow.slice(start, start + 1 + next);
+}
+
+function validateLibraryImage(workflow, performanceJob) {
+  const errors = [];
+  for (const [shard, config] of Object.entries(PERFORMANCE_SHARDS)) {
+    if ((config.libraryImage === true) !== shard.startsWith(LIBRARY_IMAGE_SHARD_PREFIX)) {
+      errors.push(`performance shard ${shard} must restore the library image exactly when it is a ${LIBRARY_IMAGE_SHARD_PREFIX}* shard`);
+    }
+    if (config.libraryImage && (config.fixtureMode !== 'preloaded-release' || config.fixtureProfile !== 'synthetic-large-library')) {
+      errors.push(`performance shard ${shard} may restore the library image only for the released synthetic library`);
+    }
+  }
+  const job = workflowJob(workflow, LIBRARY_IMAGE_JOB);
+  if (!job) return [...errors, `pr-gates.yml must define the ${LIBRARY_IMAGE_JOB} job`];
+  const fetch = namedWorkflowStep(performanceJob, 'Fetch immutable performance fixture');
+  const release = fetch.match(/startsWith\(matrix\.shard,\s*'synthetic-production-library-'\)\s*&&\s*'(fixtures-[^']+)'/)?.[1];
+  const manifest = fetch.match(/-ManifestSha256\s+\$\{\{\s*startsWith\(matrix\.shard,\s*'synthetic-production-library-'\)\s*&&\s*'([0-9A-F]{64})'/)?.[1];
+  const restore = namedWorkflowStep(job, 'Restore the cached library image');
+  const key = restore.match(/\n\s+key:\s*(.+)/)?.[1] || '';
+  if (!/uses:\s*actions\/cache\/restore@v4/.test(restore) || !release || !manifest
+    || !key.includes(release) || !key.includes(manifest) || !LIBRARY_IMAGE_KEY_INPUTS.every((input) => key.includes(input))
+    || (key.match(/\$\{\{/g) || []).length !== LIBRARY_IMAGE_KEY_INPUTS.length) {
+    errors.push('the library image cache key must be the shards\' fixture release and manifest, the migration set and the preparation code');
+  }
+  const miss = /if:\s*\$\{\{\s*steps\.library_image_cache\.outputs\.cache-hit != 'true'\s*\}\}/;
+  for (const name of ['Fetch immutable performance fixture', 'Build and dump the library image', 'Save the library image to the cache']) {
+    if (!miss.test(namedWorkflowStep(job, name))) errors.push(`library image step "${name}" must run only on a cache miss`);
+  }
+  if (!/-LibraryImageExport\s/.test(namedWorkflowStep(job, 'Build and dump the library image'))
+    || !/-FixtureProfile synthetic-large-library/.test(job) || !new RegExp(`-Release ${release?.replace(/\./g, '\\.')}\\s`).test(job)) {
+    errors.push('the library image job must build the released synthetic library through run-performance-shard.ps1 -LibraryImageExport');
+  }
+  if (!/key:\s*\$\{\{\s*steps\.library_image_cache\.outputs\.cache-primary-key\s*\}\}/.test(namedWorkflowStep(job, 'Save the library image to the cache'))) {
+    errors.push('the library image cache must be saved under the key it was restored with');
+  }
+  const upload = namedWorkflowStep(job, 'Upload the library image for this run\'s shards');
+  if (/\n\s+if:/.test(upload) || !/name:\s*performance-library-image\s/.test(upload) || !/retention-days:\s*1\s/.test(upload)
+    || !/if-no-files-found:\s*error/.test(upload)) {
+    errors.push('the library image job must upload its dump for this run only, with retention-days 1, on a hit or a miss');
+  }
+  if (!/if:\s*\$\{\{[^\n]*contains\(needs\.review_scope\.outputs\.performance_shards_json,\s*'"synthetic-production-library-'\)/.test(job)) {
+    errors.push('the library image job must run exactly when a production-calibration shard is selected');
+  }
+  if (!new RegExp(`\\n {6}- ${LIBRARY_IMAGE_JOB}\\r?\\n`).test(performanceJob)) {
+    errors.push(`e2e_performance_ci must wait for ${LIBRARY_IMAGE_JOB}`);
+  }
+  const download = namedWorkflowStep(performanceJob, 'Download the shared performance library image');
+  if (!/if:\s*\$\{\{\s*startsWith\(matrix\.shard,\s*'synthetic-production-library-'\)\s*\}\}/.test(download)
+    || !/name:\s*performance-library-image\s/.test(download)
+    || !/if \("\$\{\{ matrix\.shard \}\}"\.StartsWith\("synthetic-production-library-"\)\) \{\s*\n\s*\$runnerArguments \+= @\{ LibraryImage = /.test(performanceJob)) {
+    errors.push('production-calibration shards must download and restore the library image');
+  }
+  return errors;
+}
+
 function validateRegistry(errors, contract, runnerModule, testDataMatrix) {
   if (contract?.schemaVersion !== 1) errors.push('performance target schemaVersion must be 1');
   if (contract?.approvalGate?.gate !== 7 || contract?.approvalGate?.status !== 'approved') {
@@ -230,6 +300,7 @@ function validateWorkflowContract(workflow, contract, runnerModule, testDataMatr
     if (!diagnosticsPattern.test(job)) errors.push(`performance diagnostics artifact slot ${slot} is missing`);
     if (!foundationPattern.test(job)) errors.push(`performance foundation artifact slot ${slot} is missing`);
   }
+  errors.push(...validateLibraryImage(workflow, job));
   errors.push(...pipelineTriggerErrors(workflow));
   return errors;
 }
@@ -320,6 +391,7 @@ module.exports = {
   parseStaticPerformanceMatrix,
   performanceJobSource,
   validateDiscoveredCases,
+  validateLibraryImage,
   validateSharedAppBatchSelections,
   validateWorkflowContract,
 };

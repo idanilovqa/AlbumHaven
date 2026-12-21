@@ -1,5 +1,6 @@
 param(
-    [Parameter(Mandatory = $true)][string]$Targets,
+    # Empty only with -LibraryImageExport, which runs no target.
+    [string]$Targets = '',
     [Parameter(Mandatory = $true)][string]$FixtureProfile,
     [Parameter(Mandatory = $true)][ValidateSet('preloaded-release', 'generated-isolated', 'preloaded-derived')][string]$FixtureMode,
     [Parameter(Mandatory = $true)][ValidateRange(1025, 65000)][int]$BasePort,
@@ -25,7 +26,11 @@ param(
     [string]$ShardName = 'performance-shard',
     [ValidateSet('chrome')][string]$Browser = 'chrome',
     [ValidateSet('local', 'ci')][string]$PerformanceContract = 'local',
-    [string]$Grep = ''
+    [string]$Grep = '',
+    # The run's shared synthetic-library image (P9-CI-047): -LibraryImageExport builds and dumps it and runs no
+    # target (the image job); -LibraryImage restores it instead of loading and preparing the library (a shard).
+    [string]$LibraryImageExport = '',
+    [string]$LibraryImage = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,7 +42,16 @@ $targetNames = @($Targets.Split(',') | ForEach-Object { $_.Trim() } | Where-Obje
 # Hosted runs use the per-target test timeouts measured on hosted runners (tests/ci/performance-test-timeouts.json);
 # a local machine keeps the spec or default timeouts because those measurements do not describe it.
 [string[]]$measuredTimeoutArgument = if ($env:GITHUB_ACTIONS -ceq 'true') { @('--measured-test-timeouts') } else { @() }
-if ($targetNames.Count -lt 1 -or $targetNames.Count -gt 17) {
+if ($LibraryImageExport -or $LibraryImage) {
+    if ($LibraryImageExport -and $LibraryImage) { throw 'A shard either exports or restores the library image, not both.' }
+    if ($FixtureMode -ne 'preloaded-release' -or $FixtureProfile -ne 'synthetic-large-library') {
+        throw 'The library image holds only the released synthetic-large-library fixture.'
+    }
+    if (-not [IO.Path]::IsPathRooted("$LibraryImageExport$LibraryImage")) { throw 'The library image path must be absolute.' }
+}
+if ($LibraryImageExport) {
+    if ($targetNames.Count -ne 0) { throw 'The library image export runs no performance target.' }
+} elseif ($targetNames.Count -lt 1 -or $targetNames.Count -gt 17) {
     throw 'Performance profile runner must own between one and seventeen targets.'
 }
 if ((@($targetNames | Select-Object -Unique)).Count -ne $targetNames.Count) {
@@ -248,7 +262,12 @@ function Prepare-PerformanceFixture {
 
     if ($FixtureMode -in @('preloaded-release', 'preloaded-derived')) {
         $restoresDatabase = @($targetNames | Where-Object { $databaseMutatingTargets -contains $_ }).Count -gt 0
-        if ($FixtureMode -eq 'preloaded-release' -and $restoresDatabase) {
+        if ($LibraryImageExport) {
+            Build-PerformanceImage
+            Export-PerformanceLibraryImage
+        } elseif ($LibraryImage) {
+            Restore-PerformanceLibraryImage
+        } elseif ($FixtureMode -eq 'preloaded-release' -and $restoresDatabase) {
             Build-PerformanceImage
         } else {
             Restore-PerformanceDatabase
@@ -287,7 +306,7 @@ function Add-PerformanceFixtureScenario([string]$Scenario) {
 # A -Grep run selects within one target, so it runs every target alone.
 function Get-SharedAppUnits {
     $units = @{}
-    if ($grepArgument.Count -gt 0) { return $units }
+    if ($grepArgument.Count -gt 0 -or $targetNames.Count -eq 0) { return $units }
     $plannedUnits = @(& $nodePath $sharedAppBatchPlanner "--plan=$($targetNames -join ',')")
     if ($LASTEXITCODE -ne 0) { throw 'Shared-app unit planning failed.' }
     foreach ($line in $plannedUnits) {
@@ -338,11 +357,32 @@ function Build-PerformanceImage {
         '--mode=build', "--cloner-url=$imageClonerUrl", "--fixture-root=$env:ALBUM_HAVEN_FIXTURE_ROOT",
         "--profile=$FixtureProfile"
     )
-    # The cold-start target starts from the deploy step's state.
-    if ($targetNames -contains 'cold-start') { $arguments += '--with-deploy-variant' }
+    # The cold-start target starts from the deploy step's state; the library image carries it for every shard.
+    if ($targetNames -contains 'cold-start' -or $LibraryImageExport) { $arguments += '--with-deploy-variant' }
     $built = Invoke-PerformanceImage $arguments
     $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY = [string]$built.key
     [void](Invoke-PerformanceImage @('--mode=verify', "--expected-key=$($built.key)"))
+}
+
+# The image job: dumps the built deploy and ready images with the inventory each shard's restore is proved against.
+function Export-PerformanceLibraryImage {
+    [void](Invoke-PerformanceImage @(
+        '--mode=dump-library-image', "--cloner-url=$imageClonerUrl", "--library-image=$LibraryImageExport",
+        "--pgbin=$Pgbin", "--expected-key=$env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY"
+    ))
+}
+
+# A shard given the run's library image restores it instead of loading and preparing the library, and freezes each
+# restored variant as its golden image, so the restores between targets are the same clones as after a build.
+function Restore-PerformanceLibraryImage {
+    $variants = if ($targetNames -contains 'cold-start') { 'deploy,ready' } else { 'ready' }
+    $restored = Invoke-PerformanceImage @(
+        '--mode=restore-library-image', "--cloner-url=$imageClonerUrl", "--library-image=$LibraryImage",
+        "--pgbin=$Pgbin", "--fixture-root=$env:ALBUM_HAVEN_FIXTURE_ROOT", "--profile=$FixtureProfile",
+        "--variants=$variants"
+    )
+    $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY = [string]$restored.key
+    [void](Invoke-PerformanceImage @('--mode=verify', "--expected-key=$($restored.key)"))
 }
 
 function Restore-PerformanceDatabase {

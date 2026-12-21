@@ -66,7 +66,9 @@ DECISIONS = frozenset({"undone", "approved"})
 # words only where a track's length agrees: 0407); 9, a Discogs release pairs by position where each track
 # keeps its title or its length in place (0428); 10, an album MusicBrainz decided only to a release group compares
 # its found Discogs release, and a bonus track from another edition takes that edition's title (0437, 0438); 11, a
-# title the files or a matched Discogs release hold richer than MusicBrainz is kept or proposed (0455).
+# title the files or a matched Discogs release hold richer than MusicBrainz is kept or proposed, a suite keeps its
+# name and index, a track another artist recorded takes that artist, and an artist's other name on its release
+# is no rename (0455, which marks every compared album once).
 COMPARE_RULES_VERSION = 11
 
 _DECISION_MATCH = """
@@ -154,8 +156,10 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              discogs.artists::text,
              releases.refreshed_at, decision.disc_position,
              decision.match_quality, decision.track_pairing::text, albums.title, artists.name,
-             -- Null without a richer Discogs match, so the signatures stored before it hold.
-             'richer:' || richer.discogs_release_id, richer.tracks::text, richer.track_pairing::text,
+             -- Null without a Discogs match paired to the files, so the signatures stored before it hold.
+             case when jsonb_typeof(richer.track_pairing) = 'array' and jsonb_array_length(richer.track_pairing) > 0
+                  then concat_ws(E'\x1e', 'discogs-titles:' || richer.discogs_release_id, richer.tracks::text,
+                                 richer.track_pairing::text) end,
              (select string_agg(concat_ws(E'\\x1e', tracks.disc_number, tracks.track_number, tracks.title,
                                           track_artists.name, tracks.metadata ->> 'disc_subtitle',
                                           -- A Discogs release pairs on lengths too; null, so MusicBrainz signatures hold.

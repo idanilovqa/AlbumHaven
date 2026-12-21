@@ -4436,7 +4436,8 @@ def test_richer_discogs_titles_migration_watches_the_match_pairing_and_marks_onc
     assert "after update of discogs_release_id, track_pairing on library.local_album_discogs_releases" in sql
     assert "after update of state, discogs_release_id, track_pairing on library.local_album_discogs_lookups" in sql
     assert sql.count("execute function library.mark_discogs_correction_album();") == 2
-    # 0404's function stays as it is; the only write is insert-only refresh marks.
+    # 0404's function stays as it is; the only write is insert-only refresh marks, for every compared album.
+    assert "from library.local_albums albums\nwhere exists (select 1 from library.local_album_musicbrainz_releases" in sql
     assert "create or replace function" not in sql
     assert sql.count("insert into") == 1 and "insert into library.musicbrainz_correction_refresh_marks" in sql
     for forbidden in ("update library.", "delete from"):

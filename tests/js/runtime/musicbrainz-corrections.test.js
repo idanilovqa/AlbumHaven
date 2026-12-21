@@ -1523,3 +1523,105 @@ test('while suggestions are being updated the queue says how many albums of how 
   await done.context.loadUtilityEditsQueue(true);
   assert.doesNotMatch(done.detail.innerHTML, /data-edits-queue-refreshing|Updating suggestions/);
 });
+
+// An album held as one file of its whole release: its CUE sheet (applied, written) and its split (waiting).
+const CUE_ROW = { field: 'cue', disc_number: 0, track_number: 0, current_value: 'Harbor Lights.mp3', proposed_value: '3',
+  kind: 'one_file_cue', mode: 'auto', state: 'written' };
+const SPLIT_ROW = { field: 'split', disc_number: 0, track_number: 0, current_value: 'Harbor Lights.mp3', proposed_value: '3',
+  kind: 'one_file_split', mode: 'review', state: 'pending' };
+const SPLIT_PLAN_URL = 'GET /api/musicbrainz/corrections/split-plan?album_key=harbor';
+const ONE_FILE_ALBUM = { ...ALBUM, album_key: 'harbor', album_title: 'Harbor Lights' };
+
+// The row whose one file becomes 3 `parts` (tracks: its CUE sheet; files: its split).
+const oneFileRow = (html, parts) => html.split('data-cdt-row-key=').find((part) => text(part).includes(`One file → 3 ${parts}`)) || '';
+
+function oneFileQueue({ cue = CUE_ROW, allowed = [MOVE_ACTION, 'library.files.edit_tags'], extra = {} } = {}) {
+  return queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
+      kinds: [...REVIEW.kinds, { kind: 'one_file_split', albums: 1, rows: 1 }],
+      pages: { ...FIRST_PAGES.review, one_file_split: { albums: [{ ...ONE_FILE_ALBUM, rows: [SPLIT_ROW] }], next_after: null } } } },
+    'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: { ...APPLIED,
+      kinds: [...APPLIED.kinds, { kind: 'one_file_cue', albums: 1, rows: 1 }],
+      pages: { ...FIRST_PAGES.applied, one_file_cue: { albums: [{ ...ONE_FILE_ALBUM, rows: [cue] }], next_after: null } } } },
+    ...extra }, { allowed });
+}
+
+test('an album in one file lists its written CUE sheet as applied with Undo, and its split waiting with Split', async () => {
+  const { context, detail } = oneFileQueue();
+  await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML;
+
+  assert.match(text(html), /Album in one file: CUE sheet 1 album, 1 change/);
+  assert.match(text(html), /Album in one file: split suggested 1 album, 1 change/);
+  const cue = oneFileRow(html, 'tracks');
+  assert.match(text(cue), /One file → 3 tracks/);
+  assert.match(cue, /ui-status-badge[^>]*>Applied</);
+  assert.match(cue, /data-edits-queue-row-action="undo"/);
+  const split = oneFileRow(html, 'files');
+  assert.ok(split, 'the split row');
+  assert.match(split, /data-edits-queue-row-action="approve"[^>]*>[\s\S]*?Split/);
+});
+
+test('a CUE sheet that could not be written says why and offers no Undo', async () => {
+  const { context, detail } = oneFileQueue({ cue: { ...CUE_ROW, state: 'applied',
+    reason: 'A CUE sheet for this file already exists.' } });
+  await context.loadUtilityEditsQueue(true);
+  const cue = oneFileRow(detail.innerHTML, 'tracks');
+
+  assert.match(text(cue), /A CUE sheet for this file already exists\./);
+  assert.match(cue, /ui-status-badge[^>]*>Not written</);
+  assert.doesNotMatch(cue, /data-edits-queue-row-action="undo"/);
+});
+
+test('without moving files allowed a split row offers no Split, and without writing files a written sheet no Undo', async () => {
+  const { context, detail } = oneFileQueue({ allowed: [] });
+  await context.loadUtilityEditsQueue(true);
+  const split = oneFileRow(detail.innerHTML, 'files');
+
+  assert.doesNotMatch(split, /data-edits-queue-row-action="approve"/);
+  assert.match(oneFileRow(detail.innerHTML, 'tracks'), /<button[^>]*disabled[^>]*data-edits-queue-row-action="undo"|data-edits-queue-row-action="undo"[^>]*disabled/);
+});
+
+test('Split opens its own dialog listing the new files; only its Split approves that one row', async () => {
+  const plan = { file_name: 'Harbor Lights.mp3', parts: [{ name: '01 - Harbor Gate.mp3', length_seconds: 185 },
+    { name: '02 - Low Tide.mp3', length_seconds: 62 }, { name: '03 - Copper Morning.mp3', length_seconds: 240 }] };
+  const { context, requests } = oneFileQueue({ extra: { [SPLIT_PLAN_URL]: { status: 200, body: plan } } });
+  const dialogs = [];
+  let answer = null;
+  context.showAppFormDialog = async (options) => { dialogs.push(options); return answer; };
+  await context.loadUtilityEditsQueue(true);
+  const row = context.editsQueueShownListedRows().find((entry) => entry.kind === 'one_file_split');
+  const press = async () => {
+    context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'approve',
+      'data-edits-queue-row-id': row.id }), preventDefault() {} });
+    for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const approvals = () => requests.filter(([method, url]) => method === 'POST' && url.endsWith('/rows/approve'));
+
+  await press();
+  assert.equal(dialogs.length, 1);
+  assert.equal(dialogs[0].submitLabel, 'Split');
+  assert.match(text(dialogs[0].contentHtml), /01 - Harbor Gate\.mp3 3:05 .*02 - Low Tide\.mp3 1:02 .*03 - Copper Morning\.mp3 4:00/);
+  assert.equal(approvals().length, 0, 'Cancel approves nothing');
+
+  answer = true;
+  await press();
+  assert.deepEqual(approvals().map(([, , body]) => body), [{ section: 'review',
+    rows: [picked(SPLIT_ROW, 'harbor')] }]);
+});
+
+test('Undo of a written CUE sheet asks the app to remove it; a refusal is shown as its reason', async () => {
+  const url = 'POST /api/musicbrainz/corrections/written-cue/undo';
+  const { context, requests, toasts } = oneFileQueue({ extra: { [url]: { status: 409,
+    body: { detail: 'The CUE sheet was changed since it was written, so it was kept.' } } } });
+  await context.loadUtilityEditsQueue(true);
+  const row = context.editsQueueShownListedRows().find((entry) => entry.kind === 'one_file_cue');
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'undo',
+    'data-edits-queue-row-id': row.id }), preventDefault() {} });
+  for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(requests.filter(([method, path]) => `${method} ${path}` === url).map(([, , body]) => body),
+    [{ album_key: 'harbor' }]);
+  assert.ok(!requests.some(([method, path]) => method === 'POST' && path.endsWith('/rows/undo')), 'not a row undo');
+  assert.deepEqual(toasts.at(-1), ['error', 'The CUE sheet was changed since it was written, so it was kept.']);
+});

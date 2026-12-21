@@ -146,6 +146,20 @@ class MusicBrainzCorrectionService:
             album_key=album_key, local_track_id=local_track_id, parent_path=parent_path, folder_name=folder_name,
             folder_name_custom=folder_name_custom, actor_account_id=actor_account_id, observed_at=self._now())
 
+    def split_plan(self, *, album_key: str) -> dict[str, object] | None:
+        """The files a split of the album's one file makes (its Split dialog): each part's name and length, read by the
+        album's key; None when the album has no file the app can split."""
+        from music_app.services.musicbrainz_one_file import file_name, part_names, split_format
+
+        plan = self._repository.one_file_plan(library_id=None, album_key=album_key)
+        how = split_format(str(plan["path"])) if plan is not None else None
+        if how is None:
+            return None
+        tracks = (plan.get("written") or {}).get("tracks") or plan["tracks"]
+        return {"file_name": file_name(str(plan["path"])), "reencoded": how != "copy",
+                "parts": [{"name": name, "length_seconds": round(int(track.get("length_ms") or 0) / 1000)}
+                          for name, track in zip(part_names(str(plan["path"]), tracks), tracks)]}
+
     def save_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None) -> dict[str, object]:
         return self._settings_payload(self._repository.save_settings(
             auto_submit_bulks=auto_submit_bulks, actor_account_id=actor_account_id, observed_at=self._now()))

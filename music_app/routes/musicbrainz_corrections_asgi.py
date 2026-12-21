@@ -29,6 +29,7 @@ from music_app.services.musicbrainz_corrections import (
     SECTIONS,
     build_musicbrainz_correction_service,
 )
+from music_app.services.musicbrainz_one_file import SPLIT_FIELD
 from music_app.services.musicbrainz_release_folders import FolderRefused, resolve_parent_folder
 from music_app.services.move_planner import safe_path_name
 from music_app.services.policy_asgi import allowed_actions_for_request
@@ -46,6 +47,7 @@ _PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
 _PICKED_NUMBERS = ("disc_number", "track_number")
 _PICKED_LIMIT = 500
 _REVIEW = "library.metadata_matches.review"
+_MOVE = "library.files.move"
 
 
 @router.get("")
@@ -227,8 +229,49 @@ async def decide_rows(action: str, request: Request):
     everything = isinstance(body, Mapping) and set(body) == {"section", "all"} and body["all"] is True
     if action not in ROW_ACTIONS or section not in ROW_ACTIONS[action][1] or (rows is None and not everything):
         raise HTTPException(400, "Invalid data correction request.")
+    # Approving a split (alone, from its dialog) moves files: only where moving files is allowed.
+    if action == "approve" and rows and any(row["field"] == SPLIT_FIELD for row in rows) \
+            and not allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE):
+        raise HTTPException(403, "Splitting files is not allowed here.")
     return {"decided": await _call(request, "decide_rows", action=action, section=section, rows=rows,
                                    actor_account_id=actor.account_id)}
+
+
+@router.get("/split-plan")
+async def get_split_plan(album_key: str, request: Request):
+    """The files a split of the album's one file makes ({file_name, parts: [{name, length_seconds}]}), for its Split
+    dialog."""
+    await _require_current_library_owner(request)
+    if not 0 < len(album_key.strip()) <= 1024 or "\x00" in album_key:
+        raise HTTPException(400, "Invalid data correction request.")
+    plan = await _call(request, "split_plan", album_key=album_key)
+    if not isinstance(plan, Mapping):
+        raise HTTPException(404, "This album has no file to split.")
+    return plan
+
+
+@router.post("/written-cue/undo")
+async def undo_written_cue(request: Request):
+    """Undo of a CUE sheet the app wrote ({album_key}): the sheet is removed while it is still as written, and the
+    album is one file again. 409 with the reason it stayed."""
+    actor = await _require_current_library_owner(request)
+    body = await _request_object(request)
+    if not isinstance(body, Mapping) or set(body) != {"album_key"} or not isinstance(body["album_key"], str) \
+            or not 0 < len(body["album_key"].strip()) <= 1024 or "\x00" in body["album_key"]:
+        raise HTTPException(400, "Invalid data correction request.")
+    config = request.app.state.config
+    if not file_writes_enabled(config):
+        raise HTTPException(409, WRITES_OFF)
+    reason = await run_in_threadpool(_undo_written_cue, config, body["album_key"], actor.account_id)
+    if reason:
+        raise HTTPException(409, reason)
+    return {"undone": True}
+
+
+def _undo_written_cue(config, album_key: str, actor_account_id: int) -> str | None:
+    from music_app.services.musicbrainz_one_file_steps import OneFileSteps
+
+    return OneFileSteps(config).undo_cue(album_key=album_key, actor_account_id=actor_account_id)
 
 
 def _picked_rows(value: object) -> list[dict[str, object]] | None:

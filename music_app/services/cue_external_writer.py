@@ -289,6 +289,60 @@ def atomic_replace_external_cue(path: Path, *, expected_source: bytes, replaceme
     return backup
 
 
+def create_external_cue(path: Path, payload: bytes) -> None:
+    """Write a new CUE sheet at ``path``, complete or not at all; never over an existing file (a sheet already there
+    raises CueExternalWriteConflict)."""
+    target = Path(path)
+    if os.path.lexists(target):
+        raise CueExternalWriteConflict("A CUE sheet for this file already exists.")
+    temporary = _temporary_file(target, payload, 0o644)
+    try:
+        os.link(temporary, target)  # Fails when a file took the name meanwhile: nothing is replaced.
+    except FileExistsError as error:
+        raise CueExternalWriteConflict("A CUE sheet for this file already exists.") from error
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def remove_external_cue(path: Path, *, expected_source: bytes) -> bool:
+    """Remove the CUE sheet at ``path`` only while it holds ``expected_source``; False when it is already gone. A sheet
+    edited since raises CueExternalWriteConflict and stays."""
+    source = Path(path)
+    try:
+        current = source.read_bytes()
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        raise CueExternalWriteConflict("The CUE sheet could not be read.") from error
+    if current != expected_source:
+        raise CueExternalWriteConflict("The CUE sheet was changed since it was written, so it was kept.")
+    source.unlink()
+    return True
+
+
+def reconcile_external_cue(config: Mapping[str, object], *, root_path: Path, root_id: str, source_path: Path,
+                           media_durations: Mapping[str, float], removed: bool = False) -> tuple[object, ...]:
+    """Index the one CUE sheet at ``source_path`` again, as a scan would: its program (and tracks) when it is there,
+    or its program marked gone once the caller ``removed`` it. Its candidates are returned; a sheet that should be there
+    and is not one valid program is refused."""
+    from music_app.services.library_indexing import discover_cue_sources
+    from music_app.services.scan_cache_persistence import select_scan_cache_adapter
+
+    candidates = discover_cue_sources(
+        root_path,
+        [source_path],
+        metadata_by_path={path: {"duration_seconds": duration} for path, duration in media_durations.items()},
+        supported_extensions={str(extension).casefold() for extension in config.get("SUPPORTED_EXTENSIONS", ())},
+        max_bytes=int(config.get("CUE_MAX_BYTES", 1024 * 1024)),
+        root_id=root_id,
+    )
+    if not removed and (len(candidates) != 1 or candidates[0].program.problems):
+        raise CueExternalWriteConflict("The corrected CUE program could not be reconciled.")
+    select_scan_cache_adapter(config).reconcile_cue_sources(
+        root_id=root_id, candidates=candidates, changed_paths=(str(source_path),))
+    return candidates
+
+
 class CueExternalWriteService:
     def __init__(
         self,
@@ -378,30 +432,8 @@ class CueExternalWriteService:
         )
 
     def _reconcile_program(self, plan: CueExternalWritePlan) -> int:
-        from music_app.services.library_indexing import discover_cue_sources
-        from music_app.services.scan_cache_persistence import select_scan_cache_adapter
-
-        candidates = discover_cue_sources(
-            plan.root_path,
-            [plan.source_path],
-            metadata_by_path={
-                path: {"duration_seconds": duration}
-                for path, duration in plan.media_durations.items()
-            },
-            supported_extensions={
-                str(extension).casefold()
-                for extension in self._config.get("SUPPORTED_EXTENSIONS", ())
-            },
-            max_bytes=int(self._config.get("CUE_MAX_BYTES", 1024 * 1024)),
-            root_id=plan.root_id,
-        )
-        if len(candidates) != 1 or candidates[0].program.problems:
-            raise CueExternalWriteConflict("The corrected CUE program could not be reconciled.")
-        select_scan_cache_adapter(self._config).reconcile_cue_sources(
-            root_id=plan.root_id,
-            candidates=candidates,
-            changed_paths=(str(plan.source_path),),
-        )
+        reconcile_external_cue(self._config, root_path=plan.root_path, root_id=plan.root_id,
+                               source_path=plan.source_path, media_durations=plan.media_durations)
         with self._connect(self._database_url) as connection:
             row = connection.execute(
                 """/* cue_external_write_active_program */

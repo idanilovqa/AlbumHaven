@@ -120,6 +120,8 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/api/musicbrainz/corrections/rows/{action}"): "library.metadata_matches.review",
     ("PUT", "/api/musicbrainz/corrections/settings"): "library.metadata_matches.review",
     ("PUT", "/api/musicbrainz/corrections/move-target"): "library.files.move",
+    ("POST", "/api/musicbrainz/corrections/written-cue/undo"): "library.files.edit_tags",
+    ("GET", "/api/musicbrainz/corrections/split-plan"): "library.problems.read",
     ("POST", "/api/musicbrainz/corrections/write"): "library.files.edit_tags",
     ("GET", "/api/musicbrainz/corrections/write"): "library.problems.read",
     ("POST", "/api/musicbrainz/corrections/write/{run_id}/dismiss"): "library.files.edit_tags",

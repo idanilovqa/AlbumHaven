@@ -182,3 +182,20 @@ def test_a_set_of_another_release_shows_under_that_releases_title_and_type_and_i
     assert sections[amber["paths"][1]] == {"path": amber["paths"][1], "section": "Breathe • Single", "release_set": True}
     # A release not stored yet still gets a heading of its own.
     assert sections[amber["paths"][2]] == {"path": amber["paths"][2], "section": "Another release", "release_set": True}
+
+
+def test_a_set_on_the_albums_discogs_release_shows_under_that_releases_title_and_is_no_extra(library):
+    setup_url, library_id, albums = library
+    amber = albums["Amber Cry"]
+    discogs_id = uuid4().int % 2_000_000_000 + 1
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("""insert into integration.discogs_releases (id, title, refreshed_at)
+            values (%s, 'Amber Cry (Deluxe)', now())""", (discogs_id,))
+        write_album_leftovers(connection, library_id, {amber["album_key"]: [
+            {**_none(amber, 1, folder="Amber Cry/Bonus"), "outcome": "other_release",
+             "discogs_release_id": discogs_id}]})
+        stored = album_leftovers(connection, library_id, [amber["album_key"]])[amber["album_key"]]
+        sections = {item["path"]: item for item in _album_release_pages(connection, amber["id"])[0] if item.get("path")}
+    assert [(row["outcome"], row["discogs_release_id"]) for row in stored] == [("other_release", discogs_id)]
+    assert sections[amber["paths"][1]] == {"path": amber["paths"][1], "section": "EXTRA - Discogs (Amber Cry (Deluxe))",
+                                           "release_set": True, "edition_discogs_release_id": discogs_id}

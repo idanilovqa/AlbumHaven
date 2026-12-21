@@ -11937,7 +11937,9 @@ _ALBUM_PAGES_COLUMN = f"""(
                  'path', files.private_path, 'outcome', leftovers.outcome,
                  'release_mbid', leftovers.release_mbid::text,
                  'disc_position', leftovers.disc_position, 'disc_title', medium.title,
-                 'release_title', edition.title, 'release_type', release_group.primary_type)
+                 'release_title', edition.title, 'release_type', release_group.primary_type,
+                 -- A set on the album's Discogs release (0449): that release, by id and title.
+                 'discogs_release_id', leftovers.discogs_release_id, 'discogs_title', discogs_set.title)
                  order by files.private_path), '[]'::jsonb) as rows
         from library.local_album_musicbrainz_leftovers leftovers
         cross join lateral unnest(leftovers.track_ids) as leftover(track_id)
@@ -11946,13 +11948,16 @@ _ALBUM_PAGES_COLUMN = f"""(
         left join integration.musicbrainz_releases edition on edition.mbid = leftovers.release_mbid
         left join integration.musicbrainz_release_groups release_group
           on leftovers.outcome = 'own_release' and release_group.mbid = edition.release_group_mbid
+        left join integration.discogs_releases discogs_set
+          on leftovers.outcome = 'other_release' and discogs_set.id = leftovers.discogs_release_id
         left join lateral (
           select nullif(btrim(item ->> 'title'), '') as title
           from jsonb_array_elements(edition.media) as media(item)
           where leftovers.outcome = 'edition_disc' and item ->> 'position' = leftovers.disc_position::text
           limit 1) medium on true
         where leftovers.library_id = album.library_id and leftovers.album_key = album.album_key
-          and leftovers.outcome in ('none', 'edition_disc', 'own_release', 'other_edition')) leftovers)"""
+          and leftovers.outcome in ('none', 'edition_disc', 'own_release', 'other_edition', 'other_release')
+      ) leftovers)"""
 _ALBUM_DISCOGS_COLUMN = f"""(
       select jsonb_build_object('formats', discogs_release.formats, 'album_key', album.album_key)
       from integration.discogs_releases discogs_release
@@ -12381,6 +12386,11 @@ def _leftover_placement(item: Mapping[str, object]) -> dict[str, object]:
         return {"path": item["path"], "section": LOCAL_EXTRAS_SECTION, "local_extra": True}
     if item["outcome"] == "edition_disc":
         return {"path": item["path"], "edition_disc": {"number": item["disc_position"], "title": item["disc_title"] or ""}}
+    if item["outcome"] == "other_release":
+        # On the album's Discogs release only: headed by its title, the heading linking it on Discogs.
+        title = str(item.get("discogs_title") or "").strip()
+        return {"path": item["path"], "section": f"EXTRA - Discogs ({title})" if title else "EXTRA - Discogs",
+                "release_set": True, "edition_discogs_release_id": item["discogs_release_id"]}
     if item["outcome"] == "other_edition":
         # Placed like another release's songs, under one heading, each row linking the edition.
         return {"path": item["path"], "section": BONUS_FROM_ANOTHER_EDITION_SECTION, "release_set": True,
@@ -12415,8 +12425,9 @@ def _apply_track_sections(album: dict[str, object] | None,
             if leftover.get("local_extra") or leftover.get("release_set"):
                 row["section"] = str(leftover["section"])
                 row["local_extra" if leftover.get("local_extra") else "release_set"] = True
-                if leftover.get("edition_release_mbid"):
-                    row["edition_release_mbid"] = leftover["edition_release_mbid"]
+                for edition in ("edition_release_mbid", "edition_discogs_release_id"):
+                    if leftover.get(edition):
+                        row[edition] = leftover[edition]
             else:
                 row["edition_disc"] = dict(leftover["edition_disc"])
             continue

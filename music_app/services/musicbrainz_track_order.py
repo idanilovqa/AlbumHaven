@@ -327,7 +327,12 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
     # The local tracks left without a release track (LOCAL EXTRAS, or unconfirmed at their slot).
     unpaired = [index for index in range(len(local_tracks)) if index not in pairs]
     if order is None:
-        quality = "ambiguous" if leftover_both else "reordered"
+        # A reorder is proven only where each file fits its one release track: another of the same title
+        # whose length fits the file as well (two recordings seconds apart) leaves the order unclear.
+        rivalled = any(rival != other and fold(remote[rival].get("title")) == fold(remote[other].get("title"))
+                       and _fits(local_tracks[index], remote[rival]) for index, other in pairs.items()
+                       for rival in range(len(remote)))
+        quality = "ambiguous" if leftover_both or rivalled else "reordered"
     else:
         quality = "order_exact" if slots is not None and 2 * len(pairs) >= len(local_tracks) else "ambiguous"
     sharing = {other: [index for index in sorted(pairs) if pairs[index] == other] for other in set(pairs.values())}

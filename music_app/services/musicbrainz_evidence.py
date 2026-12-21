@@ -1167,11 +1167,12 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
         elif all(local_lengths):
             if len(local_lengths) == len(remote_lengths):
                 # Equal counts compare track by track: a matching total never hides a
-                # 7:40 track against a 3:00 one. Nearly all within 3 s, none past 15 s but
-                # a bonus track, often recorded elsewhere (matcher 12).
+                # 7:40 track against a 3:00 one. Nearly all within 3 s (1 % of a long one), none past 15 s
+                # but a bonus track, often recorded elsewhere (matcher 12).
                 gaps = [abs(a - b) for a, b in zip(local_lengths, remote_lengths)]
                 kept = [gap for gap, track in zip(gaps, local_tracks) if not _BONUS.search(str(track.get("title") or ""))]
-                if sum(gap <= 3 for gap in gaps) >= 0.8 * len(gaps) and max(kept or [0]) <= 15:
+                if sum(gap <= max(3, 0.01 * length) for gap, length in zip(gaps, remote_lengths)) >= 0.8 * len(gaps) \
+                        and max(kept or [0]) <= 15:
                     signals.add("durations")
                 elif len(shared) == len(local_tracks) and consistent_offset(
                         differences := [a - b for a, b in zip(local_lengths, remote_lengths)]) is not None:
@@ -1248,6 +1249,9 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
             # written another way, a title before its parts' list) where every length agrees in place, within
             # 3 s or 3 % as a titled pair does (matcher 12).
             signals.add("track_list")
+        if "track_list" not in signals and _loosely_in_place(local_tracks, remote_tracks):
+            # A badly tagged copy: the titles are then ordinary title corrections (matcher 12).
+            signals |= {"track_list", "loose_titles"}
         if "track_list" not in signals and _every_position_fits(local_tracks, remote_tracks):
             if len(local_tracks) >= _LENGTHS_ONLY_TRACKS and _titles_unusable(local_tracks, remote_tracks):
                 # Names that cannot be compared (placeholders, another script) leave the
@@ -1477,6 +1481,36 @@ def _every_position_fits(local_tracks: list[dict[str, object]], remote_tracks: l
     shift = sorted(differences)[len(differences) // 2] if offset else 0
     return all(abs(difference - shift) <= max(3, share * length)
                for difference, length in zip(differences, remote_lengths))
+
+
+# A badly tagged copy (matcher 12): of the same count, every length in place, this share of the names
+# agrees loosely; a Japanese title's reading this near the Latin one.
+_LOOSE_SHARE = 0.7
+_LOOSE_READING_SHARE = 0.7
+_STEM_LETTERS = 5
+
+
+def _stems(title: object) -> set[str]:
+    """A title's folded words of four letters or more, each cut to its first five letters (an inflected
+    "Мельника" and "Мельнику" meet), the generic words aside."""
+    return {word[:_STEM_LETTERS] for word in fold(title).split()
+            if len(word) >= 4 and word not in _GENERIC_TITLE_WORDS}
+
+
+def _loosely_in_place(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
+    """Two or more tracks, as many as the release's, every length in place within 3 s or 3 % and most names
+    sharing a word stem or read alike. A release listing no lengths needs every name read alike from
+    Japanese: the reading alone tells the songs apart."""
+    if len(local_tracks) < 2 or len(local_tracks) != len(remote_tracks) \
+            or not all(float(track.get("duration_seconds") or 0) for track in local_tracks):
+        return False
+    pairs = [(local.get("title"), remote.get("title")) for local, remote in zip(local_tracks, remote_tracks)]
+    if not any(track.get("length") for track in remote_tracks):
+        return all(romaji_reads_as(local, remote, share=_LOOSE_READING_SHARE) for local, remote in pairs)
+    named = sum(bool(_stems(local) & _stems(remote)) or romaji_reads_as(local, remote, share=_LOOSE_READING_SHARE)
+                for local, remote in pairs)
+    return named >= _LOOSE_SHARE * len(pairs) \
+        and _every_position_fits(local_tracks, remote_tracks, share=_TITLED_SHARE)
 
 
 def _titles_unusable(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:

@@ -309,10 +309,11 @@ def _reading_key(title: str) -> str | None:
     return _LONG_VOWELS.sub(lambda found: found.group()[0], latin_search_key(latin)) if latin else None
 
 
-def romaji_reads_as(local: object, remote: object) -> bool:
+def romaji_reads_as(local: object, remote: object, share: float = _READING_SHARE) -> bool:
     """A title in Latin letters that reads as a Japanese one (matcher 12): the Japanese title's romaji
     and the Latin title, outside its brackets (an English translation), agree with long vowels written
-    or not and spacing aside ("Aoi Todai" is 青い灯台, read "Aoi toudai")."""
+    or not and spacing aside ("Aoi Todai" is 青い灯台, read "Aoi toudai"); ``share`` of the letters
+    agree."""
     latin_text, japanese = str(local or ""), str(remote or "")
     if needs_transliteration(latin_text) or not needs_transliteration(japanese):
         latin_text, japanese = japanese, latin_text
@@ -322,7 +323,7 @@ def romaji_reads_as(local: object, remote: object) -> bool:
     latin = _LONG_VOWELS.sub(lambda found: found.group()[0], latin_search_key(_bracketed(latin_text)[0]))
     if not reading or len(latin) < 3:
         return False
-    return reading == latin or SequenceMatcher(None, reading, latin).ratio() >= _READING_SHARE
+    return reading == latin or SequenceMatcher(None, reading, latin).ratio() >= share
 
 
 def latin_search_key(text: object) -> str:

@@ -61,7 +61,7 @@ from music_app.services.musicbrainz_enrichment import (
     retry_delay,
 )
 from music_app.services.musicbrainz_discogs_fallback import search_certain_release
-from music_app.services.musicbrainz_leftovers import MAX_CANDIDATES, MAX_SEARCHES, album_leftovers
+from music_app.services.musicbrainz_leftovers import MAX_CANDIDATES, MAX_SEARCHES, album_leftovers, on_discogs_release
 from music_app.services.musicbrainz_track_order import (
     lengths_agree_in_place,
     pair_tracks,
@@ -254,8 +254,9 @@ def _add_leftovers(context: dict[str, object], albums: list[dict[str, object]], 
             continue
         artists = [context.get("artist_mbid")] if context.get("artist_mbid") else [
             part.get("artist_mbid") for part in release.get("artist_credit") or []]
-        result["leftovers"] = album_leftovers(fold_copies(album), release, artists, _LeftoverMirror(client),
-                                              found_releases=releases)
+        result["leftovers"] = on_discogs_release(
+            album_leftovers(fold_copies(album), release, artists, _LeftoverMirror(client), found_releases=releases),
+            album, album.get("discogs_release"))
 
 
 def _resolve(context: dict[str, object], albums: list[dict[str, object]], mirror: _Mirror) -> dict[str, object]:

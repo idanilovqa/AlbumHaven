@@ -875,3 +875,49 @@ for (const width of [390, 960]) {
     }
   });
 }
+
+// Album Details: a set on the album's Discogs release is headed "EXTRA - Discogs (<edition>)", followed by the
+// Discogs link the album cover shows, centred on the heading and opening that release in a new tab.
+for (const width of [390, 960]) {
+  test(`an EXTRA - Discogs heading carries the cover's Discogs link to its release at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 720 });
+    await page.setContent('<div id="table"></div>');
+    for (const css of [baseLayoutCssPath, compactDataTableCssPath, albumTrackTableCssPath,
+      path.join(repositoryRoot, 'music_app/static/css/runtime/alert-components.css'), buttonComponentCssPath]) await page.addStyleTag({ path: css });
+    await page.evaluate(() => {
+      window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+    });
+    await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/button-component.js') });
+    for (const file of ['markup-format-helpers.js', 'alert-components.js', 'running-line.js', 'compact-data-table.js',
+      'player-track-source.js', 'album-track-table.js']) {
+      await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', file) });
+    }
+    await page.evaluate(() => {
+      document.getElementById('table').innerHTML = buildAlbumTrackTableHtml({ groups: [{ tracks: [
+        { path: 'a', title: 'Harbour Lights', duration: '3:10' },
+        { path: 'b', title: 'Night Ferry', duration: '3:18', section: 'EXTRA - Discogs (Live at Lantern Hall)',
+          editionDiscogsReleaseId: '900006' },
+      ] }] });
+    });
+    const heading = page.locator('.album-track-table__section-heading');
+    await expect(heading.locator('.album-track-table__section-title')).toHaveText('EXTRA - Discogs (Live at Lantern Hall)');
+    const link = heading.locator('a.ui-external-link--discogs');
+    await expect(link).toBeVisible();
+    await expect(link).toHaveText('Discogs');
+    await expect(link).toHaveAttribute('href', 'https://www.discogs.com/release/900006');
+    await expect(link).toHaveAttribute('target', '_blank');
+    const placed = await page.evaluate(() => {
+      const line = document.querySelector('.album-track-table__section-heading');
+      const title = line.querySelector('.album-track-table__section-title').getBoundingClientRect();
+      const badge = line.querySelector('.ui-external-link').getBoundingClientRect();
+      const icon = line.querySelector('.ui-external-link__icon').getBoundingClientRect();
+      return { centre: (badge.top + badge.bottom) / 2 - (title.top + title.bottom) / 2, after: badge.left - title.right,
+        icon: icon.width > 0 && icon.height > 0,
+        songLinks: document.querySelectorAll('[data-track-row-path="b"] .ui-external-link').length };
+    });
+    expect(Math.abs(placed.centre)).toBeLessThanOrEqual(0.5);
+    expect(placed.after).toBeGreaterThan(0);
+    expect(placed.icon).toBe(true);
+    expect(placed.songLinks).toBe(0);
+  });
+}

@@ -34201,14 +34201,21 @@ function buildDiscRatingHtml(group, groupIndex, albumRating) {
 // sections of the same title.
 function albumTrackSectionKey(track) {
   const section = String(track?.section || '').trim();
-  return section && track?.editionReleaseMbid ? `${section}\u0000${track.editionReleaseMbid}` : section;
+  const edition = track?.editionReleaseMbid || track?.editionDiscogsReleaseId;
+  return section && edition ? `${section}\u0000${edition}` : section;
 }
 
 // Bonus tracks from another edition: their heading links that edition on MusicBrainz, as the service's icon.
+// A set on the album's Discogs release (EXTRA - Discogs): the Discogs link the album cover shows, for that release.
 function albumTrackEditionLinkHtml(track) {
-  return track?.editionReleaseMbid && typeof ButtonComponent !== 'undefined'
-    ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon',
-      subject: 'this edition', href: `https://musicbrainz.org/release/${track.editionReleaseMbid}` })
+  if (typeof ButtonComponent === 'undefined') return '';
+  if (track?.editionReleaseMbid) {
+    return ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon',
+      subject: 'this edition', href: `https://musicbrainz.org/release/${track.editionReleaseMbid}` });
+  }
+  return track?.editionDiscogsReleaseId
+    ? ButtonComponent.renderExternalServiceLink({ service: 'discogs', subject: 'this edition',
+      href: `https://www.discogs.com/release/${track.editionDiscogsReleaseId}` })
     : '';
 }
 
@@ -63382,6 +63389,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         localOnly: localOnly.has(track),
         // A bonus track from another edition of the album (BONUS FROM ANOTHER EDITION): that edition's MBID.
         editionReleaseMbid: String(trackRow?.edition_release_mbid || ''),
+        // A set on the album's Discogs release (EXTRA - Discogs): that release's id.
+        editionDiscogsReleaseId: String(trackRow?.edition_discogs_release_id || ''),
         isCurrent: Boolean(isCurrentTrack),
         isPlaying: Boolean(isActivelyPlaying),
         isProblematic: Boolean(track.is_problematic),

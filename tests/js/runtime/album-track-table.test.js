@@ -1404,6 +1404,23 @@ test('bonus tracks from another edition sit under one heading per edition, the h
   assert.equal(progressive.match(/album-track-table__section-row"/g).length, 2);
 });
 
+test('a set on the album\'s Discogs release is headed EXTRA - Discogs with the cover\'s Discogs link to that release', () => {
+  const context = loadTrackTable();
+  const section = 'EXTRA - Discogs (Live at Lantern Hall)';
+  const tracks = [
+    { path: 'a', title: 'Harbour Lights', trackNumber: 1 },
+    { path: 'b', title: 'Night Ferry', trackNumber: 2, section, editionDiscogsReleaseId: '900006' },
+    { path: 'c', title: 'Salt Bells', trackNumber: 3, section, editionDiscogsReleaseId: '900006' },
+  ];
+  const html = context.buildAlbumTrackTableHtml({ groups: [{ discNumber: 1, tracks }], multiDisc: false });
+  assert.equal(html.match(/album-track-table__section-row"/g).length, 1, 'one heading for the set');
+  const heading = html.split('album-track-table__section-row"')[1].split('data-track-row-path')[0];
+  // The same link the cover shows (icon and "Discogs"), opening the release in a new tab.
+  assert.match(heading, /section-title">EXTRA - Discogs \(Live at Lantern Hall\)<\/span><a class="ui-external-link ui-external-link--discogs" href="https:\/\/www\.discogs\.com\/release\/900006" target="_blank" rel="noopener noreferrer" aria-label="Open this edition on Discogs">/);
+  assert.match(heading, /ui-external-link__text">Discogs</);
+  assert.doesNotMatch(JSON.stringify(context.buildAlbumTrackTableRow({ ...tracks[1] }, 1, {})), /ui-external-link/);
+});
+
 test('a title in another script shows its translation as a dimmed line of its own under it, apart from the credit line', () => {
   const context = loadTrackTable();
   const row = (track) => context.buildAlbumTrackTableRow({ path: 'C:/Music/01.mp3', title: '森の歌', trackNumber: 1,

@@ -609,7 +609,7 @@ test('a MusicBrainz status change reloads only the Gallery view, never Problemat
   assert.doesNotMatch(body('fetchAndRender'), /loadProblematicFiles|\/utilities\/problematic-files/);
 });
 
-test('an artist MusicBrainz lacks shows the "MusicBrainz has no info" info label beside its problem', async () => {
+test('an artist MusicBrainz lacks shows the "MusicBrainz has no info" warning label beside its problem', async () => {
   const notFound = detail({ match_state: 'not_found', problem_reason_code: 'musicbrainz_artist_not_found', unresolved_reason: 'MBID: Not found', candidates: [] });
   const labels = async (problemReasons) => {
     const item = artistItem({ problem_reasons: problemReasons });
@@ -619,7 +619,7 @@ test('an artist MusicBrainz lacks shows the "MusicBrainz has no info" info label
   };
   const flagged = await labels(['MBID: Not found', 'MusicBrainz has no info']);
   assert.match(flagged, /alert-label--warning"[^>]*>MBID: Not found</);
-  assert.match(flagged, /alert-label--info"[^>]*>MusicBrainz has no info</);
+  assert.match(flagged, /alert-label--warning"[^>]*>MusicBrainz has no info</);
   assert.doesNotMatch(await labels(['MBID: Not found']), /MusicBrainz has no info/);
 });
 
@@ -693,4 +693,24 @@ test('a partial album shows its label in the standard row', () => {
 
   const label = html.indexOf(`>${partial}<`);
   assert.ok(label > 0 && label < html.indexOf('Detected problems</h4>'));
+});
+
+test('MusicBrainz labels are red for a problem and yellow for a suggestion or a MusicBrainz-side gap, wherever they show', () => {
+  const { context } = loadContext();
+  const red = ['MBID: Missing tracks', 'MBID: Missing CD', 'MBID: Extra local tracks', 'MBID: No matching edition',
+    'MBID: Local album holds fewer tracks than every MusicBrainz edition', 'MBID: Album not found', 'File may be cut off'];
+  const yellow = ['MBID: Tracks need combining', 'MBID: Remote info update needed', 'MusicBrainz has no info',
+    'MBID: Rare edition', 'MBID: Edition missing on MusicBrainz', 'Album in one file: split suggested',
+    "Track from a release you don't have"];
+  const colour = (html, text) => html.match(new RegExp(`alert-label--(\\w+)"[^>]*>${context.escapeHtml(text)}<`))?.[1];
+  // In the album's MusicBrainz label row.
+  const row = context.buildMusicBrainzLabelRowHtml({ problem_reasons: [...red, ...yellow] });
+  for (const text of red) assert.equal(colour(row, text), 'error', text);
+  for (const text of yellow) assert.equal(colour(row, text), 'warning', text);
+  // As a stored album problem (an ignorable pill), a MusicBrainz label keeps its colour; any other problem stays red.
+  assert.equal(context.musicBrainzLabelSeverity('MBID: Rare edition'), 'warning');
+  assert.equal(context.musicBrainzLabelSeverity('MBID: Missing CD'), 'error');
+  assert.equal(context.musicBrainzLabelSeverity('Missing year'), 'error');
+  // "Different album suggested" waits for approval: not a label yet.
+  assert.equal(context.buildMusicBrainzLabelRowHtml({ problem_reasons: ['Different album suggested'] }), '');
 });

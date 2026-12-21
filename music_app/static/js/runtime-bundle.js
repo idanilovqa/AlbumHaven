@@ -35473,7 +35473,7 @@ function buildDetectedProblemsHtml(album, musicBrainzHtml = '') {
     const matching = getIgnorableProblemRows(album).filter(row => normalizeProblemFilterReason(row.reason) === normalizeProblemFilterReason(item.reason));
     const keys = matching.map(row => String(row.row_key || '')).filter(Boolean);
     return buildAlertLabelHtml({
-      severity: 'error', message: item.reason === 'Missing year' ? 'Missing year' : item.display_reason || item.reason, interactive: true,
+      severity: musicBrainzLabelSeverity(item.reason), message: item.reason === 'Missing year' ? 'Missing year' : item.display_reason || item.reason, interactive: true,
       pressed: keys.length > 0 && keys.every(key => state.utility.problemExclusionSelections?.[key]),
       disabled: !keys.length,
       className: 'utility-problem-exclusion-pill',
@@ -39460,7 +39460,7 @@ function buildMusicBrainzArtistProblemDetail(item) {
         <div class="utility-detail-meta">Artist</div>
         <div class="utility-detail-meta">${escapeHtml(`${albumCount} local album${albumCount === 1 ? '' : 's'}`)}</div>
         ${lastChecked ? `<div class="utility-detail-meta">Last checked: ${escapeHtml(lastChecked)}</div>` : ''}
-        <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: view === 'pending' ? 'info' : 'warning', message: label })}${pendingDots}${hasNoInfo ? buildAlertLabelHtml({ severity: 'info', message: MUSICBRAINZ_HAS_NO_INFO_LABEL }) : ''}</div>
+        <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: view === 'pending' ? 'info' : 'warning', message: label })}${pendingDots}${hasNoInfo ? buildAlertLabelHtml({ severity: musicBrainzLabelSeverity(MUSICBRAINZ_HAS_NO_INFO_LABEL), message: MUSICBRAINZ_HAS_NO_INFO_LABEL }) : ''}</div>
       </div>
     </div>
     ${body}
@@ -39501,14 +39501,21 @@ const MUSICBRAINZ_EDITION_WORDING = {
 // An album MusicBrainz has no info on (S5): its label and lookups. A listed album shows
 // them beneath its detected problems; an album listed only for this has this detail.
 // MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
-const MUSICBRAINZ_ALBUM_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Extra local tracks', 'MBID: No matching edition',
-  'MBID: Local album holds fewer tracks than every MusicBrainz edition', 'MBID: Remote info update needed',
-  MUSICBRAINZ_EDITION_WORDING.missingTracks, MUSICBRAINZ_EDITION_WORDING.missingCd,
-  MUSICBRAINZ_EDITION_WORDING.tracksToCombine];
+// A problem with the local copy is red; a suggestion, or a gap on MusicBrainz's side, is yellow.
+const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', 'MBID: No matching edition',
+  'MBID: Local album holds fewer tracks than every MusicBrainz edition', MUSICBRAINZ_EDITION_WORDING.missingTracks,
+  MUSICBRAINZ_EDITION_WORDING.missingCd, 'MBID: Album not found', 'File may be cut off'];
+const MUSICBRAINZ_SUGGESTION_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Remote info update needed',
+  MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition', 'MBID: Edition missing on MusicBrainz',
+  'Album in one file: split suggested', "Track from a release you don't have"];
+const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];
+function musicBrainzLabelSeverity(reason) {
+  return MUSICBRAINZ_SUGGESTION_LABELS.includes(reason) ? 'warning' : 'error';
+}
 function buildMusicBrainzLabelRowHtml(album, shown = []) {
   return (Array.isArray(album?.problem_reasons) ? album.problem_reasons : [])
     .filter(reason => MUSICBRAINZ_ALBUM_LABELS.includes(reason) && !shown.includes(reason))
-    .map(reason => buildAlertLabelHtml({ severity: 'info', message: reason })).join('')
+    .map(reason => buildAlertLabelHtml({ severity: musicBrainzLabelSeverity(reason), message: reason })).join('')
     + (album?.musicbrainz_artist_undecided && !shown.includes(MUSICBRAINZ_ARTIST_UNDECIDED_LABEL)
       ? buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_ARTIST_UNDECIDED_LABEL }) : '')
     + (album?.musicbrainz_unlinked && !shown.includes(MUSICBRAINZ_DATA_CORRECTION_LABEL)

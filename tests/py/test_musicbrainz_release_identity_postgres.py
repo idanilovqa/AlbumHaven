@@ -555,6 +555,12 @@ def test_album_details_name_the_last_main_disc_only_when_musicbrainz_decided(mon
         assert (release["state"], release["release_mbid"], release["last_main_disc_number"]) == ("release", RELEASE, 2)
         assert release["track_artists"][0]["artist"] == "Amberline"
         assert release["type_label"] == "Album"
+        # The names the decision stored (0458) are the artist's other names in the header.
+        connection.execute("""update library.local_album_musicbrainz_releases set artist_names =
+                              '[{"name": "Amberline Quartet", "kind": "contained", "mbid": null}]'
+                              where release_mbid is not null""")
+        assert _album_musicbrainz_release(connection, albums["cedar"], three_discs)["artist_alternative_names"] == [
+            "Amberline Quartet"]
         connection.execute("update integration.musicbrainz_release_groups set secondary_types = '{Live}'")
         assert _album_musicbrainz_release(connection, albums["cedar"], three_discs)["type_label"] == "Live"
         # Every local disc is main: nothing to split.

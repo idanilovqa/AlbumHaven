@@ -1109,10 +1109,12 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
     rename = {"from": row["rename_from"], "to": row["rename_to"]} if row.get("rename_to") else None
     if row.get("discogs_release_id") is None and (row.get("state") == "release_group"
                                                   or (rename is not None and row.get("state") is None)):
+        # Against no release, only the rename reads the tracks: each one still under the old name.
         return {**compare_album({"proposals": [proposal for proposal in _json(row.get("proposals")) or []
                                                if proposal.get("field") == "year"], "exceptions": exceptions,
                                  "approved": approved, "artist_name": row.get("artist_name"),
-                                 "artist_rename": rename}), "remote_update_reasons": []}
+                                 "artist_rename": rename and {**rename, "tracks": _json(row.get("tracks")) or []}}),
+                "remote_update_reasons": []}
     if row.get("discogs_release_id") is not None:
         remote = discogs_remote({"title": row.get("discogs_title"), "tracks": _json(row.get("discogs_tracks")),
                                  "artists": _json(row.get("discogs_artists"))})

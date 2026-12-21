@@ -61,9 +61,11 @@ def test_an_album_only_discogs_knows_proposes_its_fixes_from_discogs(monkeypatch
 
     assert dict(_stored(setup_url, "rel-none")) == {"source": "discogs", "discogs_release_id": DISCOGS,
                                                      "release_mbid": None}
+    # A Discogs release applies by the same correction rules as a MusicBrainz one: on a perfect match (every
+    # track pairs, and every pair agrees on title and length) its artists apply at once, with Undo.
     assert _changes(repository, "rel-none") == {
-        ("album", "Nothing At All", "review", "discogs"), ("album_artist", "Nobody Else", "review", "discogs"),
-        ("artist", "Nobody Else", "review", "discogs")}
+        ("album", "Nothing At All", "review", "discogs"), ("album_artist", "Nobody Else", "auto", "discogs"),
+        ("artist", "Nobody Else", "auto", "discogs")}
 
 
 def test_an_album_discogs_found_for_it_alone_is_compared_the_same_way(monkeypatch):

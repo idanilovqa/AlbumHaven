@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import base64
 import shutil
-import struct
 import subprocess
 from pathlib import Path
 
@@ -18,25 +17,12 @@ import pytest
 
 from config import Config
 from music_app.services import metadata
+from tests.py.lossless_formats_testing import DSD64, dsf_audio
 
-_DSD64 = 2_822_400
-_DSF_BLOCK = 4096
 _RELEASE_SECONDS = 3_600
 _TAGS = {"artist": "Saltwind", "albumartist": "Saltwind", "album": "Amberline", "title": "First Tone",
          "tracknumber": "1/4", "date": "2019", "genre": "Ambient"}
 _PICTURE = b"\xff\xd8\xff\xe0synthetic-front-cover"
-
-
-def _dsf_audio(seconds: int) -> bytes:
-    """A DSF file's DSD, fmt and data chunks: `seconds` of stereo DSD64 silence, no metadata chunk.
-
-    A long file's data chunk only names its size; its bytes are one block per channel, which is all mutagen
-    and the scan read (the length is the fmt chunk's sample count over its rate)."""
-    samples = _DSD64 * seconds
-    data = b"\x69" * (_DSF_BLOCK * 2)
-    fmt = struct.pack("<4sQIIIIIIQII", b"fmt ", 52, 1, 0, 2, 2, _DSD64, 1, samples, _DSF_BLOCK, 0)
-    body = fmt + struct.pack("<4sQ", b"data", 12 + len(data)) + data
-    return struct.pack("<4sQQQ", b"DSD ", 28, 28 + len(body), 0) + body
 
 
 def _dsf(folder: Path, *, seconds: int = 3, name: str = "01 - Tone.dsf", cover: bool = False) -> Path:
@@ -45,7 +31,7 @@ def _dsf(folder: Path, *, seconds: int = 3, name: str = "01 - Tone.dsf", cover: 
 
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / name
-    path.write_bytes(_dsf_audio(seconds))
+    path.write_bytes(dsf_audio(seconds))
     audio = DSF(path)
     audio.add_tags()
     for frame in (TPE1(text=_TAGS["artist"]), TPE2(text=_TAGS["albumartist"]), TALB(text=_TAGS["album"]),
@@ -149,7 +135,7 @@ def test_a_dsf_track_reads_its_id3_tags_length_and_dsd_properties(tmp_path):
                                         "bitrate")} == {
         "album": "Amberline", "album_artist": "Saltwind", "artist": "Saltwind", "title": "First Tone",
         "track_number": 1, "total_tracks": 4, "year": 2019, "genre": "Ambient", "duration_seconds": 3,
-        "codec": "DSD", "sample_rate": _DSD64, "bit_depth": 1, "bitrate": _DSD64 * 2,
+        "codec": "DSD", "sample_rate": DSD64, "bit_depth": 1, "bitrate": DSD64 * 2,
     }
 
 

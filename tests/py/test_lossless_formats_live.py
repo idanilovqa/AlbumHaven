@@ -1,7 +1,9 @@
-"""WavPack (.wv) and TTA (.tta) albums are indexed, reconciled and played on a real isolated Postgres.
+"""WavPack (.wv) and TTA (.tta) albums are indexed, reconciled and played on a real isolated Postgres, and so
+are Monkey's Audio (.ape), Opus (.opus) and DSF (.dsf) tracks.
 
 Owner decision (2026-12-11, "add, yes"): the library indexes both formats, which already stream as their own
-audio. Every file is a synthetic tone FFmpeg makes here and tags with APEv2.
+audio. Every WavPack, TTA and Opus file is a synthetic tone FFmpeg makes here; an .ape or .dsf file is a
+synthetic header, since FFmpeg writes neither.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ def lossless_inventory(watcher_repair_inventory):
     return SimpleNamespace(**vars(fixture), folder=folder)
 
 
-def _album_tracks(fixture):
+def _album_tracks(fixture, album=ALBUM):
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         return [tuple(row.values()) for row in connection.execute(
             """
@@ -46,7 +48,7 @@ def _album_tracks(fixture):
             where files.scan_cache_stale is false and albums.title = %s
             order by tracks.track_number
             """,
-            (ALBUM,),
+            (album,),
         ).fetchall()]
 
 
@@ -93,6 +95,25 @@ def test_live_a_scan_indexes_a_wavpack_and_tta_folder_as_one_album_with_its_tags
     assert {Path(path).suffix for path in file_cache} == {".wv", ".tta"}
     assert {file_cache[str(path)]["codec"] for path in paths} == {"WavPack", "TTA"}
     assert _album_tracks(fixture) == _expected(paths)
+    assert ARTIST in _sidebar_artists(fixture)
+
+
+def test_live_a_scan_indexes_an_ape_opus_and_dsf_folder_with_each_tracks_tags_and_length(
+    lossless_inventory, monkeypatch,
+):
+    fixture = lossless_inventory
+    album = "Amberline Formats"
+    names = ["01 - Monkey One.ape", "02 - Opus Two.opus", "03 - Stream Three.dsf"]
+    paths = write_lossless_album(fixture.folder.parent / album, artist=ARTIST, album=album, year=2021, seconds=3,
+                                 names=names)
+
+    file_cache = _scan_and_publish(fixture, monkeypatch)
+
+    assert {file_cache[str(path)]["codec"] for path in paths} == {"APE", "Opus", "DSD"}
+    assert _album_tracks(fixture, album) == [
+        (album, ARTIST, 2021, number, title, 3.0, str(path))
+        for number, (title, path) in enumerate(zip(["Monkey One", "Opus Two", "Stream Three"], paths), start=1)
+    ]
     assert ARTIST in _sidebar_artists(fixture)
 
 

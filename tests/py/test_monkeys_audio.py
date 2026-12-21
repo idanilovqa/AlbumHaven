@@ -8,29 +8,15 @@ media. Playback needs no file of its own: an APE file streams as FLAC of its aud
 
 from __future__ import annotations
 
-import struct
 from pathlib import Path
 
 import pytest
 
 from config import Config
 from music_app.services import metadata
+from tests.py.lossless_formats_testing import ape_header
 
-_SAMPLE_RATE = 44_100
-# Format 3.99's frame: 73728 * 4 blocks (one block is one sample of every channel).
-_BLOCKS_PER_FRAME = 73_728 * 4
 _RELEASE_SECONDS = 3_600
-
-
-def _ape_header(seconds: int) -> bytes:
-    """A 76-byte Monkey's Audio 3.99 descriptor and header for `seconds` of 16-bit stereo at 44.1 kHz."""
-    blocks = seconds * _SAMPLE_RATE
-    total_frames, final_frame_blocks = -(-blocks // _BLOCKS_PER_FRAME), blocks % _BLOCKS_PER_FRAME or _BLOCKS_PER_FRAME
-    head = bytearray(76)
-    head[0:4] = b"MAC "
-    head[4:6] = struct.pack("<H", 3990)
-    head[56:76] = struct.pack("<IIIHHI", _BLOCKS_PER_FRAME, final_frame_blocks, total_frames, 16, 2, _SAMPLE_RATE)
-    return bytes(head) + bytes(4096)
 
 
 def _track(folder: Path, *, seconds: int = 3, name: str = "01 - Tone.ape") -> Path:
@@ -38,7 +24,7 @@ def _track(folder: Path, *, seconds: int = 3, name: str = "01 - Tone.ape") -> Pa
 
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / name
-    path.write_bytes(_ape_header(seconds))
+    path.write_bytes(ape_header(seconds))
     tags = APEv2()
     # FFmpeg's spellings, as the WavPack and TTA tests are tagged.
     for key, value in {"Artist": "Lossless Artist", "album_artist": "Lossless Artist", "Album": "Lossless Album",

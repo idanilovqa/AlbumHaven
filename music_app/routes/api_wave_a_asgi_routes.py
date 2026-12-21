@@ -2126,24 +2126,30 @@ async def utilities_remove_duplicate_copy(request: Request) -> JSONResponse:
 
 @router.post("/utilities/problematic-files/album-combine")
 async def utilities_combine_album_folders(request: Request) -> JSONResponse:
-    """Combine: the album's other folders' music files move into the kept folder."""
-    # Moving music (capability.move) is not available yet, so Combine
-    # asks what deleting a copy asks, plus Edit Tags for the renames.
-    await require_action("library.inventory.manage", refresh_actor=True)(request)
+    """Combine: the album's other folders' music files move into the kept folder. With ``edition``, the albums
+    of the edition the album holds part of become one album: ``confirmed`` false previews the plan, true moves
+    the files and saves every album's new tags with Edit Tags."""
+    # Combine moves files: the owner's Move permission, never on a phone or TV, plus Edit Tags for the renames.
+    await require_action("library.files.move", refresh_actor=True)(request)
     await require_action("library.files.edit_tags")(request)
     payload = await _json_payload(request)
-    if payload is None or payload.get("confirmed") is not True:
+    edition = isinstance(payload, dict) and payload.get("edition") is True
+    if payload is None or (payload.get("confirmed") is not True and not edition):
         return _json_response(_invalid_payload_response("Combine was not confirmed"))
     album_key, keep_ref = payload.get("album_key"), payload.get("keep_ref")
     if (not isinstance(album_key, str) or not 1 <= len(album_key) <= 2048
             or not isinstance(keep_ref, str) or not 1 <= len(keep_ref) <= 128):
         return _json_response(_invalid_payload_response("Invalid combine request"))
     config = _app_config(request)
+    library_id = request.state.current_actor.current_library_id
+    if edition:
+        return await _combine_edition_response(request, config, library_id, album_key, keep_ref,
+                                               preview=payload.get("confirmed") is not True)
     try:
         # Built in the worker thread too: it reads the library roots.
         result = await run_in_threadpool(
             lambda: album_combine_service(config, request.app.state.auth_policy_config).combine(
-                library_id=request.state.current_actor.current_library_id, album_key=album_key, keep_ref=keep_ref),
+                library_id=library_id, album_key=album_key, keep_ref=keep_ref),
         )
     except AlbumCombineConflict as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
@@ -2153,6 +2159,60 @@ async def utilities_combine_album_folders(request: Request) -> JSONResponse:
     )
     return JSONResponse({"ok": True, "moved": result["moved"], "kept_folder_count": len(result["kept_folders"])},
                         headers={"Cache-Control": "private, no-store"})
+
+
+_TAGS_STILL_WRITING = "Another Combine is still writing its tags. Try again when it is done."
+
+
+async def _combine_edition_response(request: Request, config, library_id: int, album_key: str, keep_ref: str, *,
+                                    preview: bool) -> JSONResponse:
+    """The edition's Combine: the preview, or the moves, then the Edits Queue writer's task saving each album's
+    tags with Edit Tags, one after another; the client follows that job. When a save fails the files stay moved,
+    the edition's label stays on, and Combine again writes the tags that are left."""
+    from music_app.routes.musicbrainz_corrections_writer_asgi import corrections_writer
+
+    headers = {"Cache-Control": "private, no-store"}
+    writer = corrections_writer(request.app)
+    if not preview and writer is None:
+        return JSONResponse({"ok": False, "error": "Combining albums is not available on this server."},
+                            status_code=409)
+    if not preview and writer.tag_job_running():
+        return JSONResponse({"ok": False, "error": _TAGS_STILL_WRITING}, status_code=409)
+    try:
+        result = await run_in_threadpool(
+            lambda: album_combine_service(config, request.app.state.auth_policy_config).combine_edition(
+                library_id=library_id, album_key=album_key, keep_ref=keep_ref, preview=preview),
+        )
+    except AlbumCombineConflict as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    if preview:
+        return JSONResponse({"ok": True, "preview": result}, headers=headers)
+    job = writer.start_tag_job(actor_account_id=request.state.current_actor.account_id, library_id=library_id,
+                               albums=result["tag_updates"])
+    if job is None:
+        return JSONResponse({"ok": False, "moved": result["moved"], "error": (
+            "The files were moved, but their tags were not written. Combine again to write them.")}, status_code=409)
+    await run_in_threadpool(
+        log_app_event, config, _asgi_logger(request), "Edition albums combined", level="info",
+        album_key=album_key, moved_file_count=int(result.get("moved") or 0),
+    )
+    return JSONResponse({"ok": True, "moved": result["moved"], "kept_folder_count": len(result["kept_folders"]),
+                         "tags_job": job["id"]}, headers=headers)
+
+
+@router.get("/utilities/album-combine-tags/{job_id}")
+async def utilities_combine_tags_job(request: Request, job_id: str) -> JSONResponse:
+    """An edition Combine's tag saves as its client follows them: running, saved, and the reason it stopped."""
+    await require_action("library.files.move")(request)
+    await require_action("library.files.edit_tags")(request)
+    from music_app.routes.musicbrainz_corrections_writer_asgi import corrections_writer
+
+    writer = corrections_writer(request.app)
+    job = writer.tag_job(str(job_id or "").strip()) if writer is not None else None
+    if job is None:
+        return JSONResponse({"ok": False, "error": "This Combine is no longer known. Refresh Problematic Files."},
+                            status_code=404)
+    return JSONResponse({"ok": True, **job}, headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/utilities/save-task/{task_id}")

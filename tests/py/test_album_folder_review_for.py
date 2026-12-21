@@ -26,7 +26,8 @@ class Connection:
 
 
 def _row(album_key, path, number, title):
-    return {"album_key": album_key, "path": path, "track_number": number, "disc_number": 1, "title": title}
+    return {"album_key": album_key, "album_title": album_key.split("::")[-1], "path": path, "track_number": number,
+            "disc_number": 1, "title": title}
 
 
 def test_each_albums_folder_comes_with_its_album_and_disc_in_edition_order(monkeypatch):
@@ -50,6 +51,7 @@ def test_each_albums_folder_comes_with_its_album_and_disc_in_edition_order(monke
         ("harbor::tidal atlas cd1", 1, r"X:\Music\Harbor Band\Tidal Atlas (CD1)", [rows[0]["path"], rows[1]["path"]]),
         ("harbor::tidal atlas cd2", 2, r"X:\Music\Harbor Band\Tidal Atlas (CD2)", [rows[2]["path"]]),
     ]
+    assert [row["album_title"] for row in review] == ["tidal atlas cd1", "tidal atlas cd2"]
     assert review[0]["tracks"][1] == {"path": rows[1]["path"], "track_number": 2, "disc_number": 1,
                                       "title": "Low Light"}
 

@@ -700,19 +700,25 @@ function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-r
 
 // One album in several album folders lists each folder like a copy. Combine, above the tables, folds them to
 // one choosable row per folder; the chosen folder keeps the album and the others' music files move into it.
+// The albums of one edition list every one of their folders the same way, each with its disc, under
+// "Albums of this edition". The phone app moves no files, so it lists the folders without Combine.
 function buildAlbumFolderReviewHtml(album) {
   const folders = Array.isArray(album?.folder_review) ? album.folder_review : [];
   if (folders.length < 2) return '';
   const albumKey = String(album?.key || '');
-  const combine = state.utility.albumCombine?.albumKey === albumKey ? state.utility.albumCombine : null;
-  const labelOf = folder => `Folder ${folder.copy_number}`;
-  const canCombine = album?.allowed_actions?.['library.inventory.manage'] === true
+  const editionReview = album?.folder_review_edition === true;
+  const title = editionReview ? 'Albums of this edition' : 'Album folders';
+  const movesFiles = !(typeof isAndroidShell === 'function' && isAndroidShell());
+  const combine = movesFiles && state.utility.albumCombine?.albumKey === albumKey ? state.utility.albumCombine : null;
+  const labelOf = folder => (editionReview && folder.disc_number
+    ? `Folder ${folder.copy_number} · Disc ${folder.disc_number}` : `Folder ${folder.copy_number}`);
+  const canCombine = album?.allowed_actions?.['library.files.move'] === true
     && album?.allowed_actions?.['library.files.edit_tags'] === true;
   const actions = (...buttons) => `<div class="utility-detected-actions">${buttons.join('')}</div>`;
   if (!combine) {
     return buildDuplicateCopyReviewHtml(album, 'problematic-folder-review', {
-      copies: folders, title: 'Album folders', labelOf, deletable: false,
-      actionsHtml: actions(ButtonComponent.renderButton({ label: 'Combine', variant: 'primary', disabled: !canCombine || Boolean(state.utility.albumCombinePending), attributes: { 'data-album-combine-start': '1' } })),
+      copies: folders, title, labelOf, deletable: false,
+      actionsHtml: movesFiles ? actions(ButtonComponent.renderButton({ label: 'Combine', variant: 'primary', disabled: !canCombine || Boolean(state.utility.albumCombinePending), attributes: { 'data-album-combine-start': '1' } })) : '',
     });
   }
   const table = buildUtilityCompactTable({
@@ -731,7 +737,7 @@ function buildAlbumFolderReviewHtml(album) {
       } };
     }),
   });
-  return `<section class="utility-detail-section duplicate-copy-review" data-album-combine><h4 class="utility-detail-section-title">Album folders</h4>${actions(
+  return `<section class="utility-detail-section duplicate-copy-review" data-album-combine><h4 class="utility-detail-section-title">${escapeHtml(title)}</h4>${actions(
     ButtonComponent.renderButton({ label: 'Combine into this folder', variant: 'primary', disabled: !combine.keepRef || Boolean(state.utility.albumCombinePending), attributes: { 'data-album-combine-confirm': '1' } }),
     ButtonComponent.renderButton({ label: 'Cancel', variant: 'secondary', attributes: { 'data-album-combine-cancel': '1' } }),
   )}${table}</section>`;

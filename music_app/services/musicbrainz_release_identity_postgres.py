@@ -1582,8 +1582,36 @@ _DELETE_ARTIST_RENAME = """
 """
 
 
+# The albums a rename covers: every album of the job's local artist, decided or not, except one already
+# tagged with the credited name. An unchanged album keeps its row (no mark); one that leaves the list loses
+# it. Keyed by the artist's albums.
+# -- depends on: 0443_add_musicbrainz_artist_renames.sql
+_UPSERT_ARTIST_RENAME_ALBUMS = """
+    with listed as (
+      select albums.library_id, albums.album_key, jobs.local_artist_id
+      from ops.metadata_enrichment_jobs jobs
+      join library.local_albums albums
+        on albums.library_id = jobs.library_id and albums.artist_id = jobs.local_artist_id
+      where jobs.id = %(job_id)s and jobs.local_artist_id is not null
+        and lower(btrim(coalesce(albums.metadata ->> 'album_artist', ''))) <> lower(btrim(%(credit_name)s))
+    ), gone as (
+      delete from library.local_album_musicbrainz_artist_renames renames
+      using ops.metadata_enrichment_jobs jobs
+      where jobs.id = %(job_id)s and renames.library_id = jobs.library_id
+        and renames.local_artist_id = jobs.local_artist_id
+        and not exists (select 1 from listed where listed.library_id = renames.library_id
+                                               and listed.album_key = renames.album_key)
+    )
+    insert into library.local_album_musicbrainz_artist_renames (library_id, album_key, local_artist_id)
+    select library_id, album_key, local_artist_id from listed
+    on conflict (library_id, album_key) do update set local_artist_id = excluded.local_artist_id
+    where library.local_album_musicbrainz_artist_renames.local_artist_id <> excluded.local_artist_id
+"""
+
+
 def _store_artist_rename(connection, job_id: int, rename: dict[str, object] | None, observed: datetime) -> None:
-    """Store the job's artist rename, or drop it when the rename no longer holds."""
+    """Store the job's artist rename and the albums it covers (the artist row first), or drop it when the
+    rename no longer holds (its album list goes with it)."""
     if not rename:
         connection.execute(_DELETE_ARTIST_RENAME, {"job_id": _positive_id(job_id)})
         return
@@ -1593,6 +1621,8 @@ def _store_artist_rename(connection, job_id: int, rename: dict[str, object] | No
         "credit_name": _bounded_text(rename["credit_name"], 512, required=True),
         "artist_mbid": str(rename["artist_mbid"]), "matcher_version": RELEASE_MATCHER_VERSION,
         "observed_at": observed})
+    connection.execute(_UPSERT_ARTIST_RENAME_ALBUMS, {
+        "job_id": _positive_id(job_id), "credit_name": _bounded_text(rename["credit_name"], 512, required=True)})
 
 
 # Albums of the job's library decided to one box set on their own disc numbers (matcher 12): two or more

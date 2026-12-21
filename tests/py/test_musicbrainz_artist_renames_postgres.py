@@ -31,6 +31,26 @@ def _renames(setup_url):
                     " from library.local_artist_musicbrainz_renames").fetchall()]
 
 
+def _listed(setup_url):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return sorted(row["album_key"] for row in connection.execute(
+            "select album_key from library.local_album_musicbrainz_artist_renames").fetchall())
+
+
+def test_a_rename_lists_the_artists_albums_but_one_already_tagged_with_the_credited_name(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    rename = {"local_name": "Amberline", "credit_name": "Amber Line Ensemble", "artist_mbid": MBID}
+    _run(monkeypatch, repository, ids, _renaming(rename))
+    assert _listed(setup_url) == ["rel-cedar", "rel-harbor"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set metadata = jsonb_set(coalesce(metadata, '{}'), '{album_artist}',"
+                           " '\"Amber Line Ensemble\"') where album_key = 'rel-harbor'")
+    _run(monkeypatch, repository, ids, _renaming(rename))
+    assert _listed(setup_url) == ["rel-cedar"], "an album already under the credited name leaves the list"
+    _run(monkeypatch, repository, ids, _renaming(None))
+    assert _listed(setup_url) == []
+
+
 def test_a_rename_is_stored_per_artist_kept_without_an_answer_and_dropped_once_it_no_longer_holds(monkeypatch):
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     rename = {"local_name": "Amberline", "credit_name": "Amber Line Ensemble", "artist_mbid": MBID}

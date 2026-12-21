@@ -3774,6 +3774,14 @@
               "case": "FTC-COVERS-040 an online cover that cannot download keeps prior art, says so and keeps its notification",
               "area": "cover-providers",
               "suite": "cover-providers"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js",
+              "case": "FTC-GALLERY-PUBLICATION-002 the Artists tree shows its last published list at once and updates in place once the rebuild publishes",
+              "area": "gallery-search",
+              "suite": "gallery-search-visual"
             }
           ]
         },
@@ -3793,7 +3801,7 @@
           ]
         }
       ],
-      "predictedSeconds": 780.8
+      "predictedSeconds": 823.7
     },
     {
       "name": "functional-32",
@@ -3894,11 +3902,19 @@
               "case": "FTC-PLAYER-017 loop-edit reload restores the active playhead",
               "area": "loops",
               "suite": "playback-utilities"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js",
+              "case": "FTC-GALLERY-PUBLICATION-001 an artist opened before its gallery is published shows the tree once it is, asking once",
+              "area": "gallery-search",
+              "suite": "gallery-search-visual"
             }
           ]
         }
       ],
-      "predictedSeconds": 778.4
+      "predictedSeconds": 821.3
     },
     {
       "name": "functional-33",

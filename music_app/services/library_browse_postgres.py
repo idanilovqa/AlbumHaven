@@ -11939,7 +11939,10 @@ _ALBUM_PAGES_COLUMN = f"""(
                  'path', files.private_path, 'outcome', leftovers.outcome,
                  'release_mbid', leftovers.release_mbid::text,
                  'disc_position', leftovers.disc_position, 'disc_title', medium.title,
-                 'release_title', edition.title, 'release_type', release_group.primary_type)
+                 -- A set on the album's Discogs release (0449) is headed by that release.
+                 'release_title', coalesce(edition.title, discogs_set.title),
+                 'release_type', coalesce(release_group.primary_type,
+                                          case when discogs_set.id is not null then 'Discogs' end))
                  order by files.private_path), '[]'::jsonb) as rows
         from library.local_album_musicbrainz_leftovers leftovers
         cross join lateral unnest(leftovers.track_ids) as leftover(track_id)
@@ -11948,13 +11951,16 @@ _ALBUM_PAGES_COLUMN = f"""(
         left join integration.musicbrainz_releases edition on edition.mbid = leftovers.release_mbid
         left join integration.musicbrainz_release_groups release_group
           on leftovers.outcome = 'own_release' and release_group.mbid = edition.release_group_mbid
+        left join integration.discogs_releases discogs_set
+          on leftovers.outcome = 'other_release' and discogs_set.id = leftovers.discogs_release_id
         left join lateral (
           select nullif(btrim(item ->> 'title'), '') as title
           from jsonb_array_elements(edition.media) as media(item)
           where leftovers.outcome = 'edition_disc' and item ->> 'position' = leftovers.disc_position::text
           limit 1) medium on true
         where leftovers.library_id = album.library_id and leftovers.album_key = album.album_key
-          and leftovers.outcome in ('none', 'edition_disc', 'own_release', 'other_edition')) leftovers)"""
+          and leftovers.outcome in ('none', 'edition_disc', 'own_release', 'other_edition', 'other_release')
+      ) leftovers)"""
 _ALBUM_DISCOGS_COLUMN = f"""(
       select jsonb_build_object('formats', discogs_release.formats, 'album_key', album.album_key)
       from integration.discogs_releases discogs_release

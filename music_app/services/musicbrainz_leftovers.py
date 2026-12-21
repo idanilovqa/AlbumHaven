@@ -129,6 +129,19 @@ def _other_edition(songs: list[dict[str, object]], release: dict[str, object],
                                 "title": title} for song, disc, position, _gap, title in chosen]}
 
 
+def on_discogs_release(sets: list[dict[str, object]], album: dict[str, object],
+                       discogs_release: dict[str, object] | None) -> list[dict[str, object]]:
+    """Each set no MusicBrainz release holds ("none") whose every song's title key is a track of the album's
+    stored Discogs release (its 0405 match, carried with the album) is a set of that release, "other_release"
+    (matcher 12). Discogs is never searched for it."""
+    listed = {fold(track.get("title")) for track in (discogs_release or {}).get("tracks") or []} - {""}
+    titles = {track.get("id"): fold(track.get("title")) for track in album.get("tracks") or []}
+    return [{**entry, "outcome": "other_release", "discogs_release_id": int(discogs_release["id"])}
+            if listed and entry.get("outcome") == "none"
+            and all(titles.get(track_id) in listed for track_id in entry.get("track_ids") or ())
+            else entry for entry in sets]
+
+
 def _whole_release(track: dict[str, object], release_tracks: list[dict[str, object]]) -> bool:
     seconds = float(track.get("duration_seconds") or 0)
     return seconds >= _WHOLE_RELEASE_SECONDS and whole_release_length(seconds, release_tracks)

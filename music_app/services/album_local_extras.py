@@ -17,11 +17,12 @@ from psycopg.types.json import Jsonb
 LOCAL_EXTRAS_SECTION = "LOCAL EXTRAS"
 EXTRA_LOCAL_TRACKS_LABEL = "MBID: Extra local tracks"
 # other_edition (matcher 12): the set sits among another edition's tracks, each song's place in ``edition_tracks``.
-OUTCOMES = ("edition_disc", "own_release", "other_edition", "none", "waiting")
+# other_release (0449): no MusicBrainz release holds it; the album's stored Discogs release does.
+OUTCOMES = ("edition_disc", "own_release", "other_edition", "other_release", "none", "waiting")
 BONUS_FROM_ANOTHER_EDITION_SECTION = "BONUS FROM ANOTHER EDITION"
 
 _FIELDS = ("folder", "outcome", "track_ids", "release_mbid", "release_group_mbid", "disc_position", "signals",
-           "diagnostic", "edition_tracks")
+           "diagnostic", "edition_tracks", "discogs_release_id")
 
 # One statement for every given album: rows equal to the stored ones are left alone, and the albums'
 # other rows (sets that now pair, or an empty list) are deleted in the same statement.
@@ -29,23 +30,27 @@ _WRITE_SQL = """
 with given as (
   select * from jsonb_to_recordset(%(rows)s) as given(
     album_key text, folder text, outcome text, track_ids bigint[], release_mbid uuid, release_group_mbid uuid,
-    disc_position integer, signals jsonb, diagnostic text, edition_tracks jsonb, observed_at timestamptz)
+    disc_position integer, signals jsonb, diagnostic text, edition_tracks jsonb, discogs_release_id bigint,
+    observed_at timestamptz)
 ), upserted as (
   insert into library.local_album_musicbrainz_leftovers as stored (
     library_id, album_key, folder, outcome, track_ids, release_mbid, release_group_mbid, disc_position, signals,
-    diagnostic, edition_tracks, observed_at, updated_at)
+    diagnostic, edition_tracks, discogs_release_id, observed_at, updated_at)
   select %(library_id)s, album_key, folder, outcome, track_ids, release_mbid, release_group_mbid, disc_position,
-         coalesce(signals, '[]'::jsonb), diagnostic, coalesce(edition_tracks, '[]'::jsonb), observed_at, now()
+         coalesce(signals, '[]'::jsonb), diagnostic, coalesce(edition_tracks, '[]'::jsonb), discogs_release_id,
+         observed_at, now()
   from given
   on conflict (library_id, album_key, folder) do update set
     outcome = excluded.outcome, track_ids = excluded.track_ids, release_mbid = excluded.release_mbid,
     release_group_mbid = excluded.release_group_mbid, disc_position = excluded.disc_position,
     signals = excluded.signals, diagnostic = excluded.diagnostic, edition_tracks = excluded.edition_tracks,
-    observed_at = excluded.observed_at, updated_at = excluded.updated_at
+    discogs_release_id = excluded.discogs_release_id, observed_at = excluded.observed_at,
+    updated_at = excluded.updated_at
   where (stored.outcome, stored.track_ids, stored.release_mbid, stored.release_group_mbid, stored.disc_position,
-         stored.signals, stored.diagnostic, stored.edition_tracks)
+         stored.signals, stored.diagnostic, stored.edition_tracks, stored.discogs_release_id)
         is distinct from (excluded.outcome, excluded.track_ids, excluded.release_mbid, excluded.release_group_mbid,
-                          excluded.disc_position, excluded.signals, excluded.diagnostic, excluded.edition_tracks)
+                          excluded.disc_position, excluded.signals, excluded.diagnostic, excluded.edition_tracks,
+                          excluded.discogs_release_id)
   returning album_key
 ), deleted as (
   delete from library.local_album_musicbrainz_leftovers stored
@@ -58,7 +63,7 @@ select album_key from upserted union select album_key from deleted order by albu
 
 _READ_SQL = """
 select album_key, folder, outcome, track_ids, release_mbid::text, release_group_mbid::text, disc_position, signals,
-       diagnostic, edition_tracks, observed_at
+       diagnostic, edition_tracks, discogs_release_id, observed_at
 from library.local_album_musicbrainz_leftovers
 where library_id = %(library_id)s and album_key = any(%(album_keys)s)
 order by album_key, folder

@@ -32,7 +32,7 @@ from music_app.services.musicbrainz_evidence import (
     search_title,
     title_agreement,
 )
-from music_app.services.musicbrainz_track_order import pair_tracks
+from music_app.services.musicbrainz_track_order import lengths_agree_in_place, pair_tracks
 from music_app.services.tracklist_sections import discogs_sections, local_discs
 
 _MAX_ARTISTS = 3
@@ -180,15 +180,66 @@ def _certain_album(album, agreement, release, year) -> dict[str, object] | None:
     for disc, tracks in candidates:
         signals = album_signals(album, {"first_release_date": year, "tracks": tracks})
         if album_level(agreement, signals) == "strong" and _CERTAIN <= signals:
-            return {**{key: release.get(key) for key in _DETAILS}, **_pairing(album.get("tracks") or [], tracks),
-                    "local_album_id": album.get("id"), "local_title": album["title"],
-                    "discogs_release_id": release["id"], "discogs_master_id": release.get("master_id"),
-                    "discogs_title": release["title"], "discogs_year": release.get("year"), "disc_position": disc,
-                    "artists": release.get("artists") or [],
-                    # The whole release is stored; ``disc_position`` names the disc that matched.
-                    "barcodes": release["barcodes"], "signals": sorted(signals), "tracks": release["tracks"],
-                    "track_sections": discogs_sections(local_discs(album.get("tracks") or []), tracks)}
+            return _found_album(album, release, tracks, disc, signals)
     return None
+
+
+def _found_album(album, release, tracks, disc, signals) -> dict[str, object]:
+    return {**{key: release.get(key) for key in _DETAILS}, **_pairing(album.get("tracks") or [], tracks),
+            "local_album_id": album.get("id"), "local_title": album["title"],
+            "discogs_release_id": release["id"], "discogs_master_id": release.get("master_id"),
+            "discogs_title": release["title"], "discogs_year": release.get("year"), "disc_position": disc,
+            "artists": release.get("artists") or [],
+            # The whole release is stored; ``disc_position`` names the disc that matched.
+            "barcodes": release["barcodes"], "signals": sorted(signals), "tracks": release["tracks"],
+            "track_sections": discogs_sections(local_discs(album.get("tracks") or []), tracks)}
+
+
+# A tracklist this long at least, for lengths alone to name the release.
+_LENGTH_MATCH_TRACKS = 3
+
+
+def _length_difference(local_tracks, tracks) -> float | None:
+    """The tracks' summed length difference in seconds where the whole release lists as many tracks as the files,
+    their lengths agree in place (the "durations" rule), and the tracklist is long enough to tell; else None."""
+    ordered = sorted(local_tracks, key=lambda track: (int(track.get("disc_number") or 1),
+                                                      int(track.get("track_number") or 0)))
+    if len(ordered) < _LENGTH_MATCH_TRACKS or not lengths_agree_in_place(ordered, tracks):
+        return None
+    return sum(abs(float(local.get("duration_seconds") or 0) - float(remote.get("length") or 0) / 1000)
+               for local, remote in zip(ordered, tracks))
+
+
+def release_by_lengths(album: dict[str, object], fetched: list[tuple[str, dict[str, object]]]) -> dict | None:
+    """The album's release among those its searches already fetched (no request of its own), for a tracklist
+    titled otherwise (translated or misspelled, G8): a release titled like the album, listing as many tracks as
+    the files at lengths that agree, the closest: a title search's first, then an artist and title search's, then
+    a free-text search's. A release only the title or free text found counts when its credit names the artist, as
+    a title search's must. ``fetched`` holds (the search's kind, release) in fetch order. None when none fits."""
+    local_title = str(album.get("title") or "")
+    names = tuple(str(album.get(key) or "") for key in ("local_name", "canonical_name") if album.get(key))
+    for kind in ("title", "artist", "free_text"):
+        best = None
+        for searched, release in fetched:
+            if searched != kind or not _agreement(local_title, release["title"], names) \
+                    or (kind != "artist" and not _credits(str(album.get("local_name") or ""), release)):
+                continue
+            difference = _length_difference(list(album.get("tracks") or []), release["tracks"])
+            if difference is not None and (best is None or difference < best[0]):
+                best = (difference, release)
+        if best:
+            release = best[1]
+            signals = {"track_count", "durations"} | ({"year"} if release.get("year") == album.get("year")
+                                                      else set())
+            return _found_album(album, release, release["tracks"], None, signals)
+    return None
+
+
+def _credits(artist_name: str, release: dict[str, object]) -> bool:
+    """Whether a release's credit names the artist or one of its participants, in any script."""
+    return credit_names_artist(artist_name, [
+        {"name": part.get("name"), "artist_name": part.get("anv"), "join_phrase": part.get("join") or " & "}
+        for part in release.get("artists") or []])
 
 
 def _media(tracks: list[dict[str, object]]) -> dict[int, list[dict[str, object]]]:
@@ -241,7 +292,7 @@ _FREE_TEXT_RELEASES = 3
 
 def search_certain_release(album: dict[str, object], *, artist_name: str, barcode: str | None,
                            discogs: DiscogsMetadataClient, title_alone: bool = False,
-                           free_text: bool = False) -> dict[str, object]:
+                           free_text: bool = False, fetched: list | None = None) -> dict[str, object]:
     """The Discogs release a local album certainly is, found by search (S8: a " / " album whose
     MusicBrainz release links to no Discogs release): the MusicBrainz barcode first, then the
     artist and title. With ``free_text`` it makes one free-text search of the artist and title instead (matcher
@@ -251,7 +302,8 @@ def search_certain_release(album: dict[str, object], *, artist_name: str, barcod
     only, for a release Discogs credits in another script or spelling, and a candidate counts
     only when its credit names the artist or one of its participants ("Илья Оринов" for
     "Ilya Orinov & Solar Lantern"). ``classification`` is "found" (with ``album``),
-    "not_found" when nothing is certain, or why Discogs did not answer."""
+    "not_found" when nothing is certain, or why Discogs did not answer. Each release fetched is added to
+    ``fetched``, with the kind of search that listed it (``release_by_lengths``)."""
     budget = _Budget(1 + _FREE_TEXT_RELEASES if free_text else _SEARCH_REQUESTS)
     names = (artist_name,)
     local_title = str(album.get("title") or "")
@@ -262,10 +314,10 @@ def search_certain_release(album: dict[str, object], *, artist_name: str, barcod
     def certain(candidate_id: int):
         looked_up = _call(budget, discogs.release, candidate_id)
         release = (looked_up or {}).get("release")
+        if release and fetched is not None:
+            fetched.append(("title" if title_alone else "free_text" if free_text else "artist", release))
         agreement = release and _agreement(local_title, release["title"], names)
-        return agreement and (not title_alone or credit_names_artist(artist_name, [
-            {"name": part.get("name"), "artist_name": part.get("anv"), "join_phrase": part.get("join") or " & "}
-            for part in release.get("artists") or []])) \
+        return agreement and (not title_alone or _credits(artist_name, release)) \
             and _certain_album(album, agreement, release, release.get("year"))
 
     try:

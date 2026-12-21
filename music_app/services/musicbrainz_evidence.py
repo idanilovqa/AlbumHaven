@@ -1075,12 +1075,17 @@ def _speed_factor(local_album: dict[str, object], remote: dict[str, object]) -> 
 _WHOLE_RELEASE_SHARE = 0.01
 
 
-def _whole_release_in_one_file(local: dict[str, object], remote_tracks: list[dict[str, object]]) -> bool:
-    seconds = float(local.get("duration_seconds") or 0)
+def whole_release_length(seconds: float, remote_tracks: list[dict[str, object]]) -> bool:
+    """One file as long as a release of two tracks or more, all with lengths: their total, within 1% (3 s at
+    least). The matcher decides such a file as that release; LOCAL EXTRAS never lists it (matcher 12)."""
     lengths = [float(track.get("length") or 0) / 1000 for track in remote_tracks]
     if not seconds or len(lengths) < 2 or not all(lengths):
         return False
     return abs(seconds - sum(lengths)) <= max(3.0, _WHOLE_RELEASE_SHARE * sum(lengths))
+
+
+def _whole_release_in_one_file(local: dict[str, object], remote_tracks: list[dict[str, object]]) -> bool:
+    return whole_release_length(float(local.get("duration_seconds") or 0), remote_tracks)
 
 
 _LONG_WORK_SECONDS = 600

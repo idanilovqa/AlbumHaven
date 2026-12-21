@@ -223,7 +223,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     }
   });
 
-  test('FTC-TAGS-051 track and Album Artist edits that make and then undo a new artist render each step once, and the undone artist leaves the tree and its page', { tag: '@area:tag-edit' }, async ({
+  test('FTC-TAGS-051 track and Album Artist edits that make and then undo a new artist render each step once, and the undone artist leaves the tree and its page', { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
     page, managedAppLifecycle, galleryActions, appBarActions, navigationPanelActions, searchToolbarActions,
     settingsModalAppBarActions, tagEditorActions, utilityProblematicFilesActions, utilityTabBarActions,
   }) => {
@@ -341,7 +341,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     expect(await navigationPanelActions.readHydratedSidebarArtistNames()).not.toContain(renamed);
   });
 
-  test('FTC-TAGS-052 an Album Artist edit from Album Details that makes a new artist shows it in the tree, the page and Album Details at Save, and draws the page once', { tag: '@area:tag-edit' }, async ({
+  test('FTC-TAGS-052 an Album Artist edit from Album Details that makes a new artist shows it in the tree, the page and Album Details at Save, and draws the page once', { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
     page, managedAppLifecycle, galleryActions, appBarActions, navigationPanelActions, tagEditorActions, trackModalActions,
   }) => {
     const suffix = randomUUID().replaceAll('-', '').slice(0, 8);
@@ -377,7 +377,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
   // TRACK-ARTIST-FEATURED / ALBUM-MOVE-IN-PLACE / EDIT-ALBUM-ARTIST-NEW-ENTRY (owner, 11-29, Dark Moor2): a track
   // artist edited in Album Details shows on its rows at Save; an album moved to the new artist and back lands at
   // its alphabetical place without the gallery jumping; a track merged back leaves Album Details complete.
-  test('FTC-TAGS-054 Dark Moor2 edits from Album Details show the new track artist on its rows at Save and an album moved away and back lands at its alphabetical place without a gallery jump and a track merged back leaves Album Details complete from its first frame', { tag: '@area:tag-edit' }, async ({
+  test('FTC-TAGS-054 Dark Moor2 edits from Album Details show the new track artist on its rows at Save and an album moved away and back lands at its alphabetical place without a gallery jump and a track merged back leaves Album Details complete from its first frame', { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
     page, managedAppLifecycle, galleryActions, appBarActions, navigationPanelActions, tagEditorActions, trackModalActions,
   }) => {
     const suffix = randomUUID().replaceAll('-', '').slice(0, 8);

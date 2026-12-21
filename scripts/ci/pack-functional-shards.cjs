@@ -286,7 +286,7 @@ function packFunctionalShards({ cases, matrixRows, weights, shardCount, exclusiv
 
 // A shard is runner-exclusive when it owns a case tagged @runner-exclusive.
 function isExclusiveShard(shard) {
-  return shardCases(shard).some((ownedCase) => ownedCase.runnerExclusive === true);
+  return (shard.invocations || []).some((invocation) => invocation.cases.some((ownedCase) => ownedCase.runnerExclusive === true));
 }
 
 function assignmentKey(ownedCase) {

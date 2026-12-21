@@ -191,7 +191,7 @@ async function generateVariants(page, productionSource, sizes) {
 
 test(
   'FTC-PREVIEW-STORAGE-001 / 002 relocates generated previews safely and denies non-owner access',
-  { tag: '@area:settings' },
+  { tag: ['@area:settings', '@runner-exclusive'] },
   async ({
     appBarActions,
     context,

@@ -1111,6 +1111,7 @@ def _credited_release(album: dict[str, object], local_name: str, mirror: _Mirror
                             phrase=phrase, as_credited=credit_name == "printed", fuzzy=fuzzy)
         if found is None:
             return _unresolved(album, "budget_exhausted"), None
+        titled_releases = []
         for release in found.get("releases") or []:
             # A credited name may lead the title, as a composer does ("Ben South: Piano Works").
             credited = tuple(name for name in (local_name, *(part.get(key) for part in release.get("credits") or []
@@ -1118,13 +1119,19 @@ def _credited_release(album: dict[str, object], local_name: str, mirror: _Mirror
             agreements = {title_agreement(album["title"], title, credited)
                           for title in (release.get("title"), release.get("release_group_title")) if title}
             agreement = min(agreements - {None}, key=TITLE_RANK.__getitem__, default=None)
-            if not (agreement and release.get("id") and release.get("release_group_id")):
-                continue
+            if agreement and release.get("id") and release.get("release_group_id"):
+                titled_releases.append((release, agreement))
+        # A work many artists recorded is listed once per conductor and orchestra: their aliases are asked
+        # only when no release names the artist outright (matcher 12).
+        aliases = bool(credit_name) and not display_name and not any(
+            _names_artist(local_name, release.get("credits") or [], mirror, related, aliases=False)
+            for release, _agreement in titled_releases)
+        for release, agreement in titled_releases:
             credits = release.get("credits") or []
             if display_name:
                 if release["id"] not in {hit["id"] for hit, _agreement in hits}:
                     hits.append((release, agreement))
-            elif _names_artist(local_name, credits, mirror, related, aliases=bool(credit_name)):
+            elif _names_artist(local_name, credits, mirror, related, aliases=aliases):
                 hits.append((release, agreement))
             elif _contained_names_artist(local_name, credits):
                 hits.append((release, agreement))
@@ -1791,12 +1798,13 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
     if "tracks_differ" in signals and level is None:
         malformed = _heading_listed_as_track(album, evidence)
         return _unresolved(album, "musicbrainz_tracklist_malformed" if malformed else "tracks_differ")
-    whole = "whole_release_in_one_file" in signals and evidence.get("title") == "exact"
+    whole = bool(signals & {"whole_release_in_one_file", "long_works_in_place"}) and evidence.get("title") == "exact"
     if 0 < len(album.get("tracks") or []) <= 2 and "track_list" not in signals and not whole:
         # One or two songs prove nothing by a length, a year or a count: only their titles decide (matcher 12).
         return _unresolved(album, "tracks_differ")
     if whole:
-        # One file as long as the whole release, under its title: that release (matcher 12).
+        # One file as long as the whole release, or long works of its lengths, under its title: that release
+        # (matcher 12).
         level = "strong"
     elif len(album.get("tracks") or []) == 1 and not _ONE_SONG_SIGNALS <= signals:
         # One song matches only on everything: its title, its length and the year (its credit: see

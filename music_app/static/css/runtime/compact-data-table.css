@@ -130,8 +130,27 @@
   padding: 0;
 }
 
+/* A choice row lifts from its surface in the theme's own ink, never its accent: the blue check alone marks the
+   choice, and a green or coloured fill would clash with other themes. */
+.compact-data-table[data-cdt-selection="single"] .compact-data-table-row {
+  --cdt-choice-ink: var(--appearance-ink, var(--text, #f9fafb));
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+
 .compact-data-table[data-cdt-selection="single"] .compact-data-table-row[aria-selected="true"] {
-  background: color-mix(in srgb, var(--accent, #4199c3) 12%, transparent);
+  background: color-mix(in srgb, var(--cdt-choice-ink) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cdt-choice-ink) 16%, transparent);
+}
+
+@media (hover: hover) {
+  .compact-data-table[data-cdt-selection="single"] .compact-data-table-row:not([aria-selected="true"]):hover {
+    background: color-mix(in srgb, var(--cdt-choice-ink) 6%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cdt-choice-ink) 12%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compact-data-table[data-cdt-selection="single"] .compact-data-table-row { transition: none; }
 }
 
 .compact-data-table[data-cdt-mobile="grouped"] [data-cdt-visibility="mobile"] {

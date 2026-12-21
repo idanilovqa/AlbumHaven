@@ -6778,11 +6778,8 @@ def _inventory_rows_from_albums(
 
     def album_owner_name(album: object) -> str | None:
         classified_owner = _text_or_none(getattr(album, "album_artist", None))
-        # A watcher pass reads only the changed files; the album's other tracks keep their own tags, so one guest
-        # track saved again never decides the owner alone.
         tagged_owner_names = _deduped_artist_names(
-            _text_or_none(file_entries_by_path.get(str(track.path), {}).get(
-                "album_artist", getattr(track, "album_artist", None)))
+            _text_or_none(file_entries_by_path.get(str(track.path), {}).get("album_artist"))
             for track in getattr(album, "tracks", []) or []
         )
         if len({_key(name) for name in tagged_owner_names}) == 1:

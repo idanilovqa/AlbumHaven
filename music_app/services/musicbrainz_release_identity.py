@@ -52,7 +52,6 @@ from music_app.services.musicbrainz_enrichment import (
     _Mirror,
     _ProviderFailure,
     _compare_tracks,
-    _date_order,
     _fetch_tracks,
     _gather_album_evidence,
     _match_box_set_discs,
@@ -698,19 +697,31 @@ def _ask_once(asked: dict[tuple[str, str], object], mirror: _Mirror, method: str
     return asked[(method, mbid)]
 
 
+def _date_order(date: object) -> int:
+    """A release date's order, earliest lowest: "1998" after "1998-07-09"; an unknown part ("1998-??-09") as if
+    missing; an undated release last."""
+    parts = (str(date or "").split("-") + ["", ""])[:3]
+    return int("".join(part.zfill(width) if part.isdigit() else "9" * width for part, width in zip(parts, (4, 2, 2))))
+
+
 _COMBINED = re.compile(r"\s(?:/|\+|&)\s")
 
 
-def _restarting_folders(tracks: list[dict[str, object]]) -> list[list[dict[str, object]]]:
-    """An album's folders when two or more each number their files from 1 (two albums or two discs
-    merged), else none. Only files with an id and a folder are told apart."""
+def _merged_albums(tracks: list[dict[str, object]]) -> list[list[dict[str, object]]]:
+    """An album's folders when it is two or more albums merged: each folder numbers its files from 1, no
+    disc number tells them apart (that is one album's discs) and no song repeats across them (that is a
+    second copy or edition). Else none. Only files with an id and a folder are told apart."""
     folders: dict[str, list[dict[str, object]]] = {}
     for track in tracks:
         if track.get("folder") and track.get("id") is not None:
             folders.setdefault(str(track["folder"]), []).append(track)
     starting = [folder for folder in folders.values()
                 if any(int(track.get("track_number") or 0) == 1 for track in folder)]
-    return starting if len(starting) >= 2 else []
+    discs = {frozenset(int(track.get("disc_number") or 0) for track in folder) for folder in starting}
+    if len(starting) < 2 or len(discs) > 1:
+        return []
+    songs = [{fold(track.get("title")) for track in folder} - {""} for folder in starting]
+    return [] if any(songs[one] & songs[other] for one in range(len(songs)) for other in range(one)) else starting
 
 
 def closest_edition(album: dict[str, object], editions: list[dict[str, object]],
@@ -721,7 +732,7 @@ def closest_edition(album: dict[str, object], editions: list[dict[str, object]],
     at least half of the files, and two."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
     title = fold(album.get("title"))
-    restarts = _restarting_folders(tracks)
+    merged = _merged_albums(tracks)
     best, best_rank = None, None
     for edition in editions:
         count = sum(len(medium.get("tracks") or []) for medium in edition.get("media") or [])
@@ -731,11 +742,11 @@ def closest_edition(album: dict[str, object], editions: list[dict[str, object]],
         paired = len(pairing)
         if paired < max(2, (len(tracks) + 1) // 2):
             continue
-        # Folders that each number from 1 are two albums merged (or two discs): an edition pairing only
-        # one of them is not the album's (matcher 12, two bands' albums of one title).
+        # Two albums merged in one (two bands' albums of one title): an edition pairing only one of them
+        # is not the album's (matcher 12).
         paired_ids = {row.get("local_track_id") for row in pairing}
         if any(2 * len([track for track in folder if track.get("id") in paired_ids]) < len(folder)
-               for folder in restarts):
+               for folder in merged):
             continue
         combined = bool(_COMBINED.search(str(edition.get("title") or ""))) and fold(edition.get("title")) != title
         rank = (paired, not combined, -abs(count - len(tracks)),

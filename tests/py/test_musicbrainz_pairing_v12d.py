@@ -304,3 +304,10 @@ def test_a_tag_cut_off_inside_a_year_in_brackets_is_that_version_not_a_part_numb
     # A title of another length keeps its part number, and a cut-off part stays that part.
     assert not same_track_title("Lanterns (2", "Lanterns (2004 version)")
     assert not same_track_title("Lanterns Over The Bay, Part I", "Lanterns Over The Bay, Part III")
+
+
+def test_a_degree_sign_after_n_is_the_ordinal_numero():
+    from music_app.services.musicbrainz_evidence import fold
+    assert fold("N° 6") == fold("Nº 6") == fold("No 6")
+    # A temperature keeps its degree sign out of the words.
+    assert fold("Minus 40° North") == "minus 40 north"

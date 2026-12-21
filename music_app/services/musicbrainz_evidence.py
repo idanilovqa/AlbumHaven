@@ -67,9 +67,14 @@ _LATIN = re.compile(r"[a-zA-Z]")
 _GREEK = re.compile(r"[\u0370-\u03ff]")
 
 
+_NUMERO_DEGREE = re.compile(r"\bn°")
+
+
 def fold(value: object) -> str:
     """Lower-case words of letters and digits: no accents, no punctuation, one script."""
     text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    # "N°" writes the ordinal "Nº" (numero) with a degree sign.
+    text = _NUMERO_DEGREE.sub("no", text)
     # Accents go first, so accented Greek and Cyrillic letters reach the table too.
     text = "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
     text = text.translate(_FOLD)

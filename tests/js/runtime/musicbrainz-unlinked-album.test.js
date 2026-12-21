@@ -66,6 +66,22 @@ test('an unlinked album shows Data Correction Needed, its suggested releases and
   assert.match(html, /<button[^>]*data-musicbrainz-info-album="lanterns"[^>]*>[\s\S]*?Pick a match in MusicBrainz Info/);
 });
 
+test('a suggested release links to MusicBrainz and, when known, to Discogs with the shared service badges', () => {
+  const discogs = 'https://www.discogs.com/release/4310431';
+  const item = unlinkedItem([
+    { ...unlinkedItem().musicbrainz_unlinked.suggestions[0], discogs_url: discogs },
+    { release_group_mbid: '00000000-0000-4000-8000-000000000432', title: 'Lanterns Live', year: 2006,
+      musicbrainz_url: 'https://musicbrainz.org/release-group/00000000-0000-4000-8000-000000000432' },
+  ]);
+  const html = loadContext(item).context.buildMusicBrainzAlbumProblemDetail(item);
+  const rows = html.split('musicbrainz-identity-line').slice(1);
+
+  assert.equal(rows.length, 2);
+  assert.match(rows[0], new RegExp(`<span class="ui-external-link-list"><a class="ui-external-link ui-external-link--musicbrainz ui-external-link--icon-only" href="https://musicbrainz\\.org/release-group/${GROUP}"[^>]*aria-label="Open Lanterns Over Water on MusicBrainz"[^>]*>[\\s\\S]*?</a><a class="ui-external-link ui-external-link--discogs ui-external-link--icon-only" href="https://www\\.discogs\\.com/release/4310431"[^>]*aria-label="Open Lanterns Over Water on Discogs"`));
+  assert.match(rows[1], /ui-external-link--musicbrainz/);
+  assert.doesNotMatch(rows[1], /ui-external-link--discogs/);
+});
+
 test('with no suggestion yet the album still offers MusicBrainz Info, and no empty table', () => {
   const item = unlinkedItem([]);
   const html = loadContext(item).context.buildMusicBrainzAlbumProblemDetail(item);

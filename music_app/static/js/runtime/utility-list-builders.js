@@ -4673,23 +4673,35 @@ function buildMusicBrainzCopiedLengthsHtml(copied) {
   });
 }
 
+// The releases suggested for an album without a confirmed match, each with its local evidence and the shared
+// service badges to its MusicBrainz and, when known, Discogs page.
+function buildMusicBrainzSuggestedReleasesHtml(suggestions, { id, ariaLabel, heading = 'Suggested match' }) {
+  return suggestions.length ? buildUtilityCompactTable({
+    id, ariaLabel, columns: 'minmax(0,1.4fr) minmax(0,1fr) 72px', actionTrackWidth: '72px',
+    columnsConfig: [{ key: 'release', label: heading }, { key: 'evidence', label: 'Local evidence' },
+      { key: 'action', label: 'Actions', action: true, header: 'screen-reader' }],
+    headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline',
+    rows: suggestions.map((suggestion, index) => {
+      const subject = suggestion.title || 'the release';
+      const links = [['musicbrainz', suggestion.musicbrainz_url], ['discogs', suggestion.discogs_url]]
+        .map(([service, href]) => href && ButtonComponent.renderExternalServiceLink({ service, variant: 'icon', subject, href }))
+        .filter(Boolean);
+      return { key: suggestion.release_group_mbid || `${id}-${index}`, cells: {
+        release: `<span class="musicbrainz-identity-line"><span>Suggested: </span><strong>${escapeHtml(suggestion.title || 'Unknown release')}</strong>${suggestion.year ? `<small>${escapeHtml(suggestion.year)}</small>` : ''}</span>`,
+        action: links.length ? `<span class="ui-external-link-list">${links.join('')}</span>` : '',
+        evidence: `<span class="musicbrainz-identity-evidence">${escapeHtml(musicBrainzSuggestionEvidence(suggestion))}</span>`,
+      } };
+    }),
+  }) : '';
+}
+
 // An album the user unlinked from MusicBrainz (Edit Tags' Continue & Unlink, a cleared MBID): no match is picked
 // for it automatically; the release groups suggested for it are the ones MusicBrainz Info lists and picks from.
 function buildMusicBrainzUnlinkedBodyHtml(unlinked) {
   const suggestions = Array.isArray(unlinked.suggestions) ? unlinked.suggestions : [];
-  const table = suggestions.length ? buildUtilityCompactTable({
+  const table = buildMusicBrainzSuggestedReleasesHtml(suggestions, {
     id: 'problematic-musicbrainz-unlinked-suggestions', ariaLabel: 'Suggested MusicBrainz matches',
-    columns: 'minmax(0,1.4fr) minmax(0,1fr) 44px', actionTrackWidth: '44px',
-    columnsConfig: [{ key: 'release', label: 'Suggested match' }, { key: 'evidence', label: 'Local evidence' },
-      { key: 'action', label: 'Actions', action: true, header: 'screen-reader' }],
-    headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline',
-    rows: suggestions.map((suggestion) => ({ key: suggestion.release_group_mbid, cells: {
-      release: `<span class="musicbrainz-identity-line"><span>Suggested: </span><strong>${escapeHtml(suggestion.title || 'Unknown release')}</strong>${suggestion.year ? `<small>${escapeHtml(suggestion.year)}</small>` : ''}</span>`,
-      action: buildMusicBrainzExternalLinkHtml(suggestion.musicbrainz_url, `Open ${suggestion.title || 'the release'} on MusicBrainz`,
-        { title: 'Open release group page' }),
-      evidence: `<span class="musicbrainz-identity-evidence">${escapeHtml(musicBrainzSuggestionEvidence(suggestion))}</span>`,
-    } })),
-  }) : '';
+  });
   const pick = canReviewMusicBrainzMatches() ? ButtonComponent.renderButton({
     label: 'Pick a match in MusicBrainz Info', variant: 'primary',
     attributes: { 'data-musicbrainz-info-album': unlinked.album_key },

@@ -387,8 +387,23 @@ def test_files_that_swap_names_are_both_renamed():
                                        ("/music/album/02.flac", "/music/album/01.flac")]
 
 
-def test_only_a_track_order_renames_files():
-    assert _renames(_ordered(["01.flac", "12.flac"], [(2, 2)], kind="disc_track_number")) == []
+def test_a_renumbered_extra_renames_its_file_from_the_number_it_leaves_but_a_disc_split_does_not():
+    # The album's own song after a gap (12, then 8) is renamed like a moved track: "12 - Extra" becomes "08 - Extra".
+    gap = {"tracks": [{"path": "/music/album/07 - Last.flac", "disc_number": 1, "track_number": 7},
+                      {"path": "/music/album/12 - Extra.flac", "disc_number": 1, "track_number": 12}],
+           "rows": [{"field": "track_number", "disc_number": 1, "track_number": 12, "current_value": "12",
+                     "proposed_value": "8", "kind": "disc_track_number"}]}
+    assert _renames(gap) == [("/music/album/12 - Extra.flac", "/music/album/08 - Extra.flac")]
+    # A file not named by the number it leaves keeps its name.
+    gap["tracks"][1]["path"] = "/music/album/Extra.flac"
+    assert _renames(gap) == []
+    # A track moving to another disc of the release ("14" is "1" of CD2) keeps its name: both discs share the folder.
+    split = {"tracks": [{"path": "/music/album/14 - Second.flac", "disc_number": 1, "track_number": 14}],
+             "rows": [{"field": "disc_number", "disc_number": 1, "track_number": 14, "current_value": "1",
+                       "proposed_value": "2", "kind": "disc_split"},
+                      {"field": "track_number", "disc_number": 1, "track_number": 14, "current_value": "14",
+                       "proposed_value": "1", "kind": "disc_track_number"}]}
+    assert _renames(split) == []
 
 
 @pytest.mark.parametrize("names,moves,existing", [
@@ -460,7 +475,7 @@ def test_a_written_track_order_renames_its_files_once_the_tags_are_saved(monkeyp
     _run(_writer(monkeypatch, Repository({"lumor": _ordered_album(tmp_path)})), actor_account_id=7, total_rows=3)
 
     assert sorted(path.name for path in tmp_path.iterdir()) == ["02 - Opening.flac", "03 - Middle.flac",
-                                                                "12 - Extra.flac"]
+                                                                "08 - Extra.flac"]
     [(payload, _scope)] = saves
     record = next(event for event in steps.events if event[0] == "record")
     assert record[1] == "rename" and payload["client_request_id"] == record[2], "the step waits on this save"

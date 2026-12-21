@@ -101,8 +101,9 @@ def file_renames(album: Mapping[str, object], picked: Iterable[Mapping[str, obje
     retitled track's "NN - Title" file takes the new title, made safe for the file system ("09 - .mp3" becomes
     "09 - Song.mp3"). Other names are left as they are. A name another file keeps (``exists`` says, beyond the
     album's renamed files), or two files taking one name, stops the album's write. Renames that swap names are
-    both made. A track renumbered at a place it shared with a release song (a row naming its track) is renamed only
-    from the number it leaves: a file already saying another number keeps its name. An untagged file's row leaves
+    both made. The album's own song renumbered (at a place it shared with a release song, or after a gap) is renamed only
+    from the number it leaves: a file already saying another number keeps its name. A track moving to another disc
+    of the release keeps its name. An untagged file's row leaves
     the number of its place."""
     from music_app.services.move_planner import safe_path_name
 
@@ -110,15 +111,23 @@ def file_renames(album: Mapping[str, object], picked: Iterable[Mapping[str, obje
     # Each change by its track's place, or by ("track", id) for a row naming its track.
     numbers: dict[tuple[object, int], tuple[int, int | None]] = {}
     titles: dict[tuple[object, int], str] = {}
+
+    def place_of(row):
+        named = row.get("local_track_id")
+        return ("track", int(named)) if named else (int(row["disc_number"] or 0), int(row["track_number"] or 0))
+
+    # A track moving to another disc of the release keeps its name: the discs share the folder.
+    split = {place_of(row) for row in album.get("rows") or () if row["field"] == "disc_number"}
     for row in album.get("rows") or ():
         if wanted is not None and row_identity(row) not in wanted:
             continue
-        named = row.get("local_track_id")
-        place = ("track", int(named)) if named else (int(row["disc_number"] or 0), int(row["track_number"] or 0))
-        if row["field"] == "track_number" and (row.get("kind") == "track_order"
-                                               or (named and row.get("kind") == "disc_track_number")):
+        named, place = row.get("local_track_id"), place_of(row)
+        if row["field"] == "track_number" and row.get("kind") == "track_order":
             numbers[place] = (int(row["proposed_value"]),
                               int(row["current_value"] or row["track_number"]) if named else None)
+        elif row["field"] == "track_number" and row.get("kind") == "disc_track_number" and place not in split:
+            # The album's own song renumbered (after a gap, or off a release song's number): from the number it leaves.
+            numbers[place] = (int(row["proposed_value"]), int(row["current_value"] or row["track_number"]))
         elif row["field"] == "title" and int(row["track_number"] or 0) > 0 and str(row["proposed_value"] or "").strip():
             titles[place] = str(row["proposed_value"])
     renames: list[tuple[str, str]] = []

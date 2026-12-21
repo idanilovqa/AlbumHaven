@@ -11976,8 +11976,8 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
     ends (as the last main disc number), the release type and the track artists shown for
     tags that lost them; for an album MusicBrainz has no release for, its Discogs release's type
     (``discogs_album_details``). Display only; tags never change here."""
-    from music_app.services.discogs_album_details import discogs_album_details
     from music_app.services.artist_credits import alternative_names
+    from music_app.services.discogs_album_details import discogs_album_details
     from music_app.services.musicbrainz_correction_display import credit_links, credited_artist_name
     from music_app.services.musicbrainz_release_identity import release_type_label
     from music_app.services.musicbrainz_tag_warnings import editor_values

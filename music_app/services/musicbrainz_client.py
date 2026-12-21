@@ -304,6 +304,18 @@ def _group_release(release: JsonDict) -> JsonDict:
                 for index, track in enumerate(_audio_tracks(medium), start=1)]} for medium in media]}
 
 
+def _tracklist_track(position: int, track: JsonDict) -> JsonDict:
+    """One audio track of a release tracklist. Its recording's credit is kept only where it names others than the
+    track's: a track credited to the release's artist may be another artist's recording."""
+    credit = _artist_credit(track.get("artist-credit"))
+    recording = track.get("recording") if isinstance(track.get("recording"), dict) else {}
+    recording_credit = _artist_credit(recording.get("artist-credit"))
+    return {"position": position, "title": _text(track.get("title")), "length": _integer(track.get("length")) or None,
+            "artist_credit": credit,
+            **({"recording_artist_credit": recording_credit}
+               if recording_credit and recording_credit != credit else {})}
+
+
 def _artist_credit(value: object) -> list[JsonDict]:
     """An artist credit as MusicBrainz orders it: each credited name, its artist and the
     join phrase after it ("Ada North" " & " "Ben South"), its spaces kept."""
@@ -924,13 +936,7 @@ class MusicBrainzClient:
             if not isinstance(medium, dict):
                 continue
             # Positions count audio tracks only, as a local rip numbers them.
-            # The recording's own credit too: a track credited to the release's artist may be another's recording.
-            tracks = [{"position": index, "title": _text(track.get("title")),
-                       "length": _integer(track.get("length")) or None,
-                       "artist_credit": _artist_credit(track.get("artist-credit")),
-                       "recording_artist_credit": _artist_credit(
-                           (track.get("recording") if isinstance(track.get("recording"), dict) else {}).get("artist-credit"))}
-                      for index, track in enumerate(_audio_tracks(medium), start=1)]
+            tracks = [_tracklist_track(index, track) for index, track in enumerate(_audio_tracks(medium), start=1)]
             media.append({
                 "position": _integer(medium.get("position")), "title": _text(medium.get("title")) or None,
                 "format": _text(medium.get("format")) or None, "track_count": len(tracks), "tracks": tracks,

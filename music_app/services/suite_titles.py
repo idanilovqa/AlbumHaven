@@ -278,8 +278,8 @@ def suite_name_in(title: object, name: object) -> bool:
 
 # A suite head in front of a song: an index ("One", "II", "Part 1"), then any name the album's titles share
 # ("One: Hedgehog Caught - Song", "II - Feast - i - Song"). A bare Arabic number in front is a track number.
-_HEAD_INDEX = re.compile(rf"^(?:(?:part|pt\.?)\s*(?:\d{{1,2}}|[ivx]{{1,6}}|{_WORD})|{_WORD}|[IVX]{{1,6}})(?=\s*{_SEPARATOR}\s)",
-                         re.IGNORECASE)
+_HEAD_INDEX = re.compile(
+    rf"^(?:(?:part|pt\.?)\s*(?:\d{{1,2}}|[ivx]{{1,6}}|{_WORD})|{_WORD}|[IVX]{{1,6}})(?=\s*{_SEPARATOR}\s)", re.IGNORECASE)
 _HEAD_BREAK = re.compile(rf"\s*[:.]\s+|\s+[{_DASHES}]\s+")
 
 
@@ -300,16 +300,17 @@ def suite_heads(titles: Iterable[object]) -> list[tuple[str, str] | None]:
     held = [index for index in indexes if index is not None]
     if len(held) < 2 or held[0] != 1 or any(later < earlier for earlier, later in zip(held, held[1:])):
         return [None] * len(texts)
+    folded = [fold(text) for text in texts]
     heads: list[tuple[str, str] | None] = []
-    for text, index in zip(texts, indexes):
+    for position, (text, index) in enumerate(zip(texts, indexes)):
         if index is None:
             heads.append(None)
             continue
         breaks = list(_HEAD_BREAK.finditer(text))
         cut = breaks[0]
         for candidate in breaks[1:]:
-            prefix = fold(text[:candidate.start()])
-            if any(other is not text and fold(other).startswith(prefix + " ") for other in texts):
+            prefix = fold(text[:candidate.start()]) + " "
+            if any(other.startswith(prefix) for at, other in enumerate(folded) if at != position):
                 cut = candidate
         heads.append((text[:cut.end()], text[cut.end():]))
     return heads

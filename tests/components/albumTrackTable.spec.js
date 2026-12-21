@@ -463,7 +463,7 @@ test('on a phone a Latin form takes its own line in parentheses and the credit a
     .toEqual(['"("', '")"']);
   await expect(credit).toHaveText('Aster Lane, feat. Mira Vale');
   await expect(credit).toHaveCSS('color', 'rgb(243, 246, 250)');
-  await expect(credit).toHaveCSS('font-weight', '650');
+  await expect(credit).toHaveCSS('font-weight', '600');
   const feat = credit.locator('.album-track-table__credit-feat');
   await expect(feat).toHaveText('feat.');
   await expect(feat).toHaveCSS('color', 'rgb(154, 169, 188)');

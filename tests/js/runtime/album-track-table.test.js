@@ -1396,3 +1396,16 @@ test('a title in another script shows its translation as a dimmed line of its ow
   assert.match(JSON.stringify(row({ titleTranslation: 'Song of the Forest' })), /album-track-table__row--translated/);
   assert.doesNotMatch(JSON.stringify(row({})), /album-track-table__translation|row--translated/);
 });
+
+test('a credit line names its artists in the text colour at 600 and dims only "feat.", at every width', () => {
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'), 'utf8');
+  // Top-level rules only: the emphasis is not a narrow-screen exception.
+  const topLevel = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@media[^{]*\{(?:[^{}]*\{[^}]*\})*[^{}]*\}/g, '');
+  const rule = (selector) => [...topLevel.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+    .filter(([, selectors]) => selectors.split(',').some((item) => item.trim() === selector)).map(([, , body]) => body).join(';');
+  assert.match(rule('.album-track-table__secondary'), /color:\s*var\(--appearance-ink, var\(--text\)\)/);
+  assert.match(rule('.album-track-table__secondary'), /font-weight:\s*600/);
+  assert.match(rule('.album-track-table__credit-feat'), /color:\s*var\(--appearance-muted, var\(--muted\)\)/);
+  assert.match(rule('.album-track-table__credit-feat'), /font-weight:\s*400/);
+  assert.doesNotMatch(css, /album-track-table__secondary\s*\{[^}]*font-weight:\s*650/);
+});

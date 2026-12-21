@@ -242,7 +242,9 @@
 :root[data-excluded-latin-languages~="heb"] .album-track-table__transliteration[data-latin-language="heb"],
 :root[data-excluded-latin-languages~="tha"] .album-track-table__transliteration[data-latin-language="tha"],
 :root[data-excluded-latin-languages~="other"] .album-track-table__transliteration[data-latin-language="other"] { display: none; }
-.album-track-table__secondary { display: block; color: var(--appearance-muted, var(--muted)); font-size: 0.7rem; line-height: 1.15; }
+/* The credit names its artists in the text colour, so they never blend into the dimmed lines; only "feat." dims. */
+.album-track-table__secondary { display: block; color: var(--appearance-ink, var(--text)); font-size: 0.7rem; font-weight: 600; line-height: 1.15; }
+.album-track-table__credit-feat { color: var(--appearance-muted, var(--muted)); font-weight: 400; }
 /* A title sharing its text line with a badge ("Local only") or an edition's icon: they sit centred on the title's
    line and stay in view, the title ellipsizing before them. The line's own height is the font's (normal), so the
    title text's box is its glyphs' box and centring the two centres the glyphs. */
@@ -289,9 +291,7 @@
   .album-track-table__transliteration::after { content: ")"; }
   .album-track-table:not([data-density='default']) .album-track-table__row--latin [data-cdt-column="title"] { max-block-size: none; }
   .album-track-table__row--latin .album-track-table__title { padding-block: 3px; }
-  .album-track-table__secondary { color: var(--appearance-ink, var(--text)); font-weight: 650; }
   .album-track-table__row--latin .album-track-table__secondary { margin-top: 2px; }
-  .album-track-table__credit-feat { color: var(--appearance-muted, var(--muted)); font-weight: 500; }
 }
 /* Two-line rows keep within the approved 50px at the app's 16px root (a row read 51.8px with the default 7px). */
 .album-track-table[data-density='default'] .album-track-table__row--secondary { padding-top: 6px; padding-bottom: 6px; }

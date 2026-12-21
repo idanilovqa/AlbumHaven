@@ -1165,9 +1165,9 @@ def _recording_sample_release(album: dict[str, object], mirror: _Mirror, fetched
 
 
 def credit_initials_name(local_name: object, credit: list[dict[str, object]]) -> bool:
-    """A local name of three or more capitals that are the credit's initials ("JBK" for "Jansen Barbieri
-    Karn", or for three credited names): the credit is the artist's own (matcher 12). A name repeated
-    ("JBK/JBK") is that name."""
+    """A local name of three or more capitals that are the credit's initials ("OBK" for "Orin Barrow
+    Kale", or for three credited names): the credit is the artist's own (matcher 12). A name repeated
+    ("OBK/OBK") is that name."""
     parts = {re.sub(r"[.\s]", "", part) for part in re.split(r"[/;]", str(local_name or ""))} - {""}
     local = parts.pop() if len(parts) == 1 else ""
     words = " ".join(str(part.get("name") or "") for part in credit or []).split()

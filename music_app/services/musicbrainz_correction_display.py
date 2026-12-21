@@ -115,6 +115,8 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
     untagged = untagged_disc(track.get("disc_number") for track in listed)
     tracks = {(local_disc_number(track.get("disc_number"), untagged), _number(track.get("track_number"))): track
               for track in listed}
+    # A row naming its track (two songs at one place) shows on that track alone.
+    named = {str(track["key"]): track for track in listed if track.get("key")}
     for correction in shown:
         field, proposed = correction["field"], correction["proposed_value"]
         if field in album_fields:
@@ -122,7 +124,8 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
             if str(album.get(tag_field) or "") != proposed:
                 album[display_field] = proposed
             continue
-        track = tracks.get((_number(correction["disc_number"]), _number(correction["track_number"])))
+        track = (named.get(str(correction["track_key"])) if correction.get("track_key")
+                 else tracks.get((_number(correction["disc_number"]), _number(correction["track_number"]))))
         if track is None:
             continue
         if field == "file":  # A broken file proposed for deletion: listed apart until it is removed.
@@ -220,6 +223,7 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
 
 _LISTEN_SQL = """
     select tracks.corrected_title as title, tracks.corrected_artist as artist, albums.corrected_title as album,
+           tracks.corrected_track_number as track_number,
            albums.corrected_album_artist as album_artist, releases.artist_credit
     from library.local_tracks tracks
     join library.local_albums albums on albums.id = tracks.album_id and albums.library_id = %(library_id)s
@@ -236,7 +240,7 @@ _LISTEN_SQL = """
 def with_corrected_listen_names(config: Mapping[str, object], payload: dict, *, library_id: object,
                                 connect=None) -> dict:
     """A listen write's payload with its track named as the player shows it: the shown (applied or
-    waiting) corrections of the track and its album, written to files or not, and the album's
+    waiting) corrections of the track (title, artist, track number) and its album, written to files or not, and the album's
     credited name; the track artist follows the shown album artist where it is the album artist's
     tag. A field nothing corrects, and an undone change, keep the tags the payload sent. The track
     is the resolved ``path`` or CUE ``canonical_match``, read by key in ``library_id`` with one
@@ -260,6 +264,8 @@ def with_corrected_listen_names(config: Mapping[str, object], payload: dict, *, 
     album_artist = row.get("album_artist") or credited_artist_name(row.get("artist_credit"))
     tag_album_artist = str(payload.get("album_artist") or payload.get("albumArtist") or "").strip()
     names = {key: row[key] for key in ("title", "album") if row.get(key)}
+    if row.get("track_number"):
+        names["track_number"] = str(row["track_number"])
     if album_artist:
         names["album_artist"] = album_artist
     if row.get("artist"):

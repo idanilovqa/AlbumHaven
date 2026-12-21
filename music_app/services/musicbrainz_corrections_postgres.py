@@ -817,9 +817,11 @@ _CHOSEN_SECTION_SQL = _active_library_cte() + f"""
 """
 
 # Write the shown values (applied or waiting for approval) beside the tag-derived ones
-# (local_albums.corrected_title and corrected_album_artist, local_tracks.corrected_title and
-# corrected_artist) for the given albums; null where nothing is shown. Returns the albums whose
-# values changed.
+# (local_albums.corrected_title and corrected_album_artist, local_tracks.corrected_title, corrected_artist and
+# corrected_track_number) for the given albums; null where nothing is shown. A row naming its track
+# (local_track_id) shows on that track alone, one naming none on every track at its place. An artist rename shows
+# on each track whose artist is still the old name, in any case, as approving it writes them. Returns the albums
+# whose values changed.
 _SYNC_SQL = _active_library_cte() + f"""
     , scope as (
       select albums.id, albums.library_id, albums.album_key
@@ -828,7 +830,7 @@ _SYNC_SQL = _active_library_cte() + f"""
       where albums.album_key = any(%(album_keys)s::text[])
     ), applied as materialized (
       select correction.album_key, correction.field, correction.disc_number, correction.track_number,
-             correction.proposed_value
+             correction.current_value, correction.proposed_value, correction.kind, correction.local_track_id
       from library.local_album_musicbrainz_correction_rows correction
       join scope on scope.library_id = correction.library_id and scope.album_key = correction.album_key
       where ({_STATE_SQL}) in {_SHOWN_STATES}
@@ -861,23 +863,34 @@ _SYNC_SQL = _active_library_cte() + f"""
     ), track_values as (
       select tracks.id, scope.album_key,
              max(applied.proposed_value) filter (where applied.field = 'title') as title,
-             max(applied.proposed_value) filter (where applied.field = 'artist') as artist
+             coalesce(max(applied.proposed_value) filter (where applied.field = 'artist'),
+                      max(renamed.proposed_value)) as artist,
+             max(applied.proposed_value::integer)
+               filter (where applied.field = 'track_number' and applied.proposed_value ~ '^0*[1-9][0-9]{{0,3}}$')
+               as track_number
       from scope
       join library.local_tracks tracks on tracks.album_id = scope.id
       join disc_tags on disc_tags.album_id = scope.id
       left join applied
-        on applied.album_key = scope.album_key and applied.field in ('title', 'artist')
+        on applied.album_key = scope.album_key and applied.field in ('title', 'artist', 'track_number')
        and applied.disc_number = case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
                                       when disc_tags.tagged then 0 else 1 end
        and applied.track_number = tracks.track_number
+       and (applied.local_track_id is null or applied.local_track_id = tracks.id)
+      left join library.local_artists track_artist on track_artist.id = tracks.artist_id
+      left join applied renamed
+        on renamed.album_key = scope.album_key and renamed.kind = 'artist_rename'
+       and lower(track_artist.name) = lower(renamed.current_value)
       group by tracks.id, scope.album_key
     ), tracks_changed as (
       update library.local_tracks tracks
-      set corrected_title = track_values.title, corrected_artist = track_values.artist
+      set corrected_title = track_values.title, corrected_artist = track_values.artist,
+          corrected_track_number = track_values.track_number
       from track_values
       where tracks.id = track_values.id
         and (tracks.corrected_title is distinct from track_values.title
-             or tracks.corrected_artist is distinct from track_values.artist)
+             or tracks.corrected_artist is distinct from track_values.artist
+             or tracks.corrected_track_number is distinct from track_values.track_number)
       returning track_values.album_key
     )
     select album_key from albums_changed union select album_key from tracks_changed;
@@ -947,7 +960,9 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
 
 # The shown rows of one album by its row id, for album details.
 _DISPLAY_ROWS_SQL = f"""
-    select correction.field, correction.disc_number, correction.track_number, correction.proposed_value
+    select correction.field, correction.disc_number, correction.track_number, correction.proposed_value,
+           (select named.track_key from library.local_tracks named where named.id = correction.local_track_id)
+             as track_key
     from library.local_albums album
     join library.local_album_musicbrainz_correction_rows correction
       on correction.library_id = album.library_id and correction.album_key = album.album_key
@@ -961,7 +976,9 @@ def shown_rows_column_sql(album: str = "album") -> str:
     return f"""(
       select jsonb_agg(jsonb_build_object('field', correction.field, 'disc_number', correction.disc_number,
                                           'track_number', correction.track_number,
-                                          'proposed_value', correction.proposed_value))
+                                          'proposed_value', correction.proposed_value,
+                                          'track_key', (select named.track_key from library.local_tracks named
+                                                        where named.id = correction.local_track_id)))
       from library.local_album_musicbrainz_correction_rows correction
       where correction.library_id = {album}.library_id and correction.album_key = {album}.album_key
         and ({_STATE_SQL}) in {_SHOWN_STATES})"""

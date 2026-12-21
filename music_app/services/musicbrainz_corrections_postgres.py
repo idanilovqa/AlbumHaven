@@ -122,7 +122,11 @@ _DISCOGS_RELEASE = f"""left join lateral (
                           and musicbrainz.state in ('release', 'release_group')
                           and not '{MALFORMED_TRACKLIST_SIGNAL}' = any(musicbrainz.signals))
     ) discogs on true"""
-_COMPARED = "(decision.album_key is not null or discogs.id is not null)"
+# The artist's confirmed rename (0443), by the album's artist: it compares the artist's undecided albums too.
+_ARTIST_RENAME = """left join library.local_artist_musicbrainz_renames artist_rename
+      on artist_rename.library_id = albums.library_id and artist_rename.local_artist_id = albums.artist_id"""
+_COMPARED = ("(decision.album_key is not null or discogs.id is not null"
+             " or artist_rename.local_artist_id is not null)")
 
 
 # A bonus disc of another local album (album_bonus_discs, 0440): a later disc of an edition, decided so by the
@@ -200,12 +204,15 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
               {_COMPARED_PROPOSALS}),
              -- Both null unless the album is a bonus disc or has one, so other signatures hold.
              {_BONUS_DISCS_SQL}::text,
-             case when {_BONUS_DISC_WAITING_SQL} then 'bonus-disc-waiting' end)) as signature,
+             case when {_BONUS_DISC_WAITING_SQL} then 'bonus-disc-waiting' end,
+             -- Null without a rename, so other signatures hold.
+             'rename:' || artist_rename.local_name, artist_rename.credit_name)) as signature,
            stored.signature as stored_signature
     from library.local_albums albums
     join active_library on active_library.library_id = albums.library_id
     {_MUSICBRAINZ_DECISION}
     {_DISCOGS_RELEASE}
+    {_ARTIST_RENAME}
     left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
     left join library.local_artists artists on artists.id = albums.artist_id
     left join library.local_album_musicbrainz_corrections stored
@@ -244,10 +251,12 @@ _COMPARE_SQL = f"""
                        'track_number', proposal.track_number, 'current_value', proposal.current_value,
                        'proposed_value', proposal.proposed_value, 'kind', proposal.kind, 'extra', proposal.extra))
               {_COMPARED_PROPOSALS}), '[]'::json) as proposals,
-           {_BONUS_DISCS_SQL} as bonus_discs, coalesce({_BONUS_DISC_WAITING_SQL}, false) as bonus_disc_waiting
+           {_BONUS_DISCS_SQL} as bonus_discs, coalesce({_BONUS_DISC_WAITING_SQL}, false) as bonus_disc_waiting,
+           artist_rename.local_name as rename_from, artist_rename.credit_name as rename_to
     from library.local_albums albums
     {_MUSICBRAINZ_DECISION}
     {_DISCOGS_RELEASE}
+    {_ARTIST_RENAME}
     left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
     left join library.local_artists artists on artists.id = albums.artist_id
     where albums.id = any(%(album_ids)s::bigint[]) and {_COMPARED};
@@ -285,6 +294,7 @@ _PRUNE_SQL = _active_library_cte() + f"""
         and not exists (select 1 from library.local_albums albums
                         {_MUSICBRAINZ_DECISION}
                         {_DISCOGS_RELEASE}
+                        {_ARTIST_RENAME}
                         where albums.library_id = stored.library_id and albums.album_key = stored.album_key
                           and {_COMPARED})
       returning stored.library_id, stored.album_key
@@ -581,7 +591,8 @@ _ALBUM_WRITE_FILES_SQL = _active_library_cte() + f"""
                 when bool_or(coalesce(tracks.disc_number, 0) > 0) over () then 0
                 else 1 end as disc_number,
            (select files.private_path from library.local_track_files files
-            where files.track_id = tracks.id and files.scan_cache_stale is false order by files.id limit 1) as path
+            where files.track_id = tracks.id and files.scan_cache_stale is false order by files.id limit 1) as path,
+           (select artists.name from library.local_artists artists where artists.id = tracks.artist_id) as artist
     from library.local_albums local
     join active_library on active_library.library_id = local.library_id
     join library.local_tracks tracks on tracks.album_id = local.id
@@ -892,11 +903,14 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
     """Compare one album as the compare query returns it, with its Tag exceptions and approved
     changes: a release group match by its year alone, a Discogs release as a MusicBrainz one. Either
     release's credits are read collapsed. ``remote_update_reasons`` name what the source should fix: a credit
-    repeating an artist, and (MusicBrainz only) a suite's parts numbered bare."""
-    if row.get("state") == "release_group" and row.get("discogs_release_id") is None:
+    repeating an artist, and (MusicBrainz only) a suite's parts numbered bare. An album of a renamed artist with
+    no release is compared for that rename alone."""
+    rename = {"from": row["rename_from"], "to": row["rename_to"]} if row.get("rename_to") else None
+    if row.get("discogs_release_id") is None and row.get("state") in (None, "release_group"):
         return {**compare_album({"proposals": [proposal for proposal in _json(row.get("proposals")) or []
                                                if proposal.get("field") == "year"], "exceptions": exceptions,
-                                 "approved": approved}), "remote_update_reasons": []}
+                                 "approved": approved, "artist_name": row.get("artist_name"),
+                                 "artist_rename": rename}), "remote_update_reasons": []}
     if row.get("discogs_release_id") is not None:
         remote = discogs_remote({"title": row.get("discogs_title"), "tracks": _json(row.get("discogs_tracks")),
                                  "artists": _json(row.get("discogs_artists"))})
@@ -912,7 +926,8 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
     compared = compare_album({
         **remote, **release, **local, "title": row.get("title"), "artist_name": row.get("artist_name"),
         "release_credit": credited_album_artist(release["release_credit_parts"]) or None,
-        "tracks": _json(row.get("tracks")) or [], "exceptions": exceptions, "approved": approved})
+        "tracks": _json(row.get("tracks")) or [], "exceptions": exceptions, "approved": approved,
+        "artist_rename": rename})
     reasons = ["credit_repeats_artist"] if release["credit_repeats_artist"] else []
     if row.get("discogs_release_id") is None and numbers_parts_bare(remote["media"]):
         reasons.append("part_number_style")

@@ -28,7 +28,11 @@ KINDS = (
     "track_title", "album_title", "track_artist_renamed", "track_artist_joined", "album_artist_renamed",
     "album_artist_joined", "leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc",
     "original_year", "track_order", "part_number", "disc_track_number", "suite_part",
+    "artist_rename",
 )
+# An artist the release matcher confirmed under another name (0443): one row per album of the artist, decided or
+# not, renaming its album artist and the track artists under the old name. Always waits for approval.
+ARTIST_RENAME_KIND = "artist_rename"
 # A broken file's row proposes deleting its track; the stored value names that change.
 BROKEN_FILE_VALUE = "delete"
 # Another local album that is a later disc of this album's edition: one item adds it (album_bonus_discs),
@@ -613,6 +617,10 @@ def _proposal_kind(proposal: Mapping[str, object]) -> str | None:
     return sent
 
 
+def _same_name(name: object, other: object) -> bool:
+    return comparable(name).casefold() == comparable(other).casefold()
+
+
 def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     """Every difference between an album's tags and its certain release, classified.
 
@@ -624,7 +632,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     origin, as musicbrainz_tag_exceptions.excepted_fields reads it: a confirmed edit is left out,
     and a removed correction stays a suggestion that never applies automatically. A value that is
     not proposable is left out, unless the library owner kept or ``approved`` that exact change. ``proposals``
-    holds the matcher's own changes (0281), which replace the compared change at their place.
+    holds the matcher's own changes (0281), which replace the compared change at their place. ``artist_rename``
+    ({from, to}) is the artist's confirmed rename (0443), for an album still under its old name.
     Returns {"rows": [...], "review_whole": bool}."""
     rows: list[dict[str, object]] = []
     exceptions = album.get("exceptions") or {}
@@ -792,6 +801,14 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             rows.append({"field": "file", "disc_number": change[1], "track_number": change[2],
                          "current_value": change[3], "proposed_value": BROKEN_FILE_VALUE, "kind": "broken_file",
                          "source": source, "extra": False, "mode": "review"})
+    rename = album.get("artist_rename")
+    if rename and _same_name(album.get("artist_name"), rename["from"]):
+        # In place of the album's own artist rows.
+        rows = [row for row in rows if row["field"] != "album_artist"
+                and not (row["field"] == "artist" and _same_name(row["current_value"], rename["from"]))]
+        rows.append({"field": "album_artist", "disc_number": 0, "track_number": 0,
+                     "current_value": str(album.get("artist_name") or ""), "proposed_value": str(rename["to"]),
+                     "kind": ARTIST_RENAME_KIND, "kept": False, "source": source, "extra": False, "mode": "review"})
     for bonus in album.get("bonus_discs") or ():
         rows.append({"field": "bonus_disc", "disc_number": 0, "track_number": 0,
                      "current_value": str(bonus["album_key"]),

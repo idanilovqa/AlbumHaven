@@ -717,3 +717,12 @@ def test_an_untagged_files_track_order_tags_and_renames_the_file_its_row_names()
     assert sorted(_renames(_untagged_reordered())) == [
         ("/fixture/a/(01) - Moon Road.mp3", "/fixture/a/(02) - Moon Road.mp3"),
         ("/fixture/a/(02) - Harbor Lights.mp3", "/fixture/a/(01) - Harbor Lights.mp3")]
+
+
+def test_an_artist_rename_writes_the_album_artist_and_each_track_artist_under_the_old_name():
+    tracks = [{**_track("/fixture/a/01 Song.mp3", 1, 1), "artist": "LMN"},
+              {**_track("/fixture/a/02 Duet.mp3", 1, 2), "artist": "Guest Singer"}]
+    rows = [{**_row("album_artist", "Lund Moor Nash", current="LMN"), "kind": "artist_rename"}]
+    updates, count = album_updates({"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks})
+    assert (updates, count) == ({"/fixture/a/01 Song.mp3": {"album_artist": "Lund Moor Nash", "artist": "Lund Moor Nash"},
+                                 "/fixture/a/02 Duet.mp3": {"album_artist": "Lund Moor Nash"}}, 1)

@@ -15,7 +15,7 @@ from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionServ
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from music_app.services.musicbrainz_lookup_queue_postgres import MusicBrainzLookupQueuePostgresRepository
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, RELEASE, _seed
+from tests.py.test_musicbrainz_release_identity_postgres import AMBER, GROUP, NOW, RELEASE, _seed
 
 BOX = "00000000-0000-4000-8000-0000000000c2"
 
@@ -1347,6 +1347,38 @@ def test_files_the_stored_pairing_merges_into_one_release_track_are_named_as_its
     assert {row for row in _rows(repository, "rel-cedar") if row[0] == "title"} == {
         ("title", "Opening", "The Crown I: Opening", "suite_part", "auto", "applied"),
         ("title", "Finale", "The Crown II: Finale", "suite_part", "auto", "applied")}
+
+
+def test_a_confirmed_artist_rename_waits_on_every_album_of_the_artist_decided_or_not(monkeypatch):
+    setup_url, repository, ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        album = connection.execute(
+            "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+            " select library_id, %s, 'rel-ember', 'Ember', '{}'::jsonb from library.local_artists where id = %s"
+            " returning id", (ids["amber"], ids["amber"])).fetchone()["id"]
+        connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, metadata) select library_id, %s, %s, 'rel-ember-1', 'Glow', 1, 1, '{}'::jsonb"
+            " from library.local_albums where id = %s", (album, ids["amber"], album))
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_artist_musicbrainz_renames (library_id, local_artist_id, local_name,"
+            " credit_name, artist_mbid, confirmed_by_album_key, matcher_version, observed_at)"
+            " select library_id, id, name, 'Amberline Collective', %s, 'rel-cedar', 5, %s"
+            " from library.local_artists where id = %s", (AMBER, NOW, ids["amber"]))
+    repository.refresh(observed_at=NOW)
+
+    renamed = ("album_artist", "Amberline", "Amberline Collective", "artist_rename", "review", "pending")
+    for key in ("rel-cedar", "rel-harbor", "rel-ember"):
+        assert [row for row in _rows(repository, key) if row[0] in ("album_artist", "artist")] == [renamed], key
+    assert [row for row in _rows(repository, "rel-else") if row[3] == "artist_rename"] == []
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_artist_musicbrainz_renames")
+    repository.refresh(observed_at=NOW)
+    for key in ("rel-cedar", "rel-harbor", "rel-ember"):
+        assert [row for row in _rows(repository, key) if row[3] == "artist_rename"] == [], key
 
 
 def test_a_title_and_its_credit_row_are_decided_each_on_its_own(monkeypatch):

@@ -117,6 +117,8 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   part_number: 'Part number named',
   disc_track_number: 'Track number on its disc',
   suite_part: 'Part of a suite',
+  // One row per album of an artist the matcher confirmed under another name.
+  artist_rename: 'Artist renamed',
   // A file with no audio: its track is deleted once approved and written, never automatically.
   broken_file: 'Broken files',
   whole_album: 'Whole albums to review',
@@ -399,8 +401,9 @@ function editsQueueTableRow(row) {
   const edit = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
     : row.kind === 'broken_file' ? buildBrokenFileChangeHtml(row)
       : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
-  // The user's own Edit Tags save says so after its change; the matcher's rows do not.
-  const change = row.save_id ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: 'Manual edit', size: 'small' })}</span>`
+  // The user's own Edit Tags save says so after its change, and an artist rename that it renames the artist.
+  const mark = row.save_id ? 'Manual edit' : row.kind === 'artist_rename' ? 'Artist rename' : '';
+  const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`
     : edit;
   const selected = editsQueue.selected.has(row.id);
   const track = row.tracksLabel || (row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ') : '');

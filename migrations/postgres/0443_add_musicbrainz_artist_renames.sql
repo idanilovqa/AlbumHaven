@@ -1,3 +1,4 @@
+-- depends on: 0440_add_musicbrainz_bonus_disc_items.sql
 -- MusicBrainz Delivery 2. No stored row is changed here.
 --
 -- An artist rename the release matcher confirmed: an album decided on a release whose credit is another form of
@@ -8,6 +9,9 @@
 --
 -- Each change of a rename marks every album of its local artist for the corrections refresh, through the albums'
 -- artist index: one artist's albums per row.
+--
+-- The Edits Queue row of a rename: field 'album_artist', kind 'artist_rename', one per album still under the old
+-- name, always waiting for approval. Approving it also renames the track artists under the old name.
 
 create table if not exists library.local_artist_musicbrainz_renames (
   library_id bigint not null references library.libraries(id) on delete cascade,
@@ -48,3 +52,12 @@ create trigger musicbrainz_artist_rename_update
   after update on library.local_artist_musicbrainz_renames
   for each row when (old is distinct from new)
   execute function library.mark_musicbrainz_artist_rename();
+
+alter table library.local_album_musicbrainz_correction_rows
+  drop constraint if exists local_album_musicbrainz_correction_rows_kind_check,
+  add constraint local_album_musicbrainz_correction_rows_kind_check check (kind in (
+    'case', 'spacing', 'case_spacing', 'punctuation', 'accents', 'small_edit', 'edition_suffix',
+    'track_title', 'album_title', 'track_artist_renamed', 'track_artist_joined', 'album_artist_renamed',
+    'album_artist_joined', 'leading_the', 'placeholder', 'sequence_title', 'disc_split', 'bonus_disc',
+    'original_year', 'track_order', 'part_number', 'disc_track_number', 'broken_file', 'bonus_disc_of_album',
+    'suite_part', 'artist_rename'));

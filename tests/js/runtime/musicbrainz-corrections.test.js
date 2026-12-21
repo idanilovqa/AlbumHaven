@@ -481,6 +481,27 @@ test('a broken file that stayed shows why on its waiting row, as a warning', asy
   assert.match(row, /class="small-alert small-alert--warning[^"]*"[^>]*aria-label="08 - Prelude Fragment\.flac plays now/);
 });
 
+test('an artist rename is one row per album under its artist, marked as an artist change', async () => {
+  const rename = { field: 'album_artist', disc_number: 0, track_number: 0, current_value: 'LMN', proposed_value: 'Lund Moor Nash',
+    kind: 'artist_rename', mode: 'review', state: 'pending' };
+  const albums = [{ ...ALBUM, album_key: 'ember', album_title: 'Ember', artist_name: 'LMN', rows: [rename] },
+    { ...ALBUM, album_key: 'tide', album_title: 'Tide', artist_name: 'LMN', rows: [rename] }];
+  const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+    ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'artist_rename', albums: 2, rows: 2 }],
+    pages: { ...FIRST_PAGES.review, artist_rename: { albums, next_after: null } } } } });
+  await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML;
+
+  for (const album of ['Ember', 'Tide']) {
+    const row = shownRow(html, album);
+    assert.match(row, /data-cdt-column="artist"[^>]*>LMN</, `${album}: under its artist`);
+    assert.match(text(row), /LMN → Lund Moor Nash/, `${album}: the change`);
+    assert.match(row, /data-cdt-column="change"[^>]*>.*ui-status-badge--small">Artist rename</s, `${album}: an artist change`);
+    assert.match(row, /data-edits-queue-row-action="approve"/, `${album}: waits for approval`);
+  }
+  assert.doesNotMatch(shownRow(html, 'Sail Out'), /Artist rename/, 'other rows are not marked');
+});
+
 test('an Edit Tags save with no answer is listed in its fields\' kinds like any applied change, Applied with Undo, never with its file paths', async () => {
   const { context, detail } = queueContext();
   withUnsavedSaves(context, [{ ...UNSAVED, updates: { ...UNSAVED.updates,

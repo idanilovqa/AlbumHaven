@@ -369,7 +369,7 @@ test('D2 row 37: a long press offers "Go to artist" once per credited artist and
   await expect(app.albumContextMenuItems).toHaveText(['Go to artist: Mira Vale']);
 });
 
-test('D2 row 20: a phone tracklist keeps the Latin form on the title\'s line and puts the credit below, in ink with a dim "feat."', async ({ page }) => {
+test('D2 row 20: a phone tracklist keeps the Latin form on the title\'s line and puts the dimmed credit below', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   await login(app);
   await app.browseArtist('Northlight & Mira Vale');
@@ -381,8 +381,8 @@ test('D2 row 20: a phone tracklist keeps the Latin form on the title\'s line and
   await expect(latin).toBeVisible();
   await expect(latin).toContainText('Yoake no Uta');
   await expect(credit).toHaveText('Aster Lane / feat. Mira Vale');
-  await expect(credit.locator('.album-track-table__credit-feat')).toHaveText('feat.');
-  // A credited library artist is a link; the dim "feat." sits between the parts.
+  // The featured artist is underlined on the dimmed line; a credited library artist is a link.
+  await expect(credit.locator('.album-track-table__credit-guest')).toHaveText('Mira Vale');
   const link = credit.getByRole('button', { name: 'Mira Vale', exact: true });
   await expect(link).toHaveAttribute('data-open-artist', 'Mira Vale');
   await expect(credit.locator('[title="Not in your library"]')).toHaveText('Aster Lane');

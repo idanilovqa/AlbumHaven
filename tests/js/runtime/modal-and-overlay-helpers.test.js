@@ -1796,6 +1796,21 @@ test('non-album artist scope expands only aliases of the displayed family', () =
     'retained aliases must not authorize tracks after the displayed artist changes');
 });
 
+test('a loose track shows its Latin form on the title\'s line, its translation under it and "Main feat. Guest • year" below', () => {
+  const { context } = loadHelper();
+  const title = (item) => context.buildNonAlbumTrackSectionsMarkup([{ path: 'C:/Music/Loose/One.mp3', duration_seconds: 200,
+    exception_type: 'Non-album rarity', ...item }]).match(/<span class="album-track-table__title">[\s\S]*?<\/span><\/span><\/span><\/div>/)[0];
+  const all = title({ title: '星の港', title_transliteration: 'Hoshi no Minato', title_transliteration_language: 'jpn',
+    title_translation: 'Harbor of Stars', artist: 'Aoyama Mio feat. Rin Takamori', year_label: '2004' });
+  assert.match(all, /^<span class="album-track-table__title">星の港<span class="album-track-table__transliteration" data-latin-language="jpn"><span aria-hidden="true">•<\/span>Hoshi no Minato<\/span><span class="album-track-table__translation">Harbor of Stars<\/span><span class="album-track-table__secondary" title="Aoyama Mio feat\. Rin Takamori • 2004"><span>Aoyama Mio feat\. <span class="album-track-table__credit-guest">Rin Takamori<\/span> • 2004<\/span><\/span>/);
+  // Today's row: no Latin form, no translation, the dimmed artist and year.
+  const plain = title({ title: 'Morning Static', artist: 'Velvet Harbor', year_label: '2001' });
+  assert.doesNotMatch(plain, /transliteration|translation|credit-guest/);
+  assert.match(plain, /<span>Velvet Harbor • 2001<\/span>/);
+  assert.match(title({ title: 'Burning Cold', artist: 'Лесной Маяк feat. K.R.V.', year_label: '1998' }),
+    /<span>Лесной Маяк feat\. <span class="album-track-table__credit-guest">K\.R\.V\.<\/span> • 1998<\/span>/);
+});
+
 test('non-album modal adapts ordered exception groups into one shared AlbumTrackTable', () => {
   const { context } = loadHelper();
   const markup = context.buildNonAlbumTrackSectionsMarkup([
@@ -1835,7 +1850,7 @@ test('non-album modal adapts ordered exception groups into one shared AlbumTrack
     markup,
     /compact-data-table-header"><div role="columnheader" data-cdt-column="number"[^>]*>#<\/div><div role="columnheader" data-cdt-column="title"[^>]*>Track<\/div><div role="columnheader" data-cdt-column="path"[^>]*>File path<\/div><div role="columnheader" data-cdt-column="duration"[^>]*>Length<\/div>/,
   );
-  assert.match(markup, /class="album-track-table__title">Rare Song<span class="album-track-table__secondary" title="Main Artist feat\. Guest"><span>Main Artist <span class="album-track-table__credit-feat">feat\.<\/span> Guest<\/span>/);
+  assert.match(markup, /class="album-track-table__title">Rare Song<span class="album-track-table__secondary" title="Main Artist feat\. Guest"><span>Main Artist feat\. <span class="album-track-table__credit-guest">Guest<\/span><\/span>/);
   // Owner (11-29): the section header carries no length; the totals below the table already give it.
   assert.match(markup, /album-track-table__disc-title">Non-album rarity<\/span><span class="album-track-table__disc-count">1 track<\/span><\/summary>/);
   assert.doesNotMatch(markup, /album-track-table__disc-length/);

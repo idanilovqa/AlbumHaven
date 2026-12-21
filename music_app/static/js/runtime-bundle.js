@@ -7045,10 +7045,11 @@ function buildGalleryRatingHtml(config = {}) {
 
 // Credited names: each one with a gallery in the library is a text link to it, a name not in
 // the library is text with a tooltip; the text around them ("feat. ", the joins) stays text. tabStop: false keeps
-// the links out of the Tab order (a card's artbox trigger is its only stop, like its title button).
-function buildCreditPartsHtml(parts, { tabStop = true } = {}) {
+// the links out of the Tab order (a card's artbox trigger is its only stop, like its title button); underlined
+// gives the links the text link's underlined variant (a track's featured artists).
+function buildCreditPartsHtml(parts, { tabStop = true, underlined = false } = {}) {
   return parts.map((part) => `${escapeHtml(part.lead || '')}${part.artist
-    ? ButtonComponent.renderButton({ label: part.name, className: 'ui-text-link', title: `Show ${part.artist}`,
+    ? ButtonComponent.renderButton({ label: part.name, className: underlined ? 'ui-text-link ui-text-link--underlined' : 'ui-text-link', title: `Show ${part.artist}`,
       attributes: { 'data-open-artist': part.artist, ...(tabStop ? {} : { tabindex: '-1' }) } })
     : `<span title="Not in your library">${escapeHtml(part.name)}</span>`}${escapeHtml(part.join || '')}`).join('');
 }
@@ -24020,8 +24021,12 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
       trackId: String(item.track_id || ''),
       fileFormat: String(item.file_format || ''),
       sampleRate: Number(item.sample_rate) || 0,
-      // Loose Tracks rows lead with the title; artist and year share the quieter second line.
+      // Loose Tracks rows lead with the title, with its Latin form and its translation when the server sends them
+      // (as for Album Details); artist and year share the quieter line under them.
       title,
+      titleTransliteration: String(item.title_transliteration || ''),
+      titleTransliterationLanguage: String(item.title_transliteration_language || ''),
+      titleTranslation: String(item.title_translation || ''),
       playbackTitle: title,
       artist: String(item.artist || ''),
       albumArtist: String(item.album_artist || ''),
@@ -34014,13 +34019,28 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}"${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
-// Every "feat." in a credit's markup is its own span, so a phone can dim it while the names stay in ink
-// (D2 row 20). The word "feat." at the start, after a space, comma or slash (the server's ", " and " / "
-// joins and MusicBrainz's "A feat. B") or right after a tag (a linked name); never inside a name
-// ("Defeat.") and never inside a tag, so a linked name's attributes keep their text.
-function dimAlbumTrackCreditFeat(html) {
-  return String(html || '').replace(/<[^>]*>|(^|[\s,/]|(?<=>))feat\. /g, (match, lead) => (lead === undefined
-    ? match : `${lead}<span class="album-track-table__credit-feat">feat.</span> `));
+// A credit line's featured artists, underlined on the dimmed line (album-track-table.css): the names after "feat."
+// (at the start or after a space, comma or slash, never inside a name such as "Defeat."), up to a " / " join or the
+// " • " before a year.
+const albumTrackCreditGuestHtml = (html) => `<span class="album-track-table__credit-guest">${html}</span>`;
+const ALBUM_TRACK_CREDIT_FEAT = /(^|[\s,/])feat\. $/;
+
+function markAlbumTrackCreditGuests(text) {
+  return text.replace(/(^|[\s,/])feat\. (.+?)(?= \/ | • |$)/g, (match, lead, names) =>
+    `${lead}feat. ${albumTrackCreditGuestHtml(names)}`);
+}
+
+// With its parts, each credited name: a guest after a part led by "feat." or joined to the one before it by
+// " feat. ", and each name after it until a " / " join.
+function buildAlbumTrackCreditPartsHtml(parts) {
+  let guest = false;
+  return parts.map((part, index) => {
+    const before = String(parts[index - 1]?.join || '');
+    if (before.includes('/')) guest = false;
+    if (ALBUM_TRACK_CREDIT_FEAT.test(String(part.lead || '')) || ALBUM_TRACK_CREDIT_FEAT.test(before)) guest = true;
+    const name = buildCreditPartsHtml([{ ...part, lead: '', join: '' }], { underlined: guest });
+    return `${escapeHtml(part.lead || '')}${guest ? albumTrackCreditGuestHtml(name) : name}${escapeHtml(part.join || '')}`;
+  }).join('');
 }
 
 // A track's credit line under its title. With its parts (Album Details), each credited name in the library links to
@@ -34029,7 +34049,7 @@ function buildAlbumTrackCreditHtml(credit, parts = null) {
   if (!credit) return '';
   const named = Array.isArray(parts) ? parts.filter((part) => part?.name) : [];
   const linked = named.length > 0 && typeof buildCreditPartsHtml === 'function' && typeof ButtonComponent !== 'undefined';
-  const text = dimAlbumTrackCreditFeat(linked ? buildCreditPartsHtml(named) : escapeHtml(credit));
+  const text = linked ? buildAlbumTrackCreditPartsHtml(named) : markAlbumTrackCreditGuests(escapeHtml(credit));
   return `<span class="album-track-table__secondary"${linked ? '' : ` title="${escapeHtml(credit)}"`}><span>${text}</span></span>`;
 }
 

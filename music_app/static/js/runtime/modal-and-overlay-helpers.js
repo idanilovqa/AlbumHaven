@@ -1434,8 +1434,12 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
       trackId: String(item.track_id || ''),
       fileFormat: String(item.file_format || ''),
       sampleRate: Number(item.sample_rate) || 0,
-      // Loose Tracks rows lead with the title; artist and year share the quieter second line.
+      // Loose Tracks rows lead with the title, with its Latin form and its translation when the server sends them
+      // (as for Album Details); artist and year share the quieter line under them.
       title,
+      titleTransliteration: String(item.title_transliteration || ''),
+      titleTransliterationLanguage: String(item.title_transliteration_language || ''),
+      titleTranslation: String(item.title_translation || ''),
       playbackTitle: title,
       artist: String(item.artist || ''),
       albumArtist: String(item.album_artist || ''),

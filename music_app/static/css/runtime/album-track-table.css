@@ -243,9 +243,10 @@
 :root[data-excluded-latin-languages~="heb"] .album-track-table__transliteration[data-latin-language="heb"],
 :root[data-excluded-latin-languages~="tha"] .album-track-table__transliteration[data-latin-language="tha"],
 :root[data-excluded-latin-languages~="other"] .album-track-table__transliteration[data-latin-language="other"] { display: none; }
-/* The credit names its artists in the text colour, so they never blend into the dimmed lines; only "feat." dims. */
-.album-track-table__secondary { display: block; color: var(--appearance-ink, var(--text)); font-size: 0.7rem; font-weight: 600; line-height: 1.15; }
-.album-track-table__credit-feat { color: var(--appearance-muted, var(--muted)); font-weight: 400; }
+/* The credit line is dimmed, its artist names, "feat." and a year alike, in every track table; a featured artist is
+   told apart by an underline alone (a linked one by the text link's underlined variant). */
+.album-track-table__secondary { display: block; color: var(--appearance-muted, var(--muted)); font-size: 0.7rem; line-height: 1.15; }
+.album-track-table__credit-guest { text-decoration-line: underline; text-underline-offset: .18em; }
 /* A title sharing its text line with a badge ("Local only") or an edition's icon: they sit centred on the title's
    line and stay in view, the title ellipsizing before them. The line's own height is the font's (normal), so the
    title text's box is its glyphs' box and centring the two centres the glyphs. */

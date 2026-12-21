@@ -213,3 +213,19 @@ def test_edition_folders_under_different_parents_follow_the_shared_song_rule():
     second = _tracks("Incoming/Score/Extended Edition", ["Opening", "Prelude", "Theme"])
     assert folder_separation_parts(first + second) == [["Composer/Score/Original Edition",
                                                         "Incoming/Score/Extended Edition"]]
+
+
+def test_folders_named_for_two_releases_separate_even_under_different_parents_and_sharing_songs():
+    album = _tracks("Band/Albums/1994 - Sky Road (2017, North Press)",
+                    ["Sky Road", "Sand House", "Night Tram", "Love, Friends", "Song 5"])
+    single = _tracks("Band/Singles, EPs/1994 - Sky Road (1994, Old Press)",
+                     ["Sky Road", "Sand House", "Love, Friends", "Sky Road (Version)"])
+    assert folder_separation_parts(album + single) == [["Band/Albums/1994 - Sky Road (2017, North Press)"],
+                                                       ["Band/Singles, EPs/1994 - Sky Road (1994, Old Press)"]]
+
+
+def test_folders_named_for_two_releases_holding_the_same_songs_stay_one_album_for_the_duplicate_check():
+    songs = ["Sky Road", "Sand House"]
+    parts = folder_separation_parts(_tracks("Band/Albums/Sky Road (2017, North Press)", songs)
+                                    + _tracks("Band/Copies/Sky Road (1994, Old Press)", songs))
+    assert parts == [["Band/Albums/Sky Road (2017, North Press)", "Band/Copies/Sky Road (1994, Old Press)"]]

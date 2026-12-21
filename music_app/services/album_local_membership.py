@@ -122,8 +122,7 @@ def rejected_local_album_paths(
                 rejected.update((str(entry["path"]), "Duplicate track outside album folder") for entry in files)
     rejected.update(_lone_tracks_in_mixed_folders(
         [(entry, folder) for entry, folder in placed if str(entry["path"]) not in rejected],
-        {identity: sum(len(group) for group in groups) for identity, groups in sources.items()},
-        cooperative=cooperative))
+        {identity: sum(len(group) for group in groups) for identity, groups in sources.items()}))
     rejected.update(untagged)
     return rejected
 
@@ -141,17 +140,15 @@ def _identity(entry: Mapping[str, object]) -> tuple[str, str, str, str]:
 
 def _lone_tracks_in_mixed_folders(
     placed: list[tuple[Mapping[str, object], object]], files_by_identity: Mapping[tuple[str, str, str, str], int],
-    *, cooperative: bool,
 ) -> dict[str, str]:
     """The files that are their album's only file and sit in a physical folder of at least three album titles
     (album and edition, whatever the album artist) where no other file has their title, outside a strict
-    multi-album folder. ``placed`` pairs each file with its folder key."""
+    multi-album folder. ``placed`` pairs each file with its folder key. The walk above already stepped aside for
+    requests once per file; this pass only sorts them by folder, so it adds no steps of its own."""
     from music_app.services.multi_album_folders import strict_multi_album_folders
 
     by_folder: dict[object, list[Mapping[str, object]]] = defaultdict(list)
-    for count, (entry, folder) in enumerate(placed, start=1):
-        if cooperative:
-            foreground_requests.pause_every(count)
+    for entry, folder in placed:
         by_folder[folder].append(entry)
     titles = {folder: Counter((_text(entry.get("album")), _text(entry.get("edition"))) for entry in files)
               for folder, files in by_folder.items()}

@@ -372,7 +372,7 @@ test('foundation validator rejects every test family losing its review-success d
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   for (const job of [
     'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
-    'e2e_phase7', 'e2e_mobile', 'e2e_functional', 'e2e_performance_ci',
+    'e2e_phase7', 'e2e_mobile', 'e2e_functional', 'e2e_performance_ci', 'e2e_performance_library_image',
   ]) {
     assertWorkflowDrift(validator, workflow,
       replaceInJob(workflow, job, /      - review_prerequisites\r?\n/, ''),

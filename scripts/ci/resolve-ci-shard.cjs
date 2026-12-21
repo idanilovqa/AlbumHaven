@@ -41,6 +41,8 @@ const PERFORMANCE_PROFILES = Object.freeze({
     fixtureMode: 'preloaded-release',
     harness: 'managed-app',
     basePort: 4373,
+    // Its parts restore the run's one prepared library (e2e_performance_library_image, P9-CI-047).
+    libraryImage: true,
     targets: [
       'selected-artist', 'edit-tags-post-edit', 'cover-lookup', 'search-browse',
       'search-all-artists', 'artist-family', 'artist-tree-scroll-navigation', 'notification-history',
@@ -109,6 +111,11 @@ const PERFORMANCE_SHARDS = Object.freeze({
   'utility-problematic-files': PERFORMANCE_PROFILES['utility-problematic-files'],
   'playback-media': PERFORMANCE_PROFILES['playback-media'],
 });
+
+/** Whether a performance shard restores the run's shared library image instead of preparing the library. */
+function usesPerformanceLibraryImage(shard) {
+  return PERFORMANCE_SHARDS[String(shard || '')]?.libraryImage === true;
+}
 
 function resolveFunctionalShard(shard) {
   const key = String(shard || '');
@@ -204,5 +211,6 @@ module.exports = {
   resolveFunctionalShard,
   resolvePerformanceShard,
   selectFocusedPerformanceTargets,
+  usesPerformanceLibraryImage,
   runCli,
 };

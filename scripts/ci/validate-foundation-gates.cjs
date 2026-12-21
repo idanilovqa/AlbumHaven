@@ -147,6 +147,8 @@ function validateWorkflowContract(workflow) {
   ], 'foundation workflow', errors);
 
   const jobs = {
+    // The performance shards' shared library image (P9-CI-047); validate-performance-matrix.cjs owns its steps.
+    libraryImage: jobSource(workflow, 'e2e_performance_library_image', 'test_android'),
     portable: jobSource(workflow, 'test_js', 'test_components'),
     components: jobSource(workflow, 'test_components', 'test_node_windows'),
     windowsNode: jobSource(workflow, 'test_node_windows', 'test_python'),
@@ -192,6 +194,11 @@ function validateWorkflowContract(workflow) {
       errors.push('components job must remain available to forks without secrets');
     }
     if (/secrets\./.test(jobs.components)) errors.push('components job must not receive secrets');
+  }
+
+  if (jobs.libraryImage && (!/runs-on:\s*windows-2025/.test(jobs.libraryImage)
+    || !/github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository/.test(jobs.libraryImage))) {
+    errors.push('performance library image job must run on windows-2025 and be limited to a same-repository pull request');
   }
 
   for (const [name, source] of [['windows Node', jobs.windowsNode], ['Windows Python', jobs.python]]) {

@@ -7,6 +7,8 @@ const root = path.resolve(__dirname, '..', '..');
 const workflowPath = path.join(root, '.github', 'workflows', 'pr-gates.yml');
 const validatorPath = path.join(root, 'scripts', 'ci', 'validate-cloud-verification-gate.cjs');
 const { pipelineTriggerErrors, workflowJobOf } = require(path.join(root, 'scripts', 'ci', 'pipeline-change-class.cjs'));
+const { PERFORMANCE_SHARDS } = require(path.join(root, 'scripts', 'ci', 'resolve-ci-shard.cjs'));
+const LIBRARY_IMAGE_JOB = 'e2e_performance_library_image';
 
 const REQUIRED_JOBS = [
   'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
@@ -29,6 +31,7 @@ function validInput(mode = 'trusted', reviewMode = 'full') {
   )]));
   if (trusted) REVIEW_JOBS.forEach((job, index) => { jobResults[job] = reviewExpectations[index]; });
   for (const job of ANDROID_JOBS) jobResults[job] = 'skipped';
+  jobResults[LIBRARY_IMAGE_JOB] = trusted ? 'success' : 'skipped';
   return {
     mode,
     pipelineMode: 'full',
@@ -36,6 +39,7 @@ function validInput(mode = 'trusted', reviewMode = 'full') {
     changeClass: 'full',
     selectedJobs: REQUIRED_JOBS.filter((job) => job.startsWith('test_') || job.startsWith('e2e_')),
     functionalJobs: require(validatorPath).FUNCTIONAL_JOBS,
+    performanceShards: Object.keys(PERFORMANCE_SHARDS),
     jobResults,
   };
 }
@@ -73,6 +77,11 @@ test('workflow defines the cancellable Cloud Verification Gate for pull-request,
   assert.ok(gate.includes("PHASE7_ADMIN_BOUNDARY_RESULT: ${{ needs.e2e_phase7_boundary.outputs.admin_result || 'skipped' }}"));
   assert.match(gate, /e2e_phase7_admin: require\("\.\/scripts\/ci\/join-shard-results\.cjs"\)\.joinShardResults\(\[\s*needs\.e2e_phase7\.outputs\.admin_result \|\| "skipped",\s*needs\.e2e_phase7_boundary\.outputs\.admin_result \|\| "skipped",/);
   assert.doesNotMatch(gate, /merge_cloud_reports|deploy_cloud_reports|cloud-test-report-/);
+  assert.match(gate, new RegExp(`\\s+- ${LIBRARY_IMAGE_JOB}\\r?$`, 'm'));
+  assert.match(gate, /PERFORMANCE_LIBRARY_IMAGE_RESULT: \$\{\{ needs\.e2e_performance_library_image\.result \}\}/);
+  assert.match(gate, /e2e_performance_library_image = \$env:PERFORMANCE_LIBRARY_IMAGE_RESULT/);
+  assert.match(gate, /PERFORMANCE_SHARDS_JSON: \$\{\{ needs\.review_scope\.outputs\.performance_shards_json \}\}/);
+  assert.match(gate, /performanceShards = @\(\$env:PERFORMANCE_SHARDS_JSON \| ConvertFrom-Json\)/);
   assert.match(gate, /Non-authoritative fork conclusion/);
   assert.match(gate, /Non-authoritative fork conclusion:[\s\S]*maintainer must move or retrigger the pull request head in the trusted same-repository context[\s\S]*exit 1/);
   assert.match(gate, /validate-cloud-verification-gate\.cjs/);
@@ -312,8 +321,31 @@ function classInput(changeClass, selectedJobs, mode = 'trusted') {
   for (const job of TEST_JOBS) {
     input.jobResults[job] = selectedJobs.includes(job) && (mode === 'trusted' || portable.includes(job)) ? 'success' : 'skipped';
   }
+  input.jobResults[LIBRARY_IMAGE_JOB] = input.jobResults.e2e_performance_ci;
   return { ...input, changeClass, selectedJobs };
 }
+
+test('the library image job must succeed exactly when a shard that restores it ran', () => {
+  const { validateCloudVerificationGate } = require(validatorPath);
+  const conclusion = (input) => validateCloudVerificationGate(input).conclusion;
+  const withImage = (input, result, performanceShards = input.performanceShards) => ({
+    ...input, performanceShards, jobResults: { ...input.jobResults, [LIBRARY_IMAGE_JOB]: result },
+  });
+  const full = validInput();
+  for (const result of [undefined, 'failure', 'cancelled', 'skipped']) {
+    assert.deepEqual(validateCloudVerificationGate(withImage(full, result)).errors, [`${LIBRARY_IMAGE_JOB} must be success`]);
+  }
+  // Only the production-calibration shards restore it; a run of the other shards skips the job.
+  assert.equal(conclusion(withImage(full, 'skipped', ['synthetic-large-library', 'scan-library'])), 'success');
+  assert.equal(conclusion(withImage(full, 'success', ['synthetic-large-library'])), 'failure');
+  assert.equal(conclusion(withImage(full, 'success', ['synthetic-production-library-3'])), 'success');
+  assert.deepEqual(validateCloudVerificationGate(withImage(full, 'success', null)).errors, ['performanceShards must be an array']);
+  // Without the performance job, and in a fork, the image job never runs.
+  const sharedFixture = classInput('shared-fixture', ['test_js', 'test_node_windows', 'test_python', ...ANDROID_JOBS]);
+  assert.equal(conclusion(sharedFixture), 'success');
+  assert.equal(conclusion(withImage(sharedFixture, 'success')), 'failure');
+  assert.equal(conclusion(withImage(validInput('fork'), 'success')), 'failure');
+});
 
 test('the gate accepts skipped test jobs only where the recorded change class skips them', () => {
   const { validateCloudVerificationGate } = require(validatorPath);

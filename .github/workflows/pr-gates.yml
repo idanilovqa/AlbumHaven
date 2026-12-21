@@ -36,6 +36,125 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run_reviews' && github.event.label.name != 'skip_tests' && !startsWith(github.event.label.name, 'ci:')) }}
 
 jobs:
+  # One prepared synthetic library per run for the performance shards on the production-calibration release
+  # (P9-CI-047, owner question 47). The dump is cached across runs under its fixture release and manifest, the
+  # migration set and the preparation code; a hit does no database work. Each such shard restores the run's dump,
+  # re-applies the grants, proves it against the dump's inventory and freezes it as its per-target images
+  # (scripts/ci/functional-golden-image.py restore-library-image). Synthetic fixtures only.
+  e2e_performance_library_image:
+    name: "E2E Performance: library image"
+    needs:
+      - review_scope
+      - review_prerequisites
+      - pr_agent_review
+      - codex_review
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_performance == 'true' && contains(needs.review_scope.outputs.performance_shards_json, '"synthetic-production-library-') && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ${{ github.workspace }}\album-haven-app
+    steps:
+      - name: Checkout pull request
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          path: album-haven-app
+          persist-credentials: false
+
+      - name: Refuse an untrusted ci timing contract
+        run: node scripts/ci/performance-ci-trust.cjs
+
+      - name: Restore the cached library image
+        id: library_image_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}\performance-library-image
+          key: performance-library-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py') }}
+
+      # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
+      - name: Checkout trusted fixture downloader
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        env:
+          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          TRUSTED_ROOT: ${{ github.workspace }}\album-haven-trusted-ci
+        run: |
+          git init --quiet $env:TRUSTED_ROOT
+          git -C $env:TRUSTED_ROOT remote add origin "${{ github.server_url }}/${{ github.repository }}"
+          git -C $env:TRUSTED_ROOT sparse-checkout set --cone scripts/ci
+          git -C $env:TRUSTED_ROOT fetch --quiet --no-tags --depth=1 --filter=blob:none origin $env:TRUSTED_BASE_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Could not fetch trusted base commit $env:TRUSTED_BASE_SHA" }
+          git -C $env:TRUSTED_ROOT checkout --quiet --detach $env:TRUSTED_BASE_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Could not check out trusted base commit $env:TRUSTED_BASE_SHA" }
+
+      - name: Fetch immutable performance fixture
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        env:
+          ALBUM_HAVEN_FIXTURES_TOKEN: ${{ secrets.ALBUM_HAVEN_FIXTURES_TOKEN }}
+        run: |
+          & "${{ github.workspace }}\album-haven-trusted-ci\scripts\ci\fetch-test-fixtures.ps1" `
+            -Release fixtures-v1.0.30-production-calibration `
+            -Profile synthetic-large-library `
+            -ManifestSha256 8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97
+
+      - name: Set up Node.js
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Python
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up uv
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          version: "0.13.13"
+          enable-cache: false
+
+      - name: Install Python dependencies
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
+
+      # Loads and prepares the library as a shard's build does (Build-PerformanceImage), with the deploy image the
+      # cold-start target starts from, then dumps both.
+      - name: Build and dump the library image
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        run: |
+          $env:PGPASSWORD = $null
+          $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
+          .\scripts\ci\run-performance-shard.ps1 `
+            -FixtureProfile synthetic-large-library `
+            -FixtureMode preloaded-release `
+            -BasePort 4373 `
+            -DatabaseSuffixBase "pimg_${{ github.run_id }}_${{ github.run_attempt }}" `
+            -ShardName performance-library-image `
+            -LibraryImageExport "${{ runner.temp }}\performance-library-image"
+
+      - name: Print Postgres server log
+        if: ${{ failure() && steps.library_image_cache.outputs.cache-hit != 'true' }}
+        run: .\scripts\ci\write-postgres-server-log.ps1
+
+      - name: Save the library image to the cache
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}\performance-library-image
+          key: ${{ steps.library_image_cache.outputs.cache-primary-key }}
+
+      - name: Upload the library image for this run's shards
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-library-image
+          path: ${{ runner.temp }}\performance-library-image
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
   test_android:
     name: Android Build, Lint and Unit Tests
     needs:
@@ -1547,6 +1666,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
+      - e2e_performance_library_image
     if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_performance == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     defaults:
@@ -1691,6 +1811,14 @@ jobs:
           "ALBUM_HAVEN_FIXTURE_PROFILE=${{ steps.shard.outputs.fixture_profile }}" | Out-File `
             -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # The run's one prepared library (e2e_performance_library_image): the shard restores it instead of loading it.
+      - name: Download the shared performance library image
+        if: ${{ startsWith(matrix.shard, 'synthetic-production-library-') }}
+        uses: actions/download-artifact@v4
+        with:
+          name: performance-library-image
+          path: ${{ runner.temp }}\performance-library-image
+
       - name: Run sequential isolated performance shard
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_performance_chrome.outputs.chrome-path }}
@@ -1706,6 +1834,9 @@ jobs:
             ShardName = "${{ matrix.shard }}"
             Browser = "chrome"
             PerformanceContract = "ci"
+          }
+          if ("${{ matrix.shard }}".StartsWith("synthetic-production-library-")) {
+            $runnerArguments += @{ LibraryImage = "${{ runner.temp }}\performance-library-image" }
           }
           if ("${{ steps.shard.outputs.fixture_mode }}" -eq "preloaded-derived") {
             $generatorCheckout = Join-Path "${{ github.workspace }}" "album-haven-test-data"
@@ -3026,6 +3157,7 @@ jobs:
       - e2e_mobile
       - e2e_functional
       - e2e_performance_ci
+      - e2e_performance_library_image
       - test_android
       - test_android_instrumentation
       - review_scope
@@ -3136,6 +3268,8 @@ jobs:
           MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
+          PERFORMANCE_LIBRARY_IMAGE_RESULT: ${{ needs.e2e_performance_library_image.result }}
+          PERFORMANCE_SHARDS_JSON: ${{ needs.review_scope.outputs.performance_shards_json }}
           ANDROID_RESULT: ${{ needs.test_android.result }}
           ANDROID_INSTRUMENTATION_RESULT: ${{ needs.test_android_instrumentation.result }}
           CHANGE_CLASS: ${{ needs.review_scope.outputs.change_class }}
@@ -3157,6 +3291,7 @@ jobs:
             changeClass = $env:CHANGE_CLASS
             selectedJobs = @($env:SELECTED_JOBS_JSON | ConvertFrom-Json)
             functionalJobs = @($env:FUNCTIONAL_JOBS_JSON | ConvertFrom-Json | ForEach-Object { $_.name })
+            performanceShards = @($env:PERFORMANCE_SHARDS_JSON | ConvertFrom-Json)
             jobResults = @{
               test_js = $env:TEST_JS_RESULT
               test_components = $env:TEST_COMPONENTS_RESULT
@@ -3168,6 +3303,7 @@ jobs:
               e2e_mobile = $env:MOBILE_RESULT
               e2e_functional = $env:FUNCTIONAL_RESULT
               e2e_performance_ci = $env:PERFORMANCE_RESULT
+              e2e_performance_library_image = $env:PERFORMANCE_LIBRARY_IMAGE_RESULT
               test_android = $env:ANDROID_RESULT
               test_android_instrumentation = $env:ANDROID_INSTRUMENTATION_RESULT
               review_scope = $env:REVIEW_SCOPE_RESULT

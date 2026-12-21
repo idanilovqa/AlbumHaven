@@ -2009,7 +2009,10 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
         connection.execute("update library.local_folder_file_counts set audio_file_count = 1"
                            " where folder_key = 'c:/fixture/harbor/shared album'")
     repository.refresh(observed_at=NOW)
-    assert folder_rows() == [], "its folder holds only its own file now"
+    # No longer in another album's folder: the album's own file outside its album folder, both in the main
+    # library, so the "Album in multiple folders" row waits for approval in place of the release-folder row.
+    assert folder_rows() == [("folder", "Shared Album", "Amber Cedar", "album_folder", "review", "pending")], \
+        "its folder holds only its own file now"
 
     # Another album's files arrive again, then the found track's file moves into the album's folder.
     with isolatedPostgres._connect(setup_url) as connection:

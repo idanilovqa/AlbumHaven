@@ -70,14 +70,19 @@ def indexed_library(monkeypatch, tmp_path):
     # The server's path: the persisted index (tests/py/conftest.py switches it off for every other test).
     monkeypatch.setenv(problematic_index.ENABLED_KEY, "1")
 
+    def app_for(tracks):
+        """An app on the seeded library of ``tracks``: each call is a new app, with none of another's state."""
+        app = create_test_asgi_app(tmp_path / f"app-{tracks}", monkeypatch)
+        app.state.config["ALBUM_HAVEN_APP_DATABASE_URL"] = runtime_url
+        app.state.config[problematic_index.ENABLED_KEY] = "1"
+        return app
+
     def seed(tracks):
         isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
         monkeypatch.setenv("ALBUM_HAVEN_APP_DATABASE_URL", runtime_url)
         monkeypatch.setattr(app_config.Config, "ALBUM_HAVEN_APP_DATABASE_URL", runtime_url)
-        app = create_test_asgi_app(tmp_path / f"app-{tracks}", monkeypatch)
+        app = app_for(tracks)
         config = app.state.config
-        config["ALBUM_HAVEN_APP_DATABASE_URL"] = runtime_url
-        config[problematic_index.ENABLED_KEY] = "1"
         music_dir = Path(config["MUSIC_DIR"])
         PostgresLibraryRootSettingsStore(config).save_settings({
             "main_library_roots": [{"id": "intents-main", "path": str(music_dir), "layout_mode": "artist"}],
@@ -94,7 +99,7 @@ def indexed_library(monkeypatch, tmp_path):
         return app
 
     try:
-        yield seed, setup_url
+        yield seed, app_for, setup_url
     finally:
         problematic_index.wait_for_background_work()
         isolatedPostgres.reset_application_tables(setup_url)
@@ -112,6 +117,21 @@ def _measured_keys(setup_url):
                where groups.folder like %s""", ("%/a strays",)).fetchone()
     assert album and loose, "The seeded album and loose group are indexed."
     return album[0], loose[0]
+
+
+def _database_clock(setup_url):
+    with psycopg.connect(setup_url) as connection:
+        return connection.execute("select clock_timestamp()").fetchone()[0]
+
+
+def _forget_detail_reads(setup_url, since):
+    """Undoes what a detail read leaves for the next one: the track references it minted and the process's
+    alias answers."""
+    from music_app.services import search_alias_maps
+
+    with psycopg.connect(setup_url) as connection:
+        connection.execute("delete from library.track_references where first_seen_at >= %s", (since,))
+    search_alias_maps.ANSWER_CACHE.clear()
 
 
 def _get(app, path, query):
@@ -144,20 +164,19 @@ def _detail_by_every_loose_header(repository, item_key):
     return browse._problematic_album_detail_payload(payload[browse._PROBLEMATIC_PAGE_ALBUMS_KEY][item_key])
 
 
-@pytest.mark.parametrize("interaction_id", list(DETAIL_ROUTES))
-def test_live_problematic_detail_reads_its_album_and_loose_group_by_key(indexed_library, interaction_id):
+def test_live_problematic_detail_reads_its_album_and_loose_group_by_key(indexed_library):
     """H18: a loose group's detail finds its files by the group's (root, folder) key, never by grouping every
-    loose file of the library; an album's detail reads its own rows. Both answer what they answered before."""
+    loose file of the library; an album's detail reads its own rows. Both answer what they answered before.
+
+    Each size is seeded once and both detail routes are measured on it, each through a new app. A detail read
+    mints the public references of the tracks it shows and fills the process's alias answer cache; both are
+    undone after each route, so each measurement starts where a fresh seed would."""
     from music_app.services import problematic_index
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
-    seed, setup_url = indexed_library
-    route = DETAIL_ROUTES[interaction_id]
+    seed, app_for, setup_url = indexed_library
 
-    def run(tracks):
-        app = seed(tracks)
-        album_key, loose_key = _measured_keys(setup_url)
-        _analyzed(setup_url)
+    def measured(app, route, album_key, loose_key):
         counts = OperationCounts()
         with _counted(counts, scan_rows=True):
             album = _get(app, *route(album_key))
@@ -172,10 +191,28 @@ def test_live_problematic_detail_reads_its_album_and_loose_group_by_key(indexed_
         # scanned_rows alone: the in-process contract owns the other budgets.
         return OperationCounts(scanned_rows=counts.scanned_rows, unmeasured_reads=counts.unmeasured_reads)
 
-    measure_scale_pair(
-        interaction_id=interaction_id, small=DETAIL_SIZES[0], large=DETAIL_SIZES[1], run=run,
-        budgets=DETAIL_BUDGETS, growth=("scanned_rows", 0),
-    )
+    results = {}
+    for tracks in DETAIL_SIZES:
+        seed(tracks)
+        album_key, loose_key = _measured_keys(setup_url)
+        _analyzed(setup_url)
+        for interaction_id, route in sorted(DETAIL_ROUTES.items()):
+            started = _database_clock(setup_url)
+            results[interaction_id, tracks] = measured(app_for(tracks), route, album_key, loose_key)
+            _forget_detail_reads(setup_url, started)
+            print(f"{interaction_id} at {tracks} tracks: scanned_rows={results[interaction_id, tracks].scanned_rows}")
+
+    failures = []
+    for interaction_id in sorted(DETAIL_ROUTES):
+        try:
+            measure_scale_pair(
+                interaction_id=interaction_id, small=DETAIL_SIZES[0], large=DETAIL_SIZES[1],
+                run=lambda tracks, interaction_id=interaction_id: results[interaction_id, tracks],
+                budgets=DETAIL_BUDGETS, growth=("scanned_rows", 0),
+            )
+        except AssertionError as error:
+            failures.append(str(error))
+    assert not failures, "\n".join(failures)
 
 
 def _every_item_counts(setup_url):
@@ -234,7 +271,7 @@ def test_live_first_page_reasons_come_from_the_counts_and_equal_every_items_reas
     from music_app.services import problematic_index
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
-    seed, setup_url = indexed_library
+    seed, _app_for, setup_url = indexed_library
     app = seed(SIZES[0])
 
     shown = _assert_counts_follow_the_items(app, setup_url)

@@ -66,9 +66,10 @@ def album_updates(album: Mapping[str, object],
             if not track.get("path"):
                 raise AlbumNotWritable("A CUE sheet's track has no file of its own to write.")
             tags = updates.setdefault(str(track["path"]), {})
-            # An artist rename also renames the track's own artist where it still holds the old name.
+            # An artist rename also renames the track's own artist where it still holds the old name, in any case:
+            # lower(), as the store's shown value matches the same tracks.
             renamed = (row.get("kind") == "artist_rename"
-                       and str(track.get("artist") or "").casefold() == str(row["current_value"]).casefold())
+                       and str(track.get("artist") or "").lower() == str(row["current_value"]).lower())
             for written in (field, "artist") if renamed else (field,):
                 if tags.get(written, row["proposed_value"]) != row["proposed_value"]:
                     raise AlbumNotWritable(f"Two changes write different values to one track's {written}.")

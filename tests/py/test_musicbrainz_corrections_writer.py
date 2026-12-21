@@ -726,3 +726,17 @@ def test_an_artist_rename_writes_the_album_artist_and_each_track_artist_under_th
     updates, count = album_updates({"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks})
     assert (updates, count) == ({"/fixture/a/01 Song.mp3": {"album_artist": "Lund Moor Nash", "artist": "Lund Moor Nash"},
                                  "/fixture/a/02 Duet.mp3": {"album_artist": "Lund Moor Nash"}}, 1)
+
+
+def test_an_artist_rename_matches_the_old_name_in_any_case_as_the_shown_value_does():
+    # The store shows the rename on a track by SQL lower(); the writer matches the same tracks, so what the queue
+    # shows is what is written: a case-only difference matches, a spelling the lower case keeps apart ("ß", "ss")
+    # does not.
+    tracks = [{**_track("/fixture/a/01 Song.mp3", 1, 1), "artist": "lmn"},
+              {**_track("/fixture/a/02 Street.mp3", 1, 2), "artist": "Straße Band"}]
+    rows = [{**_row("album_artist", "Lund Moor Nash", current="LMN"), "kind": "artist_rename"}]
+    updates, _count = album_updates({"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks})
+    assert updates["/fixture/a/01 Song.mp3"]["artist"] == "Lund Moor Nash"
+    renamed = [{**_row("album_artist", "Avenue Band", current="STRASSE BAND"), "kind": "artist_rename"}]
+    updates, _count = album_updates({"library_id": 1, "album_id": 5, "rows": renamed, "tracks": tracks})
+    assert "artist" not in updates["/fixture/a/02 Street.mp3"]

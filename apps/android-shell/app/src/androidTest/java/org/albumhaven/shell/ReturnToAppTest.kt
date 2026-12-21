@@ -73,18 +73,19 @@ class ReturnToAppTest {
 
     /**
      * Owner report (2026-12-19, production): the black screen on return came back several times in
-     * two hours. A page that never wakes stays undrawn; the watchdog replaces it after 5 s and loads
-     * it again, which here waits 2 s for the network. The page as left shows the whole time: never
+     * two hours. A page that does not wake stays undrawn; the watchdog replaces it after 5 s and loads
+     * it again, which waits for the old page's script (one renderer serves every page) and 2 s for the
+     * network. The page as left shows the whole time: never
      * the black canvas, never Connecting.
      */
     @Test
     fun aPageThatDoesNotWakeIsLoadedAgainFromItsCopyWithoutConnecting() {
         answersForeground = false
-        wakesAfterMs = 30_000
+        wakesAfterMs = 7_000
         reloadTakesMs = 2_000
         ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
             waitForPage(scenario)
-            val black = watchForBlack(forMs = 10_000) { leaveAndReturn(scenario) }
+            val black = watchForBlack(forMs = 12_000) { leaveAndReturn(scenario, ::dropWhatThePageDrew) }
             // The watchdog replaces the silent page after 5 s; with a copy, nothing but the page shows.
             waitUntil("the page loaded again", timeoutMs = 20_000) {
                 assertFalse("Connecting never shows while the page has a copy", read(scenario) { it.recovery.isVisible })
@@ -103,7 +104,7 @@ class ReturnToAppTest {
         wakesAfterMs = 2_500
         ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
             waitForPage(scenario)
-            val black = watchForBlack(forMs = 5_000) { leaveAndReturn(scenario) }
+            val black = watchForBlack(forMs = 5_000) { leaveAndReturn(scenario, ::dropWhatThePageDrew) }
             waitUntil("the page drawn again", timeoutMs = 8_000) { !read(scenario) { it.lastScreen.isVisible } }
             black.join()
             black.assertNone()
@@ -267,6 +268,15 @@ class ReturnToAppTest {
             returning = {}
         }
         return watch
+    }
+
+    /**
+     * Android asks an app in the background to give up memory, and the WebView then drops what the
+     * page drew: nothing of it shows on return until the page draws again.
+     */
+    private fun dropWhatThePageDrew() {
+        instrumentation.uiAutomation.executeShellCommand("am send-trim-memory $packageName COMPLETE").close()
+        Thread.sleep(500)
     }
 
     /** Runs the moment Back is pressed to return to this app. */

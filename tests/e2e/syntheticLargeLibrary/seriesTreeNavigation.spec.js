@@ -76,7 +76,8 @@ test.describe(`${CASE_ID} Series tree on the production-calibration library`, ()
         const row = panel.seriesTreeItems.filter({ hasText: series.name }).first();
         await row.scrollIntoViewIfNeeded();
         const measured = await measureInteractionToPaint(page, () => row.click(), async () => {
-          await expect(gallery.artistHeadings.first()).toHaveText(series.name,
+          // One series has no section headings: the Gallery Bar names it.
+          await expect(gallery.galleryContextName).toHaveText(series.name,
             { timeout: SERIES_GALLERY_BUDGET.hardCeiling });
           await expect(gallery.albumCards.first()).toBeVisible({ timeout: SERIES_GALLERY_BUDGET.hardCeiling });
         });

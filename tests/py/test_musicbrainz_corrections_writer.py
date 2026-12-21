@@ -16,7 +16,8 @@ import pytest
 from music_app.routes import musicbrainz_corrections_writer_asgi as writer_module
 from music_app.routes.musicbrainz_corrections_writer_asgi import WRITES_OFF, MusicBrainzCorrectionsWriter
 from music_app.services import musicbrainz_corrections_write
-from music_app.services.musicbrainz_corrections_write import AlbumNotWritable, album_updates
+from music_app.services.musicbrainz_corrections_write import (
+    AlbumNotWritable, album_folder_moves, album_updates, broken_files, folder_moves)
 from tests.py.test_musicbrainz_corrections_asgi import Corrections, app
 from tests.py.test_musicbrainz_enrichment_asgi import actor_with
 from tests.py.test_musicbrainz_lookup_asgi import request
@@ -113,6 +114,12 @@ class Repository:
 def _app(*, enabled, scanning=False):
     return SimpleNamespace(state=SimpleNamespace(
         config={"ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": enabled}, library_state={"scan_in_progress": scanning}))
+
+
+@pytest.fixture(autouse=True)
+def no_file_steps(monkeypatch):
+    """No test reaches a database for file steps unless it gives the writer its own."""
+    monkeypatch.setattr(writer_module, "_file_steps", lambda _config: Steps())
 
 
 @pytest.fixture
@@ -342,3 +349,498 @@ def test_a_finished_run_is_dismissed_once_and_a_running_one_never(monkeypatch, s
     run = asyncio.run(scenario())
     assert writer.dismiss(run["id"]) is True and writer.progress() is None
     assert musicbrainz_corrections_write.TAG_FIELDS["disc_total"] == "total_discs"
+
+
+# A written track order renames each moved file: only its leading number changes, with the same padding.
+def _ordered(names, moves, kind="track_order"):
+    tracks = [{"path": f"/music/album/{name}", "disc_number": 1, "track_number": number}
+              for number, name in enumerate(names, start=1)]
+    rows = [{"field": "track_number", "disc_number": 1, "track_number": old, "current_value": str(old),
+             "proposed_value": str(new), "kind": kind} for old, new in moves]
+    return {"tracks": tracks, "rows": rows}
+
+
+def _renames(album, existing=()):
+    from music_app.services.musicbrainz_corrections_write import file_renames
+
+    return file_renames(album, exists=lambda path: path in existing)
+
+
+@pytest.mark.parametrize("name,new,renamed", [
+    ("02 - Song.flac", 8, "08 - Song.flac"),
+    ("2 Song.mp3", 10, "10 Song.mp3"),
+    ("007-Song.ogg", 3, "003-Song.ogg"),
+    ("02.flac", 1, "01.flac"),
+    ("(02) - Song.mp3", 7, "(07) - Song.mp3"),  # a bracketed number keeps its brackets
+])
+def test_a_written_track_order_renames_only_the_leading_number_with_its_padding(name, new, renamed):
+    album = _ordered(["01 - First.flac", name], [(2, new)])
+    assert _renames(album) == [(f"/music/album/{name}", f"/music/album/{renamed}")]
+
+
+def test_a_file_name_without_a_leading_number_is_left_alone():
+    assert _renames(_ordered(["01 - First.flac", "Song.flac"], [(2, 3)])) == []
+
+
+def test_files_that_swap_names_are_both_renamed():
+    album = _ordered(["01.flac", "02.flac"], [(1, 2), (2, 1)])
+    assert sorted(_renames(album)) == [("/music/album/01.flac", "/music/album/02.flac"),
+                                       ("/music/album/02.flac", "/music/album/01.flac")]
+
+
+def test_a_renumbered_extra_renames_its_file_from_the_number_it_leaves_but_a_disc_split_does_not():
+    # The album's own song after a gap (12, then 8) is renamed like a moved track: "12 - Extra" becomes "08 - Extra".
+    gap = {"tracks": [{"path": "/music/album/07 - Last.flac", "disc_number": 1, "track_number": 7},
+                      {"path": "/music/album/12 - Extra.flac", "disc_number": 1, "track_number": 12}],
+           "rows": [{"field": "track_number", "disc_number": 1, "track_number": 12, "current_value": "12",
+                     "proposed_value": "8", "kind": "disc_track_number"}]}
+    assert _renames(gap) == [("/music/album/12 - Extra.flac", "/music/album/08 - Extra.flac")]
+    # A file not named by the number it leaves keeps its name.
+    gap["tracks"][1]["path"] = "/music/album/Extra.flac"
+    assert _renames(gap) == []
+    # A track moving to another disc of the release ("14" is "1" of CD2) keeps its name: both discs share the folder.
+    split = {"tracks": [{"path": "/music/album/14 - Second.flac", "disc_number": 1, "track_number": 14}],
+             "rows": [{"field": "disc_number", "disc_number": 1, "track_number": 14, "current_value": "1",
+                       "proposed_value": "2", "kind": "disc_split"},
+                      {"field": "track_number", "disc_number": 1, "track_number": 14, "current_value": "14",
+                       "proposed_value": "1", "kind": "disc_track_number"}]}
+    assert _renames(split) == []
+
+
+@pytest.mark.parametrize("names,moves,existing", [
+    (["01.flac", "02.flac"], [(2, 3)], {"/music/album/03.flac"}),  # another file already has the name
+    (["01 - A.flac", "02 - A.flac"], [(1, 3), (2, 3)], set()),  # two files would take one name
+    (["01.flac", "02.flac"], [(1, 2)], set()),  # the file holding the name keeps it
+])
+def test_a_name_clash_stops_the_albums_write_with_a_readable_reason(names, moves, existing):
+    with pytest.raises(AlbumNotWritable, match="would replace another file"):
+        _renames(_ordered(names, moves), existing)
+
+
+def test_a_broken_file_row_writes_no_tag_and_leaves_the_albums_other_rows_written():
+    # Its file is removed by the file step, not by a tag: the album's tag rows are written without it.
+    album = {**ALBUM, "rows": [*ALBUM["rows"], {**_row("file", "delete", 1, 2, "Lantern Sng"), "kind": "broken_file"}]}
+    assert album_updates(album) == album_updates(ALBUM)
+    assert album_updates(album, [{**album["rows"][-1], "album_key": "lumor"}]) == ({}, 0)
+
+
+class Steps:
+    """The file steps, with real renames in a throwaway folder and the record kept here."""
+
+    def __init__(self, *, reason=None):
+        self.events, self.reason = [], reason
+
+    def record(self, *, library_id, album_key, kind, moves, request_id):
+        self.events.append(("record", kind, request_id, [(move["source"], move["target"]) for move in moves]))
+        return 1
+
+    def finish(self, step_id, state, reason=None):
+        self.events.append(("finish", state))
+        return True
+
+    def rename(self, step_id, moves, files=None):
+        from music_app.services.musicbrainz_file_steps import execute_renames
+
+        if self.reason:
+            return self.reason
+        (files or execute_renames)(moves)
+        self.events.append(("renamed", step_id))
+        return None
+
+    def recover(self):
+        self.events.append(("recover",))
+        return []
+
+    def relocate(self, *, library_id, album_key, move):
+        self.events.append(("relocate", dict(move)))
+        return getattr(self, "refusals", {}).get(move["source"])
+
+    def remove_broken(self, *, library_id, album_key, track):
+        self.events.append(("remove", track["path"]))
+        return self.refusals.get(track["path"]) if hasattr(self, "refusals") else None
+
+
+def _ordered_album(tmp_path, names=("01 - Opening.flac", "02 - Middle.flac", "12 - Extra.flac")):
+    for name in names:
+        (tmp_path / name).write_bytes(b"audio")
+    tracks = [_track(str(tmp_path / name), 1, number) for number, name in zip((1, 2, 12), names)]
+    rows = [{**_row("track_number", "8", 1, 12, "12"), "kind": "disc_track_number"},
+            {**_row("track_number", "3", 1, 2, "2"), "kind": "track_order"},
+            {**_row("track_number", "2", 1, 1, "1"), "kind": "track_order"}]
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def _with_steps(monkeypatch, steps):
+    monkeypatch.setattr(writer_module, "_file_steps", lambda _config: steps)
+    return steps
+
+
+def test_a_written_track_order_renames_its_files_once_the_tags_are_saved(monkeypatch, saves, tmp_path):
+    steps = _with_steps(monkeypatch, Steps())
+    _run(_writer(monkeypatch, Repository({"lumor": _ordered_album(tmp_path)})), actor_account_id=7, total_rows=3)
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["02 - Opening.flac", "03 - Middle.flac",
+                                                                "08 - Extra.flac"]
+    [(payload, _scope)] = saves
+    record = next(event for event in steps.events if event[0] == "record")
+    assert record[1] == "rename" and payload["client_request_id"] == record[2], "the step waits on this save"
+    assert [event[0] for event in steps.events] == ["recover", "record", "renamed"], \
+        "recorded before the tags are written, renamed after"
+
+
+def test_a_tag_save_that_fails_cancels_its_renames(monkeypatch, tmp_path):
+    from music_app.routes import api_wave_a_asgi_routes
+
+    async def failing(request, payload, *, history_scope, **_kwargs):
+        return {"ok": False, "error": "refused"}
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", failing)
+    steps = _with_steps(monkeypatch, Steps())
+    writer = _writer(monkeypatch, Repository({"lumor": _ordered_album(tmp_path)}))
+    _run(writer, actor_account_id=7, total_rows=3)
+
+    assert ("finish", "cancelled") in steps.events and not any(event[0] == "renamed" for event in steps.events)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["01 - Opening.flac", "02 - Middle.flac",
+                                                                "12 - Extra.flac"]
+    assert writer.progress()["failed"] == 1
+
+
+def test_a_name_clash_stops_the_album_before_any_tag_is_written(monkeypatch, saves, tmp_path):
+    steps = _with_steps(monkeypatch, Steps())
+    album = _ordered_album(tmp_path)
+    (tmp_path / "03 - Middle.flac").write_bytes(b"another song")
+    writer = _writer(monkeypatch, Repository({"lumor": album}))
+    _run(writer, actor_account_id=7, total_rows=3)
+
+    assert saves == [] and [event[0] for event in steps.events] == ["recover"]
+    assert writer.progress()["failed"] == 1
+
+
+def test_renames_that_fail_after_the_tags_are_saved_count_the_album_as_failed(monkeypatch, saves, tmp_path, caplog):
+    _with_steps(monkeypatch, Steps(reason="02 - Middle.flac could not be renamed: in use."))
+    writer = _writer(monkeypatch, Repository({"lumor": _ordered_album(tmp_path)}))
+    with caplog.at_level(logging.WARNING):
+        _run(writer, actor_account_id=7, total_rows=3)
+
+    assert writer.progress()["failed"] == 1
+    assert "02 - Middle.flac could not be renamed: in use." in caplog.text
+
+
+def test_an_album_without_a_track_order_records_no_step(monkeypatch, saves):
+    steps = _with_steps(monkeypatch, Steps())
+    _run(_writer(monkeypatch, Repository()), actor_account_id=7, total_rows=3)
+    assert [event[0] for event in steps.events] == ["recover"] and "client_request_id" not in saves[0][0]
+
+
+def _broken_album(*, with_tag_change=True):
+    tracks = [_track("/fixture/a/01.flac", 1, 1), _track("/fixture/a/02.flac", 1, 2), _track("/fixture/a/03.flac", 1, 3)]
+    rows = [{**_row("file", "delete", 1, 2, "Silent"), "kind": "broken_file"},
+            {**_row("file", "delete", 1, 3, "Quiet"), "kind": "broken_file"}]
+    if with_tag_change:
+        rows.append({**_row("title", "Lantern Song", 1, 1, "Lantern"), "kind": "track_title"})
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def test_the_broken_files_picked_are_their_tracks_with_files():
+    album = _broken_album()
+    assert [track["path"] for track in broken_files(album)] == ["/fixture/a/02.flac", "/fixture/a/03.flac"]
+    assert [track["path"] for track in broken_files(album, [album["rows"][1]])] == ["/fixture/a/03.flac"]
+    assert broken_files({**album, "tracks": [{**_track("", 1, 2)}]}) == []
+
+
+@pytest.mark.parametrize("with_tag_change", [True, False])
+def test_approved_broken_files_are_removed_after_the_albums_tags_are_written(monkeypatch, saves, with_tag_change):
+    steps = _with_steps(monkeypatch, Steps())
+    repository = Repository({"lumor": _broken_album(with_tag_change=with_tag_change)})
+    writer = _writer(monkeypatch, repository)
+    _run(writer, actor_account_id=7, total_rows=3)
+
+    assert len(saves) == (1 if with_tag_change else 0)
+    assert [event for event in steps.events if event[0] == "remove"] == [
+        ("remove", "/fixture/a/02.flac"), ("remove", "/fixture/a/03.flac")]
+    assert repository.refreshed == [[5]], "the removed tracks' rows leave the queue"
+    assert writer.progress()["failed"] == 0 and writer.progress()["written"] == (3 if with_tag_change else 2)
+
+
+def test_a_broken_file_that_stays_leaves_its_row_waiting_and_the_album_failed(monkeypatch, saves, caplog):
+    steps = _with_steps(monkeypatch, Steps())
+    steps.refusals = {"/fixture/a/02.flac": "02.flac plays now, so it was not removed."}
+    repository = Repository({"lumor": _broken_album()})
+    writer = _writer(monkeypatch, repository)
+    with caplog.at_level(logging.WARNING):
+        _run(writer, actor_account_id=7, total_rows=3)
+
+    assert ("remove", "/fixture/a/03.flac") in steps.events, "one refusal does not stop the album's other removals"
+    assert "02.flac plays now, so it was not removed." in caplog.text
+    assert repository.refreshed == [[5]] and writer.progress()["failed"] == 1
+
+
+def _titled(names, titles, moves=()):
+    album = _ordered(names, moves)
+    album["rows"] += [{"field": "title", "disc_number": 1, "track_number": number, "current_value": "old",
+                       "proposed_value": title, "kind": "track_title"} for number, title in titles]
+    return album
+
+
+@pytest.mark.parametrize("name,title,renamed", [
+    ("09 -  .mp3", "Amoevha", "09 - Amoevha.mp3"),  # an empty title part takes the written title
+    ("01 - Lantern Sng.flac", "Lantern Song", "01 - Lantern Song.flac"),
+    ("001 - Old.flac", 'Why? / Because: "Yes"', "001 - Why Because Yes.flac"),  # made safe for the file system
+    ("01 - Old.flac", "Trailing dots...", "01 - Trailing dots.flac"),
+    ("(01) - Old.mp3", "Lantern Song", "(01) - Lantern Song.mp3"),
+])
+def test_a_written_title_renames_the_title_part_keeping_the_leading_number(name, title, renamed):
+    assert _renames(_titled([name], [(1, title)])) == [(f"/music/album/{name}", f"/music/album/{renamed}")]
+
+
+@pytest.mark.parametrize("name", ["Old Song.flac", "01 Old Song.flac", "01-Old.flac", "01 - .flac"])
+def test_a_name_without_the_number_dash_title_pattern_or_already_right_is_left_alone(name):
+    title = "" if name == "01 - .flac" else "New Song"
+    assert _renames(_titled([name], [(1, title)] if title else [])) == []
+
+
+def test_a_written_order_and_title_together_change_both_parts():
+    album = _titled(["01 - First.flac", "02 - Secnd.flac"], [(2, "Second")], moves=[(1, 2), (2, 1)])
+    assert sorted(_renames(album)) == [("/music/album/01 - First.flac", "/music/album/02 - First.flac"),
+                                       ("/music/album/02 - Secnd.flac", "/music/album/01 - Second.flac")]
+
+
+def test_a_title_that_would_take_another_files_name_stops_the_album():
+    from music_app.services.musicbrainz_corrections_write import AlbumNotWritable
+
+    with pytest.raises(AlbumNotWritable, match="would replace another file"):
+        _renames(_titled(["01 - Song.flac"], [(1, "Other")]), existing={"/music/album/01 - Other.flac"})
+
+
+def test_an_unpicked_title_renames_nothing():
+    from music_app.services.musicbrainz_corrections_write import file_renames
+
+    album = _titled(["01 - Old.flac"], [(1, "New")])
+    assert file_renames(album, [], exists=lambda _path: False) == []
+
+
+BONUS_ROW = {**_row("bonus_disc", "box:2", current="harbor"), "kind": "bonus_disc_of_album"}
+
+
+class BonusRepository(Repository):
+    """The album "lumor" with its approved bonus-disc item for "harbor", read again by key."""
+
+    def __init__(self, item):
+        super().__init__({"lumor": {"library_id": 1, "album_id": 5, "rows": [BONUS_ROW], "tracks": []}})
+        self.item, self.item_reads = item, []
+
+    def bonus_disc_item(self, *, album_key, bonus_key, value):
+        self.item_reads.append((album_key, bonus_key, value))
+        return self.item
+
+
+def _bonus_item(tmp_path):
+    main, bonus = tmp_path / "Ten Floors Below", tmp_path / "Nine Nights After"
+    for folder, names in ((main, ("01 - Glass Stairwell.flac",)), (bonus, ("01 - Night One.flac",))):
+        folder.mkdir()
+        for name in names:
+            (folder / name).write_bytes(b"audio")
+    return {"library_id": 1, "main_album_id": 5, "bonus_album_id": 6, "disc_position": 2,
+            "media": [{"position": 1, "title": None}, {"position": 2, "title": None}],
+            "main": {"title": "Ten Floors Below", "album_artist": "Lanternfish Orchard", "year": 2008, "genres": [],
+                     "folder": str(main), "tracks": [{"track_id": 1, "path": str(main / "01 - Glass Stairwell.flac")}]},
+            "bonus": {"title": "Nine Nights After", "folder": str(bonus),
+                      "tracks": [{"track_id": 10, "path": str(bonus / "01 - Night One.flac")}]}}
+
+
+def test_an_approved_bonus_disc_item_saves_both_albums_then_moves_their_files_into_disc_folders(
+        monkeypatch, saves, tmp_path):
+    steps = _with_steps(monkeypatch, Steps())
+    repository = BonusRepository(_bonus_item(tmp_path))
+    _run(_writer(monkeypatch, repository), actor_account_id=7, total_rows=1)
+
+    main = tmp_path / "Ten Floors Below"
+    assert repository.item_reads == [("lumor", "harbor", "box:2")]
+    # The main album's disc tags first, then the bonus album's: its save is the one the moves wait on.
+    assert [payload["album"]["key"] for payload, _scope in saves] == ["lumor", "harbor"]
+    assert saves[1][0]["updates"] == {str(tmp_path / "Nine Nights After" / "01 - Night One.flac"): {
+        "album": "Ten Floors Below", "album_artist": "Lanternfish Orchard", "year": "2008", "disc_number": "2",
+        "total_discs": "2", "disc_subtitle": "Nine Nights After"}}
+    record = next(event for event in steps.events if event[0] == "record")
+    assert record[1] == "move" and saves[1][0]["client_request_id"] == record[2]
+    assert [event[0] for event in steps.events] == ["recover", "record", "renamed"]
+    assert sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*.flac")) == [
+        str(main.relative_to(tmp_path) / "CD1 - Ten Floors Below" / "01 - Glass Stairwell.flac"),
+        str(main.relative_to(tmp_path) / "CD2 - Nine Nights After" / "01 - Night One.flac")]
+    assert not (tmp_path / "Nine Nights After").exists(), "the emptied bonus folder is removed"
+    assert repository.refreshed == [[6], [5]]
+
+
+def test_a_bonus_disc_item_that_cannot_move_cleanly_writes_nothing(monkeypatch, saves, tmp_path, caplog):
+    steps = _with_steps(monkeypatch, Steps())
+    item = _bonus_item(tmp_path)
+    (tmp_path / "Nine Nights After" / "album.cue").write_text("FILE")
+    _run(_writer(monkeypatch, BonusRepository(item)), actor_account_id=7, total_rows=1)
+
+    assert saves == [] and [event[0] for event in steps.events] == ["recover"]
+    assert "CUE sheet" in caplog.text
+    assert (tmp_path / "Nine Nights After" / "01 - Night One.flac").exists()
+
+
+def test_a_bonus_disc_item_that_no_longer_holds_writes_nothing_and_is_compared_again(monkeypatch, saves):
+    repository = BonusRepository(None)
+    _run(_writer(monkeypatch, repository), actor_account_id=7, total_rows=1)
+
+    assert saves == [] and repository.refreshed == [[5]]
+
+
+def test_a_bonus_disc_row_writes_no_tag_of_its_own():
+    album = {**ALBUM, "rows": [*ALBUM["rows"], BONUS_ROW]}
+    assert album_updates(album) == album_updates(ALBUM)
+
+
+def _shared_place(extra_file):
+    """Track 1 held twice on an untagged disc: the release song (id 1) and the album's own song (id 11)."""
+    tracks = [_track("/fixture/a/01 Opening.mp3", 1, 1), {**_track(f"/fixture/a/{extra_file}", 1, 1), "track_id": 11}]
+    rows = [{**_row("track_number", "11", 1, 1, "1"), "kind": "disc_track_number", "local_track_id": 11},
+            {**_row("title", "Opening", 1, 1, "opening"), "kind": "case", "local_track_id": 1}]
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def test_a_row_naming_its_track_writes_that_track_alone_where_two_share_a_place():
+    updates, count = album_updates(_shared_place("11 Night One.mp3"))
+    assert (updates, count) == ({"/fixture/a/01 Opening.mp3": {"title": "Opening"},
+                                 "/fixture/a/11 Night One.mp3": {"track_number": "11"}}, 2)
+
+
+@pytest.mark.parametrize("extra_file,renamed", [
+    ("11 Night One.mp3", None),  # the file already says its new number
+    ("01 Night One.mp3", "11 Night One.mp3"),  # the file says the number it leaves
+    ("Night One.mp3", None),
+])
+def test_a_renumbered_track_at_a_shared_place_renames_its_file_only_from_its_old_number(extra_file, renamed):
+    renames = _renames(_shared_place(extra_file))
+    assert renames == ([] if renamed is None else [(f"/fixture/a/{extra_file}", f"/fixture/a/{renamed}")])
+
+
+def _untagged_reordered():
+    """Three files with no disc or track tags, numbered by their names; the track order swaps the first two, each
+    row naming its file."""
+    tracks = [{"track_id": track_id, "path": f"/fixture/a/({number:02d}) - {title}.mp3", "disc_number": None,
+               "track_number": None} for track_id, number, title in ((21, 1, "Moon Road"), (22, 2, "Harbor Lights"),
+                                                                    (23, 3, "Low Tide"))]
+    rows = [{**_row("track_number", proposed, 1, place, ""), "kind": "track_order", "local_track_id": track_id}
+            for place, proposed, track_id in ((1, "2", 21), (2, "1", 22), (3, "3", 23))]
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def test_an_untagged_files_track_order_tags_and_renames_the_file_its_row_names():
+    updates, count = album_updates(_untagged_reordered())
+    assert (updates, count) == ({"/fixture/a/(01) - Moon Road.mp3": {"track_number": "2"},
+                                 "/fixture/a/(02) - Harbor Lights.mp3": {"track_number": "1"},
+                                 "/fixture/a/(03) - Low Tide.mp3": {"track_number": "3"}}, 3)
+    assert sorted(_renames(_untagged_reordered())) == [
+        ("/fixture/a/(01) - Moon Road.mp3", "/fixture/a/(02) - Moon Road.mp3"),
+        ("/fixture/a/(02) - Harbor Lights.mp3", "/fixture/a/(01) - Harbor Lights.mp3")]
+
+
+def test_an_artist_rename_writes_the_album_artist_and_each_track_artist_under_the_old_name():
+    tracks = [{**_track("/fixture/a/01 Song.mp3", 1, 1), "artist": "LMN"},
+              {**_track("/fixture/a/02 Duet.mp3", 1, 2), "artist": "Guest Singer"}]
+    rows = [{**_row("album_artist", "Lund Moor Nash", current="LMN"), "kind": "artist_rename"}]
+    updates, count = album_updates({"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks})
+    assert (updates, count) == ({"/fixture/a/01 Song.mp3": {"album_artist": "Lund Moor Nash", "artist": "Lund Moor Nash"},
+                                 "/fixture/a/02 Duet.mp3": {"album_artist": "Lund Moor Nash"}}, 1)
+
+
+def test_an_artist_rename_matches_the_old_name_in_any_case_as_the_shown_value_does():
+    # The store shows the rename on a track by SQL lower(); the writer matches the same tracks, so what the queue
+    # shows is what is written: a case-only difference matches, a spelling the lower case keeps apart ("ß", "ss")
+    # does not.
+    tracks = [{**_track("/fixture/a/01 Song.mp3", 1, 1), "artist": "lmn"},
+              {**_track("/fixture/a/02 Street.mp3", 1, 2), "artist": "Straße Band"}]
+    rows = [{**_row("album_artist", "Lund Moor Nash", current="LMN"), "kind": "artist_rename"}]
+    updates, _count = album_updates({"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks})
+    assert updates["/fixture/a/01 Song.mp3"]["artist"] == "Lund Moor Nash"
+    renamed = [{**_row("album_artist", "Avenue Band", current="STRASSE BAND"), "kind": "artist_rename"}]
+    updates, _count = album_updates({"library_id": 1, "album_id": 5, "rows": renamed, "tracks": tracks})
+    assert "artist" not in updates["/fixture/a/02 Street.mp3"]
+
+
+def _found_album(*, parent="X:\\Library\\Scores", with_tag_change=False):
+    tracks = [{**_track("/fixture/shared/05 - Lantern.flac", 1, 1), "title": "Lantern Song"}]
+    rows = [{**_row("folder", "1:7", 1, 1, "shared"), "kind": "release_folder", "local_track_id": 1,
+             "move_parent": parent, "move_folder": "2019 - Various Artists - Northern Tales"}]
+    if with_tag_change:
+        rows.append({**_row("title", "Lantern Song", 1, 1, "Lantern"), "kind": "track_title"})
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def test_a_found_tracks_move_is_its_file_into_the_named_folder_as_the_releases_track():
+    album = _found_album()
+    assert folder_moves(album) == [{"track_id": 1, "source": "/fixture/shared/05 - Lantern.flac",
+                                    "parent_path": "X:\\Library\\Scores",
+                                    "folder_name": "2019 - Various Artists - Northern Tales",
+                                    "file_name": "07 - Lantern Song.flac"}]
+    assert folder_moves(_found_album(parent=None)) == [], "no folder named: nothing moves"
+    assert folder_moves(album, [{**album["rows"][0], "proposed_value": "other"}]) == [], "not picked"
+
+
+@pytest.mark.parametrize("with_tag_change", [True, False])
+def test_an_approved_found_track_moves_after_its_albums_tags_are_written(monkeypatch, saves, with_tag_change):
+    steps = _with_steps(monkeypatch, Steps())
+    repository = Repository({"lumor": _found_album(with_tag_change=with_tag_change)})
+    writer = _writer(monkeypatch, repository)
+    _run(writer, actor_account_id=7, total_rows=2 if with_tag_change else 1)
+
+    assert len(saves) == (1 if with_tag_change else 0)
+    assert [event[1]["file_name"] for event in steps.events if event[0] == "relocate"] == ["07 - Lantern Song.flac"]
+    assert repository.refreshed == [[5]], "its folder row leaves the queue once its folder is its own"
+    assert writer.progress()["failed"] == 0
+
+
+def test_a_found_track_that_stays_leaves_its_album_failed_with_why(monkeypatch, saves, caplog):
+    steps = _with_steps(monkeypatch, Steps())
+    steps.refusals = {"/fixture/shared/05 - Lantern.flac": "That folder doesn't exist"}
+    writer = _writer(monkeypatch, Repository({"lumor": _found_album()}))
+    with caplog.at_level(logging.WARNING):
+        _run(writer, actor_account_id=7, total_rows=1)
+
+    assert writer.progress()["failed"] == 1
+    assert "That folder doesn't exist" in caplog.text
+
+
+def _spread_album(*, parent=None):
+    def track(track_id, number, folder):
+        return {"track_id": track_id, "disc_number": 1, "track_number": number, "title": f"Song {number}",
+                "path": f"{folder}/0{number} - Song {number}.flac", "folder": folder, "root_kind": "main_library"}
+    tracks = [track(1, 1, "X:/Music/Ember"), track(2, 2, "X:/Music/Ember"), track(3, 3, "X:/Music/Ember"),
+              track(4, 4, "X:/Inbox/Ember extra"), track(5, 5, "X:/Inbox/Ember extra/CD2")]
+    rows = [{**_row("folder", "Ember", 0, 0, "Ember extra"), "kind": "album_folder", "local_track_id": 4,
+             "move_parent": parent, "move_folder": None}]
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def test_an_outside_folders_files_move_into_the_album_folder_keeping_their_names_and_disc_folders():
+    assert album_folder_moves(_spread_album()) == [
+        {"track_id": 4, "source": "X:/Inbox/Ember extra/04 - Song 4.flac", "parent_path": "X:/Music/Ember",
+         "folder_name": "", "file_name": "04 - Song 4.flac"},
+        {"track_id": 5, "source": "X:/Inbox/Ember extra/CD2/05 - Song 5.flac", "parent_path": "X:/Music/Ember",
+         "folder_name": "CD2", "file_name": "05 - Song 5.flac"}]
+    named = album_folder_moves(_spread_album(parent="X:/Music/Ember (Deluxe)"))
+    assert {move["parent_path"] for move in named} == {"X:/Music/Ember (Deluxe)"}, "the folder the user named"
+    album = _spread_album()
+    assert album_folder_moves(album, [{**album["rows"][0], "proposed_value": "other"}]) == [], "not picked"
+
+
+def test_an_outside_folder_already_moved_or_renamed_moves_nothing():
+    album = _spread_album()
+    for track in album["tracks"]:
+        track.update(folder="X:/Music/Ember", path=track["path"].replace("X:/Inbox/Ember extra", "X:/Music/Ember"))
+    assert album_folder_moves(album) == []
+
+
+def test_an_approved_outside_folder_moves_its_files_and_writes_no_tag(monkeypatch, saves):
+    steps = _with_steps(monkeypatch, Steps())
+    writer = _writer(monkeypatch, Repository({"lumor": _spread_album()}))
+    _run(writer, actor_account_id=7, total_rows=1)
+
+    assert saves == []
+    assert [event[1]["source"] for event in steps.events if event[0] == "relocate"] == [
+        "X:/Inbox/Ember extra/04 - Song 4.flac", "X:/Inbox/Ember extra/CD2/05 - Song 5.flac"]
+    assert writer.progress()["failed"] == 0

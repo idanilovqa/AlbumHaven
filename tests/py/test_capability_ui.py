@@ -68,12 +68,20 @@ def test_rendref_desktop_projection_only_hides_unimplemented_move():
     value = projection(["owner", "admin"], bootstrap=True, primary_owner=True)
     assert set(value["denied_selectors"]) == {
         "[data-move-problematic-album]",
-        '[data-required-action="capability.move"]',
-        '[data-required-action="library.files.move"]',
+        '[data-required-action="library.albums.move"]',
         '[data-album-card-action="move_to_library"]',
         '[data-album-card-action="move_to_hoard"]',
     }
     assert value["denied_tabs"] == []
+
+
+def test_the_owners_web_projection_shows_moving_files_without_the_administrator_role():
+    for surface in ("private_web", "desktop"):
+        value = projection(["owner"], surface, primary_owner=True)
+        assert '[data-required-action="library.files.move"]' not in value["denied_selectors"], surface
+    for surface in ("mobile", "tv"):
+        value = projection(["owner"], surface, primary_owner=True)
+        assert '[data-required-action="library.files.move"]' in value["denied_selectors"], surface
 
 
 def test_template_serializes_policy_and_hides_denied_controls_before_scripts():

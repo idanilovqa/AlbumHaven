@@ -1,0 +1,86 @@
+"""One album whose files spell its title two ways in one folder: a one-letter typo in some files' album tag.
+
+In one album folder (the build's bucket container) and one edition, the files of two album titles that differ by
+one letter (one added, dropped or changed, or two neighbours swapped) are one album when they have the same album
+artists and years and no disc and track number in common. The smaller set joins the larger, whose title the album
+keeps; on a tie they stay apart. Titles shorter than ``_SHORTEST_TITLE`` letters never join ("Tide", "Tides").
+
+Decided from one folder's tags alone. Titles one edit apart share a title with one letter deleted, so each title
+is compared only with those, never with every other title of the folder.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Callable, Mapping, MutableMapping
+
+_SHORTEST_TITLE = 6
+
+BucketKey = tuple[str, str, str]  # (container, folded album title, folded edition)
+
+
+def _one_edit_apart(left: str, right: str) -> bool:
+    if left == right or abs(len(left) - len(right)) > 1:
+        return False
+    if len(left) == len(right):
+        differing = [index for index, (a, b) in enumerate(zip(left, right)) if a != b]
+        return len(differing) == 1 or (
+            len(differing) == 2 and differing[1] == differing[0] + 1
+            and left[differing[0]] == right[differing[1]] and left[differing[1]] == right[differing[0]])
+    shorter, longer = sorted((left, right), key=len)
+    return any(longer[:index] + longer[index + 1:] == shorter for index in range(len(longer)))
+
+
+def _deletions(title: str) -> set[str]:
+    return {title, *(title[:index] + title[index + 1:] for index in range(len(title)))}
+
+
+def join_title_typos(
+    buckets: MutableMapping[BucketKey, list[dict[str, object]]],
+    *, artist_key: Callable[[object], str], number: Callable[[object], int | None],
+) -> None:
+    """Moves each typo bucket's files into the bucket of the title it misspells, in place."""
+    by_place: dict[tuple[str, str], list[BucketKey]] = defaultdict(list)
+    for key in buckets:
+        if len(key[1]) >= _SHORTEST_TITLE:
+            by_place[(key[0], key[2])].append(key)
+    for keys in by_place.values():
+        if len(keys) < 2:
+            continue
+        by_variant: dict[str, list[BucketKey]] = defaultdict(list)
+        for key in keys:
+            for variant in _deletions(key[1]):
+                by_variant[variant].append(key)
+        for key in sorted(keys, key=lambda item: (len(buckets.get(item) or ()), item)):
+            files = buckets.get(key)
+            if not files:
+                continue
+            candidates = {other for variant in _deletions(key[1]) for other in by_variant[variant]
+                          if other != key and _one_edit_apart(key[1], other[1])}
+            homes = [other for other in candidates
+                     if len(buckets.get(other) or ()) > len(files) and _one_album(files, buckets[other],
+                                                                                   artist_key, number)]
+            if len(homes) == 1:
+                buckets[homes[0]].extend(buckets.pop(key))
+
+
+def _one_album(left: list[Mapping[str, object]], right: list[Mapping[str, object]],
+               artist_key: Callable[[object], str], number: Callable[[object], int | None]) -> bool:
+    def credits(files):
+        return {artist_key(entry.get("album_artist") or entry.get("artist")) for entry in files}
+
+    def years(files):
+        return {number(entry.get("year")) for entry in files}
+
+    def positions(files):
+        found = set()
+        for entry in files:
+            track = number(entry.get("track_number"))
+            if not track:
+                return None
+            found.add((number(entry.get("disc_number")) or 1, track))
+        return found
+
+    left_positions, right_positions = positions(left), positions(right)
+    return (credits(left) == credits(right) and years(left) == years(right)
+            and left_positions is not None and right_positions is not None
+            and not left_positions & right_positions)

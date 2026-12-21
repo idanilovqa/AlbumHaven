@@ -189,21 +189,21 @@ export class TrackModalActions {
   }
 
   // The notice is a short toast, so start watching before the change that triggers it.
-  watchForChangedAlbumNotice(options = {}) {
-    return this.trackModal.changedAlbumNotice.waitFor({
-      state: 'visible',
-      timeout: options.timeout || 120000,
-    });
-  }
-
-  // A gallery-opened album that was split elsewhere sends the user back to the gallery's cards.
-  async waitForChangedAlbumNotice(noticeShown) {
-    await noticeShown;
-    await this.waitForClosed();
-    await expect(this.trackModal.splitChooser).toHaveCount(0);
-    await expect(this.trackModal.subtitle).not.toHaveText(
-      'This album was split—choose the current release',
+  // An open album regrouped into several albums: Album Details closes and the chooser lists them; the chosen
+  // one opens.
+  async chooseRegroupedAlbum({ count, album, timeout = 120000 }) {
+    const chooser = this.trackModal.splitChooser;
+    await chooser.waitFor({ state: 'visible', timeout });
+    await expect(this.trackModal.dialog).toBeHidden();
+    await expect(chooser).toContainText(
+      `This album was regrouped and is now split into ${count} albums. Choose the one you want to open.`,
     );
+    await expect(this.trackModal.splitChooserChoices).toHaveCount(count);
+    const openButton = chooser.getByRole('button', { name: 'Open album', exact: true });
+    await expect(openButton).toBeDisabled();
+    await this.trackModal.splitChooserChoices.filter({ hasText: album }).click();
+    await openButton.click();
+    await expect(chooser).toHaveCount(0);
   }
 
   async clickClose(options = {}) {

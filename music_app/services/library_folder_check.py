@@ -27,6 +27,7 @@ from threading import Event, Thread
 
 from music_app.services import foreground_requests
 from music_app.services.app_logging import log_app_message
+from music_app.services.library_trash import is_trash_folder
 
 FOLDERS_PER_BATCH = 50
 WALK = "walk"
@@ -93,7 +94,7 @@ def _album_folders_after(
         children = sorted(
             ((*key, os.path.normcase(entry.name)), Path(entry.path))
             for entry in entries
-            if entry.is_dir(follow_symlinks=False)
+            if entry.is_dir(follow_symlinks=False) and not is_trash_folder(entry.name)
         )
         for child_key, child_path in reversed(children):
             if after is None or child_key > after or after[: len(child_key)] == child_key:

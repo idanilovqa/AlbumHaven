@@ -68,12 +68,22 @@ test('in Combine the tables fold to one choosable row per folder, the chosen one
   assert.match(load({ albumCombine: { albumKey: 'other', keepRef: '' } }).buildAlbumFolderReviewHtml(album()), /<details/);
 });
 
-test('the open entry shows its album folders right after its duplicate copies', () => {
+test('the entry\'s problem labels sit under its info block, above its copies and album folders', () => {
+  const c = load();
+  c.getIgnorableProblemRows = () => [];
+  c.normalizeProblemFilterReason = reason => String(reason || '').toLowerCase();
+  c.getVisibleProblemSuggestions = () => [];
+  c.getIgnoredRepairRowKeys = () => [];
+  c.buildAlertLabelHtml = ({ message }) => `<span class="alert-label">${message}</span>`;
+  const input = { ...album(), problem_reasons: ['Album in multiple folders'] };
+  const html = c.buildDetectedProblemsHtml(input, '', c.buildAlbumFolderReviewHtml(input));
+  const label = html.indexOf('>Album in multiple folders<');
+  assert.ok(label > html.indexOf('<div class="utility-album-problem-labels">'), 'the label is in the shared label row');
+  assert.ok(label < html.indexOf('Album folders</h4>'), 'the label row comes before the folder tables');
+  assert.equal(html.slice(html.indexOf('Album folders</h4>')).includes('>Album in multiple folders<'), false);
   const source = fs.readFileSync(path.join(runtime, 'utility-list-builders.js'), 'utf8');
-  const copies = source.indexOf('${buildDuplicateCopyReviewHtml(album)}');
-  const folders = source.indexOf('${buildAlbumFolderReviewHtml(album)}');
-  const problems = source.indexOf('${buildDetectedProblemsHtml(album,');
-  assert.ok(copies > 0 && folders > copies && problems > folders);
+  assert.match(source, /buildDetectedProblemsHtml\(album, buildMusicBrainzAlbumSectionsHtml\(album\),\s*buildDuplicateCopyReviewHtml\(album\) \+ buildAlbumFolderReviewHtml\(album\)\)/,
+    'the open entry passes its copies, then its album folders, to follow the label row');
 });
 
 test('the utility delegation starts, picks, cancels and confirms Combine', () => {
@@ -125,4 +135,14 @@ test('a refused Combine names why, keeps the choice, and refreshes nothing', asy
   assert.deepEqual(run.refreshes, []);
   assert.deepEqual(JSON.parse(JSON.stringify(run.c.state.utility.albumCombine)), { albumKey: 'band::album', keepRef: 'dcr1.kept' });
   assert.equal(run.c.state.utility.albumCombinePending, null);
+});
+
+test('both Combine action rows keep the shared 20px gap from the table below them', () => {
+  const css = fs.readFileSync(path.join(runtime, '../../css/runtime/utilities.css'), 'utf8');
+  assert.match(css, /\.utility-detected-actions:not\(\.utility-detected-actions--sticky\):has\(\+ :is\(\.compact-data-table, details\)\) \{\s*margin-bottom: 20px;\s*\}/);
+  // The rule reaches a row only when the table follows it directly.
+  const normal = load().buildAlbumFolderReviewHtml(album());
+  assert.match(normal, /<div class="utility-detected-actions">.*?<\/div><details\b/);
+  const choosing = load({ albumCombine: { albumKey: 'band::album', keepRef: '' } }).buildAlbumFolderReviewHtml(album());
+  assert.match(choosing, /<div class="utility-detected-actions">(?:<button[^]*?<\/button>)+<\/div><div class="compact-data-table"/);
 });

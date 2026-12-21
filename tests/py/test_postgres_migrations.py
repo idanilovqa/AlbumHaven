@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-241:] == [
+    assert migration_names[-261:] == [
         "0044_create_tag_edit_intents.sql",
         "0045_add_non_album_candidate_index.sql",
         "0046_add_local_auth_lifecycle.sql",
@@ -714,11 +714,31 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0426_mark_artist_undecided_albums_for_problematic_index.sql",
         "0427_store_musicbrainz_info_choices.sql",
         "0428_keep_discogs_artist_header_details.sql",
+        "0429_part_album_semantic_identity.sql",
+        "0430_mark_unlinked_albums_for_problematic_index.sql",
+        "0431_retire_leftover_library_rows.sql",
+        "0433_add_musicbrainz_broken_files_and_file_steps.sql",
+        "0434_mark_edition_gap_albums_for_problematic_index.sql",
         "0435_allow_musicbrainz_named_edition_kind.sql",
         "0436_mark_musicbrainz_corrections_for_split_disc_siblings.sql",
         "0437_add_musicbrainz_other_edition_leftovers.sql",
         "0438_version_discogs_lookup_searches.sql",
+        "0439_mark_bonus_disc_albums_for_problematic_index.sql",
+        "0440_add_musicbrainz_bonus_disc_items.sql",
+        "0442_allow_boxset_part_decisions.sql",
+        "0443_add_musicbrainz_artist_renames.sql",
+        "0444_create_album_regroup_backfill_state.sql",
+        "0445_create_problematic_duplicate_item_repair.sql",
         "0446_add_discogs_release_musicbrainz_releases.sql",
+        "0447_add_musicbrainz_corrected_track_number.sql",
+        "0448_add_musicbrainz_release_folder_moves.sql",
+        "0450_mark_rare_edition_albums_for_problematic_index.sql",
+        "0452_record_editions_musicbrainz_lacks.sql",
+        "0453_add_musicbrainz_album_folder_moves.sql",
+        "0454_mark_editions_musicbrainz_lacks_for_problematic_index.sql",
+        "0455_compare_richer_discogs_titles.sql",
+        "0456_add_musicbrainz_correction_refresh_runs.sql",
+        "0457_mark_edition_part_albums_for_problematic_index.sql",
     ]
 
 
@@ -4408,3 +4428,40 @@ def test_discogs_release_link_migration_keeps_one_answer_per_discogs_release():
             "  on integration.discogs_release_musicbrainz_releases (release_mbid);") in sql
     # Each row is asked for by the matcher; the migration backfills nothing.
     assert "insert into" not in sql
+
+
+def test_editions_musicbrainz_lacks_migration_adds_the_reasons_the_fact_and_queues_unfound_artists_once():
+    sql = (MIGRATIONS_DIR / "0452_record_editions_musicbrainz_lacks.sql").read_text(encoding="utf-8")
+
+    assert sql.startswith("-- depends on: 0438_version_discogs_lookup_searches.sql")
+    # 0419's reasons are kept and one is added.
+    for reason in ("'no_title_match'", "'credit_disagrees'", "'artist_unsure'", "'musicbrainz_unresolved'",
+                   "'musicbrainz_tracklist_malformed'", "'order_differs'", "'discogs_artist_only'",
+                   "'musicbrainz_tracks_missing'", "'no_artist_found'"):
+        assert reason in sql
+    assert "check (mb_needs_update is null or mb_needs_update in ('discogs_edition', 'files_edition'))" in sql
+    # The only write: one queued lookup per artist neither provider found, insert-only and idempotent.
+    assert sql.casefold().count("insert into") == 1
+    assert "insert into ops.metadata_enrichment_jobs" in sql and "on conflict do nothing;" in sql
+    for forbidden in ("update library.", "delete from", "create trigger", "create or replace function"):
+        assert forbidden not in sql.casefold(), forbidden
+
+
+def test_richer_discogs_titles_migration_watches_the_match_pairing_and_the_artist_identity():
+    sql = (MIGRATIONS_DIR / "0455_compare_richer_discogs_titles.sql").read_text(encoding="utf-8")
+
+    assert sql.startswith("-- depends on: 0404_compare_discogs_only_albums.sql")
+    assert "after update of discogs_release_id, track_pairing on library.local_album_discogs_releases" in sql
+    assert "after update of state, discogs_release_id, track_pairing on library.local_album_discogs_lookups" in sql
+    assert sql.count("execute function library.mark_discogs_correction_album();") == 2
+    # 0404's function stays as it is, and the one-time marks are 0456's: its only function marks the albums an
+    # artist identity or match change names, keyed, and nothing else writes.
+    assert "create or replace function library.mark_discogs_correction_album" not in sql
+    assert sql.count("create or replace function") == 1
+    assert sql.count("insert into library.musicbrainz_correction_refresh_marks") == 2
+    assert sql.count("insert into") == 2
+    for table in ("local_album_artist_identities", "local_artist_musicbrainz_matches"):
+        assert f"after insert or delete on library.{table}" in sql, table
+    assert "when (old.artist_mbid is distinct from new.artist_mbid)" in sql
+    for forbidden in ("update library.", "delete from"):
+        assert forbidden not in sql, forbidden

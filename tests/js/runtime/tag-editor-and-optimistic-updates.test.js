@@ -651,6 +651,98 @@ test('track modal hands each track row provider sub-section to the track table, 
   assert.ok([...tableConfig.groups[0].tracks].every((track) => !('sectionTitle' in track)));
 });
 
+test('Album Details lists tracks at the place the matched edition gives them, before their tags are written', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const track = (title, number, shown = {}) => ({ path: `C:/Music/${number}.flac`, title, track_number: number,
+    disc_number: 1, duration_seconds: 180, ...shown });
+  // Tagged 1, 2, 3 and 12: the edition swaps 2 and 3 and moves 2 to its second disc; the extra 12 follows as 8.
+  const tracks = [track('Opening', 1), track('Closing', 2, { display_track_number: 3, display_disc_number: 2 }),
+    track('Middle', 3, { display_track_number: 2 }), track('Extra Song', 12, { display_track_number: 8 })];
+  context.buildTrackListHtml(tracks, {});
+
+  const shown = [...tableConfig.groups].map((group) => [group.discNumber,
+    [...group.tracks].map((item) => `${item.trackNumber} ${item.title}`)]);
+  assert.equal(JSON.stringify(shown), JSON.stringify([[1, ['1 Opening', '2 Middle', '8 Extra Song']], [2, ['3 Closing']]]));
+  assert.deepEqual(tracks.map((item) => item.track_number), [1, 2, 3, 12], 'the tags themselves are unchanged');
+});
+
+test('playing from Album Details follows the matched edition\'s order it shows', () => {
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    document: { documentElement: null },
+  });
+  const track = (title, number, shown = {}) => ({ path: `C:/Music/${number}.flac`, title, track_number: number,
+    disc_number: 1, duration_seconds: 180, ...shown });
+  const album = { key: 'album', name: 'Album', album_artist: 'Band', tracks: [track('Opening', 1),
+    track('Closing', 2, { display_track_number: 3 }), track('Middle', 3, { display_track_number: 2 }),
+    track('Extra Song', 12, { display_track_number: 8 })] };
+
+  const queue = context.buildQueueTracksForAlbum(album, 'C:/Music/1.flac');
+  assert.equal(JSON.stringify(queue.tracks.map((item) => item.title)),
+    JSON.stringify(['Opening', 'Middle', 'Closing', 'Extra Song']));
+});
+
+test('a main CD plays on into the next main CD in the discs and places Album Details shows', () => {
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    document: { documentElement: null },
+  });
+  const track = (title, disc, number, shown = {}) => ({ path: `C:/Music/${disc}-${number}.flac`, title,
+    track_number: number, disc_number: disc, duration_seconds: 180, ...shown });
+  // Tagged CD 1: 1-3, CD 2: 1. The edition moves CD 1's third song to CD 2's second place.
+  const album = { key: 'album', name: 'Album', album_artist: 'Band', tracks: [track('One', 1, 1), track('Two', 1, 2),
+    track('Moved', 1, 3, { display_disc_number: 2, display_track_number: 2 }), track('Disc Two Opener', 2, 1)] };
+
+  const queue = context.buildQueueTracksForAlbum(album, 'C:/Music/1-1.flac');
+  assert.equal(JSON.stringify(queue.tracks.map((item) => item.title)),
+    JSON.stringify(['One', 'Two', 'Disc Two Opener', 'Moved']));
+  assert.equal(queue.currentIndex, 0);
+});
+
+test('Album Details list a broken file proposed for deletion last, under LOCAL ONLY, and the album\'s songs under its name', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const track = (title, number, disc, shown = {}) => ({ path: `C:/Music/${disc}-${number}.flac`, title, track_number: number,
+    disc_number: disc, duration_seconds: 180, ...shown });
+  const tracks = [track('Opening', 1, 1), track('Prelude Fragment', 2, 1, { duration_seconds: 0, display_local_only: true }),
+    track('Closing', 3, 1), track('Second Disc', 1, 2), track('Found Elsewhere', 4, 1)];
+  context.buildTrackListHtml(tracks, { name: 'Harbour Lights', track_rows: [
+    { path: tracks[4].path, track_number: 4, section: 'LOCAL EXTRAS', local_extra: true }] });
+
+  const shown = [...tableConfig.groups].map((group) => [...group.tracks].map((item) => `${item.title}|${item.section}`));
+  assert.equal(JSON.stringify(shown), JSON.stringify([['Opening|Harbour Lights', 'Closing|Harbour Lights'],
+    ['Second Disc|Harbour Lights', 'Found Elsewhere|LOCAL EXTRAS', 'Prelude Fragment|LOCAL ONLY']]));
+
+  context.buildTrackListHtml(tracks.filter((item) => !item.display_local_only), { name: 'Harbour Lights', track_rows: [] });
+  assert.ok([...tableConfig.groups].every((group) => [...group.tracks].every((item) => item.section === '')),
+    'no heading while nothing is listed apart');
+});
+
 test('Album Details lists LOCAL EXTRAS once, after the album\'s own songs, whatever their disc and number', () => {
   let tableConfig = null;
   const context = loadHelper([], {
@@ -5994,6 +6086,50 @@ test('album playback queue stores the canonical request key instead of the path 
   context.setAlbumPlaybackQueue(album, trackPath);
 
   assert.equal(context.state.player.playbackQueue.albumRef, album.album_ref);
+});
+
+test('the end of a main CD plays on into the album\'s next main CD, never into a bonus disc', () => {
+  const track = (disc, number, extra = {}) => ({
+    path: `C:\\Music\\Harbor Lights\\CD${disc}\\${number}.flac`, title: `CD${disc} song ${number}`,
+    track_number: number, disc_number: disc, ...extra,
+  });
+  const album = {
+    key: 'harbor-lights', name: 'Harbor Lights', album_artist: 'Vela Coast',
+    tracks: [track(2, 1), track(1, 2), track(1, 1), track(2, 2), track(3, 1, { disc_subtitle: 'Bonus Disc' })],
+  };
+  const context = loadHelper([album]);
+  context.state.player = { current: { path: album.tracks[1].path }, playbackQueue: null };
+
+  context.setAlbumPlaybackQueue(album, album.tracks[1].path);
+
+  const queue = context.state.player.playbackQueue;
+  assert.deepEqual(Array.from(queue.tracks, (item) => item.title),
+    ['CD1 song 1', 'CD1 song 2', 'CD2 song 1', 'CD2 song 2']);
+  assert.equal(queue.currentIndex, 1);
+  assert.equal(context.peekNextQueuedTrack().title, 'CD2 song 1');
+});
+
+test('a bonus disc started on its own plays alone, and the matched release decides which discs are main', () => {
+  const track = (disc, number) => ({
+    path: `C:\\Music\\Quiet Tide\\CD${disc}\\${number}.flac`, title: `CD${disc} song ${number}`,
+    track_number: number, disc_number: disc,
+  });
+  const album = {
+    key: 'quiet-tide', name: 'Quiet Tide', album_artist: 'Vela Coast',
+    musicbrainz_release: { last_main_disc_number: 1 },
+    tracks: [track(1, 1), track(1, 2), track(2, 1), track(2, 2)],
+  };
+  const context = loadHelper([album]);
+
+  context.state.player = { current: { path: album.tracks[1].path }, playbackQueue: null };
+  context.setAlbumPlaybackQueue(album, album.tracks[1].path);
+  assert.deepEqual(Array.from(context.state.player.playbackQueue.tracks, (item) => item.title),
+    ['CD1 song 1', 'CD1 song 2']);
+
+  context.state.player = { current: { path: album.tracks[2].path }, playbackQueue: null };
+  context.setAlbumPlaybackQueue(album, album.tracks[2].path);
+  assert.deepEqual(Array.from(context.state.player.playbackQueue.tracks, (item) => item.title),
+    ['CD2 song 1', 'CD2 song 2']);
 });
 
 test('cross-album continuity peek is side-effect free until the exact boundary consumes it', () => {

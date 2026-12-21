@@ -30,6 +30,7 @@
     "music_app/static/js/app-copy-worker.js",
     "music_app/services/client_layout_preferences.py",
     "music_app/services/scan_cache_persistence.py",
+    "music_app/services/moved_track_files.py",
     "music_app/services/deferred_missing_marks.py",
     "migrations/postgres/0321_mark_track_file_updates_per_statement.sql",
     "music_app/services/empty_local_album_retirement.py",
@@ -89,6 +90,10 @@
     "music_app/services/musicbrainz_corrections_postgres.py",
     "music_app/services/musicbrainz_correction_kinds.py",
     "music_app/services/musicbrainz_correction_display.py",
+    "music_app/services/musicbrainz_problem_labels.py",
+    "migrations/postgres/0430_mark_unlinked_albums_for_problematic_index.sql",
+    "migrations/postgres/0434_mark_edition_gap_albums_for_problematic_index.sql",
+    "music_app/static/js/runtime/musicbrainz-album-info.js",
     "migrations/postgres/0198_add_musicbrainz_correction_rows_and_decisions.sql",
     "migrations/postgres/0260_bound_musicbrainz_correction_reads.sql",
     "migrations/postgres/0278_add_automatic_musicbrainz_correction_kinds.sql",
@@ -255,6 +260,7 @@
     {
       "paths": [
         "music_app/services/scan_cache_persistence.py",
+        "music_app/services/moved_track_files.py",
         "music_app/services/empty_local_album_retirement.py",
         "music_app/services/missing_album_auto_removal.py",
         "music_app/services/deferred_missing_marks.py",
@@ -465,6 +471,10 @@
         "music_app/services/musicbrainz_corrections_postgres.py",
         "music_app/services/musicbrainz_correction_kinds.py",
         "music_app/services/musicbrainz_correction_display.py",
+        "music_app/services/musicbrainz_problem_labels.py",
+        "migrations/postgres/0430_mark_unlinked_albums_for_problematic_index.sql",
+        "migrations/postgres/0434_mark_edition_gap_albums_for_problematic_index.sql",
+        "music_app/static/js/runtime/musicbrainz-album-info.js",
         "migrations/postgres/0198_add_musicbrainz_correction_rows_and_decisions.sql",
         "migrations/postgres/0260_bound_musicbrainz_correction_reads.sql",
         "migrations/postgres/0278_add_automatic_musicbrainz_correction_kinds.sql",
@@ -514,6 +524,7 @@
         "music_app/static/js/runtime/compact-data-table.js",
         "music_app/static/css/runtime/compact-data-table.css",
         "music_app/services/scan_cache_persistence.py",
+        "music_app/services/moved_track_files.py",
         "music_app/services/duplicate_copy_retirement.py"
       ],
       "targets": [
@@ -709,6 +720,7 @@
     {
       "paths": [
         "music_app/services/scan_cache_persistence.py",
+        "music_app/services/moved_track_files.py",
         "music_app/services/scan_state.py",
         "music_app/services/progressive_scan_publication.py",
         "music_app/services/view_search.py",

@@ -82,17 +82,17 @@ test('FTC-MBID-008 a Discogs release\'s changes apply or wait in the Edits Queue
   await settingsModalAppBarActions.openSettings();
   await utilityTabBarActions.openTab('edits-queue');
   await stepLogger.step('A change in case alone is applied automatically', async () => {
-    await utilityEditsQueueActions.openSection('Applied automatically');
     const rows = (await utilityEditsQueueActions.readKindRows('case', { timeout: 120000 }))
       .filter((text) => text.includes(album));
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatch(changeShown('Sparse Title Track 1', tracks[0]));
+    await utilityEditsQueueActions.expectRowState('case', album, 'applied');
   });
   await stepLogger.step('A new track title waits for approval', async () => {
-    await utilityEditsQueueActions.openSection('Waiting for approval');
     const rows = (await utilityEditsQueueActions.readKindRows('track_title'))
       .filter((text) => text.includes(album));
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatch(changeShown('Sparse Title Track 2', tracks[1]));
+    await utilityEditsQueueActions.expectRowState('track_title', album, 'waiting');
   });
 });

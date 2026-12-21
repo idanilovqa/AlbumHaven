@@ -94,6 +94,16 @@ def artist_url(mbid: object) -> str | None:
     return f"https://musicbrainz.org/artist/{normalized}" if normalized else None
 
 
+def release_url(mbid: object) -> str | None:
+    normalized = _valid_mbid(mbid)
+    return f"https://musicbrainz.org/release/{normalized}" if normalized else None
+
+
+def release_group_url(mbid: object) -> str | None:
+    normalized = _valid_mbid(mbid)
+    return f"https://musicbrainz.org/release-group/{normalized}" if normalized else None
+
+
 def _bounded_aliases(value: object, limit: int) -> list[JsonDict]:
     aliases: list[JsonDict] = []
     if not isinstance(value, list) or limit <= 0:
@@ -260,13 +270,13 @@ _DATA_ARTIST_MBID = "33cf029c-63b0-41a0-9855-be2a3665fb3b"
 
 
 # Video media are not discs of the album (a bonus DVD).
-_VIDEO_FORMATS = frozenset({"dvd", "dvd-video", "blu-ray", "hd-dvd", "vhs", "vcd", "svcd", "umd", "laserdisc"})
+VIDEO_FORMATS = frozenset({"dvd", "dvd-video", "blu-ray", "hd-dvd", "vhs", "vcd", "svcd", "umd", "laserdisc"})
 
 
 def _is_audio_medium(medium: JsonDict) -> bool:
     # The video side of a hybrid disc ("DVDplus (DVD-Video side)") is video too.
     media_format = _text(medium.get("format")).casefold()
-    return media_format not in _VIDEO_FORMATS and "video side" not in media_format \
+    return media_format not in VIDEO_FORMATS and "video side" not in media_format \
         and _integer(medium.get("track-count")) > 0
 
 
@@ -302,6 +312,18 @@ def _group_release(release: JsonDict) -> JsonDict:
                  "recording_id": _valid_mbid((track.get("recording") or {}).get("id"))
                  if isinstance(track.get("recording"), dict) else None}
                 for index, track in enumerate(_audio_tracks(medium), start=1)]} for medium in media]}
+
+
+def _tracklist_track(position: int, track: JsonDict) -> JsonDict:
+    """One audio track of a release tracklist. Its recording's credit is kept only where it names others than the
+    track's: a track credited to the release's artist may be another artist's recording."""
+    credit = _artist_credit(track.get("artist-credit"))
+    recording = track.get("recording") if isinstance(track.get("recording"), dict) else {}
+    recording_credit = _artist_credit(recording.get("artist-credit"))
+    return {"position": position, "title": _text(track.get("title")), "length": _integer(track.get("length")) or None,
+            "artist_credit": credit,
+            **({"recording_artist_credit": recording_credit}
+               if recording_credit and recording_credit != credit else {})}
 
 
 def _artist_credit(value: object) -> list[JsonDict]:
@@ -924,10 +946,7 @@ class MusicBrainzClient:
             if not isinstance(medium, dict):
                 continue
             # Positions count audio tracks only, as a local rip numbers them.
-            tracks = [{"position": index, "title": _text(track.get("title")),
-                       "length": _integer(track.get("length")) or None,
-                       "artist_credit": _artist_credit(track.get("artist-credit"))}
-                      for index, track in enumerate(_audio_tracks(medium), start=1)]
+            tracks = [_tracklist_track(index, track) for index, track in enumerate(_audio_tracks(medium), start=1)]
             media.append({
                 "position": _integer(medium.get("position")), "title": _text(medium.get("title")) or None,
                 "format": _text(medium.get("format")) or None, "track_count": len(tracks), "tracks": tracks,

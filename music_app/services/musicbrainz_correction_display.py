@@ -33,6 +33,8 @@ from music_app.services.tracklist_sections import local_disc_number, untagged_di
 from music_app.services.track_transliteration import latin_form_language
 
 _TRACK_FIELDS = {"title": "display_title", "artist": "display_artist"}
+# A track's place in the edition's order (or a renumbered extra), shown at once; its tags change when written.
+_TRACK_PLACES = {"track_number": "display_track_number", "disc_number": "display_disc_number"}
 
 
 def _number(value: object, default: int = 0) -> int:
@@ -113,6 +115,8 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
     untagged = untagged_disc(track.get("disc_number") for track in listed)
     tracks = {(local_disc_number(track.get("disc_number"), untagged), _number(track.get("track_number"))): track
               for track in listed}
+    # A row naming its track (two songs at one place) shows on that track alone.
+    named = {str(track["key"]): track for track in listed if track.get("key")}
     for correction in shown:
         field, proposed = correction["field"], correction["proposed_value"]
         if field in album_fields:
@@ -120,18 +124,30 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
             if str(album.get(tag_field) or "") != proposed:
                 album[display_field] = proposed
             continue
-        if field not in _TRACK_FIELDS:
-            continue  # disc and track numbers have no display field
-        track = tracks.get((_number(correction["disc_number"]), _number(correction["track_number"])))
-        if track is not None and track.get(field) != proposed:
+        track = (named.get(str(correction["track_key"])) if correction.get("track_key")
+                 else tracks.get((_number(correction["disc_number"]), _number(correction["track_number"]))))
+        if track is None:
+            continue
+        if field == "file":  # A broken file proposed for deletion: listed apart until it is removed.
+            track["display_local_only"] = True
+        elif field in _TRACK_PLACES:
+            if _number(proposed) and _number(track.get(field)) != _number(proposed):
+                track[_TRACK_PLACES[field]] = _number(proposed)
+        elif field in _TRACK_FIELDS and track.get(field) != proposed:
             track[_TRACK_FIELDS[field]] = proposed
 
 
 _PAYLOAD_SQL = """
     select albums.album_key, albums.corrected_title, albums.corrected_album_artist, albums.corrected_release_year,
            latin.latin as title_latin, latin.reading_evidence as title_latin_evidence, releases.artist_credit, decision.original_year, decision.edition_year,
-           """ + credit_artists_sql("releases.artist_credit", "albums.library_id") + """ as credit_artists
+           """ + credit_artists_sql("releases.artist_credit", "albums.library_id") + """ as credit_artists,
+           coalesce(identity.artist_mbid, artist_match.artist_mbid)::text as artist_mbid
     from library.local_albums albums
+    left join library.local_album_artist_identities identity
+      on identity.library_id = albums.library_id and identity.album_key = albums.album_key
+    left join library.local_artist_musicbrainz_matches artist_match
+      on artist_match.library_id = albums.library_id and artist_match.local_artist_id = albums.artist_id
+     and artist_match.state = 'matched'
     left join library.local_album_musicbrainz_releases decision
       on decision.library_id = albums.library_id and decision.album_key = albums.album_key
      and decision.state <> 'unresolved'
@@ -144,7 +160,8 @@ _PAYLOAD_SQL = """
     where albums.album_key = any(%(album_keys)s::text[])
       and (albums.corrected_title is not null or albums.corrected_album_artist is not null
            or albums.corrected_release_year is not null
-           or latin.album_id is not null or releases.mbid is not null or decision.edition_year is not null);
+           or latin.album_id is not null or releases.mbid is not null or decision.edition_year is not null
+           or identity.artist_mbid is not null or artist_match.artist_mbid is not null);
 """
 
 
@@ -152,8 +169,10 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
     """Gallery cards: each album in a view payload gets ``display_title``, ``display_artist`` and
     ``display_year`` from its stored corrected values, only when they differ from what it shows
     (album keys, sorting and the tag fields are unchanged), ``display_edition_year`` beside the
-    original year, and ``title_latin`` (with ``title_latin_language``) when its tag title
-    shows and has a stored Latin form. One indexed read per response; a failure changes nothing."""
+    original year, ``title_latin`` (with ``title_latin_language``) when its tag title
+    shows and has a stored Latin form, and ``album_artist_mbid``, the MusicBrainz artist the album resolves to
+    (its own identity, else its artist's match), by which a gallery header joins only one artist's spellings.
+    One indexed read per response; a failure changes nothing."""
     albums: list[MutableMapping[str, object]] = []
 
     def visit(value: object) -> None:
@@ -180,6 +199,8 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
         row = rows.get(str(album["key"]))
         if not row:
             continue
+        if row.get("artist_mbid"):
+            album["album_artist_mbid"] = row["artist_mbid"]
         if row.get("corrected_title") and row["corrected_title"] != album.get("name"):
             album["display_title"] = row["corrected_title"]
         elif row.get("title_latin"):
@@ -202,6 +223,7 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
 
 _LISTEN_SQL = """
     select tracks.corrected_title as title, tracks.corrected_artist as artist, albums.corrected_title as album,
+           tracks.corrected_track_number as track_number,
            albums.corrected_album_artist as album_artist, releases.artist_credit
     from library.local_tracks tracks
     join library.local_albums albums on albums.id = tracks.album_id and albums.library_id = %(library_id)s
@@ -218,7 +240,7 @@ _LISTEN_SQL = """
 def with_corrected_listen_names(config: Mapping[str, object], payload: dict, *, library_id: object,
                                 connect=None) -> dict:
     """A listen write's payload with its track named as the player shows it: the shown (applied or
-    waiting) corrections of the track and its album, written to files or not, and the album's
+    waiting) corrections of the track (title, artist, track number) and its album, written to files or not, and the album's
     credited name; the track artist follows the shown album artist where it is the album artist's
     tag. A field nothing corrects, and an undone change, keep the tags the payload sent. The track
     is the resolved ``path`` or CUE ``canonical_match``, read by key in ``library_id`` with one
@@ -242,6 +264,8 @@ def with_corrected_listen_names(config: Mapping[str, object], payload: dict, *, 
     album_artist = row.get("album_artist") or credited_artist_name(row.get("artist_credit"))
     tag_album_artist = str(payload.get("album_artist") or payload.get("albumArtist") or "").strip()
     names = {key: row[key] for key in ("title", "album") if row.get(key)}
+    if row.get("track_number"):
+        names["track_number"] = str(row["track_number"])
     if album_artist:
         names["album_artist"] = album_artist
     if row.get("artist"):

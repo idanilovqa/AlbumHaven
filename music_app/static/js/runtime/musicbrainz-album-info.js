@@ -77,13 +77,19 @@ function buildMusicBrainzInfoVerifiedHtml(verified) {
   ].join('');
 }
 
+// How far a suggested release group agrees with the album (also Problematic Files' unlinked albums).
+function musicBrainzSuggestionEvidence(item) {
+  const tracks = (count) => `${count} track${count === 1 ? '' : 's'}`;
+  return item.title_agrees && item.tracks_agree === item.track_count ? `Title and ${tracks(item.track_count)} agree`
+    : `${item.tracks_agree} of ${tracks(item.track_count)} ${item.track_count === 1 ? 'agrees' : 'agree'}`;
+}
+
 function musicBrainzInfoSuggestionsHtml(suggestions) {
   if (!suggestions.length) return '';
   const table = buildMusicBrainzIdentityTableHtml({
     rows: suggestions.map((item) => ({
       mbid: item.release_group_mbid, name: item.title, facts: item.year ? String(item.year) : '',
-      evidence: item.title_agrees && item.tracks_agree === item.track_count ? `Title and ${item.track_count} tracks agree`
-        : `${item.tracks_agree} of ${item.track_count} tracks agree`,
+      evidence: musicBrainzSuggestionEvidence(item),
       url: `https://musicbrainz.org/release-group/${item.release_group_mbid}`,
     })),
     selectedMbid: null, ariaLabel: 'MusicBrainz release group candidates', targetLabel: 'Candidate release group / MBID',

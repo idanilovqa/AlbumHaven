@@ -20,6 +20,9 @@ from music_app.services.album_note_read_seams import (
     build_album_note_payload,
     build_visible_album_notes_payload,
 )
+from music_app.services.album_box_folders import join_box_discs
+from music_app.services.album_disc_titles import join_disc_marked_titles
+from music_app.services.album_title_typos import join_title_typos
 from music_app.services.album_display_metadata import (
     album_display_title,
     album_display_year,
@@ -1860,9 +1863,12 @@ def _link_duplicate_album_sources(
     defer_source_payloads: bool = False,
     cooperative: bool = False,
     related_artists: Collection[frozenset[str]] = frozenset(),
+    separate_copy_keys: Collection[str] = frozenset(),
 ) -> list[dict[str, object]]:
     """Link physical copies across edition records without changing their queues. ``related_artists``:
-    the pairs of folded album artists the stored Artist Family links (``_cross_artist_copies``)."""
+    the pairs of folded album artists the stored Artist Family links (``_cross_artist_copies``).
+    ``separate_copy_keys``: albums linked as incomplete copies of another album (copy_folder_links); each one's
+    files are a container of their own within their folder, so the unrelated files beside them never hide it."""
     containers: dict[str, dict[str, Track]] = {}
     folder_paths: dict[str, str] = {}
     album_folder_keys: list[list[str]] = []
@@ -1873,8 +1879,9 @@ def _link_duplicate_album_sources(
             (track.path, track.disc_number, track.album, track.edition)
             for track in album.tracks
         ])
+        separate = album.key in separate_copy_keys
         for track, folder in zip(album.tracks, album_containers):
-            key = os.path.normcase(folder)
+            key = os.path.normcase(folder) + (f"\0{album.key}" if separate else "")
             folder_keys.append(key)
             folder_paths.setdefault(key, folder)
             containers.setdefault(key, {})[os.path.normcase(str(track.path))] = track
@@ -2124,6 +2131,10 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
             [],
         ).append(entry)
 
+    join_disc_marked_titles(grouped_entries)
+    join_box_discs(grouped_entries)
+    join_title_typos(grouped_entries, artist_key=_normalize_artist_key, number=safe_int)
+
     classified_buckets: list[
         tuple[
             list[dict[str, object]],
@@ -2222,6 +2233,10 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
                 key = _album_key(identity_album_artist, album_name, edition, bucket_release_year)
             else:
                 key = base_key
+            # A track the separation pass put on its part's album (0429) stays on that album.
+            part_key = str(entry.get("album_part_key") or "")
+            if part_key.startswith(f"{key}::part::"):
+                key = part_key
             track_root_provenance = cached_root_provenance(
                 entry.get("library_root_id"),
                 entry.get("library_root_category"),

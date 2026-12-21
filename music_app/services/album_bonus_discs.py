@@ -9,8 +9,9 @@ release). The same disc in several editions is one fit; the main album's own edi
 
 ``bonus_disc_plan`` is what the Edits Queue item applies: both albums' files under the main album's folder in
 subtitled disc folders ("CD1 - <main title>", "CD2 - <disc title>"), and the bonus tracks taking the main album's
-album, album artist, year and genres with their disc. Pure: the caller reads the rows by key and applies the
-plan through Combine's mover and the tag writer.
+album, album artist, year and genres with their disc. ``boxset_plan`` is the same for a box's parts (the matcher's
+boxset_part_of_local_albums decisions), each disc in the main part's folder and every track with the box's album and album artist. Pure: the caller reads the rows
+by key and applies the plan through Combine's mover and the tag writer.
 """
 from __future__ import annotations
 
@@ -73,6 +74,29 @@ def _album_root(folder: str) -> str:
     return parent if parent and DISC_FOLDER.match(name) else folder.replace("\\", "/").rstrip("/")
 
 
+def _media_titles(media: list[Mapping[str, object]]) -> dict[int, str]:
+    return {int(medium.get("position") or index): str(medium.get("title") or "").strip()
+            for index, medium in enumerate(media, 1)}
+
+
+def _disc_folder_plan(root: str, total: int,
+                      discs: Iterable[tuple[int, str, Iterable[Mapping[str, object]], Mapping[str, object]]],
+                      ) -> dict[str, object]:
+    """The moves into "<root>/CD<n> - <subtitle>" and the tags of each disc's tracks: its values with the disc."""
+    moves: list[tuple[str, str]] = []
+    tags: dict[int, dict[str, object]] = {}
+    for disc, subtitle, tracks, values in discs:
+        target = f"{root}/{_folder_name(disc, subtitle)}"
+        for track in tracks:
+            path = str(track["path"]).replace("\\", "/")
+            destination = f"{target}/{path.rpartition('/')[2]}"
+            if destination != path:
+                moves.append((path, destination))
+            tags[int(track["track_id"])] = {**values, "disc_number": str(disc), "total_discs": str(total),
+                                            "disc_subtitle": subtitle}
+    return {"moves": moves, "tags": tags}
+
+
 def bonus_disc_plan(main: Mapping[str, object], bonus: Mapping[str, object], *, media: list[Mapping[str, object]],
                     disc_position: int) -> dict[str, object]:
     """The moves (from, to) and per-track tag values that make ``bonus`` disc ``disc_position`` of ``main``.
@@ -80,25 +104,24 @@ def bonus_disc_plan(main: Mapping[str, object], bonus: Mapping[str, object], *, 
     ``media`` is the edition's media in order (position, title). The main album's files go to "CD1 - <medium 1
     title, else the main album's title>" in the main album's folder (the parent, when it is already a disc
     folder); the bonus album's files to "CD<n> - <medium n title, else the bonus album's title>"."""
-    total = str(len(media))
-    titles = {int(medium.get("position") or index): str(medium.get("title") or "").strip()
-              for index, medium in enumerate(media, 1)}
-    root = _album_root(str(main["folder"]))
-    main_title = titles.get(1) or str(main["title"])
-    bonus_title = titles.get(disc_position) or str(bonus["title"])
-    moves: list[tuple[str, str]] = []
-    tags: dict[int, dict[str, object]] = {}
-    for album, disc, subtitle in ((main, 1, main_title), (bonus, disc_position, bonus_title)):
-        target = f"{root}/{_folder_name(disc, subtitle)}"
-        for track in album.get("tracks") or ():
-            path = str(track["path"]).replace("\\", "/")
-            destination = f"{target}/{path.rpartition('/')[2]}"
-            if destination != path:
-                moves.append((path, destination))
-            values: dict[str, object] = {"disc_number": str(disc), "total_discs": total, "disc_subtitle": subtitle}
-            if album is bonus:
-                values = {"album": str(main["title"]), "album_artist": str(main.get("album_artist") or ""),
-                          **({"year": str(main["year"])} if main.get("year") else {}),
-                          **({"genre": list(main["genres"])} if main.get("genres") else {}), **values}
-            tags[int(track["track_id"])] = values
-    return {"moves": moves, "tags": tags}
+    titles = _media_titles(media)
+    taken = {"album": str(main["title"]), "album_artist": str(main.get("album_artist") or ""),
+             **({"year": str(main["year"])} if main.get("year") else {}),
+             **({"genre": list(main["genres"])} if main.get("genres") else {})}
+    return _disc_folder_plan(_album_root(str(main["folder"])), len(media), [
+        (1, titles.get(1) or str(main["title"]), main.get("tracks") or (), {}),
+        (disc_position, titles.get(disc_position) or str(bonus["title"]), bonus.get("tracks") or (), taken)])
+
+
+def boxset_plan(parts: Iterable[Mapping[str, object]], *, media: list[Mapping[str, object]], box_title: str,
+                album_artist: str) -> dict[str, object]:
+    """The moves and per-track tags that make the ``parts`` (``folder``, ``title``, ``first_disc``, ``tracks``)
+    one album of the box: every part's discs in "CD<n> - <medium n title, else the part's title>" in the main
+    part's folder (the part with the lowest disc), every track with the box's album, album artist and disc."""
+    ordered = sorted(parts, key=lambda part: int(part["first_disc"]))
+    titles = _media_titles(media)
+    values = {"album": box_title, "album_artist": album_artist}
+    discs = [(int(part["first_disc"]) + index, titles.get(int(part["first_disc"]) + index) or str(part["title"]),
+              tracks, values)
+             for part in ordered for index, tracks in enumerate(local_discs(list(part.get("tracks") or ())))]
+    return _disc_folder_plan(_album_root(str(ordered[0]["folder"])), len(media), discs)

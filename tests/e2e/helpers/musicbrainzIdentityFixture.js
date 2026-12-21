@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { resolveIsolatedE2ESetupConnection } from './isolatedPostgresConnection.js';
 import { resolvePsqlCommands } from './postgresClientCommand.js';
+import { TAG_WARNING_CASES } from './musicbrainzTagWarningsFixture.js';
 
 const PINNED_MATCHER_VERSION = 999;
 
@@ -389,6 +390,8 @@ export async function createMusicBrainzIdentityFixture() {
 }
 
 const CASES = {
+  // Delivery 2 tag warnings: each case's album matched to its release.
+  ...TAG_WARNING_CASES,
   'FTC-MBID-001': async (fixture) => {
     await fixture.matchArtist('Functional Balance Artist 03', {
       mbid: '0e2e0001-0000-4000-8000-000000000002', name: 'Signal Guest Collective',

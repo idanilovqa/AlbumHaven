@@ -609,7 +609,7 @@ test('a MusicBrainz status change reloads only the Gallery view, never Problemat
   assert.doesNotMatch(body('fetchAndRender'), /loadProblematicFiles|\/utilities\/problematic-files/);
 });
 
-test('an artist MusicBrainz lacks shows the "MusicBrainz has no info" info label beside its problem', async () => {
+test('an artist MusicBrainz lacks shows the "MusicBrainz has no info" warning label beside its problem', async () => {
   const notFound = detail({ match_state: 'not_found', problem_reason_code: 'musicbrainz_artist_not_found', unresolved_reason: 'MBID: Not found', candidates: [] });
   const labels = async (problemReasons) => {
     const item = artistItem({ problem_reasons: problemReasons });
@@ -619,7 +619,7 @@ test('an artist MusicBrainz lacks shows the "MusicBrainz has no info" info label
   };
   const flagged = await labels(['MBID: Not found', 'MusicBrainz has no info']);
   assert.match(flagged, /alert-label--warning"[^>]*>MBID: Not found</);
-  assert.match(flagged, /alert-label--info"[^>]*>MusicBrainz has no info</);
+  assert.match(flagged, /alert-label--warning"[^>]*>MusicBrainz has no info</);
   assert.doesNotMatch(await labels(['MBID: Not found']), /MusicBrainz has no info/);
 });
 
@@ -693,4 +693,89 @@ test('a partial album shows its label in the standard row', () => {
 
   const label = html.indexOf(`>${partial}<`);
   assert.ok(label > 0 && label < html.indexOf('Detected problems</h4>'));
+});
+
+test('MusicBrainz labels are red for a problem and yellow for a suggestion or a MusicBrainz-side gap, wherever they show', () => {
+  const { context } = loadContext();
+  const red = ['MBID: Missing tracks', 'MBID: Missing CD', 'MBID: Extra local tracks', 'MBID: No matching edition',
+    'MBID: Local album holds fewer tracks than every MusicBrainz edition', 'MBID: Album not found', 'File may be cut off'];
+  const yellow = ['MBID: Tracks need combining', 'MBID: Remote info update needed', 'MusicBrainz has no info',
+    'MBID: Rare edition', 'MBID: Edition missing on MusicBrainz', 'Album in one file: split suggested',
+    "Track from a release you don't have"];
+  const colour = (html, text) => html.match(new RegExp(`alert-label--(\\w+)"[^>]*>${context.escapeHtml(text)}<`))?.[1];
+  // In the album's MusicBrainz label row.
+  const row = context.buildMusicBrainzLabelRowHtml({ problem_reasons: [...red, ...yellow] });
+  for (const text of red) assert.equal(colour(row, text), 'error', text);
+  for (const text of yellow) assert.equal(colour(row, text), 'warning', text);
+  // As a stored album problem (an ignorable pill), a MusicBrainz label keeps its colour; any other problem stays red.
+  assert.equal(context.musicBrainzLabelSeverity('MBID: Rare edition'), 'warning');
+  assert.equal(context.musicBrainzLabelSeverity('MBID: Missing CD'), 'error');
+  assert.equal(context.musicBrainzLabelSeverity('Missing year'), 'error');
+  // "Different album suggested" waits for approval: not a label yet.
+  assert.equal(context.buildMusicBrainzLabelRowHtml({ problem_reasons: ['Different album suggested'] }), '');
+});
+
+test('a suggested value wraps inside its label; a problem label never does', () => {
+  const source = read('music_app/static/js/runtime/utility-list-builders.js');
+  const suggestion = source.slice(source.indexOf("suggested: suggestions.length"), source.indexOf("buildDuplicateOtherCopiesHtml(album, row)"));
+  assert.equal((suggestion.match(/buildAlertLabelHtml\(\{/g) || []).length, 2);
+  assert.equal((suggestion.match(/wrap: true/g) || []).length, 2);
+  const corrections = read('music_app/static/js/runtime/musicbrainz-corrections.js');
+  assert.match(corrections, /mb: buildAlertLabelHtml\(\{ severity: 'info', message: row\.proposed_value, wrap: true \}\)/);
+});
+
+test('a rare edition says what makes it rare under Detected problems', () => {
+  const { context } = loadContext();
+  const html = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Rare edition'] });
+  assert.match(html, /<p class="utility-detail-meta">This album matches a rare edition: a bootleg, a pseudo-release or an unofficial release\. It is kept as it is\.<\/p>/);
+  assert.equal(context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Missing CD'] }), '');
+});
+
+test('an album of one file holding a whole release suggests splitting it, with the release linked', () => {
+  const { context } = loadContext();
+  const html = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['Album in one file: split suggested'],
+    musicbrainz_one_file: { album_key: 'k', release_mbid: GERMAN, track_count: 9, total_seconds: 3137,
+      musicbrainz_url: `https://musicbrainz.org/release/${GERMAN}` } });
+  assert.match(html, /<p class="utility-detail-meta">This file is the whole release by length \(52:17\)\. Split it into its 9 tracks\?<\/p>/);
+  assert.match(html, new RegExp(`<div class="utility-detected-actions">[^]*data-open-musicbrainz-url="https://musicbrainz.org/release/${GERMAN}"`));
+});
+
+test('an edition MusicBrainz lacks says where it is known, with the Discogs release when there is one', () => {
+  const { context } = loadContext();
+  const reasons = ['MBID: Edition missing on MusicBrainz'];
+  const discogs = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: reasons,
+    musicbrainz_edition_missing: { source: 'discogs_edition', discogs_url: 'https://www.discogs.com/release/14129724' } });
+  assert.match(discogs, /<p class="utility-detail-meta">MusicBrainz lacks this edition; Discogs has it\.<\/p>/);
+  assert.match(discogs, /<div class="utility-detected-actions"><a class="ui-external-link ui-external-link--discogs ui-external-link--icon-only" href="https:\/\/www\.discogs\.com\/release\/14129724"/);
+  const files = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: reasons,
+    musicbrainz_edition_missing: { source: 'files_edition', discogs_url: null } });
+  assert.match(files, /<p class="utility-detail-meta">MusicBrainz lacks this edition; your files hold it\.<\/p>/);
+  assert.doesNotMatch(files, /discogs|utility-detected-actions/);
+});
+
+test('an album holding one disc of an edition names the album holding the other and the choice', () => {
+  const { context } = loadContext();
+  const html = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Other disc in another album'],
+    musicbrainz_edition_parts: { disc_number: 1, total_discs: 2,
+      others: [{ album_key: 'a::b', title: 'Harbor <Lights>', disc_number: 2 }] } });
+  assert.match(html, /<p class="utility-detail-meta">This album is CD 1 of a 2-CD edition\. CD 2 is your album &quot;Harbor &lt;Lights&gt;&quot;\. No album of yours holds the whole edition\. Combine them to keep the edition as one album, or leave them as they are\.<\/p>/);
+  const three = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Other disc in another album'],
+    musicbrainz_edition_parts: { disc_number: 2, total_discs: 3, others: [
+      { album_key: 'a::b', title: 'First', disc_number: 1 }, { album_key: 'a::c', title: 'Third', disc_number: 3 }] } });
+  assert.match(three, /This album is CD 2 of a 3-CD edition\. CD 1 is your album &quot;First&quot;; CD 3 is your album &quot;Third&quot;\. No album/);
+});
+
+test('two halves of one disc say the album holds part of it and name the rest', () => {
+  const { context } = loadContext();
+  const reasons = ['MBID: Other disc in another album'];
+  const twoCd = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: reasons, musicbrainz_edition_parts: {
+    disc_number: 2, total_discs: 2, others: [{ album_key: 'a::b', title: 'Second Half', disc_number: 2 }] } });
+  assert.match(twoCd, /<p class="utility-detail-meta">This album holds part of CD 2 of its edition; the rest of it is your album &quot;Second Half&quot;\. No album of yours holds the whole edition\. Combine them to keep the edition as one album, or leave them as they are\.<\/p>/);
+  const oneCd = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: reasons, musicbrainz_edition_parts: {
+    disc_number: 1, total_discs: 1, others: [{ album_key: 'a::b', title: 'Second Half', disc_number: 1 }] } });
+  assert.match(oneCd, /This album holds part of the album; the rest of it is your album &quot;Second Half&quot;\. No album/);
+  const three = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: reasons, musicbrainz_edition_parts: {
+    disc_number: 1, total_discs: 1, others: [{ album_key: 'a::b', title: 'B', disc_number: 1 },
+                                             { album_key: 'a::c', title: 'C', disc_number: 1 }] } });
+  assert.match(three, /the rest of it is your albums &quot;B&quot; and &quot;C&quot;\. No album/);
 });

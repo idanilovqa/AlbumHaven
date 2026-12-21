@@ -205,6 +205,10 @@ def test_a_removed_change_on_an_untagged_disc_beside_a_tagged_one_stays_kept_end
         {"ALBUM_HAVEN_APP_DATABASE_URL": url}, connect=lambda _url: isolatedPostgres._connect(url))
     repository.refresh(observed_at=NOW)
     assert _shown(url, "rel-cedar-2") == ("Score One", None)
+    # The untagged track also takes its paired disc's number: a change of its own, from the first refresh.
+    disc_change = [(row["kind"], row["current_value"], row["proposed_value"], row["state"])
+                   for row in repository.album_rows(album_key="rel-cedar") if row["field"] == "disc_number"]
+    assert disc_change == [("disc_split", "", "2", "applied")]
 
     with isolatedPostgres._connect(url) as connection:
         assert record_removed_correction(
@@ -213,6 +217,9 @@ def test_a_removed_change_on_an_untagged_disc_beside_a_tagged_one_stays_kept_end
         connection.commit()
     repository.refresh(observed_at=NOW)
 
-    assert [(row["disc_number"], row["track_number"], row["state"])
-            for row in repository.album_rows(album_key="rel-cedar")] == [(0, 1, "kept")]
+    # The removed title stays kept; the track, paired with the release's second disc, still takes that
+    # disc's number automatically (a flat album of a multi-disc release).
+    assert [(row["field"], row["disc_number"], row["track_number"], row["state"], row["proposed_value"])
+            for row in repository.album_rows(album_key="rel-cedar")] == [
+        ("disc_number", 0, 1, "applied", "2"), ("title", 0, 1, "kept", "Score One")]
     assert _shown(url, "rel-cedar-2") == (None, None), "the tag is shown again"

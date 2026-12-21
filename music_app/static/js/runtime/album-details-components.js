@@ -623,9 +623,14 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     ? `<span title="${escapeHtml(artistRomanized)}">${escapeHtml(artistParts.name)}</span>`
     : escapeHtml(artistParts.name);
   const credited = Array.isArray(config.artistCredit) && config.artistCredit.length > 1;
-  const artist = credited ? buildArtistCreditHtml(config.artist, config.artistCredit) : (artistParts.qualifier
+  // "Artist [a.k.a. Other name]": another name the artist released this album under, dimmed after the artist.
+  const artistAlternatives = (Array.isArray(config.artistAlternatives) ? config.artistAlternatives : [])
+    .map((name) => String(name || '').trim()).filter(Boolean);
+  const artistAka = artistAlternatives.length
+    ? ` <span class="album-details-header__aka">[a.k.a. ${escapeHtml(artistAlternatives.join(', '))}]</span>` : '';
+  const artist = `${credited ? buildArtistCreditHtml(config.artist, config.artistCredit) : (artistParts.qualifier
     ? `${artistName} <span class="album-details-header__aka">${escapeHtml(artistParts.qualifier)}</span>`
-    : artistName);
+    : artistName)}${artistAka}`;
   // "Title (a.k.a. Other title)", dimmed, after the title and before the year.
   const alternatives = Array.isArray(config.alternativeTitles) ? config.alternativeTitles.filter(Boolean) : [];
   const album = `${escapeHtml(config.album || 'Album')}${alternatives.length
@@ -844,10 +849,26 @@ function buildAlbumDetailsSeriesHtml(album, { inline = false } = {}) {
   }).join('');
 }
 
+// An album the matcher found to be the bonus disc of another local album's edition: one line naming that album,
+// as a link that opens it, and the disc. It goes once the Edits Queue item adds the disc to that album.
+function buildAlbumDetailsBonusDiscHtml(album, { inline = false } = {}) {
+  const bonus = album?.musicbrainz_release?.bonus_disc_of;
+  const title = String(bonus?.title || '').trim();
+  const position = Number(bonus?.disc_position);
+  if (!title || !Number.isInteger(position) || position < 1) return '';
+  const discTitle = String(bonus.disc_title || '').trim();
+  const link = `<button type="button" class="ui-text-link album-details-series__link" title="Open this album" data-open-album-key="${escapeHtml(bonus.album_key || '')}" data-open-album-title="${escapeHtml(title)}">${escapeHtml(title)}</button>`;
+  const text = `${link}${escapeHtml(`, CD ${position}${discTitle ? ` • ${discTitle}` : ''}`)}`;
+  return inline
+    ? `<div class="album-details-series album-details-series--inline" data-album-details-bonus-disc><span class="album-details-series__label">Bonus disc of</span> <span class="album-details-series__names">${text}</span></div>`
+    : `<div class="album-details-series" data-album-details-bonus-disc><div class="section-split-label">Bonus disc of</div><span class="album-details-series__names">${text}</span></div>`;
+}
+
 // Web: under the cover. Phone: below the track table; the header never grows.
 function syncAlbumDetailsSeries(album, { cover, list, mobile } = {}) {
-  document.querySelectorAll('#track-modal [data-album-details-series]').forEach((block) => block.remove());
-  const html = buildAlbumDetailsSeriesHtml(album, { inline: !mobile });
+  document.querySelectorAll('#track-modal [data-album-details-series], #track-modal [data-album-details-bonus-disc]')
+    .forEach((block) => block.remove());
+  const html = buildAlbumDetailsBonusDiscHtml(album, { inline: !mobile }) + buildAlbumDetailsSeriesHtml(album, { inline: !mobile });
   if (!html) return;
   if (mobile) list?.insertAdjacentHTML('afterend', html);
   else cover?.insertAdjacentHTML('beforeend', html);

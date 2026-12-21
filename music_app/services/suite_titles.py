@@ -82,6 +82,11 @@ def _to_roman(number: int) -> str:
     return out
 
 
+def roman_numeral(number: int) -> str:
+    """A part number as a capital Roman numeral: 2 is "II"."""
+    return _to_roman(int(number)).upper()
+
+
 def _index(text: str) -> tuple[int, Numeral] | None:
     folded = text.lower()
     if folded.isdigit():
@@ -274,3 +279,82 @@ def suite_name_in(title: object, name: object) -> bool:
     in Five Parts)", not in "Discords"."""
     folded = fold(name)
     return bool(folded) and f" {folded} " in f" {fold(title)} "
+
+
+# A suite head in front of a song: an index ("One", "II", "Part 1"), then any name the album's titles share
+# ("One: Hedgehog Caught - Song", "II - Feast - i - Song"). A bare Arabic number in front is a track number.
+_HEAD_INDEX = re.compile(
+    rf"^(?:(?:part|pt\.?)\s*(?:\d{{1,2}}|[ivx]{{1,6}}|{_WORD})|{_WORD}|[IVX]{{1,6}})(?=\s*{_SEPARATOR}\s)", re.IGNORECASE)
+_HEAD_BREAK = re.compile(rf"\s*[:.]\s+|\s+[{_DASHES}]\s+")
+
+
+def _head_index(title: str) -> int | None:
+    found = _HEAD_INDEX.match(title)
+    if found is None:
+        return None
+    index = _index(re.sub(r"^(?:part|pt\.?)\s*", "", found.group(0), flags=re.IGNORECASE))
+    return index[0] if index else None
+
+
+def suite_heads(titles: Iterable[object]) -> list[tuple[str, str] | None]:
+    """Each title's suite head and the song after it, aligned with ``titles``: (head with its separator, song).
+    A head is an index in front, through the longest name another title shares after the same index. It counts
+    only where two or more titles carry one and their indexes, in track order, start at 1 and never fall."""
+    texts = [" ".join(str(title or "").split()) for title in titles]
+    indexes = [_head_index(text) for text in texts]
+    held = [index for index in indexes if index is not None]
+    if len(held) < 2 or held[0] != 1 or any(later < earlier for earlier, later in zip(held, held[1:])):
+        return [None] * len(texts)
+    folded = [fold(text) for text in texts]
+    heads: list[tuple[str, str] | None] = []
+    for position, (text, index) in enumerate(zip(texts, indexes)):
+        if index is None:
+            heads.append(None)
+            continue
+        breaks = list(_HEAD_BREAK.finditer(text))
+        cut = breaks[0]
+        for candidate in breaks[1:]:
+            prefix = fold(text[:candidate.start()]) + " "
+            if any(other.startswith(prefix) for at, other in enumerate(folded) if at != position):
+                cut = candidate
+        heads.append((text[:cut.end()], text[cut.end():]))
+    return heads
+
+
+def respelled(text: str, name: str) -> str | None:
+    """``text`` with the words that fold to ``name`` written as ``name`` writes them; None when it lacks them."""
+    # Words only: a lone dash or colon between them folds to nothing and is never part of the name.
+    words = [word for word in re.finditer(r"\S+", text) if fold(word.group(0))]
+    wanted = fold(name)
+    for start in range(len(words)):
+        for end in range(start, len(words)):
+            span = text[words[start].start():words[end].end()]
+            if fold(span) == wanted:
+                return text[:words[start].start()] + name.strip() + text[words[end].end():]
+            if len(fold(span)) > len(wanted):
+                break
+    return None
+
+
+def richer_title(local_title: object, source_title: object) -> str | None:
+    """A local title that begins with the source's whole and says more ("Interlude - Glass" for "Interlude"):
+    the local title with the source's spelling of the part both hold. None for any other title."""
+    local, source = " ".join(str(local_title or "").split()), " ".join(str(source_title or "").split())
+    if not fold(source) or not f"{fold(local)} ".startswith(f"{fold(source)} ") or fold(local) == fold(source):
+        return None
+    return respelled(local, source)
+
+
+def headed_suite_title(head: tuple[str, str] | None, local_title: object, source_title: object) -> str | None:
+    """The title a track with a suite head (``suite_heads``) takes from its source: the head stays, the song is the
+    source's. A source naming only the suite keeps the local title, in the source's spelling of that name.
+    None without a head."""
+    if head is None:
+        return None
+    source = " ".join(str(source_title or "").split())
+    if not source:
+        return str(local_title or "")
+    head_respelled = respelled(head[0], source)
+    if head_respelled is not None:
+        return head_respelled + head[1]
+    return head[0] + source

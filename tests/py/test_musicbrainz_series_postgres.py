@@ -195,15 +195,16 @@ def test_series_are_stored_with_the_release_decision_and_a_new_lookup_replaces_t
         assert processor.process_next(worker_id="w")["state"] == "succeeded"
         with isolatedPostgres._connect(setup_url) as connection:
             return [dict(row) for row in connection.execute(
+                # Ordered the same under any database collation.
                 "select series_name, series_type, ordering_number from library.local_album_musicbrainz_series"
-                " order by series_name").fetchall()]
+                " order by lower(series_name)").fetchall()]
 
     cendrel = {"mbid": CENDREL, "name": "Cendrel Projects", "type": "Release group series", "number": "18",
                 "ordering_key": 18}
     corva = {"mbid": CORVA, "name": "CORVA! TWIN", "type": "Release series", "number": None, "ordering_key": None}
     assert run([cendrel], [corva]) == [
-        {"series_name": "CORVA! TWIN", "series_type": "Release series", "ordering_number": None},
-        {"series_name": "Cendrel Projects", "series_type": "Release group series", "ordering_number": "18"}]
+        {"series_name": "Cendrel Projects", "series_type": "Release group series", "ordering_number": "18"},
+        {"series_name": "CORVA! TWIN", "series_type": "Release series", "ordering_number": None}]
     # Each new series is sized once, after the decision is stored.
     with isolatedPostgres._connect(setup_url) as connection:
         assert {row["name"]: row["member_count"] for row in connection.execute(

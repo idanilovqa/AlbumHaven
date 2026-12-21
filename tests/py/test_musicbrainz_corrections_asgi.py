@@ -28,6 +28,7 @@ ROUTES = [
     ("/api/musicbrainz/corrections/edits/{kind}", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/rows/{action}", "POST", "library.metadata_matches.review"),
     ("/api/musicbrainz/corrections/settings", "PUT", "library.metadata_matches.review"),
+    ("/api/musicbrainz/corrections/move-target", "PUT", "library.files.move"),
     ("/api/musicbrainz/corrections/write", "POST", "library.files.edit_tags"),
     ("/api/musicbrainz/corrections/write", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/write/{run_id}/dismiss", "POST", "library.files.edit_tags"),
@@ -82,9 +83,20 @@ class Corrections:
                 "settings": {"auto_submit_bulks": True, "next_run_at": NOW.isoformat(), "changed_by": 7},
                 "pages": {group["kind"]: self._page(None, 2) for group in kinds if group["kind"] not in collapsed}}
 
-    def edits_queue_page(self, *, section, kind, after, limit):
-        self.calls.append(("edits_queue_page", {"section": section, "kind": kind, "after": after, "limit": limit}))
-        return self._page(after, limit)
+    def edits_queue_sections(self, *, collapsed=frozenset()):
+        self.calls.append(("edits_queue_sections", {"collapsed": collapsed}))
+        kinds = [{"kind": "case", "albums": 1, "rows": 2}, {"kind": "spacing", "albums": 3, "rows": 3}]
+        return {"sections": {section: {"kinds": kinds, "pages": {group["kind"]: self._page(None, 2) for group in kinds
+                                                                  if group["kind"] not in collapsed}}
+                             for section in ("review", "applied")},
+                "write_count": 9, "settings": {"auto_submit_bulks": True, "next_run_at": NOW.isoformat(), "changed_by": 7}}
+
+    def edits_queue_page(self, *, section, kind, after, limit, through=None):
+        self.calls.append(("edits_queue_page", {"section": section, "kind": kind, "after": after, "limit": limit,
+                                                **({"through": through} if through else {})}))
+        page = self._page(after, limit)
+        listed = [album["album_key"] for album in page["albums"]]
+        return {**page, "reached": not page["more"] or through is None or through <= listed[-1]}
 
     @staticmethod
     def _page(after, limit):
@@ -99,6 +111,12 @@ class Corrections:
         if self.fail:
             raise RuntimeError("database unavailable")
         return 2
+
+    def save_move_target(self, **target):
+        self.calls.append(("save_move_target", target))
+        if self.fail:
+            raise RuntimeError("database unavailable")
+        return target["album_key"] == "lumor" and target["local_track_id"] == 41
 
     def save_settings(self, *, auto_submit_bulks, actor_account_id):
         self.calls.append(("save_settings", {"auto_submit_bulks": auto_submit_bulks,
@@ -141,6 +159,8 @@ def test_routes_are_registered_with_the_musicbrainz_owner_capabilities():
     ("GET", "/api/musicbrainz/corrections/write", None),
     ("POST", "/api/musicbrainz/corrections/write/r1/dismiss", None),
     ("POST", "/api/musicbrainz/corrections/notice/dismiss", None),
+    ("PUT", "/api/musicbrainz/corrections/move-target", {"album_key": "lumor", "local_track_id": 41,
+                                                         "parent_path": "", "folder_name": "", "folder_name_custom": False}),
 ])
 def test_a_member_who_is_not_the_library_owner_is_refused_and_nothing_runs(method, path, body):
     corrections, lookups = Corrections(), Lookups()
@@ -237,7 +257,26 @@ def test_the_edits_queue_lists_kinds_and_pages_albums_without_private_fields():
     for bad in ("nonsense", '["only one"]', '[1, 2]', '["a", "\\u0000"]'):
         assert request(app(), "GET", f"/api/musicbrainz/corrections/edits/case?after={quote(bad)}")[0] == 400
     assert "private" not in page["albums"][0]["rows"][0] and "track_title" in page["albums"][0]["rows"][0]
-    assert request(app(), "GET", "/api/musicbrainz/corrections/edits?section=all")[0] == 400
+    assert request(app(), "GET", "/api/musicbrainz/corrections/edits?section=every")[0] == 400
+
+
+def test_a_page_read_through_an_album_says_whether_it_reached_it_and_a_plain_page_says_nothing():
+    corrections = Corrections()
+
+    _status, short = request(app(corrections=corrections), "GET",
+                             "/api/musicbrainz/corrections/edits/case?section=review&limit=1&through=album-2")
+    _status, holding = request(app(corrections=corrections), "GET",
+                               "/api/musicbrainz/corrections/edits/case?section=review&limit=2&through=album-1")
+    _status, plain = request(app(corrections=corrections), "GET",
+                             "/api/musicbrainz/corrections/edits/case?section=review&limit=1")
+
+    assert corrections.calls[0] == ("edits_queue_page", {"section": "review", "kind": "case", "after": None, "limit": 1,
+                                                         "through": "album-2"})
+    assert [album["album_key"] for album in short["albums"]] == ["album-0"] and short["reached"] is False
+    assert holding["reached"] is True
+    assert "reached" not in plain and "through" not in corrections.calls[2][1]
+    for bad in ("x" * 1025, "a\x00b", " "):
+        assert request(app(), "GET", f"/api/musicbrainz/corrections/edits/case?through={quote(bad)}")[0] == 400
 
 
 def test_one_read_opens_the_edits_queue_with_each_open_kinds_first_page_and_a_collapsed_kind_waits():
@@ -255,6 +294,25 @@ def test_one_read_opens_the_edits_queue_with_each_open_kinds_first_page_and_a_co
     _status, every = request(app(corrections=Corrections()), "GET", "/api/musicbrainz/corrections/edits?section=applied")
     assert list(every["pages"]) == ["case", "spacing"]
     assert request(app(), "GET", f"/api/musicbrainz/corrections/edits?collapsed={'x' * 1025}")[0] == 400
+
+
+def test_the_one_page_edits_queue_reads_both_sections_in_one_read_with_settings_and_the_write_count_once():
+    corrections = Corrections()
+
+    status, queue = request(app(corrections=corrections), "GET",
+                            "/api/musicbrainz/corrections/edits?section=all&collapsed=spacing")
+
+    assert status == 200
+    assert corrections.calls == [("edits_queue_sections", {"collapsed": frozenset({"spacing"})})]
+    assert queue["section"] == "all" and list(queue["sections"]) == ["review", "applied"]
+    for section in ("review", "applied"):
+        assert queue["sections"][section]["kinds"] == [{"kind": "case", "albums": 1, "rows": 2},
+                                                       {"kind": "spacing", "albums": 3, "rows": 3}]
+        assert list(queue["sections"][section]["pages"]) == ["case"]
+        assert "private" not in queue["sections"][section]["pages"]["case"]["albums"][0]["rows"][0]
+    assert queue["write_count"] == 9
+    assert queue["settings"] == {"auto_submit_bulks": True, "next_run_at": NOW.isoformat()}
+    assert "writes_enabled" in queue and "write_run" in queue
 
 
 @pytest.mark.parametrize("body", [{}, {"auto_submit_bulks": "true"}, {"auto_submit_bulks": 1},
@@ -433,3 +491,145 @@ def test_non_owners_and_failures_leave_problematic_files_unchanged():
     for request_ in (_pf_request(Corrections(), owner=False), _pf_request(Corrections(fail=True))):
         project_correction_problems_into_problematic_files(request_, payload)
         assert payload == {"items": [{"key": "a", "name": "A"}], "count": 1}
+
+
+def mover():
+    # On the web, moving files takes the administrator capability besides Move (capability presets).
+    return actor_with("library.problems.read", "library.metadata_matches.review", "library.files.move",
+                      "capability.admin")
+
+
+@pytest.fixture()
+def library_root(tmp_path):
+    (tmp_path / "Library" / "Soundtracks").mkdir(parents=True)
+    return tmp_path / "Library"
+
+
+def test_a_found_tracks_folder_is_saved_resolved_inside_the_library(library_root, monkeypatch):
+    monkeypatch.setattr("music_app.services.library_roots.get_library_roots",
+                        lambda _config: [{"id": "main", "path": str(library_root)}])
+    corrections = Corrections()
+    body = {"album_key": "lumor", "local_track_id": 41, "parent_path": str(library_root / "Soundtracks"),
+            "folder_name": "2019 - Various Artists - Northern Tales", "folder_name_custom": False}
+
+    status, payload = request(app(mover(), corrections), "PUT", "/api/musicbrainz/corrections/move-target",
+                              json_body=body)
+
+    assert status == 200 and payload == {"saved": True, "folder_name": "2019 - Various Artists - Northern Tales"}
+    assert corrections.calls == [("save_move_target", {**body, "actor_account_id": 7})]
+
+    # A typed name is made safe for the file system, with no refusal.
+    corrections.calls.clear()
+    status, payload = request(app(mover(), corrections), "PUT", "/api/musicbrainz/corrections/move-target",
+                              json_body={**body, "folder_name": "Harbor/Lights: Field?", "folder_name_custom": True})
+    assert (status, payload["folder_name"]) == (200, "Harbor Lights Field")
+    assert corrections.calls[0][1]["folder_name"] == "Harbor Lights Field"
+
+
+@pytest.mark.parametrize("parent,name,reason", [
+    ("Elsewhere", "Name", "Choose a folder inside your library"),
+    ("Soundtracks/Missing", "Name", "That folder doesn't exist"),
+    ("Soundtracks", "", "Invalid data correction request."),
+])
+def test_a_folder_outside_the_library_missing_or_unnamed_is_refused_with_why_and_not_saved(
+        library_root, monkeypatch, parent, name, reason):
+    monkeypatch.setattr("music_app.services.library_roots.get_library_roots",
+                        lambda _config: [{"id": "main", "path": str(library_root)}])
+    corrections = Corrections()
+    named = str(library_root.parent / parent) if parent == "Elsewhere" else str(library_root / parent)
+    (library_root.parent / "Elsewhere").mkdir(exist_ok=True)
+
+    status, payload = request(app(mover(), corrections), "PUT", "/api/musicbrainz/corrections/move-target",
+                              json_body={"album_key": "lumor", "local_track_id": 41, "parent_path": named,
+                                         "folder_name": name, "folder_name_custom": True})
+
+    assert status == 400 and payload["detail"] == reason
+    assert corrections.calls == []
+
+
+def test_an_empty_folder_clears_the_saved_one_and_a_track_with_no_folder_row_is_not_found(library_root, monkeypatch):
+    monkeypatch.setattr("music_app.services.library_roots.get_library_roots",
+                        lambda _config: [{"id": "main", "path": str(library_root)}])
+    corrections = Corrections()
+    cleared = {"album_key": "lumor", "local_track_id": 41, "parent_path": "", "folder_name": "",
+               "folder_name_custom": False}
+    assert request(app(mover(), corrections), "PUT", "/api/musicbrainz/corrections/move-target",
+                   json_body=cleared) == (200, {"saved": True, "folder_name": ""})
+    status, _payload = request(app(mover(), corrections), "PUT", "/api/musicbrainz/corrections/move-target",
+                               json_body={**cleared, "local_track_id": 42})
+    assert status == 404
+
+
+def test_saving_a_folder_needs_the_move_capability(library_root):
+    corrections = Corrections()
+    status, _payload = request(app(owner(), corrections), "PUT", "/api/musicbrainz/corrections/move-target",
+                               json_body={"album_key": "lumor", "local_track_id": 41, "parent_path": "",
+                                          "folder_name": "", "folder_name_custom": False})
+    assert status == 403 and corrections.calls == []
+
+
+def test_a_found_tracks_folder_row_carries_its_track_and_saved_folder_and_its_album_the_proposed_folder_name():
+    folder_row = {"field": "folder", "label": "Folder", "disc_number": 1, "track_number": 7, "current_value": "shared",
+                  "proposed_value": "1:7", "kind": "release_folder", "mode": "review", "state": "pending",
+                  "source": "musicbrainz", "track_title": "Lantern Song", "local_track_id": 41,
+                  "move_parent": "X:\\Library\\Soundtracks", "move_folder": "2019 - Various Artists - Northern Tales",
+                  "move_folder_custom": False, "private": "x"}
+
+    class Found(Corrections):
+        @staticmethod
+        def _page(after, limit):
+            return {"albums": [{**ALBUM, "sort_title": "northern tales", "track_count": 1, "discogs_release_id": None,
+                                "folder_name": "2019 - Various Artists - Northern Tales", "rows": [folder_row]}],
+                    "more": False}
+
+    status, payload = request(app(corrections=Found()), "GET",
+                              "/api/musicbrainz/corrections/edits/release_folder?section=review")
+
+    assert status == 200
+    album = payload["albums"][0]
+    assert album["folder_name"] == "2019 - Various Artists - Northern Tales"
+    assert album["rows"] == [{key: value for key, value in folder_row.items() if key != "private"}]
+
+
+def test_saving_a_found_tracks_folder_resolves_only_the_named_folder_at_production_album_count(tmp_path, monkeypatch):
+    # One realpath of the named folder and of each root, one isdir: never a listing, whatever the library holds.
+    from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair
+    from tests.py.filesystem_operation_counting import count_filesystem_and_media
+
+    entry = _checked_in_entries()["py:routes/musicbrainz_corrections_asgi.py#save_move_target"]
+
+    def run(album_count: int) -> OperationCounts:
+        root = tmp_path / f"scale-{album_count}"
+        for number in range(album_count):
+            (root / f"Album {number:05d}").mkdir(parents=True)
+        monkeypatch.setattr("music_app.services.library_roots.get_library_roots",
+                            lambda _config: [{"id": "main", "path": str(root)}])
+        client = app(mover(), Corrections())
+        body = {"album_key": "lumor", "local_track_id": 41, "parent_path": str(root / "Album 00007"),
+                "folder_name": "2019 - Various Artists - Northern Tales", "folder_name_custom": False}
+
+        def save():
+            status, payload = request(client, "PUT", "/api/musicbrainz/corrections/move-target", json_body=body)
+            assert (status, payload["saved"]) == (200, True)
+
+        save()
+        counts = OperationCounts()
+        with count_filesystem_and_media(monkeypatch, counts):
+            save()
+        return counts
+
+    measure_scale_pair(interaction_id=entry["id"], small=entry["cardinalities"]["small"],
+                       large=entry["cardinalities"]["production"], budgets=entry["budgets"],
+                       growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]), run=run)
+
+
+def test_the_edits_queue_says_how_far_a_refresh_of_every_compared_album_is():
+    corrections = Corrections()
+    shown = corrections.edits_queue_sections
+    corrections.edits_queue_sections = lambda **kwargs: {**shown(**kwargs),
+                                                        "refreshing": {"checked": 3, "total": 9, "run_id": 4}}
+
+    status, queue = request(app(corrections=corrections), "GET", "/api/musicbrainz/corrections/edits?section=all")
+
+    assert status == 200 and queue["refreshing"] == {"checked": 3, "total": 9}
+    assert request(app(), "GET", "/api/musicbrainz/corrections/edits?section=all")[1]["refreshing"] is None

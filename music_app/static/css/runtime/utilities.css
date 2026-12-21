@@ -1276,6 +1276,10 @@
   gap: 8px;
   margin-top: 10px;
 }
+/* An action row above a table (Combine, its choice) never touches the table's top. */
+.utility-detected-actions:not(.utility-detected-actions--sticky):has(+ :is(.compact-data-table, details)) {
+  margin-bottom: 20px;
+}
 .utility-detail-apply {
   padding: 7px 11px;
 }

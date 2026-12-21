@@ -126,3 +126,13 @@ test('a refused Combine names why, keeps the choice, and refreshes nothing', asy
   assert.deepEqual(JSON.parse(JSON.stringify(run.c.state.utility.albumCombine)), { albumKey: 'band::album', keepRef: 'dcr1.kept' });
   assert.equal(run.c.state.utility.albumCombinePending, null);
 });
+
+test('both Combine action rows keep the shared 20px gap from the table below them', () => {
+  const css = fs.readFileSync(path.join(runtime, '../../css/runtime/utilities.css'), 'utf8');
+  assert.match(css, /\.utility-detected-actions:not\(\.utility-detected-actions--sticky\):has\(\+ :is\(\.compact-data-table, details\)\) \{\s*margin-bottom: 20px;\s*\}/);
+  // The rule reaches a row only when the table follows it directly.
+  const normal = load().buildAlbumFolderReviewHtml(album());
+  assert.match(normal, /<div class="utility-detected-actions">.*?<\/div><details\b/);
+  const choosing = load({ albumCombine: { albumKey: 'band::album', keepRef: '' } }).buildAlbumFolderReviewHtml(album());
+  assert.match(choosing, /<div class="utility-detected-actions">(?:<button[^]*?<\/button>)+<\/div><div class="compact-data-table"/);
+});

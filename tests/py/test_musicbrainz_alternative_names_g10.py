@@ -70,11 +70,11 @@ def test_the_same_name_an_unrelated_name_or_a_part_word_is_no_other_name():
         ("album_artist", "Mara Dune"), ("artist", "Mara Dune")]
 
 
-def _details(credit, state="release", mbid=OWN, signals=(), local_artist="Rhys Calloway"):
+def _details(credit, state="release", mbid=OWN, signals=(), local_artist="Rhys Calloway", artist_names=None):
     detail = {"artist": {"mbid": mbid}, "release": {
         "state": state, "release_group_mbid": "00000000-0000-4000-8000-000000000007", "artist_credit": credit,
         "local_artist": local_artist, "local_title": "Window", "release_title": "Window",
-        "signals": list(signals)}}
+        "signals": list(signals), **({"artist_names": artist_names} if artist_names is not None else {})}}
     return _album_musicbrainz_release(None, 1515, [], detail=detail)
 
 
@@ -96,3 +96,24 @@ def test_1054_a_band_credit_by_membership_shows_the_local_name_as_its_aka_and_is
     assert _details(band)["artist_alternative_names"] == []
     # Once the tags name the band, the credit is the artist's own name: nothing more to show.
     assert _details(band, signals=("related_artist",), local_artist="Hedgehog Choir")["artist_alternative_names"] == []
+
+
+def _named(name, kind):
+    return {"name": name, "kind": kind, "mbid": "00000000-0000-4000-8000-000000000005"}
+
+
+def test_1515_album_details_show_the_names_the_matcher_stored_with_the_decision():
+    # Matcher 12 keeps the names a release accepted as the artist's went by (0458): the tags keep the local name,
+    # and Album Details shows "Rhys Calloway [a.k.a. Hedgehog Choir]". Display only.
+    band = [_part("Hedgehog Choir")]
+    names = [_named("Hedgehog Choir", "member_of")]
+    assert _details(band, signals=("related_artist",), artist_names=names)["artist_alternative_names"] == [
+        "Hedgehog Choir"]
+    # 416188: an act renamed, and a name holding the artist's whole, read the same way, each name once.
+    assert _details([_part("Vanishing Lines")], artist_names=[
+        _named("Vanishing Lines", "renamed"), _named("Rhys Calloway Trio", "contained"),
+        _named("Vanishing Lines", "alias")])["artist_alternative_names"] == ["Vanishing Lines", "Rhys Calloway Trio"]
+    # A stored name the local artist already holds is its own name, not another one.
+    assert _details(band, artist_names=[_named("Rhys Calloway", "alias")])["artist_alternative_names"] == []
+    # A release group alone credits no one, so it names nothing.
+    assert _details(band, state="release_group", artist_names=names)["artist_alternative_names"] == []

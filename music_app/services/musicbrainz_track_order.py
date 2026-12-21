@@ -293,12 +293,16 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
     pairing = [{"disc_number": local_disc_number(local_tracks[index].get("disc_number"), untagged),
                 "track_number": int(local_tracks[index].get("track_number") or 0),
                 "release_disc": remote[other]["release_disc"], "release_position": remote[other]["release_position"],
-                "length_delta_s": delta(index, other), "joined": joined(index, other)}
+                "length_delta_s": delta(index, other), "joined": joined(index, other),
+                # The file itself: untagged files can share a place (matcher 12).
+                **({"local_track_id": local_tracks[index]["id"]} if local_tracks[index].get("id") is not None else {})}
                for index, other in sorted(pairs.items())]
     at_slot = {other: index for index, other in (slots or {}).items()}
     missing = [{"release_disc": track["release_disc"], "release_position": track["release_position"],
                 **({"disc_number": local_disc_number(local_tracks[at_slot[other]].get("disc_number"), untagged),
-                    "track_number": int(local_tracks[at_slot[other]].get("track_number") or 0)}
+                    "track_number": int(local_tracks[at_slot[other]].get("track_number") or 0),
+                    **({"local_track_id": local_tracks[at_slot[other]]["id"]}
+                       if local_tracks[at_slot[other]].get("id") is not None else {})}
                    if other in at_slot and quality == "order_exact" else {})}
                for other, track in enumerate(remote) if other not in taken]
     cause = _order_cause(local_tracks, remote, pairs) if quality == "reordered" else None

@@ -273,3 +273,12 @@ def test_a_classical_work_numbered_otherwise_in_place_refuses_the_release():
     mistagged = [("Dance No. 9 in D", 207), *works[1:]]
     assert "track_list" in album_signals({"tracks": _files(mistagged)},
                                          {"tracks": _release(works)["media"][0]["tracks"]})
+
+
+def test_each_pairing_entry_names_its_local_track():
+    from music_app.services.musicbrainz_track_order import pair_tracks
+    files = [{**track, "id": 500 + index} for index, track in enumerate(_files([("First Song", 200), ("Second Song", 210)]))]
+    release = _release([("First Song", 200), ("Second Song", 210), ("Third Song", 220)])
+    paired = pair_tracks(files, release)
+    assert [entry["local_track_id"] for entry in paired["pairing"]] == [500, 501]
+    assert all("local_track_id" not in entry for entry in paired["missing"] if "disc_number" not in entry)

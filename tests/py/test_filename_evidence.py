@@ -29,6 +29,8 @@ from music_app.services.filename_evidence import (
     ("07 Пример песни.mp3", None, 7, "Пример песни", None),
     ("05 - Song (Live, 2004).mp3", None, 5, "Song (Live, 2004)", None),
     ("09 - 1999 Was a Year.mp3", None, 9, "1999 Was a Year", None),
+    ("(03) - Harbour Lights.mp3", None, 3, "Harbour Lights", None),
+    ("[11] Harbour Lights.mp3", None, 11, "Harbour Lights", None),
 ])
 def test_clear_file_names_give_number_and_title(name, disc, number, title, artist):
     assert parse_file_name(name) == {"disc": disc, "number": number, "title": title, "artist": artist}

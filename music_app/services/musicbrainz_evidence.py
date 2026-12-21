@@ -11,7 +11,7 @@ import unicodedata
 from difflib import SequenceMatcher
 from itertools import permutations
 
-from music_app.services.musicbrainz_musical_keys import key_forms
+from music_app.services.musicbrainz_musical_keys import key_forms, names_a_work, works_differ
 from music_app.services.suite_titles import album_suites, parse_suite_title, strip_suite, suite_name_in, suite_runs
 
 # Letters NFKD does not decompose, and the Cyrillic and Greek alphabets, folded
@@ -876,6 +876,12 @@ def near_title(local: object, remote: object) -> float:
     return share if share >= _NEAR_TITLE_SHARE else 0
 
 
+def _another_work_in_place(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
+    ordered = sorted(local_tracks, key=lambda track: (int(track.get("disc_number") or 1),
+                                                       int(track.get("track_number") or 0)))
+    return any(works_differ(local.get("title"), remote.get("title")) for local, remote in zip(ordered, remote_tracks))
+
+
 def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> set[str]:
     """The evidence beyond the title that a local album and a remote release share.
 
@@ -890,6 +896,10 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
     remote = {**remote, "tracks": [track for track in remote.get("tracks") or [] if not is_filler(track)]} \
         if remote.get("tracks") else remote
     signals = _album_signals(local_album, remote)
+    if _another_work_in_place(local_album.get("tracks") or [], remote.get("tracks") or []):
+        # A classical work at a track's place that is another work (its opus, number or key) is another
+        # recording programme, whatever else agrees (matcher 12).
+        return (signals - {"track_list", "durations", "superset", "incomplete", "renamed_track"}) | {"tracks_differ"}
     if signals & {"durations", "superset", "incomplete"}:
         return signals
     factor = _speed_factor(local_album, remote)
@@ -1078,8 +1088,9 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
             # ("A • B") and a title with its number set aside agree too: the lengths tell the songs apart.
             title = GUEST.sub("", str(local.get("title") or ""))
             forms = {remote.get("title"), _head(remote.get("title")), *_BILINGUAL.split(str(remote.get("title") or ""))}
-            unnumbered = _NUMBERED.sub(" ", title)
+            unnumbered = "" if names_a_work(title) else _NUMBERED.sub(" ", title)
             return any(near_title(title, form) or (len(fold(unnumbered).replace(" ", "")) >= 6
+                                                   and not names_a_work(form)
                                                    and near_title(unnumbered, _NUMBERED.sub(" ", str(form or ""))))
                        for form in forms if form) or _same_movement(local.get("title"), remote.get("title"), works)
 
@@ -1299,7 +1310,7 @@ def _suite_songs(tracks: list[dict[str, object]]) -> list[str | None]:
 
 
 _BILINGUAL = re.compile(r"\s+[•·|]\s+")
-_NUMBERED = re.compile(r"(?:[#№]|\bno\.?)?\s*\d+\b", re.IGNORECASE)
+_NUMBERED = re.compile(r"[#№]\s*\d+\b")
 
 
 def _head(title: object) -> str:

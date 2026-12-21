@@ -130,6 +130,36 @@ def musical_key(title: object) -> Key | None:
     return found[0] if found else None
 
 
+def _numbers(tokens: list[str]) -> dict[str, str]:
+    """A title's catalogue and work numbers by marker: {"op": "22", "no": "1", "bwv": "12"}."""
+    found: dict[str, str] = {}
+    for index, token in enumerate(tokens):
+        marker = "no" if token in ("no", "nr", "n", "num", "№", "#") else ("op" if token in ("op", "opus", "соч")
+                                                                          else token)
+        if marker not in _AFTER_KEY and marker not in ("no", "op"):
+            continue
+        rest = [word for word in tokens[index + 1:index + 3] if word != "."]
+        if rest and rest[0].isdigit():
+            found.setdefault(marker, rest[0])
+    return found
+
+
+def names_a_work(title: object) -> bool:
+    """The title names a classical work: a key, a work word ("Sonata") or a catalogue number ("Op. 22")."""
+    tokens = _tokens(title)
+    return musical_key(title) is not None or any(_WORK_WORDS.get(token) not in (None, "no") for token in tokens) \
+        or bool(set(_numbers(tokens)) - {"no", "d"})
+
+
+def works_differ(one: object, other: object) -> bool:
+    """Two titles naming classical works that are other works: a catalogue or work number under one marker
+    differs ("Op. 22" and "Op. 44", "No. 40" and "No. 41"), or their keys differ."""
+    if not (names_a_work(one) and names_a_work(other)):
+        return False
+    first, second = _numbers(_tokens(one)), _numbers(_tokens(other))
+    return keys_differ(one, other) or any(first[marker] != second[marker] for marker in set(first) & set(second))
+
+
 def keys_differ(one: object, other: object) -> bool:
     """Both titles name a key, and the keys differ in tonic, accidental or a mode both state."""
     first, second = musical_key(one), musical_key(other)

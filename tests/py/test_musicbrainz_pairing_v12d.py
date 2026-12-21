@@ -246,7 +246,25 @@ def test_titles_whose_numbers_are_swapped_agree_where_every_length_fits_in_place
     remote = [("Групповая Импровизация # 1 • Group Improvisation # 1", 956),
               ("Групповая Импровизация # 2 • Group Improvisation # 2", 2800)]
     assert "track_list" in album_signals({"tracks": _files(local)}, {"tracks": _release(remote)["media"][0]["tracks"]})
+    # A classical work's number, catalogue number or key always tells the works apart.
+    for one, other in (("Serenade, Op. 22", "Serenade, Op. 44"), ("Sonata # 1", "Sonata # 2"),
+                       ("Trio in D # 1", "Trio in D # 2"), ("Нocturne, BWV 12", "Нocturne, BWV 13")):
+        assert "track_list" not in album_signals(
+            {"tracks": _files([(one, 300), ("Other Piece Entirely", 200)])},
+            {"tracks": _release([(other, 301), ("Other Piece Entirely", 200)])["media"][0]["tracks"]})
     # Lengths out of place leave the numbers to tell the songs apart.
     swapped = [(title, seconds) for (title, _), (_, seconds) in zip(remote, reversed(remote))]
     assert "track_list" not in album_signals({"tracks": _files(local)},
                                              {"tracks": _release(swapped)["media"][0]["tracks"]})
+
+
+def test_a_classical_work_numbered_otherwise_in_place_refuses_the_release():
+    from music_app.services.musicbrainz_musical_keys import works_differ
+    assert works_differ("Symphony No. 40 in G minor", "Symphony No. 41 in G minor")
+    assert works_differ("Divertimento in D, K. 136", "Divertimento in D, K. 251")
+    assert works_differ("Concerto in D major", "Concerto in E flat major")
+    assert not works_differ("Symphony No. 5 in C minor", "Symphony No. 5 in C minor, Op. 67")
+    assert not works_differ("Song # 1", "Song # 2")
+    signals = album_signals({"tracks": _files([("Serenade, Op. 22", 300), ("Other Piece Entirely", 200)])},
+                            {"tracks": _release([("Serenade, Op. 44", 301), ("Other Piece Entirely", 200)])["media"][0]["tracks"]})
+    assert "track_list" not in signals and "tracks_differ" in signals

@@ -80,6 +80,8 @@ def _client(*, part_tracks=SECOND, included=True, searchable=False, calls=None, 
             return {"id": DOUBLE, "title": "Twin Rooms", "date": "2014", "release-group": {"id": DOUBLE_GROUP},
                     "artist-credit": _credit(ARTIST, PROJECT),
                     "media": [_medium(1, "Sky Path", FIRST), _medium(2, "Dark Rooms", SECOND)]}, OK
+        if parsed.path.endswith("/release-group/"):
+            return {"release-groups": []}, OK
         raise AssertionError(f"unexpected request {url}")
 
     client = MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)

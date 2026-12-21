@@ -15,7 +15,7 @@ function loadTrackTable() {
     formatTrackDuration: (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`,
   };
   vm.createContext(context);
-  for (const filename of ['compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
+  for (const filename of ['alert-components.js', 'compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
     vm.runInContext(
       fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', filename), 'utf8'),
       context,
@@ -1317,4 +1317,64 @@ test('AlbumTrackTable shows a credit without parts as the text it was', () => {
   });
   assert.match(html, /<span class="album-track-table__secondary" title="feat\. Ada North"><span><span class="album-track-table__credit-feat">feat\.<\/span> Ada North<\/span><\/span>/);
   assert.doesNotMatch(html, /data-open-artist/);
+});
+
+test('a track whose title is empty or only question marks shows "[unknown]"; a title of its own shows as it is', () => {
+  const context = loadTrackTable();
+  const titleOf = (title) => {
+    const html = context.buildAlbumTrackTableHtml({
+      groups: [{ discNumber: 1, tracks: [{ path: 'C:/Music/09.mp3', title, trackNumber: 9, duration: '4:41' }] }],
+      multiDisc: false,
+    });
+    return html.match(/<span class="album-track-table__title"[^>]*>([^<]*)/)[1];
+  };
+  assert.equal(titleOf('?'), '[unknown]');
+  assert.equal(titleOf(' ?? '), '[unknown]');
+  assert.equal(titleOf(''), '[unknown]');
+  assert.equal(titleOf('Why?'), 'Why?');
+});
+
+test('rows written after render keep a shown title when a row carries none, and show "[unknown]" for an unreadable one', () => {
+  const context = loadTrackTable();
+  const rowFor = (shown) => {
+    const text = { nodeType: 3, nodeValue: shown };
+    const title = { firstChild: text, querySelector: () => null, insertAdjacentHTML() {} };
+    const row = { getAttribute: () => 'C:/Music/09.mp3', querySelector: () => title, classList: { add() {} } };
+    return { row, text };
+  };
+  const kept = rowFor('Harbour Song');
+  context.applyAlbumTrackRows({ querySelectorAll: () => [kept.row] }, [{ path: 'C:/Music/09.mp3' }]);
+  assert.equal(kept.text.nodeValue, 'Harbour Song');
+  const unreadable = rowFor('?');
+  context.applyAlbumTrackRows({ querySelectorAll: () => [unreadable.row] }, [{ path: 'C:/Music/09.mp3', title: '?' }]);
+  assert.equal(unreadable.text.nodeValue, '[unknown]');
+});
+
+test('a local-only track kept in the album order shows a "Local only" StatusBadge with its tooltip beside its title', () => {
+  const context = loadTrackTable();
+  const row = (track) => context.buildAlbumTrackTableRow({ path: 'C:/Music/02.mp3', title: 'Salt Bell', trackNumber: 2,
+    ...track }, 1, {});
+  const html = JSON.stringify(row({ localOnly: true }));
+  assert.match(html, /<span class=\\"ui-status-badge ui-status-badge--neutral\\" title=\\"Not on the MusicBrainz release.\\">Local only<\/span>/);
+  assert.doesNotMatch(JSON.stringify(row({})), /Local only/);
+});
+
+test('a bonus track from another edition links that edition on MusicBrainz with an icon beside its title', () => {
+  const context = loadTrackTable();
+  const row = (track) => JSON.stringify(context.buildAlbumTrackTableRow({ path: 'C:/Music/12.mp3', title: 'Night Ferry',
+    trackNumber: 12, ...track }, 11, {}));
+  const html = row({ editionReleaseMbid: '00000000-0000-4000-8000-0000000000c4' });
+  assert.match(html, /class=\\"ui-external-link ui-external-link--musicbrainz ui-external-link--icon-only\\" href=\\"https:\/\/musicbrainz.org\/release\/00000000-0000-4000-8000-0000000000c4\\"/);
+  assert.match(html, /aria-label=\\"Open the edition with this track on MusicBrainz\\"/);
+  assert.doesNotMatch(row({}), /ui-external-link/);
+});
+
+test('a title in another script shows its translation as a dimmed line of its own under it, apart from the credit line', () => {
+  const context = loadTrackTable();
+  const row = (track) => context.buildAlbumTrackTableRow({ path: 'C:/Music/01.mp3', title: '森の歌', trackNumber: 1,
+    titleTransliteration: 'Mori no Uta', ...track }, 0, {});
+  const html = JSON.stringify(row({ titleTranslation: 'Song of the Forest', secondaryArtist: 'Guest Voice' }));
+  assert.match(html, /Mori no Uta<\/span><span class=\\"album-track-table__translation\\">Song of the Forest<\/span><span class=\\"album-track-table__secondary\\"/);
+  assert.match(JSON.stringify(row({ titleTranslation: 'Song of the Forest' })), /album-track-table__row--translated/);
+  assert.doesNotMatch(JSON.stringify(row({})), /album-track-table__translation|row--translated/);
 });

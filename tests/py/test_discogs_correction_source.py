@@ -141,3 +141,21 @@ def test_one_place_failing_both_title_and_length_pairs_no_track_by_position():
     assert discogs_pairing(tracks, media) is None
     media[0]["tracks"][2]["length"] = 203_000
     assert discogs_pairing(tracks, media) == {"match_quality": "order_exact", "pairing": {}}
+
+
+def test_an_album_musicbrainz_decided_only_to_a_release_group_takes_its_found_discogs_release_and_keeps_the_groups_year():
+    """MusicBrainz knows the album's release group but no release; a Discogs release certainly is the album: its tracks
+    are compared as for a Discogs-only album, and the group's original year is still proposed."""
+    from music_app.services.musicbrainz_corrections_postgres import _DISCOGS_RELEASE, compare_stored_album
+
+    local = ["sail out"] + [f"Song {n}" for n in range(2, 6)]
+    remote = ["Sail Out"] + [f"Song {n}" for n in range(2, 6)]
+    year = {"field": "year", "disc_number": 0, "track_number": 0, "current_value": "2004", "proposed_value": "1998",
+            "kind": "original_year", "extra": False}
+    row = {**_stored_discogs_row(local, remote, [200 + n for n in range(1, 6)]), "state": "release_group",
+           "proposals": [year]}
+    rows = compare_stored_album(row)["rows"]
+    assert {(row["field"], row["track_number"], row["proposed_value"]) for row in rows} == {
+        ("year", 0, "1998"), ("title", 1, "Sail Out")}
+    # The compare query takes the Discogs release unless MusicBrainz has a release of its own.
+    assert "musicbrainz.state = 'release'" in _DISCOGS_RELEASE and "'release_group'" not in _DISCOGS_RELEASE

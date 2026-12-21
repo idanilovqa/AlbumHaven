@@ -1,0 +1,165 @@
+"""An album of a split artist name with no album identity yet, decided by its own release (matcher 11), on real
+isolated PostgreSQL.
+
+A local name MusicBrainz splits over several artists ("per_album") leaves each album to its own evidence. Such an
+album without an album identity is compared all the same; a certain release then files it under the release's
+credited artist automatically, through the album identity a library owner's choice also writes, so a later manual
+choice still wins and the artist's own re-check keeps it. Recorded outcomes only: nothing calls MusicBrainz.
+"""
+from __future__ import annotations
+
+from datetime import timedelta
+
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_musicbrainz_album_flags_postgres import _run
+from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, OTHER, RELEASE, _outcome, _seed
+
+SECOND = "00000000-0000-4000-8000-0000000000a9"
+
+
+def _split(setup_url, ids):
+    """"Other" is a split name: its match is per_album, and its album "Elsewhere" has no identity, only the two
+    artists it was suggested."""
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_artist_musicbrainz_matches set state = 'per_album', artist_mbid = null"
+                           " where local_artist_id = %s", (ids["other"],))
+        connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
+                           " values (%s, 'Other', %s)", (SECOND, NOW))
+        library_id = connection.execute("select library_id from library.local_albums where album_key = 'rel-else'"
+                                        ).fetchone()["library_id"]
+        for mbid, favoured in ((OTHER, False), (SECOND, True)):
+            connection.execute(
+                "insert into library.local_album_artist_suggestions (library_id, album_key, artist_mbid, found_count,"
+                " sampled_count, favoured, matcher_version, observed_at) values (%s, 'rel-else', %s, 1, 2, %s, 5, %s)",
+                (library_id, mbid, favoured, NOW))
+        connection.commit()
+
+
+def _found(credit):
+    """Elsewhere is a certain release credited to ``credit``."""
+    def outcome(context):
+        result = _outcome(context)
+        for album in result["albums"]:
+            if album["local_title"] == "Elsewhere":
+                album.update(state="release", release_group_mbid=GROUP, release_mbid=RELEASE, diagnostic=None,
+                             signals=["track_count", "track_list"])
+        if any(album["title"] == "Elsewhere" for album in context["albums"]):
+            result["release_groups"] = {GROUP: {"id": GROUP, "title": "Elsewhere", "primary_type": "Album",
+                                                "secondary_types": [], "first_release_date": "1993"}}
+            result["releases"] = {RELEASE: {"id": RELEASE, "title": "Elsewhere", "date": "1993",
+                                            "release_group_id": GROUP, "media": [],
+                                            "artist_credit": [{"name": "Other", "artist_mbid": credit,
+                                                               "join_phrase": ""}]}}
+        return result
+    return outcome
+
+
+def _state(setup_url):
+    with isolatedPostgres._connect(setup_url) as connection:
+        release = connection.execute("select state, decision_source from library.local_album_musicbrainz_releases"
+                                     " where album_key = 'rel-else'").fetchone()
+        identity = connection.execute("select artist_mbid::text, decision_source, evidence ->> 'method' as method"
+                                      " from library.local_album_artist_identities where album_key = 'rel-else'"
+                                      ).fetchone()
+        suggestions = connection.execute("select count(*) as n from library.local_album_artist_suggestions"
+                                         " where album_key = 'rel-else'").fetchone()["n"]
+    return (release and (release["state"], release["decision_source"]),
+            identity and (identity["artist_mbid"], identity["decision_source"], identity["method"]), suggestions)
+
+
+def test_a_split_artists_undecided_album_is_compared_and_its_certain_release_files_it_under_the_credit(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _split(setup_url, ids)
+
+    _run(monkeypatch, repository, ids, _found(OTHER))
+
+    # The release decides the album, files it under the credited artist and ends its artist suggestions.
+    assert _state(setup_url) == (("release", "automatic"), (OTHER, "automatic", "release"), 0)
+
+
+def test_a_release_credited_to_no_suggested_artist_files_nothing(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _split(setup_url, ids)
+    stranger = "00000000-0000-4000-8000-0000000000aa"
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
+                           " values (%s, 'Stranger', %s)", (stranger, NOW))
+        connection.commit()
+
+    _run(monkeypatch, repository, ids, _found(stranger))
+
+    release, identity, suggestions = _state(setup_url)
+    assert identity is None and suggestions == 2
+
+
+def test_the_artists_recheck_and_a_later_manual_choice_keep_their_own_rules(monkeypatch):
+    from music_app.services.musicbrainz_enrichment_postgres import MATCHER_VERSION, _replace_album_identities_sql
+
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _split(setup_url, ids)
+    _run(monkeypatch, repository, ids, _found(OTHER))
+
+    # The artist's re-check certain of none of its albums keeps an identity a release decided.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(_replace_album_identities_sql(), {
+            "local_artist_id": ids["other"], "album_identities": "[]", "matcher_version": MATCHER_VERSION,
+            "observed_at": NOW + timedelta(hours=1)})
+        connection.commit()
+    assert _state(setup_url)[1] == (OTHER, "automatic", "release")
+
+    # A manual identity is never replaced by a later release decision.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_artist_identities set artist_mbid = %s,"
+                           " decision_source = 'manual', evidence = jsonb_build_object('method', 'manual_release')"
+                           " where album_key = 'rel-else'", (SECOND,))
+        connection.commit()
+    _run(monkeypatch, repository, ids, _found(OTHER), at=NOW + timedelta(days=1))
+    assert _state(setup_url)[1] == (SECOND, "manual", "manual_release")
+
+
+def test_a_part_album_separated_from_a_split_album_is_filed_by_the_artists_its_name_was_suggested(monkeypatch):
+    # Separating an album keeps its suggestions on the album it left: the part has none of its own until decided.
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _split(setup_url, ids)
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where album_key = 'rel-else'"
+                                        ).fetchone()["library_id"]
+        connection.execute("insert into library.local_albums (library_id, artist_id, album_key, title, release_year,"
+                           " metadata) values (%s, %s, 'rel-else-base', 'Elsewhere Sessions', 1993, '{}'::jsonb)",
+                           (library_id, ids["other"]))
+        connection.execute("update library.local_album_artist_suggestions set album_key = 'rel-else-base'"
+                           " where album_key = 'rel-else'")
+        connection.commit()
+
+    _run(monkeypatch, repository, ids, _found(OTHER))
+
+    assert _state(setup_url)[1] == (OTHER, "automatic", "release")
+    # The album it left keeps its suggestions: it is decided on its own.
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select count(*) as n from library.local_album_artist_suggestions"
+                                  " where album_key = 'rel-else-base'").fetchone()["n"] == 2
+
+
+def test_a_split_artists_album_whose_files_are_all_gone_is_never_looked_up(monkeypatch):
+    from tests.py.test_musicbrainz_release_identity_postgres import _add_file, _music_root
+
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _split(setup_url, ids)
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where album_key = 'rel-else'"
+                                        ).fetchone()["library_id"]
+        root_id = _music_root(connection, library_id)
+        # Its files left the library: their rows stay, marked stale.
+        for track_key in ("rel-else-1", "rel-else-2"):
+            _add_file(connection, root_id, track_key, f"/music-root/{track_key}.flac", stale=True)
+        connection.commit()
+    seen = []
+
+    def outcome(context):
+        seen.extend(album["title"] for album in context["albums"])
+        return _found(OTHER)(context)
+
+    _run(monkeypatch, repository, ids, outcome)
+
+    assert "Elsewhere" not in seen
+    assert _state(setup_url) == (None, None, 2)

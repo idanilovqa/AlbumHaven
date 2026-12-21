@@ -25,6 +25,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _row_mapping,
     _transaction,
 )
+from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services.musicbrainz_evidence import name_keys
 from music_app.services.musicbrainz_original_year import album_years
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_VERSION
@@ -228,6 +229,7 @@ _READ_SQL = _active_library_cte() + """
     left join integration.musicbrainz_artists remote on remote.mbid = identities.artist_mbid
     left join library.local_album_musicbrainz_releases releases
       on releases.library_id = albums.library_id and releases.album_key = albums.album_key
+     and not """ + out_of_scope_decision_sql("releases", "albums") + """
     left join integration.musicbrainz_release_groups groups on groups.mbid = releases.release_group_mbid
     left join integration.musicbrainz_releases editions on editions.mbid = releases.release_mbid
     left join library.local_album_discogs_releases discogs

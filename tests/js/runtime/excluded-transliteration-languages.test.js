@@ -55,6 +55,11 @@ test('the Album page offers a Transliteration panel: our button, a menu of switc
   assert.match(source, /data-account-menu-component/);
   assert.match(source, /ButtonComponent\.renderSwitch\(/);
   assert.match(source, /ButtonComponent\.renderRemovablePill\(/);
+  // One chip-input section: the chosen languages' pills sit under the control in the same block, with no
+  // second "Excluded languages:" row and no placeholder text when none is chosen.
+  assert.match(source, /<div class="appearance-album-motion appearance-transliteration-picker"><strong>Exclude languages<\/strong>[^]*?data-account-menu-component[^]*?<span class="appearance-transliteration-pills" data-latin-language-pills><\/span><\/div>/);
+  assert.doesNotMatch(source, /Excluded languages:/);
+  assert.doesNotMatch(source, /join\(''\) \|\| '<span class="background-help">None<\/span>'/);
   // Russian is never a choice: Cyrillic titles get no Latin form.
   assert.doesNotMatch(source, /'Russian'|"Russian"/);
 });

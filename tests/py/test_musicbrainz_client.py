@@ -422,3 +422,29 @@ def test_the_release_browse_keeps_each_releases_group_first_release_date():
                                    get_json=lambda *_args, **_kwargs: (page, {"status": "network"}))
     [release] = client.browse_release_discs(ARTIST_ID)["releases"]
     assert (release["date"], release["release_group_first_release_date"]) == ("1986", "1967-09-01")
+
+
+def test_a_recording_search_by_title_alone_lists_each_release_the_recordings_are_on_once():
+    asked = []
+    group = {"id": "00000000-0000-4000-8000-0000000000b1", "title": "Lantern Gate"}
+    va = [{"name": "Various Artists", "artist": {"id": "00000000-0000-4000-8000-0000000000b9", "name": "Various Artists"}}]
+    release = {"id": "00000000-0000-4000-8000-0000000000b2", "title": "Lantern Gate", "date": "2001",
+               "track-count": 12, "release-group": group, "artist-credit": va}
+    payload = {"recordings": [{"id": "00000000-0000-4000-8000-0000000000c1", "title": "Glass Stairwell",
+                               "releases": [release, {**release, "id": "00000000-0000-4000-8000-0000000000b3"}]},
+                              {"id": "00000000-0000-4000-8000-0000000000c2", "title": "Glass Stairwell",
+                               "releases": [release]}]}
+    client = _client_api().MusicBrainzClient(
+        base_url="http://127.0.0.1:5050/ws/2", user_agent="AlbumHaven/test",
+        get_json=lambda url, _agent, **_kwargs: asked.append(url) or (payload, {}))
+
+    found = client.search_recording_releases('Glass "Stairwell"')
+
+    query = parse_qs(urlparse(asked[0]).query)
+    assert query["query"] == ['recording:"Glass \\"Stairwell\\""']
+    assert [item["id"] for item in found["releases"]] == [release["id"], "00000000-0000-4000-8000-0000000000b3"]
+    assert found["releases"][0] == {"id": release["id"], "title": "Lantern Gate", "date": "2001", "track_count": 12,
+                                    "release_group_id": group["id"], "release_group_title": "Lantern Gate",
+                                    "credits": [{"name": "Various Artists", "artist_mbid": va[0]["artist"]["id"],
+                                                 "artist_name": "Various Artists"}]}
+    assert client.search_recording_releases("  ")["classification"] == "invalid_request"

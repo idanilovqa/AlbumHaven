@@ -25,6 +25,7 @@ import json
 import logging
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from functools import lru_cache
 from typing import Any
@@ -225,26 +226,70 @@ def _musicbrainz_titles(tracks: list[Mapping[str, object]], stored: Mapping[str,
     correction pairs tracks with the matched edition (album_track_pairing): through the stored
     pairing, by position when an exact order stored none (one disc of a larger release
     starts at its ``disc_position``), never when the pairing is ambiguous or not yet made."""
-    quality = (stored or {}).get("match_quality")
-    if quality not in {"order_exact", "reordered"}:
-        return {}
-    media = stored.get("media")
+    media = (stored or {}).get("media")
     if isinstance(media, str):
         media = json.loads(media)
     remote = {(int(medium.get("position") or 1), int(track.get("position") or 0)): str(track.get("title") or "")
               for medium in media or [] for track in medium.get("tracks") or []}
+    return {local: remote[place] for local, place in _release_places(tracks, stored).items() if remote.get(place)}
+
+
+def _release_places(tracks: list[Mapping[str, object]], stored: Mapping[str, object] | None,
+                    ) -> dict[tuple[int, int], tuple[int, int]]:
+    """Each local (disc, track) and its (medium, position) on the decided release, as
+    ``_musicbrainz_titles`` pairs them; none while the pairing is ambiguous or not yet made."""
+    quality = (stored or {}).get("match_quality")
+    if quality not in {"order_exact", "reordered"}:
+        return {}
     pairing = stored.get("pairing") or {}
     first_medium = int(stored.get("disc_position") or 1)
-    titles = {}
     disc_numbers = [track.get("disc_number") for track in tracks]
     untagged = untagged_disc(disc_numbers)
+    places = {}
     for track in tracks:
         local = (local_disc_number(track.get("disc_number"), untagged), int(track.get("track_number") or 0))
-        position = pairing.get(local) if quality == "reordered" or pairing else (
+        place = pairing.get(local) if quality == "reordered" or pairing else (
             first_medium + local_medium(local[0], disc_numbers), local[1])
-        if remote.get(position):
-            titles[local] = remote[position]
-    return titles
+        if place:
+            places[local] = tuple(place)
+    return places
+
+
+def track_translations(tracks: Iterable[Mapping[str, object]], *, stored: Mapping[str, object] | None = None,
+                       ) -> dict[tuple[int, int], str]:
+    """The translation to show under each local (disc, track) whose title is in another script (matcher 12):
+    the title of the same recording on a Latin-titled edition of the decided release's group, from the
+    group's stored editions (0408). One edition gives every title: of the editions holding every such
+    recording under a Latin title, the titles most of them share (a lone romanized or other-language
+    edition does not lead), the first in the group's order on a tie."""
+    tracks = [track for track in tracks if isinstance(track, Mapping)]
+    wanted = [track for track in tracks if needs_transliteration(track.get("title"))]
+    releases = (stored or {}).get("group_releases") or []
+    if isinstance(releases, str):
+        releases = json.loads(releases)
+    decided = next((entry for entry in releases if entry.get("release_mbid") == (stored or {}).get("release_mbid")), None)
+    if not wanted or decided is None:
+        return {}
+    places = _release_places(tracks, stored)
+    untagged = untagged_disc(track.get("disc_number") for track in tracks)
+    recordings = {}
+    for track in wanted:
+        local = (local_disc_number(track.get("disc_number"), untagged), int(track.get("track_number") or 0))
+        held = (decided.get("tracks") or {}).get("%d:%d" % places[local]) if local in places else None
+        if not held or not held[0]:
+            return {}
+        recordings[local] = held[0]
+    shared: Counter[tuple[str, ...]] = Counter()
+    for entry in releases:
+        if entry is decided:
+            continue
+        titles = {held[0]: str(held[1] or "").strip() for held in (entry.get("tracks") or {}).values() if held and held[0]}
+        named = tuple(titles.get(recording, "") for recording in recordings.values())
+        if all(named) and not any(needs_transliteration(title) for title in named):
+            shared[named] += 1
+    if not shared:
+        return {}
+    return dict(zip(recordings, shared.most_common(1)[0][0]))
 
 
 def latin_search_key(text: object) -> str:
@@ -296,8 +341,10 @@ def stored_transliteration(connection: Any, album_id: object) -> dict[str, objec
         f"""
         select decision.release_mbid::text as release_mbid, decision.match_quality, decision.track_pairing,
                decision.track_order_differs, decision.disc_position, transliteration.media,
-               {_READING_EVIDENCE} as evidence
+               editions.releases as group_releases, {_READING_EVIDENCE} as evidence
         from library.local_albums albums{_EVIDENCE_JOINS}
+        left join integration.musicbrainz_release_group_editions editions
+          on editions.release_group_mbid = decision.release_group_mbid
         where albums.id = %(album_id)s
         """,
         {"album_id": album_id},
@@ -306,22 +353,28 @@ def stored_transliteration(connection: Any, album_id: object) -> dict[str, objec
         return None
     row = _row_mapping(row)
     return {**(parse_track_pairing(row) or {}), "disc_position": row.get("disc_position"), "media": row.get("media"),
+            "release_mbid": row.get("release_mbid"), "group_releases": row.get("group_releases"),
             "evidence": row.get("evidence") or ""}
 
 
 def apply_track_transliterations(connection: Any, album: dict[str, object] | None, *,
                                  album_id: object) -> dict[str, object] | None:
-    """Name each track row's Latin form (``title_transliteration``) where its title needs one.
-    The stored MusicBrainz form is read only for an album that has such a title."""
+    """Name each track row's Latin form (``title_transliteration``) and translation (``title_translation``,
+    ``track_translations``) where its title needs one. The stored MusicBrainz forms are read, in one
+    keyed statement, only for an album that has such a title."""
     rows = [row for row in (album or {}).get("track_rows") or [] if isinstance(row, dict)]
     if not album_id or not any(needs_transliteration(row.get("title")) for row in rows):
         return album
     stored = stored_transliteration(connection, album_id)
     shown = track_transliterations(rows, stored=stored)
+    translated = track_translations(rows, stored=stored)
     reading = _album_reading(stored)
     untagged = untagged_disc(row.get("disc_number") for row in rows)
     for row in rows:
-        latin = shown.get((local_disc_number(row.get("disc_number"), untagged), int(row.get("track_number") or 0)))
+        place = (local_disc_number(row.get("disc_number"), untagged), int(row.get("track_number") or 0))
+        if translated.get(place):
+            row["title_translation"] = translated[place]
+        latin = shown.get(place)
         if latin:
             row["title_transliteration"] = latin
             row["title_transliteration_language"] = latin_form_language(row.get("title"), reading=reading)

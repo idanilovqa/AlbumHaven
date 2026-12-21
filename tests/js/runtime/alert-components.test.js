@@ -279,6 +279,18 @@ test('a SmallAlert badge shows its name when tapped and hides it on the next tap
   assert.match(css, /\.small-alert--badge\.is-expanded \.small-alert__text \{ display: inline;/);
 });
 
+test('a glyph SmallAlert is the badge without its frame: its glyph alone, smaller, readable over a cover', () => {
+  const context = loadAlertComponents();
+  const html = context.buildSmallAlertHtml({ severity: 'warning', message: 'Duplicate files', interactive: true, presentation: 'glyph' });
+  assert.match(html, /class="small-alert small-alert--warning small-alert--badge small-alert--glyph"/);
+  assert.match(html, /<span class="small-alert__text">Duplicate files<\/span>/);
+  assert.doesNotMatch(context.buildSmallAlertHtml({ message: 'x', presentation: 'badge' }), /small-alert--glyph/);
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'alert-components.css'), 'utf8');
+  const rule = css.match(/\.small-alert\.small-alert--glyph:not\(\.is-expanded\) \{([^}]*)\}/)?.[1] || '';
+  for (const declaration of ['width: 24px', 'height: 24px', 'border: 0', 'background: none', 'box-shadow: none']) assert.match(rule, new RegExp(declaration));
+  assert.match(css, /\.small-alert--glyph:not\(\.is-expanded\) \.small-alert__icon \{[^}]*width: 14px; height: 14px;[^}]*drop-shadow/);
+});
+
 test('OnPageAlert supports the approved success severity with its own icon', () => {
   const context = loadAlertComponents();
   const html = context.buildOnPageAlertHtml({ severity: 'success', title: 'Connected', message: 'Ready' });
@@ -308,6 +320,9 @@ test('StatusBadge renders a non-interactive label in its neutral, info or warnin
       `<span class="ui-status-badge ui-status-badge--${variant}">S · Sandbox</span>`);
   }
   assert.match(alerts.buildStatusBadgeHtml({ label: '<b>"x"</b>' }), />&lt;b&gt;&quot;x&quot;&lt;\/b&gt;</);
+  // An optional tooltip explains the label.
+  assert.equal(alerts.buildStatusBadgeHtml({ label: 'Local only', title: 'Not on "the" release.' }),
+    '<span class="ui-status-badge ui-status-badge--neutral" title="Not on &quot;the&quot; release.">Local only</span>');
   for (const variant of ['error', 'success', 'constructor']) {
     assert.throws(() => alerts.buildStatusBadgeHtml({ label: 'x', variant }), /Unknown StatusBadge variant/);
   }

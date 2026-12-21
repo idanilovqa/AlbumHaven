@@ -78,7 +78,7 @@ def _relative_folder(private_path: str, root_path: str | None) -> str:
 
 
 # Stored rows parsed by an older parser are parsed again. 2: per file, names without numbers, em dashes.
-_PARSER_VERSION = 2
+_PARSER_VERSION = 3
 
 
 def _file_name(file: dict[str, object]) -> str:
@@ -96,7 +96,10 @@ def _evidence(album: dict[str, object], files: list[dict[str, object]]) -> dict[
     """The album's row, or None when its tags need nothing from its names."""
     named = [file for file in files if _named_file(file)]
     if not files or not (is_placeholder("album", album["album_title"]) or is_placeholder("artist", album["artist_name"])
-                         or any(title_missing(file["track_title"], _file_name(file)) for file in named)):
+                         or any(title_missing(file["track_title"], _file_name(file)) for file in named)
+                         # Untagged numbers: the file names' own ("(03) - Title") are the order evidence.
+                         or any(not file.get("track_number")
+                                and (parse_file_name(_file_name(file)) or {}).get("number") for file in named)):
         return None
     folder = Counter(_relative_folder(file["private_path"], file["root_path"])
                      for file in named or files if not file["private_path"].startswith("cue:"))

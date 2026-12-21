@@ -294,7 +294,7 @@ def test_a_found_release_is_stored_whole_with_how_the_tracks_pair(seeded):
     assert (release["release_year"], release["genres"], release["styles"], release["country"], release["released"]) == (
         "2010", ["Rock"], ["Art Rock"], "Germany", "2010-03")
     assert release["labels"] == _FOUND["labels"] and release["formats"] == _FOUND["formats"]
-    assert release["details_version"] == 1
+    assert release["details_version"] == 2
 
 
 def test_a_not_found_answer_has_no_pairing(seeded):
@@ -576,3 +576,35 @@ def test_one_order_names_the_fallbacks_release_before_a_lookups_everywhere(seede
     assert (matches["dl-lacking"]["source"], matches["dl-lacking"]["discogs_release_id"]) == ("fallback", 601)
     assert shared == 601
     assert [link["url"] for link in links if link["provider"] == "discogs"] == ["https://www.discogs.com/release/601"]
+
+
+def test_a_split_names_album_musicbrainz_left_unresolved_is_asked(seeded):
+    # A name MusicBrainz splits over several artists (per_album), its album filed under none of them yet.
+    url, repository, artists, albums = seeded
+    with isolatedPostgres._connect(url) as connection:
+        connection.execute("update library.local_artist_musicbrainz_matches set state = 'per_album', artist_mbid = null,"
+                           " confidence = 0 where local_artist_id = %s", (artists["other"],))
+        connection.commit()
+    _job, due = _queue_and_load(repository, artists["other"])
+    assert [(album["id"], album["reason"], album["canonical_name"]) for album in due] == [
+        (albums["elsewhere"], "musicbrainz_unresolved", None)]
+
+
+def test_a_not_found_answer_of_an_earlier_search_is_asked_again_once_and_a_found_one_is_not(seeded):
+    from music_app.services.musicbrainz_album_discogs_lookup_postgres import SEARCH_VERSION
+
+    url, repository, artists, albums = seeded
+    _answer(repository, artists["matched"])  # the first due album, "lacking", not found
+    _answer(repository, artists["matched"], found=_FOUND)  # then "differing", found
+    with isolatedPostgres._connect(url) as connection:
+        assert {row[0] for row in connection.execute(
+            "select search_version from library.local_album_discogs_lookups").fetchall()} == {SEARCH_VERSION}
+        connection.execute("update library.local_album_discogs_lookups set search_version = %s", (SEARCH_VERSION - 1,))
+        connection.commit()
+    job, due = _queue_and_load(repository, artists["matched"], NOW + timedelta(days=1))
+    assert [album["id"] for album in due] == [albums["lacking"], albums["credited"]]
+    repository.record(job_id=job["id"], worker_id="worker", album=due[0], found=None, observed_at=NOW + timedelta(days=1))
+    repository.finish(job_id=job["id"], worker_id="worker", state="succeeded", classification="complete",
+                      observed_at=NOW + timedelta(days=1))
+    assert [album["id"] for album in _queue_and_load(repository, artists["matched"], NOW + timedelta(days=2))[1]] == [
+        albums["credited"]]

@@ -413,6 +413,17 @@ test('D2 row 21: Settings excludes Japanese with a grey removable pill and the t
   await page.keyboard.press('Escape');
   await expect(app.latinLanguageSwitch('Japanese')).toBeHidden();
   await expect(app.latinLanguagePills).toHaveText(['Japanese×', 'Korean×']);
+  // One chip-input section: the pills sit directly under the control, inside its block, from its left edge;
+  // there is no second "Excluded languages" row.
+  const picker = page.locator('.appearance-album-page .appearance-transliteration-picker');
+  await expect(picker).toHaveCount(1);
+  await expect(picker.locator('[data-latin-language-pills] .ui-metadata-pill--removable')).toHaveCount(2);
+  await expect(page.locator('.appearance-album-page')).not.toContainText('Excluded languages');
+  const [label, control, firstPill] = await Promise.all([picker.locator('strong').first().boundingBox(),
+    app.latinLanguagesButton.boundingBox(), app.latinLanguagePills.first().boundingBox()]);
+  expect(firstPill.y).toBeGreaterThanOrEqual(control.y + control.height);
+  expect(firstPill.y - (control.y + control.height)).toBeLessThanOrEqual(16);
+  expect(Math.abs(firstPill.x - label.x)).toBeLessThanOrEqual(1);
   // Grey: the shared neutral metadata pill, with no tone (country violet, genre gold).
   await expect(app.latinLanguagePills.first()).toHaveClass('ui-metadata-pill ui-metadata-pill--removable');
   const [removable, neutral] = await app.latinLanguagePills.first().evaluate((pill) => {
@@ -447,6 +458,9 @@ test('D2 row 21: Settings excludes Japanese with a grey removable pill and the t
   await app.selectSubsection('album-page');
   await app.latinLanguagePills.first().getByRole('button', { name: 'Remove Japanese' }).click();
   await expect(app.latinLanguagePills).toHaveCount(0);
+  // With none chosen the section is the control alone: no placeholder and no empty row under it.
+  await expect(page.locator('.appearance-album-page [data-latin-language-pills]')).toBeHidden();
+  await expect(page.locator('.appearance-album-page .appearance-transliteration-picker')).not.toContainText('None');
   await app.saveAppearanceChanges();
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-excluded-latin-languages', '');
@@ -469,4 +483,26 @@ test('D2 U2: a phone card title cut at two lines fills both lines; a title that 
   for (const width of cut.visible) expect(width).toBeGreaterThan(cut.width * 0.85);
   expect((await app.cardTitleLines('Night Atlas')).clamped).toBe(false);
   await capture(page, 'u2-clamped-title');
+});
+
+test('D2 rows 38/39: a phone card and list row show the source as a frameless glyph on the cover, not in the card text', async ({ page }) => {
+  const app = new MobileLayoutPage(page);
+  await login(app);
+  await app.browseArtist('Echo Harbor');
+  for (const view of ['cards', 'list']) {
+    await app.selectView(view);
+    const card = app.galleryCards.filter({ has: page.getByRole('button', { name: 'Another Shore', exact: true }) });
+    const glyph = card.getByRole('button', { name: 'New Arrivals', exact: true });
+    await expect(glyph).toBeVisible();
+    await expect(card.locator('.gallery-card-info .gallery-source-action')).toHaveCount(0);
+    const [cover, box] = await Promise.all([card.locator('.album-card__artbox-trigger').boundingBox(), glyph.boundingBox()]);
+    expect(box.x - cover.x).toBeGreaterThanOrEqual(0);
+    expect(box.x - cover.x).toBeLessThanOrEqual(4);
+    expect(box.y - cover.y).toBeGreaterThanOrEqual(0);
+    expect(box.y - cover.y).toBeLessThanOrEqual(4);
+    expect([Math.round(box.width), Math.round(box.height)]).toEqual([24, 24]);
+    expect(await glyph.evaluate((node) => { const style = getComputedStyle(node); return [style.borderTopWidth, style.backgroundColor, style.boxShadow]; }))
+      .toEqual(['0px', 'rgba(0, 0, 0, 0)', 'none']);
+    await capture(page, `38-source-glyph-${view}`);
+  }
 });

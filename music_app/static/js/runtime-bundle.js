@@ -5428,7 +5428,9 @@ function buildSmallAlertHtml(config = {}) {
   const interactive = config.interactive === true;
   // A tone recolors the edge for a domain meaning while preserving the shared alert behavior.
   const tone = ['hoard', 'new_arrivals'].includes(String(config.tone || '')) ? String(config.tone) : '';
-  const toneClass = `${tone ? ` small-alert--tone-${tone}` : ''}${config.presentation === 'badge' ? ' small-alert--badge' : ''}`;
+  // presentation: 'badge' is the framed icon marker; 'glyph' is that badge without its frame (D2 rows 38/39).
+  const presentationClass = { badge: ' small-alert--badge', glyph: ' small-alert--badge small-alert--glyph' }[config.presentation] || '';
+  const toneClass = `${tone ? ` small-alert--tone-${tone}` : ''}${presentationClass}`;
   const classes = `small-alert small-alert--${severity}${toneClass}${className ? ` ${escapeAlertHtml(className)}` : ''}`;
   const attributes = buildSmallAlertAttributes(config.attributes);
   const iconHtml = String(config.iconHtml || '') || buildAlertIconHtml(severity);
@@ -5517,7 +5519,8 @@ function buildOnPageAlertHtml(config = {}) {
 function buildStatusBadgeHtml(config = {}) {
   const variant = config.variant || 'neutral';
   if (!['neutral', 'info', 'warning'].includes(variant)) throw new TypeError('Unknown StatusBadge variant.');
-  return `<span class="ui-status-badge ui-status-badge--${variant}">${escapeAlertHtml(config.label)}</span>`;
+  const title = String(config.title || '').trim();
+  return `<span class="ui-status-badge ui-status-badge--${variant}"${title ? ` title="${escapeAlertHtml(title)}"` : ''}>${escapeAlertHtml(config.label)}</span>`;
 }
 
 if (typeof window !== 'undefined') {
@@ -5581,6 +5584,62 @@ if (typeof document !== 'undefined' && document.addEventListener) {
 }
 
 // END js/runtime/alert-components.js
+
+// BEGIN js/runtime/hover-label.js
+
+// HoverLabel: the app's own label for text its box cuts off, in place of the browser's native
+// title tooltip. An element with data-hover-label shows the one shared label under it while a mouse rests on it or
+// it holds keyboard focus, and only while its text is clipped. The attribute's value, or else the element's text,
+// is the label. Each event reads one element's box; nothing walks the page.
+let hoverLabelElement = null;
+let hoverLabelAnchor = null;
+
+function hoverLabelClipped(anchor) {
+  return anchor.scrollWidth > anchor.clientWidth + 1 || anchor.scrollHeight > anchor.clientHeight + 1;
+}
+
+function hideHoverLabel() {
+  if (hoverLabelElement) hoverLabelElement.hidden = true;
+  hoverLabelAnchor = null;
+}
+
+function showHoverLabel(event) {
+  if (event.type === 'pointerover' && event.pointerType !== 'mouse') return;
+  const anchor = event.target?.closest?.('[data-hover-label]') || null;
+  if (anchor === hoverLabelAnchor) return;
+  hideHoverLabel();
+  if (!anchor || !hoverLabelClipped(anchor)) return;
+  const text = (anchor.getAttribute('data-hover-label') || anchor.textContent || '').replace(/\s+/g, ' ').trim();
+  if (!text) return;
+  if (!hoverLabelElement) {
+    hoverLabelElement = document.createElement('div');
+    hoverLabelElement.className = 'hover-label';
+    hoverLabelElement.setAttribute('role', 'tooltip');
+    document.body.appendChild(hoverLabelElement);
+  }
+  hoverLabelElement.textContent = text;
+  hoverLabelElement.hidden = false;
+  const box = anchor.getBoundingClientRect();
+  const room = document.documentElement.clientWidth - hoverLabelElement.offsetWidth - 8;
+  hoverLabelElement.style.left = `${Math.max(8, Math.min(Math.round(box.left), room))}px`;
+  hoverLabelElement.style.top = `${Math.round(box.bottom + 4)}px`;
+  hoverLabelAnchor = anchor;
+}
+
+function leaveHoverLabel(event) {
+  if (hoverLabelAnchor && !hoverLabelAnchor.contains(event.relatedTarget)) hideHoverLabel();
+}
+
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('pointerover', showHoverLabel);
+  document.addEventListener('focusin', showHoverLabel);
+  document.addEventListener('pointerout', leaveHoverLabel);
+  document.addEventListener('focusout', leaveHoverLabel);
+  document.addEventListener('pointerdown', hideHoverLabel);
+  document.addEventListener('scroll', hideHoverLabel, { capture: true, passive: true });
+}
+
+// END js/runtime/hover-label.js
 
 // BEGIN js/runtime/offline-notice.js
 
@@ -6551,24 +6610,15 @@ function buildGalleryArtistMetadataHtml(artistMusicBrainz = null) {
   return pill ? `<span class="gallery-bar__artist-country">${pill}</span>` : '';
 }
 
-function buildGalleryArtistGenresHtml(artistMusicBrainz = null) {
-  return galleryArtistGenrePillsHtml(artistMusicBrainz)
-    .map((pill) => `<span class="gallery-bar__artist-genre">${pill}</span>`).join('');
-}
-
 // The Artist info panel shows bare pills: the country, then at most three genres.
 function buildGalleryArtistInfoMetadataHtml(artistMusicBrainz = null) {
   return galleryArtistCountryPillHtml(artistMusicBrainz)
     + galleryArtistGenrePillsHtml(artistMusicBrainz).slice(0, 3).join('');
 }
 
+// An artist header's second line, on web and phone alike: the count and only the highest-ranked genre (the country
+// sits on the name's line). Cards and Album Details list more genres; the header never does.
 function buildGalleryArtistSummaryHtml(albumCount, artistMusicBrainz = null) {
-  const genreHtml = buildGalleryArtistGenresHtml(artistMusicBrainz);
-  return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span><span class="gallery-bar__artist-genres">${genreHtml}</span>`;
-}
-
-// The phone header's second line: the count and only the top genre (the country sits on the name's line).
-function buildGalleryArtistMobileSummaryHtml(albumCount, artistMusicBrainz = null) {
   const [topGenre = ''] = galleryArtistGenrePillsHtml(artistMusicBrainz);
   return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span><span class="gallery-bar__artist-genres">${topGenre ? `<span class="gallery-bar__artist-genre">${topGenre}</span>` : ''}</span>`;
 }
@@ -6861,9 +6911,7 @@ function buildGalleryBarHtml(config = {}) {
   const info = isArtist ? `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(config.artist || '')}" aria-label="Information about ${escapeHtml(config.artist || '')}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>` : '';
   const pills = isArtist ? buildGalleryArtistMetadataHtml(config.artist_musicbrainz) : '';
   const summaryHtml = isArtist ? buildGalleryArtistSummaryHtml(config.albumCount, config.artist_musicbrainz) : escapeHtml(summary);
-  const mobileSummaryHtml = isArtist
-    ? buildGalleryArtistMobileSummaryHtml(config.albumCount, config.artist_musicbrainz)
-    : '';
+  const mobileSummaryHtml = isArtist ? summaryHtml : '';
   const actionsHtml = `
       <button class="gallery-action-button" type="button" data-gallery-bar-action="artist-family" aria-label="Artist Family" aria-controls="artist-family-panel" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/><path d="M3 19c.5-3.5 2.2-5.2 5-5.2s4.5 1.7 5 5.2M14 14.5c3.5-.8 5.8.8 6.5 4.5"/></svg></button>
       <div class="gallery-view-cluster unfolding-action-button" id="gallery-view-cluster-options" data-gallery-view-cluster><button class="gallery-view-choice action-button unfolding-action-button__action" type="button" tabindex="-1" data-gallery-view-choice="list" aria-label="Rows" title="Rows"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M9 3v7M9 14v7"/></svg></button><button class="gallery-view-choice action-button unfolding-action-button__action" type="button" tabindex="-1" data-gallery-view-choice="covers" aria-label="No info" title="No info"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m5 17 5-5 3 3 2-2 4 4"/></svg></button><button class="gallery-view-choice action-button unfolding-action-button__action is-active" type="button" data-gallery-bar-action="view" data-gallery-view-choice="cards" aria-label="Cards" title="Cards" aria-controls="gallery-view-cluster-options" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 15h18M7 18h6"/></svg></button></div>
@@ -7000,25 +7048,27 @@ function buildArtistCreditHtml(artist, credit, { links = true, tabStop = true } 
 
 function buildGalleryCardInfoHtml(config = {}) {
   const count = Math.max(0, Number(config.trackCount || 0));
-  // J3: the artist's romanized name is hover text on desktop. On phones
-  // it reads "星門 (Seimon) · 2007", dimmed in parentheses right after the artist, so the row
-  // keeps its height (mobile-layout.css shows it).
+  // J3: the artist's romanized name reads "星門 (Seimon) · 2007", dimmed in parentheses right after the artist, so the
+  // row keeps its height, on phones and desktop alike. A cut-off artist shows the HoverLabel.
   const romanized = String(config.artistRomanized || '').trim();
   const artist = String(config.artist ?? '').trim();
   const year = String(config.year ?? '').trim();
   const romanizedHtml = romanized && artist ? `<span class="gallery-artist-romanized gallery-card__romanized"> (${escapeHtml(romanized)})</span>` : '';
-  const metadata = `${artist ? `<span class="gallery-card__artist"><span data-gallery-metadata-text>${buildArtistCreditHtml(artist, config.artistCredit, { links: !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()), tabStop: false })}${romanizedHtml}</span></span>` : ''}${year ? `<span class="gallery-card__year">${artist ? '· ' : ''}${escapeHtml(year)}</span>` : ''}`;
+  const metadata = `${artist ? `<span class="gallery-card__artist" data-hover-label><span data-gallery-metadata-text>${buildArtistCreditHtml(artist, config.artistCredit, { links: !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()), tabStop: false })}${romanizedHtml}</span></span>` : ''}${year ? `<span class="gallery-card__year">${artist ? '· ' : ''}${escapeHtml(year)}</span>` : ''}`;
   // The album's MusicBrainz genres (approved A2) on the card's bottom line, under tracks and length, where they cut
   // neither the title nor artist and year short: at most four, then "…" opens the rest over the card.
   const genresHtml = buildMetadataPillListHtml(config.genres);
   // An album title's Latin form (0256): on phones a small dimmed line in parentheses under
-  // the title, inside the same row height (approved b3-1d3); desktop shows nothing yet.
+  // the title, inside the same row height; on desktop dimmed in parentheses after the title, which
+  // shows the HoverLabel when it is cut off. Its language lets Settings "Exclude languages" hide either.
   const titleLatin = String(config.titleLatin || '').trim();
-  const statusHtml = `${String(config.sourceActionsHtml || '')}${String(config.ratingHtml || '')}`;
+  const latinLanguage = escapeHtml(config.titleLatinLanguage || '');
+  const titleLatinInline = titleLatin ? `<span class="gallery-artist-romanized gallery-card__title-latin-inline" data-latin-language="${latinLanguage}"> (${escapeHtml(titleLatin)})</span>` : '';
+  const statusHtml = String(config.ratingHtml || '');
   const title = config.openAttributes
-    ? `<button class="album-open-trigger album-title-button" type="button" tabindex="-1" aria-label="${escapeHtml(config.title || '')}" ${config.openAttributes}><span data-gallery-metadata-text>${escapeHtml(config.title || '')}</span></button>`
-    : escapeHtml(config.title || '');
-  return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row">${titleLatin ? `<div class="album-subtitle gallery-card__title-latin" data-latin-language="${escapeHtml(config.titleLatinLanguage || '')}"><span class="gallery-artist-romanized">(${escapeHtml(titleLatin)})</span></div>` : ''}<div class="album-subtitle gallery-card__metadata"${romanized ? ` title="${escapeHtml(romanized)}"` : ''}>${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span>${genresHtml ? `<div class="gallery-card__genre">${genresHtml}</div>` : ''}<span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div></div>`;
+    ? `<button class="album-open-trigger album-title-button" type="button" tabindex="-1" aria-label="${escapeHtml(config.title || '')}" data-hover-label ${config.openAttributes}><span data-gallery-metadata-text>${escapeHtml(config.title || '')}${titleLatinInline}</span></button>`
+    : `${escapeHtml(config.title || '')}${titleLatinInline}`;
+  return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row">${titleLatin ? `<div class="album-subtitle gallery-card__title-latin" data-latin-language="${latinLanguage}"><span class="gallery-artist-romanized">(${escapeHtml(titleLatin)})</span></div>` : ''}<div class="album-subtitle gallery-card__metadata">${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span>${genresHtml ? `<div class="gallery-card__genre">${genresHtml}</div>` : ''}<span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div></div>`;
 }
 
 // END js/runtime/gallery-main-components.js
@@ -7384,8 +7434,9 @@ function buildGalleryCardHtml(config = {}) {
     ? `conic-gradient(${sourceCategories.map((category, index) => `${sourceColors[category]} ${index * 100 / sourceCategories.length}% ${(index + 1) * 100 / sourceCategories.length}%`).join(', ')})`
     : 'none';
   // The artbox trigger is the card's only Tab stop; these hover controls repeat its open action. Owner (round 12):
-  // they are the Album Details source badge, the shared SmallAlert, at its size and roundness on every layout.
-  const badgePresentation = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'badge' : '';
+  // they are the shared SmallAlert. On a phone each is its glyph alone over the cover (D2 rows 38/39): the source at
+  // the top-left, the warning's triangle at the bottom-right.
+  const badgePresentation = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'glyph' : '';
   const sourceAction = (category, label, glyphHtml) => buildSmallAlertHtml({
     severity: category === 'duplicate' ? 'warning' : 'info',
     tone: category,
@@ -7421,13 +7472,7 @@ function buildGalleryCardHtml(config = {}) {
       ${releaseYear ? `<span class="gallery-card__hover-year" aria-hidden="true">${escapeHtml(releaseYear)}</span>` : ''}
       ${displayMode === 'covers'
         ? `<span class="gallery-card__focus-title">${escapeHtml(config.title || '')}</span>`
-        : buildGalleryCardInfoHtml({
-            ...config,
-            openAttributes,
-            sourceActionsHtml: sourceActions
-            ? `<div class="gallery-card__source-actions gallery-card__source-actions--details" data-badges-fixed>${sourceActions}</div>`
-              : '',
-          })}
+        : buildGalleryCardInfoHtml({ ...config, openAttributes })}
     </section>
   `;
 }
@@ -11260,14 +11305,15 @@ function renderGalleryMainContext(bar, context) {
       romanized.textContent = display.secondary;
       romanized.hidden = !romanized.textContent;
     }
-    summary.innerHTML = buildGalleryArtistSummaryHtml(context.albumCount, context.artist_musicbrainz);
+    const summaryHtml = buildGalleryArtistSummaryHtml(context.albumCount, context.artist_musicbrainz);
+    summary.innerHTML = summaryHtml;
     if (metadata) {
       metadata.hidden = false;
       metadata.innerHTML = buildGalleryArtistMetadataHtml(context.artist_musicbrainz);
     }
     if (mobileSummary) {
       mobileSummary.hidden = false;
-      mobileSummary.innerHTML = buildGalleryArtistMobileSummaryHtml(context.albumCount, context.artist_musicbrainz);
+      mobileSummary.innerHTML = summaryHtml;
     }
     if (!oldInfo) infoAnchor.insertAdjacentHTML('afterend', `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(context.artist)}" aria-label="Information about ${escapeHtml(context.artist)}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>`);
     else {
@@ -22627,7 +22673,7 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
     activateTriggerSurface(menu, hideAlbumCardContextMenu);
   }
   if (!phone && typeof appendAlbumMenuMusicBrainzSearchItems === 'function') {
-    void appendAlbumMenuMusicBrainzSearchItems(menu, menu.dataset.albumKey);
+    void appendAlbumMenuMusicBrainzSearchItems(menu, album);
   }
 }
 
@@ -33928,9 +33974,15 @@ function buildAlbumTrackCreditHtml(credit, parts = null) {
   return `<span class="album-track-table__secondary"${linked ? '' : ` title="${escapeHtml(credit)}"`}><span>${text}</span></span>`;
 }
 
+// A title no tag reader could read (empty, or question marks alone) shows as "[unknown]".
+function albumTrackDisplayTitle(title) {
+  const text = String(title || '').trim();
+  return /^\?*$/.test(text) ? '[unknown]' : text;
+}
+
 // Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
 // written into the rendered rows, so every row keeps its element, order and place (a compact row's
-// credit shares its Play button's height; album-track-table.css).
+// credit shares its Play button's height; album-track-table.css). A row without a title keeps the shown one.
 function applyAlbumTrackRows(root, trackRows) {
   if (!root?.querySelectorAll || !Array.isArray(trackRows)) return;
   const byPath = new Map(trackRows.map((row) => [String(row?.path || ''), row]));
@@ -33939,8 +33991,9 @@ function applyAlbumTrackRows(root, trackRows) {
     const trackRow = byPath.get(row.getAttribute('data-track-row-path'));
     const title = row.querySelector('.album-track-table__title');
     if (!trackRow || !title || title.querySelector('.album-track-table__secondary')) continue;
-    const displayTitle = String(trackRow.title || '').trim();
-    if (displayTitle && title.firstChild?.nodeType === 3) title.firstChild.nodeValue = displayTitle;
+    if (trackRow.title != null && title.firstChild?.nodeType === 3) {
+      title.firstChild.nodeValue = albumTrackDisplayTitle(trackRow.title);
+    }
     const credit = String(trackRow.secondary_artist || '').trim();
     if (!credit) continue;
     title.insertAdjacentHTML('beforeend', buildAlbumTrackCreditHtml(credit, trackRow.secondary_credit));
@@ -33976,15 +34029,30 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   // A title in another script than Latin or Cyrillic: its Latin form after a dot (1A); a phone gives it a line.
   const latin = String(track.titleTransliteration || '').trim();
   if (latin) classes.push('album-track-table__row--latin');
+  // The title's translation from an edition in Latin script (matcher 12): a dimmed line of its own under the title,
+  // apart from the credit line.
+  const translation = String(track.titleTranslation || '').trim();
+  if (translation) classes.push('album-track-table__row--translated');
+  const translationHtml = translation
+    ? `<span class="album-track-table__translation">${escapeHtml(translation)}</span>` : '';
   const latinHtml = latin
     ? `<span class="album-track-table__transliteration" data-latin-language="${escapeHtml(track.titleTransliterationLanguage || '')}"><span aria-hidden="true">•</span>${escapeHtml(latin)}</span>`
     : '';
   const mobileTitleSupplement = typeof config.mobileTitleSupplement === 'function'
     ? String(config.mobileTitleSupplement(track, index) || '')
     : '';
+  // A file the matched release lacks, kept in the album order (placeLeftoverSets): labelled beside its title.
+  const localOnlyHtml = track.localOnly && typeof buildStatusBadgeHtml === 'function'
+    ? buildStatusBadgeHtml({ label: 'Local only', title: 'Not on the MusicBrainz release.' })
+    : '';
+  // A bonus track from another edition: that edition on MusicBrainz, as the service's icon.
+  const editionHtml = track.editionReleaseMbid && typeof ButtonComponent !== 'undefined'
+    ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon',
+      subject: 'the edition with this track', href: `https://musicbrainz.org/release/${track.editionReleaseMbid}` })
+    : '';
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${latinHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(albumTrackDisplayTitle(track.title))}${latinHtml}${translationHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${localOnlyHtml}${editionHtml}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.
@@ -57261,13 +57329,15 @@ function buildAlbumMenuMusicBrainzItems() {
   ];
 }
 
-async function appendAlbumMenuMusicBrainzSearchItems(menu, albumKey) {
+// Asked by the album's key, as its menu actions are (never by its track paths, which name no album here).
+async function appendAlbumMenuMusicBrainzSearchItems(menu, album) {
+  const albumKey = String(album?.key || '');
   if (!mayRequestMusicBrainzLookups() || !albumKey) return;
   try {
     const response = await fetch(`/api/musicbrainz/lookups/target?album_key=${encodeURIComponent(albumKey)}`,
       { headers: { Accept: 'application/json' } });
     const target = response.ok ? (await response.json())?.target : null;
-    if (!target || menu.hidden || menu.dataset.albumKey !== albumKey) return;
+    if (!target || menu.hidden || menu.albumContext !== album) return;
     const search = canRequestMusicBrainzLookups();
     const items = [
       !search || target.artist_has_mbid ? '' : '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-artist">Search MusicBrainz for the artist</button>',
@@ -62599,10 +62669,11 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
 // Song sets the album's matched release lacks, as the server marks their rows: a set on another edition
 // (edition_disc) is that edition's disc, placed in disc order and never naming the edition; a set that is another
 // release (release_set) follows the album's songs under that release's heading, one heading per release; a set
-// found nowhere (local_extra) closes the last disc under "LOCAL EXTRAS". All leave the disc their tags name.
-function placeLeftoverSets(groups, trackRowByPath) {
+// found nowhere (local_extra) closes the last disc under "LOCAL EXTRAS". All leave the disc their tags name, except
+// a song found nowhere that sits before its disc's last song of the release: it keeps its place (inOrderLocalOnly).
+function placeLeftoverSets(groups, trackRowByPath, inOrder) {
   const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
-  const isLocalExtra = (track) => Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set);
+  const isLocalExtra = (track) => !inOrder.has(track) && Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set);
   const editionDisc = (track) => Number(rowOf(track)?.edition_disc?.number) || 0;
   const moved = (track) => isLocalExtra(track) || editionDisc(track) > 0;
   const tracks = groups.flatMap((group) => group.tracks);
@@ -62634,6 +62705,22 @@ function placeLeftoverSets(groups, trackRowByPath) {
   if (!placed.length) return [{ ...groups[0], tracks: extras }];
   const last = placed[placed.length - 1];
   return [...placed.slice(0, -1), { ...last, tracks: [...last.tracks, ...extras] }];
+}
+
+// The tracks found nowhere (local_extra) that come before their disc's last song of the matched release, at a track
+// number no other file of the disc has (a place of the album's own numbering, not another folder's songs beside it):
+// shown in their place, labelled "Local only", not under LOCAL EXTRAS.
+function inOrderLocalOnly(groups, trackRowByPath) {
+  const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
+  const apart = (track) => Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set || rowOf(track)?.edition_disc);
+  return new Set(groups.flatMap((group) => {
+    const last = group.tracks.findLastIndex((track) => !apart(track));
+    const number = (track) => Number(track.track_number) || 0;
+    const files = new Map();
+    group.tracks.forEach((track) => files.set(number(track), (files.get(number(track)) || 0) + 1));
+    return group.tracks.filter((track, index) => index < last && rowOf(track)?.local_extra && number(track) > 0
+      && files.get(number(track)) === 1);
+  }));
 }
 
 // The matched release's CD names, as the server marks each row (release_disc, disc_name): a CD's
@@ -62683,7 +62770,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     (Array.isArray(albumPreference.disc_ratings) ? albumPreference.disc_ratings : [])
       .map((discRating) => [discRating?.disc_key, discRating?.rating])
   );
-  const discGroups = placeLeftoverSets(nameReleaseDiscs(grouped.groups, trackRowByPath), trackRowByPath);
+  const localOnly = inOrderLocalOnly(grouped.groups, trackRowByPath);
+  const discGroups = placeLeftoverSets(nameReleaseDiscs(grouped.groups, trackRowByPath), trackRowByPath, localOnly);
   const componentGroups = discGroups.map((group) => {
     let discLabel = String(group.discLabel || '').trim();
     if (!discLabel && Number.isInteger(group.discNumber) && group.discNumber > 0) {
@@ -62743,8 +62831,14 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
           && (typeof latinFormShown !== 'function' || latinFormShown(trackRow?.title_transliteration_language))
           ? String(trackRow?.title_transliteration || '').trim() : '',
         titleTransliterationLanguage: String(trackRow?.title_transliteration_language || ''),
+        // Its translation, from a Latin-titled edition of the same recordings; none beside a corrected title.
+        titleTranslation: displayTitle === String(trackRow?.title || '').trim()
+          ? String(trackRow?.title_translation || '').trim() : '',
         // The matched release's sub-section heading (S8); never a tag.
-        section: String(trackRow?.section || '').trim(),
+        section: localOnly.has(track) ? '' : String(trackRow?.section || '').trim(),
+        localOnly: localOnly.has(track),
+        // A bonus track from another edition of the album (BONUS FROM ANOTHER EDITION): that edition's MBID.
+        editionReleaseMbid: String(trackRow?.edition_release_mbid || ''),
         isCurrent: Boolean(isCurrentTrack),
         isPlaying: Boolean(isActivelyPlaying),
         isProblematic: Boolean(track.is_problematic),

@@ -325,7 +325,8 @@ def test_the_edition_browse_counts_audio_tracks_only():
 
     client = MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)
     assert client.release_group_editions(GROUP)["releases"] == [
-        {"id": EXACT, "date": "2004-05-03", "track_count": 12, "title": "The Book of Tin Lanterns", "artist_credit": [],
+        {"id": EXACT, "date": "2004-05-03", "track_count": 12, "title": "The Book of Tin Lanterns", "disambiguation": None,
+         "artist_credit": [],
          "media": [{"position": 0, "tracks": []}]}]
 
 
@@ -1237,8 +1238,12 @@ def _another_at_six(local):
 
 
 @pytest.mark.parametrize(("local", "unmatched"), [
-    # Files lack two of the edition's tracks and hold one it lacks: the best fit, marked.
-    (_with_extra(_local(range(10))), True),
+    # Files lack two of the edition's tracks and hold one it lacks after its own, in order and in
+    # length: the edition, its gaps missing tracks and the file a local extra (matcher 12).
+    (_with_extra(_local(range(10))), False),
+    # The file it lacks among its own: the best fit, marked.
+    ([*_local(range(5)), {"title": "Hidden Extra", "duration_seconds": 61, "disc_number": 1, "track_number": 6},
+      *[{**track, "track_number": track["track_number"] + 1} for track in _local(range(5, 10))]], True),
     # A lacking track's place holds a file of another length, and another track is lacking.
     (_another_at_six(_local(range(11))), True),
     # Only lacking tracks, only an extra file, or a renamed file at a lacking track's own place

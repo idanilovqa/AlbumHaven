@@ -95,7 +95,7 @@ def _outcome(context):
     albums = []
     if "Amber Cedar" in by_title:
         albums.append({"local_album_id": by_title["Amber Cedar"]["id"], "local_title": "Amber Cedar", "state": "release",
-                       "release_group_mbid": GROUP, "release_mbid": RELEASE, "disc_position": None,
+                       "title_agreement": "exact", "local_track_count": 1, "release_group_mbid": GROUP, "release_mbid": RELEASE, "disc_position": None,
                        "signals": ["track_count", "track_list", "year"], "diagnostic": None,
                        "main_disc": {"main_disc_count": 1, "source": "single_disc"},
                        "track_artists": [{"disc_number": 1, "track_number": 1, "artist": "Amberline",
@@ -706,7 +706,10 @@ def test_the_matched_edition_stores_its_track_order_for_the_data_correction(monk
     with isolatedPostgres._connect(setup_url) as connection:
         library_id = connection.execute("select library_id from library.local_albums where album_key = 'rel-cedar'"
                                         ).fetchone()["library_id"]
-        assert album_track_pairing(connection, library_id=library_id, album_key="rel-cedar") == {
+        found = album_track_pairing(connection, library_id=library_id, album_key="rel-cedar")
+        assert [(entry["disc_number"], entry["track_number"], entry["release_position"])
+                for entry in found.pop("entries")] == [(1, 1, 2), (1, 2, 1)]
+        assert found == {
             "release_mbid": RELEASE, "match_quality": "reordered", "track_order_differs": True,
             "pairing": {(1, 1): (1, 2), (1, 2): (1, 1)}}
         assert album_track_pairing(connection, library_id=library_id, album_key="rel-harbor") is None
@@ -893,6 +896,57 @@ def test_an_album_whose_files_are_all_gone_is_not_matched_and_keeps_its_stored_d
     assert seen == {"Amber Cedar": [1, 2]}
     harbor = _rows(setup_url)["rel-harbor"]
     assert (harbor["state"], harbor["diagnostic"]) == ("unresolved", "tracks_differ")
+
+
+def test_an_album_of_loose_tracks_alone_is_not_matched_while_one_loose_track_leaves_the_rest_matched(monkeypatch):
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where id = %s",
+                                        (albums["cedar"],)).fetchone()["library_id"]
+        root_id = _music_root(connection, library_id)
+        for track_key in ("rel-cedar-1", "rel-cedar-2", "rel-harbor-1", "rel-harbor-2"):
+            _add_file(connection, root_id, track_key, f"/music-root/{track_key}.flac")
+        # Every Harbor Field file is a loose track; one Amber Cedar file is, and the obsolete
+        # mixed-folder label on the other is no label.
+        for path, label in (("/music-root/rel-harbor-%", "Loose track in a shared folder"),
+                            ("/music-root/rel-cedar-1%", "Loose track in a shared folder"),
+                            ("/music-root/rel-cedar-2%", "Mixed album metadata in one folder")):
+            connection.execute(
+                "update library.local_track_files set metadata = jsonb_set(metadata, '{scan_cache,file_entry}',"
+                " jsonb_build_object('local_album_membership_problem', %s::text)) where private_path like %s",
+                (label, path))
+    seen = {}
+    _process_amber(monkeypatch, repository, ids, seen)
+    assert seen == {"Amber Cedar": [2]}
+
+
+def test_a_machine_decision_stored_for_an_album_of_loose_tracks_alone_is_out_of_scope_and_a_persons_is_not(
+        monkeypatch):
+    from music_app.services.loose_album_scope import out_of_scope_decision_sql
+
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where id = %s",
+                                        (albums["cedar"],)).fetchone()["library_id"]
+        root_id = _music_root(connection, library_id)
+        for track_key in ("rel-cedar-1", "rel-cedar-2", "rel-harbor-1", "rel-harbor-2"):
+            _add_file(connection, root_id, track_key, f"/music-root/{track_key}.flac")
+    _process_amber(monkeypatch, repository, ids, {})
+    scope = ("select decision.album_key, " + out_of_scope_decision_sql("decision", "albums") + " as out_of_scope"
+             " from library.local_album_musicbrainz_releases decision join library.local_albums albums"
+             " on albums.library_id = decision.library_id and albums.album_key = decision.album_key"
+             " order by decision.album_key")
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert [row["out_of_scope"] for row in connection.execute(scope).fetchall()] == [False, False]
+        connection.execute(
+            "update library.local_track_files set metadata = jsonb_set(metadata, '{scan_cache,file_entry}',"
+            " jsonb_build_object('local_album_membership_problem', 'Loose track in a shared folder'))"
+            " where private_path like '/music-root/rel-harbor-%' or private_path = '/music-root/rel-cedar-1.flac'")
+        found = {row["album_key"]: row["out_of_scope"] for row in connection.execute(scope).fetchall()}
+        assert found == {"rel-cedar": False, "rel-harbor": True}
+        connection.execute("update library.local_album_musicbrainz_releases set decision_source = 'manual'"
+                           " where album_key = 'rel-harbor'")
+        assert not any(row["out_of_scope"] for row in connection.execute(scope).fetchall())
 
 
 def test_an_album_image_split_by_its_cue_sheet_is_compared_as_the_tracks_its_sheet_plays(monkeypatch):

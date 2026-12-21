@@ -10,7 +10,7 @@ const BAND = `${band.name} (${band.disambiguation})`;
 const ADD = 'Add MusicBrainz Release Group ID';
 const EDIT = 'Edit MusicBrainz ID';
 const NO_RELEASE = 'No release group matched this album';
-const HINT = 'Paste a MusicBrainz release group or release URL or MBID.';
+const HINT = 'Paste a MusicBrainz release group or release page URL or MBID.';
 const title = ({ title: name, year }) => `${name} (${year})`;
 
 async function openArtist({ galleryActions, searchToolbarActions }, artist) {

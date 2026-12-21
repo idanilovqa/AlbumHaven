@@ -15,10 +15,10 @@ from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.filename_evidence import is_placeholder
 from music_app.services.music_identity_matching import transliterate_cyrillic
 from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID
-from music_app.services.musicbrainz_evidence import collaboration_participants, name_keys
+from music_app.services.musicbrainz_evidence import collaboration_participants, mojibake_repair, name_keys
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
-from music_app.services.tracklist_sections import local_disc_number, local_medium, untagged_disc
+from music_app.services.tracklist_sections import local_disc_number, local_medium, musicbrainz_disc_names, untagged_disc
 
 KINDS = (
     "case", "spacing", "case_spacing", "punctuation", "accents", "small_edit", "edition_suffix",
@@ -399,6 +399,21 @@ def _part_to_bare_number(current: object, proposed: object) -> bool:
     return named is not None and named == _part(_BARE_PART, proposed)
 
 
+def _names_every_track_artist(album: Mapping[str, object]) -> bool:
+    """Whether a split album's artist ("Ada North / Ben South") names exactly the artists the release credits on
+    its tracks, more than its own credit names: it stays, and each track takes its own artist (matcher 12). A
+    release crediting them all ("Ada North; Ben South") is still proposed in its own form."""
+    participants = collaboration_participants(album.get("artist_name"))
+    credits = [track.get("artist_credit") or [] for medium in album.get("media") or ()
+               for track in medium.get("tracks") or ()]
+    released = [{"name": name} for name in collaboration_participants(album.get("release_credit"))]
+    if len(participants) < 2 or not credits or all(_credit_names(name, released) for name in participants):
+        return False
+    credited = [{"name": part.get("name")} for credit in credits for part in credit if isinstance(part, Mapping)]
+    return all(_credit_names(name, credited) for name in participants) and all(
+        any(name_keys(part.get("name")) & name_keys(name) for name in participants) for part in credited)
+
+
 def _credit_names(names: str, credit: object) -> bool:
     """Whether a track credit names every artist of a title's "feat. …" (alias-aware keys)."""
     keys = set().union(*(name_keys(part.get(key)) for part in credit or () if isinstance(part, Mapping)
@@ -412,6 +427,10 @@ def _proposed_value(field: str, current: object, proposed: object, album: Mappin
     """The value to propose for a compared change, or None for none. A Roman against an Arabic numeral
     is no change, nor is a named part against a bare number; a title drops "feat. X" only where the track's credit names X, else keeps it. An album title is proposed as the release has it, series words or not."""
     proposed = str(proposed or "").strip()
+    if field in ("album", "title") and (repaired := mojibake_repair(current, proposed)):
+        # Letters misread in another code page ("Prelśdio"): repaired, a richer local title kept whole
+        # ("Prelúdio - Vidro" for the release's "Prelúdio", matcher 12).
+        return repaired if comparable(repaired).startswith(comparable(proposed)) else proposed
     if field in ("album", "title") and (_numerals_only(current, proposed) or _part_to_bare_number(current, proposed)):
         return None
     if field == "title" and remote is not None and _adds_version(current, proposed) and not (
@@ -545,9 +564,15 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                          "kind": kind or classify(field, current, proposed), "kept": change in exceptions,
                          "source": source, "extra": extra})
 
-    add("album", 0, 0, album.get("title"), album.get("release_title"))
+    # An album that is one disc of a larger release is that disc's own title where it has one (matcher 12), unless
+    # other local albums hold the release's other discs: one album split in two, proposed to be combined instead.
+    disc_title = None if album.get("other_discs_local") else next(
+        (disc["name"] for disc in musicbrainz_disc_names({"media": album.get("media")})
+         if disc["position"] == int(album.get("disc_position") or 0)), None)
+    add("album", 0, 0, album.get("title"), disc_title or album.get("release_title"))
     # "Various Artists" is proposed like any album artist; tracks keep their own.
-    if not _credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or []):
+    if not (_credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or [])
+            or _names_every_track_artist(album)):
         add("album_artist", 0, 0, album.get("artist_name"), album.get("release_credit"))
     quality = (album.get("pairing") or {}).get("match_quality")
     # Copies of one song at one position are one track: the same change twice can't be decided
@@ -573,6 +598,16 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         # keeps its tag where the credit is only another form of it ("LBN" for "Long Band Name").
         if not _various_artists_only(credit) and not _credited_form_of(local.get("artist"), credit):
             add("artist", disc, number, local.get("artist"), credit_text(credit))
+    # A bonus track found on another edition of the album (BONUS FROM ANOTHER EDITION, matcher 12) takes that
+    # edition's title: "edition_titles" holds each one's local place and the edition track's title.
+    # Each is addressed as the pairs are (``paired_tracks``).
+    untagged = untagged_disc(track.get("disc_number") for track in album.get("tracks") or ())
+    titles = {(local_disc_number(track.get("disc_number"), untagged), int(track.get("track_number") or 0)):
+              track.get("title") for track in album.get("tracks") or ()}
+    for item in album.get("edition_titles") or ():
+        place = (local_disc_number(item.get("disc_number"), untagged), int(item.get("track_number") or 0))
+        if place in titles:
+            add("title", *place, titles[place], item.get("proposed"))
     # Each track takes the number and name of the release disc it is paired with: an album
     # that is one disc of a release (a "(CD2)" folder, whose title loses the marker through the album title row
     # above), and an album holding several discs' tracks on one level, whose tracks moving to another disc are

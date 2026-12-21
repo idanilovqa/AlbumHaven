@@ -2217,6 +2217,8 @@ def _replace_album_identities_sql() -> str:
           where identities.library_id = artist_albums.library_id
             and identities.album_key = artist_albums.album_key
             and identities.decision_source = 'automatic'
+            -- A split name's album filed by its own certain release (the release matcher's) stays.
+            and identities.evidence ->> 'method' is distinct from 'release'
             and not exists (select 1 from wanted where wanted.library_id = identities.library_id
                                                    and wanted.album_key = identities.album_key)
           returning 1

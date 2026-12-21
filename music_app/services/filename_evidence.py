@@ -22,8 +22,8 @@ _DISC_TRACK = re.compile(
     rf"^(?:(?:cd|disc|disk)\s*(\d{{1,2}})\s*[-–._ ]\s*|(\d)-)(\d{{1,3}})(?:{_SEPARATOR})(.+)$", re.IGNORECASE)
 # "Artist - 03 - Title"
 _ARTIST_TRACK = re.compile(r"^(.+?)\s+[-–]\s+(\d{1,3})\s+[-–]\s+(.+)$")
-# "03 - Title", "03. Title", "03 Title", "03_Title"
-_TRACK = re.compile(rf"^(\d{{1,3}})(?:{_SEPARATOR})(.+)$")
+# "03 - Title", "03. Title", "03 Title", "03_Title", "(03) - Title", "[03] Title"
+_TRACK = re.compile(rf"^(?:(\d{{1,3}})|\((\d{{1,3}})\)|\[(\d{{1,3}})\])(?:{_SEPARATOR})(.+)$")
 # "03", "Track 03", "track1": a number and no title.
 _NUMBER_ONLY = re.compile(r"^(?:(?:audio\s*)?track\s*)?(\d{1,3})$", re.IGNORECASE)
 # A vinyl or cassette side place, "A1. Title": its number is no track number.
@@ -31,7 +31,8 @@ _SIDE_TRACK = re.compile(r"^[A-H]\d{1,2}\s*[-–._ ]\s*(.+)$")
 # A recorder's or camera's own file name ("AUD-2003", "DSC_0001", "REC001"): no title.
 _DEVICE_NAME = re.compile(r"^[a-z]{2,5}[-_]?\d{3,}$", re.IGNORECASE)
 _LETTER = re.compile(r"[^\W\d_]")
-_PLACEHOLDER_TITLE = re.compile(r"^(track\s*\d+|untitled|unknown|audio\s*track\s*\d*)$", re.IGNORECASE)
+# Question marks alone are a title no tag reader could read (matcher 12).
+_PLACEHOLDER_TITLE = re.compile(r"^(track\s*\d+|untitled|unknown|audio\s*track\s*\d*|\?+)$", re.IGNORECASE)
 _MAX_TRACK_NUMBER = 199
 _PLACEHOLDER_ALBUM = re.compile(r"^\[?(unknown(\s+album)?|untitled)\]?$", re.IGNORECASE)
 _PLACEHOLDER_ARTIST = re.compile(r"^\[?unknown(\s+artist)?\]?$", re.IGNORECASE)
@@ -105,7 +106,7 @@ def parse_file_name(name: str, *, folder_artist: str | None = None) -> dict[str,
     elif match := _ARTIST_TRACK.match(stem):
         artist, number, title = _clean(match.group(1)) or None, int(match.group(2)), match.group(3)
     elif match := _TRACK.match(stem):
-        number, title = int(match.group(1)), match.group(2)
+        number, title = int(next(group for group in match.groups()[:3] if group)), match.group(4)
     elif match := _NUMBER_ONLY.match(stem):
         number, title = int(match.group(1)), ""
     elif match := _SIDE_TRACK.match(stem):

@@ -5469,3 +5469,15 @@ test('choosing an artist in the tree retires the Loose Tracks page without movin
   assert.equal(overlay.hidden, true, 'Loose Tracks is no longer the page');
   assert.equal(vm.runInContext('mobilePageState.pages.length', context), 0);
 });
+
+test('the album menu asks MusicBrainz about the album by its key, not by its loaded track paths', () => {
+  const { context } = loadHelper();
+  const asked = [];
+  context.isMobileClient = () => false;
+  context.usesMobilePageLayout = () => false;
+  context.appendAlbumMenuMusicBrainzSearchItems = (menu, album) => asked.push([menu.albumContext === album, album?.key]);
+  const album = { key: 'band::fog signals', album: 'Fog Signals', artist: 'Harbourline',
+    tracks: [{ path: 'tok-1' }, { path: 'tok-2' }] };
+  context.showAlbumCardContextMenu(10, 10, album);
+  assert.deepEqual(asked, [[true, 'band::fog signals']]);
+});

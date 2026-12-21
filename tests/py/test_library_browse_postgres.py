@@ -20844,8 +20844,8 @@ def test_problematic_detail_for_track_path_reads_only_that_track_album(monkeypat
     assert repository.build_problematic_file_detail_payload_for_track_path(track_path) == {
         "key": "art zoyd::musique pour l'odyssée",
     }
-    # The track's album, then that album's MusicBrainz artist (keyed by its id).
-    assert executed == [{"path": track_path}, {"album_id": 42}]
+    # The track's album, then that album's MusicBrainz blocks (keyed by its id; no track credits a name here).
+    assert executed == [{"path": track_path}, {"album_id": 42, "credit_keys": []}]
     assert loaded_ids == [[42]]
     assert repository.build_problematic_file_detail_payload_for_track_path("  ") is None
 

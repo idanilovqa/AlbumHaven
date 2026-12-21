@@ -229,6 +229,21 @@
       ]
     },
     {
+      "id": "hover-label",
+      "name": "HoverLabel",
+      "owners": [
+        "music_app/static/js/runtime/hover-label.js"
+      ],
+      "css": [
+        "music_app/static/css/runtime/hover-label.css"
+      ],
+      "classes": [
+        "hover-label"
+      ],
+      "hostClasses": [],
+      "hostAttributes": []
+    },
+    {
       "id": "dialogs",
       "name": "Dialogs (app form modal, showAppFormDialog)",
       "owners": [

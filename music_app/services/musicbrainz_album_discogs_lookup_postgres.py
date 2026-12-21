@@ -33,9 +33,13 @@ _UNSURE_ARTIST = """coalesce(matches.decision_source = 'automatic'
           and matches.state in ('ambiguous', 'conflict', 'manual_review'), true)"""
 _ASK_AGAIN_AFTER = "30 days"
 
+# How a lookup searches; a not-found answer of an earlier search is asked again once (0438). 2: a free-text
+# search after the fielded ones (matcher 12).
+SEARCH_VERSION = 2
+
 # The artist's albums that are due, each with why it is asked and the signature of what would be
 # searched: a matched band's album MusicBrainz lacks; any other album MusicBrainz left unresolved
-# or decided only to a release group, of a matched artist or one it is unsure of
+# or decided only to a release group, of a matched artist, one it is unsure of or a split name's (per_album)
 # (``musicbrainz_unresolved``); a decided release
 # credited to another artist (``credit_disagrees``); a release decided for an artist MusicBrainz is
 # unsure of (``artist_unsure``). An album without a local artist (0403) is asked only when
@@ -79,7 +83,8 @@ _DUE_ALBUMS = f"""
           case when decision.diagnostic in ('budget_exhausted', 'duplicate') then null
                when remote.mbid is not null and decision.diagnostic = any(%(diagnostics)s::text[])
                  then decision.diagnostic
-               when remote.mbid is not null or {_UNSURE_ARTIST} then 'musicbrainz_unresolved' end
+               when remote.mbid is not null or {_UNSURE_ARTIST} or matches.state = 'per_album'
+                 then 'musicbrainz_unresolved' end
         when artists.id is null then null
         when 'artist_differs' = any(decision.signals) then 'credit_disagrees'
         when remote.mbid is null and {_UNSURE_ARTIST} then 'artist_unsure'
@@ -109,6 +114,7 @@ _DUE_ALBUMS = f"""
       and (stored.album_key is null
            or stored.searched_signature <> searched.signature
            or stored.observed_at < %(observed_at)s - interval '{_ASK_AGAIN_AFTER}'
+           or (stored.state = 'not_found' and stored.search_version < %(search_version)s)
            or (stored.state = 'found'
                and (stored.match_quality is null or stored_release.details_version < %(details_version)s))
            or (asked.order_differs and not stored.order_checked))
@@ -128,7 +134,7 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
                   "local_album_id": None if local_album_id is None else _positive_id(local_album_id),
                   "job_kind": JOB_KIND, "reason": _bounded_text(reason, 128, required=True),
                   "observed_at": _aware_utc(observed_at), "diagnostics": list(LOOKUP_DIAGNOSTICS),
-                  "details_version": RELEASE_DETAILS_VERSION}
+                  "details_version": RELEASE_DETAILS_VERSION, "search_version": SEARCH_VERSION}
         sql = _active_library_cte() + f"""
             , scope as (
               select library_id, %(local_artist_id)s::bigint as local_artist_id,
@@ -161,7 +167,7 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
                     observed_at: datetime) -> list[dict[str, object]]:
         params = {**self._job_params(job_id, worker_id), "limit": max(1, int(limit)),
                   "observed_at": _aware_utc(observed_at), "diagnostics": list(LOOKUP_DIAGNOSTICS),
-                  "details_version": RELEASE_DETAILS_VERSION}
+                  "details_version": RELEASE_DETAILS_VERSION, "search_version": SEARCH_VERSION}
         sql = _active_library_cte() + f"""
             , scope as ({_LEASED_JOB})
             {_DUE_ALBUMS}
@@ -188,15 +194,16 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
                   "disc_position": found.get("disc_position"), "signals": list(found.get("signals") or []),
                   "match_quality": found.get("match_quality"),
                   "track_pairing": json.dumps(found.get("track_pairing") or []),
-                  "order_release_id": found.get("order_release_id"), "order_checked": bool(album.get("order_differs"))}
+                  "order_release_id": found.get("order_release_id"), "order_checked": bool(album.get("order_differs")),
+                  "search_version": SEARCH_VERSION}
         sql = _active_library_cte() + f"""
             , scope as ({_LEASED_JOB})
             insert into library.local_album_discogs_lookups (
               library_id, album_key, state, discogs_release_id, reason, searched_signature, observed_at,
-              disc_position, signals, match_quality, track_pairing, order_release_id, order_checked)
+              disc_position, signals, match_quality, track_pairing, order_release_id, order_checked, search_version)
             select albums.library_id, albums.album_key, %(state)s, %(discogs_release_id)s, %(reason)s, %(signature)s,
                    %(observed_at)s, %(disc_position)s, %(signals)s::text[], %(match_quality)s, %(track_pairing)s::jsonb,
-                   %(order_release_id)s, %(order_checked)s
+                   %(order_release_id)s, %(order_checked)s, %(search_version)s
             from scope
             join library.local_albums albums
               on albums.library_id = scope.library_id and {_job_albums_sql("scope")} and albums.id = %(album_id)s
@@ -205,7 +212,8 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
                 searched_signature = excluded.searched_signature, observed_at = excluded.observed_at,
                 disc_position = excluded.disc_position, signals = excluded.signals,
                 match_quality = excluded.match_quality, track_pairing = excluded.track_pairing,
-                order_release_id = excluded.order_release_id, order_checked = excluded.order_checked;
+                order_release_id = excluded.order_release_id, order_checked = excluded.order_checked,
+                search_version = excluded.search_version;
         """
         with self._connect(self._database_url) as connection:
             with _transaction(connection):

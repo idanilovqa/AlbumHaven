@@ -20,6 +20,7 @@ import zstandard
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tests.e2e.support import localPostgresGuard  # noqa: E402
+from tests.e2e.support.migrationOwnedTables import MIGRATION_OWNED_TABLES  # noqa: E402
 
 localPostgresGuard.install()
 
@@ -63,17 +64,6 @@ PRODUCT_PROJECTION_ORDER = (
 )
 
 _APPLICATION_SCHEMAS = ("app", "integration", "library", "ops")
-_MIGRATION_OWNED_TABLES = frozenset(
-    {
-        ("app", "client_surface_classes"),
-        ("app", "deployment_mode_rules"),
-        ("app", "e2e_problematic_file_fixture_seeds"),
-        ("app", "generated_preview_storage"),
-        ("ops", "schema_migration_attestation_retirements"),
-        ("ops", "schema_migration_attestations"),
-        ("ops", "schema_migrations"),
-    }
-)
 
 _SOURCE_COUNT_KEYS = {
     "albumRatings": "album_ratings",
@@ -495,7 +485,7 @@ def reset_application_tables(connection: Any) -> None:
     reset_tables = [
         (str(row[0]), str(row[1]))
         for row in rows
-        if (str(row[0]), str(row[1])) not in _MIGRATION_OWNED_TABLES
+        if (str(row[0]), str(row[1])) not in MIGRATION_OWNED_TABLES
     ]
     if not reset_tables:
         return

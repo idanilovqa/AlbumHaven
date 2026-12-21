@@ -107,6 +107,9 @@ def test_a_new_musicbrainz_match_or_found_discogs_albums_queue_the_artists_ident
             calls.append(self.name)
             return self.result
 
+        def queue_discogs_found(self, local_artist_id):
+            pass
+
         def queue_artist(self, local_artist_id):
             queued.append((self.name, local_artist_id))
 

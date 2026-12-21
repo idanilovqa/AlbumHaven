@@ -579,8 +579,21 @@ function buildEditsQueueCorrectionsHtml() {
     id: 'edits-queue-auto-submit', label: 'Auto submit bulks', inline: true, checked: settings.auto_submit_bulks === true,
     disabled: editsQueue.busy || !reviewer })}</span>${buildEditsQueueWriteButtonHtml(reviewer)}</span>
     </div>
+    ${buildEditsQueueRefreshingHtml()}
     ${listed ? `<div class="edits-queue-tables">${listed}</div>`
     : '<div class="utility-empty-state">Nothing is waiting for approval, and nothing was applied automatically.</div>'}`;
+}
+
+// A refresh of every compared album (a new set of comparison rules) is checked off album by album as the
+// background refresh drains it; the queue says how far it is while it runs.
+function buildEditsQueueRefreshingHtml() {
+  const run = editsQueue.refreshing;
+  const total = Number(run?.total || 0);
+  if (!total) return '';
+  const checked = Math.min(total, Number(run.checked || 0));
+  const label = `${checked.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} albums`;
+  return `<div data-edits-queue-refreshing>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true,
+    title: 'Updating suggestions', progress: { label, value: (checked / total) * 100 } })}</div>`;
 }
 
 function buildEditsQueueLookupsHtml(items) {
@@ -813,6 +826,7 @@ function applyEditsQueueSections(payload) {
     editsQueue.sections[section] = Array.isArray(payload.sections?.[section]?.kinds) ? payload.sections[section].kinds : [];
   });
   editsQueue.writeCount = Number(payload.write_count || 0);
+  editsQueue.refreshing = payload.refreshing || null;
   mergeEditsQueueKinds();
 }
 

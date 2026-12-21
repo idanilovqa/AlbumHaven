@@ -357,3 +357,11 @@ test('StatusBadge CSS owns its shape and variant colors, with no interactive sta
   const utilities = fs.readFileSync(path.join(repoRoot, 'music_app/static/css/runtime/utilities.css'), 'utf8');
   assert.doesNotMatch(utilities, /android-settings__channel|ui-status-badge/);
 });
+
+test('an OnPageAlert with no message renders no empty message line', () => {
+  const { buildOnPageAlertHtml } = require('../../../music_app/static/js/runtime/alert-components.js');
+  const html = buildOnPageAlertHtml({ severity: 'info', title: 'Updating', progress: { value: 50, label: '1 of 2' } });
+  assert.doesNotMatch(html, /on-page-alert__message/);
+  assert.match(buildOnPageAlertHtml({ title: 'T', message: '', messageId: 'live' }), /<p class="on-page-alert__message" id="live"><\/p>/,
+    'a message line another element names by id stays');
+});

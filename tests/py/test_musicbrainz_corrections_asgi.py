@@ -621,3 +621,15 @@ def test_saving_a_found_tracks_folder_resolves_only_the_named_folder_at_producti
     measure_scale_pair(interaction_id=entry["id"], small=entry["cardinalities"]["small"],
                        large=entry["cardinalities"]["production"], budgets=entry["budgets"],
                        growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]), run=run)
+
+
+def test_the_edits_queue_says_how_far_a_refresh_of_every_compared_album_is():
+    corrections = Corrections()
+    shown = corrections.edits_queue_sections
+    corrections.edits_queue_sections = lambda **kwargs: {**shown(**kwargs),
+                                                        "refreshing": {"checked": 3, "total": 9, "run_id": 4}}
+
+    status, queue = request(app(corrections=corrections), "GET", "/api/musicbrainz/corrections/edits?section=all")
+
+    assert status == 200 and queue["refreshing"] == {"checked": 3, "total": 9}
+    assert request(app(), "GET", "/api/musicbrainz/corrections/edits?section=all")[1]["refreshing"] is None

@@ -203,7 +203,7 @@ function queueContext(extra = {}, { allowed = [] } = {}) {
   const one = (body, pages = body.pages) => ({ kinds: body.kinds || [], pages });
   const all = { section: 'all', sections: { review: one(review), applied: one(applied) }, write_count: applied.write_count,
     settings: applied.settings, writes_enabled: Boolean(review.writes_enabled || applied.writes_enabled),
-    write_run: applied.write_run ?? review.write_run ?? null };
+    write_run: applied.write_run ?? review.write_run ?? null, refreshing: applied.refreshing ?? review.refreshing ?? null };
   responses[`GET ${QUEUE_URL}`] ||= failed || { status: 200, body: all };
   const kinds = [...new Set([review, applied].flatMap((body) => (body.kinds || []).map((group) => group.kind)))].sort();
   responses[`GET ${countsOnlyUrl('all', kinds)}`] ||= failed || { status: 200, body: { ...all,
@@ -1481,4 +1481,23 @@ test('an album\'s files outside its folder are listed as moving from that folder
   const shown = shownRow(html, 'Ember extra');
   assert.match(shown, /data-cdt-column="field"[^>]*>Folder</);
   assert.match(text(shown), /Ember extra → Ember/);
+});
+
+test('while suggestions are being updated the queue says how many albums of how many are done, under its controls', async () => {
+  const queue = (refreshing) => queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200,
+    body: { ...REVIEW, refreshing, pages: FIRST_PAGES.review } } });
+  const { context, detail } = queue({ checked: 1240, total: 14000 });
+  await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML;
+
+  const alert = html.match(/<div data-edits-queue-refreshing><section class="on-page-alert on-page-alert--info[^"]*" role="status"[\s\S]*?<\/section><\/div>/);
+  assert.ok(alert, 'one info status alert');
+  assert.equal(text(alert[0]), 'Updating suggestions 1,240 of 14,000 albums');
+  assert.match(alert[0], /<strong class="on-page-alert__title">Updating suggestions<\/strong><label class="on-page-alert__progress">/);
+  assert.match(alert[0], /<progress max="100" value="9" aria-label="1,240 of 14,000 albums">/);
+  assert.ok(html.indexOf('edits-queue-controls') < html.indexOf('data-edits-queue-refreshing'), 'under the controls');
+
+  const done = queue(null);
+  await done.context.loadUtilityEditsQueue(true);
+  assert.doesNotMatch(done.detail.innerHTML, /data-edits-queue-refreshing|Updating suggestions/);
 });

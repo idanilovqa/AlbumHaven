@@ -1998,3 +1998,34 @@ def test_an_albums_files_outside_its_folder_move_in_on_their_own_only_from_a_sec
                            " replace(private_path, 'Amber Cedar extra', 'Amber Cedar')")
     repository.refresh(observed_at=NOW)
     assert folder_rows() == [], "in one folder now"
+
+
+def test_a_refresh_of_every_compared_album_is_checked_off_as_the_refresh_drains_it(monkeypatch):
+    # A run (0456) marks two albums; a change marks one of them again outside the run. The settings read says how
+    # far the run is; each batch the refresh clears counts its own run's marks, and the finished run is not shown.
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    with isolatedPostgres._connect(setup_url) as connection:
+        albums = connection.execute("select id, library_id from library.local_albums order by id limit 2").fetchall()
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        run = connection.execute(
+            "insert into library.musicbrainz_correction_refresh_runs (library_id, reason, total_albums)"
+            " values (%s, 'rules-test', 2) returning id", (albums[0]["library_id"],)).fetchone()["id"]
+        for album in albums:
+            connection.execute("insert into library.musicbrainz_correction_refresh_marks (album_id, run_id)"
+                               " values (%s, %s)", (album["id"], run))
+        connection.execute("insert into library.musicbrainz_correction_refresh_marks (album_id) values (%s)",
+                           (albums[0]["id"],))
+
+    shown = repository.settings()
+    assert (shown["refresh_checked"], shown["refresh_total"]) == (0, 2)
+
+    repository.refresh(observed_at=NOW)
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        done = connection.execute("select checked_albums, completed_at from library.musicbrainz_correction_refresh_runs"
+                                  " where id = %s", (run,)).fetchone()
+    assert done["checked_albums"] == 2 and done["completed_at"] is not None, "the outside mark counts nothing"
+    shown = repository.settings()
+    assert shown["refresh_total"] is None and shown["refresh_checked"] is None

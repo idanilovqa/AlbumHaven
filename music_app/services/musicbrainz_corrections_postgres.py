@@ -309,8 +309,16 @@ _LOCK_SQL = """
     select pg_advisory_xact_lock(hashtextextended('album-haven:musicbrainz-corrections', 0));
 """
 _MARKS_SQL = """
-    select id, album_id from library.musicbrainz_correction_refresh_marks
+    select id, album_id, run_id from library.musicbrainz_correction_refresh_marks
     where id > %(after)s order by id limit %(limit)s;
+"""
+# A run's marks cleared by a batch are its albums checked; the run completes with its last (0456).
+_CHECK_RUNS_SQL = """
+    update library.musicbrainz_correction_refresh_runs run
+    set checked_albums = least(run.total_albums, run.checked_albums + counted.marks),
+        completed_at = case when run.checked_albums + counted.marks >= run.total_albums then now() end
+    from (select run_id, count(*) as marks from unnest(%(run_ids)s::bigint[]) run_id group by run_id) counted
+    where run.id = counted.run_id and run.completed_at is null;
 """
 # Only the marks read: one added meanwhile waits for the next batch.
 _CLEAR_MARKS_SQL = """
@@ -951,10 +959,16 @@ _SYNC_SQL = _active_library_cte() + f"""
     select album_key from albums_changed union select album_key from tracks_changed;
 """
 
+# With the settings, the library's open refresh of every compared album (0456), by key on its partial index.
 _SETTINGS_SQL = _active_library_cte() + """
-    select coalesce(settings.auto_submit_bulks, false) as auto_submit_bulks, settings.changed_at
+    select coalesce(settings.auto_submit_bulks, false) as auto_submit_bulks, settings.changed_at,
+           refresh.checked_albums as refresh_checked, refresh.total_albums as refresh_total
     from active_library
-    left join ops.musicbrainz_correction_settings settings on settings.library_id = active_library.library_id;
+    left join ops.musicbrainz_correction_settings settings on settings.library_id = active_library.library_id
+    left join lateral (
+      select run.checked_albums, run.total_albums from library.musicbrainz_correction_refresh_runs run
+      where run.library_id = active_library.library_id and run.completed_at is null order by run.id limit 1
+    ) refresh on true;
 """
 # A repeated save of the same value keeps the hour it counts from.
 _SAVE_SETTINGS_SQL = _active_library_cte() + """
@@ -1315,6 +1329,9 @@ class MusicBrainzCorrectionsPostgresRepository:
                 connection.execute(_LOCK_SQL)
                 compared, synced = self._refresh_albums(connection, album_ids, now)
                 connection.execute(_CLEAR_MARKS_SQL, {"mark_ids": [mark["id"] for mark in marks]})
+                run_ids = [int(mark["run_id"]) for mark in marks if mark.get("run_id") is not None]
+                if run_ids:
+                    connection.execute(_CHECK_RUNS_SQL, {"run_ids": run_ids})
             return compared, synced
         except Exception as exc:
             if not _album_data_error(exc):

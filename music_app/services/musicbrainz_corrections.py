@@ -87,8 +87,9 @@ class MusicBrainzCorrectionService:
         _section(section)
         kinds, write_count = self._repository.kinds(section=section)
         shown = [group["kind"] for group in kinds if group["kind"] not in collapsed]
+        settings = self._repository.settings()
         return {"section": section, "kinds": kinds, "write_count": write_count,
-                "settings": self._settings_payload(self._repository.settings()),
+                "settings": self._settings_payload(settings), "refreshing": _queue_progress(settings),
                 "pages": self._pages(section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS)
                 if shown else {}}
 
@@ -101,8 +102,9 @@ class MusicBrainzCorrectionService:
             shown = [group["kind"] for group in kinds if group["kind"] not in collapsed]
             sections[section] = {"kinds": kinds, "pages": self._pages(
                 section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}
-        return {"sections": sections, "write_count": write_count,
-                "settings": self._settings_payload(self._repository.settings())}
+        settings = self._repository.settings()
+        return {"sections": sections, "write_count": write_count, "settings": self._settings_payload(settings),
+                "refreshing": _queue_progress(settings)}
 
     def write_count(self) -> int:
         """How many rows Write to files writes: approved, and with "Write in tags" applied automatically."""
@@ -169,6 +171,12 @@ class MusicBrainzCorrectionService:
     def _settings_payload(self, settings: Mapping[str, object]) -> dict[str, object]:
         return {"auto_submit_bulks": bool(settings.get("auto_submit_bulks")),
                 "next_run_at": next_auto_submit_at(settings, self._now())}
+
+
+def _queue_progress(settings: Mapping[str, object]) -> dict[str, int] | None:
+    """How far an open refresh of every compared album is (0456's run row, read with the settings), or None."""
+    total = int(settings.get("refresh_total") or 0)
+    return {"checked": min(total, int(settings.get("refresh_checked") or 0)), "total": total} if total else None
 
 
 def build_musicbrainz_correction_service(config: Mapping[str, object]) -> MusicBrainzCorrectionService:

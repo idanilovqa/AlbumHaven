@@ -95,7 +95,15 @@ async def get_edits_queue(request: Request, section: str = "applied", collapsed:
             "write_count": int(result.get("write_count") or 0),
             "settings": {"auto_submit_bulks": settings.get("auto_submit_bulks") is True,
                          "next_run_at": settings.get("next_run_at")},
+            "refreshing": _queue_progress(result.get("refreshing")),
             **_write_state(request)}
+
+
+def _queue_progress(value: object) -> dict[str, int] | None:
+    """How far a refresh of every compared album is: its checked and total albums only."""
+    if not isinstance(value, Mapping) or not value.get("total"):
+        return None
+    return {"checked": int(value.get("checked") or 0), "total": int(value["total"])}
 
 
 def _queue_section(result: Mapping[str, object]) -> dict[str, object]:

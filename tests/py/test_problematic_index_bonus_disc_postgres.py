@@ -146,6 +146,7 @@ def test_live_dismissing_the_bonus_disc_item_ends_the_label_and_removing_the_dis
 def test_live_an_exception_on_another_field_marks_nothing_and_keeps_the_label(labelled_library):
     fixture = labelled_library
     _plain, quiet = _bonus_pair(fixture)
+    assert BONUS_DISC in _reasons(fixture, "Quiet Album")
 
     _clear_marks(fixture)
     _except(fixture, quiet, field="album", user_value="Quiet Album", musicbrainz_value="Plain Album",

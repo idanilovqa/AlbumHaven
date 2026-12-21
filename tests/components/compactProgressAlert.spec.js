@@ -3,19 +3,26 @@ const { test, expect } = require('@playwright/test');
 
 const staticRoot = path.resolve(__dirname, '../../music_app/static');
 
-// A compact OnPageAlert with progress keeps the compact shape: its title and progress label share one line, the
-// bar runs under both, and the box holds only that content and its padding (no empty space below or to the right).
-test('a compact alert with progress puts its title and label on one line over its bar, with no dead space', async ({ page }) => {
+// A compact OnPageAlert with progress keeps the compact height and is as wide as the table it sits above: its title
+// and progress label share one line at the left and the bar runs the full inner width under them.
+test('a compact alert with progress is as wide as the table below it, its label on one line over a full-width bar', async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 300 });
   await page.setContent(`<!doctype html><html><body style="margin:0;padding:24px;background:#000;color:#eee;
     --muted:#aaa;--text:#eee;font-family:system-ui,sans-serif"><div id="host" style="width:990px"></div></body></html>`);
-  await page.addStyleTag({ path: path.join(staticRoot, 'css/runtime/alert-components.css') });
-  await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime/alert-components.js') });
+  for (const file of ['css/runtime/alert-components.css', 'css/runtime/compact-data-table.css']) {
+    await page.addStyleTag({ path: path.join(staticRoot, file) });
+  }
+  await page.addScriptTag({ content: 'window.escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\\"", "&quot;");' });
+  for (const file of ['js/runtime/alert-components.js', 'js/runtime/compact-data-table.js']) {
+    await page.addScriptTag({ path: path.join(staticRoot, file) });
+  }
   await page.evaluate(() => {
-    document.getElementById('host').innerHTML = AlertComponent.buildOnPageAlertHtml({
+    document.getElementById('host').innerHTML = `<div>${AlertComponent.buildOnPageAlertHtml({
       severity: 'info', role: 'status', flat: true, className: 'on-page-alert--compact',
       title: 'Updating suggestions', progress: { label: '1,240 of 14,000 albums', value: 9 },
-    });
+    })}</div>${buildCompactDataTable({ id: 'queue', ariaLabel: 'Changes', columns: [
+      { key: 'album', label: 'Album' }, { key: 'change', label: 'Change' }],
+      rows: [{ key: 'one', cells: { album: 'Night Ferry', change: 'Lantern Sng → Lantern Song' } }] })}`;
   });
 
   const alert = page.locator('.on-page-alert');
@@ -28,25 +35,30 @@ test('a compact alert with progress puts its title and label on one line over it
     return {
       alert: box(node), icon: box(node.querySelector('.on-page-alert__icon')),
       title: box(node.querySelector('.on-page-alert__title')), label: range.getBoundingClientRect(),
-      bar: box(node.querySelector('progress')),
+      bar: box(node.querySelector('progress')), table: box(document.getElementById('queue')),
       // Padding plus border on each side.
       edge: { top: parseFloat(style.paddingTop) + parseFloat(style.borderTopWidth),
         right: parseFloat(style.paddingRight) + parseFloat(style.borderRightWidth),
         bottom: parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth) },
     };
   });
-  const { alert: box, icon, title, label, bar, edge } = geometry;
+  const { alert: box, icon, title, label, bar, table, edge } = geometry;
 
   // Title and label on one line, label after the title.
   expect(Math.abs(title.top - label.top)).toBeLessThanOrEqual(2);
   expect(label.left).toBeGreaterThan(title.right);
-  // The bar runs under both, from the title's start to the label's end.
+  // Exactly as wide as the table below it.
+  expect(table.width).toBeGreaterThan(900);
+  expect(Math.abs(box.left - table.left)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(box.width - table.width)).toBeLessThanOrEqual(0.5);
+  // The bar runs under the line, from the title's start to the box's inner edge.
   expect(bar.top).toBeGreaterThanOrEqual(Math.max(title.bottom, label.bottom) - 0.5);
   expect(Math.abs(bar.left - title.left)).toBeLessThanOrEqual(0.5);
-  expect(Math.abs(bar.right - label.right)).toBeLessThanOrEqual(1);
-  // As tall as the compact alert's icon (or its content, if taller) and its edges; as wide as its content.
+  expect(Math.abs(bar.right - (box.right - edge.right))).toBeLessThanOrEqual(0.5);
+  // The title and label stay at the left.
+  expect(label.right).toBeLessThan(box.left + box.width / 2);
+  // The compact height: the icon (or its content, if taller) and its edges.
   const content = Math.max(icon.height, bar.bottom - Math.min(title.top, label.top));
   expect(box.height).toBeLessThanOrEqual(content + edge.top + edge.bottom + 0.5);
-  expect(box.right - label.right).toBeLessThanOrEqual(edge.right + 0.5);
   expect(icon.height).toBe(28);
 });

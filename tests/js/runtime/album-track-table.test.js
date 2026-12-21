@@ -1427,8 +1427,28 @@ test('a credit line names its artists in the text colour at 600 and dims only "f
   assert.doesNotMatch(css, /album-track-table__secondary\s*\{[^}]*font-weight:\s*650/);
 });
 
-test('on a narrow screen the transliteration keeps its own line under the title, without parentheses', () => {
-  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'), 'utf8');
+test('line 1 holds the title and its transliteration at every width; the translation and the credit follow it', () => {
+  const context = loadTrackTable();
+  const title = context.buildAlbumTrackTableRow({ path: 'a.flac', title: '森の歌', titleTransliteration: 'Mori no Uta',
+    titleTranslation: 'Song of the Forest', secondaryArtist: 'feat. Guest Voice' }).cells.title.content;
+  // The title text, then its Latin form after the dot, before either line below.
+  assert.match(title, /^<span class="album-track-table__title">森の歌<span class="album-track-table__transliteration"[^>]*><span aria-hidden="true">•<\/span>Mori no Uta<\/span><span class="album-track-table__translation">Song of the Forest<\/span><span class="album-track-table__secondary"/);
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
+  // No rule, at any width, puts the Latin form on a line of its own or drops its dot (Settings "Exclude languages"
+  // alone hides the whole form).
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, selectors]) =>
+    selectors.includes('album-track-table__transliteration') && !selectors.includes('data-excluded-latin-languages'));
+  assert.ok(rules.length);
+  for (const [, selectors, body] of rules) {
+    assert.doesNotMatch(body, /display:\s*(block|flex|grid|none)/, selectors.trim());
+  }
   assert.doesNotMatch(css, /album-track-table__transliteration::(before|after)/);
-  assert.match(css, /@media[^{]*\{[^@]*\.album-track-table__transliteration \{ display: block;/);
+  // A phone lets that line wrap where it runs out of room, and the row grows to hold it.
+  const phone = [...css.matchAll(/@media \(max-width: 900px\) \{((?:[^{}]*\{[^}]*\})*)[^{}]*\}/g)]
+    .map(([, body]) => body).join('\n');
+  assert.match(phone, /\.album-track-table__row--latin \.album-track-table__title \{[^}]*white-space: normal;/);
+  assert.match(phone, /\.album-track-table__row--latin \[data-cdt-column="title"\] \{ max-block-size: none; \}/);
+  // The line never breaks between the title and the dot, so the wrap cannot leave the Latin form a line of its own.
+  assert.match(phone, /\.album-track-table__transliteration > \[aria-hidden="true"\]::before \{ content: '\\2060'; \}/);
 });

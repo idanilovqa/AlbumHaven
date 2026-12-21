@@ -460,7 +460,7 @@ function buildUtilityCollapsibleSection(sectionKey, title, contentHtml) {
   `;
 }
 
-// The entry's problem labels sit under its info block (owner, 2026-12-11); sectionsHtml (its copies and album
+// Problem labels sit under the entry's info block; sectionsHtml (its copies and album
 // folders) follows them, before Detected problems.
 function buildDetectedProblemsHtml(album, musicBrainzHtml = '', sectionsHtml = '') {
   const albumMissing = String(album?.inventory_status || '').trim().toLowerCase() === 'missing';

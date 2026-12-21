@@ -1,5 +1,5 @@
-// Owner (Combine selection): a single-selection row's hover and chosen look lift from the theme's surface in its
-// own ink, never the accent colour (Solid Black's accent is green), so every theme gets a neutral look.
+// A single-selection row's hover and chosen look come from the theme's text colour, never the accent colour,
+// so every theme gets a neutral look.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');

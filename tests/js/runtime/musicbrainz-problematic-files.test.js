@@ -752,3 +752,13 @@ test('an edition MusicBrainz lacks says where it is known, with the Discogs rele
   assert.match(files, /<p class="utility-detail-meta">MusicBrainz lacks this edition; your files hold it\.<\/p>/);
   assert.doesNotMatch(files, /discogs|utility-detected-actions/);
 });
+
+test('an album holding one disc of an edition says which discs the other albums hold', () => {
+  const { context } = loadContext();
+  const html = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Other disc in another album'],
+    musicbrainz_edition_parts: { disc_number: 1, others: [{ album_key: 'a::b', disc_number: 2 }] } });
+  assert.match(html, /<p class="utility-detail-meta">This album holds disc 1 of its edition; another album in your library holds disc 2\.<\/p>/);
+  const halves = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Other disc in another album'],
+    musicbrainz_edition_parts: { disc_number: 1, others: [{ album_key: 'a::b', disc_number: 1 }, { album_key: 'a::c', disc_number: 3 }] } });
+  assert.match(halves, /This album holds part of disc 1 of its edition; other albums in your library hold discs 1 and 3\./);
+});

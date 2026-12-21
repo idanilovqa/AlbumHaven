@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
+from psycopg.rows import tuple_row
+
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
 from music_app.services.musicbrainz_client import VIDEO_FORMATS, artist_url, release_group_url, release_url
 from music_app.services.musicbrainz_corrections import DATA_CORRECTION_LABEL
@@ -42,16 +44,20 @@ RARE_EDITION_LABEL = "MBID: Rare edition"
 ONE_FILE_LABEL = "Album in one file: split suggested"
 # The album's Discogs lookup found an edition MusicBrainz lacks: Discogs lists it, or only the files hold it (0452).
 EDITION_MISSING_LABEL = "MBID: Edition missing on MusicBrainz"
+# The album holds a disc (or part) of an edition another album holds the rest of, and no album holds it whole (the
+# matcher's 'release_part_elsewhere' signal on both decisions). Nothing combines them; Combine may.
+EDITION_PART_LABEL = "MBID: Other disc in another album"
+EDITION_PART_SIGNAL = "release_part_elsewhere"
 LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
                     NO_MATCHING_EDITION_LABEL, PARTIAL_ALBUM_LABEL, MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
                     TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL,
-                    ONE_FILE_LABEL, EDITION_MISSING_LABEL})
+                    ONE_FILE_LABEL, EDITION_MISSING_LABEL, EDITION_PART_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths",
                  "musicbrainz_artist_undecided", "musicbrainz_unlinked", "musicbrainz_edition_gaps",
                  "musicbrainz_edition_mapping", "musicbrainz_copied_lengths", "musicbrainz_tracks_to_combine",
-                 "musicbrainz_one_file", "musicbrainz_edition_missing")
+                 "musicbrainz_one_file", "musicbrainz_edition_missing", "musicbrainz_edition_parts")
 _CORRECTION_FIELDS = ("correction_count", "auto_count", "review_count", "review_whole")
 
 # A flagged album's release tracks without a length (its compared disc, or every disc), each with the local track
@@ -372,6 +378,25 @@ _EDITION_MISSING_SQL = """
         and lookups.mb_needs_update is not null
 """
 
+# The other albums holding a part of the edition this album holds a part of: decided on the same release with the same
+# signal. The decision's primary key, then 0190's index on decisions by release.
+_EDITION_PARTS_SQL = f"""
+      select coalesce(own.disc_position, 1) as disc_number,
+             jsonb_agg(jsonb_build_object('album_key', others.album_key,
+                                          'disc_number', coalesce(others.disc_position, 1))
+                       order by coalesce(others.disc_position, 1), others.album_key) as others
+      from library.local_album_musicbrainz_releases own
+      join library.local_album_musicbrainz_releases others
+        on others.library_id = own.library_id and others.release_mbid = own.release_mbid
+       and others.state = 'release' and others.album_key <> own.album_key
+       and '{EDITION_PART_SIGNAL}' = any(others.signals)
+      join library.local_albums partners
+        on partners.library_id = others.library_id and partners.album_key = others.album_key
+      where own.library_id = albums.library_id and own.album_key = albums.album_key
+        and own.state = 'release' and '{EDITION_PART_SIGNAL}' = any(own.signals)
+      group by own.disc_position
+"""
+
 _ALBUM_LABELS_ROW_SQL = f"""
     select albums.id as album_id, albums.album_key, albums.title as album_title, albums.release_year as year,
            albums.cover_path, artists.id as local_artist_id, artists.name as artist_name,
@@ -410,6 +435,8 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(edition_missing)s::text, 2 where edition_missing.source is not null
                union
+               select %(edition_part)s::text, 1 where edition_parts.others is not null
+               union
                select %(remote)s::text, 2 where copied.tracks is not null
                union
                select %(correction)s::text, 3 where unlinked.suggestions is not null
@@ -425,6 +452,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
            one_file.total_seconds as one_file_total_seconds,
            edition_missing.source as edition_missing_source,
            edition_missing.discogs_release_id as edition_missing_discogs_release_id,
+           edition_parts.disc_number as edition_part_disc, edition_parts.others as edition_part_others,
            exists (select 1 from library.local_album_musicbrainz_correction_groups groups
                    where groups.library_id = albums.library_id and groups.album_key = albums.album_key
                      and groups.section = '{NEEDED_SECTION}') as needs_correction,
@@ -444,6 +472,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
     left join lateral ({_RARE_EDITION_SQL}) rare on true
     left join lateral ({_ONE_FILE_SQL}) one_file on true
     left join lateral ({_EDITION_MISSING_SQL}) edition_missing on true
+    left join lateral ({_EDITION_PARTS_SQL}) edition_parts on true
 """
 # For the index backfill (once, with its progress): the albums listed by a label alone.
 LABELLED_ALBUM_IDS_SQL = f"""
@@ -468,7 +497,8 @@ LABELLED_ALBUM_IDS_SQL = f"""
       or exists ({_TRACKS_TO_COMBINE_SQL})
       or exists ({_RARE_EDITION_SQL})
       or exists ({_ONE_FILE_SQL})
-      or exists ({_EDITION_MISSING_SQL}))
+      or exists ({_EDITION_MISSING_SQL})
+      or exists ({_EDITION_PARTS_SQL}))
 """
 # The library owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
 # the stored totals, one row per group (0260).
@@ -486,7 +516,7 @@ LABEL_PARAMETERS = {"no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOC
                     "undecided": MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, "correction": DATA_CORRECTION_LABEL,
                     "missing_tracks": MISSING_TRACKS_LABEL, "missing_cd": MISSING_CD_LABEL,
                     "combine": TRACKS_NEED_COMBINING_LABEL, "rare": RARE_EDITION_LABEL, "one_file": ONE_FILE_LABEL,
-                    "edition_missing": EDITION_MISSING_LABEL}
+                    "edition_missing": EDITION_MISSING_LABEL, "edition_part": EDITION_PART_LABEL}
 
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:
@@ -611,7 +641,43 @@ def edition_details(album: Mapping[str, object]) -> dict[str, object]:
         release = album.get("edition_missing_discogs_release_id")
         details["musicbrainz_edition_missing"] = {
             "source": source, "discogs_url": f"https://www.discogs.com/release/{release}" if release else None}
+    if others := album.get("edition_part_others"):
+        details["musicbrainz_edition_parts"] = {"disc_number": album.get("edition_part_disc"), "others": list(others)}
     return details
+
+
+# Every album holding a part of the edition ``album_key`` holds a part of, the album itself included; the edition's
+# title and its audio discs (a video disc is none). Combine's input: read by key, the same rule as the label.
+_EDITION_MEMBERS_SQL = f"""
+    select releases.mbid::text as release_mbid, releases.title,
+           (select count(*) from jsonb_array_elements(releases.media) media(medium)
+            where not {_VIDEO_MEDIUM_SQL})::integer as total_discs,
+           members.album_key, coalesce(members.disc_position, 1) as disc_number
+    from library.local_album_musicbrainz_releases own
+    join integration.musicbrainz_releases releases on releases.mbid = own.release_mbid
+    join library.local_album_musicbrainz_releases members
+      on members.library_id = own.library_id and members.release_mbid = own.release_mbid
+     and members.state = 'release' and %(signal)s = any(members.signals)
+    join library.local_albums albums
+      on albums.library_id = members.library_id and albums.album_key = members.album_key
+    where own.library_id = %(library_id)s and own.album_key = %(album_key)s
+      and own.state = 'release' and %(signal)s = any(own.signals)
+    order by coalesce(members.disc_position, 1), members.album_key
+"""
+
+
+def edition_parts(connection, library_id: object, album_key: str) -> dict[str, object] | None:
+    """The edition ``album_key`` holds part of, as Combine reads it: ``{edition_ref, title, total_discs, discs:
+    [{album_key, disc_number}]}``, every member album in disc order; None when the album holds no part of an edition
+    another album holds the rest of."""
+    with connection.cursor(row_factory=tuple_row) as cursor:
+        rows = cursor.execute(_EDITION_MEMBERS_SQL, {"library_id": library_id, "album_key": album_key,
+                                                     "signal": EDITION_PART_SIGNAL}).fetchall()
+    if len(rows) < 2:
+        return None
+    release_mbid, title, total_discs = rows[0][0], rows[0][1], rows[0][2]
+    return {"edition_ref": {"release_mbid": release_mbid}, "title": title, "total_discs": total_discs,
+            "discs": [{"album_key": row[3], "disc_number": row[4]} for row in rows]}
 
 
 def labelled_items(items: list[tuple[int | None, dict[str, object]]], albums: Mapping[int, Mapping[str, object]],

@@ -39558,6 +39558,7 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_tracks_to_combine ? buildMusicBrainzTracksToCombineHtml(album.musicbrainz_tracks_to_combine) : '',
     album?.musicbrainz_one_file ? buildMusicBrainzOneFileHtml(album.musicbrainz_one_file) : '',
     album?.musicbrainz_edition_missing ? buildMusicBrainzEditionMissingHtml(album.musicbrainz_edition_missing) : '',
+    album?.musicbrainz_edition_parts ? buildMusicBrainzEditionPartsHtml(album.musicbrainz_edition_parts) : '',
     reasons.includes('MBID: Rare edition')
       ? '<p class="utility-detail-meta">This album matches a rare edition: a bootleg, a pseudo-release or an unofficial release. It is kept as it is.</p>' : '',
   ].join('');
@@ -39589,6 +39590,17 @@ function buildMusicBrainzEditionGapsHtml(gaps) {
   const missing = (Array.isArray(gaps.missing_discs) ? gaps.missing_discs : []).map((item) => (
     line(MUSICBRAINZ_EDITION_WORDING.discLine(discName(item), item.disc_count, item.track_count))));
   return `${[...trackTables, ...missing].join('')}<div class="utility-detected-actions">${link}</div>`;
+}
+
+// An album holding one disc (or part of one) of an edition other albums hold the rest of.
+function buildMusicBrainzEditionPartsHtml(parts) {
+  const others = (parts.others || []).map((other) => Number(other.disc_number));
+  const discs = [...new Set(others)].sort((a, b) => a - b);
+  const listed = discs.length > 1 ? `${discs.slice(0, -1).join(', ')} and ${discs[discs.length - 1]}` : String(discs[0]);
+  const own = discs.includes(Number(parts.disc_number)) ? `part of disc ${parts.disc_number}` : `disc ${parts.disc_number}`;
+  const holders = others.length > 1 ? 'other albums in your library hold' : 'another album in your library holds';
+  const sentence = `This album holds ${own} of its edition; ${holders} disc${discs.length > 1 ? 's' : ''} ${listed}.`;
+  return `<p class="utility-detail-meta">${escapeHtml(sentence)}</p>`;
 }
 
 // An edition MusicBrainz lacks: Discogs lists it (with its release), or only the files hold it.

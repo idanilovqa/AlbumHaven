@@ -27,7 +27,7 @@ class Connection:
 
 def _row(album_key, path, number, title):
     return {"album_key": album_key, "album_title": album_key.split("::")[-1], "path": path, "track_number": number,
-            "disc_number": 1, "title": title}
+            "disc_number": 1, "title": title, "tagged_disc_number": None, "total_discs": "1"}
 
 
 def test_each_albums_folder_comes_with_its_album_and_disc_in_edition_order(monkeypatch):
@@ -53,7 +53,7 @@ def test_each_albums_folder_comes_with_its_album_and_disc_in_edition_order(monke
     ]
     assert [row["album_title"] for row in review] == ["tidal atlas cd1", "tidal atlas cd2"]
     assert review[0]["tracks"][1] == {"path": rows[1]["path"], "track_number": 2, "disc_number": 1,
-                                      "title": "Low Light"}
+                                      "title": "Low Light", "tagged_disc_number": None, "total_discs": "1"}
 
 
 def test_an_album_in_two_folders_gives_one_row_per_folder_and_no_keys_read_nothing():

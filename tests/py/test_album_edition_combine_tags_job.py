@@ -46,9 +46,12 @@ def world(monkeypatch):
             pytest.fail(f"a tag job moves no file ({name})")
 
     monkeypatch.setattr(writer_module, "_file_steps", lambda _config: NoFileSteps())
+    history: list[tuple[dict, object]] = []
+    monkeypatch.setattr("music_app.services.log_history.append_log_history",
+                        lambda _config, entry, *, scope: history.append((entry, scope)))
     app = SimpleNamespace(state=SimpleNamespace(config={}, library_state={"scan_in_progress": False}))
     return SimpleNamespace(writer=MusicBrainzCorrectionsWriter(app), saves=saves, reads=reads, keys=keys,
-                           results=results)
+                           results=results, history=history)
 
 
 def _run(world, albums=ALBUMS):
@@ -76,6 +79,7 @@ def test_a_failed_save_ends_the_job_naming_its_album(world):
     world.results.append({"ok": False, "error": "locked"})
     started = _run(world)
     assert len(world.saves) == 1, "the next album never saves after a failure"
+    assert world.history == [], "a save that failed is Edit Tags' own failure entry, not a Combine tag entry"
     job = world.writer.tag_job(started["id"])
     assert job["running"] is False and job["saved"] == 0
     assert job["error"] == ('The tags of "Tidal Atlas (CD 1)" were not written. '
@@ -98,3 +102,15 @@ def test_one_tag_job_runs_at_a_time_and_an_unknown_job_is_none(world):
     first, second = asyncio.run(go())
     assert first is not None and second is None
     assert world.writer.tag_job("nope") is None
+
+
+def test_each_saved_album_reaches_log_history_with_its_tags_old_to_new(world):
+    albums = [{**ALBUMS[1], "previous": {"K/2-01 - South Reef.flac": {
+        "album": "Tidal Atlas (CD 2)", "disc_number": 1, "total_discs": None}}}]
+    _run(world, albums)
+    [(entry, scope)] = world.history
+    assert (scope.library_id, scope.account_id, scope.origin_kind) == (1, 7, "background")
+    assert (entry["event_type"], entry["album"], entry["file_names"]) == (
+        "album_combine_tags", "Tidal Atlas (CD 2)", ["2-01 - South Reef.flac"])
+    assert entry["message"] == ('2-01 - South Reef.flac: Album "Tidal Atlas (CD 2)" → "Tidal Atlas", '
+                                'Disc "1" → "2", Discs (blank) → "2"')

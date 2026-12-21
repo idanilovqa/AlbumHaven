@@ -2142,13 +2142,15 @@ async def utilities_combine_album_folders(request: Request) -> JSONResponse:
         return _json_response(_invalid_payload_response("Invalid combine request"))
     config = _app_config(request)
     library_id = request.state.current_actor.current_library_id
+    history_scope = await history_scope_for_request(request, required=False)
     if edition:
         return await _combine_edition_response(request, config, library_id, album_key, keep_ref,
-                                               preview=payload.get("confirmed") is not True)
+                                               preview=payload.get("confirmed") is not True,
+                                               history_scope=history_scope)
     try:
         # Built in the worker thread too: it reads the library roots.
         result = await run_in_threadpool(
-            lambda: album_combine_service(config, request.app.state.auth_policy_config).combine(
+            lambda: album_combine_service(config, request.app.state.auth_policy_config, history_scope).combine(
                 library_id=library_id, album_key=album_key, keep_ref=keep_ref),
         )
     except AlbumCombineConflict as exc:
@@ -2165,7 +2167,7 @@ _TAGS_STILL_WRITING = "Another Combine is still writing its tags. Try again when
 
 
 async def _combine_edition_response(request: Request, config, library_id: int, album_key: str, keep_ref: str, *,
-                                    preview: bool) -> JSONResponse:
+                                    preview: bool, history_scope: HistoryScope | None) -> JSONResponse:
     """The edition's Combine: the preview, or the moves, then the Edits Queue writer's task saving each album's
     tags with Edit Tags, one after another; the client follows that job. When a save fails the files stay moved,
     the edition's label stays on, and Combine again writes the tags that are left."""
@@ -2180,7 +2182,7 @@ async def _combine_edition_response(request: Request, config, library_id: int, a
         return JSONResponse({"ok": False, "error": _TAGS_STILL_WRITING}, status_code=409)
     try:
         result = await run_in_threadpool(
-            lambda: album_combine_service(config, request.app.state.auth_policy_config).combine_edition(
+            lambda: album_combine_service(config, request.app.state.auth_policy_config, history_scope).combine_edition(
                 library_id=library_id, album_key=album_key, keep_ref=keep_ref, preview=preview),
         )
     except AlbumCombineConflict as exc:

@@ -174,22 +174,59 @@ def test_live_a_loose_single_track_beside_unrelated_files_links_to_its_album(wat
                          numbers=[2]),
                  *unrelated)
     if case != "unlabelled":
-        with isolatedPostgres._connect(fixture.setup_url) as connection:
-            labelled = connection.execute(
-                r"""update library.local_track_files
-                   set metadata = metadata || jsonb_build_object('scan_cache',
-                     coalesce(metadata -> 'scan_cache', '{}'::jsonb) || jsonb_build_object('file_entry',
-                       coalesce(metadata #> '{scan_cache,file_entry}', '{}'::jsonb)
-                       || jsonb_build_object('local_album_membership_problem', %s::text)))
-                   where private_path ~ '[\\/]Soundtracks[\\/]02-'""", (LOOSE_TRACK,)).rowcount
-            connection.commit()
-        assert labelled == 1
+        assert _label_loose(fixture, r"Soundtracks[\\/]02-") == 1
 
     albums, folders = _refresh(fixture)
 
     assert folders["soundtracks"]["is_copy_container"] is False
     assert albums["Suites Only"]["copy_of"] == (albums["Treasures Collection"]["id"] if linked else None)
     assert albums["Suites Only"]["stray_of"] is None
+
+
+def _label_loose(fixture, path_pattern):
+    """Labels as loose tracks the live files whose path, after a separator, matches ``path_pattern``."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        labelled = connection.execute(
+            r"""update library.local_track_files
+               set metadata = metadata || jsonb_build_object('scan_cache',
+                 coalesce(metadata -> 'scan_cache', '{}'::jsonb) || jsonb_build_object('file_entry',
+                   coalesce(metadata #> '{scan_cache,file_entry}', '{}'::jsonb)
+                   || jsonb_build_object('local_album_membership_problem', %s::text)))
+               where private_path ~ %s""", (LOOSE_TRACK, r"[\\/]" + path_pattern)).rowcount
+        connection.commit()
+    return labelled
+
+
+def test_live_the_album_a_loose_copy_copies_marks_that_song_in_album_details(watcher_repair_inventory):
+    """A song copied, under another title, into a folder of loose copies: its album marks that song in Album
+    Details, through the copy link, whatever label the copy's file carries."""
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    fixture = watcher_repair_inventory
+    second = (("Blue Window", 222), ("Red Roof", 248), ("Grey Stair", 201))
+    third = (("Green Door", 187), ("White Gate", 276), ("Black Fence", 233))
+    copies = [*_album(fixture, "Mixed", "Suites Only", songs=SONGS[1:2], numbers=[2]),
+              *_album(fixture, "Mixed", "Other Thing", songs=second[:1], numbers=[1]),
+              *_album(fixture, "Mixed", "Third Thing", songs=third[2:], numbers=[3])]
+    fixture.seed(*_album(fixture, "Treasures", "Treasures Collection"),
+                 *_album(fixture, "Second", "Second Album", songs=second),
+                 *_album(fixture, "Third", "Third Album", songs=third), *copies)
+    assert _label_loose(fixture, r"Mixed[\\/]") == 3
+    albums, folders = _refresh(fixture)
+    assert folders["mixed"]["is_copy_container"] is True
+    assert albums["Suites Only"]["copy_of"] == albums["Treasures Collection"]["id"]
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        owner_key = connection.execute(
+            "select album_key from library.local_albums where title = 'Treasures Collection'").fetchone()["album_key"]
+
+    detail = PostgresLibraryBrowseRepository(fixture.config).build_album_detail_payload(owner_key)
+
+    marked = {track["title"]: track for track in detail["tracks"] if track.get("is_problematic")}
+    assert set(marked) == {"Harbor Lights"}
+    assert marked["Harbor Lights"]["problem_track_path"] == copies[0]["path"]
+    assert "Duplicate track outside album folder" in marked["Harbor Lights"]["problem_reasons"]
+    assert detail["has_duplicate_files"] is True
+    assert len(detail["tracks"]) == len(SONGS)
 
 
 def test_live_a_container_whose_sources_leave_stops_being_one_and_drops_its_links(watcher_repair_inventory):

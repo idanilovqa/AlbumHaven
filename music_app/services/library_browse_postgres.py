@@ -6802,8 +6802,10 @@ _OUTSIDE_COPY_REASON = "Duplicate track outside album folder"
 # stay), or another path the scan withheld.
 FILE_IDENTITY_ALIAS_REASON = "Same file found under another path"
 
-# The copies of one album's tracks: files the scan classified as a duplicate outside their album folder,
-# found through the album's own duplicate identities (0093 index), never by reading the library.
+# The copies of one album's tracks: files the scan classified as a duplicate outside their album folder, found
+# through the album's own duplicate identities (0093 index), and the live files of the albums linked to it as
+# incomplete copies of it (copy_folder_links), whatever their label: a copy under another title, a loose track
+# among them (0415's owner index). Never by reading the library.
 _OUTSIDE_COPIES_SQL = """
     with own as materialized (
       select distinct library.duplicate_identity_text(files.scan_file_album_artist) as artist_identity,
@@ -6832,6 +6834,25 @@ _OUTSIDE_COPIES_SQL = """
     ) copies
     join library.local_tracks tracks on tracks.id = copies.track_id
     where own.artist_identity <> '' and own.album_identity <> ''
+    union all
+    select copies.private_path,
+      copies.metadata #>> '{scan_cache,file_entry,title}' as title,
+      coalesce(nullif(copies.metadata #>> '{scan_cache,file_entry,artist}', ''),
+               copies.metadata #>> '{scan_cache,file_entry,album_artist}') as artist,
+      tracks.duration_seconds
+    from (select distinct tracks.library_id, tracks.album_id
+          from library.local_track_files files
+          join library.local_tracks tracks on tracks.id = files.track_id
+          where files.private_path = any(%(paths)s::text[]) and files.scan_cache_stale is false
+            and tracks.album_id is not null) owners
+    cross join lateral (
+      select linked.id from library.local_albums linked
+      where linked.library_id = owners.library_id
+        and linked.metadata #>> '{incomplete_copy_of,album_id}' = owners.album_id::text
+      offset 0
+    ) linked
+    join library.local_tracks tracks on tracks.album_id = linked.id
+    join library.local_track_files copies on copies.track_id = tracks.id and copies.scan_cache_stale is false
 """
 
 
@@ -6921,6 +6942,12 @@ def _stray_duplicate_owner_id(payload: Mapping[str, object]) -> int:
                 (_row_json_mapping(payload.get(link)) or _row_json_mapping(metadata.get(link))).get("album_id")):
             return owner_id
     return 0
+
+
+def _is_incomplete_copy(payload: Mapping[str, object]) -> bool:
+    """Whether this row's album is linked as an incomplete copy of a fuller album (copy_folder_links)."""
+    return bool(_row_json_mapping(payload.get("incomplete_copy_of"))
+                or _row_json_mapping(_row_json_mapping(payload.get("album_metadata")).get("incomplete_copy_of")))
 
 
 def _linked_duplicate_album_ids(
@@ -7468,6 +7495,7 @@ def _duplicate_sources_from_rows(
 
     album_artist_identities: dict[int, set[str]] = {}
     albums = {}
+    incomplete_copy_keys: set[str] = set()
     seen_paths = set()
     rows_by_path = {}
     entries_by_path = {}
@@ -7526,7 +7554,11 @@ def _duplicate_sources_from_rows(
             else file_entry.get("local_album_membership_problem")
         )
         membership_problem = current_membership_label(membership_problem)
-        if normalize_exception_value(entry.get("exception_type")) or path in rejected_paths or str(membership_problem or "").strip():
+        # An incomplete copy of another album (copy_folder_links) is its owner's duplicate whatever label its file
+        # carries: a loose track among unrelated files is still the copy of its album's song.
+        incomplete_copy = _is_incomplete_copy(payload)
+        if normalize_exception_value(entry.get("exception_type")) or (
+                not incomplete_copy and (path in rejected_paths or str(membership_problem or "").strip())):
             continue
         if not key or not path or (key, path) in seen_paths:
             continue
@@ -7536,6 +7568,8 @@ def _duplicate_sources_from_rows(
         ):
             continue
         seen_paths.add((key, path))
+        if incomplete_copy:
+            incomplete_copy_keys.add(key)
         rows_by_path[path] = payload
         entries_by_path[path] = entry
         album = albums.get(key)
@@ -7573,6 +7607,7 @@ def _duplicate_sources_from_rows(
         album_values,
         defer_source_payloads=True,
         related_artists=artist_family.related_identity_pairs(album_artist_identities) if artist_family else frozenset(),
+        separate_copy_keys=incomplete_copy_keys,
     )
 
     def attach_track_references(sources: list[dict[str, object]]) -> list[dict[str, object]]:
@@ -7731,8 +7766,7 @@ def _problematic_album_projection_payloads(
                 "artists": [str(artist or "").strip() for artist in artists if str(artist or "").strip()],
                 "is_compilation": bool(metadata.get("is_compilation")),
                 # An incomplete copy of a fuller album (copy_folder_links) lacks its other songs by nature.
-                "_incomplete_copy": bool(_row_json_mapping(row_payload.get("incomplete_copy_of"))
-                                         or _row_json_mapping(metadata.get("incomplete_copy_of"))),
+                "_incomplete_copy": _is_incomplete_copy(row_payload),
                 "cover_path": row_payload.get("album_cover_path"),
                 "spotify_cover_quota_exceeded": bool(row_payload.get("spotify_cover_quota_exceeded")),
                 "file_rating_mismatch": bool(row_payload.get("file_rating_mismatch")),

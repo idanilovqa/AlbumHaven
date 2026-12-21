@@ -11881,7 +11881,7 @@ _ALBUM_RELEASE_COLUMN = """(
                'primary_type', release_group.primary_type, 'secondary_types', release_group.secondary_types,
                'artist_credit', release.artist_credit, 'local_title', album.title, 'release_title', release.title,
                'local_artist', (select owner.name from library.local_artists owner where owner.id = album.artist_id),
-               'signals', decision.signals,
+               'signals', decision.signals, 'artist_names', decision.artist_names,
                'album_key', album.album_key,
                'group_title', release_group.title, 'media', release.media, 'track_pairing', decision.track_pairing,
                'match_quality', decision.match_quality, 'track_order_differs', decision.track_order_differs,
@@ -12025,14 +12025,19 @@ def _album_musicbrainz_artist(connection: Any, album_id: object, *,
 
 
 def _artist_alternative_names(row: Mapping[str, object], local_mbid: object) -> list[str]:
-    """``artist_alternative_names`` of a release decision: where the matcher accepted the credit as the band the
-    local artist plays in, or its member (``related_artist``), the local name the tags still hold; else the
-    release credit's other names of the local artist (``alternative_names``)."""
+    """``artist_alternative_names`` of a release decision: the names the matcher stored with it (0458) for a release
+    accepted as the artist's though credited otherwise, each once, but the local artist's own; else, where the
+    matcher accepted the credit as the band the local artist plays in, or its member (``related_artist``), the local
+    name the tags still hold; else the release credit's other names of the local artist (``alternative_names``)."""
     from music_app.services.artist_credits import alternative_names
     from music_app.services.musicbrainz_evidence import name_keys
     from music_app.services.musicbrainz_release_identity import credit_text
 
     local = str(row.get("local_artist") or "").strip()
+    stored = [str(item.get("name") or "").strip() for item in _json_value(row.get("artist_names")) or ()
+              if isinstance(item, Mapping)]
+    if any(stored):
+        return list(dict.fromkeys(name for name in stored if name and not name_keys(name) & name_keys(local)))
     if "related_artist" in (row.get("signals") or ()):
         return [local] if local and not name_keys(local) & name_keys(credit_text(row.get("artist_credit") or [])) \
             else []

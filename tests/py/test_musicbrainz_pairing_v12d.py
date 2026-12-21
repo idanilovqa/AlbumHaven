@@ -311,3 +311,13 @@ def test_a_degree_sign_after_n_is_the_ordinal_numero():
     assert fold("N° 6") == fold("Nº 6") == fold("No 6")
     # A temperature keeps its degree sign out of the words.
     assert fold("Minus 40° North") == "minus 40 north"
+
+
+def test_a_medley_written_without_spaces_round_its_slash_agrees_with_one_of_its_songs():
+    from music_app.services.musicbrainz_track_order import same_track_title
+    assert same_track_title("Harbour Lights", "Main Title/Harbour Lights")
+    assert same_track_title("Harbour Lights", "Wren Story Soundtrack: Main Title/Harbour Lights",
+                            frozenset({"wren story soundtrack"}))
+    # A name with a slash in it is no medley, nor are numbers.
+    assert not same_track_title("DC", "AC/DC")
+    assert not same_track_title("7", "24/7")

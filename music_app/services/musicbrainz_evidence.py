@@ -1424,7 +1424,8 @@ def _contained_with_its_length(local: dict[str, object], remote: dict[str, objec
 # A medley's parts: "Main Title / Harbour Lights". One named by one of its songs has at most
 # this many parts; its parts run together agree from this many letters at this similarity (a few
 # typos in a long run of cue names).
-_MEDLEY_PARTS = re.compile(r"\s+/\s+")
+# " / ", or a slash between two words of three letters or more ("Main Title/Harbour Lights", not "AC/DC").
+_MEDLEY_PARTS = re.compile(r"\s+/\s+|(?<=[^\W\d_]{3})/(?=[^\W\d_]{3})")
 _MEDLEY_PART_LIMIT = 3
 _MEDLEY_RUN_LETTERS = 20
 _MEDLEY_RUN_SIMILARITY = 0.9

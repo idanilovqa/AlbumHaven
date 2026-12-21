@@ -563,15 +563,14 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
             continue
         release = _choose_edition(album, result, release, mirror, releases, asked, names,
                                   original_year=year_of(group.get("first_release_date")))
-        # One file a release splits into several tracks has an entry for each: count the files.
-        every_file_paired = len({(entry.get("local_track_id"), entry.get("disc_number"), entry.get("track_number"))
-                                 for entry in result["edition"]["track_pairing"] or []}) >= len(album.get("tracks") or [])
+        holds_the_files = result["edition"].pop("holds_the_files", True)
         if closest and result["release_mbid"] == closest["id"] and (
-                result["edition"]["no_matching_edition"] or not every_file_paired):
+                result["edition"]["no_matching_edition"] or not holds_the_files):
             result["edition"]["no_matching_edition"] = True
         elif closest:
-            # The browse held an edition that fits for certain after all, or the closest one holds every
-            # file and simply has more tracks: the album's own edition, its other tracks stored as gaps.
+            # The browse held an edition that fits for certain after all, or the closest one holds the
+            # files (every one, or all but extras after its own in order) and simply has more tracks:
+            # the album's own edition, its other tracks stored as gaps.
             result["signals"] = [signal for signal in result["signals"] if signal != "closest_edition"]
         result["track_artists"] = display_track_artists(album.get("tracks") or [], release,
                                                         pairing=result["edition"]["track_pairing"])
@@ -865,7 +864,10 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
                          "track_order_differs": best["quality"] != "order_exact",
                          "unpaired_release_positions": best["missing"], "track_order_cause": best["cause"],
                          "no_matching_edition": no_matching_edition(
-                             best, tracks, {"media": [medium]} if medium else best_release)}
+                             best, tracks, {"media": [medium]} if medium else best_release),
+                         # Read by the closest-edition pass only; never stored.
+                         "holds_the_files": not best["unpaired"] or extras_trail(
+                             best, len(tracks), {"media": [medium]} if medium else best_release)}
     return best_release
 
 
@@ -889,7 +891,25 @@ def no_matching_edition(paired: dict[str, object], tracks: list[dict[str, object
         return not (seconds and length and abs(float(seconds) - float(length) / 1000) <= 3)
 
     extras = [index for index in paired["unpaired"] if index not in paired["unconfirmed"]]
-    return bool(extras) or any(far(entry) for entry in paired["missing"] if "disc_number" in entry)
+    return bool(extras) and not extras_trail(paired, len(tracks), release) \
+        or any(far(entry) for entry in paired["missing"] if "disc_number" in entry)
+
+
+def extras_trail(paired: dict[str, object], count: int, release: dict[str, object]) -> bool:
+    """The files the edition lacks all follow its own, which pair in order, each within the length a
+    title pair allows (3 s or 3 %), from three of them and at least half the files: songs added after
+    the edition (LOCAL EXTRAS, or bonus from another edition), so the edition is still the album's own."""
+    unpaired = set(paired["unpaired"])
+    own = [index for index in range(count) if index not in unpaired]
+    lengths = {(int(medium.get("position") or 1), int(track.get("position") or 0)): float(track.get("length") or 0)
+               for medium in release.get("media") or [] for track in medium.get("tracks") or []}
+
+    def fits(entry: dict[str, object]) -> bool:
+        delta, length = entry.get("length_delta_s"), lengths.get((entry["release_disc"], entry["release_position"]))
+        return delta is not None and abs(delta) <= max(3, 0.03 * (length or 0) / 1000)
+
+    return bool(unpaired) and bool(paired.get("aligned")) and len(own) >= max(3, (count + 1) // 2) \
+        and min(unpaired) > max(own) and all(fits(entry) for entry in paired["pairing"])
 
 
 def translated_original(tracks: list[dict[str, object]], pseudo_id: str, editions: list[dict[str, object]],

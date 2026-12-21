@@ -250,3 +250,31 @@ def test_two_files_every_one_paired_with_a_longer_edition_take_it_as_the_albums_
     # A file the edition lacks keeps it the closest of none.
     decided, _browsed = _vela_groups([own], local=SONGS[2:4] + [("Unrelated Song", 400)])
     assert decided["edition"]["no_matching_edition"] and "closest_edition" in decided["signals"]
+
+
+def test_files_after_an_editions_own_in_order_leave_it_the_albums_own_with_its_gaps():
+    """Four files pair in order with a longer edition and two more follow them: the edition is the
+    album's own, its other tracks gaps, the two files left over for LOCAL EXTRAS. A file among the
+    edition's own, or fewer than three paired, keeps it the closest of none."""
+    own = (_group(8), "Vela", 1996, SONGS)
+    extras = [("Unrelated Song", 400), ("Another Unrelated Song", 410)]
+    decided, _browsed = _vela_groups([own], local=SONGS[1:5] + extras)
+    assert (decided["state"], decided["release_mbid"]) == ("release", own[0])
+    assert not decided["edition"]["no_matching_edition"] and "closest_edition" not in decided["signals"]
+    assert [entry["release_position"] for entry in decided["edition"]["unpaired_release_positions"]] == [1, 6, 7, 8]
+    decided, _browsed = _vela_groups([own], local=SONGS[1:3] + extras[:1] + SONGS[3:5])
+    assert decided["edition"]["no_matching_edition"]
+    decided, _browsed = _vela_groups([own], local=SONGS[1:3] + extras)
+    assert decided["state"] != "release" or decided["edition"]["no_matching_edition"]
+
+
+def test_extras_after_an_edition_whose_lengths_are_off_keep_it_the_closest_of_none():
+    from music_app.services.musicbrainz_release_identity import extras_trail
+    release = {"media": [{"position": 1, "tracks": [{"position": n, "length": 200_000} for n in range(1, 6)]}]}
+    paired = {"unpaired": [4, 5], "aligned": True,
+              "pairing": [{"release_disc": 1, "release_position": n, "length_delta_s": delta}
+                          for n, delta in enumerate((0.5, -1.0, 2.0, 40.0), start=1)]}
+    assert not extras_trail(paired, 6, release)
+    # Within 3 % of a 200 s track (6 s) it fits, as a title pair does.
+    fitting = paired["pairing"][:3] + [{**paired["pairing"][3], "length_delta_s": 5.5}]
+    assert extras_trail({**paired, "pairing": fitting}, 6, release)

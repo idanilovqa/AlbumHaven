@@ -992,6 +992,64 @@ def _backfill_duplicate_results(repository: Any, connection: Any, library_id: in
     }))
 
 
+# Once per library: an album whose stored duplicate result has copies but whose item lacks "Duplicate files" (as a
+# duplicate-results version before the backfill marked changed albums left it) is marked for evaluation. Keyed
+# batches over the stored results by album id; the row is the cursor, progress and completion marker.
+_DUPLICATE_ITEM_REPAIR_START_SQL = """
+    insert into library.problematic_duplicate_item_repair (library_id, total, started_at)
+    select %(library_id)s, count(*), now() from library.album_duplicate_results results
+    where results.library_id = %(library_id)s and (results.result ->> 'has_duplicate_files')::boolean
+    on conflict (library_id) do nothing
+"""
+_DUPLICATE_ITEM_REPAIR_BATCH_SQL = """
+    with batch as (
+      select results.album_id from library.album_duplicate_results results
+      where results.library_id = %(library_id)s and results.album_id > %(after)s
+        and (results.result ->> 'has_duplicate_files')::boolean
+      order by results.album_id limit %(limit)s
+    ), missing as (
+      select batch.album_id from batch
+      where not exists (
+        select 1 from library.problematic_index_items items
+        where items.library_id = %(library_id)s and items.album_id = batch.album_id
+          and coalesce(items.item -> 'problem_reasons', '[]'::jsonb) ? 'Duplicate files')
+    ), marked as (
+      select library.mark_problematic_album_dirty(%(library_id)s, missing.album_id) from missing
+    )
+    update library.problematic_duplicate_item_repair repair
+    set checked = repair.checked + (select count(*) from batch),
+        marked = repair.marked + (select count(*) from marked),
+        after_album_id = coalesce((select max(album_id) from batch), repair.after_album_id),
+        completed_at = case when (select count(*) from batch) < %(limit)s then now() end
+    where repair.library_id = %(library_id)s
+    returning repair.checked, repair.total, repair.after_album_id, repair.completed_at is not null as completed
+"""
+
+
+def _repair_duplicate_items(connection: Any, library_id: int,
+                            report: Callable[[str, int, int], None] | None = None) -> None:
+    """The one-time repair above, each batch committed on its own (the maintenance connection autocommits), so an
+    interrupted pass resumes at its cursor. A completed row skips it in one keyed read."""
+    row = connection.execute(
+        "select completed_at, after_album_id from library.problematic_duplicate_item_repair where library_id = %s",
+        (library_id,),
+    ).fetchone()
+    if row is None:
+        connection.execute(_DUPLICATE_ITEM_REPAIR_START_SQL, {"library_id": library_id})
+    elif _value(row, "completed_at") is not None:
+        return
+    after = int(_value(row, "after_album_id") or 0) if row is not None else 0
+    while True:
+        progress = connection.execute(_DUPLICATE_ITEM_REPAIR_BATCH_SQL, {
+            "library_id": library_id, "after": after, "limit": BACKFILL_BATCH,
+        }).fetchone()
+        if report:
+            report("Duplicate items", int(_value(progress, "checked")), int(_value(progress, "total")))
+        if _value(progress, "completed"):
+            return
+        after = int(_value(progress, "after_album_id"))
+
+
 class _BackfillFailed(RuntimeError):
     """A whole-library backfill failed (not a transient conflict): it parks instead of backing off."""
 
@@ -1034,6 +1092,7 @@ def _bring_up_to_date(repository: Any, connection: Any, library_id: int, *, rebu
         except Exception as error:
             _raise_backfill_failure(error)
     _DUPLICATES_READY.add(repository._database_url)
+    _repair_duplicate_items(connection, library_id, report)
     evaluated = outrun = 0
     # Walks by key, each mark tried once per walk. A drain's own writes set no mark; a writer's mark set
     # during a walk is free to take afterwards, so another walk evaluates it; a mark a writer still holds is

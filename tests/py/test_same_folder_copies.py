@@ -156,11 +156,11 @@ def test_album_details_list_one_copy_with_its_own_count():
 
 # Real Postgres (throwaway database): the stored results, Album Details and the Problematic Files index.
 
-def _copy_entries(library, extensions, *, album="Format Copies", name_suffix=""):
+def _copy_entries(library, extensions, *, album="Format Copies", name_suffix="", folder="Copies"):
     entries = []
     for extension in extensions:
         for number, (title, duration) in enumerate(SONGS, start=1):
-            entry = library.album("Copies", album, track=number)
+            entry = library.album(folder, album, track=number)
             path = Path(entry["path"]).with_name(f"{number:02d} {title}{name_suffix}.{extension}")
             Path(entry["path"]).rename(path)
             entry.update(path=str(path), title=title, track_number=number, duration_seconds=duration)
@@ -336,3 +336,43 @@ def test_live_a_duplicate_results_backfill_finding_new_copies_lists_their_album(
 
     assert _stored_result(library, entries[0]).get("has_duplicate_files") is True
     assert _problematic_reasons(library, entries[0]) == {"Duplicate files"}
+
+
+def _repair(library):
+    rows = library.sql("""select total, checked, marked, completed_at is not null as completed
+                          from library.problematic_duplicate_item_repair""")
+    return dict(zip(("total", "checked", "marked", "completed"), rows[0])) if rows else None
+
+
+def test_live_the_one_time_repair_lists_copies_a_stored_result_holds_without_an_item(library):
+    """An album left with copies in its stored duplicate result and no "Duplicate files" item (as an earlier
+    version left it) is marked once, by key, and gets its item; an album already listed is not marked, and a
+    completed repair never runs again."""
+    entries = _covered_copies(library)
+    listed = _copy_entries(library, ("mp3", "flac"), album="Listed Copies", folder="Listed")
+    cover = Path(listed[0]["path"]).with_name("cover.jpg")
+    cover.write_bytes(b"cover fixture")
+    for entry in listed:
+        entry.update(cover_path=str(cover), local_cover_width=1200, local_cover_height=1200)
+    library.seed(*entries, *listed)
+    assert _repair(library)["completed"], "a fresh library completes the repair with nothing to mark"
+    # As an earlier version left it: the stored result has the copies, the item is gone, no marks.
+    _execute(library, """delete from library.problematic_index_items
+                         where album_id = (select id from library.local_albums where album_key = %s)""",
+             (library.key(entries[0]),))
+    _execute(library, "delete from library.problematic_index_dirty_albums")
+    _execute(library, "delete from library.problematic_duplicate_item_repair")
+
+    _prepare(library)
+
+    assert _problematic_reasons(library, entries[0]) == {"Duplicate files"}
+    assert _problematic_reasons(library, listed[0]) == {"Duplicate files"}
+    assert _repair(library) == {"total": 2, "checked": 2, "marked": 1, "completed": True}
+
+    # Completed: an item lost afterwards is no longer this repair's (a later change marks it).
+    _execute(library, """delete from library.problematic_index_items
+                         where album_id = (select id from library.local_albums where album_key = %s)""",
+             (library.key(entries[0]),))
+    _prepare(library)
+    assert _problematic_reasons(library, entries[0]) == set()
+    assert _repair(library) == {"total": 2, "checked": 2, "marked": 1, "completed": True}

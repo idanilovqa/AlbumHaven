@@ -184,16 +184,11 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   const localOnlyHtml = track.localOnly && typeof buildStatusBadgeHtml === 'function'
     ? buildStatusBadgeHtml({ label: 'Local only', title: 'Not on the MusicBrainz release.', size: 'compact' })
     : '';
-  // A bonus track from another edition: that edition on MusicBrainz, as the service's icon.
-  const editionHtml = track.editionReleaseMbid && typeof ButtonComponent !== 'undefined'
-    ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon',
-      subject: 'the edition with this track', href: `https://musicbrainz.org/release/${track.editionReleaseMbid}` })
-    : '';
-  // The badge and the edition's icon share the title's own line; a long title ellipsizes before them
-  // (albumTrackTitleText reads the title inside it).
+  // The badge shares the title's own line; a long title ellipsizes before it (albumTrackTitleText reads the title
+  // inside it).
   const titleText = escapeHtml(albumTrackDisplayTitle(track.title));
-  const titleLineHtml = localOnlyHtml || editionHtml
-    ? `<span class="album-track-table__title-line"><span class="album-track-table__title-text">${titleText}</span>${localOnlyHtml}${editionHtml}</span>`
+  const titleLineHtml = localOnlyHtml
+    ? `<span class="album-track-table__title-line"><span class="album-track-table__title-text">${titleText}</span>${localOnlyHtml}</span>`
     : titleText;
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
@@ -277,6 +272,21 @@ function buildDiscRatingHtml(group, groupIndex, albumRating) {
   });
 }
 
+// A sub-section starts where its title or its edition changes: bonus tracks from two other editions are two
+// sections of the same title.
+function albumTrackSectionKey(track) {
+  const section = String(track?.section || '').trim();
+  return section && track?.editionReleaseMbid ? `${section}\u0000${track.editionReleaseMbid}` : section;
+}
+
+// Bonus tracks from another edition: their heading links that edition on MusicBrainz, as the service's icon.
+function albumTrackEditionLinkHtml(track) {
+  return track?.editionReleaseMbid && typeof ButtonComponent !== 'undefined'
+    ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon',
+      subject: 'this edition', href: `https://musicbrainz.org/release/${track.editionReleaseMbid}` })
+    : '';
+}
+
 // One section's table, as buildAlbumTrackTableHtml writes it. A section's rows may start at `group.rowOffset`
 // when a long table appends them after its first paint (buildAlbumTrackTableSectionRowsHtml,
 // renderAlbumTrackTableProgressively); `group.sectionBefore` is then the sub-section of the row before them.
@@ -334,12 +344,12 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
     rows: group?.loadingRows ? Array.from({ length: Number(group.loadingRows) }, (_, index) => buildAlbumTrackTableSkeletonRow(index)) : tracks.flatMap((track, index) => {
       const row = buildAlbumTrackTableRow(track, rowOffset + index, rowConfig);
       const section = String(track?.section || '').trim();
-      const before = String((index ? tracks[index - 1]?.section : group?.sectionBefore) || '').trim();
-      return section && section !== before ? [{
+      const before = index ? albumTrackSectionKey(tracks[index - 1]) : String(group?.sectionBefore || '');
+      return section && albumTrackSectionKey(track) !== before ? [{
         key: `section:${row.key}`,
         className: 'album-track-table__section-row',
         ariaLabel: section,
-        fullSpanContent: `<span class="album-track-table__section-title">${escapeHtml(section)}</span>`,
+        fullSpanContent: `<span class="album-track-table__section-heading"><span class="album-track-table__section-title">${escapeHtml(section)}</span>${albumTrackEditionLinkHtml(track)}</span>`,
       }, row] : [row];
     }),
     density: config.density === 'default' ? 'default' : 'compact',
@@ -488,7 +498,7 @@ function renderAlbumTrackTableProgressively(container, config = {}, options = {}
     budget = 0;
     const first = tracks.slice(0, shown);
     // The sub-section a later batch continues, from rows already read.
-    pending.push({ group, groupIndex, next: shown, sectionBefore: first.at(-1)?.section });
+    pending.push({ group, groupIndex, next: shown, sectionBefore: albumTrackSectionKey(first.at(-1)) });
     return { ...group, tracks: first };
   });
   const render = {};
@@ -505,7 +515,7 @@ function renderAlbumTrackTableProgressively(container, config = {}, options = {}
     container.querySelector(`#${sectionConfig.id} .compact-data-table-body`)
       ?.insertAdjacentHTML('beforeend', buildCompactDataTableRowsHtml(sectionConfig));
     target.next += tracks.length;
-    target.sectionBefore = tracks.at(-1)?.section;
+    target.sectionBefore = albumTrackSectionKey(tracks.at(-1));
     if (target.next >= target.group.tracks.length) pending.shift();
     onBatch({ complete: !pending.length });
     if (pending.length) scheduleBrowserAnimationFrame(appendBatch);

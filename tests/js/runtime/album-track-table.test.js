@@ -1373,18 +1373,35 @@ test('a row whose title shares its line with a badge still takes a renamed title
   assert.equal(text.nodeValue, 'Salt Bells');
 });
 
-test('a bonus track from another edition links that edition on MusicBrainz with an icon beside its title', () => {
+test('bonus tracks from another edition sit under one heading per edition, the heading linking it on MusicBrainz', () => {
   const context = loadTrackTable();
-  const row = (track) => JSON.stringify(context.buildAlbumTrackTableRow({ path: 'C:/Music/12.mp3', title: 'Night Ferry',
-    trackNumber: 12, ...track }, 11, {}));
-  const html = row({ editionReleaseMbid: '00000000-0000-4000-8000-0000000000c4' });
-  assert.match(html, /class=\\"ui-external-link ui-external-link--musicbrainz ui-external-link--icon-only\\" href=\\"https:\/\/musicbrainz.org\/release\/00000000-0000-4000-8000-0000000000c4\\"/);
-  assert.match(html, /aria-label=\\"Open the edition with this track on MusicBrainz\\"/);
-  // On the title's own line, after the title and any "Local only" badge, centred on it like the badge.
-  assert.match(html, /<span class=\\"album-track-table__title-line\\"><span class=\\"album-track-table__title-text\\">Night Ferry<\/span><a class=\\"ui-external-link /);
-  assert.match(row({ editionReleaseMbid: '00000000-0000-4000-8000-0000000000c4', localOnly: true }),
-    /title-text\\">Night Ferry<\/span><span class=\\"ui-status-badge[^>]*>Local only<\/span><a class=\\"ui-external-link /);
-  assert.doesNotMatch(row({}), /ui-external-link|title-line/);
+  const BONUS = 'BONUS FROM ANOTHER EDITION';
+  const first = '00000000-0000-4000-8000-0000000000c4';
+  const second = '00000000-0000-4000-8000-0000000000c5';
+  const tracks = [
+    { path: 'a', title: 'Harbour Lights', trackNumber: 1 },
+    { path: 'b', title: 'Night Ferry', trackNumber: 2, section: BONUS, editionReleaseMbid: first },
+    { path: 'c', title: 'Salt Bells', trackNumber: 3, section: BONUS, editionReleaseMbid: first },
+    { path: 'd', title: 'Glass Tide', trackNumber: 4, section: BONUS, editionReleaseMbid: second },
+  ];
+  const html = context.buildAlbumTrackTableHtml({ groups: [{ discNumber: 1, tracks }], multiDisc: false });
+  const headings = [...html.matchAll(/album-track-table__section-row"[^>]*>([\s\S]*?)<\/span>(<a [^>]*>)?/g)];
+  assert.equal(headings.length, 2, 'one heading per edition');
+  for (const [index, mbid] of [first, second].entries()) {
+    const heading = html.split('album-track-table__section-row"')[index + 1].split('data-track-row-path')[0];
+    assert.match(heading, new RegExp(`section-title">${BONUS}</span><a class="ui-external-link ui-external-link--musicbrainz ui-external-link--icon-only" href="https://musicbrainz.org/release/${mbid}"`));
+    assert.match(heading, /aria-label="Open this edition on MusicBrainz"/);
+  }
+  assert.ok(html.indexOf(second) > html.indexOf('>Salt Bells<') && html.indexOf(second) < html.indexOf('>Glass Tide<'));
+  // The songs carry no badge of their own.
+  const row = JSON.stringify(context.buildAlbumTrackTableRow({ ...tracks[1] }, 1, {}));
+  assert.doesNotMatch(row, /ui-external-link|title-line/);
+  // A section split across render batches keeps one heading per edition.
+  const { bodies, container, runFrames } = createProgressiveHarness(context);
+  context.renderAlbumTrackTableProgressively(container, { groups: [{ tracks }], idPrefix: 'bonus' }, { initialRows: 2, batchRows: 1 });
+  runFrames();
+  const progressive = container.innerHTML + bodies.get('#bonus-tracks-1 .compact-data-table-body').appended.join('');
+  assert.equal(progressive.match(/album-track-table__section-row"/g).length, 2);
 });
 
 test('a title in another script shows its translation as a dimmed line of its own under it, apart from the credit line', () => {
@@ -1408,4 +1425,10 @@ test('a credit line names its artists in the text colour at 600 and dims only "f
   assert.match(rule('.album-track-table__credit-feat'), /color:\s*var\(--appearance-muted, var\(--muted\)\)/);
   assert.match(rule('.album-track-table__credit-feat'), /font-weight:\s*400/);
   assert.doesNotMatch(css, /album-track-table__secondary\s*\{[^}]*font-weight:\s*650/);
+});
+
+test('on a narrow screen the transliteration keeps its own line under the title, without parentheses', () => {
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'), 'utf8');
+  assert.doesNotMatch(css, /album-track-table__transliteration::(before|after)/);
+  assert.match(css, /@media[^{]*\{[^@]*\.album-track-table__transliteration \{ display: block;/);
 });

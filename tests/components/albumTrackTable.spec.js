@@ -459,8 +459,9 @@ test('on a phone a Latin form takes its own line in parentheses and the credit a
   const credit = title.locator('.album-track-table__secondary');
   await expect(latin).toBeVisible();
   await expect(latin.locator('[aria-hidden="true"]')).toBeHidden();
+  // Its own line, without parentheses.
   expect(await latin.evaluate((node) => [getComputedStyle(node, '::before').content, getComputedStyle(node, '::after').content]))
-    .toEqual(['"("', '")"']);
+    .toEqual(['none', 'none']);
   await expect(credit).toHaveText('Aster Lane, feat. Mira Vale');
   await expect(credit).toHaveCSS('color', 'rgb(243, 246, 250)');
   await expect(credit).toHaveCSS('font-weight', '600');
@@ -814,10 +815,10 @@ test('a phone pinch size grows the whole track table at the page width, ellipsiz
   await page.setContent('<div id="table"></div>');
 });
 
-// Album Details: the "Local only" badge and another edition's icon are centred on its title's text line, on a phone and on
-// a desktop, with or without a translation and a credit below the title.
+// Album Details: the "Local only" badge is centred on its title's text line, and another edition's icon on its section
+// heading, on a phone and on a desktop, with or without a translation and a credit below the title.
 for (const width of [390, 960]) {
-  test(`a "Local only" badge and an edition icon sit centred on their title's line at ${width}px`, async ({ page }) => {
+  test(`a "Local only" badge and an edition heading's icon sit centred on their line at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 720 });
     await page.setContent('<div id="table"></div>');
     for (const css of [baseLayoutCssPath, compactDataTableCssPath, albumTrackTableCssPath,
@@ -835,9 +836,10 @@ for (const width of [390, 960]) {
         { path: 'a', title: 'Prologue', duration: '1:04', localOnly: true },
         { path: 'b', title: 'Harbour Lights', duration: '3:10', localOnly: true, titleTranslation: 'Lights of the Harbour',
           secondaryArtist: 'feat. Guest Singer' },
-        { path: 'c', title: 'Night Ferry', duration: '3:18', editionReleaseMbid: '00000000-0000-4000-8000-0000000000c4' },
         // A long title ellipsizes before its badge, which stays in view.
         { path: 'd', title: 'A very long local title that cannot fit beside its badge '.repeat(4), duration: '9:59', localOnly: true },
+        { path: 'c', title: 'Night Ferry', duration: '3:18', section: 'BONUS FROM ANOTHER EDITION',
+          editionReleaseMbid: '00000000-0000-4000-8000-0000000000c4' },
       ] }] });
     });
     const offsets = await page.evaluate(() => [...document.querySelectorAll('.album-track-table__title-line')].map((line) => {
@@ -850,8 +852,19 @@ for (const width of [390, 960]) {
         inside: badge.right <= line.closest('[data-cdt-column="title"]').getBoundingClientRect().right + 0.5,
         clipped: ownText.scrollWidth > ownText.clientWidth };
     }));
-    expect(offsets).toHaveLength(4);
-    expect(offsets.map((offset) => offset.clipped)).toEqual([false, false, false, true]);
+    expect(offsets).toHaveLength(3);
+    expect(offsets.map((offset) => offset.clipped)).toEqual([false, false, true]);
+    // The edition's icon sits on its heading, after the heading's text and centred on it; the song has none.
+    const heading = await page.evaluate(() => {
+      const line = document.querySelector('.album-track-table__section-heading');
+      const title = line.querySelector('.album-track-table__section-title').getBoundingClientRect();
+      const icon = line.querySelector('.ui-external-link').getBoundingClientRect();
+      return { centre: (icon.top + icon.bottom) / 2 - (title.top + title.bottom) / 2, after: icon.left - title.right,
+        songIcons: document.querySelectorAll('[data-track-row-path="c"] .ui-external-link').length };
+    });
+    expect(Math.abs(heading.centre)).toBeLessThanOrEqual(0.5);
+    expect(heading.after).toBeGreaterThan(0);
+    expect(heading.songIcons).toBe(0);
     for (const offset of offsets) {
       expect(Math.abs(offset.centre)).toBeLessThanOrEqual(0.5);
       expect(offset.after).toBeGreaterThan(0);

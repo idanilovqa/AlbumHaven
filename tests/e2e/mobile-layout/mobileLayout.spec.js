@@ -369,7 +369,7 @@ test('D2 row 37: a long press offers "Go to artist" once per credited artist and
   await expect(app.albumContextMenuItems).toHaveText(['Go to artist: Mira Vale']);
 });
 
-test('D2 row 20: a phone tracklist puts the Latin form on its own line and the credit on a third, in ink with a dim "feat."', async ({ page }) => {
+test('D2 row 20: a phone tracklist keeps the Latin form on the title\'s line and puts the credit below, in ink with a dim "feat."', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   await login(app);
   await app.browseArtist('Northlight & Mira Vale');
@@ -387,9 +387,13 @@ test('D2 row 20: a phone tracklist puts the Latin form on its own line and the c
   await expect(link).toHaveAttribute('data-open-artist', 'Mira Vale');
   await expect(credit.locator('[title="Not in your library"]')).toHaveText('Aster Lane');
   expect(await credit.innerHTML()).not.toMatch(/="[^"]*<span/);
-  const [title, latinBox, creditBox, rowBox] = await Promise.all([
-    row.locator('.album-track-table__title').boundingBox(), latin.boundingBox(), credit.boundingBox(), row.boundingBox()]);
-  expect(latinBox.y).toBeGreaterThan(title.y + 8);
+  // The Latin form starts on the title's own line, after its dot; it may wrap on but never starts a line of its own.
+  await expect(latin.locator('[aria-hidden="true"]')).toBeVisible();
+  const [titleLine, latinFirstLine] = await Promise.all([
+    row.locator('.album-track-table__title').evaluate((node) => { const range = document.createRange(); range.selectNodeContents(node.firstChild); return range.getBoundingClientRect().toJSON(); }),
+    latin.evaluate((node) => node.getClientRects()[0].toJSON())]);
+  expect(latinFirstLine.top).toBeLessThan(titleLine.bottom);
+  const [latinBox, creditBox, rowBox] = await Promise.all([latin.boundingBox(), credit.boundingBox(), row.boundingBox()]);
   expect(creditBox.y).toBeGreaterThanOrEqual(latinBox.y + latinBox.height - 1);
   expect(creditBox.y + creditBox.height).toBeLessThanOrEqual(rowBox.y + rowBox.height);
   const plain = app.trackTable.locator('[data-track-row-path]').filter({ hasText: 'Open Water' });

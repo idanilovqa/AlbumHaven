@@ -283,13 +283,14 @@
 /* Default density (pages of loose tracks): between Album Details' compact rows and the earlier roomy rows
    (owner, 11-29: those felt enormous). Normal text size and a small gap between the title and its second line. */
 .album-track-table[data-density='default'] .album-track-table__secondary { margin-top: 3px; font-size: max(.78em, .7rem); line-height: 1.25; }
-/* D2 row 20, phone: the Latin form on its own line, without parentheses, and the credit on the next.
-   Only a row with a Latin form grows; a credit alone keeps sharing the compact row (INT-036). */
+/* Phone: the Latin form stays on the title's line after its dot, as on a desktop; that line wraps where it runs out
+   of room instead of cutting the Latin form off, and the translation and the credit keep their lines below.
+   Only a row with a Latin form may grow; a credit alone keeps sharing the compact row (INT-036). */
 @media (max-width: 900px) {
-  .album-track-table__transliteration { display: block; line-height: 1.25; }
-  .album-track-table__transliteration > [aria-hidden="true"] { display: none; }
   .album-track-table:not([data-density='default']) .album-track-table__row--latin [data-cdt-column="title"] { max-block-size: none; }
-  .album-track-table__row--latin .album-track-table__title { padding-block: 3px; }
+  .album-track-table__row--latin .album-track-table__title { padding-block: 3px; white-space: normal; line-height: 1.25; }
+  /* A word joiner keeps the dot on the title's last character, which a CJK title could otherwise break after. */
+  .album-track-table__transliteration > [aria-hidden="true"]::before { content: '\2060'; }
   .album-track-table__row--latin .album-track-table__secondary { margin-top: 2px; }
 }
 /* Two-line rows keep within the approved 50px at the app's 16px root (a row read 51.8px with the default 7px). */

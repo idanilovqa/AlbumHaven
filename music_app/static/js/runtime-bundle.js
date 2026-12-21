@@ -34100,7 +34100,8 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   if (track.isPlaying && config.playingAnimation !== false) classes.push('album-track-table__row--animated');
   const secondary = String(track.secondaryArtist || track.secondary_artist || '').trim();
   if (secondary) classes.push('album-track-table__row--secondary');
-  // A title in another script than Latin or Cyrillic: its Latin form after a dot (1A); a phone gives it a line.
+  // A title in another script than Latin or Cyrillic: its Latin form after a dot on the title's own line (1A), at
+  // every width.
   const latin = String(track.titleTransliteration || '').trim();
   if (latin) classes.push('album-track-table__row--latin');
   // The title's translation from an edition in Latin script (matcher 12): a dimmed line of its own under the title,

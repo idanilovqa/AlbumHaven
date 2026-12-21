@@ -316,7 +316,7 @@ def suite_heads(titles: Iterable[object]) -> list[tuple[str, str] | None]:
     return heads
 
 
-def _respelled(text: str, name: str) -> str | None:
+def respelled(text: str, name: str) -> str | None:
     """``text`` with the words that fold to ``name`` written as ``name`` writes them; None when it lacks them."""
     # Words only: a lone dash or colon between them folds to nothing and is never part of the name.
     words = [word for word in re.finditer(r"\S+", text) if fold(word.group(0))]
@@ -331,6 +331,15 @@ def _respelled(text: str, name: str) -> str | None:
     return None
 
 
+def richer_title(local_title: object, source_title: object) -> str | None:
+    """A local title that begins with the source's whole and says more ("Interlude - Glass" for "Interlude"):
+    the local title with the source's spelling of the part both hold. None for any other title."""
+    local, source = " ".join(str(local_title or "").split()), " ".join(str(source_title or "").split())
+    if not fold(source) or not f"{fold(local)} ".startswith(f"{fold(source)} ") or fold(local) == fold(source):
+        return None
+    return respelled(local, source)
+
+
 def headed_suite_title(head: tuple[str, str] | None, local_title: object, source_title: object) -> str | None:
     """The title a track with a suite head (``suite_heads``) takes from its source: the head stays, the song is the
     source's. A source naming only the suite keeps the local title, in the source's spelling of that name.
@@ -340,7 +349,7 @@ def headed_suite_title(head: tuple[str, str] | None, local_title: object, source
     source = " ".join(str(source_title or "").split())
     if not source:
         return str(local_title or "")
-    respelled = _respelled(head[0], source)
-    if respelled is not None:
-        return respelled + head[1]
+    head_respelled = respelled(head[0], source)
+    if head_respelled is not None:
+        return head_respelled + head[1]
     return head[0] + source

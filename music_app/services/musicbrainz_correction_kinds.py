@@ -19,7 +19,7 @@ from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MB
 from music_app.services.musicbrainz_evidence import collaboration_participants, mojibake_repair, name_keys
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
-from music_app.services.suite_titles import album_suites, headed_suite_title, suite_heads, suite_title
+from music_app.services.suite_titles import album_suites, headed_suite_title, richer_title, suite_heads, suite_title
 from music_app.services.tracklist_sections import local_disc_number, local_medium, musicbrainz_disc_names, untagged_disc
 
 KINDS = (
@@ -489,6 +489,11 @@ def _proposed_value(field: str, current: object, proposed: object, album: Mappin
     if field in ("album", "title") and ((not suite and _numerals_only(current, proposed))
                                        or _part_to_bare_number(current, proposed)):
         return None
+    if field == "title" and not suite and not _FEATURED.search(comparable(current)) \
+            and (richer := richer_title(current, proposed)) is not None:
+        # The files say more than the source ("Interlude - Glass"): only its spelling of the part both hold (G8).
+        # A "feat. X" the files add is the featured artist's rule below, not more of the title.
+        return richer if richer != str(current or "") else None
     if field == "title" and remote is not None and _adds_version(current, proposed) and not (
             same_track_title(current, remote.get("title")) and track_length_agrees(dict(local or {}), dict(remote))):
         # A version word ("(instrumental)", "(live)") only for the track that is that

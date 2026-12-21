@@ -337,6 +337,7 @@ jobs:
           name: android-instrumentation-reports-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/reports/api-29/
+            ${{ runner.temp }}/reports/api-36-webview/
             ${{ runner.temp }}/reports/api-36-real-server/
             ${{ runner.temp }}/reports/api-36-update/
             ${{ runner.temp }}/reports/emulator/

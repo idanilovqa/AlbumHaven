@@ -67,9 +67,10 @@ def test_an_album_without_a_matching_edition_is_listed_with_its_label_for_the_ow
     assert labels.owner_view(item, False)["problem_reasons"] == []
 
 
-def test_a_partial_album_is_listed_with_its_label_in_the_summary_and_its_detail_for_the_owner_only():
-    partial = labels.PARTIAL_ALBUM_LABEL
-    assert partial == "MBID: Local album holds fewer tracks than every MusicBrainz edition"
+def test_a_partial_album_is_listed_with_missing_tracks_in_the_summary_and_its_detail_for_the_owner_only():
+    partial = labels.MISSING_TRACKS_LABEL
+    assert labels.LABEL_PARAMETERS["missing_tracks"] == partial
+    assert "MBID: Local album holds fewer tracks than every MusicBrainz edition" not in labels.LABELS
     [(_id, item)] = labels.labelled_items([], {7: _album(7, partial)})
 
     assert item["problem_reasons"] == [partial]

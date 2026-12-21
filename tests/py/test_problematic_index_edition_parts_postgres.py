@@ -23,7 +23,7 @@ from tests.py.test_problematic_index_musicbrainz_labels_postgres import (  # noq
     watcher_repair_inventory,
 )
 
-PART = "MBID: Other disc in another album"
+PART = "MBID: Edition split across albums"
 SIGNAL = "release_part_elsewhere"
 
 

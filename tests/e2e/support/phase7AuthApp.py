@@ -579,6 +579,10 @@ def main() -> None:
             provider_port=args.provider_port,
         )
         (temp_root / "media").mkdir(parents=True, exist_ok=True)
+        if args.mobile_layout_media or args.playback_media or args.android_handover_media:
+            # These inventories seed tags their generated files don't carry, as the preloaded fixtures'
+            # do (isolatedLibraryApp): a startup catch-up that re-reads the whole root would replace them.
+            os.environ.setdefault("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", "off")
         # Every suite owns its current normal Postgres root and inventory, even
         # when the auth-only suite intentionally has no playable media.
         playback_inventory = {}

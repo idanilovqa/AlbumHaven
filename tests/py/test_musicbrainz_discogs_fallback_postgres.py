@@ -330,7 +330,8 @@ def test_an_album_musicbrainz_lacks_shows_its_discogs_type_and_genres(monkeypatc
             (albums["crows"],)).fetchone()["album_genres"]
         release = _album_musicbrainz_release(connection, albums["crows"], [])
     assert list(genres) == ["Rock", "Folk Rock"]
-    assert release == {"source": "discogs", "type_label": "Compilation"}
+    # The album key lets Edit Tags ask before a rename of an album matched only on Discogs (Tag Warnings row 11).
+    assert release == {"source": "discogs", "album_key": "dg-crows-album", "type_label": "Compilation"}
 
 
 def test_a_found_discogs_artist_keeps_its_country_and_its_albums_top_genres_for_the_header(monkeypatch):

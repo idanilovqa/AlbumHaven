@@ -2,8 +2,8 @@
 
 A one- or two-file stray copy matches its album's songs at their disc and track number. An album of 3 or more
 files is an incomplete copy of a fuller album of its own title when every file is a song of it at its place.
-A folder of loose copies (a container) is classified per changed folder, and only inside one does a one- or
-two-file copy under another album title link to its album.
+A folder of loose copies (a container) is classified per changed folder, and only inside one does a two-file
+copy under another album title link to its album. A one-file copy never gets an album-level link.
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noq
 
 SONGS = (("Morning Bell", 205), ("Harbor Lights", 310), ("Paper Moon", 265), ("Long Road", 240),
          ("Quiet Field", 198), ("Last Train", 333))
+ALPHA_SONGS = (("Red Sky", 201), ("Blue Sea", 212), ("Green Hill", 223), ("Gold Sun", 234))
 
 
 def _album(fixture, folder, album, *, artist="Main Artist", year=1995, songs=SONGS, numbers=None, root=0):
@@ -106,9 +107,9 @@ def test_live_a_folder_of_loose_copies_of_three_albums_is_a_container(watcher_re
     wholes = [*_album(fixture, "Alpha", "Alpha Songs", artist="Alpha Band", songs=SONGS[:2]),
               *_album(fixture, "Beta", "Beta Songs", artist="Beta Band", songs=SONGS[2:4]),
               *_album(fixture, "Gamma", "Gamma Songs", artist="Gamma Band", songs=SONGS[4:])]
-    loose = [*_album(fixture, "Mixed", "Alpha Extras", artist="Alpha Band", songs=SONGS[:1]),
-             *_album(fixture, "Mixed", "Beta Extras", artist="Beta Band", songs=SONGS[2:3], numbers=[1]),
-             *_album(fixture, "Mixed", "Gamma Extras", artist="Gamma Band", songs=SONGS[4:5], numbers=[1])]
+    loose = [*_album(fixture, "Mixed", "Alpha Extras", artist="Alpha Band", songs=SONGS[:2]),
+             *_album(fixture, "Mixed", "Beta Extras", artist="Beta Band", songs=SONGS[2:4]),
+             *_album(fixture, "Mixed", "Gamma Extras", artist="Gamma Band", songs=SONGS[4:])]
     unique = [entry for n in range(3)
               for entry in _album(fixture, "Collection", f"Song {n}", artist=f"Act {n}", songs=((f"Only Here {n}", 200),))]
     pair = [*_album(fixture, "Pair", "Pair One", artist="Pair Band", songs=SONGS[:1]),
@@ -118,35 +119,42 @@ def test_live_a_folder_of_loose_copies_of_three_albums_is_a_container(watcher_re
     _albums, folders = _refresh(fixture)
 
     assert folders["mixed"]["is_copy_container"] is True
-    assert (folders["mixed"]["file_count"], folders["mixed"]["album_count"], folders["mixed"]["copy_file_count"]) == (3, 3, 3)
+    assert (folders["mixed"]["file_count"], folders["mixed"]["album_count"], folders["mixed"]["copy_file_count"]) == (6, 3, 6)
     assert folders["collection"]["is_copy_container"] is False
     assert folders["pair"]["is_copy_container"] is False
 
 
-def _suites_case(fixture, *, alone=False, second_source=False):
+def _suites_case(fixture, *, alone=False, second_source=False, one_file=False):
     wholes = [*_album(fixture, "Treasures", "Treasures Collection", artist="Score Writer", year=2007,
                       songs=SONGS[:4]),
-              *_album(fixture, "Alpha", "Alpha Songs", artist="Alpha Band", songs=SONGS[4:])]
+              *_album(fixture, "Alpha", "Alpha Songs", artist="Alpha Band", songs=ALPHA_SONGS)]
     if second_source:
         wholes += _album(fixture, "Box", "Box Set", artist="Score Writer", year=2007, songs=SONGS[:3])
     folder = "Suites" if alone else "Mixed"
-    copy = _album(fixture, folder, "Suites Only", artist="Score Writer", year=2007, songs=SONGS[1:2], numbers=[2])
+    songs = SONGS[1:2] if one_file else SONGS[1:3]
+    copy = _album(fixture, folder, "Suites Only", artist="Score Writer", year=2007, songs=songs,
+                  numbers=range(2, 2 + len(songs)))
     neighbours = [] if alone else [
-        *_album(fixture, "Mixed", "Alpha Extras", artist="Alpha Band", songs=SONGS[4:5], numbers=[1]),
-        *_album(fixture, "Mixed", "Alpha Bits", artist="Alpha Band", songs=SONGS[5:6], numbers=[2]),
+        *_album(fixture, "Mixed", "Alpha Extras", artist="Alpha Band", songs=ALPHA_SONGS[:2]),
+        *_album(fixture, "Mixed", "Alpha Bits", artist="Alpha Band", songs=ALPHA_SONGS[2:], numbers=[3, 4]),
     ]
     fixture.seed(*wholes, *copy, *neighbours)
 
 
-@pytest.mark.parametrize("case, linked", [("container", True), ("alone", False), ("two_sources", False)])
+@pytest.mark.parametrize("case, linked",
+                         [("container", True), ("alone", False), ("two_sources", False), ("one_file", False)])
 def test_live_a_differently_titled_copy_links_only_inside_a_container(watcher_repair_inventory, case, linked):
     fixture = watcher_repair_inventory
-    _suites_case(fixture, alone=case == "alone", second_source=case == "two_sources")
+    _suites_case(fixture, alone=case == "alone", second_source=case == "two_sources", one_file=case == "one_file")
 
     albums, folders = _refresh(fixture)
 
     if case != "alone":
         assert folders["mixed"]["is_copy_container"] is True
+    if case == "one_file":
+        # A one-file copy is never an album-level copy; where it is a loose track it has no album row at all.
+        assert albums.get("Suites Only", {"copy_of": None})["copy_of"] is None
+        return
     expected = albums["Treasures Collection"]["id"] if linked else None
     assert albums["Suites Only"]["copy_of"] == expected
     assert albums["Suites Only"]["stray_of"] is None
@@ -166,7 +174,7 @@ def test_live_a_container_whose_sources_leave_stops_being_one_and_drops_its_link
                                         coalesce(metadata -> 'scan_cache', '{}'::jsonb) || '{"stale": true}')
                where private_path ~ '[\\/](Treasures|Alpha)[\\/]'""").rowcount
         connection.commit()
-    assert left == 6
+    assert left == 8
     albums, folders = _refresh(fixture)
 
     assert folders["mixed"]["is_copy_container"] is False

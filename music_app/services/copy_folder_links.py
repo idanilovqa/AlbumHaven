@@ -7,9 +7,10 @@ number never matches), found through 0415's index. Two things follow from it:
   of them copies of a song in another folder. One row per folder in ``library.local_folder_copy_classes``.
 - ``metadata.incomplete_copy_of`` on an album that is an incomplete copy of a fuller one (more tracks, years
   that agree, every one of its songs a song of the fuller album at its place). Of the same folded title when
-  it has 3 or more tracks; of another title, by the same album artist, only for 1 or 2 tracks in container
-  folders and when exactly one album qualifies. An album folded as a stray copy gets no such link. The link
-  never folds a card: the duplicate results read it as they read ``stray_duplicate_of``.
+  it has 3 or more tracks; of another title, by the same album artist, only for 2 tracks in container
+  folders and when exactly one album qualifies; a 1-track copy never gets one. An album folded as a stray copy
+  gets no such link. The link never folds a card: the duplicate results read it as they read
+  ``stray_duplicate_of``.
 
 Everything is keyed: the relation pass hands in the albums it publishes, and the folders, copies and fuller
 albums are read through their indexes. Only the one-time pass (``refresh_all_copy_folders_and_links``, with
@@ -207,15 +208,15 @@ def _links_ctes(album_ids_sql: str, *, counted: bool) -> str:
     ), copy_sizes as materialized (
       select distinct album_id, track_count, all_placed from copy_tracks
     ), copy_files as materialized (
-      -- The live files of candidates of 1 or 2 tracks, each with its folder, worked out once.
+      -- The live files of candidates of 2 tracks, each with its folder, worked out once.
       select copy_tracks.album_id, files.library_root_id, files.folder_key
       from copy_tracks
       cross join lateral (select files.library_root_id, {_FOLDER} as folder_key from library.local_track_files files
                           where files.track_id = copy_tracks.id and files.scan_cache_stale is false offset 0) files
-      where copy_tracks.track_count <= 2
+      where copy_tracks.track_count = 2
     ), in_containers as materialized (
-      -- A candidate of 1 or 2 tracks whose every live file sits in a container of loose copies.
-      select album_id from copy_sizes where track_count <= 2
+      -- A candidate of 2 tracks whose every live file sits in a container of loose copies.
+      select album_id from copy_sizes where track_count = 2
       except
       select copy_files.album_id from copy_files
       left join lateral (select classes.is_copy_container from library.local_folder_copy_classes classes

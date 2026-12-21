@@ -114,11 +114,20 @@ _EDITION_GAPS_SQL = f"""
                             where (medium ->> 'position')::integer = decisions.disc_position
                               and btrim(coalesce(medium ->> 'title', '')) <> '')) as own_disc,
                (select count(*) from jsonb_array_elements(coalesce(releases.media, '[]'::jsonb)) media(medium)
-                where not {_VIDEO_MEDIUM_SQL}) as audio_disc_count
+                where not {_VIDEO_MEDIUM_SQL}) as audio_disc_count,
+               -- A box split over albums holding different discs: only the album on the lowest disc lists the CDs
+               -- none holds, a titled disc included.
+               coalesce(bool_or(others.disc_position <> decisions.disc_position), false) as split,
+               not coalesce(bool_or((others.disc_position, others.album_key)
+                                    < (decisions.disc_position, decisions.album_key)), false) as lowest
+        from library.local_album_musicbrainz_releases others
+        where others.release_mbid = decisions.release_mbid and others.library_id = decisions.library_id
+          and others.album_key <> decisions.album_key and others.state = 'release'
       ) matched
       cross join lateral (
         select listed.disc, listed.video,
-               not listed.held and not matched.own_disc and not (
+               not listed.held and (case when matched.split then matched.lowest else not matched.own_disc end)
+               and not (
                  decisions.disc_position is not null
                  and exists (select 1 from library.local_album_musicbrainz_releases others
                              where others.release_mbid = decisions.release_mbid

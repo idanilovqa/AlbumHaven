@@ -8,6 +8,9 @@
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
@@ -51,19 +54,36 @@ def test_live_a_one_letter_title_typo_on_two_files_joins_its_album(watcher_repai
     assert len(rows) == 12
 
 
-def test_live_cd_folders_whose_titles_end_in_their_cd_marker_are_one_album(watcher_repair_inventory):
+def test_live_cd_image_folders_whose_titles_end_in_their_cd_marker_are_one_album_of_their_sheets_tracks(
+        watcher_repair_inventory, monkeypatch):
+    """Each CD folder holds one FLAC image, tagged as the album's track 2 and "(CD1)" or "(CD2)", and a CUE sheet
+    of that disc's scenes. They are one album without the marker, each disc's tracks the sheet's."""
+    from tests.py.test_cue_scan_publication_live import _publish_scan
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
     fixture = watcher_repair_inventory
-    entries = []
     artist = "Radio Orchestra, Conductor"
-    for disc, count in ((1, 11), (2, 7)):
-        for number in range(1, count + 1):
-            _add(fixture, entries, f"{artist}/1892 - Ballet/CD{disc}/{number:02d}. Scene {disc}-{number}.flac",
-                 album=f"Composer: The Ballet Op.71 (CD{disc})", album_artist=artist,
-                 title=f"Scene {disc}-{number}", number=number, year=1892)
-    fixture.seed(*entries)
-    rows = _albums_by_folder(fixture)
-    assert {row["title"] for row in rows} == {"Composer: The Ballet Op.71"}, "one album, no CD marker in its name"
-    assert len({row["id"] for row in rows}) == 1 and len(rows) == 18
+    scenes = {1: [f"Scene {number}" for number in range(1, 11)], 2: [f"Scene {number}" for number in range(11, 17)]}
+    images = []
+    for disc, titles in scenes.items():
+        image = fixture.entry(f"{artist}/1892 - Ballet/CD{disc}/image.flac", album=f"Composer: The Ballet (CD{disc})",
+                              artist=artist)
+        image.update(album_artist=artist, title=f"Scene - Disc {disc} image", track_number=2, disc_number=None,
+                     year=1892, duration_seconds=2668)
+        Path(image["path"]).with_name("image.cue").write_text(
+            f'PERFORMER "{artist}"\nTITLE "Composer: The Ballet (CD{disc})"\nFILE "image.flac" WAVE\n' + "".join(
+                f'  TRACK {index:02d} AUDIO\n    TITLE "{title}"\n    INDEX 01 {index * 2:02d}:00:00\n'
+                for index, title in enumerate(titles, start=1)), encoding="utf-8")
+        images.append(image)
+    _publish_scan(fixture, images, monkeypatch)
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        albums = connection.execute("select album_key, title from library.local_albums").fetchall()
+    assert [row["title"] for row in albums] == ["Composer: The Ballet"], "one album, no CD marker in its name"
+    detail = PostgresLibraryBrowseRepository(fixture.config).build_album_detail_payload(albums[0]["album_key"])
+    assert [(track.get("disc_number"), track["title"]) for track in detail["tracks"]] == [
+        (disc, title) for disc, titles in scenes.items() for title in titles], (
+        "each disc lists its sheet's tracks, never the image's own track-2 tag")
 
 
 def test_live_a_box_folder_of_cd_folders_is_one_album(watcher_repair_inventory):
@@ -122,3 +142,25 @@ def test_live_two_edition_folders_of_one_album_folder_are_two_albums(watcher_rep
         by_folder.setdefault(folder, set()).add(row["id"])
     assert len(by_folder["original"]) == 1 and len(by_folder["extended"]) == 1
     assert by_folder["original"] != by_folder["extended"], "each edition is an album with its own tracks"
+
+
+def test_live_a_one_song_single_copied_to_a_second_artist_folder_stays_a_single_never_a_loose_track(
+        watcher_repair_inventory):
+    """The same one-song single sits in two artist folders. It is an album with a duplicate copy, never a loose
+    track: neither file carries the loose-track label, and Loose Tracks lists neither."""
+    from music_app.services import library_browse_postgres as browse, loose_track_store
+
+    fixture = watcher_repair_inventory
+    entries = []
+    for parent in ("Band Four [Heavy Metal]/Band Four", "Band Four/Band Four"):
+        _add(fixture, entries, f"{parent}/2015 - One Wave (Single)/01. One Wave.mp3", album="One Wave",
+             album_artist="Band Four", title="One Wave", number=1, year=2015, seconds=183)
+    fixture.seed(*entries)
+    rows = _albums_by_folder(fixture)
+    assert {row["label"] for row in rows} <= {None, "", DUPLICATE}, "no file is a loose track"
+    assert len({row["id"] for row in rows}) == 1 and None not in {row["id"] for row in rows}
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    loose_track_store.prepare(repository._inventory_repository, repository._owned_connection_context)
+    loose = repository.build_library_loose_tracks_payload(query_params={})
+    listed = json.dumps(loose.get("library_non_album_tracks") or [], default=str)
+    assert not any(json.dumps(entry["path"])[1:-1] in listed for entry in entries), "Loose Tracks lists neither copy"

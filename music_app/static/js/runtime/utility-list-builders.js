@@ -4574,6 +4574,8 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_edition_mapping ? buildMusicBrainzEditionMappingHtml(album.musicbrainz_edition_mapping) : '',
     album?.musicbrainz_copied_lengths ? buildMusicBrainzCopiedLengthsHtml(album.musicbrainz_copied_lengths) : '',
     album?.musicbrainz_tracks_to_combine ? buildMusicBrainzTracksToCombineHtml(album.musicbrainz_tracks_to_combine) : '',
+    reasons.includes('MBID: Rare edition')
+      ? '<p class="utility-detail-meta">This album matches a rare edition: a bootleg, a pseudo-release or an unofficial release. It is kept as it is.</p>' : '',
   ].join('');
 }
 

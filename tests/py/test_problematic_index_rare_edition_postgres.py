@@ -1,0 +1,93 @@
+"""An album matched to a rare edition is labelled "MBID: Rare edition" in the persisted Problematic Files index (real
+Postgres): its decided MusicBrainz release is a bootleg or a pseudo-release, or its Discogs release is an unofficial
+one. The decision, the release's status, the album's Discogs release and that release's formats each mark the album
+through the database journal in the writer's own transaction; a write that changes none of them marks nothing.
+"""
+from __future__ import annotations
+
+from psycopg.types.json import Jsonb
+
+from tests.py.test_problematic_index_edition_gaps_postgres import RELEASE, _decide, _medium, _release
+from tests.py.test_problematic_index_musicbrainz_labels_postgres import (  # noqa: F401 (live fixtures)
+    _album,
+    _by_name,
+    _clear_marks,
+    _marked,
+    _page,
+    _sql,
+    labelled_library,
+    watcher_repair_inventory,
+)
+
+RARE_EDITION = "MBID: Rare edition"
+DISCOGS_RELEASE = 4500001
+
+
+def _status(fixture, status):
+    _sql(fixture, "update integration.musicbrainz_releases set status = %(status)s where mbid = %(release)s",
+         {"status": status, "release": RELEASE})
+
+
+def _discogs_release(fixture, descriptions):
+    _sql(fixture, "insert into integration.discogs_releases (id, title, formats, refreshed_at)"
+                  " values (%(id)s, 'Harbor Lights', %(formats)s, now())"
+                  " on conflict (id) do update set formats = excluded.formats",
+         {"id": DISCOGS_RELEASE, "formats": Jsonb([{"name": "CD", "qty": "1", "descriptions": descriptions}])})
+
+
+def _discogs_lookup(fixture, album):
+    _sql(fixture, "insert into library.local_album_discogs_lookups (library_id, album_key, state, discogs_release_id,"
+                  " searched_signature, observed_at) values (%(library_id)s, %(album_key)s, 'found', %(release)s,"
+                  " 'sig', now())", {**album, "release": DISCOGS_RELEASE})
+
+
+def _rare(fixture, name="Quiet Album"):
+    return RARE_EDITION in _by_name(_page(fixture))[name]["problem_reasons"]
+
+
+def test_live_an_album_decided_on_a_bootleg_or_pseudo_release_is_a_rare_edition(labelled_library):
+    fixture = labelled_library
+    quiet = _album(fixture, "Quiet Album")
+    _release(fixture, [_medium(1, ["Quiet Album"])])
+    _status(fixture, "Official")
+    _decide(fixture, quiet, pairing=[{"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 1,
+                                      "length_delta_s": 0, "joined": None}], unpaired=[])
+    assert not _rare(fixture), "an official edition is no rare edition"
+
+    _clear_marks(fixture)
+    _status(fixture, "Bootleg")
+    assert _marked(fixture, quiet), "a release's new status marks the albums decided on it"
+    assert _rare(fixture)
+    assert [row["name"] for row in _page(fixture, reasons=(RARE_EDITION,), query="quiet")["items"]] == ["Quiet Album"]
+    assert RARE_EDITION not in _by_name(_page(fixture, owner=False))["Quiet Album"]["problem_reasons"]
+
+    _clear_marks(fixture)
+    _sql(fixture, "update integration.musicbrainz_releases set refreshed_at = now() where mbid = %(release)s",
+         {"release": RELEASE})
+    assert not _marked(fixture, quiet), "a refresh that changes nothing read marks nothing"
+    _status(fixture, "Pseudo-Release")
+    assert _rare(fixture)
+    _status(fixture, "Official")
+    assert not _rare(fixture)
+
+
+def test_live_an_album_whose_discogs_release_is_unofficial_is_a_rare_edition(labelled_library):
+    fixture = labelled_library
+    quiet = _album(fixture, "Quiet Album")
+    _discogs_release(fixture, ["Album"])
+    _clear_marks(fixture)
+    _discogs_lookup(fixture, quiet)
+    assert _marked(fixture, quiet), "the album's Discogs release marks it"
+    assert not _rare(fixture), "an official Discogs release is no rare edition"
+
+    _clear_marks(fixture)
+    _discogs_release(fixture, ["Album", "Unofficial Release"])
+    assert _marked(fixture, quiet), "a Discogs release's new formats mark the albums that found it"
+    assert _rare(fixture)
+
+    _clear_marks(fixture)
+    _sql(fixture, "update integration.discogs_releases set refreshed_at = now() where id = %(id)s",
+         {"id": DISCOGS_RELEASE})
+    assert not _marked(fixture, quiet), "a refresh that changes nothing read marks nothing"
+    _sql(fixture, "delete from library.local_album_discogs_lookups where album_key = %(album_key)s", quiet)
+    assert not _rare(fixture), "an album that no longer holds the release is no rare edition"

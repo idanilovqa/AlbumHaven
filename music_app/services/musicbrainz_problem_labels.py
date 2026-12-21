@@ -36,9 +36,11 @@ MISSING_TRACKS_LABEL = "MBID: Missing tracks"
 MISSING_CD_LABEL = "MBID: Missing CD"
 # A track of the exact edition several files hold as its parts (merged pairs).
 TRACKS_NEED_COMBINING_LABEL = "MBID: Tracks need combining"
+# The album's edition is rare: its decided release a bootleg or a pseudo-release, or its Discogs release unofficial.
+RARE_EDITION_LABEL = "MBID: Rare edition"
 LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
                     NO_MATCHING_EDITION_LABEL, PARTIAL_ALBUM_LABEL, MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
-                    TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL})
+                    TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths",
@@ -316,6 +318,26 @@ _UNLINKED_SUGGESTIONS_SQL = """
 """
 
 # An album's labels, each read by key (0191's flag index, 0288's, 0196's and 0259's primary keys).
+# The album's decided release or its Discogs release (a found lookup, a kept fallback) is a rare edition. Primary-key
+# and per-album lookups only (0450 marks the album when any of them changes).
+_RARE_EDITION_SQL = """
+      select true as rare where exists (
+        select 1 from library.local_album_musicbrainz_releases decisions
+        join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
+        where decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
+          and decisions.state = 'release' and lower(releases.status) in ('bootleg', 'pseudo-release')
+      ) or exists (
+        select 1 from integration.discogs_releases releases
+        where releases.formats @> '[{"descriptions": ["Unofficial Release"]}]'
+          and releases.id in (
+            select lookups.discogs_release_id from library.local_album_discogs_lookups lookups
+            where lookups.library_id = albums.library_id and lookups.album_key = albums.album_key
+              and lookups.state = 'found'
+            union all
+            select kept.discogs_release_id from library.local_album_discogs_releases kept
+            where kept.library_id = albums.library_id and kept.album_key = albums.album_key))
+"""
+
 _ALBUM_LABELS_ROW_SQL = f"""
     select albums.id as album_id, albums.album_key, albums.title as album_title, albums.release_year as year,
            albums.cover_path, artists.id as local_artist_id, artists.name as artist_name,
@@ -348,6 +370,8 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(combine)s::text, 1 where combined.tracks is not null
                union
+               select %(rare)s::text, 1 where rare.rare
+               union
                select %(remote)s::text, 2 where copied.tracks is not null
                union
                select %(correction)s::text, 3 where unlinked.suggestions is not null
@@ -375,6 +399,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
     left join lateral ({_EDITION_MAPPING_SQL}) mapping on true
     left join lateral ({_COPIED_LENGTHS_SQL}) copied on true
     left join lateral ({_TRACKS_TO_COMBINE_SQL}) combined on true
+    left join lateral ({_RARE_EDITION_SQL}) rare on true
 """
 # For the index backfill (once, with its progress): the albums listed by a label alone.
 LABELLED_ALBUM_IDS_SQL = f"""
@@ -396,7 +421,8 @@ LABELLED_ALBUM_IDS_SQL = f"""
                  where jsonb_array_length(gaps.missing_tracks) + jsonb_array_length(gaps.missing_discs) > 0)
       or exists ({_EDITION_MAPPING_SQL})
       or exists ({_COPIED_LENGTHS_SQL})
-      or exists ({_TRACKS_TO_COMBINE_SQL}))
+      or exists ({_TRACKS_TO_COMBINE_SQL})
+      or exists ({_RARE_EDITION_SQL}))
 """
 # The library owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
 # the stored totals, one row per group (0260).
@@ -413,7 +439,7 @@ LABEL_PARAMETERS = {"no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOC
                     "remote": REMOTE_INFO_LABEL, "edition": NO_MATCHING_EDITION_LABEL, "partial": PARTIAL_ALBUM_LABEL,
                     "undecided": MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, "correction": DATA_CORRECTION_LABEL,
                     "missing_tracks": MISSING_TRACKS_LABEL, "missing_cd": MISSING_CD_LABEL,
-                    "combine": TRACKS_NEED_COMBINING_LABEL}
+                    "combine": TRACKS_NEED_COMBINING_LABEL, "rare": RARE_EDITION_LABEL}
 
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:

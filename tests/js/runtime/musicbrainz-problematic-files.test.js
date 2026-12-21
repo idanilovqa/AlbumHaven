@@ -723,3 +723,10 @@ test('a suggested value wraps inside its label; a problem label never does', () 
   const corrections = read('music_app/static/js/runtime/musicbrainz-corrections.js');
   assert.match(corrections, /mb: buildAlertLabelHtml\(\{ severity: 'info', message: row\.proposed_value, wrap: true \}\)/);
 });
+
+test('a rare edition says what makes it rare under Detected problems', () => {
+  const { context } = loadContext();
+  const html = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Rare edition'] });
+  assert.match(html, /<p class="utility-detail-meta">This album matches a rare edition: a bootleg, a pseudo-release or an unofficial release\. It is kept as it is\.<\/p>/);
+  assert.equal(context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Missing CD'] }), '');
+});

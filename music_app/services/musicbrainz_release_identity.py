@@ -215,6 +215,7 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
                 _accept_renamed(outcome, rename)
     except _ProviderFailure as failure:
         return failure.outcome
+    mark_release_parts(outcome.get("albums") or [])
     _add_leftovers(context, albums, outcome, client)
     tracks = {album.get("id"): album.get("tracks") or [] for album in albums}
     for result in outcome.get("albums") or []:
@@ -396,6 +397,28 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
 _SEARCHED_TITLES = ("exact", "fuzzy")
 # Unresolved albums of an artist with its own identity searched by title per job (up to six searches each).
 _MAX_CREDIT_SEARCH_ALBUMS = 6
+
+
+def mark_release_parts(results: list[dict[str, object]]) -> None:
+    """Albums of one artist each holding part of one release, its discs or runs of one disc at positions no
+    other holds, are marked ``release_part_elsewhere`` (matcher 12), so the parts can be shown together.
+    Not while an album holds the release whole (its own disc unset, every track paired); overlapping parts
+    are copies, no parts."""
+    by_release: dict[str, list[tuple[dict[str, object], set[tuple[int, int]]]]] = defaultdict(list)
+    for result in results:
+        edition = result.get("edition") or {}
+        paired = {(int(pair.get("release_disc") or 0), int(pair.get("release_position") or 0))
+                  for pair in edition.get("track_pairing") or []}
+        if result.get("state") == "release" and result.get("release_mbid") and paired:
+            by_release[str(result["release_mbid"])].append((result, paired))
+    for parts in by_release.values():
+        if len(parts) < 2 or any(result.get("disc_position") is None
+                                 and not (result.get("edition") or {}).get("unpaired_release_positions")
+                                 for result, _paired in parts):
+            continue
+        for result, paired in parts:
+            if any(other is not result and not paired & held for other, held in parts):
+                result["signals"] = sorted(set(result.get("signals") or ()) | {"release_part_elsewhere"})
 
 
 def accept_credit(found: dict[str, object], accepted: set[str], names: list[dict[str, object]]) -> None:

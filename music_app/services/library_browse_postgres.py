@@ -4359,6 +4359,19 @@ class PostgresLibraryBrowseRepository:
                     )), None)
                     if musicbrainz_artist:
                         detail["musicbrainz_artist"] = musicbrainz_artist
+                    # An album holding a disc of an edition other albums hold the rest of: Combine lists every
+                    # member's folders, read by key for this one album (never in the index); the route signs them.
+                    part_row = next((_row_mapping(row) for row in rows
+                                     if str(_row_mapping(row).get("album_key") or "")
+                                     == album.get("_persisted_album_key")
+                                     and _row_mapping(row).get("album_edition_part") is True), None)
+                    parts = musicbrainz_problem_labels.edition_parts_of_album(
+                        connection, part_row.get("album_id")) if part_row is not None else None
+                    if parts is not None:
+                        # Imported here: album_folder_combine imports this module.
+                        from music_app.services.album_folder_combine import folder_review_for
+                        detail["edition_folder_sources"] = folder_review_for(
+                            connection, parts["library_id"], parts["discs"])
                     return detail
             return missing_detail() if listed_missing is False else None
 
@@ -8489,6 +8502,7 @@ def _album_folder_sources(album: Mapping[str, object]) -> list[dict[str, object]
     nested folders included) with that folder's tracks, in path order; none unless the album is one album in
     two or more album folders. Decided by the folder rule from the album's own tracks, nothing read. A file in
     a folder that holds other albums' files too is that folder's problem, never a folder Combine joins."""
+    from music_app.services.album_folder_combine import folder_sources
     from music_app.services.album_local_membership import physical_album_folder
     from music_app.services.album_separation import album_folder_groups
 
@@ -8496,24 +8510,8 @@ def _album_folder_sources(album: Mapping[str, object]) -> list[dict[str, object]
     if len(tracks) < 2 or any(isinstance(entry, Mapping) and entry.get("_mixed_album_folder") is True
                               for entry in album.get("_file_entries") or ()):
         return []
-    keyed = [(physical_album_folder(track["path"]), track) for track in tracks]
-    groups = album_folder_groups({**track, "folder": folder} for folder, track in keyed)
-    if len(groups) < 2:
-        return []
-    sources = []
-    for group in groups:
-        members = set(group)
-        group_tracks = [track for folder, track in keyed if folder in members]
-        # The folder in the files' own letter case: the deepest folder every one of them is in.
-        split = [re.split(r"[\\/]", str(track["path"]))[:-1] for track in group_tracks]
-        common = []
-        for names in zip(*split):
-            if len(set(names)) != 1:
-                break
-            common.append(names[0])
-        separator = "\\" if "\\" in str(group_tracks[0]["path"]) else "/"
-        sources.append({"folder_path": separator.join(common), "tracks": group_tracks})
-    return sources
+    groups = album_folder_groups({**track, "folder": physical_album_folder(track["path"])} for track in tracks)
+    return folder_sources(tracks, groups) if len(groups) >= 2 else []
 
 
 def _album_in_multiple_folders(album: Mapping[str, object]) -> bool:
@@ -17715,8 +17713,15 @@ def _problematic_files_sql(
         f"album_musicbrainz_artist as materialized ("
         f"{_album_musicbrainz_artist_sql('album.id = any(%(album_ids)s::bigint[])')}),"
     ) if musicbrainz_artist else ""
+    # Whether the album holds part of an edition other albums hold the rest of (the decision's primary key): only
+    # then does the detail read the edition's members.
     musicbrainz_artist_projection = (
-        ", to_jsonb(album_musicbrainz_artist) as album_musicbrainz_artist" if musicbrainz_artist else ""
+        ", to_jsonb(album_musicbrainz_artist) as album_musicbrainz_artist"
+        ", exists (select 1 from library.local_album_musicbrainz_releases part_decision"
+        " where part_decision.library_id = selected_albums.library_id"
+        " and part_decision.album_key = selected_albums.album_key and part_decision.state = 'release'"
+        f" and '{musicbrainz_problem_labels.EDITION_PART_SIGNAL}' = any(part_decision.signals)) as album_edition_part"
+        if musicbrainz_artist else ""
     )
     musicbrainz_artist_join = (
         "left join album_musicbrainz_artist on album_musicbrainz_artist.album_id = selected_albums.id"

@@ -28,6 +28,65 @@ _TRACK_IDS_SQL = """
 """
 
 
+# An edition's albums' playable files, by key, in path order: the stored paths only, no folder read.
+_EDITION_TRACKS_SQL = """
+    select albums.album_key, files.private_path as path, tracks.title,
+           case when tracks.track_number > 0 then tracks.track_number end as track_number,
+           coalesce(nullif(tracks.disc_number, 0), 1) as disc_number
+    from library.local_albums albums
+    join library.local_tracks tracks on tracks.library_id = albums.library_id and tracks.album_id = albums.id
+    join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
+    where albums.library_id = %(library_id)s and albums.album_key = any(%(album_keys)s::text[])
+    order by files.private_path
+"""
+
+
+def folder_sources(tracks: Iterable[Mapping[str, object]], groups: list[list[str]] | None = None) -> list[dict]:
+    """The tracks' album folders as Combine lists them ({folder_path, tracks}), in path order: one per group of
+    ``groups`` (the folder rule's album folders), or by default one per album folder, its disc and nested
+    folders included. Each folder is named in its files' own letter case. Decided from the paths, nothing read."""
+    from music_app.services.album_local_membership import physical_album_folder
+    from music_app.services.album_separation import album_folder_groups
+
+    keyed = [(physical_album_folder(track["path"]), track) for track in tracks if track.get("path")]
+    if groups is None:
+        folders = sorted({folder for folder, _track in keyed})
+        groups = album_folder_groups({**track, "folder": folder} for folder, track in keyed) or [[f] for f in folders]
+    sources = []
+    for group in groups:
+        members = set(group)
+        group_tracks = [track for folder, track in keyed if folder in members]
+        if not group_tracks:
+            continue
+        # The deepest folder every one of the group's files is in.
+        split = [re.split(r"[\\/]", str(track["path"]))[:-1] for track in group_tracks]
+        common = []
+        for names in zip(*split):
+            if len(set(names)) != 1:
+                break
+            common.append(names[0])
+        separator = "\\" if "\\" in str(group_tracks[0]["path"]) else "/"
+        sources.append({"folder_path": separator.join(common), "tracks": group_tracks})
+    return sources
+
+
+def folder_review_for(connection, library_id: int, discs: Iterable[Mapping[str, object]]) -> list[dict]:
+    """An edition's albums' folders for review, in the edition's disc order (``discs``: edition_parts' ``discs``,
+    [{album_key, disc_number}]): each of folder_sources' folders with its ``album_key`` and that album's
+    ``disc_number`` in the edition. One keyed read of the stored track paths; no folder is read. The route
+    signs each folder like a copy, under its own album key, and only path readers see the paths."""
+    discs = [(str(disc["album_key"]), int(disc["disc_number"])) for disc in discs]
+    if not discs:
+        return []
+    by_album: dict[str, list[dict]] = {key: [] for key, _disc in discs}
+    for row in connection.execute(_EDITION_TRACKS_SQL, {"library_id": int(library_id),
+                                                        "album_keys": list(by_album)}).fetchall():
+        if (key := str(row["album_key"])) in by_album:
+            by_album[key].append({name: row[name] for name in ("path", "track_number", "disc_number", "title")})
+    return [{**source, "album_key": key, "disc_number": disc}
+            for key, disc in sorted(discs, key=lambda part: part[1]) for source in folder_sources(by_album[key])]
+
+
 class AlbumCombineConflict(ValueError):
     """Nothing was moved: the request no longer matches the album, or a move would overwrite a file."""
 

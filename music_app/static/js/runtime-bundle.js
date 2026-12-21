@@ -39595,12 +39595,12 @@ const MUSICBRAINZ_EDITION_WORDING = {
 // MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
 // A problem with the local copy is red; a suggestion, or a gap on MusicBrainz's side, is yellow.
 const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', 'MBID: No matching edition',
-  'MBID: Local album holds fewer tracks than every MusicBrainz edition', MUSICBRAINZ_EDITION_WORDING.missingTracks,
+  MUSICBRAINZ_EDITION_WORDING.missingTracks,
   MUSICBRAINZ_EDITION_WORDING.missingCd, 'MBID: Album not found', 'File may be cut off'];
 const MUSICBRAINZ_SUGGESTION_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Remote info update needed',
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition', 'MBID: Edition missing on MusicBrainz',
-  'Album in one file: split suggested', "Track from a release you don't have",
-  'MBID: Bonus disc of another album', 'MBID: Other disc in another album'];
+  'File split suggested', "Track from a release you don't have",
+  'MBID: Bonus disc of another album', 'MBID: Edition split across albums'];
 const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];
 function musicBrainzLabelSeverity(reason) {
   return MUSICBRAINZ_SUGGESTION_LABELS.includes(reason) ? 'warning' : 'error';
@@ -39641,9 +39641,16 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_one_file ? buildMusicBrainzOneFileHtml(album.musicbrainz_one_file) : '',
     album?.musicbrainz_edition_missing ? buildMusicBrainzEditionMissingHtml(album.musicbrainz_edition_missing) : '',
     album?.musicbrainz_edition_parts ? buildMusicBrainzEditionPartsHtml(album.musicbrainz_edition_parts) : '',
-    reasons.includes('MBID: Rare edition')
-      ? '<p class="utility-detail-meta">This album matches a rare edition: a bootleg, a pseudo-release or an unofficial release. It is kept as it is.</p>' : '',
+    reasons.includes('MBID: Rare edition') ? buildMusicBrainzRareEditionHtml(album.musicbrainz_rare_suggestions) : '',
   ].join('');
+}
+
+// "MBID: Rare edition": what makes it rare, then the releases the matcher suggests in its place, when it stored any.
+function buildMusicBrainzRareEditionHtml(suggestions) {
+  const table = buildMusicBrainzSuggestedReleasesHtml(Array.isArray(suggestions) ? suggestions : [], {
+    id: 'problematic-musicbrainz-rare-suggestions', ariaLabel: 'Suggested MusicBrainz releases',
+  });
+  return `<p class="utility-detail-meta">This album matches a rare edition: a bootleg, a pseudo-release or an unofficial release. It is kept as it is.</p>${table ? `<div class="utility-detected-table">${table}</div>` : ''}`;
 }
 
 // "MBID: Bonus disc of another album": the local album whose edition holds this disc, as a link that opens it, and

@@ -1,6 +1,6 @@
 """An incomplete album: a folder holding a few tracks of a longer release, each in its own place
-with its length and its title's words. Two or more such files decide the release and mark the
-album incomplete; one file never decides an album. Nothing calls MusicBrainz."""
+with its length and its title's words. Such files decide the release and mark the album incomplete;
+one file only when it is not the album's title song (matcher 12). Nothing calls MusicBrainz."""
 from __future__ import annotations
 
 from music_app.services.musicbrainz_evidence import album_level, album_signals
@@ -39,8 +39,10 @@ def test_an_incomplete_album_with_its_title_decides_the_release_and_keeps_the_ma
     assert "incomplete" in result["signals"]
 
 
-def test_one_file_never_decides_an_album():
-    signals = album_signals(_album(LOCAL[:1]), _remote())
+def test_one_file_in_its_place_marks_an_incomplete_album_unless_it_is_the_title_song():
+    assert "incomplete" in album_signals(_album(LOCAL[:1]), _remote())
+    title_song = {**_album(LOCAL[:1]), "title": "Adas Answering Machine"}
+    signals = album_signals(title_song, _remote())
     assert "incomplete" not in signals and "tracks_differ" in signals
 
 

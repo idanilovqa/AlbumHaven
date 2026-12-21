@@ -206,7 +206,19 @@ def _project_missing_album_actions_for_request(
             # An album in several album folders (G-14): each folder as Combine lists it, signed like a copy; the
             # raw folders never leave.
             folder_sources = value.pop("folder_sources", None)
-            if include_duplicate_copy_review and isinstance(folder_sources, list):
+            # The albums holding the discs of one edition list every one of their folders instead, each signed
+            # under its own album, the one Combine's confirm checks.
+            edition_sources = value.pop("edition_folder_sources", None)
+            if include_duplicate_copy_review and isinstance(edition_sources, list) and edition_sources:
+                value["folder_review"] = project_duplicate_copy_review(
+                    edition_sources,
+                    include_paths=bool(action_payload.get("library.paths.read")),
+                    copy_reference=(lambda source: copy_reference(source, album_key=source.get("album_key")))
+                    if copy_reference_service is not None else None,
+                    copy_integers=("disc_number",),
+                )
+                value["folder_review_edition"] = True
+            elif include_duplicate_copy_review and isinstance(folder_sources, list):
                 value["folder_review"] = project_duplicate_copy_review(
                     folder_sources,
                     include_paths=bool(action_payload.get("library.paths.read")),

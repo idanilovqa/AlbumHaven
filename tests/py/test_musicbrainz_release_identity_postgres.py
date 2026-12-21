@@ -1775,7 +1775,7 @@ def test_a_less_than_certain_decision_stores_its_marker_and_a_certain_one_none(m
             "select indexdef from pg_indexes where indexname = 'local_album_musicbrainz_releases_uncertain_idx'"
         ).fetchone()["indexdef"]
         assert "(library_id, certainty_tier, album_key)" in definition and "certainty_tier IS NOT NULL" in definition
-    # A partial copy is flagged for Problematic Files with its own label, in the summary item and its detail.
+    # A partial copy is flagged for Problematic Files as missing tracks, in the summary item and its detail.
     assert ("rel-cedar", "automatic", "musicbrainz_incomplete") in _album_flags(setup_url)
     from music_app.services import musicbrainz_problem_labels as labels
     with isolatedPostgres._connect(setup_url) as connection:
@@ -1783,8 +1783,8 @@ def test_a_less_than_certain_decision_stores_its_marker_and_a_certain_one_none(m
             "select library_id, id from library.local_albums where album_key = 'rel-cedar'").fetchone())
         album = _album_labels(connection, library_id, album_id)
     item = labels.label_item({"problem_reasons": []}, album)
-    assert labels.PARTIAL_ALBUM_LABEL in item["problem_reasons"]
-    assert labels.PARTIAL_ALBUM_LABEL in labels.carry_labels(item, {"key": "x", "problem_reasons": []})["problem_reasons"]
+    assert labels.MISSING_TRACKS_LABEL in item["problem_reasons"]
+    assert labels.MISSING_TRACKS_LABEL in labels.carry_labels(item, {"key": "x", "problem_reasons": []})["problem_reasons"]
 
 
 def test_a_flagged_folders_album_titled_as_the_artist_names_its_artist_to_the_matcher(monkeypatch):

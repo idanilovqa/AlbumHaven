@@ -14,8 +14,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
-from psycopg.rows import tuple_row
-
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
 from music_app.services.musicbrainz_client import VIDEO_FORMATS, artist_url, release_group_url, release_url
 from music_app.services.musicbrainz_corrections import DATA_CORRECTION_LABEL
@@ -30,9 +28,8 @@ from music_app.services.musicbrainz_enrichment_postgres import (
 REMOTE_INFO_LABEL = "MBID: Remote info update needed"
 # The release matcher keeps the best-fit release, but the files both lack some of its tracks and hold others.
 NO_MATCHING_EDITION_LABEL = "MBID: No matching edition"
-# The release matcher decided an edition the files hold only part of, in order (a partial copy).
-PARTIAL_ALBUM_LABEL = "MBID: Local album holds fewer tracks than every MusicBrainz edition"
-# The exact edition's tracks no file holds, on a disc that holds files.
+# The exact edition's tracks no file holds, on a disc that holds files; and an edition the matcher found the files to
+# hold only part of, in order (its partial-copy flag).
 MISSING_TRACKS_LABEL = "MBID: Missing tracks"
 # An audio disc of the exact edition no file holds; a video disc no file holds (a bonus DVD) is no problem.
 MISSING_CD_LABEL = "MBID: Missing CD"
@@ -44,15 +41,15 @@ TRACKS_NEED_COMBINING_LABEL = "MBID: Tracks need combining"
 # The album's edition is rare: its decided release a bootleg or a pseudo-release, or its Discogs release unofficial.
 RARE_EDITION_LABEL = "MBID: Rare edition"
 # The album's one file holds the whole decided release by length (the matcher's signal): split it into its tracks.
-ONE_FILE_LABEL = "Album in one file: split suggested"
+ONE_FILE_LABEL = "File split suggested"
 # The album's Discogs lookup found an edition MusicBrainz lacks: Discogs lists it, or only the files hold it (0452).
 EDITION_MISSING_LABEL = "MBID: Edition missing on MusicBrainz"
 # The album holds a disc (or part) of an edition another album holds the rest of, and no album holds it whole (the
 # matcher's 'release_part_elsewhere' signal on both decisions). Nothing combines them; Combine may.
-EDITION_PART_LABEL = "MBID: Other disc in another album"
+EDITION_PART_LABEL = "MBID: Edition split across albums"
 EDITION_PART_SIGNAL = "release_part_elsewhere"
 LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
-                    NO_MATCHING_EDITION_LABEL, PARTIAL_ALBUM_LABEL, MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
+                    NO_MATCHING_EDITION_LABEL, MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
                     TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL,
                     ONE_FILE_LABEL, EDITION_MISSING_LABEL, EDITION_PART_LABEL,
                     BONUS_DISC_LABEL})
@@ -62,7 +59,7 @@ _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz
                  "musicbrainz_artist_undecided", "musicbrainz_unlinked", "musicbrainz_edition_gaps",
                  "musicbrainz_edition_mapping", "musicbrainz_copied_lengths", "musicbrainz_tracks_to_combine",
                  "musicbrainz_one_file", "musicbrainz_edition_missing", "musicbrainz_edition_parts",
-                 "musicbrainz_bonus_disc_of")
+                 "musicbrainz_bonus_disc_of", "musicbrainz_rare_suggestions")
 _CORRECTION_FIELDS = ("correction_count", "auto_count", "review_count", "review_whole")
 
 # A flagged album's release tracks without a length (its compared disc, or every disc), each with the local track
@@ -316,15 +313,17 @@ _ARTIST_UNDECIDED_EVIDENCE_SQL = f"""
       having count(*) > 0
 """
 
-# An album the user unlinked from MusicBrainz (0271), by key: the release groups the look up suggests for it, the
-# ones MusicBrainz Info lists (0427), best first (an empty array when it has none yet), or no row once a match is
-# picked. 0430 marks it.
-_UNLINKED_SUGGESTIONS_SQL = """
-      select coalesce(jsonb_agg(jsonb_build_object(
+# One release group the matcher suggests for an album (0427), as MusicBrainz Info lists it.
+_SUGGESTION_SQL = """jsonb_build_object(
                'release_group_mbid', suggestions.release_group_mbid, 'title', groups.title,
                'year', substring(groups.first_release_date from 1 for 4)::integer,
                'title_agrees', suggestions.title_agrees, 'tracks_agree', suggestions.tracks_agree,
-               'track_count', suggestions.track_count)
+               'track_count', suggestions.track_count)"""
+# An album the user unlinked from MusicBrainz (0271), by key: the release groups the look up suggests for it, the
+# ones MusicBrainz Info lists (0427), best first (an empty array when it has none yet), or no row once a match is
+# picked. 0430 marks it.
+_UNLINKED_SUGGESTIONS_SQL = f"""
+      select coalesce(jsonb_agg({_SUGGESTION_SQL}
                order by suggestions.rank) filter (where suggestions.rank is not null), '[]'::jsonb) as suggestions
       from library.local_album_release_unlinks unlinks
       left join library.local_album_musicbrainz_release_suggestions suggestions
@@ -364,17 +363,24 @@ _BONUS_DISC_OF_SQL = """
 """
 
 # An album's labels, each read by key (0191's flag index, 0288's, 0196's and 0259's primary keys).
-# The album's decided release or its Discogs release (a found lookup, a kept fallback) is a rare edition. Primary-key
-# and per-album lookups only (0450 marks the album when any of them changes).
-_RARE_EDITION_SQL = """
-      select true as rare where exists (
+# The album's decided release or its Discogs release (a found lookup, a kept fallback) is a rare edition, with the
+# releases the matcher suggests for the album in rank order (0427's primary key). Primary-key and per-album lookups
+# only (0450 marks the album when any of them changes, 0430 when its suggestions do).
+_RARE_EDITION_SQL = f"""
+      select true as rare,
+             (select coalesce(jsonb_agg({_SUGGESTION_SQL} order by suggestions.rank), '[]'::jsonb)
+              from library.local_album_musicbrainz_release_suggestions suggestions
+              join integration.musicbrainz_release_groups groups on groups.mbid = suggestions.release_group_mbid
+              where suggestions.library_id = albums.library_id and suggestions.album_key = albums.album_key
+             ) as suggestions
+      where exists (
         select 1 from library.local_album_musicbrainz_releases decisions
         join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
         where decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
           and decisions.state = 'release' and lower(releases.status) in ('bootleg', 'pseudo-release')
       ) or exists (
         select 1 from integration.discogs_releases releases
-        where releases.formats @> '[{"descriptions": ["Unofficial Release"]}]'
+        where releases.formats @> '[{{"descriptions": ["Unofficial Release"]}}]'
           and releases.id in (
             select lookups.discogs_release_id from library.local_album_discogs_lookups lookups
             where lookups.library_id = albums.library_id and lookups.album_key = albums.album_key
@@ -443,7 +449,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
              select found.label from (
                select case flags.reason when 'missing_from_musicbrainz' then %(no_info)s::text
                         when 'musicbrainz_no_matching_edition' then %(edition)s::text
-                        when 'musicbrainz_incomplete' then %(partial)s::text
+                        when 'musicbrainz_incomplete' then %(missing_tracks)s::text
                         else %(remote)s::text end as label,
                       case flags.reason when 'missing_from_musicbrainz' then 0
                         when 'musicbrainz_no_matching_edition' then 1
@@ -493,7 +499,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
            edition_missing.source as edition_missing_source,
            edition_missing.discogs_release_id as edition_missing_discogs_release_id,
            edition_parts.disc_number as edition_part_disc, edition_parts.total_discs as edition_part_total_discs,
-           edition_parts.others as edition_part_others,
+           edition_parts.others as edition_part_others, rare.suggestions as rare_suggestions,
            exists (select 1 from library.local_album_musicbrainz_correction_groups groups
                    where groups.library_id = albums.library_id and groups.album_key = albums.album_key
                      and groups.section = '{NEEDED_SECTION}') as needs_correction,
@@ -555,7 +561,7 @@ PAGE_OWNER_FILTER = f"""
 
 # The parameters ``album_labels_column`` reads with.
 LABEL_PARAMETERS = {"no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL,
-                    "remote": REMOTE_INFO_LABEL, "edition": NO_MATCHING_EDITION_LABEL, "partial": PARTIAL_ALBUM_LABEL,
+                    "remote": REMOTE_INFO_LABEL, "edition": NO_MATCHING_EDITION_LABEL,
                     "undecided": MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, "correction": DATA_CORRECTION_LABEL,
                     "missing_tracks": MISSING_TRACKS_LABEL, "missing_cd": MISSING_CD_LABEL,
                     "combine": TRACKS_NEED_COMBINING_LABEL, "rare": RARE_EDITION_LABEL, "one_file": ONE_FILE_LABEL,
@@ -647,11 +653,15 @@ def artist_undecided(album_key: str, album: Mapping[str, object]) -> dict[str, o
     }
 
 
+def suggested_releases(suggestions: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
+    """The matcher's suggested releases, each with its MusicBrainz page."""
+    return [{**suggestion, "musicbrainz_url": release_group_url(suggestion.get("release_group_mbid"))}
+            for suggestion in suggestions]
+
+
 def unlinked(album_key: str, album: Mapping[str, object]) -> dict[str, object]:
-    """An unlinked album's suggested releases, each with its MusicBrainz page."""
-    return {"album_key": album_key,
-            "suggestions": [{**suggestion, "musicbrainz_url": release_group_url(suggestion.get("release_group_mbid"))}
-                            for suggestion in album["unlinked_suggestions"]]}
+    """An unlinked album's suggested releases."""
+    return {"album_key": album_key, "suggestions": suggested_releases(album["unlinked_suggestions"])}
 
 
 def edition_gaps(album: Mapping[str, object]) -> dict[str, object] | None:
@@ -670,7 +680,8 @@ def edition_gaps(album: Mapping[str, object]) -> dict[str, object] | None:
 def edition_details(album: Mapping[str, object]) -> dict[str, object]:
     """What the decided edition says about the album's tracklist: its gaps, the tracks a best fit sums local tracks
     into, its tracks repeating one title and one length, and its tracks several files hold as parts; each with the
-    release's MusicBrainz page; and the album whose edition holds it as a bonus disc."""
+    release's MusicBrainz page; the album whose edition holds it as a bonus disc; and the releases suggested in place
+    of a rare edition."""
     details: dict[str, object] = {}
     if gaps := edition_gaps(album):
         details["musicbrainz_edition_gaps"] = gaps
@@ -694,41 +705,62 @@ def edition_details(album: Mapping[str, object]) -> dict[str, object]:
         details["musicbrainz_edition_parts"] = {"disc_number": album.get("edition_part_disc"),
                                                  "total_discs": album.get("edition_part_total_discs"),
                                                  "others": list(others)}
+    if suggestions := album.get("rare_suggestions"):
+        details["musicbrainz_rare_suggestions"] = suggested_releases(suggestions)
     return details
 
 
 # Every album holding a part of the edition ``album_key`` holds a part of, the album itself included; the edition's
 # title and its audio discs (a video disc is none). Combine's input: read by key, the same rule as the label.
+# The album asked about: by its library and key (Combine), or by its id (an opened detail, which knows no library).
 _EDITION_MEMBERS_SQL = f"""
+    with asked as (
+      select owned.library_id, owned.album_key from library.local_albums owned
+      where (owned.library_id, owned.album_key) = (%(library_id)s, %(album_key)s) or owned.id = %(album_id)s
+    )
     select releases.mbid::text as release_mbid, releases.title,
            (select count(*) from jsonb_array_elements(releases.media) media(medium)
             where not {_VIDEO_MEDIUM_SQL})::integer as total_discs,
-           members.album_key, coalesce(members.disc_position, 1) as disc_number
-    from library.local_album_musicbrainz_releases own
+           members.album_key, coalesce(members.disc_position, 1) as disc_number, own.library_id
+    from asked
+    join library.local_album_musicbrainz_releases own
+      on own.library_id = asked.library_id and own.album_key = asked.album_key
     join integration.musicbrainz_releases releases on releases.mbid = own.release_mbid
     join library.local_album_musicbrainz_releases members
       on members.library_id = own.library_id and members.release_mbid = own.release_mbid
      and members.state = 'release' and %(signal)s = any(members.signals)
     join library.local_albums albums
       on albums.library_id = members.library_id and albums.album_key = members.album_key
-    where own.library_id = %(library_id)s and own.album_key = %(album_key)s
-      and own.state = 'release' and %(signal)s = any(own.signals)
+    where own.state = 'release' and %(signal)s = any(own.signals)
     order by coalesce(members.disc_position, 1), members.album_key
 """
+_EDITION_MEMBER_FIELDS = ("release_mbid", "title", "total_discs", "album_key", "disc_number", "library_id")
+
+
+def _edition(connection, *, library_id: object = None, album_key: object = None,
+             album_id: object = None) -> dict[str, object] | None:
+    rows = [row if isinstance(row, Mapping) else dict(zip(_EDITION_MEMBER_FIELDS, row))
+            for row in connection.execute(_EDITION_MEMBERS_SQL, {
+                "library_id": library_id, "album_key": album_key, "album_id": album_id,
+                "signal": EDITION_PART_SIGNAL}).fetchall()]
+    if len(rows) < 2:
+        return None
+    first = rows[0]
+    return {"edition_ref": {"release_mbid": first["release_mbid"]}, "title": first["title"],
+            "total_discs": first["total_discs"], "library_id": first["library_id"],
+            "discs": [{"album_key": row["album_key"], "disc_number": row["disc_number"]} for row in rows]}
 
 
 def edition_parts(connection, library_id: object, album_key: str) -> dict[str, object] | None:
-    """The edition ``album_key`` holds part of, as Combine reads it: ``{edition_ref, title, total_discs, discs:
-    [{album_key, disc_number}]}``, every member album in disc order; None when the album holds no part of an edition
-    another album holds the rest of."""
-    with connection.cursor(row_factory=tuple_row) as cursor:
-        rows = cursor.execute(_EDITION_MEMBERS_SQL, {"library_id": library_id, "album_key": album_key,
-                                                     "signal": EDITION_PART_SIGNAL}).fetchall()
-    if len(rows) < 2:
-        return None
-    release_mbid, title, total_discs = rows[0][0], rows[0][1], rows[0][2]
-    return {"edition_ref": {"release_mbid": release_mbid}, "title": title, "total_discs": total_discs,
-            "discs": [{"album_key": row[3], "disc_number": row[4]} for row in rows]}
+    """The edition ``album_key`` holds part of, as Combine reads it: ``{edition_ref, title, total_discs, library_id,
+    discs: [{album_key, disc_number}]}``, every member album in disc order; None when the album holds no part of an
+    edition another album holds the rest of. One keyed statement."""
+    return _edition(connection, library_id=library_id, album_key=album_key)
+
+
+def edition_parts_of_album(connection, album_id: object) -> dict[str, object] | None:
+    """``edition_parts`` for the album with this id, its library read from the album: an opened detail's lookup."""
+    return _edition(connection, album_id=album_id)
 
 
 def labelled_items(items: list[tuple[int | None, dict[str, object]]], albums: Mapping[int, Mapping[str, object]],

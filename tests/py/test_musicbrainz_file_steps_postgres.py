@@ -149,3 +149,59 @@ def test_files_moved_into_disc_folders_keep_their_tracks_with_the_new_relative_p
         assert _paths(connection, [first, second]) == [
             (first, f"{FOLDER}\\CD1 - Side\\01.flac", "Swap\\CD1 - Side\\01.flac", f"{FOLDER}\\CD1 - Side\\01.flac"),
             (second, f"{FOLDER}\\CD2 - Side\\02.flac", "Swap\\CD2 - Side\\02.flac", f"{FOLDER}\\CD2 - Side\\02.flac")]
+
+
+def test_a_found_track_moves_into_the_named_album_folder_and_its_old_path_names_its_track(monkeypatch, tmp_path):
+    setup_url, *_rest = _seed(monkeypatch)
+    shared, scores = tmp_path / "Shared Album", tmp_path / "Scores"
+    shared.mkdir()
+    scores.mkdir()
+    source = shared / "05 - Lantern.flac"
+    source.write_bytes(b"lantern audio")
+    with isolatedPostgres._connect(setup_url) as connection:
+        track = connection.execute(
+            "select tracks.id, tracks.library_id from library.local_tracks tracks join library.local_albums albums"
+            " on albums.id = tracks.album_id where albums.album_key = 'rel-cedar' order by tracks.track_number"
+            " limit 1").fetchone()
+        root_id = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active, metadata)"
+            " values (%s, %s, 'main_library', true, '{\"root_id\": \"main\"}'::jsonb) returning id",
+            (track["library_id"], str(tmp_path))).fetchone()["id"]
+        connection.execute("update library.local_tracks set track_key = %s where id = %s", (str(source), track["id"]))
+        connection.execute(
+            "insert into library.local_track_files (track_id, library_root_id, private_path, relative_path, metadata)"
+            " values (%s, %s, %s, %s, '{}'::jsonb)",
+            (track["id"], root_id, str(source), "Shared Album\\05 - Lantern.flac"))
+    counted = []
+    service = _steps_service(setup_url, tmp_path, [], None)
+    service._count = lambda old, new: counted.append((old, new))
+    move = {"track_id": int(track["id"]), "source": str(source), "parent_path": str(scores),
+            "folder_name": "2019 - Various Artists - Northern Tales", "file_name": "07 - Lantern Song.flac"}
+
+    assert service.relocate(library_id=int(track["library_id"]), album_key="rel-cedar", move=move) is None
+
+    target = scores / "2019 - Various Artists - Northern Tales" / "07 - Lantern Song.flac"
+    assert target.read_bytes() == b"lantern audio" and not source.exists()
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert _paths(connection, [int(track["id"])]) == [(int(track["id"]), str(target),
+            "Scores\\2019 - Various Artists - Northern Tales\\07 - Lantern Song.flac", str(target))]
+        moved = connection.execute(
+            "select track_id from library.local_track_file_moves where old_path_key = library.local_path_key(%s)",
+            (str(source),)).fetchall()
+        steps = connection.execute(
+            "select state from library.musicbrainz_file_steps where kind = 'relocate'").fetchall()
+    assert [row["track_id"] for row in moved] == [int(track["id"])]
+    assert [row["state"] for row in steps] == ["done"]
+    assert counted == [(str(source), str(target))], "both folders' file counts follow the move"
+
+
+def test_a_found_track_whose_folder_is_gone_stays_with_the_reason(monkeypatch, tmp_path):
+    setup_url, *_rest = _seed(monkeypatch)
+    source = tmp_path / "05 - Lantern.flac"
+    source.write_bytes(b"lantern audio")
+    service = _steps_service(setup_url, tmp_path, [], None)
+    move = {"track_id": 1, "source": str(source), "parent_path": str(tmp_path / "Gone"),
+            "folder_name": "Northern Tales", "file_name": "07 - Lantern Song.flac"}
+
+    assert service.relocate(library_id=1, album_key="rel-cedar", move=move) == "That folder doesn't exist"
+    assert source.exists()

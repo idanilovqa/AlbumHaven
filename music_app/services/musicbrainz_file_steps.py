@@ -9,14 +9,20 @@ finishes the renames.
 
 Only the given files are touched: no folder is listed. A new name's folder that does not exist yet is made, and
 made folders are removed again when the step is put back.
+
+A found track's relocation (``relocate_file``) moves one file into another folder, maybe on another drive: there it
+is copied under a hidden temporary name, the copy's size and contents are checked against the original, the copy
+takes its new name, and only then is the original removed.
 """
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import ntpath
 import os
 import posixpath
+import shutil
 from collections.abc import Iterable, Mapping
 from datetime import date
 from uuid import uuid4
@@ -114,6 +120,65 @@ def execute_renames(moves: list[Mapping[str, object]]) -> None:
             with contextlib.suppress(OSError):
                 os.rmdir(folder)
         raise
+
+
+def plan_relocation(source: str, target: str) -> dict[str, object]:
+    """One found track's move into another folder, as recorded: its temporary name sits in the new folder."""
+    identity = _identity(source)
+    folder = _paths(target).dirname(target)
+    return {"source": source, "target": target,
+            "temp": _paths(target).join(folder, f"{_TEMP_PREFIX}{uuid4().hex}{os.path.splitext(source)[1]}"),
+            "volume_id": identity[0] if identity else None, "object_id": identity[1] if identity else None}
+
+
+def _same_device(source: str, folder: str) -> bool:
+    return os.stat(source).st_dev == os.stat(folder).st_dev
+
+
+def _digest(path: str) -> tuple[int, str]:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return os.path.getsize(path), digest.hexdigest()
+
+
+def relocate_file(move: Mapping[str, object], *, same_device=_same_device) -> None:
+    """The file from its old path to its new one, never over another file. On its own drive it is renamed; on
+    another it is copied to the temporary name, checked (size and contents), renamed, and the original removed.
+    On any failure the original stays, and the copy and the folders made are removed."""
+    source, target, temp = str(move["source"]), str(move["target"]), str(move["temp"])
+    name = _name(source)
+    if os.path.lexists(target):
+        raise FileStepFailed(f"Moving {name} would replace another file.")
+    made: list[str] = []
+    try:
+        try:
+            made = _make_folders([move])
+        except OSError as error:
+            raise FileStepFailed(f"A folder for {name} could not be made: {error.strerror or error}.") from error
+        try:
+            if same_device(source, _paths(target).dirname(target)):
+                _rename(source, target)
+                return
+            shutil.copyfile(source, temp)
+            shutil.copystat(source, temp)
+            if _digest(temp) != _digest(source):
+                raise FileStepFailed(f"The copy of {name} did not match it, so it was not moved.")
+            _rename(temp, target)
+        except FileExistsError as error:
+            raise FileStepFailed(f"Moving {name} would replace another file.") from error
+        except OSError as error:
+            raise FileStepFailed(f"{name} could not be moved: {error.strerror or error}.") from error
+    except FileStepFailed:
+        with contextlib.suppress(OSError):
+            os.remove(temp)
+        for folder in reversed(made):
+            with contextlib.suppress(OSError):
+                os.rmdir(folder)
+        raise
+    # Copied and checked: the original goes. Should that fail, the step stays planned for recovery to finish.
+    os.remove(source)
 
 
 def roll_forward(moves: list[Mapping[str, object]]) -> None:
@@ -291,6 +356,34 @@ def repoint_renamed(connection, moves: list[Mapping[str, object]]) -> int:
         {"old_path": move["temp"], "new_path": move["target"], "relative_path": renamed(move)} for move in moves]))
 
 
+# A moved file's old path names its track for this long: a page loaded before the move plays it from its new file.
+MOVED_PATH_DAYS = 30
+_MOVED_PATH_SQL = """
+    insert into library.local_track_file_moves (library_id, old_path_key, track_id, moved_at, expires_at)
+    values (%(library_id)s, library.local_path_key(%(old_path)s), %(track_id)s, now(), now() + make_interval(days => %(days)s))
+    on conflict (library_id, old_path_key) do update
+    set track_id = excluded.track_id, moved_at = excluded.moved_at, expires_at = excluded.expires_at
+"""
+# Each move prunes a bounded batch of expired moved paths (the expires_at index answers it).
+_PRUNE_MOVED_PATHS_SQL = """
+    delete from library.local_track_file_moves where ctid = any(array(
+      select ctid from library.local_track_file_moves where expires_at <= now() limit 100))
+"""
+
+
+def finish_relocation(connection, step_id: int, move: Mapping[str, object], *, library_id: int) -> None:
+    """A relocated file's track and file rows take its new path, root and relative path; its old path keeps naming
+    the track for a while; the step is done. The caller holds the publication lock."""
+    from music_app.services.moved_track_files import repoint_track_files
+
+    repoint_track_files(connection, [{"old_path": move["source"], "new_path": move["target"],
+                                      "relative_path": move["relative_path"], "root_id": move["root_id"]}])
+    connection.execute(_MOVED_PATH_SQL, {"library_id": int(library_id), "old_path": str(move["source"]),
+                                         "track_id": int(move["track_id"]), "days": MOVED_PATH_DAYS})
+    connection.execute(_PRUNE_MOVED_PATHS_SQL)
+    finish_step(connection, step_id, "done")
+
+
 # A planned rename step's tag save: completed, its renames are finished; never received or undone, it is cancelled;
 # still in progress (or in recovery), it waits.
 _SAVE_DONE = frozenset({"completed"})
@@ -304,7 +397,7 @@ class FileStepsPostgres:
     files suppressed, and finished in the transaction that repoints their tracks."""
 
     def __init__(self, config: Mapping[str, object], *, connect=None, roots=None, retire=None, today=None,
-                 remove=remove_broken_file) -> None:
+                 remove=remove_broken_file, count=None) -> None:
         from music_app.services.postgres_connections import leased_connection
 
         self._config = config
@@ -314,6 +407,7 @@ class FileStepsPostgres:
         self._retire = retire
         self._today = today or date.today
         self._remove = remove
+        self._count = count
 
     def _root_of(self, path: str) -> tuple[str, str] | None:
         """The configured root (id, path) innermost around ``path``."""
@@ -369,6 +463,87 @@ class FileStepsPostgres:
         finally:
             reservation.release()
         return None
+
+    def relocate(self, *, library_id: int, album_key: str, move: Mapping[str, object],
+                 files=relocate_file) -> str | None:
+        """Move a found track's file into the album folder the user named ({track_id, source, parent_path,
+        folder_name, file_name}) and repoint its track; the readable reason it stayed, or None. The parent is checked
+        again here. A failure past the move leaves the step planned: recovery finishes it."""
+        from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+        from music_app.services.library_watch_suppression import suppress_library_watch_events
+        from music_app.services.musicbrainz_release_folders import FolderRefused, resolve_parent_folder
+        from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
+        from music_app.services.save_tasks import (
+            acquire_structural_tag_edit_reservation, structural_tag_edit_resource_keys)
+
+        source = str(move["source"])
+        try:
+            parent = resolve_parent_folder(str(move["parent_path"]), self._configured_roots())
+        except FolderRefused as refused:
+            return str(refused)
+        paths = _paths(parent["path"])
+        target = paths.join(parent["path"], str(move["folder_name"]), str(move["file_name"]))
+        planned = {**plan_relocation(source, target), "track_id": int(move["track_id"]), "root_id": parent["root_id"],
+                   "relative_path": paths.relpath(target, parent["root_path"])}
+        step = self.record(library_id=library_id, album_key=album_key, kind="relocate", moves=[planned],
+                           request_id=None)
+        touched = {source, target, str(planned["temp"])}
+        reservation = acquire_structural_tag_edit_reservation(structural_tag_edit_resource_keys(album_key, touched))
+        if reservation is None:
+            reason = f"{_name(source)} is being saved, so it was not moved."
+            self.finish(step, "failed", reason)
+            return reason
+        try:
+            with suppress_library_watch_events(touched):
+                try:
+                    files(planned)
+                except FileStepFailed as error:
+                    self.finish(step, "failed", str(error))
+                    return str(error)
+                with self._connect(self._database_url) as connection:
+                    connection.execute(inventory_publication_advisory_lock_sql())
+                    finish_relocation(connection, step, planned, library_id=library_id)
+        finally:
+            reservation.release()
+        self._count_moved(source, target)
+        queue_journaled_relation_drain(self._config)
+        return None
+
+    def _recover_relocation(self, step: Mapping[str, object]) -> str | None:
+        """A relocation a crash interrupted: finished once the file (found by its identity, or a checked copy) is at
+        its new name; otherwise the original stays and any copy is removed."""
+        from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
+
+        [move] = step["moves"]
+        source, target, temp = str(move["source"]), str(move["target"]), str(move["temp"])
+        moved = os.path.lexists(target) and (
+            not os.path.lexists(source) or _digest(target) == _digest(source))
+        if not moved:
+            with contextlib.suppress(OSError):
+                os.remove(temp)
+            self.finish(int(step["id"]), "cancelled")
+            return None
+        if os.path.lexists(source):
+            os.remove(source)  # The checked copy took its new name before the crash.
+        with self._connect(self._database_url) as connection:
+            connection.execute(inventory_publication_advisory_lock_sql())
+            finish_relocation(connection, int(step["id"]), move, library_id=int(step["library_id"]))
+        self._count_moved(source, target)
+        return None
+
+    def _configured_roots(self) -> list[Mapping[str, object]]:
+        from music_app.services.library_roots import get_library_roots
+
+        return list(self._roots if self._roots is not None else get_library_roots(dict(self._config)))
+
+    def _count_moved(self, source: str, target: str) -> None:
+        """The two folders' stored file counts follow the move, as a watcher event would."""
+        if self._count is not None:
+            self._count(source, target)
+            return
+        from music_app.services.folder_file_counts import FolderFileCountStore, FolderReading
+
+        FolderFileCountStore(self._config).record_request(None, FolderReading(changes={source: -1, target: 1}))
 
     def record(self, *, library_id: int, album_key: str, kind: str, moves, request_id: str | None) -> int:
         with self._connect(self._database_url) as connection:
@@ -426,6 +601,8 @@ class FileStepsPostgres:
             elif step["kind"] in _RENAMES and status in _SAVE_GONE:
                 self.finish(int(step["id"]), "cancelled")
                 resolved.append((int(step["id"]), None))
+            elif step["kind"] == "relocate":
+                resolved.append((int(step["id"]), self._recover_relocation(step)))
             elif step["kind"] == "trash":
                 # Moved out but not yet retired: retired now. Still in place: never moved.
                 [move] = step["moves"]

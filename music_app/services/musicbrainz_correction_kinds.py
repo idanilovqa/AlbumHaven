@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Mapping
 
 from music_app.services.artist_credit_parts import collapsed_credit
@@ -35,6 +36,9 @@ KINDS = (
 ARTIST_RENAME_KIND = "artist_rename"
 # A broken file's row proposes deleting its track; the stored value names that change.
 BROKEN_FILE_VALUE = "delete"
+# A track whose file sits in another album's folder: its folder row's current value, and its kind.
+FOREIGN_FOLDER_VALUE = "shared"
+RELEASE_FOLDER_KIND = "release_folder"
 # Another local album that is a later disc of this album's edition: one item adds it (album_bonus_discs),
 # always waiting for approval. Its row names the pair: the bonus album's key, and its release and disc position.
 BONUS_DISC_KIND = "bonus_disc_of_album"
@@ -621,6 +625,17 @@ def _same_name(name: object, other: object) -> bool:
     return comparable(name).casefold() == comparable(other).casefold()
 
 
+def mark_foreign_folders(tracks: list[dict[str, object]]) -> None:
+    """Mark each track whose file sits in another album's folder: one whose other files (the folder's stored
+    audio count less this album's own files there) outnumber the album's own. A folder with no stored count is
+    never guessed."""
+    own = Counter(track.get("folder_key") for track in tracks if track.get("folder_key"))
+    for track in tracks:
+        folder, count = track.get("folder_key"), track.get("folder_audio_files")
+        if folder and count is not None:
+            track["foreign_folder"] = int(count) - own[folder] > own[folder]
+
+
 def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     """Every difference between an album's tags and its certain release, classified.
 
@@ -805,6 +820,16 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             rows.append({"field": "file", "disc_number": change[1], "track_number": change[2],
                          "current_value": change[3], "proposed_value": BROKEN_FILE_VALUE, "kind": "broken_file",
                          "source": source, "extra": False, "mode": "review"})
+    # A paired track whose file sits in another album's folder (or a library root) is proposed its release's own
+    # folder, as the release's track: always waiting, and moved only once the user names where.
+    if quality != "ambiguous":
+        for disc, number, local, remote in pairs:
+            change = ("folder", disc, number, FOREIGN_FOLDER_VALUE, group_keys[id(remote)])
+            if local.get("foreign_folder") and change not in exceptions:
+                rows.append({"field": "folder", "disc_number": disc, "track_number": number,
+                             "current_value": change[3], "proposed_value": change[4], "kind": RELEASE_FOLDER_KIND,
+                             "source": source, "extra": False, "mode": "review",
+                             **({"local_track_id": local["track_id"]} if local.get("track_id") else {})})
     rename = album.get("artist_rename")
     if rename and _same_name(album.get("artist_name"), rename["from"]):
         # In place of the album's own artist rows.

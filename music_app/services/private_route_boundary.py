@@ -119,6 +119,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/api/musicbrainz/corrections/edits/{kind}"): "library.problems.read",
     ("POST", "/api/musicbrainz/corrections/rows/{action}"): "library.metadata_matches.review",
     ("PUT", "/api/musicbrainz/corrections/settings"): "library.metadata_matches.review",
+    ("PUT", "/api/musicbrainz/corrections/move-target"): "library.files.move",
     ("POST", "/api/musicbrainz/corrections/write"): "library.files.edit_tags",
     ("GET", "/api/musicbrainz/corrections/write"): "library.problems.read",
     ("POST", "/api/musicbrainz/corrections/write/{run_id}/dismiss"): "library.files.edit_tags",

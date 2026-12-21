@@ -7,6 +7,7 @@ Nothing here touches a file: this only turns stored rows into the tag updates of
 from __future__ import annotations
 
 import ntpath
+import os
 import posixpath
 import re
 from collections.abc import Callable, Iterable, Mapping
@@ -43,10 +44,11 @@ def album_updates(album: Mapping[str, object],
     the comparison counts copies at one place as one track), or to the one track it names where two different
     tracks share the place."""
     wanted = None if picked is None else {row_identity(row) for row in picked}
-    # A broken file's row writes no tag: the file step removes its file. A bonus disc's item is its own write.
+    # A broken file's row writes no tag: the file step removes its file. A bonus disc's item is its own write, and
+    # a found track's folder row its own move.
     rows = [row for row in album.get("rows") or ()
             if (wanted is None or row_identity(row) in wanted) and row.get("kind") != "broken_file"
-            and row["field"] != BONUS_DISC_FIELD]
+            and row["field"] not in (BONUS_DISC_FIELD, "folder")]
     tracks = list(album.get("tracks") or ())
     updates: dict[str, dict[str, object]] = {}
     for row in rows:
@@ -92,6 +94,29 @@ def broken_files(album: Mapping[str, object],
               if row.get("kind") == "broken_file" and (wanted is None or row_identity(row) in wanted)}
     return [track for track in album.get("tracks") or ()
             if track.get("path") and (int(track["disc_number"] or 0), int(track["track_number"] or 0)) in places]
+
+
+def folder_moves(album: Mapping[str, object],
+                 picked: Iterable[Mapping[str, object]] | None = None) -> list[dict[str, object]]:
+    """The found tracks the album's approved folder rows (the picked ones, when given) move, each with the folder
+    the user named: its file into ``<parent>/<folder name>``, named as the release's track ("07 - Title.flac"). A
+    row with no folder named moves nothing."""
+    from music_app.services.musicbrainz_release_folders import moved_file_name
+
+    wanted = None if picked is None else {row_identity(row) for row in picked}
+    files = {int(track["track_id"]): track for track in album.get("tracks") or () if track.get("path")}
+    moves = []
+    for row in album.get("rows") or ():
+        track = files.get(int(row.get("local_track_id") or 0))
+        if row["field"] != "folder" or not row.get("move_parent") or track is None \
+                or (wanted is not None and row_identity(row) not in wanted):
+            continue
+        source = str(track["path"])
+        position = int(str(row["proposed_value"]).rsplit(":", 1)[-1])
+        moves.append({"track_id": int(track["track_id"]), "source": source, "parent_path": str(row["move_parent"]),
+                      "folder_name": str(row["move_folder"]),
+                      "file_name": moved_file_name(position, str(track.get("title") or ""), os.path.splitext(source)[1])})
+    return moves
 
 
 def file_renames(album: Mapping[str, object], picked: Iterable[Mapping[str, object]] | None = None, *,

@@ -16,7 +16,7 @@ import pytest
 from music_app.routes import musicbrainz_corrections_writer_asgi as writer_module
 from music_app.routes.musicbrainz_corrections_writer_asgi import WRITES_OFF, MusicBrainzCorrectionsWriter
 from music_app.services import musicbrainz_corrections_write
-from music_app.services.musicbrainz_corrections_write import AlbumNotWritable, album_updates, broken_files
+from music_app.services.musicbrainz_corrections_write import AlbumNotWritable, album_updates, broken_files, folder_moves
 from tests.py.test_musicbrainz_corrections_asgi import Corrections, app
 from tests.py.test_musicbrainz_enrichment_asgi import actor_with
 from tests.py.test_musicbrainz_lookup_asgi import request
@@ -450,6 +450,10 @@ class Steps:
         self.events.append(("recover",))
         return []
 
+    def relocate(self, *, library_id, album_key, move):
+        self.events.append(("relocate", dict(move)))
+        return getattr(self, "refusals", {}).get(move["source"])
+
     def remove_broken(self, *, library_id, album_key, track):
         self.events.append(("remove", track["path"]))
         return self.refusals.get(track["path"]) if hasattr(self, "refusals") else None
@@ -755,3 +759,46 @@ def test_an_artist_rename_matches_the_old_name_in_any_case_as_the_shown_value_do
     renamed = [{**_row("album_artist", "Avenue Band", current="STRASSE BAND"), "kind": "artist_rename"}]
     updates, _count = album_updates({"library_id": 1, "album_id": 5, "rows": renamed, "tracks": tracks})
     assert "artist" not in updates["/fixture/a/02 Street.mp3"]
+
+
+def _found_album(*, parent="X:\\Library\\Scores", with_tag_change=False):
+    tracks = [{**_track("/fixture/shared/05 - Lantern.flac", 1, 1), "title": "Lantern Song"}]
+    rows = [{**_row("folder", "1:7", 1, 1, "shared"), "kind": "release_folder", "local_track_id": 1,
+             "move_parent": parent, "move_folder": "2019 - Various Artists - Northern Tales"}]
+    if with_tag_change:
+        rows.append({**_row("title", "Lantern Song", 1, 1, "Lantern"), "kind": "track_title"})
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def test_a_found_tracks_move_is_its_file_into_the_named_folder_as_the_releases_track():
+    album = _found_album()
+    assert folder_moves(album) == [{"track_id": 1, "source": "/fixture/shared/05 - Lantern.flac",
+                                    "parent_path": "X:\\Library\\Scores",
+                                    "folder_name": "2019 - Various Artists - Northern Tales",
+                                    "file_name": "07 - Lantern Song.flac"}]
+    assert folder_moves(_found_album(parent=None)) == [], "no folder named: nothing moves"
+    assert folder_moves(album, [{**album["rows"][0], "proposed_value": "other"}]) == [], "not picked"
+
+
+@pytest.mark.parametrize("with_tag_change", [True, False])
+def test_an_approved_found_track_moves_after_its_albums_tags_are_written(monkeypatch, saves, with_tag_change):
+    steps = _with_steps(monkeypatch, Steps())
+    repository = Repository({"lumor": _found_album(with_tag_change=with_tag_change)})
+    writer = _writer(monkeypatch, repository)
+    _run(writer, actor_account_id=7, total_rows=2 if with_tag_change else 1)
+
+    assert len(saves) == (1 if with_tag_change else 0)
+    assert [event[1]["file_name"] for event in steps.events if event[0] == "relocate"] == ["07 - Lantern Song.flac"]
+    assert repository.refreshed == [[5]], "its folder row leaves the queue once its folder is its own"
+    assert writer.progress()["failed"] == 0
+
+
+def test_a_found_track_that_stays_leaves_its_album_failed_with_why(monkeypatch, saves, caplog):
+    steps = _with_steps(monkeypatch, Steps())
+    steps.refusals = {"/fixture/shared/05 - Lantern.flac": "That folder doesn't exist"}
+    writer = _writer(monkeypatch, Repository({"lumor": _found_album()}))
+    with caplog.at_level(logging.WARNING):
+        _run(writer, actor_account_id=7, total_rows=1)
+
+    assert writer.progress()["failed"] == 1
+    assert "That folder doesn't exist" in caplog.text

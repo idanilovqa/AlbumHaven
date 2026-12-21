@@ -26,7 +26,8 @@ from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.musicbrainz_correction_kinds import (
-    WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, numbers_parts_bare)
+    WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders, numbers_parts_bare)
+from music_app.services.musicbrainz_release_folders import release_folder_name
 from music_app.services.musicbrainz_enrichment_postgres import (
     _active_library_cte,
     _aware_utc,
@@ -175,6 +176,23 @@ _BONUS_DISCS_SQL = f"""(select json_agg(json_build_object(
 _BONUS_DISC_WAITING_SQL = (f"({_bonus_decision_sql('decision')} and {_main_album_key_sql('decision', 'albums')}"
                            f" is not null and not {_kept_apart_sql('albums')})")
 
+# Each compared track's file's folder and that folder's stored audio count (0362), read by key.
+_TRACK_FOLDER_JOINS = """
+    left join lateral (
+      select library.local_file_folder_key(file.private_path) as folder_key
+      from library.local_track_files file where file.track_id = tracks.id order by file.id limit 1
+    ) track_file on true
+    left join library.local_folder_file_counts folder_counts
+      on folder_counts.library_id = albums.library_id and folder_counts.folder_key = track_file.folder_key"""
+# The folders where other files outnumber the album's own (mark_foreign_folders' rule), with both counts.
+_FOREIGN_FOLDERS_SQL = f"""(
+    select string_agg(concat_ws(':', own.folder_key, own.audio, own.files), E'\\x1e' order by own.folder_key)
+    from (select track_file.folder_key, max(folder_counts.audio_file_count) as audio, count(*) as files
+          from library.local_tracks tracks {_TRACK_FOLDER_JOINS}
+          where tracks.album_id = albums.id and {COMPARED_TRACK_SQL} and folder_counts.audio_file_count is not null
+          group by track_file.folder_key) own
+    where own.audio > 2 * own.files)"""
+
 # The given albums' signatures: everything a comparison reads. A new input needs a mark in 0260's
 # (MusicBrainz) or 0404's (Discogs) triggers. Null parts are skipped, so a MusicBrainz album's holds.
 _SIGNATURES_SQL = _active_library_cte() + f"""
@@ -210,7 +228,9 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              {_BONUS_DISCS_SQL}::text,
              case when {_BONUS_DISC_WAITING_SQL} then 'bonus-disc-waiting' end,
              -- Null without a rename, so other signatures hold.
-             'rename:' || artist_rename.local_name, artist_rename.credit_name)) as signature,
+             'rename:' || artist_rename.local_name, artist_rename.credit_name,
+             -- Null unless a file sits in another album's folder, so other signatures hold.
+             {_FOREIGN_FOLDERS_SQL})) as signature,
            stored.signature as stored_signature
     from library.local_albums albums
     join active_library on active_library.library_id = albums.library_id
@@ -245,10 +265,13 @@ _COMPARE_SQL = f"""
                        'disc_subtitle', tracks.metadata ->> 'disc_subtitle',
                        'total_discs', tracks.metadata ->> 'total_discs',
                        'duration_seconds', tracks.duration_seconds,
-                       'cue', tracks.evidence_source = 'cue_program')
+                       'cue', tracks.evidence_source = 'cue_program',
+                       -- Its file's folder and that folder's stored audio count, each read by key.
+                       'folder_key', track_file.folder_key, 'folder_audio_files', folder_counts.audio_file_count)
                        order by tracks.disc_number, tracks.track_number, tracks.id)
                      from library.local_tracks tracks
                      left join library.local_artists track_artists on track_artists.id = tracks.artist_id
+                     {_TRACK_FOLDER_JOINS}
                      where tracks.album_id = albums.id and {COMPARED_TRACK_SQL}), '[]'::json) as tracks,
            coalesce((select json_agg(json_build_object(
                        'field', proposal.field, 'disc_number', proposal.disc_number,
@@ -581,9 +604,14 @@ _WRITE_ALBUMS_SQL = _active_library_cte() + f"""
 # its library and album ids.
 _ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + f"""
     select listed.library_id, local.id as album_id, listed.field, listed.disc_number, listed.track_number,
-           listed.current_value, listed.proposed_value, listed.kind, listed.local_track_id
+           listed.current_value, listed.proposed_value, listed.kind, listed.local_track_id,
+           target.parent_path as move_parent, target.folder_name as move_folder
     from listed
     join library.local_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
+    -- A found track's folder row moves its file into the folder the user named.
+    left join library.local_album_musicbrainz_move_targets target
+      on listed.field = 'folder' and target.library_id = listed.library_id and target.album_key = listed.album_key
+     and target.local_track_id = listed.local_track_id
     where listed.state in ('applied', 'approved') and (listed.chosen or %(picked)s or {_WRITES_AUTOMATIC_SQL})
     order by listed.disc_number, listed.track_number, listed.field;
 """
@@ -596,7 +624,9 @@ _ALBUM_WRITE_FILES_SQL = _active_library_cte() + f"""
                 else 1 end as disc_number,
            (select files.private_path from library.local_track_files files
             where files.track_id = tracks.id and files.scan_cache_stale is false order by files.id limit 1) as path,
-           (select artists.name from library.local_artists artists where artists.id = tracks.artist_id) as artist
+           (select artists.name from library.local_artists artists where artists.id = tracks.artist_id) as artist,
+           -- A moved found track is named by its title as the app shows it.
+           coalesce(tracks.corrected_title, tracks.title) as title
     from library.local_albums local
     join active_library on active_library.library_id = local.library_id
     join library.local_tracks tracks on tracks.album_id = local.id
@@ -688,11 +718,17 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
            local.release_year as year,
            local.cover_path, stored.source, stored.release_mbid::text as release_mbid, stored.discogs_release_id,
            (select count(*)::integer from page_tracks where page_tracks.album_id = local.id) as track_count,
+           -- A found track's album folder is named by the album as the app shows it.
+           coalesce(local.corrected_release_year, local.release_year) as folder_year,
+           coalesce(local.corrected_album_artist, artists.name) as folder_artist,
+           coalesce(local.corrected_title, local.title) as folder_album,
            json_agg(json_build_object('field', listed.field, 'disc_number', listed.disc_number,
                                       'track_number', listed.track_number, 'current_value', listed.current_value,
                                       'proposed_value', listed.proposed_value, 'kind', listed.kind,
                                       'state', listed.state, 'track_title', track.title, 'extra', listed.extra,
-                                      'reason', removal.reason)
+                                      'reason', removal.reason, 'local_track_id', listed.local_track_id,
+                                      'move_parent', target.parent_path, 'move_folder', target.folder_name,
+                                      'move_folder_custom', target.folder_name_custom)
                     order by listed.disc_number, listed.track_number, listed.field) as rows
     from listed
     join library.local_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
@@ -713,6 +749,10 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
           'disc_number', listed.disc_number, 'track_number', listed.track_number))
       order by steps.id desc limit 1
     ) removal on true
+    -- The folder a user named for a found track, by its key.
+    left join library.local_album_musicbrainz_move_targets target
+      on listed.field = 'folder' and target.library_id = listed.library_id and target.album_key = listed.album_key
+     and target.local_track_id = listed.local_track_id
     where listed.section = %(section)s and listed.grouping = any(%(kinds)s::text[])
     group by listed.grouping, listed.album_key, local.id, local.title, artists.name, local.release_year, local.cover_path, stored.source,
              stored.release_mbid, stored.discogs_release_id;
@@ -917,6 +957,39 @@ _SAVE_SETTINGS_SQL = _active_library_cte() + """
 """
 
 
+# The folder a user named for a found track, kept only while the track has its folder row (field 'folder'). One
+# keyed statement: the row's check, then the upsert or the delete.
+_SAVE_MOVE_TARGET_SQL = _active_library_cte() + """
+    , owned as (
+      select correction.library_id, correction.album_key, correction.local_track_id
+      from library.local_album_musicbrainz_correction_rows correction
+      join active_library on active_library.library_id = correction.library_id
+      where correction.album_key = %(album_key)s and correction.field = 'folder'
+        and correction.local_track_id = %(local_track_id)s
+      limit 1
+    ), saved as (
+      insert into library.local_album_musicbrainz_move_targets as target (
+        library_id, album_key, local_track_id, parent_path, folder_name, folder_name_custom, saved_by_account_id,
+        saved_at)
+      select library_id, album_key, local_track_id, %(parent_path)s, %(folder_name)s, %(folder_name_custom)s,
+             %(account_id)s, %(observed_at)s
+      from owned where %(parent_path)s <> ''
+      on conflict (library_id, album_key, local_track_id) do update
+      set parent_path = excluded.parent_path, folder_name = excluded.folder_name,
+          folder_name_custom = excluded.folder_name_custom, saved_by_account_id = excluded.saved_by_account_id,
+          saved_at = excluded.saved_at
+      returning 1
+    ), cleared as (
+      delete from library.local_album_musicbrainz_move_targets target
+      using owned
+      where %(parent_path)s = '' and target.library_id = owned.library_id and target.album_key = owned.album_key
+        and target.local_track_id = owned.local_track_id
+      returning 1
+    )
+    select exists (select 1 from owned) as found;
+"""
+
+
 def _json(value: object) -> object:
     return json.loads(value) if isinstance(value, str) else value
 
@@ -947,10 +1020,12 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
                  "proposals": _json(row.get("proposals")) or [], "bonus_discs": _json(row.get("bonus_discs")) or [],
                  "bonus_disc_waiting": bool(row.get("bonus_disc_waiting"))}
     release = collapsed_release(remote["release_credit_parts"], remote["media"])
+    tracks = _json(row.get("tracks")) or []
+    mark_foreign_folders(tracks)
     compared = compare_album({
         **remote, **release, **local, "title": row.get("title"), "artist_name": row.get("artist_name"),
         "release_credit": credited_album_artist(release["release_credit_parts"]) or None,
-        "tracks": _json(row.get("tracks")) or [], "exceptions": exceptions, "approved": approved,
+        "tracks": tracks, "exceptions": exceptions, "approved": approved,
         "artist_rename": rename})
     reasons = ["credit_repeats_artist"] if release["credit_repeats_artist"] else []
     if row.get("discogs_release_id") is None and numbers_parts_bare(remote["media"]):
@@ -1043,6 +1118,16 @@ class MusicBrainzCorrectionsPostgresRepository:
             return [_row_mapping(row) for row in connection.execute(
                 _ALBUM_ROWS_SQL, {"album_key": str(album_key), "may_write": self._may_write}).fetchall()]
 
+    def save_move_target(self, *, album_key: str, local_track_id: int, parent_path: str, folder_name: str,
+                         folder_name_custom: bool, actor_account_id: int | None, observed_at: datetime) -> bool:
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                return bool(_row_mapping(connection.execute(_SAVE_MOVE_TARGET_SQL, {
+                    "album_key": str(album_key), "local_track_id": int(local_track_id),
+                    "parent_path": str(parent_path), "folder_name": str(folder_name),
+                    "folder_name_custom": bool(folder_name_custom), "account_id": actor_account_id,
+                    "observed_at": _aware_utc(observed_at)}).fetchone()).get("found"))
+
     def kinds(self, *, section: str) -> tuple[list[dict[str, object]], int]:
         """One section's groups with their album and row counts, and how many rows Write to files writes: the
         approved ones, and with "Write in tags" those applied automatically."""
@@ -1077,7 +1162,12 @@ class MusicBrainzCorrectionsPostgresRepository:
             page["reached"] = not entry["before_through"]
             album = albums.get((entry["kind"], entry["album_key"]))
             if album is not None:
-                page["albums"].append({**album, "rows": _json(album["rows"]), "sort_title": entry["sort_title"]})
+                rows = _json(album["rows"])
+                # A found track's album folder: the name the app gives it, unless the user named it.
+                named = release_folder_name(album.pop("folder_year"), album.pop("folder_artist") or "",
+                                            album.pop("folder_album") or "")
+                page["albums"].append({**album, "rows": rows, "sort_title": entry["sort_title"],
+                                       **({"folder_name": named} if any(row["field"] == "folder" for row in rows) else {})})
         for page in pages.values():
             page["reached"] = page["reached"] or not page["more"]
         return pages

@@ -2274,6 +2274,10 @@
 .edits-queue-row-source { margin-top: 6px; }
 .edits-queue-change { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; max-width: 100%; }
 .edits-queue-row--undone { opacity: .6; }
+/* A found track's "New folder" line (an attached row): its label, then the shared PathInput. */
+.edits-queue-move { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.edits-queue-move__label { color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
+.edits-queue-move__field { display: flex; flex: 1 1 auto; min-width: 0; max-width: 760px; }
 .edits-queue-order__moves { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; }
 @media (max-width: 720px) {
   .edits-queue-row-actions { flex-direction: column; align-items: stretch; }

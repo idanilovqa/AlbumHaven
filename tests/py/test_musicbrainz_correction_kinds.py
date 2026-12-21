@@ -9,6 +9,7 @@ from music_app.services.musicbrainz_correction_kinds import (
     classify,
     compare_album,
     is_drastic,
+    mark_foreign_folders,
 )
 
 
@@ -1446,3 +1447,44 @@ def test_an_album_that_is_a_named_disc_of_a_box_is_proposed_that_discs_name():
     assert rows == [("album", 0, "Swashbuckler Suites", "album_title", "review")]
     # Already named as its disc: nothing, and never the box's name.
     assert [row for row in _rows(_box_disc("Swashbuckler Suites")) if row[0] == "album"] == []
+
+
+def _in_another_albums_folder(pairing=ORDER_EXACT):
+    """Three release songs held in order; the second's file sits in another album's folder."""
+    songs = ["Lantern Song", "Quay at Dusk", "Harbor Field"]
+    album = _album(songs, songs, pairing=pairing)
+    album["tracks"][1]["foreign_folder"] = True
+    return album
+
+
+def test_a_track_in_another_albums_folder_is_proposed_its_releases_own_folder_and_always_waits():
+    rows = [row for row in compare_album(_in_another_albums_folder())["rows"] if row["field"] == "folder"]
+    assert [(row["disc_number"], row["track_number"], row["current_value"], row["proposed_value"], row["kind"],
+             row["mode"]) for row in rows] == [(1, 2, "shared", "1:2", "release_folder", "review")]
+    assert "release_folder" not in AUTO_KINDS
+
+
+def test_a_track_in_its_own_folder_or_not_paired_is_never_proposed_a_folder():
+    assert not [row for row in compare_album(_album(["A", "B"], ["A", "B"], pairing=ORDER_EXACT))["rows"]
+                if row["field"] == "folder"]
+    album = _in_another_albums_folder({"match_quality": "ambiguous", "pairing": {}})
+    assert not [row for row in compare_album(album)["rows"] if row["field"] == "folder"]
+
+
+def test_a_folder_move_the_user_removed_from_the_queue_is_not_proposed_again():
+    album = _in_another_albums_folder()
+    album["exceptions"] = {("folder", 1, 2, "shared", "1:2"): "removed_correction"}
+    assert not [row for row in compare_album(album)["rows"] if row["field"] == "folder"]
+
+
+def test_a_track_is_in_another_albums_folder_where_that_folders_other_files_outnumber_the_albums_own():
+    # The folder's stored audio count against the album's own files there: a found track among another album's
+    # ten files is in its folder; an album holding most of a folder, or every file of it, is in its own; a folder
+    # never counted (no stored count) is never guessed.
+    def track(folder, count):
+        return {"folder_key": folder, "folder_audio_files": count}
+
+    tracks = [track("x:/shared/harbor", 11), track("x:/own/cedar", 3), track("x:/own/cedar", 3),
+              track("x:/half/a", 2), track("x:/uncounted", None), track(None, None)]
+    mark_foreign_folders(tracks)
+    assert [bool(entry.get("foreign_folder")) for entry in tracks] == [True, False, False, False, False, False]

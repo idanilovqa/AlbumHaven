@@ -1864,3 +1864,80 @@ def test_the_item_goes_when_the_album_is_no_longer_a_bonus_disc_of_it(monkeypatc
     repository.refresh(observed_at=NOW)
 
     assert "bonus_disc" not in {row[0] for row in _rows(repository, "rel-cedar")}
+
+
+def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_own(monkeypatch):
+    # The first song's file sits among ten files of another album: its folder row waits for approval. The
+    # folder's stored count and the file's path mark the album, so the row goes once the file is in a folder of
+    # its own, and once the other files leave the shared folder.
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        tracks = connection.execute(
+            "select tracks.id, tracks.title, tracks.library_id, albums.title as album"
+            " from library.local_tracks tracks join library.local_albums albums on albums.id = tracks.album_id"
+            " where albums.album_key = 'rel-cedar' order by tracks.track_number").fetchall()
+        _store_release(connection, RELEASE, tracks[0]["album"], _credit("Robin Example"),
+                       [_medium(1, *((track["title"], "Robin Example") for track in tracks))])
+        _decide(connection, "rel-cedar")
+        library_id = tracks[0]["library_id"]
+        root_id = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+            " values (%s, 'C:\\fixture\\Harbor', 'main_library', true) returning id", (library_id,)).fetchone()["id"]
+        for index, track in enumerate(tracks, start=1):
+            folder = "Shared Album" if index == 1 else "Amber Cedar"
+            connection.execute(
+                "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+                " values (%s, %s, %s, '{}'::jsonb)", (track["id"], root_id, f"C:\\fixture\\Harbor\\{folder}\\{index:02}.mp3"))
+        for folder, count in (("c:/fixture/harbor/shared album", 11), ("c:/fixture/harbor/amber cedar", len(tracks) - 1)):
+            connection.execute(
+                "insert into library.local_folder_file_counts (library_id, folder_key, audio_file_count,"
+                " other_file_count, counted_at) values (%s, %s, %s, 0, %s)", (library_id, folder, count, NOW))
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    repository.refresh(observed_at=NOW)
+
+    def folder_rows():
+        return [row for row in _rows(repository, "rel-cedar") if row[0] == "folder"]
+
+    assert folder_rows() == [("folder", "shared", "1:1", "release_folder", "review", "pending")]
+    with isolatedPostgres._connect(setup_url) as connection:
+        named = connection.execute(
+            "select local_track_id from library.local_album_musicbrainz_correction_rows"
+            " where album_key = 'rel-cedar' and field = 'folder'").fetchone()
+    assert named["local_track_id"] == tracks[0]["id"], "the row names its track, for the folder the user names"
+
+    # The user names the folder to hold the album folder: saved by key, listed on the row, cleared again.
+    saved = {"album_key": "rel-cedar", "local_track_id": tracks[0]["id"], "parent_path": "X:\\Library\\Scores",
+             "folder_name": "Amber Cedar", "folder_name_custom": True, "actor_account_id": None, "observed_at": NOW}
+    assert repository.save_move_target(**saved) is True
+    assert repository.save_move_target(**{**saved, "local_track_id": tracks[1]["id"]}) is False, "no folder row"
+    page = repository.kind_pages(section="review", kinds=["release_folder"], after=None, limit=10, rows=50)
+    album = page["release_folder"]["albums"][0]
+    assert album["folder_name"] == f"Robin Example - {tracks[0]['album']}", "no year known: artist - album"
+    assert [(row["local_track_id"], row["move_parent"], row["move_folder"], row["move_folder_custom"])
+            for row in album["rows"]] == [(tracks[0]["id"], "X:\\Library\\Scores", "Amber Cedar", True)]
+    assert repository.save_move_target(**{**saved, "parent_path": "", "folder_name": ""}) is True
+    album = repository.kind_pages(section="review", kinds=["release_folder"], after=None, limit=10,
+                                  rows=50)["release_folder"]["albums"][0]
+    assert album["rows"][0]["move_parent"] is None, "cleared"
+
+    # The other album's files leave: the folder's count falls to the found track alone, which marks the album.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_folder_file_counts set audio_file_count = 1"
+                           " where folder_key = 'c:/fixture/harbor/shared album'")
+    repository.refresh(observed_at=NOW)
+    assert folder_rows() == [], "its folder holds only its own file now"
+
+    # Another album's files arrive again, then the found track's file moves into the album's folder.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_folder_file_counts set audio_file_count = 11"
+                           " where folder_key = 'c:/fixture/harbor/shared album'")
+    repository.refresh(observed_at=NOW)
+    assert len(folder_rows()) == 1
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_track_files set private_path = 'C:\\fixture\\Harbor\\Amber Cedar\\01.mp3'"
+                           " where track_id = %s", (tracks[0]["id"],))
+        connection.execute("update library.local_folder_file_counts set audio_file_count = %s"
+                           " where folder_key = 'c:/fixture/harbor/amber cedar'", (len(tracks),))
+    repository.refresh(observed_at=NOW)
+    assert folder_rows() == [], "moved into the album's own folder"

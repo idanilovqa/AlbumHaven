@@ -121,6 +121,8 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   artist_rename: 'Artist renamed',
   // A file with no audio: its track is deleted once approved and written, never automatically.
   broken_file: 'Broken files',
+  // A track whose file sits in another album's folder: moved to its release's own folder once the user names where.
+  release_folder: 'Track from a release you don\'t have',
   whole_album: 'Whole albums to review',
   other_tags: 'Other tags',
 });
@@ -253,7 +255,7 @@ const EDITS_QUEUE_ROW_KEYS = ['album_key', 'field', 'disc_number', 'track_number
 const editsQueueRowId = (row) => JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) => row[key]));
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
   disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
-  total_discs: 'Disc total', genre: 'Genre' };
+  total_discs: 'Disc total', genre: 'Genre', folder: 'Folder' };
 
 // A kind's pages, waiting for approval first, and their rows.
 const editsQueueKindPages = (group) => (group.sections || [])
@@ -397,10 +399,98 @@ function buildBrokenFileChangeHtml(row) {
     : change;
 }
 
+// A found track's folder change: from the shared folder to its release's own, as the release's track.
+function buildReleaseFolderChangeHtml(row) {
+  const position = String(row.proposed_value || '').split(':').pop();
+  return window.AlertComponent.buildAlertLabelChangeHtml({ from: 'In a shared folder',
+    to: `Its release’s own folder, as track ${position.padStart(2, '0')}` });
+}
+
+// Who may name the folder a found track moves to.
+const EDITS_QUEUE_MOVE_ACTION = 'library.files.move';
+
+// A found track's "New folder" line, attached under its row: the folder to hold the album folder, and dim after it
+// the album folder's name (the app's, or the user's own once changed).
+function editsQueueMoveLine(row) {
+  if (row.field !== 'folder' || window.AlbumHavenCapabilities?.allows?.(EDITS_QUEUE_MOVE_ACTION) !== true) return null;
+  const input = window.AlbumHavenPathInput.render({ value: row.move_parent || '', placeholder: 'Folder to hold the album folder',
+    ariaLabel: 'Folder to hold the album folder', browseLabel: 'Choose folder',
+    canBrowse: window.AlbumHavenCapabilities?.allows?.('library.filesystem.browse') === true,
+    suffix: { text: `/${row.move_folder || row.folder_name || ''}`, editable: true } });
+  return { key: `${row.id}:move`, attached: true, dataAttributes: { 'edits-queue-move': row.id },
+    fullSpanContent: `<div class="edits-queue-move"><span class="edits-queue-move__label">New folder</span><span class="edits-queue-move__field">${input}</span></div>` };
+}
+
+// A row, and a found track's "New folder" line under it.
+function editsQueueTableRows(row) {
+  const line = editsQueueMoveLine(row);
+  return line ? [editsQueueTableRow(row), line] : [editsQueueTableRow(row)];
+}
+
+// Save (or with an empty box clear) the folder a user named for a found track; a refusal says why, and the box
+// keeps the text.
+async function saveEditsQueueMoveTarget({ albumKey, trackId, parentPath, folderName, custom }) {
+  try {
+    const response = await fetch('/api/musicbrainz/corrections/move-target', { method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ album_key: albumKey, local_track_id: trackId, parent_path: String(parentPath || '').trim(),
+        folder_name: folderName, folder_name_custom: custom === true }) });
+    const body = await response.json().catch(() => ({}));
+    if (response.ok) return true;
+    throw new Error(typeof body?.detail === 'string' ? body.detail : '');
+  } catch (error) {
+    showToast(error?.message || 'MusicBrainz corrections are unavailable.', 'error');
+    return false;
+  }
+}
+
+// The "New folder" lines rendered under ``root`` keep their dim album folder name after the typed text; taking it
+// (a click) marks the line, so its next save reads the name from the box.
+function bindEditsQueueMoveLines(root) {
+  root?.querySelectorAll?.('[data-edits-queue-move]:not([data-edits-queue-move-bound])').forEach((line) => {
+    line.setAttribute('data-edits-queue-move-bound', '1');
+    const field = line.querySelector('.ui-path-input--suffixed');
+    if (field) window.AlbumHavenPathInput.bindSuffix(field, { onAdopt: () => line.setAttribute('data-edits-queue-move-adopted', '1') });
+  });
+}
+
+// "Choose folder" on a "New folder" line: the folder chosen fills the box and is saved.
+async function chooseEditsQueueMoveFolder(button) {
+  const input = button.closest('[data-edits-queue-move]')?.querySelector('input');
+  const chosen = input && await window.AlbumHavenPathInput.choose({ title: 'Choose folder',
+    onError: (error) => showToast(error.message, 'error') }).catch((error) => { showToast(error.message, 'error'); return null; });
+  if (!chosen || !input.isConnected) return;
+  input.value = chosen;
+  input.dispatchEvent(new Event('input'));
+  await handleEditsQueueMoveChange({ target: input });
+}
+
+// A "New folder" box changed (on leaving it, or Enter): saved by its track. Until the user takes the dim album folder
+// name (a click on it), the box holds the parent alone and the name stays the app's or the one saved; once taken, the
+// box's last part is the name. What was saved stays on the row for the next render.
+async function handleEditsQueueMoveChange(event) {
+  const line = event.target?.closest?.('[data-edits-queue-move]');
+  const row = line && editsQueueShownListedRows().find((entry) => entry.id === line.getAttribute('data-edits-queue-move'));
+  if (!row) return false;
+  const text = String(event.target.value || '').trim();
+  let parentPath = text, folderName = row.move_folder || row.folder_name || '', custom = row.move_folder_custom === true;
+  if (line.getAttribute('data-edits-queue-move-adopted') === '1' && text) {
+    const cut = Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\'));
+    [parentPath, folderName, custom] = [text.slice(0, Math.max(cut, 0)), text.slice(cut + 1), true];
+  }
+  const saved = await saveEditsQueueMoveTarget({ albumKey: row.album_key, trackId: row.local_track_id, parentPath,
+    folderName, custom });
+  // The shown row is built per render from its stored members: those keep it.
+  if (saved) [row, ...(row.members || [])].forEach((target) => Object.assign(target,
+    { move_parent: parentPath, move_folder: folderName, move_folder_custom: custom }));
+  return saved;
+}
+
 function editsQueueTableRow(row) {
   const edit = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
     : row.kind === 'broken_file' ? buildBrokenFileChangeHtml(row)
-      : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
+      : row.kind === 'release_folder' ? buildReleaseFolderChangeHtml(row)
+        : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
   // The user's own Edit Tags save says so after its change, and an artist rename that it renames the artist.
   const mark = row.save_id ? 'Manual edit' : row.kind === 'artist_rename' ? 'Artist rename' : '';
   const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`
@@ -427,7 +517,7 @@ const editsQueueVirtualList = () => window.ProblematicFilesVirtualList || null;
 
 function buildEditsQueueTableHtml(id, ariaLabel, rows) {
   return buildCompactDataTable({ ...EDITS_QUEUE_TABLE, id, ariaLabel,
-    rows: editsQueueVirtualList() ? [] : rows.map(editsQueueTableRow) });
+    rows: editsQueueVirtualList() ? [] : rows.flatMap(editsQueueTableRows) });
 }
 
 // A kind's rows: its table, or while its first page is on its way (or it is collapsed and not yet read) a line.
@@ -554,6 +644,9 @@ function renderUtilityEditsQueue() {
   tables.querySelectorAll?.('[data-edits-queue-kind-group]').forEach((section) => {
     section.addEventListener('toggle', () => toggleEditsQueueKind(section.getAttribute('data-edits-queue-kind-group'), section.open));
   });
+  // A "New folder" box is saved when it changes (leaving it, or Enter).
+  tables.addEventListener?.('change', (event) => { void handleEditsQueueMoveChange(event); });
+  bindEditsQueueMoveLines(tables);
   if (editsQueue.view === 'flat') mountEditsQueueList('flat');
   else (editsQueue.kinds || []).forEach((group) => mountEditsQueueList(group.kind));
   flashEditsQueueFoundRow();
@@ -579,16 +672,19 @@ function mountEditsQueueList(key) {
     || (key !== 'flat' && (!group || !editsQueueKindPages(group).length || !editsQueueKindOpen(key)))) return;
   const tableId = table.id;
   const items = editsQueueListRows(key);
-  const renderRow = (row) => buildCompactDataTableRowsHtml({ ...EDITS_QUEUE_TABLE, id: tableId, rows: [editsQueueTableRow(row)] });
-  // The list's stride is its first row's height in this layout, so its spacers hold the unmounted rows' place.
+  // A row and its "New folder" line are one item of the list.
+  const renderRow = (row) => buildCompactDataTableRowsHtml({ ...EDITS_QUEUE_TABLE, id: tableId, rows: editsQueueTableRows(row) });
+  // The list's stride is its first item's height in this layout, so its spacers hold the unmounted rows' place.
+  const before = body.children?.length || 0;
   body.insertAdjacentHTML('beforeend', items.length ? renderRow(items[0]) : '');
-  const rowStride = body.lastElementChild?.getBoundingClientRect().height || undefined;
-  body.lastElementChild?.remove();
+  const measured = [...(body.children || [])].slice(before);
+  const rowStride = measured.reduce((height, node) => height + node.getBoundingClientRect().height, 0) || undefined;
+  measured.forEach((node) => node.remove());
   const list = api.create({
     list: body,
     rowStride,
     renderRow,
-    onRangeRendered: () => editsQueue.selection?.refreshRows(),
+    onRangeRendered: () => { editsQueue.selection?.refreshRows(); bindEditsQueueMoveLines(body); },
     onNearEnd: () => {
       // A list still below the screen reads on once it scrolls into view.
       if (body.getBoundingClientRect().top > window.innerHeight) return;
@@ -739,7 +835,7 @@ function editsQueuePageRows(page, section) {
   return (page.albums || []).flatMap((album) => (album.rows || []).map((row) => {
     const listed = { ...row, section, album_key: album.album_key, album_title: album.album_title, artist_name: album.artist_name,
       source: album.source, release_mbid: album.release_mbid, discogs_release_id: album.discogs_release_id,
-      track_count: album.track_count };
+      track_count: album.track_count, folder_name: album.folder_name };
     return { ...listed, id: editsQueueRowId(listed) };
   }));
 }
@@ -1264,6 +1360,7 @@ function handleMusicBrainzCorrectionEvent(event) {
     ['[data-edits-queue-write]', (node) => { if (!node.disabled) void startEditsQueueWrite(); }],
     ['[data-edits-queue-top-action]', (node) => { if (!node.disabled) void decideEditsQueueTop(node.getAttribute('data-edits-queue-top-action')); }],
     ['[data-edits-queue-clear-selection]', () => editsQueue.selection?.clear()],
+    ['[data-edits-queue-move] [data-path-input-browse]', (node) => { if (!node.disabled) void chooseEditsQueueMoveFolder(node); }],
     ['[data-edits-queue-row-action]', (node) => {
       const row = editsQueueShownListedRows().find((entry) => entry.id === node.getAttribute('data-edits-queue-row-id'));
       const action = node.getAttribute('data-edits-queue-row-action');

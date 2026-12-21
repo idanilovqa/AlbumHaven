@@ -136,6 +136,14 @@ class MusicBrainzCorrectionService:
             decision=decision, from_states=states[section], rows=rows, section=section if rows is None else None,
             actor_account_id=actor_account_id, observed_at=self._now())
 
+    def save_move_target(self, *, album_key: str, local_track_id: int, parent_path: str, folder_name: str,
+                         folder_name_custom: bool, actor_account_id: int | None) -> bool:
+        """Save (or with no parent, clear) the folder a user named for a found track; False when the track has no
+        folder row to move by."""
+        return self._repository.save_move_target(
+            album_key=album_key, local_track_id=local_track_id, parent_path=parent_path, folder_name=folder_name,
+            folder_name_custom=folder_name_custom, actor_account_id=actor_account_id, observed_at=self._now())
+
     def save_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None) -> dict[str, object]:
         return self._settings_payload(self._repository.save_settings(
             auto_submit_bulks=auto_submit_bulks, actor_account_id=actor_account_id, observed_at=self._now()))

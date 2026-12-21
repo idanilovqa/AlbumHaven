@@ -143,3 +143,24 @@ def test_the_backfill_names_every_track_file_once_and_writes_nothing_else(playba
 
     assert after == before
     assert named["count"] == named["paths"] == len({row["private_path"] for row in before})
+
+
+def test_a_moved_files_old_path_plays_the_file_its_track_has_now_until_its_row_expires(playback_inventory):
+    fixture = playback_inventory
+    track_path = list(fixture.paths)[0]
+    old_path = str(Path(track_path).parent / "Shared" / "05 - Lantern.flac")
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        track_id = connection.execute(
+            "select track_id from library.local_track_files where private_path = %s", (track_path,)).fetchone()["track_id"]
+        connection.execute(
+            "insert into library.local_track_file_moves (library_id, old_path_key, track_id, moved_at, expires_at)"
+            " values (%s, library.local_path_key(%s), %s, now(), now() + interval '30 days')",
+            (library_id(fixture), old_path, track_id))
+    store = store_for(fixture)
+
+    assert store.moved_path(library_id(fixture), old_path) == track_path
+    assert store.moved_path(library_id(fixture), old_path.upper()) == track_path, "found by its path key"
+    assert store.moved_path(library_id(fixture) + 1, old_path) is None, "never another library's"
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.local_track_file_moves set expires_at = now() - interval '1 second'")
+    assert store.moved_path(library_id(fixture), old_path) is None, "an expired row names nothing"

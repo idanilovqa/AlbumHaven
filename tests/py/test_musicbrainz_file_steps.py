@@ -186,3 +186,56 @@ def test_a_refused_move_keeps_the_file_and_says_why(tmp_path):
     with pytest.raises(FileStepFailed, match=r"^03 - Silent.flac could not be moved to the Recycle Bin: The file is in use\.$"):
         remove_broken_file(move, has_audio=lambda _path: False, recycle=refuse)
     assert path.exists()
+
+
+from music_app.services.musicbrainz_file_steps import plan_relocation, relocate_file  # noqa: E402
+
+
+def _found_track(tmp_path):
+    shared = tmp_path / "Library" / "Shared Album"
+    shared.mkdir(parents=True)
+    source = shared / "05 - Lantern Song.flac"
+    source.write_bytes(b"lantern-audio" * 64)
+    target = tmp_path / "Library" / "Scores" / "2019 - Various Artists - Northern Tales" / "07 - Lantern Song.flac"
+    (tmp_path / "Library" / "Scores").mkdir()
+    return source, target
+
+
+@pytest.mark.parametrize("same_drive", [True, False])
+def test_a_found_track_moves_into_its_new_album_folder_on_this_drive_or_another(tmp_path, same_drive):
+    # On another drive the file is copied, the copy's size and contents checked, then the original removed.
+    source, target = _found_track(tmp_path)
+    move = plan_relocation(str(source), str(target))
+
+    relocate_file(move, same_device=lambda _a, _b: same_drive)
+
+    assert target.read_bytes() == b"lantern-audio" * 64
+    assert not source.exists()
+    assert sorted(path.name for path in target.parent.iterdir()) == [target.name], "no temporary copy left"
+
+
+def test_a_copy_that_differs_is_removed_and_the_original_kept(tmp_path, monkeypatch):
+    source, target = _found_track(tmp_path)
+    move = plan_relocation(str(source), str(target))
+    real_copy = steps.shutil.copyfile
+
+    def torn_copy(src, dst, **kwargs):
+        real_copy(src, dst, **kwargs)
+        with open(dst, "r+b") as copied:
+            copied.write(b"X")
+
+    monkeypatch.setattr(steps.shutil, "copyfile", torn_copy)
+    with pytest.raises(FileStepFailed):
+        relocate_file(move, same_device=lambda _a, _b: False)
+
+    assert source.read_bytes() == b"lantern-audio" * 64
+    assert not target.parent.exists(), "the album folder it made is removed"
+
+
+def test_a_found_track_never_replaces_a_file_at_its_new_name(tmp_path):
+    source, target = _found_track(tmp_path)
+    target.parent.mkdir()
+    target.write_bytes(b"other")
+    with pytest.raises(FileStepFailed):
+        relocate_file(plan_relocation(str(source), str(target)), same_device=lambda _a, _b: True)
+    assert source.exists() and target.read_bytes() == b"other"

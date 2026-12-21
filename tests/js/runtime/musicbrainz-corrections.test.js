@@ -22,7 +22,7 @@ function correctionItem(overrides = {}) {
   };
 }
 
-function loadContext({ items = [], responses = {}, owner = true, activeTab = 'problematic-files' } = {}) {
+function loadContext({ items = [], responses = {}, owner = true, activeTab = 'problematic-files', allowed = [] } = {}) {
   const requests = [];
   const toasts = [];
   const renders = [];
@@ -57,9 +57,11 @@ function loadContext({ items = [], responses = {}, owner = true, activeTab = 'pr
       return { ok: response.status < 400, status: response.status, json: async () => response.body };
     },
   };
-  context.window = { AlbumHavenCapabilities: { allows: (action) => owner && action === 'library.metadata_matches.review' } };
+  context.window = { ButtonComponent, AlbumHavenCapabilities: {
+    allows: (action) => owner && (action === 'library.metadata_matches.review' || allowed.includes(action)) } };
   vm.createContext(context);
   vm.runInContext(read('music_app/static/js/navigation-tree.js'), context);
+  vm.runInContext(read('music_app/static/js/path-input.js'), context);
   for (const file of [
     'music_app/static/js/runtime/markup-format-helpers.js',
     'music_app/static/js/runtime/alert-components.js',
@@ -175,7 +177,7 @@ const QUEUE_URL = '/api/musicbrainz/corrections/edits?section=all';
 
 // A kind's first page given as `GET /edits/<kind>?section=…&limit=50` arrives in the section's one read; each section
 // also answers its counts-only read (every kind collapsed), as a decision rereads them.
-function queueContext(extra = {}) {
+function queueContext(extra = {}, { allowed = [] } = {}) {
   const responses = {
     'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: APPLIED },
     'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: REVIEW },
@@ -206,7 +208,7 @@ function queueContext(extra = {}) {
   const kinds = [...new Set([review, applied].flatMap((body) => (body.kinds || []).map((group) => group.kind)))].sort();
   responses[`GET ${countsOnlyUrl('all', kinds)}`] ||= failed || { status: 200, body: { ...all,
     sections: { review: one(review, {}), applied: one(applied, {}) } } };
-  return loadContext({ activeTab: 'edits-queue', responses });
+  return loadContext({ activeTab: 'edits-queue', responses, allowed });
 }
 
 const shownRow = (html, words) => html.split('data-cdt-row-key=').find((part) => part.includes(words)) || '';
@@ -1353,4 +1355,109 @@ test('Go to Edits Queue at a row no longer queued stops at the page its album wo
   assert.equal(vm.runInContext('editsQueue.found', context), null);
   assert.equal(found.classList.size, 0);
   assert.equal(vm.runInContext('editsQueue.target', context), null);
+});
+
+const FOLDER_ROW = { field: 'folder', disc_number: 1, track_number: 7, current_value: 'shared', proposed_value: '1:7',
+  kind: 'release_folder', mode: 'review', state: 'pending', track_title: 'Lantern Song', local_track_id: 41,
+  move_parent: null, move_folder: null, move_folder_custom: null };
+const FOUND_ALBUM = { ...ALBUM, album_key: 'northern', album_title: 'Northern Tales', artist_name: 'Various Artists',
+  folder_name: '2019 - Various Artists - Northern Tales' };
+const MOVE_ACTION = 'library.files.move';
+
+function foundTrackQueue(row = FOLDER_ROW, allowed = [MOVE_ACTION]) {
+  return queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+    ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'release_folder', albums: 1, rows: 1 }],
+    pages: { ...FIRST_PAGES.review, release_folder: { albums: [{ ...FOUND_ALBUM, rows: [row] }], next_after: null } } } } },
+  { allowed });
+}
+
+test('a track in another album\'s folder is listed under its kind as moving to its release\'s own folder', async () => {
+  const { context, detail } = foundTrackQueue();
+  await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML;
+
+  assert.match(text(html), /Track from a release you don(&#39;|')t have 1 album, 1 change/);
+  const row = shownRow(html, 'Lantern Song');
+  assert.match(row, /data-cdt-column="field"[^>]*>Folder</);
+  assert.match(text(row), /7 · Lantern Song.*In a shared folder → Its release’s own folder, as track 07/);
+  assert.match(row, /data-edits-queue-row-action="approve"/);
+});
+
+test('its "New folder" line sits under its row: the folder to hold the album folder, the app\'s name dim after it', async () => {
+  const { context, detail } = foundTrackQueue();
+  await context.loadUtilityEditsQueue(true);
+  const line = shownRow(detail.innerHTML, 'New folder');
+
+  assert.match(line, /^"[^"]*:move"/, 'keyed to its row');
+  assert.match(detail.innerHTML, /class="[^"]*compact-data-table-row--attached[^"]*" data-cdt-row-key="[^"]*:move"/,
+    'attached to its row');
+  assert.match(line, /<span class="edits-queue-move__label">New folder<\/span>/);
+  assert.match(line, /<input[^>]*value=""[^>]*placeholder="Folder to hold the album folder"/);
+  assert.match(line, /data-path-input-suffix data-path-input-suffix-editable>\/2019 - Various Artists - Northern Tales</);
+  assert.ok(detail.innerHTML.indexOf('Lantern Song') < detail.innerHTML.indexOf('New folder'), 'right under its row');
+});
+
+test('a saved folder shows as typed, with the user\'s own album folder name', async () => {
+  const { context, detail } = foundTrackQueue({ ...FOLDER_ROW, move_parent: 'X:/Library/Soundtracks',
+    move_folder: 'Northern Tales (Score)', move_folder_custom: true });
+  await context.loadUtilityEditsQueue(true);
+  const line = shownRow(detail.innerHTML, 'New folder');
+
+  assert.match(line, /value="X:\/Library\/Soundtracks"/);
+  assert.match(line, /data-path-input-suffix data-path-input-suffix-editable>\/Northern Tales \(Score\)</);
+});
+
+test('without the right to move files the row shows, but no "New folder" line', async () => {
+  const { context, detail } = foundTrackQueue(FOLDER_ROW, []);
+  await context.loadUtilityEditsQueue(true);
+
+  assert.match(text(detail.innerHTML), /In a shared folder → Its release’s own folder, as track 07/);
+  assert.doesNotMatch(detail.innerHTML, /New folder|compact-data-table-row--attached/);
+});
+
+test('a named folder is saved by its track; a refusal says why and the box keeps the text', async () => {
+  const url = 'PUT /api/musicbrainz/corrections/move-target';
+  const { context, requests, toasts } = loadContext({ activeTab: 'edits-queue', allowed: [MOVE_ACTION], responses: {
+    [url]: { status: 200, body: { saved: true, folder_name: '2019 - Various Artists - Northern Tales' } } } });
+
+  assert.equal(await context.saveEditsQueueMoveTarget({ albumKey: 'northern', trackId: 41, parentPath: ' X:/Library/Scores ',
+    folderName: '2019 - Various Artists - Northern Tales', custom: false }), true);
+  assert.deepEqual(requests.at(-1), ['PUT', '/api/musicbrainz/corrections/move-target', { album_key: 'northern',
+    local_track_id: 41, parent_path: 'X:/Library/Scores', folder_name: '2019 - Various Artists - Northern Tales',
+    folder_name_custom: false }]);
+
+  const refused = loadContext({ activeTab: 'edits-queue', allowed: [MOVE_ACTION], responses: {
+    [url]: { status: 400, body: { detail: "That folder doesn't exist" } } } });
+  assert.equal(await refused.context.saveEditsQueueMoveTarget({ albumKey: 'northern', trackId: 41, parentPath: 'X:/Nope',
+    folderName: 'Name', custom: true }), false);
+  assert.deepEqual(refused.toasts, [['error', "That folder doesn't exist"]]);
+});
+
+function moveLineEvent(rowId, value, { adopted = false } = {}) {
+  const line = { getAttribute: (name) => (name === 'data-edits-queue-move' ? rowId
+    : name === 'data-edits-queue-move-adopted' ? (adopted ? '1' : null) : null) };
+  return { target: { value, closest: (selector) => (selector === '[data-edits-queue-move]' ? line : null) } };
+}
+
+test('a "New folder" box is saved when it changes: the album folder\'s name follows the app until the user takes it', async () => {
+  const url = 'PUT /api/musicbrainz/corrections/move-target';
+  const { context, requests } = foundTrackQueue();
+  await context.loadUtilityEditsQueue(true);
+  const rowId = context.editsQueueShownListedRows().find((row) => row.field === 'folder').id;
+  const sent = () => requests.filter(([method, path]) => `${method} ${path}` === url).map(([, , body]) => body);
+
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, 'X:/Library/Scores'));
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, 'X:/Library/Scores/Northern Tales (Score)', { adopted: true }));
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, '  '));
+
+  assert.deepEqual(sent(), [
+    { album_key: 'northern', local_track_id: 41, parent_path: 'X:/Library/Scores',
+      folder_name: '2019 - Various Artists - Northern Tales', folder_name_custom: false },
+    { album_key: 'northern', local_track_id: 41, parent_path: 'X:/Library/Scores', folder_name: 'Northern Tales (Score)',
+      folder_name_custom: true },
+    { album_key: 'northern', local_track_id: 41, parent_path: '', folder_name: 'Northern Tales (Score)',
+      folder_name_custom: true }]);
+  const row = context.editsQueueShownListedRows().find((entry) => entry.id === rowId);
+  assert.deepEqual([row.move_parent, row.move_folder, row.move_folder_custom], ['', 'Northern Tales (Score)', true],
+    'a later render keeps what was saved');
 });

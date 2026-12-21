@@ -1,6 +1,7 @@
 package org.albumhaven.shell
 
 import android.content.Intent
+import android.graphics.Color
 import android.provider.Settings
 import android.view.View
 import android.view.ViewTreeObserver
@@ -21,7 +22,9 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 /**
  * Owner report (2026-12-07, 0.12.8): returning to the app showed a black screen for several
@@ -38,10 +41,17 @@ class ReturnToAppTest {
 
     /** Whether the page answers the shell's "draw and report alive" after a return. */
     @Volatile private var answersForeground = true
+
+    /** How long the page's script holds its thread once it is shown again: a page still waking up. */
+    @Volatile private var wakesAfterMs = 0
+
+    /** How long each document after the first takes to arrive: a reload waiting for the network. */
+    @Volatile private var reloadTakesMs = 0L
     private val origin = DeviceOrigin { request ->
         if (request.url.encodedPath != "/") return@DeviceOrigin null
-        documents.incrementAndGet()
-        DeviceOrigin.html(page(answersForeground))
+        val reload = documents.incrementAndGet() > 1
+        val response = DeviceOrigin.html(page(answersForeground, wakesAfterMs))
+        if (reload && reloadTakesMs > 0) response.newBuilder().headersDelay(reloadTakesMs, TimeUnit.MILLISECONDS).build() else response
     }.start(DeviceOrigin.DEV_PORT)
 
     @Before
@@ -61,19 +71,71 @@ class ReturnToAppTest {
         AppCopies(ShellPreferences(instrumentation.targetContext)).reported(BuildConfig.DEV_ORIGIN, stored = false)
     }
 
+    /**
+     * Owner report (2026-12-19, production): the black screen on return came back several times in
+     * two hours. A page that never wakes stays undrawn; the watchdog replaces it after 5 s and loads
+     * it again, which here waits 2 s for the network. The page as left shows the whole time: never
+     * the black canvas, never Connecting.
+     */
     @Test
     fun aPageThatDoesNotWakeIsLoadedAgainFromItsCopyWithoutConnecting() {
         answersForeground = false
+        wakesAfterMs = 30_000
+        reloadTakesMs = 2_000
         ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
             waitForPage(scenario)
-            leaveAndReturn(scenario)
+            val black = watchForBlack(forMs = 10_000) { leaveAndReturn(scenario) }
             // The watchdog replaces the silent page after 5 s; with a copy, nothing but the page shows.
             waitUntil("the page loaded again", timeoutMs = 20_000) {
                 assertFalse("Connecting never shows while the page has a copy", read(scenario) { it.recovery.isVisible })
                 documents.get() == 2 && read(scenario) { it.web.title == "replied" }
             }
+            black.join()
             Thread.sleep(1_000)
             assertFalse(read(scenario) { it.recovery.isVisible || it.lastScreen.isVisible })
+            black.assertNone()
+        }
+    }
+
+    /** A page that takes 2.5 s to wake has the page as left over it until it draws: never black. */
+    @Test
+    fun aPageSlowToWakeShowsThePageAsLeftUntilItDraws() {
+        wakesAfterMs = 2_500
+        ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
+            waitForPage(scenario)
+            val black = watchForBlack(forMs = 5_000) { leaveAndReturn(scenario) }
+            waitUntil("the page drawn again", timeoutMs = 8_000) { !read(scenario) { it.lastScreen.isVisible } }
+            black.join()
+            black.assertNone()
+            // It woke within the watchdog's 5 s: the same document, never loaded again.
+            assertEquals(1, documents.get())
+        }
+    }
+
+    /**
+     * Android often ends the renderer, the app's largest process, while the app is away. The return
+     * loads the page again, here waiting 2 s for the network, under the page as left: never black.
+     */
+    @Test
+    fun aPageWhoseRendererEndedAwayLoadsAgainUnderThePageAsLeft() {
+        reloadTakesMs = 2_000
+        ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
+            waitForPage(scenario)
+            var renderer: WebView? = null
+            val black = watchForBlack(forMs = 5_000) {
+                leaveAndReturn(scenario) {
+                    scenario.onActivity {
+                        renderer = it.findViewById(R.id.shell_web_view)
+                        assertTrue("The renderer ends", renderer!!.webViewRenderProcess!!.terminate())
+                    }
+                    // The shell replaces the WebView whose renderer is gone.
+                    waitUntil("the renderer gone") { read(scenario) { it.web !== renderer } }
+                }
+            }
+            waitUntil("the page loaded again") { documents.get() == 2 && read(scenario) { it.web.title == "replied" && !it.lastScreen.isVisible } }
+            black.join()
+            assertFalse(read(scenario) { it.recovery.isVisible })
+            black.assertNone()
         }
     }
 
@@ -151,9 +213,64 @@ class ReturnToAppTest {
         scenario.onActivity { it.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri())) }
         waitUntil("the app stopped") { scenario.state == Lifecycle.State.CREATED }
         whileAway()
+        returning()
         device.pressBack()
         waitUntil("the app back", timeoutMs = 10_000, everyMs = 10) { scenario.state == Lifecycle.State.RESUMED }
     }
+
+    /**
+     * Samples the middle of the screen, from the moment Back returns to this app until [forMs]
+     * after [during] started, for the black canvas the page draws on. The test pages and their
+     * pictures are green; another app's screen is never pure black.
+     */
+    private inner class BlackWatch(private val forMs: Long) {
+        private val started = System.currentTimeMillis()
+        private val black = mutableListOf<Long>()
+        @Volatile private var watching = false
+        @Volatile private var samples = 0
+        private val sampler = thread(name = "black-watch") {
+            while (System.currentTimeMillis() - started < forMs) {
+                if (!watching) {
+                    Thread.sleep(5)
+                    continue
+                }
+                val screen = instrumentation.uiAutomation.takeScreenshot() ?: continue
+                val pixel = screen.getPixel(screen.width / 2, screen.height / 2)
+                screen.recycle()
+                samples += 1
+                if (Color.red(pixel) < 8 && Color.green(pixel) < 8 && Color.blue(pixel) < 8) {
+                    synchronized(black) { black += System.currentTimeMillis() - started }
+                }
+            }
+        }
+
+        fun start() {
+            watching = true
+        }
+
+        fun join() = sampler.join()
+
+        fun assertNone() {
+            assertTrue("The screen was sampled ($samples times)", samples >= 20)
+            synchronized(black) {
+                assertTrue("Black at ${black.joinToString()} ms in $samples samples: a return never shows the black canvas", black.isEmpty())
+            }
+        }
+    }
+
+    private fun watchForBlack(forMs: Long, during: () -> Unit): BlackWatch {
+        val watch = BlackWatch(forMs)
+        returning = watch::start
+        try {
+            during()
+        } finally {
+            returning = {}
+        }
+        return watch
+    }
+
+    /** Runs the moment Back is pressed to return to this app. */
+    @Volatile private var returning: () -> Unit = {}
 
     private fun waitUntil(what: String, timeoutMs: Long = 20_000, everyMs: Long = 100, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
@@ -168,9 +285,10 @@ class ReturnToAppTest {
         /**
          * A library page that handshakes, reports a copy of its last view, and, when [answers],
          * reports alive after drawing, as android-bridge-client.js does. Silent, it stands for a
-         * page that has not woken.
+         * page that has not woken. Shown again, its script holds its thread for [wakesAfterMs], so
+         * nothing of it draws until then.
          */
-        fun page(answers: Boolean) = """<!doctype html><title>Library</title><body style="background:#2a6;min-height:100vh">Library
+        fun page(answers: Boolean, wakesAfterMs: Int) ="""<!doctype html><title>Library</title><body style="background:#2a6;min-height:100vh">Library
 <script>
 window.documentMarker = String(Math.random());
 let next = 0;
@@ -186,6 +304,11 @@ window.AlbumHavenForegroundHealth = token => {
   if ($answers) requestAnimationFrame(() => requestAnimationFrame(() => send('shell.foregroundReady', { token })));
   return true;
 };
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  const until = Date.now() + $wakesAfterMs;
+  while (Date.now() < until) {}
+});
 send('bridge.handshake', { protocolMin: 1, protocolMax: 1 });
 </script>"""
     }

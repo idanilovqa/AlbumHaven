@@ -529,6 +529,16 @@ test(
           cleanupFailures.push(error);
         }
       }
+      // Stop the app before its watched media and preview storage are removed: a removal the running watcher
+      // sees starts a targeted reconciliation that shutdown then cuts off. The fixture's own cleanup removes
+      // the owned inventory and starts the replacement app.
+      if (fixture) {
+        try {
+          await managedAppLifecycle.stop();
+        } catch (error) {
+          cleanupFailures.push(error);
+        }
+      }
       try {
         if (fs.existsSync(customRoot)) fs.rmSync(customRoot, { recursive: true });
       } catch (error) {

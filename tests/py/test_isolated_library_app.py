@@ -1018,6 +1018,7 @@ def _preserve_isolated_environment(monkeypatch):
         "LASTFM_SESSION",
         "LASTFM_SESSION_KEY",
         "LASTFM_USERNAME",
+        "ALBUM_HAVEN_HIBP_RANGE_URL_TEMPLATE",
         "HTTP_PROXY",
         "http_proxy",
         "NO_PROXY",

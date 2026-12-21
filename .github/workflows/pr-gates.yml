@@ -710,7 +710,8 @@ jobs:
       - name: Provision disposable PostgreSQL cluster for dedicated empty-database tests
         run: |
           $root = "${{ runner.temp }}\album-haven-dedicated-postgres"
-          $port = 55433
+          # Below Windows' dynamic range (49152-65535), where Hyper-V/WinNAT exclusions land per boot (bind: Permission denied).
+          $port = 15433
           $owner = 'pytest_dedicated_owner'
           function New-Hex([int]$bytes) { -join ([Security.Cryptography.RandomNumberGenerator]::GetBytes($bytes) | ForEach-Object { $_.ToString('x2') }) }
           $password = New-Hex 24
@@ -725,7 +726,11 @@ jobs:
             Remove-Item -LiteralPath $pwfile -Force
           }
           & "$env:PGBIN\pg_ctl.exe" -D "$root\data" -l "$root\server.log" -o "-p $port -c listen_addresses=127.0.0.1" -w start
-          if ($LASTEXITCODE -ne 0) { throw "pg_ctl start failed with exit code $LASTEXITCODE." }
+          if ($LASTEXITCODE -ne 0) {
+            $startExitCode = $LASTEXITCODE
+            & netsh int ipv4 show excludedportrange protocol=tcp
+            throw "pg_ctl start on port $port failed with exit code $startExitCode."
+          }
           $env:PGPASSWORD = $password
           $targets = [ordered]@{
             ALBUM_HAVEN_DUPLICATE_RETIREMENT_TEST_DATABASE = "pytest_duplicate_retirement_$(New-Hex 8)"
@@ -765,7 +770,7 @@ jobs:
           $adminSecret = [string]$env:POSTGRESQL_ADMIN_PASSWORD
           if ([string]::IsNullOrWhiteSpace($adminSecret)) { $adminSecret = 'root' }
           for ($worker = 1; $worker -lt $workers; $worker++) {
-            $port = 55440 + $worker
+            $port = 15440 + $worker
             $root = "${{ runner.temp }}\album-haven-worker-postgres-w$worker"
             New-Item -ItemType Directory -Path $root | Out-Null
             $env:PGPASSWORD = $adminSecret
@@ -778,8 +783,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Granting the worker $worker data directory failed." }
             & "$env:PGBIN\pg_ctl.exe" -D "$root\data" -l "$root\server.log" -o "-p $port -c listen_addresses=127.0.0.1" -w start
             if ($LASTEXITCODE -ne 0) {
+              $startExitCode = $LASTEXITCODE
               Get-ChildItem -Path "$root\server.log", "$root\data\log" -File -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 40 }
-              throw "pg_ctl start for worker $worker failed with exit code $LASTEXITCODE."
+              & netsh int ipv4 show excludedportrange protocol=tcp
+              throw "pg_ctl start for worker $worker on port $port failed with exit code $startExitCode."
             }
             [IO.File]::AppendAllLines($env:PGPASSFILE, [string[]]($servicePgpass | ForEach-Object { $_ -replace "^127\.0\.0\.1:${servicePort}:", "127.0.0.1:${port}:" }), [Text.UTF8Encoding]::new($false))
             $values = [ordered]@{}
@@ -789,7 +796,7 @@ jobs:
             }
 
             $dedicatedRoot = "${{ runner.temp }}\album-haven-dedicated-postgres-w$worker"
-            $dedicatedPort = 55433 + $worker
+            $dedicatedPort = 15433 + $worker
             $password = New-Hex 24
             "::add-mask::$password"
             New-Item -ItemType Directory -Path $dedicatedRoot | Out-Null
@@ -802,7 +809,11 @@ jobs:
               Remove-Item -LiteralPath $pwfile -Force
             }
             & "$env:PGBIN\pg_ctl.exe" -D "$dedicatedRoot\data" -l "$dedicatedRoot\server.log" -o "-p $dedicatedPort -c listen_addresses=127.0.0.1" -w start
-            if ($LASTEXITCODE -ne 0) { throw "pg_ctl start failed with exit code $LASTEXITCODE." }
+            if ($LASTEXITCODE -ne 0) {
+              $startExitCode = $LASTEXITCODE
+              & netsh int ipv4 show excludedportrange protocol=tcp
+              throw "pg_ctl start for worker $worker on port $dedicatedPort failed with exit code $startExitCode."
+            }
             $env:PGPASSWORD = $password
             foreach ($entry in ([ordered]@{
               ALBUM_HAVEN_DUPLICATE_RETIREMENT_TEST_DATABASE = "pytest_duplicate_retirement_$(New-Hex 8)"

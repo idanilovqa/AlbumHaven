@@ -461,7 +461,7 @@ test('the artist tree lists no artist while every gallery source is switched off
 
 // Owner 2026-12-19 (question 13): while the library's tree waits for its first publication, NavigationTree's
 // placeholder rows stand under All artists in place of any artist row.
-test('a tree still being built shows placeholder rows under All artists and only a selected page\'s own artist row', () => {
+test('a tree still being built keeps the rows the page has, clickable, with placeholder rows under them', () => {
   const context = loadHelpers();
   const view = { surface: { active: 'albums' }, query: '', selected_artist: '', artist_count: 6 };
   const options = { view, allArtistsActiveOverride: true, treeBuilding: true };
@@ -469,6 +469,9 @@ test('a tree still being built shows placeholder rows under All artists and only
   assert.match(html, /data-sidebar-all-artists="1"/);
   assert.match(html, /data-navigation-tree-skeleton/);
   assert.doesNotMatch(html, /data-sidebar-artist=/);
+  // The start-up preview's rows stay clickable above the placeholders (FTC-GALLERY-STARTUP-008P).
+  const preview = context.buildSidebarHtml(view, [{ artist: 'Aardvark', count: 2 }, { artist: 'Beacon', count: 1 }], options);
+  assert.match(preview, /data-sidebar-artist="Aardvark"[\s\S]*data-sidebar-artist="Beacon"[\s\S]*data-navigation-tree-skeleton/);
   // A selected page keeps its own artist's row above the placeholders (FTC-GALLERY-PUBLICATION-001).
   const selected = { ...view, selected_artist: 'Northlight' };
   const selectedHtml = context.buildSidebarHtml(selected, [{ artist: 'Northlight', count: 3 }],

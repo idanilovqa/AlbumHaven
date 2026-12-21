@@ -8631,14 +8631,12 @@ function renderSidebar() {
   const sidebarShowAllArtistsOverride = Object.prototype.hasOwnProperty.call(state.gallery, 'sidebarShowAllArtistsOverride')
     ? state.gallery.sidebarShowAllArtistsOverride
     : null;
-  // While the library's tree waits for its first publication, placeholder rows stand in for its artists
-  // (awaitFirstArtistTreePublication); a selected page keeps its own artist's row above them
-  // (FTC-GALLERY-PUBLICATION-001), and a search tree lists its own matches.
+  // While the library's tree waits for its first publication (awaitFirstArtistTreePublication), the rows the
+  // page already has stay clickable, the start-up preview's or a selected page's own artist (FTC-GALLERY-STARTUP-008P,
+  // FTC-GALLERY-PUBLICATION-001), and placeholder rows stand under them for the rest until the published tree
+  // replaces them (owner, question 36). A search tree lists its own matches.
   const treeBuilding = Boolean(state.ui.rootArtistTreeBuilding) && !String(v?.query || '').trim();
-  const shownArtist = String(state.ui.pendingSidebarSelectedArtist || v?.selected_artist || '').trim();
-  const sidebarArtists = treeBuilding
-    ? resolveSidebarArtists(v, sidebarOverride).filter(item => shownArtist && item.artist === shownArtist)
-    : resolveSidebarArtists(v, sidebarOverride);
+  const sidebarArtists = resolveSidebarArtists(v, sidebarOverride);
   const pendingSidebarSelectedArtist = String(state.ui.pendingSidebarSelectedArtist || '').trim();
   const usePendingSidebarSelection = (
     pendingSidebarSelectedArtist

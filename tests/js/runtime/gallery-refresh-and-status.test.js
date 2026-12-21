@@ -9233,7 +9233,9 @@ test('a pending start-up tree waits for its publication across a navigation, the
   for (let attempt = 0; attempt < 10; attempt += 1) await flushMicrotasks();
   assert.equal(context.state.ui.rootArtistTreeBuilding, true, 'the gallery leaves the tree waiting');
 
-  // The user opens an artist before the publication: the library's tree keeps waiting, and asks nothing yet.
+  // The user opens a preview row's artist before the publication: the click keeps the sidebar's rows as they were
+  // (sidebarArtistsOverride), the library's tree keeps waiting, and asks nothing yet.
+  context.state.gallery = { ...context.state.gallery, sidebarArtistsOverride: context.state.view.artists_sidebar };
   context.state.view = { ...context.state.view, selected_artist: 'Northlight' };
   await context.loadDeferredRootArtistTree();
   context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: '0' });
@@ -9249,6 +9251,8 @@ test('a pending start-up tree waits for its publication across a navigation, the
   assert.equal(context.state.ui.rootArtistTreeBuilding, false);
   assert.equal(context.state.ui.rootArtistTreeDeferred, false);
   assert.deepEqual(context.state.view.artists_sidebar.map(item => item.artist), ['Northlight', 'Other']);
+  // The published tree replaces the preview rows the click kept, which the sidebar lists before the view's own.
+  assert.deepEqual(context.state.gallery.sidebarArtistsOverride.map(item => item.artist), ['Northlight', 'Other']);
   assert.equal(context.state.view.selected_artist, 'Northlight');
 });
 

@@ -30199,6 +30199,11 @@ async function loadDeferredRootArtistTree() {
     artists_sidebar_deferred: false,
   };
   if (state.view) state.view.artists_sidebar_deferred = false;
+  // An artist opened from the rows shown meanwhile kept them as the sidebar's (sidebarArtistsOverride), and the
+  // sidebar lists those before the view's own: the whole tree replaces them too.
+  if (Array.isArray(state.gallery?.sidebarArtistsOverride) && state.gallery.sidebarArtistsOverride.length) {
+    state.gallery.sidebarArtistsOverride = tree.artists_sidebar;
+  }
   // A search tree lists only its matches: the whole tree waits for the search to be cleared.
   if (String(state.view?.query || '').trim()) {
     if (state.ui.preSearchView) Object.assign(state.ui.preSearchView, tree);

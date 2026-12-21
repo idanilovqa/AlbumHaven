@@ -39556,6 +39556,7 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_edition_mapping ? buildMusicBrainzEditionMappingHtml(album.musicbrainz_edition_mapping) : '',
     album?.musicbrainz_copied_lengths ? buildMusicBrainzCopiedLengthsHtml(album.musicbrainz_copied_lengths) : '',
     album?.musicbrainz_tracks_to_combine ? buildMusicBrainzTracksToCombineHtml(album.musicbrainz_tracks_to_combine) : '',
+    album?.musicbrainz_one_file ? buildMusicBrainzOneFileHtml(album.musicbrainz_one_file) : '',
     reasons.includes('MBID: Rare edition')
       ? '<p class="utility-detail-meta">This album matches a rare edition: a bootleg, a pseudo-release or an unofficial release. It is kept as it is.</p>' : '',
   ].join('');
@@ -39587,6 +39588,14 @@ function buildMusicBrainzEditionGapsHtml(gaps) {
   const missing = (Array.isArray(gaps.missing_discs) ? gaps.missing_discs : []).map((item) => (
     line(MUSICBRAINZ_EDITION_WORDING.discLine(discName(item), item.disc_count, item.track_count))));
   return `${[...trackTables, ...missing].join('')}<div class="utility-detected-actions">${link}</div>`;
+}
+
+// An album of one file holding a whole release by length: split it into the release's tracks.
+function buildMusicBrainzOneFileHtml(oneFile) {
+  const link = buildMusicBrainzExternalLinkHtml(oneFile.musicbrainz_url, 'Open the release on MusicBrainz',
+    { title: 'Open release page' });
+  return `<p class="utility-detail-meta">${escapeHtml(`This file is the whole release by length (${musicBrainzEditionLength(oneFile.total_seconds)}). Split it into its ${oneFile.track_count} tracks?`)}</p>
+    <div class="utility-detected-actions">${link}</div>`;
 }
 
 // A length in seconds as m:ss, or h:mm:ss from an hour; a dash for none.

@@ -730,3 +730,12 @@ test('a rare edition says what makes it rare under Detected problems', () => {
   assert.match(html, /<p class="utility-detail-meta">This album matches a rare edition: a bootleg, a pseudo-release or an unofficial release\. It is kept as it is\.<\/p>/);
   assert.equal(context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Missing CD'] }), '');
 });
+
+test('an album of one file holding a whole release suggests splitting it, with the release linked', () => {
+  const { context } = loadContext();
+  const html = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['Album in one file: split suggested'],
+    musicbrainz_one_file: { album_key: 'k', release_mbid: GERMAN, track_count: 9, total_seconds: 3137,
+      musicbrainz_url: `https://musicbrainz.org/release/${GERMAN}` } });
+  assert.match(html, /<p class="utility-detail-meta">This file is the whole release by length \(52:17\)\. Split it into its 9 tracks\?<\/p>/);
+  assert.match(html, new RegExp(`<div class="utility-detected-actions">[^]*data-open-musicbrainz-url="https://musicbrainz.org/release/${GERMAN}"`));
+});

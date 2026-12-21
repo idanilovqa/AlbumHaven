@@ -91,3 +91,32 @@ def test_live_an_album_whose_discogs_release_is_unofficial_is_a_rare_edition(lab
     assert not _marked(fixture, quiet), "a refresh that changes nothing read marks nothing"
     _sql(fixture, "delete from library.local_album_discogs_lookups where album_key = %(album_key)s", quiet)
     assert not _rare(fixture), "an album that no longer holds the release is no rare edition"
+
+
+ONE_FILE = "Album in one file: split suggested"
+
+
+def test_live_an_album_of_one_file_holding_a_whole_release_suggests_splitting_it(labelled_library):
+    fixture = labelled_library
+    quiet = _album(fixture, "Quiet Album")
+    _release(fixture, [_medium(1, ["Opening", "Morning", "Evening"])])
+    pairing = [{"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 1, "length_delta_s": 0,
+                "joined": None}]
+    _decide(fixture, quiet, pairing=pairing, unpaired=[])
+    assert ONE_FILE not in _by_name(_page(fixture))["Quiet Album"]["problem_reasons"]
+
+    _clear_marks(fixture)
+    _sql(fixture, "update library.local_album_musicbrainz_releases set signals = array['whole_release_in_one_file']"
+                  " where album_key = %(album_key)s", quiet)
+    assert _marked(fixture, quiet), "the decision's new signal marks the album"
+    item = _by_name(_page(fixture))["Quiet Album"]
+    assert ONE_FILE in item["problem_reasons"]
+    # The release's three tracks of 200 s each: the length the file holds, and the tracks it splits into.
+    assert item["musicbrainz_one_file"] == {
+        "album_key": quiet["album_key"], "release_mbid": RELEASE, "track_count": 3, "total_seconds": 600,
+        "musicbrainz_url": f"https://musicbrainz.org/release/{RELEASE}"}
+    assert "musicbrainz_one_file" not in _by_name(_page(fixture, owner=False))["Quiet Album"]
+
+    _sql(fixture, "update library.local_album_musicbrainz_releases set signals = '{}' where album_key = %(album_key)s",
+         quiet)
+    assert ONE_FILE not in _by_name(_page(fixture))["Quiet Album"]["problem_reasons"]

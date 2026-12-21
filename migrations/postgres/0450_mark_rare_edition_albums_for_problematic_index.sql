@@ -1,17 +1,18 @@
 -- depends on: 0434_mark_edition_gap_albums_for_problematic_index.sql
 -- MusicBrainz Delivery 2: an album matched to a rare edition lists "MBID: Rare edition" in the Problematic Files
 -- index: its decided MusicBrainz release is a bootleg or a pseudo-release, or its Discogs release (a found lookup or
--- a kept fallback) is an unofficial release.
+-- a kept fallback) is an unofficial release. An album of one file the matcher found to hold a whole release (its
+-- decision's 'whole_release_in_one_file' signal) lists "Album in one file: split suggested".
 --
 -- Its inputs mark the album through the journal the index drains (0188), in the writer's own transaction:
---   * the album's decision: 0393's trigger already watches it;
+--   * the album's decision: 0393's trigger already watches it, now also its signals;
 --   * the release's status: 0434's trigger on releases, now also comparing the status;
 --   * the album's Discogs release: 0393's trigger, on the two tables that name it;
 --   * that release's formats: the albums that name it, through 0404's indexes on both tables by release.
 -- An update that changes nothing read marks nothing. The albums the label may list now are marked once below: that
 -- recomputes their items, and infers nothing from the data.
 
--- 0434's body with the album's Discogs release.
+-- 0434's body with the decision's signals and the album's Discogs release.
 create or replace function library.musicbrainz_label_input(watched text, row_value jsonb)
 returns jsonb language sql immutable set search_path = pg_catalog as $$
   select case watched
@@ -33,7 +34,7 @@ returns jsonb language sql immutable set search_path = pg_catalog as $$
     when 'local_album_musicbrainz_releases' then case when row_value ->> 'state' = 'release'
       then jsonb_build_array(row_value -> 'release_mbid', row_value -> 'disc_position',
                              row_value -> 'track_pairing', row_value -> 'unpaired_release_positions',
-                             row_value -> 'no_matching_edition') end
+                             row_value -> 'no_matching_edition', row_value -> 'signals') end
     when 'local_album_discogs_lookups' then case when row_value ->> 'state' = 'found'
       then jsonb_build_array(row_value -> 'discogs_release_id') end
     when 'local_album_discogs_releases' then jsonb_build_array(row_value -> 'discogs_release_id')
@@ -127,11 +128,17 @@ create trigger discogs_releases_problematic_update after update on integration.d
   referencing old table as old_rows new table as new_rows
   for each statement execute function library.mark_rare_discogs_release_albums();
 
--- Once: the albums on a rare edition now.
+-- Once: the albums on a rare edition, or of one file holding a whole release, now.
 do $$
 declare selected record;
 begin
   for selected in
+    select albums.library_id, albums.id
+    from library.local_album_musicbrainz_releases decisions
+    join library.local_albums albums
+      on albums.library_id = decisions.library_id and albums.album_key = decisions.album_key
+    where decisions.state = 'release' and 'whole_release_in_one_file' = any(decisions.signals)
+    union
     select albums.library_id, albums.id
     from library.local_album_musicbrainz_releases decisions
     join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid

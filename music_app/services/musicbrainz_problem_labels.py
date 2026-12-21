@@ -38,14 +38,18 @@ MISSING_CD_LABEL = "MBID: Missing CD"
 TRACKS_NEED_COMBINING_LABEL = "MBID: Tracks need combining"
 # The album's edition is rare: its decided release a bootleg or a pseudo-release, or its Discogs release unofficial.
 RARE_EDITION_LABEL = "MBID: Rare edition"
+# The album's one file holds the whole decided release by length (the matcher's signal): split it into its tracks.
+ONE_FILE_LABEL = "Album in one file: split suggested"
 LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
                     NO_MATCHING_EDITION_LABEL, PARTIAL_ALBUM_LABEL, MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
-                    TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL})
+                    TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL,
+                    ONE_FILE_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths",
                  "musicbrainz_artist_undecided", "musicbrainz_unlinked", "musicbrainz_edition_gaps",
-                 "musicbrainz_edition_mapping", "musicbrainz_copied_lengths", "musicbrainz_tracks_to_combine")
+                 "musicbrainz_edition_mapping", "musicbrainz_copied_lengths", "musicbrainz_tracks_to_combine",
+                 "musicbrainz_one_file")
 _CORRECTION_FIELDS = ("correction_count", "auto_count", "review_count", "review_whole")
 
 # A flagged album's release tracks without a length (its compared disc, or every disc), each with the local track
@@ -338,6 +342,25 @@ _RARE_EDITION_SQL = """
             where kept.library_id = albums.library_id and kept.album_key = albums.album_key))
 """
 
+# An album of one file the matcher found to hold its whole decided release: that release's length and its tracks.
+# The decision's and the release's primary keys; the album's own tracks.
+_ONE_FILE_SQL = """
+      select decisions.release_mbid::text as release_mbid,
+             (select count(*) from jsonb_array_elements(releases.media) media(medium)
+              cross join lateral jsonb_array_elements(coalesce(media.medium -> 'tracks', '[]'::jsonb)) tracks(track)
+             )::integer as track_count,
+             round((select coalesce(sum((tracks.track ->> 'length')::numeric), 0)
+                    from jsonb_array_elements(releases.media) media(medium)
+                    cross join lateral jsonb_array_elements(coalesce(media.medium -> 'tracks', '[]'::jsonb))
+                      tracks(track)) / 1000)::integer as total_seconds
+      from library.local_album_musicbrainz_releases decisions
+      join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
+      where decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
+        and decisions.state = 'release' and 'whole_release_in_one_file' = any(decisions.signals)
+        and (select count(*) from library.local_tracks tracks
+             where tracks.library_id = albums.library_id and tracks.album_id = albums.id) = 1
+"""
+
 _ALBUM_LABELS_ROW_SQL = f"""
     select albums.id as album_id, albums.album_key, albums.title as album_title, albums.release_year as year,
            albums.cover_path, artists.id as local_artist_id, artists.name as artist_name,
@@ -372,6 +395,8 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(rare)s::text, 1 where rare.rare
                union
+               select %(one_file)s::text, 1 where one_file.release_mbid is not null
+               union
                select %(remote)s::text, 2 where copied.tracks is not null
                union
                select %(correction)s::text, 3 where unlinked.suggestions is not null
@@ -383,6 +408,8 @@ _ALBUM_LABELS_ROW_SQL = f"""
            mapping.release_mbid as mapping_release_mbid, mapping.tracks as mapping_tracks,
            copied.release_mbid as copied_release_mbid, copied.tracks as copied_tracks,
            combined.release_mbid as combined_release_mbid, combined.tracks as combined_tracks,
+           one_file.release_mbid as one_file_release_mbid, one_file.track_count as one_file_track_count,
+           one_file.total_seconds as one_file_total_seconds,
            exists (select 1 from library.local_album_musicbrainz_correction_groups groups
                    where groups.library_id = albums.library_id and groups.album_key = albums.album_key
                      and groups.section = '{NEEDED_SECTION}') as needs_correction,
@@ -400,6 +427,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
     left join lateral ({_COPIED_LENGTHS_SQL}) copied on true
     left join lateral ({_TRACKS_TO_COMBINE_SQL}) combined on true
     left join lateral ({_RARE_EDITION_SQL}) rare on true
+    left join lateral ({_ONE_FILE_SQL}) one_file on true
 """
 # For the index backfill (once, with its progress): the albums listed by a label alone.
 LABELLED_ALBUM_IDS_SQL = f"""
@@ -422,7 +450,8 @@ LABELLED_ALBUM_IDS_SQL = f"""
       or exists ({_EDITION_MAPPING_SQL})
       or exists ({_COPIED_LENGTHS_SQL})
       or exists ({_TRACKS_TO_COMBINE_SQL})
-      or exists ({_RARE_EDITION_SQL}))
+      or exists ({_RARE_EDITION_SQL})
+      or exists ({_ONE_FILE_SQL}))
 """
 # The library owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
 # the stored totals, one row per group (0260).
@@ -439,7 +468,7 @@ LABEL_PARAMETERS = {"no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOC
                     "remote": REMOTE_INFO_LABEL, "edition": NO_MATCHING_EDITION_LABEL, "partial": PARTIAL_ALBUM_LABEL,
                     "undecided": MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, "correction": DATA_CORRECTION_LABEL,
                     "missing_tracks": MISSING_TRACKS_LABEL, "missing_cd": MISSING_CD_LABEL,
-                    "combine": TRACKS_NEED_COMBINING_LABEL, "rare": RARE_EDITION_LABEL}
+                    "combine": TRACKS_NEED_COMBINING_LABEL, "rare": RARE_EDITION_LABEL, "one_file": ONE_FILE_LABEL}
 
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:
@@ -556,6 +585,10 @@ def edition_details(album: Mapping[str, object]) -> dict[str, object]:
             release = album.get(f"{prefix}_release_mbid")
             details[field] = {"album_key": str(album["album_key"]), "release_mbid": release,
                               "musicbrainz_url": release_url(release), "tracks": list(tracks)}
+    if release := album.get("one_file_release_mbid"):
+        details["musicbrainz_one_file"] = {
+            "album_key": str(album["album_key"]), "release_mbid": release, "musicbrainz_url": release_url(release),
+            "track_count": album.get("one_file_track_count"), "total_seconds": album.get("one_file_total_seconds")}
     return details
 
 

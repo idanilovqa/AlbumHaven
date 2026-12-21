@@ -942,7 +942,8 @@ def _resolve_by_credit(albums: list[dict[str, object]], local_name: str, mirror:
     display_name = " ".join(local_name.casefold().split()) in VA_NAMES
     _sample_unresolved(albums, results, releases, mirror,
                        credited=lambda release: display_name or credit_names_artist(
-                           local_name, release.get("artist_credit") or []))
+                           local_name, release.get("artist_credit") or [])
+                       or credit_initials_name(local_name, release.get("artist_credit") or []))
     return _complete(albums, results, mirror, releases, names=(local_name,))
 
 
@@ -1115,9 +1116,20 @@ def _recording_sample_release(album: dict[str, object], mirror: _Mirror, fetched
     return (result, release) if result["state"] == "release" else (None, None)
 
 
+def credit_initials_name(local_name: object, credit: list[dict[str, object]]) -> bool:
+    """A local name of three or more capitals that are the credit's initials ("JBK" for "Jansen Barbieri
+    Karn", or for three credited names): the credit is the artist's own (matcher 12). A name repeated
+    ("JBK/JBK") is that name."""
+    parts = {re.sub(r"[.\s]", "", part) for part in re.split(r"[/;]", str(local_name or ""))} - {""}
+    local = parts.pop() if len(parts) == 1 else ""
+    words = " ".join(str(part.get("name") or "") for part in credit or []).split()
+    return len(local) >= 3 and local.isalpha() and local.isupper() \
+        and "".join(word[0] for word in words if word[:1].isalpha()).upper() == local
+
+
 # Albums a job searches by their songs.
 _MAX_SAMPLED_ALBUMS = 3
-_SAMPLED_DIAGNOSTICS = frozenset({"no_title_match", "tracks_differ", "title_only"})
+_SAMPLED_DIAGNOSTICS = frozenset({"no_title_match", "tracks_differ", "title_only", "artist_differs"})
 
 
 def _sample_unresolved(albums: list[dict[str, object]], results: list[dict[str, object]],

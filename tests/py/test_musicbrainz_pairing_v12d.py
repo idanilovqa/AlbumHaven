@@ -181,3 +181,61 @@ def test_suite_parts_agree_by_their_songs_whatever_marks_the_part():
               ("Amber Road B) Home", 507)]
     signals = album_signals({"tracks": _files(local)}, {"tracks": _release(remote)["media"][0]["tracks"]})
     assert {"track_list", "track_count"} <= signals
+
+
+def test_most_of_an_edition_in_place_with_some_titles_renamed_is_that_edition_missing_its_last_tracks():
+    remote = [("Opening", 102), ("Inner Pictures Part I", 374), ("Inner Pictures Part II", 379), ("Choice", 290),
+              ("Devotion Part I", 404), ("Devotion Part II", 354), ("Blossoms", 309), ("Daily", 415),
+              ("Boiling", 352), ("Bitter", 344), ("Rebirth", 494), ("Lost One", 295), ("Last One", 599)]
+    local = [("Opening", 102), ("Colours", 374), ("Unlimited", 379), ("Choice", 289), ("After Hours", 402),
+             ("Flying", 353), ("Blossoms", 309), ("Daily", 407), ("Boiling", 350), ("Bitter", 344), ("Rebirth", 490)]
+    signals = album_signals({"tracks": _files(local)}, {"tracks": _release(remote)["media"][0]["tracks"]})
+    assert {"incomplete", "track_list", "renamed_track"} <= signals
+    # Out of place, or with most titles otherwise, it is not.
+    shuffled = local[1:] + local[:1]
+    assert "incomplete" not in album_signals({"tracks": _files(shuffled)},
+                                             {"tracks": _release(remote)["media"][0]["tracks"]})
+    renamed = [(f"Other {n}", seconds) for n, (_title, seconds) in enumerate(local)]
+    assert "incomplete" not in album_signals({"tracks": _files(renamed)},
+                                             {"tracks": _release(remote)["media"][0]["tracks"]})
+
+
+def test_an_edition_with_mixes_after_the_album_is_found_with_every_file_a_few_seconds_shorter():
+    songs = [("Perfect Pair", 254), ("Model", 231), ("Sleepless", 319), ("Open Heart", 186), ("Clouds", 287),
+             ("Industry", 425), ("Dig", 197), ("Warning", 209), ("Tongues Part III", 363), ("Barber Shop", 98),
+             ("Zone A", 105), ("Zone B", 273)]
+    remote = songs + [("Sleepless (long mix)", 447), ("Sleepless (club mix)", 325), ("Sleepless (dance mix)", 378)]
+    local = [(title, seconds - shorter) for (title, seconds), shorter in zip(songs, (4, 4, -1, 2, 3, 1, 1, 1, 3, 4, 5, 5))]
+    signals = album_signals({"tracks": _files(local)}, {"tracks": _release(remote)["media"][0]["tracks"]})
+    assert "incomplete" in signals and "renamed_track" not in signals
+
+
+UNNAMED_SUITE = [("Opening", 302), ("Is It Over", 353), ("Free Passage", 158), ("Dusk", 257), ("Haze", 229),
+                 ("Long Ago", 261), ("Reflections", 110), ("Chosen", 141), ("Mockery", 178), ("Unbroken", 215),
+                 ("Steel World", 338), ("Defeat", 150), ("Doom", 338), ("Finale", 145), ("Haze Again", 166)]
+
+
+def test_files_whose_lengths_add_up_to_the_one_release_track_left_where_they_are_are_that_track():
+    from music_app.services.musicbrainz_evidence import joined_suites
+    from music_app.services.musicbrainz_track_order import pair_tracks
+    release = _release([("Opening", 300), ("Is It Over", 351), ("Free Passage", 156), ("Dusk", 255),
+                        ("The Crown", 2278)])
+    remote = release["media"][0]["tracks"]
+    assert joined_suites(_files(UNNAMED_SUITE), remote) == ([(range(4, 15), 4)], [])
+    signals = album_signals({"tracks": _files(UNNAMED_SUITE)}, {"tracks": remote})
+    assert {"track_list", "track_count"} <= signals
+    paired = pair_tracks(_files(UNNAMED_SUITE), release)
+    assert [pair["joined"] for pair in paired["pairing"]] == [False] * 4 + ["merged"] * 11
+    assert {pair["length_delta_s"] for pair in paired["pairing"][4:]} == {-7.0}
+    # Lengths that do not add up, or nothing agreeing around the gap, join nothing.
+    long = _release([("Opening", 300), ("Is It Over", 351), ("Free Passage", 156), ("Dusk", 255), ("The Crown", 2400)])
+    assert joined_suites(_files(UNNAMED_SUITE), long["media"][0]["tracks"]) == ([], [])
+    other = _release([("Other", 300), ("Songs", 2278)])
+    assert joined_suites(_files(UNNAMED_SUITE[3:]), other["media"][0]["tracks"]) == ([], [])
+
+
+def test_a_band_named_after_its_leader_agrees_written_with_a_possessive_or_with_and_the():
+    from music_app.services.musicbrainz_evidence import name_keys
+    assert name_keys("Orin Vale’s Glass Project") & name_keys("Orin Vale & The Glass Project")
+    assert name_keys("Orin Vale's Glass Project") & name_keys("Orin Vale and the Glass Project")
+    assert not name_keys("Orin Vale") & name_keys("Orin Vale & The Glass Project")

@@ -82,3 +82,19 @@ def test_only_albums_left_unresolved_are_sampled_a_few_a_job_and_another_credit_
     results[0] = {"local_album_id": 7, "state": "unresolved", "diagnostic": "tracks_differ", "signals": []}
     _sample_unresolved(albums, results, {}, _Mirror(Client(), 40), credited=lambda release: True)
     assert "artist_differs" not in results[0]["signals"]
+
+
+def test_a_credit_whose_initials_spell_the_local_name_is_the_artists_own():
+    from music_app.services.musicbrainz_release_identity import credit_initials_name
+    credit = [{"name": "Orin Barrow Kale", "artist_mbid": "00000000-0000-4000-8000-0000000000e1",
+               "artist_name": "Orin Barrow Kale", "join_phrase": ""}]
+    assert credit_initials_name("OBK", credit)
+    assert credit_initials_name("O.B.K.", credit)
+    assert credit_initials_name("OBK/OBK", credit)
+    assert not credit_initials_name("OBK/XYZ", credit)
+    assert not credit_initials_name("OB", credit)
+    assert not credit_initials_name("Orin", credit)
+    joined = [{"name": "Orin", "artist_name": "Orin", "join_phrase": ", "},
+              {"name": "Barrow", "artist_name": "Barrow", "join_phrase": " & "},
+              {"name": "Kale", "artist_name": "Kale", "join_phrase": ""}]
+    assert credit_initials_name("OBK", joined)

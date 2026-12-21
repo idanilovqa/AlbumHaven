@@ -168,7 +168,41 @@ def joined_suites(local_tracks: list[dict[str, object]], remote_tracks: list[dic
 
     merged = joins(local_tracks, remote_tracks, "duration_seconds", "length")
     split = [(whole, run) for run, whole in joins(remote_tracks, local_tracks, "length", "duration_seconds")]
+    if not merged and not split:
+        merged = _unnamed_join(local_tracks, remote_tracks)
     return merged, split
+
+
+# An unnamed suite's parts add up to its one release track within this share of its length, or 3 s.
+_UNNAMED_SUITE_SHARE = 0.01
+
+
+def _unnamed_join(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]
+                  ) -> list[tuple[range, int]]:
+    """A suite no title names (matcher 12): after the tracks that agree in place from the start, and before
+    those that agree from the end (two or more in all), one release track is left beside two or more files
+    whose lengths add up to its own: those files are that track."""
+    def agrees(local: dict[str, object], remote: dict[str, object]) -> bool:
+        gap, length = _seconds_apart(local, remote), float(remote.get("length") or 0) / 1000
+        return gap is not None and gap <= max(3.0, _TITLED_SHARE * length) and (
+            fold(local.get("title")) == fold(remote.get("title")) or bool(near_title(local.get("title"),
+                                                                                     remote.get("title"))))
+
+    head = 0
+    while head < min(len(local_tracks), len(remote_tracks)) and agrees(local_tracks[head], remote_tracks[head]):
+        head += 1
+    tail = 0
+    while tail < min(len(local_tracks), len(remote_tracks)) - head \
+            and agrees(local_tracks[-1 - tail], remote_tracks[-1 - tail]):
+        tail += 1
+    parts, wholes = range(head, len(local_tracks) - tail), range(head, len(remote_tracks) - tail)
+    if head + tail < 2 or len(wholes) != 1 or len(parts) < 2:
+        return []
+    seconds = [_seconds(local_tracks[index], "duration_seconds") for index in parts]
+    length = _seconds(remote_tracks[wholes[0]], "length")
+    if not all(seconds) or not length or abs(sum(seconds) - length) > max(3.0, _UNNAMED_SUITE_SHARE * length):
+        return []
+    return [(parts, wholes[0])]
 
 
 def _numbers_as_digits(text: str, words: dict[str, int] | None = None) -> str:
@@ -184,6 +218,10 @@ def _numbers_as_digits(text: str, words: dict[str, int] | None = None) -> str:
         else:
             out.append(str(value) if value is not None else word)
     return " ".join(out)
+
+
+_POSSESSIVE = re.compile(r"['’]s\b", re.IGNORECASE)
+_LOOSE_NAME = "~"
 
 
 def name_keys(value: object) -> set[str]:
@@ -214,6 +252,12 @@ def name_keys(value: object) -> set[str]:
                 keys.add("".join(words[1:]))
             if len(words) > 1 and words[-1] in _ARTICLES:
                 keys.add("".join(words[:-1]))
+        # A band named after its leader, with a possessive or "& The" ("X's Y" is "X & The Y"): its words
+        # but those (matcher 12), a key of its own kind.
+        loose = [word for word in fold(_SEPARATORS.sub(" ", _POSSESSIVE.sub("", name))).split()
+                 if word not in _ARTICLES and word != "and"]
+        if len(loose) > 2:
+            keys.add(_LOOSE_NAME + "".join(loose))
     keys.discard("")
     if not keys and raw:
         keys.add(raw.casefold())
@@ -1016,6 +1060,12 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
                 in_order = _pairing_in_order(local_tracks, remote_tracks, works)
                 if in_order:
                     signals |= {"incomplete", "track_list", "durations"} | ({"renamed_track"} if in_order[1] else set())
+                elif len(shared) >= 0.6 * len(local_tracks) and _every_position_fits(
+                        local_tracks, remote_tracks[:len(local_tracks)], share=_TITLED_SHARE, offset=True):
+                    # The edition's opening tracks, each in its place by its length, most by their titles too:
+                    # that edition, its last tracks missing and the other titles corrected (matcher 12).
+                    signals |= {"incomplete", "track_list", "durations"} \
+                        | ({"renamed_track"} if len(shared) < len(local_tracks) else set())
             elif (part := _part_of_edition(local_tracks, remote_tracks, works)) is not None:
                 # A part of an edition, its tracks in order (by index and by place) beside songs the edition
                 # lacks (local extras), most of the files from three: a few files never show the album matches
@@ -1248,12 +1298,17 @@ def _head(title: object) -> str:
 
 
 def _every_position_fits(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]], *,
-                         share: float = 0) -> bool:
-    """Every length agrees in place within 3 s, or ``share`` of the release track's length if that is more."""
-    gaps = [(_seconds_apart(local, remote), float(remote.get("length") or 0) / 1000)
-            for local, remote in zip(local_tracks, remote_tracks)]
-    return bool(gaps) and len(local_tracks) == len(remote_tracks) and all(
-        gap is not None and gap <= max(3, share * length) for gap, length in gaps)
+                         share: float = 0, offset: bool = False) -> bool:
+    """Every length agrees in place within 3 s, or ``share`` of the release track's length if that is more;
+    with ``offset``, measured from the median difference (a rip's own offset)."""
+    local_lengths = [float(track.get("duration_seconds") or 0) for track in local_tracks]
+    remote_lengths = [float(track.get("length") or 0) / 1000 for track in remote_tracks]
+    if not local_lengths or len(local_lengths) != len(remote_lengths) or not all(local_lengths + remote_lengths):
+        return False
+    differences = [local - remote for local, remote in zip(local_lengths, remote_lengths)]
+    shift = sorted(differences)[len(differences) // 2] if offset else 0
+    return all(abs(difference - shift) <= max(3, share * length)
+               for difference, length in zip(differences, remote_lengths))
 
 
 def _titles_unusable(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:

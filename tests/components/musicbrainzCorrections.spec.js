@@ -733,3 +733,122 @@ test('R7: opened at a change on a later page, the queue reads on through its alb
   await expect(row).not.toHaveClass(/album-track-table__row--found/, { timeout: 4000 });
   await expect(page.locator('.album-track-table__row--found')).toHaveCount(0);
 });
+
+// A table that scrolls on its own (overflow: 'local') keeps scrolling inside its frame, whatever frame holds it:
+// nothing passes its pane's edge, it never scrolls up and down, and a blinking row's whole blink (an inset accent
+// and tint) stays inside what the table shows. A table edge (::after) is drawn only where it is not clipped.
+function localTables(page) {
+  return page.evaluate(() => {
+    const detail = document.getElementById('utility-problematic-detail');
+    const pane = detail.getBoundingClientRect();
+    const contentRight = pane.right - parseFloat(getComputedStyle(detail).paddingRight);
+    return { paneOverflow: detail.scrollWidth - detail.clientWidth,
+      tables: [...detail.querySelectorAll('.compact-data-table[data-cdt-overflow="local"]')].map((table) => {
+        const box = table.getBoundingClientRect();
+        const edge = getComputedStyle(table, '::after');
+        return { overflowX: getComputedStyle(table).overflowX, insidePane: box.right <= contentRight + 0.5,
+          scrolls: table.scrollWidth > table.clientWidth, upAndDown: table.scrollHeight - table.clientHeight,
+          edgeClipped: edge.content !== 'none' && (parseFloat(edge.right) < 0 || parseFloat(edge.bottom) < 0) };
+      }) };
+  });
+}
+
+// The row's blink paused at its strongest frame, and where it falls against the table's visible inside.
+function blinkPlacement(row) {
+  return row.evaluate((node) => {
+    node.classList.add('album-track-table__row--found');
+    const [animation] = node.getAnimations();
+    animation.pause();
+    animation.currentTime = 600;
+    const table = node.closest('.compact-data-table');
+    node.scrollIntoView({ block: 'center', inline: 'start' });
+    table.scrollLeft = 0;
+    const box = node.getBoundingClientRect();
+    const frame = table.getBoundingClientRect();
+    const inside = { left: frame.left + table.clientLeft, top: frame.top + table.clientTop };
+    const shadow = getComputedStyle(node).boxShadow;
+    const stripe = document.elementFromPoint(box.left + 1, box.top + box.height / 2);
+    return { name: animation.animationName, inset: shadow !== 'none' && shadow.split(/,(?![^(]*\))/).every((part) => part.includes('inset')),
+      left: box.left >= inside.left - 0.5, top: box.top >= inside.top - 0.5,
+      bottom: box.bottom <= inside.top + table.clientHeight + 0.5, stripeShown: node.contains(stripe) };
+  });
+}
+
+for (const width of [1024, 1280]) {
+  test(`R8: at ${width} px the Edits Queue tables scroll inside their pane, nothing passes its edge, and every action stays reachable`, async ({ page }) => {
+    await mount(page, { width, height: 800 });
+    await showQueue(page, { lookups: false });
+
+    const { paneOverflow, tables } = await localTables(page);
+    expect(paneOverflow).toBe(0);
+    expect(tables.length).toBeGreaterThan(0);
+    for (const table of tables) {
+      // At 1024 px the queue's columns are wider than its pane and scroll in their own table; at 1280 px they fit.
+      expect(table).toEqual({ overflowX: 'auto', insidePane: true, scrolls: width === 1024, upAndDown: 0, edgeClipped: false });
+    }
+    // Scrolled to its end, each table shows its last row's actions whole and under the pointer.
+    const actions = await page.locator('#utility-problematic-detail .compact-data-table[data-cdt-overflow="local"]').evaluateAll((all) => all.map((table) => {
+      table.scrollLeft = table.scrollWidth;
+      const right = table.getBoundingClientRect().left + table.clientLeft + table.clientWidth;
+      const buttons = [...table.querySelectorAll('.compact-data-table-row:last-child button')].filter((button) => button.getClientRects().length);
+      return buttons.map((button) => {
+        button.scrollIntoView({ block: 'center', inline: 'nearest' });
+        const box = button.getBoundingClientRect();
+        return box.right <= right + 0.5 && button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+      });
+    }));
+    expect(actions.flat().length).toBeGreaterThan(0);
+    expect(actions.flat().every(Boolean)).toBe(true);
+  });
+}
+
+test('R8: at 1024 px a blinking Edits Queue row shows its whole blink inside its scrolling table', async ({ page }) => {
+  await mount(page, { width: 1024, height: 800 });
+  await showQueue(page, { sections: ['review'], lookups: false });
+
+  const placement = await blinkPlacement(page.locator('#utility-problematic-detail').getByRole('row').filter({ hasText: 'Lantern Sng' }));
+  expect(placement).toEqual({ name: 'album-track-table-found', inset: true, left: true, top: true, bottom: true, stripeShown: true });
+  expect((await localTables(page)).tables.every((table) => table.upAndDown === 0 && !table.edgeClipped)).toBe(true);
+});
+
+for (const mode of ['dark', 'light']) {
+  test(`R8: at 1024 px a Problematic Files detected-problems table (${mode}) stays inside its pane and shows a focused pill's whole ring`, async ({ page }) => {
+    await mount(page, { width: 1024, height: 800 });
+    await page.evaluate((appearance) => {
+      document.documentElement.setAttribute('data-appearance-mode', appearance);
+      document.getElementById('utility-modal').setAttribute('data-active-tab', 'problematic-files');
+      const path = (n) => `X:/fixture/Harbor Field/0${n} - Quay Song ${n}.flac`;
+      document.getElementById('utility-problematic-detail').innerHTML = buildDetectedProblemsHtml({
+        key: 'harbor-field', name: 'Harbor Field', album_artist: 'Harbor Lights', problem_reasons: [],
+        tracks: [1, 2, 3].map((n) => ({ path: path(n), title: `Quay Song ${n}`, track_number: n })),
+        track_problem_rows: [1, 2, 3].map((n) => ({ path: path(n), filename: `0${n} - Quay Song ${n}.flac`,
+          reasons: ['Missing year', 'Missing genre'],
+          ignorable_reasons: [{ reason: 'Missing year', row_key: `year-${n}` }, { reason: 'Missing genre', row_key: `genre-${n}` }],
+          current_values: [{ label: 'Year', value: '' }, { label: 'Genre', value: '' }] })),
+      });
+    }, mode);
+    const detail = page.locator('#utility-problematic-detail');
+    await expect(detail.getByRole('table', { name: 'Detected problems' })).toBeVisible();
+
+    const { paneOverflow, tables } = await localTables(page);
+    expect(paneOverflow).toBe(0);
+    expect(tables).toHaveLength(1);
+    expect(tables[0]).toMatchObject({ overflowX: 'auto', insidePane: true, upAndDown: 0, edgeClipped: false });
+    // The first and last rows' pills, focused from the keyboard: each focus ring falls inside what the table shows.
+    for (const name of ['Quay Song 1', 'Quay Song 3']) {
+      const ring = await detail.getByRole('row').filter({ hasText: name }).getByRole('button', { name: 'Missing year' }).evaluate((pill) => {
+        pill.focus({ focusVisible: true });
+        const style = getComputedStyle(pill);
+        const reach = style.outlineStyle === 'none' ? 0 : Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset));
+        const box = pill.getBoundingClientRect();
+        const table = pill.closest('.compact-data-table');
+        const frame = table.getBoundingClientRect();
+        const left = frame.left + table.clientLeft;
+        const top = frame.top + table.clientTop;
+        return { focused: pill.matches(':focus-visible'), left: box.left - reach >= left - 0.5, top: box.top - reach >= top - 0.5,
+          right: box.right + reach <= left + table.clientWidth + 0.5, bottom: box.bottom + reach <= top + table.clientHeight + 0.5 };
+      });
+      expect(ring).toEqual({ focused: true, left: true, top: true, right: true, bottom: true });
+    }
+  });
+}

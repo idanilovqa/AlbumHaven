@@ -35,6 +35,9 @@ def _medium(position, *tracks):
 
 
 def _store_release(connection, mbid, title, credit, media):
+    # The release's group first, where the test has not stored it.
+    connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                       " values (%s, %s, %s) on conflict (mbid) do nothing", (GROUP, title, NOW))
     connection.execute(
         "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, media,"
         " refreshed_at) values (%s, %s, %s, %s, %s, %s)",

@@ -1227,9 +1227,10 @@ def _release_or_disc(album: dict[str, object], release: dict[str, object], full:
 
 def _names_artist(local_name: str, credits: list[dict[str, object]], mirror: _Mirror, related: dict[str, bool], *,
                   aliases: bool) -> bool:
-    """A credit naming the local artist itself: by name, family name, as its ensemble, or (``aliases``) by an
-    alias MusicBrainz records."""
+    """A credit naming the local artist itself: by name, family name, its initials, as its ensemble, or
+    (``aliases``) by an alias MusicBrainz records."""
     return credit_names_artist(local_name, credits) or _family_name_names_artist(local_name, credits) \
+        or credit_initials_name(local_name, credits) \
         or _ensemble_names_artist(local_name, credits) \
         or (aliases and _alias_names_artist(local_name, credits, mirror, related))
 

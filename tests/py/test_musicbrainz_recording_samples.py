@@ -98,6 +98,8 @@ def test_a_credit_whose_initials_spell_the_local_name_is_the_artists_own():
               {"name": "Barrow", "artist_name": "Barrow", "join_phrase": " & "},
               {"name": "Kale", "artist_name": "Kale", "join_phrase": ""}]
     assert credit_initials_name("OBK", joined)
+    from music_app.services.musicbrainz_release_identity import _names_artist
+    assert _names_artist("OBK", credit, None, {}, aliases=False)
 
 
 BOX = {"id": "00000000-0000-4000-8000-0000000000f1", "title": "Harbour Nights", "date": "2008", "track_count": 5,

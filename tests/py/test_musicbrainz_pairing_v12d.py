@@ -266,5 +266,10 @@ def test_a_classical_work_numbered_otherwise_in_place_refuses_the_release():
     assert not works_differ("Symphony No. 5 in C minor", "Symphony No. 5 in C minor, Op. 67")
     assert not works_differ("Song # 1", "Song # 2")
     signals = album_signals({"tracks": _files([("Serenade, Op. 22", 300), ("Other Piece Entirely", 200)])},
-                            {"tracks": _release([("Serenade, Op. 44", 301), ("Other Piece Entirely", 200)])["media"][0]["tracks"]})
+                            {"tracks": _release([("Serenade, Op. 44", 340), ("Other Piece Entirely", 200)])["media"][0]["tracks"]})
     assert "track_list" not in signals and "tracks_differ" in signals
+    # One mistagged work among many, its length in place, is a tag to correct, not another programme.
+    works = [(f"Dance No. {number} in D", 200 + number * 7) for number in range(1, 9)]
+    mistagged = [("Dance No. 9 in D", 207), *works[1:]]
+    assert "track_list" in album_signals({"tracks": _files(mistagged)},
+                                         {"tracks": _release(works)["media"][0]["tracks"]})

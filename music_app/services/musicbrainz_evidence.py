@@ -877,9 +877,15 @@ def near_title(local: object, remote: object) -> float:
 
 
 def _another_work_in_place(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
+    """A classical work at a track's place that is another work, its length otherwise too, or more than a
+    quarter of the works in place other works: one mistagged work whose length fits is a tag to correct."""
     ordered = sorted(local_tracks, key=lambda track: (int(track.get("disc_number") or 1),
                                                        int(track.get("track_number") or 0)))
-    return any(works_differ(local.get("title"), remote.get("title")) for local, remote in zip(ordered, remote_tracks))
+    pairs = [(local, remote) for local, remote in zip(ordered, remote_tracks)
+             if names_a_work(local.get("title")) and names_a_work(remote.get("title"))]
+    differing = [(local, remote) for local, remote in pairs if works_differ(local.get("title"), remote.get("title"))]
+    return len(differing) * 4 > len(pairs) or any(not _every_position_fits([local], [remote], share=_TITLED_SHARE)
+                                                  for local, remote in differing)
 
 
 def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> set[str]:

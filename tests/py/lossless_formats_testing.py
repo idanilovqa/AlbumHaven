@@ -7,6 +7,7 @@ FFmpeg tags WavPack and TTA with APEv2, as the owner's test album was tagged (ow
 from __future__ import annotations
 
 import struct
+from dataclasses import dataclass
 import subprocess
 from pathlib import Path
 
@@ -122,10 +123,12 @@ def wrap_in_iso_image(stream: Path, image: Path) -> Path:
     return image
 
 def decodes_cleanly(path: Path) -> float:
-    """The seconds of audio FFmpeg decodes from `path`; fails on any decode error."""
+    """The seconds of audio FFmpeg decodes from `path`, read as playback names it; fails on any decode error."""
+    from music_app.services.playback_own_lossless import ffmpeg_input_arguments
+
     ffmpeg = resolve_ffmpeg_executable()
     report = subprocess.run(
-        [ffmpeg, "-hide_banner", "-v", "error", "-stats", "-i", str(path), "-f", "null", "-"],
+        [ffmpeg, "-hide_banner", "-v", "error", "-stats", *ffmpeg_input_arguments(path), "-f", "null", "-"],
         check=False, capture_output=True, timeout=60, creationflags=hidden_subprocess_creation_flags(),
     )
     errors = [line for line in report.stderr.decode(errors="replace").splitlines()
@@ -134,3 +137,63 @@ def decodes_cleanly(path: Path) -> float:
     stats = report.stderr.decode(errors="replace").rsplit("time=", 1)[1].split()[0]
     hours, minutes, seconds = stats.split(":")
     return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
+# An Alcohol 120% CD image: an .mds table of contents (laid out as music_app/services/cd_image.py reads it) and an
+# .mdf of raw CD-DA sectors. Synthetic: each audio track a tone, each data track zeros.
+@dataclass(frozen=True)
+class ImageTrack:
+    sectors: int
+    audio: bool = True
+    session: int = 1
+
+
+def mds_bytes(tracks: list[ImageTrack], *, sector_size: int = 2352, first_sector: int = 0) -> bytes:
+    """The .mds describing ``tracks`` stored back to back in the .mdf from byte 0, the first at ``first_sector``."""
+    sessions = sorted({track.session for track in tracks})
+    header = bytearray(88)
+    header[0:16] = b"MEDIA DESCRIPTOR"
+    header[16:18] = b"\x01\x05"
+    struct.pack_into("<H", header, 20, len(sessions))
+    struct.pack_into("<I", header, 80, 88)
+    sessions_offset = 88
+    blocks_offset = sessions_offset + 24 * len(sessions)
+    extras_offset = blocks_offset + 80 * len(tracks)
+    session_blocks, track_blocks, extras = b"", b"", b""
+    start, number = first_sector, 0
+    for session in sessions:
+        own = [track for track in tracks if track.session == session]
+        first_number, first_block = number + 1, blocks_offset + 80 * number
+        for track in own:
+            number += 1
+            track_blocks += struct.pack(
+                "<BBBBBBBBBBBBIH18xIQII24x", 0xA9 if track.audio else 0xAA, 8 if sector_size == 2448 else 0,
+                0x10 if track.audio else 0x14, 0, number, 0, 0, 0, 0, 0, 0, 0,
+                extras_offset + 8 * (number - 1), sector_size, start, (start - first_sector) * sector_size, 1, 0)
+            extras += struct.pack("<II", 0, track.sectors)
+            start += track.sectors
+        session_blocks += struct.pack("<iiHBBHHII", -150, start, session, len(own), 0, first_number, number, 0,
+                                      first_block)
+    return bytes(header) + session_blocks + track_blocks + extras
+
+
+def write_cd_image(folder: Path, stem: str, tracks: list[ImageTrack], *, sector_size: int = 2352,
+                   first_sector: int = 0, descriptor: bool = True) -> Path:
+    """``stem``.mdf (and ``stem``.mds unless ``descriptor`` is False) in ``folder``; returns the .mdf."""
+    import math
+
+    folder.mkdir(parents=True, exist_ok=True)
+    sectors = []
+    for number, track in enumerate(tracks, start=1):
+        if not track.audio:
+            sectors.append(bytes(sector_size * track.sectors))
+            continue
+        samples = 588 * track.sectors
+        tone = b"".join(struct.pack("<hh", value, value) for value in (
+            round(6000 * math.sin(2 * math.pi * (220 * number) * index / 44100)) for index in range(samples)))
+        sectors.append(b"".join(tone[at:at + 2352] + bytes(sector_size - 2352) for at in range(0, len(tone), 2352)))
+    image = folder / f"{stem}.mdf"
+    image.write_bytes(b"".join(sectors))
+    if descriptor:
+        (folder / f"{stem}.mds").write_bytes(mds_bytes(tracks, sector_size=sector_size, first_sector=first_sector))
+    return image

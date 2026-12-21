@@ -319,6 +319,8 @@ _AVERAGE_BITRATE_CODECS = frozenset({"WavPack", "TTA", "APE", "Opus"})
 
 
 def read_tags(path: Path) -> dict[str, object]:
+    if path.suffix.casefold() == ".mdf":
+        return _cd_image_tags(path)
     if MutagenFile is None:
         return read_apev2_tags(path)
     from music_app.services.art_free_tag_reader import art_free_view
@@ -1065,6 +1067,51 @@ def with_cue_album_fields(stored: dict[str, object], fresh: Mapping[str, object]
     return {**stored, **{field: fresh.get(field) for field in _CUE_ALBUM_ENTRY_FIELDS}}
 
 
+# An image's album is the album the folder's tagged audio names (the copy the image is of); these few files
+# are read for it, in name order.
+_IMAGE_FOLDER_TAG_PROBES = 3
+_IMAGE_FOLDER_TAGS = (("album", ["album", "talb"]), ("albumartist", _ARTIST_TAG_KEYS),
+                      ("artist", ["artist", "tpe1"]), ("date", ["date", "tdrc", "year", "tyer"]),
+                      ("genre", ["genre", "tcon"]))
+
+
+def _image_folder_tags(image: Path) -> dict[str, list[str]]:
+    """A CD image's album tags (an image holds none): the album, artists, date and genre of the first tagged
+    audio file in its folder, else the folder's name as the album and its parent's as the artist."""
+    from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS
+
+    try:
+        siblings = sorted((item for item in image.parent.iterdir()
+                           if item.suffix.casefold() in LIBRARY_AUDIO_EXTENSIONS
+                           and item.suffix.casefold() != ".mdf" and item.is_file()),
+                          key=lambda item: item.name.casefold())
+    except OSError:
+        siblings = []
+    for sibling in siblings[:_IMAGE_FOLDER_TAG_PROBES]:
+        tags = read_tags(sibling)
+        if first_tag(tags, ["album", "talb"]):
+            return {name: [value] for name, keys in _IMAGE_FOLDER_TAGS if (value := first_tag(tags, keys))}
+    return {"album": [image.parent.name], "albumartist": [image.parent.parent.name],
+            "artist": [image.parent.parent.name]}
+
+
+def _cd_image_tags(path: Path) -> dict[str, object]:
+    """An Alcohol 120% image's tags (``cd_image``): its folder's album tags, its audio tracks as a cuesheet, its
+    length and CD-DA properties and its MusicBrainz disc ID; or why it cannot be read."""
+    from music_app.services import cd_image
+
+    tags: dict[str, object] = dict(_image_folder_tags(path))
+    try:
+        image = cd_image.read_cd_image(path)
+    except cd_image.CdImageError as error:
+        return {**tags, "cd_image_problem": str(error)}
+    sheet = cd_image.cue_sheet(image, file_name=path.name, album=first_tag(tags, ["album"]) or path.stem,
+                               performer=first_tag(tags, ["albumartist", "artist"]) or "")
+    return {**tags, "cuesheet": [sheet], "musicbrainz_disc_id": cd_image.musicbrainz_disc_id(image),
+            "duration_seconds": image.audio_sectors / cd_image.SECTORS_PER_SECOND, "codec": "CD-DA",
+            "sample_rate": cd_image.CD_SAMPLE_RATE, "bit_depth": 16, "bitrate": cd_image.CD_SAMPLE_RATE * 32}
+
+
 def _with_cue_album_tags(path: Path, tags: dict[str, object]) -> dict[str, object]:
     """Fill the album, artist, date and genre an image file lacks from its CUE sheet.
 
@@ -1077,6 +1124,9 @@ def _with_cue_album_tags(path: Path, tags: dict[str, object]) -> dict[str, objec
         if not first_tag(filled, [key]):
             filled[key] = value
     return filled
+
+
+CD_IMAGE_FIELDS = ("musicbrainz_disc_id", "cd_image_problem")
 
 
 def _read_metadata_for_file(path: Path) -> dict[str, object]:
@@ -1107,7 +1157,8 @@ def _read_metadata_for_file(path: Path) -> dict[str, object]:
     disc_number = safe_int(disc_value)
     total_discs = safe_int(total_discs_value)
     disc_subtitle = first_tag(tags, ["discsubtitle", "disc subtitle", "disctitle", "disc title", "tsst"]) or first_custom_tag(tags, ["discsubtitle", "disc subtitle", "disctitle", "disc title", "tsst"])
-    duration_seconds = safe_int(tags.get("duration_seconds"))
+    # A CD image's length is exact to the frame (its sectors), so its last CUE track ends where its audio does.
+    duration_seconds = tags["duration_seconds"] if "musicbrainz_disc_id" in tags else safe_int(tags.get("duration_seconds"))
     year = extract_year(tags)
     release_date = extract_release_date(tags)
     edition = first_tag(tags, ["edition", "album edition", "albumedition", "version"]) or first_custom_tag(tags, ["edition", "album edition", "albumedition"])
@@ -1144,4 +1195,6 @@ def _read_metadata_for_file(path: Path) -> dict[str, object]:
         "bit_depth": tags.get("bit_depth"),
         "text_corrections": text_corrections,
         "embedded_cue": embedded_cue,
+        # A CD image's (``_cd_image_tags``): absent for every other file.
+        **{key: tags[key] for key in CD_IMAGE_FIELDS if key in tags},
     }

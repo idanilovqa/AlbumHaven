@@ -10,7 +10,8 @@ import subprocess
 from typing import TYPE_CHECKING, Literal
 
 from music_app.services.mp3_stream_map import mp3_stream_start
-from music_app.services.playback_own_lossless import ffmpeg_input, wavpack_length_seconds
+from music_app.services.cd_image import cd_image_length_seconds
+from music_app.services.playback_own_lossless import ffmpeg_input_arguments, wavpack_length_seconds
 from music_app.services.ffmpeg_runtime import (
     hidden_subprocess_creation_flags,
     resolve_ffmpeg_executable,
@@ -141,6 +142,8 @@ def _header_length_seconds(path: str) -> float | None:
     if not length and path.casefold().endswith(".wv"):
         # A WavPack stream inside a disc image: mutagen finds no stream there (playback_own_lossless does).
         length = wavpack_length_seconds(Path(path))
+    elif not length and path.casefold().endswith(".mdf"):
+        length = cd_image_length_seconds(Path(path))
     return length if isinstance(length, (int, float)) and math.isfinite(length) and length > 0 else None
 
 
@@ -148,7 +151,7 @@ def _header_length_seconds(path: str) -> float | None:
 def _probe_audio_stream(path: str, _size: int, _mtime_ns: int, executable: str) -> tuple[str, int, float | None]:
     # FFmpeg always exits nonzero without an output; its stream report is the answer.
     report = subprocess.run(
-        [executable, "-hide_banner", "-nostdin", "-i", ffmpeg_input(Path(path))],
+        [executable, "-hide_banner", "-nostdin", *ffmpeg_input_arguments(Path(path))],
         capture_output=True,
         creationflags=hidden_subprocess_creation_flags(),
         check=False,
@@ -167,7 +170,8 @@ def exact_seek(command: PcmOpenCommand) -> tuple[tuple[str, ...], tuple[str, ...
         # Any input seek, even to 0, makes FFmpeg drop an MP4's priming twice (1024 samples of AAC).
         return (), (), 0
     requested_seek_seconds = command.start_frame / command.sample_rate
-    if command.path.suffix.lower() in {".wav", ".wave", ".flac", ".aif", ".aiff"}:
+    # Raw CD audio (a CD image's) seeks to the sample, as WAV does.
+    if command.path.suffix.lower() in {".wav", ".wave", ".flac", ".aif", ".aiff", ".mdf"}:
         return ("-ss", f"{requested_seek_seconds:.9f}"), (), 0
     input_seek_seconds = max(0.0, requested_seek_seconds - _ENCODED_SEEK_PREROLL_SECONDS)
     preroll_seconds = requested_seek_seconds - input_seek_seconds

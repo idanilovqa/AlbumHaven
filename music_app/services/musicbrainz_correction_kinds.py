@@ -985,7 +985,10 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                      "current_value": str(album.get("artist_name") or "")})
         # An album compared against no release passes its tracks with the rename alone.
         tracks = list(album.get("tracks") or rename.get("tracks") or ())
-        place_of = lambda local: (local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0))
+
+        def place_of(local):
+            return local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0)
+
         # A place another artist's track also holds: no copies of one song, so each renamed track names its own.
         mixed = {place_of(local) for local in tracks if not _same_name(local.get("artist"), rename["from"])}
         places = sorted({(*place_of(local), str(local.get("artist") or ""),

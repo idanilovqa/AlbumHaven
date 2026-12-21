@@ -538,13 +538,13 @@ function buildDetectedProblemsHtml(album, musicBrainzHtml = '') {
         suggested: suggestions.length ? `<span class="utility-suggestion-labels">${suggestions.map(proposal => buildAlertLabelHtml({
           severity: 'info', message: formatProblemSuggestionLabel(proposal, {
             original: !showConverted && Boolean(repairFor(proposal.path, proposal.field)),
-          }), interactive: true,
+          }), wrap: true, interactive: true,
           pressed: Boolean(state.utility.proposalSelections?.[proposal.id]),
           disabled: !album.allowed_actions?.['library.files.edit_tags'] || Boolean(state.utility.proposalApplyBusy),
           className: 'utility-problem-suggestion', attributes: { 'data-problem-suggestion-id': proposal.id, 'data-label-intent': 'proposal' },
         })).join('')}</span>` : neighborSuggestions.length
           ? `<span class="utility-suggestion-labels">${neighborSuggestions.map(proposal => buildAlertLabelHtml({
-            severity: 'info', message: formatProblemSuggestionLabel(proposal),
+            severity: 'info', message: formatProblemSuggestionLabel(proposal), wrap: true,
           })).join('')}</span>`
           : !row.folderNeighbor && reasons.includes('Duplicate files') && buildDuplicateOtherCopiesHtml(album, row)
           || buildProblemCurrentValuesHtml(row.folderNeighbor ? row.current_values : (row.current_values || []).map(item => {

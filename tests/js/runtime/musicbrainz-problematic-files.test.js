@@ -714,3 +714,12 @@ test('MusicBrainz labels are red for a problem and yellow for a suggestion or a 
   // "Different album suggested" waits for approval: not a label yet.
   assert.equal(context.buildMusicBrainzLabelRowHtml({ problem_reasons: ['Different album suggested'] }), '');
 });
+
+test('a suggested value wraps inside its label; a problem label never does', () => {
+  const source = read('music_app/static/js/runtime/utility-list-builders.js');
+  const suggestion = source.slice(source.indexOf("suggested: suggestions.length"), source.indexOf("buildDuplicateOtherCopiesHtml(album, row)"));
+  assert.equal((suggestion.match(/buildAlertLabelHtml\(\{/g) || []).length, 2);
+  assert.equal((suggestion.match(/wrap: true/g) || []).length, 2);
+  const corrections = read('music_app/static/js/runtime/musicbrainz-corrections.js');
+  assert.match(corrections, /mb: buildAlertLabelHtml\(\{ severity: 'info', message: row\.proposed_value, wrap: true \}\)/);
+});

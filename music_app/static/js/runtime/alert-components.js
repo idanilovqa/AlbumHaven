@@ -78,6 +78,8 @@ function buildAlertLabelHtml(config = {}) {
   const classes = [
     'alert-label',
     `alert-label--${severity}`,
+    // wrap: a label holding a value (a suggested tag) wraps within its cell; a label's own text never does.
+    config.wrap ? 'alert-label--wrap' : '',
     className,
     interactive && pressed ? 'is-active' : '',
   ].filter(Boolean).join(' ');

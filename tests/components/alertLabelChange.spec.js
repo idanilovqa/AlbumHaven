@@ -64,3 +64,43 @@ for (const { name, width } of [{ name: 'desktop', width: 1280 }, { name: 'mobile
     expect(pillBox.height).toBeLessThanOrEqual(2 * lineHeight + 8);
   });
 }
+
+// A label's outline closely encloses its text: no label wraps on a wide screen, and the chip ends within its
+// padding of the text. On a phone narrower than a label, it wraps inside its container and never overflows.
+for (const { name, width, cell } of [{ name: 'desktop', width: 1280, cell: 120 }, { name: 'mobile', width: 375, cell: 343 }]) {
+  test(`AlertLabel: the chip hugs its text and never overflows its container (${name})`, async ({ page }) => {
+    const texts = ['MBID: Missing CD', 'MBID: Edition missing on MusicBrainz', 'Album in one file: split suggested',
+      'MBID: Local album holds fewer tracks than every MusicBrainz edition'];
+    await page.setViewportSize({ width, height: 600 });
+    await page.setContent(`<!doctype html><html><body style="margin:0;background:#111;color:#ddd;font:14px system-ui">
+      <div style="padding:16px">${texts.map(() => `<div class="cell" style="width:${cell}px;margin-bottom:8px"></div>`).join('')}</div>
+      </body></html>`);
+    await page.addStyleTag({ path: path.join(staticRoot, 'css', 'runtime/alert-components.css') });
+    await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', 'alert-components.js') });
+    const measured = await page.evaluate((list) => [...document.querySelectorAll('.cell')].map((cellNode, index) => {
+      cellNode.innerHTML = window.AlertComponent.buildAlertLabelHtml({ severity: 'warning', message: list[index] });
+      const chip = cellNode.firstElementChild;
+      const range = document.createRange();
+      range.selectNodeContents(chip);
+      const lines = [...range.getClientRects()];
+      const box = chip.getBoundingClientRect();
+      const style = getComputedStyle(chip);
+      const inner = box.right - parseFloat(style.paddingRight) - parseFloat(style.borderRightWidth);
+      return { lines: new Set(lines.map((line) => Math.round(line.top))).size,
+        slack: inner - Math.max(...lines.map((line) => line.right)), overflow: box.right - cellNode.getBoundingClientRect().right };
+    }), texts);
+    if (name === 'desktop') {
+      for (const label of measured) {
+        expect(label.lines).toBe(1);
+        expect(Math.abs(label.slack)).toBeLessThanOrEqual(0.5);
+      }
+    } else {
+      // Only the longest label is wider than a phone; every other one keeps one line and hugs its text.
+      for (const label of measured.slice(0, 3)) {
+        expect(label.lines).toBe(1);
+        expect(Math.abs(label.slack)).toBeLessThanOrEqual(0.5);
+      }
+      for (const label of measured) expect(label.overflow).toBeLessThanOrEqual(0.5);
+    }
+  });
+}

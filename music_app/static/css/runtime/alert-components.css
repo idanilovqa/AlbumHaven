@@ -171,6 +171,9 @@
   white-space: nowrap;
   transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease, outline-color 160ms ease;
 }
+/* A label holding a value (a suggested tag) wraps within its cell; any other label stays on one line, so its
+   outline hugs its text. */
+.alert-label--wrap { white-space: normal; overflow-wrap: anywhere; text-align: left; }
 button.alert-label { cursor: pointer; }
 :root button.alert-label:is(:hover, :focus-visible):not(:disabled),
 :root button.alert-label:is(.is-active, [aria-pressed="true"]) {
@@ -348,6 +351,11 @@ button.small-alert[data-open-musicbrainz-artist-problem]:is(:hover, :focus-visib
 .on-page-alert__actions .ui-button--secondary:active:not(:disabled) {
   border-color: color-mix(in srgb, var(--alert-edge) 48%, transparent) !important;
   background: color-mix(in srgb, var(--alert-edge) 11%, #08090d 89%) !important;
+}
+
+/* A phone too narrow for a label's text wraps it within its container rather than overflow. */
+@media (max-width: 720px) {
+  .alert-label { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 }
 
 @media (prefers-reduced-motion: reduce) {

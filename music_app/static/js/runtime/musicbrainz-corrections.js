@@ -153,7 +153,7 @@ function buildMusicBrainzCorrectionTableHtml(rows, id = 'musicbrainz-data-correc
       cells: {
         tag: escapeHtml(row.label),
         now: escapeHtml(row.current_value),
-        mb: buildAlertLabelHtml({ severity: 'info', message: row.proposed_value }),
+        mb: buildAlertLabelHtml({ severity: 'info', message: row.proposed_value, wrap: true }),
         state: escapeHtml(MUSICBRAINZ_ROW_STATES[row.state] || ''),
       },
     })),

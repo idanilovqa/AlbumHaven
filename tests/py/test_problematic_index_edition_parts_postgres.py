@@ -60,11 +60,11 @@ def test_live_two_albums_holding_the_two_discs_of_one_edition_point_at_each_othe
     assert _marked(fixture, plain) and _marked(fixture, quiet), "a new decision marks the albums on its release"
 
     page = _by_name(_page(fixture))
-    for name, disc, other in (("Plain Album", 1, quiet), ("Quiet Album", 2, plain)):
+    for name, disc, other, other_name in (("Plain Album", 1, quiet, "Quiet Album"), ("Quiet Album", 2, plain, "Plain Album")):
         assert PART in page[name]["problem_reasons"], name
-        assert page[name]["musicbrainz_edition_parts"]["disc_number"] == disc
-        assert page[name]["musicbrainz_edition_parts"]["others"] == [{"album_key": other["album_key"],
-                                                                     "disc_number": 3 - disc}]
+        assert page[name]["musicbrainz_edition_parts"] == {
+            "disc_number": disc, "total_discs": 2,
+            "others": [{"album_key": other["album_key"], "title": other_name, "disc_number": 3 - disc}]}
     assert "musicbrainz_edition_parts" not in _by_name(_page(fixture, owner=False))["Quiet Album"]
 
     # Combine's input, the same for either member: the edition's title, its audio discs (a DVD is none), each album's

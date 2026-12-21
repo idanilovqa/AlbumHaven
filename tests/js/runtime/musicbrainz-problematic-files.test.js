@@ -753,12 +753,14 @@ test('an edition MusicBrainz lacks says where it is known, with the Discogs rele
   assert.doesNotMatch(files, /discogs|utility-detected-actions/);
 });
 
-test('an album holding one disc of an edition says which discs the other albums hold', () => {
+test('an album holding one disc of an edition names the album holding the other and the choice', () => {
   const { context } = loadContext();
   const html = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Other disc in another album'],
-    musicbrainz_edition_parts: { disc_number: 1, others: [{ album_key: 'a::b', disc_number: 2 }] } });
-  assert.match(html, /<p class="utility-detail-meta">This album holds disc 1 of its edition; another album in your library holds disc 2\.<\/p>/);
-  const halves = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Other disc in another album'],
-    musicbrainz_edition_parts: { disc_number: 1, others: [{ album_key: 'a::b', disc_number: 1 }, { album_key: 'a::c', disc_number: 3 }] } });
-  assert.match(halves, /This album holds part of disc 1 of its edition; other albums in your library hold discs 1 and 3\./);
+    musicbrainz_edition_parts: { disc_number: 1, total_discs: 2,
+      others: [{ album_key: 'a::b', title: 'Harbor <Lights>', disc_number: 2 }] } });
+  assert.match(html, /<p class="utility-detail-meta">This album is CD 1 of a 2-CD edition\. CD 2 is your album &quot;Harbor &lt;Lights&gt;&quot;\. No album of yours holds the whole edition\. Combine them to keep the edition as one album, or leave them as they are\.<\/p>/);
+  const three = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Other disc in another album'],
+    musicbrainz_edition_parts: { disc_number: 2, total_discs: 3, others: [
+      { album_key: 'a::b', title: 'First', disc_number: 1 }, { album_key: 'a::c', title: 'Third', disc_number: 3 }] } });
+  assert.match(three, /This album is CD 2 of a 3-CD edition\. CD 1 is your album &quot;First&quot;; CD 3 is your album &quot;Third&quot;\. No album/);
 });

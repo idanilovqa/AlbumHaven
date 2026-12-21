@@ -382,7 +382,10 @@ _EDITION_MISSING_SQL = """
 # signal. The decision's primary key, then 0190's index on decisions by release.
 _EDITION_PARTS_SQL = f"""
       select coalesce(own.disc_position, 1) as disc_number,
-             jsonb_agg(jsonb_build_object('album_key', others.album_key,
+             (select count(*) from integration.musicbrainz_releases releases
+              cross join lateral jsonb_array_elements(releases.media) media(medium)
+              where releases.mbid = own.release_mbid and not {_VIDEO_MEDIUM_SQL})::integer as total_discs,
+             jsonb_agg(jsonb_build_object('album_key', others.album_key, 'title', partners.title,
                                           'disc_number', coalesce(others.disc_position, 1))
                        order by coalesce(others.disc_position, 1), others.album_key) as others
       from library.local_album_musicbrainz_releases own
@@ -394,7 +397,7 @@ _EDITION_PARTS_SQL = f"""
         on partners.library_id = others.library_id and partners.album_key = others.album_key
       where own.library_id = albums.library_id and own.album_key = albums.album_key
         and own.state = 'release' and '{EDITION_PART_SIGNAL}' = any(own.signals)
-      group by own.disc_position
+      group by own.disc_position, own.release_mbid
 """
 
 _ALBUM_LABELS_ROW_SQL = f"""
@@ -452,7 +455,8 @@ _ALBUM_LABELS_ROW_SQL = f"""
            one_file.total_seconds as one_file_total_seconds,
            edition_missing.source as edition_missing_source,
            edition_missing.discogs_release_id as edition_missing_discogs_release_id,
-           edition_parts.disc_number as edition_part_disc, edition_parts.others as edition_part_others,
+           edition_parts.disc_number as edition_part_disc, edition_parts.total_discs as edition_part_total_discs,
+           edition_parts.others as edition_part_others,
            exists (select 1 from library.local_album_musicbrainz_correction_groups groups
                    where groups.library_id = albums.library_id and groups.album_key = albums.album_key
                      and groups.section = '{NEEDED_SECTION}') as needs_correction,
@@ -642,7 +646,9 @@ def edition_details(album: Mapping[str, object]) -> dict[str, object]:
         details["musicbrainz_edition_missing"] = {
             "source": source, "discogs_url": f"https://www.discogs.com/release/{release}" if release else None}
     if others := album.get("edition_part_others"):
-        details["musicbrainz_edition_parts"] = {"disc_number": album.get("edition_part_disc"), "others": list(others)}
+        details["musicbrainz_edition_parts"] = {"disc_number": album.get("edition_part_disc"),
+                                                 "total_discs": album.get("edition_part_total_discs"),
+                                                 "others": list(others)}
     return details
 
 

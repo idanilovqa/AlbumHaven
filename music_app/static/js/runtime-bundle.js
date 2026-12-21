@@ -39592,14 +39592,11 @@ function buildMusicBrainzEditionGapsHtml(gaps) {
   return `${[...trackTables, ...missing].join('')}<div class="utility-detected-actions">${link}</div>`;
 }
 
-// An album holding one disc (or part of one) of an edition other albums hold the rest of.
+// An album holding one disc of an edition other albums of yours hold the rest of: names them and the choice.
 function buildMusicBrainzEditionPartsHtml(parts) {
-  const others = (parts.others || []).map((other) => Number(other.disc_number));
-  const discs = [...new Set(others)].sort((a, b) => a - b);
-  const listed = discs.length > 1 ? `${discs.slice(0, -1).join(', ')} and ${discs[discs.length - 1]}` : String(discs[0]);
-  const own = discs.includes(Number(parts.disc_number)) ? `part of disc ${parts.disc_number}` : `disc ${parts.disc_number}`;
-  const holders = others.length > 1 ? 'other albums in your library hold' : 'another album in your library holds';
-  const sentence = `This album holds ${own} of its edition; ${holders} disc${discs.length > 1 ? 's' : ''} ${listed}.`;
+  const others = (parts.others || []).map((other) => `CD ${other.disc_number} is your album "${other.title || ''}"`);
+  const sentence = `This album is CD ${parts.disc_number} of a ${parts.total_discs}-CD edition. ${others.join('; ')}.`
+    + ' No album of yours holds the whole edition. Combine them to keep the edition as one album, or leave them as they are.';
   return `<p class="utility-detail-meta">${escapeHtml(sentence)}</p>`;
 }
 

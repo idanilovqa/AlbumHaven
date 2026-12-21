@@ -88,8 +88,9 @@ def test_practice_does_not_grant_creation_or_mutation():
 def test_rendref_retains_implemented_desktop_web_capabilities():
     actor = actor_for("owner", "admin", bootstrap=True)
     for key in CAPABILITY_KEYS:
-        assert allowed(actor, key) is (key != "capability.move")
+        assert allowed(actor, key)
     assert allowed(actor, "library.files.edit_tags")
+    assert allowed(actor, "library.files.move")
     assert allowed(actor, "system.admin")
 
 
@@ -186,8 +187,14 @@ def test_edit_prerequisites_do_not_bypass_client_or_admin_ceilings(surface, admi
 
 @pytest.mark.parametrize("surface", ["desktop", "private_web", "mobile", "tv"])
 @pytest.mark.parametrize("bootstrap", [False, True])
-def test_unimplemented_move_is_unavailable_even_with_owner_grants(surface, bootstrap):
-    actor = actor_for("owner", "admin", bootstrap=bootstrap)
+def test_moving_files_is_the_owners_alone_and_the_older_album_move_stays_unavailable(surface, bootstrap):
+    # Moving files: the owner preset with full permissions, on the desktop or the web, never on a phone or TV.
+    owner = actor_for("owner", "admin", bootstrap=bootstrap)
     assert "capability.move" in capability_keys_for_roles(["owner"])
-    assert not allowed(actor, "capability.move", surface)
-    assert not allowed(actor, "library.files.move", surface)
+    for role in ("viewer", "listener", "musician", "admin"):
+        assert "capability.move" not in capability_keys_for_roles([role])
+        assert not allowed(actor_for(role), "library.files.move", surface)
+    assert allowed(owner, "library.files.move", surface) is (surface in {"desktop", "private_web"})
+    assert allowed(owner, "capability.move", surface) is (surface in {"desktop", "private_web"})
+    # The older album move tool (Move to Library or Hoard) is not complete: refused on its own, even to the owner.
+    assert not allowed(owner, "library.albums.move", surface)

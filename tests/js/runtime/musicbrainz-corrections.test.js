@@ -1379,40 +1379,40 @@ test('a track in another album\'s folder is listed under its kind as moving to i
   assert.match(text(html), /Track from a release you don(&#39;|')t have 1 album, 1 change/);
   const row = shownRow(html, 'Lantern Song');
   assert.match(row, /data-cdt-column="field"[^>]*>Folder</);
-  assert.match(text(row), /7 · Lantern Song.*In a shared folder → Its release’s own folder, as track 07/);
+  assert.match(text(row), /7 · Lantern Song.*In a shared folder → New folder/);
   assert.match(row, /data-edits-queue-row-action="approve"/);
 });
 
-test('its "New folder" line sits under its row: the folder to hold the album folder, the app\'s name dim after it', async () => {
+test('its "Move to" line sits under its row: the folder to hold the album folder, the app\'s name dim after it', async () => {
   const { context, detail } = foundTrackQueue();
   await context.loadUtilityEditsQueue(true);
-  const line = shownRow(detail.innerHTML, 'New folder');
+  const line = shownRow(detail.innerHTML, 'Move to');
 
   assert.match(line, /^"[^"]*:move"/, 'keyed to its row');
   assert.match(detail.innerHTML, /class="[^"]*compact-data-table-row--attached[^"]*" data-cdt-row-key="[^"]*:move"/,
     'attached to its row');
-  assert.match(line, /<span class="edits-queue-move__label">New folder<\/span>/);
+  assert.match(line, /<span class="edits-queue-move__label">Move to<\/span>/);
   assert.match(line, /<input[^>]*value=""[^>]*placeholder="Folder to hold the album folder"/);
   assert.match(line, /data-path-input-suffix data-path-input-suffix-editable>\/2019 - Various Artists - Northern Tales</);
-  assert.ok(detail.innerHTML.indexOf('Lantern Song') < detail.innerHTML.indexOf('New folder'), 'right under its row');
+  assert.ok(detail.innerHTML.indexOf('Lantern Song') < detail.innerHTML.indexOf('Move to'), 'right under its row');
 });
 
 test('a saved folder shows as typed, with the user\'s own album folder name', async () => {
   const { context, detail } = foundTrackQueue({ ...FOLDER_ROW, move_parent: 'X:/Library/Soundtracks',
     move_folder: 'Northern Tales (Score)', move_folder_custom: true });
   await context.loadUtilityEditsQueue(true);
-  const line = shownRow(detail.innerHTML, 'New folder');
+  const line = shownRow(detail.innerHTML, 'Move to');
 
   assert.match(line, /value="X:\/Library\/Soundtracks"/);
   assert.match(line, /data-path-input-suffix data-path-input-suffix-editable>\/Northern Tales \(Score\)</);
 });
 
-test('without the right to move files the row shows, but no "New folder" line', async () => {
+test('without the right to move files the row shows, but no "Move to" line', async () => {
   const { context, detail } = foundTrackQueue(FOLDER_ROW, []);
   await context.loadUtilityEditsQueue(true);
 
-  assert.match(text(detail.innerHTML), /In a shared folder → Its release’s own folder, as track 07/);
-  assert.doesNotMatch(detail.innerHTML, /New folder|compact-data-table-row--attached/);
+  assert.match(text(detail.innerHTML), /In a shared folder → New folder/);
+  assert.doesNotMatch(detail.innerHTML, /Move to|compact-data-table-row--attached/);
 });
 
 test('a named folder is saved by its track; a refusal says why and the box keeps the text', async () => {
@@ -1439,7 +1439,7 @@ function moveLineEvent(rowId, value, { adopted = false } = {}) {
   return { target: { value, closest: (selector) => (selector === '[data-edits-queue-move]' ? line : null) } };
 }
 
-test('a "New folder" box is saved when it changes: the album folder\'s name follows the app until the user takes it', async () => {
+test('a "Move to" box is saved when it changes: the album folder\'s name follows the app until the user takes it', async () => {
   const url = 'PUT /api/musicbrainz/corrections/move-target';
   const { context, requests } = foundTrackQueue();
   await context.loadUtilityEditsQueue(true);

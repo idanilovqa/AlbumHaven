@@ -199,7 +199,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/versions/ignore"): "library.versions.manage",
     ("POST", "/versions/mark"): "library.versions.manage",
     ("POST", "/versions/unmark"): "library.versions.manage",
-    ("POST", "/utilities/move-album"): "library.files.move",
+    ("POST", "/utilities/move-album"): "library.albums.move",
     ("GET", "/utilities/save-task/{task_id}"): "library.tasks.read",
     ("POST", "/open-album-location"): "library.files.open_location",
     ("POST", "/utilities/repair-album"): "library.files.repair",

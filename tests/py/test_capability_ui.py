@@ -68,8 +68,7 @@ def test_rendref_desktop_projection_only_hides_unimplemented_move():
     value = projection(["owner", "admin"], bootstrap=True, primary_owner=True)
     assert set(value["denied_selectors"]) == {
         "[data-move-problematic-album]",
-        '[data-required-action="capability.move"]',
-        '[data-required-action="library.files.move"]',
+        '[data-required-action="library.albums.move"]',
         '[data-album-card-action="move_to_library"]',
         '[data-album-card-action="move_to_hoard"]',
     }

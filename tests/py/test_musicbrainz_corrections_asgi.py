@@ -494,7 +494,9 @@ def test_non_owners_and_failures_leave_problematic_files_unchanged():
 
 
 def mover():
-    return actor_with("library.problems.read", "library.metadata_matches.review", "library.files.move")
+    # On the web, moving files takes the administrator capability besides Move (capability presets).
+    return actor_with("library.problems.read", "library.metadata_matches.review", "library.files.move",
+                      "capability.admin")
 
 
 @pytest.fixture()

@@ -4359,6 +4359,19 @@ class PostgresLibraryBrowseRepository:
                     )), None)
                     if musicbrainz_artist:
                         detail["musicbrainz_artist"] = musicbrainz_artist
+                    # An album holding a disc of an edition other albums hold the rest of: Combine lists every
+                    # member's folders, read by key for this one album (never in the index); the route signs them.
+                    part_row = next((_row_mapping(row) for row in rows
+                                     if str(_row_mapping(row).get("album_key") or "")
+                                     == album.get("_persisted_album_key")
+                                     and _row_mapping(row).get("album_edition_part") is True), None)
+                    parts = musicbrainz_problem_labels.edition_parts_of_album(
+                        connection, part_row.get("album_id")) if part_row is not None else None
+                    if parts is not None:
+                        # Imported here: album_folder_combine imports this module.
+                        from music_app.services.album_folder_combine import folder_review_for
+                        detail["edition_folder_sources"] = folder_review_for(
+                            connection, parts["library_id"], parts["discs"])
                     return detail
             return missing_detail() if listed_missing is False else None
 
@@ -17695,8 +17708,15 @@ def _problematic_files_sql(
         f"album_musicbrainz_artist as materialized ("
         f"{_album_musicbrainz_artist_sql('album.id = any(%(album_ids)s::bigint[])')}),"
     ) if musicbrainz_artist else ""
+    # Whether the album holds part of an edition other albums hold the rest of (the decision's primary key): only
+    # then does the detail read the edition's members.
     musicbrainz_artist_projection = (
-        ", to_jsonb(album_musicbrainz_artist) as album_musicbrainz_artist" if musicbrainz_artist else ""
+        ", to_jsonb(album_musicbrainz_artist) as album_musicbrainz_artist"
+        ", exists (select 1 from library.local_album_musicbrainz_releases part_decision"
+        " where part_decision.library_id = selected_albums.library_id"
+        " and part_decision.album_key = selected_albums.album_key and part_decision.state = 'release'"
+        f" and '{musicbrainz_problem_labels.EDITION_PART_SIGNAL}' = any(part_decision.signals)) as album_edition_part"
+        if musicbrainz_artist else ""
     )
     musicbrainz_artist_join = (
         "left join album_musicbrainz_artist on album_musicbrainz_artist.album_id = selected_albums.id"

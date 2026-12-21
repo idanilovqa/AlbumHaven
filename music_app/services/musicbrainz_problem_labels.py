@@ -14,8 +14,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
-from psycopg.rows import tuple_row
-
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
 from music_app.services.musicbrainz_client import VIDEO_FORMATS, artist_url, release_group_url, release_url
 from music_app.services.musicbrainz_corrections import DATA_CORRECTION_LABEL
@@ -699,36 +697,55 @@ def edition_details(album: Mapping[str, object]) -> dict[str, object]:
 
 # Every album holding a part of the edition ``album_key`` holds a part of, the album itself included; the edition's
 # title and its audio discs (a video disc is none). Combine's input: read by key, the same rule as the label.
+# The album asked about: by its library and key (Combine), or by its id (an opened detail, which knows no library).
 _EDITION_MEMBERS_SQL = f"""
+    with asked as (
+      select owned.library_id, owned.album_key from library.local_albums owned
+      where (owned.library_id, owned.album_key) = (%(library_id)s, %(album_key)s) or owned.id = %(album_id)s
+    )
     select releases.mbid::text as release_mbid, releases.title,
            (select count(*) from jsonb_array_elements(releases.media) media(medium)
             where not {_VIDEO_MEDIUM_SQL})::integer as total_discs,
-           members.album_key, coalesce(members.disc_position, 1) as disc_number
-    from library.local_album_musicbrainz_releases own
+           members.album_key, coalesce(members.disc_position, 1) as disc_number, own.library_id
+    from asked
+    join library.local_album_musicbrainz_releases own
+      on own.library_id = asked.library_id and own.album_key = asked.album_key
     join integration.musicbrainz_releases releases on releases.mbid = own.release_mbid
     join library.local_album_musicbrainz_releases members
       on members.library_id = own.library_id and members.release_mbid = own.release_mbid
      and members.state = 'release' and %(signal)s = any(members.signals)
     join library.local_albums albums
       on albums.library_id = members.library_id and albums.album_key = members.album_key
-    where own.library_id = %(library_id)s and own.album_key = %(album_key)s
-      and own.state = 'release' and %(signal)s = any(own.signals)
+    where own.state = 'release' and %(signal)s = any(own.signals)
     order by coalesce(members.disc_position, 1), members.album_key
 """
+_EDITION_MEMBER_FIELDS = ("release_mbid", "title", "total_discs", "album_key", "disc_number", "library_id")
+
+
+def _edition(connection, *, library_id: object = None, album_key: object = None,
+             album_id: object = None) -> dict[str, object] | None:
+    rows = [row if isinstance(row, Mapping) else dict(zip(_EDITION_MEMBER_FIELDS, row))
+            for row in connection.execute(_EDITION_MEMBERS_SQL, {
+                "library_id": library_id, "album_key": album_key, "album_id": album_id,
+                "signal": EDITION_PART_SIGNAL}).fetchall()]
+    if len(rows) < 2:
+        return None
+    first = rows[0]
+    return {"edition_ref": {"release_mbid": first["release_mbid"]}, "title": first["title"],
+            "total_discs": first["total_discs"], "library_id": first["library_id"],
+            "discs": [{"album_key": row["album_key"], "disc_number": row["disc_number"]} for row in rows]}
 
 
 def edition_parts(connection, library_id: object, album_key: str) -> dict[str, object] | None:
-    """The edition ``album_key`` holds part of, as Combine reads it: ``{edition_ref, title, total_discs, discs:
-    [{album_key, disc_number}]}``, every member album in disc order; None when the album holds no part of an edition
-    another album holds the rest of."""
-    with connection.cursor(row_factory=tuple_row) as cursor:
-        rows = cursor.execute(_EDITION_MEMBERS_SQL, {"library_id": library_id, "album_key": album_key,
-                                                     "signal": EDITION_PART_SIGNAL}).fetchall()
-    if len(rows) < 2:
-        return None
-    release_mbid, title, total_discs = rows[0][0], rows[0][1], rows[0][2]
-    return {"edition_ref": {"release_mbid": release_mbid}, "title": title, "total_discs": total_discs,
-            "discs": [{"album_key": row[3], "disc_number": row[4]} for row in rows]}
+    """The edition ``album_key`` holds part of, as Combine reads it: ``{edition_ref, title, total_discs, library_id,
+    discs: [{album_key, disc_number}]}``, every member album in disc order; None when the album holds no part of an
+    edition another album holds the rest of. One keyed statement."""
+    return _edition(connection, library_id=library_id, album_key=album_key)
+
+
+def edition_parts_of_album(connection, album_id: object) -> dict[str, object] | None:
+    """``edition_parts`` for the album with this id, its library read from the album: an opened detail's lookup."""
+    return _edition(connection, album_id=album_id)
 
 
 def labelled_items(items: list[tuple[int | None, dict[str, object]]], albums: Mapping[int, Mapping[str, object]],

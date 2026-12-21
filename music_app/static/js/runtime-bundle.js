@@ -33819,7 +33819,9 @@ function buildCompactDataTableRowsHtml(config = {}) {
     }).join('');
     if (Object.prototype.hasOwnProperty.call(row || {}, 'fullSpanContent')) {
       const fullSpanLabel = String(row?.ariaLabel || '').trim();
-      return `<div role="row" class="compact-data-table-row compact-data-table-row--full-span${rowClassName ? ` ${rowClassName}` : ''}" data-cdt-row-key="${escapeHtml(row?.key || '')}"${dataAttributes}${fullSpanLabel ? ` aria-label="${escapeHtml(fullSpanLabel)}"` : ''}><div role="cell" data-cdt-full-span>${row.fullSpanContent || ''}</div></div>`;
+      // attached: the row above's sub-line (no divider between them, indented, joined by a connector).
+      const attached = row?.attached === true ? ' compact-data-table-row--attached' : '';
+      return `<div role="row" class="compact-data-table-row compact-data-table-row--full-span${attached}${rowClassName ? ` ${rowClassName}` : ''}" data-cdt-row-key="${escapeHtml(row?.key || '')}"${dataAttributes}${fullSpanLabel ? ` aria-label="${escapeHtml(fullSpanLabel)}"` : ''}><div role="cell" data-cdt-full-span>${row.fullSpanContent || ''}</div></div>`;
     }
     return `<div role="row" class="compact-data-table-row${rowClassName ? ` ${rowClassName}` : ''}" data-cdt-row-key="${escapeHtml(row?.key || '')}"${dataAttributes}${selected}${disabled}${busy}>${columns.map((column) => (
       buildCell(column, row?.cells?.[column.key] || '', 'cell')

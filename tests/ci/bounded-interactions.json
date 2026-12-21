@@ -1185,6 +1185,24 @@
       "proof": "static"
     },
     {
+      "id": "js:path-input.js#bindSuffix",
+      "action": "Typing, scrolling or a click on the suffix in one PathInput updates that field's ghost line: its typed text and offset, or adopts the suffix",
+      "entrypoints": [
+        "js:music_app/static/js/path-input.js#bindSuffix:event:click",
+        "js:music_app/static/js/path-input.js#bindSuffix:event:input",
+        "js:music_app/static/js/path-input.js#bindSuffix:event:scroll"
+      ],
+      "owners": [
+        "music_app/static/js/path-input.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:path-input.js#choose",
       "action": "click listeners installed by choose",
       "entrypoints": [
@@ -1538,6 +1556,21 @@
       "testIdentity": "bounded interaction: each progressive track-table frame appends one batch of rows at any table size",
       "performanceTargets": [],
       "rollback": "Test-only contract; each frame already appends one 48-row batch. Reverting returns this entry to static proof, which the self-rescheduling batch frame does not pass."
+    },
+    {
+      "id": "js:runtime/album-track-table.js#flashAlbumTrackTableFoundRow",
+      "action": "scheduleBrowserTimeout timers installed by flashAlbumTrackTableFoundRow",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-track-table.js#flashAlbumTrackTableFoundRow:timer:scheduleBrowserTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-track-table.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     },
     {
       "id": "js:runtime/album-track-table.js#renderAlbumTrackTableProgressively",
@@ -3118,6 +3151,21 @@
       "rollback": "Test-only registration; the sheet swipe already writes one drag offset per touchmove, so removing the contract changes no product behavior."
     },
     {
+      "id": "js:runtime/cover-lookup-modal-and-drawer.js#chooseCurrentAlbumRelease",
+      "action": "A click on a current release in the shared chooser marks it chosen and enables the submit button",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#chooseCurrentAlbumRelease:event:click"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/cover-lookup-modal-and-drawer.js#clearCompletedCoverLookupTasks",
       "action": "fetch requests installed by clearCompletedCoverLookupTasks",
       "entrypoints": [
@@ -3488,21 +3536,6 @@
       "action": "setTimeout timers installed by preloadCoverLookupAlbumImageWithTimeout",
       "entrypoints": [
         "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#preloadCoverLookupAlbumImageWithTimeout:timer:setTimeout"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
-      "id": "js:runtime/cover-lookup-modal-and-drawer.js#chooseCurrentAlbumRelease",
-      "action": "A click on a current release in the shared chooser marks it chosen and enables the submit button",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#chooseCurrentAlbumRelease:event:click"
       ],
       "owners": [
         "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
@@ -6138,21 +6171,6 @@
         "gapless-playback"
       ],
       "rollback": "Test-only request-capture contract; loose-track hydration is unchanged. Reverting removes the test and returns this entry to an unresolved dynamic target, which the guard rejects."
-    },
-    {
-      "id": "js:runtime/album-track-table.js#flashAlbumTrackTableFoundRow",
-      "action": "scheduleBrowserTimeout timers installed by flashAlbumTrackTableFoundRow",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/album-track-table.js#flashAlbumTrackTableFoundRow:timer:scheduleBrowserTimeout"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/album-track-table.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
     },
     {
       "id": "js:runtime/modal-and-overlay-helpers.js#hideGalleryFocusGlow",

@@ -401,8 +401,9 @@ function buildBrokenFileChangeHtml(row) {
 }
 
 // A found track's folder change: from the shared folder to a new one (its track column shows its release place).
-function buildReleaseFolderChangeHtml() {
-  return window.AlertComponent.buildAlertLabelChangeHtml({ from: 'In a shared folder', to: 'New folder' });
+// An album's files outside its folder: from that folder to "New folder" (the row's Move to line holds the folder).
+function buildFolderChangeHtml(from) {
+  return window.AlertComponent.buildAlertLabelChangeHtml({ from, to: 'New folder' });
 }
 
 // Who may name the folder a found track moves to.
@@ -488,8 +489,9 @@ async function handleEditsQueueMoveChange(event) {
 function editsQueueTableRow(row) {
   const edit = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
     : row.kind === 'broken_file' ? buildBrokenFileChangeHtml(row)
-      : row.kind === 'release_folder' ? buildReleaseFolderChangeHtml()
-        : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
+      : row.kind === 'release_folder' ? buildFolderChangeHtml('In a shared folder')
+        : row.kind === 'album_folder' ? buildFolderChangeHtml(row.current_value)
+          : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
   // The user's own Edit Tags save says so after its change.
   const mark = row.save_id ? 'Manual edit' : '';
   const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`

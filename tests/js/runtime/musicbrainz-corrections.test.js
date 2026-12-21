@@ -1499,7 +1499,9 @@ test('an album\'s files outside its folder are listed as moving from that folder
   assert.match(text(html), /Album in multiple folders 1 album, 1 change/);
   const shown = shownRow(html, 'Ember extra');
   assert.match(shown, /data-cdt-column="field"[^>]*>Folder</);
-  assert.match(text(shown), /Ember extra → Ember/);
+  // The blue label names no folder: the row's Move to line holds the folder; the label says only "New folder".
+  assert.match(text(shown), /Ember extra → New folder/);
+  assert.doesNotMatch(text(shown), /→ Ember/);
 });
 
 test('while suggestions are being updated the queue says how many albums of how many are done, under its controls', async () => {

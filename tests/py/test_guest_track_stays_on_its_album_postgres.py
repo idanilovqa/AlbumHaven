@@ -58,10 +58,11 @@ def test_live_a_watcher_pass_over_the_guest_track_alone_keeps_it_on_its_album(wa
     entries, guest = _score(fixture)
     fixture.seed(*entries)
 
+    tags = {entry["path"]: entry for entry in entries}
     Path(guest["path"]).write_bytes(b"media fixture, saved again")
     TargetedLibraryReconciler(
         fixture.config, repository=fixture.adapter, root_definitions=fixture.roots,
-        metadata_reader=lambda path: {**guest, "path": str(path), "mtime": Path(path).stat().st_mtime,
+        metadata_reader=lambda path: {**tags[str(path)], "mtime": Path(path).stat().st_mtime,
                                       "size": Path(path).stat().st_size},
         wait=lambda _seconds: None,
     ).reconcile(SimpleNamespace(root_id="repair-main", paths=(Path(guest["path"]),), deleted_paths=(),

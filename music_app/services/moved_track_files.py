@@ -75,12 +75,11 @@ _REPOINT_SQL = """
       from moved
      where files.private_path = moved.old_path
        and files.track_id in (select id from tracks)
-    returning moved.old_path, moved.new_path
 """
 
 
-def repoint_track_files(connection: Any, moves: Iterable[Mapping[str, object]]) -> list[tuple[str, str]]:
-    """Give each moved file's track and file rows its new path; returns the (old, new) paths that moved.
+def repoint_track_files(connection: Any, moves: Iterable[Mapping[str, object]]) -> int:
+    """Give each moved file's track and file rows its new path; returns how many files moved.
 
     Each move names old_path and new_path, and optionally relative_path and root_id (the destination's).
     """
@@ -90,11 +89,8 @@ def repoint_track_files(connection: Any, moves: Iterable[Mapping[str, object]]) 
         for move in moves
     ]
     if not rows:
-        return []
-    return [
-        (str(row["old_path"]), str(row["new_path"]))
-        for row in map(_mapping, connection.execute(_REPOINT_SQL, {"moves": json.dumps(rows)}).fetchall())
-    ]
+        return 0
+    return connection.execute(_REPOINT_SQL, {"moves": json.dumps(rows)}).rowcount
 
 
 def adopt_moved_files(
@@ -102,8 +98,8 @@ def adopt_moved_files(
     incoming: Iterable[tuple[str, object, object]],
     *,
     stat: Callable[[str], object] = os.stat,
-) -> list[tuple[str, str]]:
-    """Repoint the rows of files these new paths moved from; returns the (old, new) paths that moved.
+) -> int:
+    """Repoint the rows of files these new paths moved from; returns how many files moved.
 
     ``incoming`` holds (path, volume id, object id) of the files a publication read; only those with an identity
     count. One indexed query when any has one, and one stat per row found holding an identity under another path.
@@ -118,7 +114,7 @@ def adopt_moved_files(
         if len({local_path_key(path) for path in paths}) == 1
     }
     if not single:
-        return []
+        return 0
     sources = connection.execute(_MOVE_SOURCES_SQL, {"incoming": json.dumps([
         {"private_path": path, "file_volume_id": volume_id, "file_object_id": object_id}
         for (volume_id, object_id), path in sorted(single.items(), key=lambda item: item[1])
@@ -129,7 +125,7 @@ def adopt_moved_files(
         if int(row["holders"]) == 1 and _gone(str(row["old_path"]), stat)
     ]
     if not candidates:
-        return []
+        return 0
     reasons = missing_reasons(
         (str(row["old_path"]), str(row.get("root_id") or ""), str(row.get("root_path") or "")) for row in candidates
     )

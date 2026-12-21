@@ -33,6 +33,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _row_mapping,
     _transaction,
 )
+from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, parse_track_pairing
 from music_app.services.musicbrainz_tag_exceptions import KEPT_SQL, excepted_fields
 
@@ -104,9 +105,11 @@ _COMPARED_DECISION = f"""((decision.state = 'release' and not '{MALFORMED_TRACKL
 _COMPARED_PROPOSALS = """from library.local_album_musicbrainz_proposals proposal
               where proposal.library_id = albums.library_id and proposal.album_key = albums.album_key
                 and (decision.state = 'release' or (decision.state = 'release_group' and proposal.field = 'year'))"""
-# The compared MusicBrainz decision of ``albums``, if any.
+# The compared MusicBrainz decision of ``albums``, if any: none for a machine decision of an album of
+# loose tracks alone (loose_album_scope).
 _MUSICBRAINZ_DECISION = f"""left join library.local_album_musicbrainz_releases decision
-      on decision.library_id = albums.library_id and decision.album_key = albums.album_key and {_COMPARED_DECISION}"""
+      on decision.library_id = albums.library_id and decision.album_key = albums.album_key and {_COMPARED_DECISION}
+     and not {out_of_scope_decision_sql("decision", "albums")}"""
 # Where MusicBrainz has no release for ``albums``, its Discogs release: the artist fallback's, else a
 # per-album lookup's. MusicBrainz wins wherever it has a release, except one with a malformed tracklist;
 # a release group alone has no tracks to compare, so its album takes the Discogs release and keeps the

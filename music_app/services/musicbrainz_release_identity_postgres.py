@@ -29,6 +29,7 @@ from music_app.services.album_local_extras import write_album_leftovers
 from music_app.services.filename_evidence import overlay_filename_evidence
 from music_app.services.filename_evidence_postgres import refresh_artist_filename_evidence, refresh_filename_evidence
 from music_app.services.musicbrainz_evidence import has_non_latin_letters
+from music_app.services.loose_album_scope import LOOSE_FILE_SQL
 from music_app.services.musicbrainz_original_year import album_years
 from music_app.services.musicbrainz_release_identity import (
     DIAGNOSTICS,
@@ -66,10 +67,13 @@ _TWO_SONGS_SQL = """(select count(*) from library.local_tracks tracks
 # album with no such track is left out, and its stored decision stays for when the files return. Not a
 # whole-album image an active CUE sheet splits: its CUE tracks are compared instead, as browse shows them. Not a
 # CUE track no active sheet plays: a replaced revision's, or the losing sheet's of a doubly played image.
+# A compared track has a live file that is no loose track (loose_album_scope): an album of loose tracks
+# alone, like one whose files are gone, has no compared track and is matched to no release.
 COMPARED_TRACK_SQL = """(
                   not exists (select 1 from library.local_track_files files where files.track_id = tracks.id)
                   or exists (select 1 from library.local_track_files files
-                             where files.track_id = tracks.id and files.scan_cache_stale is false))
+                             where files.track_id = tracks.id and files.scan_cache_stale is false
+                               and not (""" + LOOSE_FILE_SQL + """)))
                 and (tracks.evidence_source is distinct from 'cue_program'
                      or exists (select 1 from library.cue_track_segments segments
                                 join library.cue_programs programs

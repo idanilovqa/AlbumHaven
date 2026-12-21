@@ -54,6 +54,7 @@ from music_app.services.gallery_scope import (
 )
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members
 from music_app.services.artist_credit_parts import credit_artists_sql
+from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services.library_inventory_postgres import (
     MAX_NON_ALBUM_CANDIDATE_LIMIT,
     PostgresLibraryInventoryRepository,
@@ -11837,7 +11838,7 @@ _ALBUM_RELEASE_COLUMN = """(
         on release_group.mbid = decision.release_group_mbid
       left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
       where decision.library_id = album.library_id and decision.album_key = album.album_key
-        and decision.state <> 'unresolved')"""
+        and decision.state <> 'unresolved' and not """ + out_of_scope_decision_sql("decision", "album") + """)"""
 # The library artists with a gallery that the album's track credits name: the names the tags credit, by key, and
 # the matched release's one-artist track credits, keyed as local_inventory_identity_key keys them.
 _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
@@ -11871,6 +11872,7 @@ _ALBUM_PAGES_COLUMN = f"""(
       from (select) as one
       left join library.local_album_musicbrainz_releases decision
         on decision.library_id = album.library_id and decision.album_key = album.album_key
+       and not {out_of_scope_decision_sql("decision", "album")}
       -- The artist fallback's release (with its sub-sections), else the one a per-album lookup found: the one
       -- order of discogs_release_id_sql, so Album Details shows the release the Edits Queue compares.
       cross join lateral (select {discogs_release_id_sql("album")} as discogs_release_id) discogs

@@ -685,7 +685,11 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                          # Two tracks at one place: the row names its own.
                          **({"local_track_id": track_id} if track_id else {})})
 
-    add("album", 0, 0, album.get("title"), album.get("release_title"))
+    # An album that is one disc of a release whose disc has its own name (a collection's fourth disc) is named
+    # as that disc, not as the release.
+    disc_name = next((str(medium.get("title") or "").strip() for medium in album.get("media") or ()
+                      if int(album.get("disc_position") or 0) == int(medium.get("position") or 1)), "")
+    add("album", 0, 0, album.get("title"), disc_name or album.get("release_title"))
     # "Various Artists" is proposed like any album artist; tracks keep their own.
     if not _credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or []):
         add("album_artist", 0, 0, album.get("artist_name"), album.get("release_credit"))

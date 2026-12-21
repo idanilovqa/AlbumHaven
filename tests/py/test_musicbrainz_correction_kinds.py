@@ -1425,3 +1425,24 @@ def test_an_undecided_album_of_a_renamed_artist_holds_the_rename_row_alone():
 def test_an_album_no_longer_under_the_renamed_name_has_no_rename_row():
     album = {**_album(["Song 1"], ["Song 1"], pairing=ORDER_EXACT), "artist_rename": RENAME}
     assert [row for row in compare_album(album)["rows"] if row["kind"] == "artist_rename"] == []
+
+
+def _box_disc(title):
+    """A local album that is the fourth disc of a box whose discs each have their own name."""
+    album = {**_album(["Storm Waltz", "Harbor Lights"], [], pairing=ORDER_EXACT, disc_position=4,
+                      title=title, release_title="Sea Shanty Treasures Collection")}
+    album["media"] = [{"position": position, "title": name, "tracks": [
+        {"position": index, "title": song, "artist_credit": [{"name": "Band"}]}
+        for index, song in enumerate(songs, start=1)]}
+        for position, name, songs in ((1, "First Voyage", ["Sail Out"]), (2, "Second Voyage", ["Cast Off"]),
+                                      (3, "Third Voyage", ["Anchor"]), (4, "Swashbuckler Suites",
+                                                                        ["Storm Waltz", "Harbor Lights"]))]
+    return album
+
+
+def test_an_album_that_is_a_named_disc_of_a_box_is_proposed_that_discs_name():
+    # The local album holds one disc of a collection: its name is the disc's own name, not the box's.
+    rows = [row for row in _rows(_box_disc("Sea Shanty Treasures Collection")) if row[0] == "album"]
+    assert rows == [("album", 0, "Swashbuckler Suites", "album_title", "review")]
+    # Already named as its disc: nothing, and never the box's name.
+    assert [row for row in _rows(_box_disc("Swashbuckler Suites")) if row[0] == "album"] == []

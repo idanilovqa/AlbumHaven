@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.192 - 2026-12-21
+
+- Covers: a library scan no longer erases a cover saved while it runs. The cover lookup runs during scans and saves its choice to Postgres only. A progressive scan batch, published while the scan was still walking, wrote back the album's cover as the walk had read it before that save, often none, and the album lost its new cover (seen as FTC-COVERS-027 failures when the fetch landed inside the scan). The batch now takes, under the inventory lock, every cover saved after the scan began, as the full scan save already did. A cover not changed during the scan is written as before. No case, budget, timeout or assertion changed.
+
 ## 0.12.186 - 2026-12-21
 
 - CI and test harness only, no change to the app: the Playwright wrapper could kill processes that were never the app's. Windows keeps a dead parent's PID in a process's parent field, so when the app's PID matched one a boot-time system process still named as its parent, the wrapper's process-tree walk reached services.exe and everything it started while the app ran. In run 50511889567 that ended a PostgreSQL backend under the other functional lane, whose connections all dropped into crash recovery (FTC-COVERS-028), and the wrapper itself failed with exit 2 when sppsvc refused its kill. The walk now follows a parent link only to a process created no earlier than its parent, and never lists or walks a process whose start time it can't read. It never stops smss, csrss, wininit, winlogon, services, lsass or svchost, and logs a `[process-tree-protected]` line instead. It also no longer runs `taskkill /T`, which does its own parent-PID walk: it stops each checked process by PID, leaves first, and only while it still has the creation identity the snapshot read. No case, budget, timeout or assertion changed.

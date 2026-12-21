@@ -192,3 +192,25 @@ def test_an_album_confirming_the_artist_by_its_initials_renames_the_local_artist
     quiet = _ArtistSearch([])
     assert artist_rename("Orin Barrow Kale", results, releases, quiet) is None
     assert artist_rename("OBK", results[1:], releases, quiet) is None and quiet.calls == []
+
+
+def test_one_song_opening_a_release_of_the_next_year_by_its_exact_title_and_length_is_that_release():
+    from music_app.services.musicbrainz_release_identity import _decision
+    album = {"id": 22, "title": "Wren Harbour", "year": 2023,
+             "tracks": [{"title": "Wren Harbour", "track_number": 1, "disc_number": None, "duration_seconds": 1119}]}
+
+    def decided(remote, released="2024-02-16", year=2023):
+        tracks = [{"position": n, "title": t, "length": s * 1000} for n, (t, s) in enumerate(remote, 1)]
+        evidence = {"title": "exact", "group": {"id": "00000000-0000-4000-8000-0000000000b1"},
+                    "release_id": "00000000-0000-4000-8000-0000000000b2", "disc": None, "level": "strong",
+                    "signals": {"track_list", "year"}, "remote": {"first_release_date": released, "tracks": tracks}}
+        return _decision({**album, "year": year}, evidence)
+
+    versions = [("Wren Harbour", 1119), ("Wren Harbour (Instrumental)", 1119), ("Wren Harbour (Vocals Only)", 650)]
+    result = decided(versions)
+    assert result["state"] == "release" and "incomplete" in result["signals"]
+    # The same year, two years apart, a length 2 s off, or the song second on the release decide nothing.
+    assert decided(versions, year=2024)["state"] != "release"
+    assert decided(versions, year=2022)["state"] != "release"
+    assert decided([("Wren Harbour", 1121), *versions[1:]])["state"] != "release"
+    assert decided([versions[2], *versions[:2]])["state"] != "release"

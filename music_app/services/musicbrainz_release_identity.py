@@ -1546,6 +1546,22 @@ _DECIDING_SIGNALS = frozenset({"durations", "track_count", "track_list", "year"}
 _ONE_SONG_SIGNALS = frozenset({"durations", "track_list", "year"})
 
 
+def _opens_next_years_release(album: dict[str, object], evidence: dict[str, object]) -> bool:
+    """One song titled exactly as the album and as the release's first track, within 1 s of it, on a
+    release dated the year after the album's own year (a song out before its release, matcher 12). The
+    credit is checked as for every one-song album (_one_song_credited_elsewhere)."""
+    remote = evidence.get("remote") or {}
+    tracks, [song] = remote.get("tracks") or [], album.get("tracks") or [None]
+    if evidence.get("title") != "exact" or not tracks or not song or not album.get("year"):
+        return False
+    first = tracks[0]
+    released = year_of(remote.get("first_release_date"))
+    return fold(song.get("title")) == fold(first.get("title")) == fold(album.get("title")) \
+        and bool(song.get("duration_seconds")) and bool(first.get("length")) \
+        and abs(float(song["duration_seconds"]) - float(first["length"]) / 1000) <= 1 \
+        and released == int(album["year"]) + 1
+
+
 def _one_song_credited_elsewhere(album: dict[str, object], result: dict[str, object]) -> bool:
     """A one-song album decided to a release credited to another artist: never the album's (matcher 12). The
     artist its folder names, credited with the song (``folder_artist``, G-ROW-20), is the album's own."""
@@ -1569,7 +1585,8 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
         # One song matches only on everything: its title, its length and the year (its credit: see
         # _one_song_credited_elsewhere). Or the album's title song is the single's own album version.
         # (album_signals' "album_version", for a release titled exactly as the album).
-        if "album_version" not in signals or evidence.get("title") != "exact":
+        if ("album_version" not in signals or evidence.get("title") != "exact") \
+                and not _opens_next_years_release(album, evidence):
             return _unresolved(album, "tracks_differ")
         signals = signals | {"incomplete", "durations"}
         level = "strong"

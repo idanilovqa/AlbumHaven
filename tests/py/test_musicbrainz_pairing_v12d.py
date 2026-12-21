@@ -282,3 +282,15 @@ def test_each_pairing_entry_names_its_local_track():
     paired = pair_tracks(files, release)
     assert [entry["local_track_id"] for entry in paired["pairing"]] == [500, 501]
     assert all("local_track_id" not in entry for entry in paired["missing"] if "disc_number" not in entry)
+
+
+def test_a_stored_pairing_keeps_each_files_own_entry_with_its_join_and_track():
+    from music_app.services.musicbrainz_release_identity_postgres import parse_track_pairing
+    stored = [{"disc_number": 1, "track_number": 0, "release_disc": 1, "release_position": 5, "length_delta_s": -7.0,
+               "joined": "merged", "local_track_id": 9105},
+              {"disc_number": 1, "track_number": 0, "release_disc": 1, "release_position": 5, "length_delta_s": -7.0,
+               "joined": "merged", "local_track_id": 9106}]
+    parsed = parse_track_pairing({"release_mbid": "r", "match_quality": "order_exact", "track_pairing": stored})
+    assert parsed["pairing"] == {(1, 0): (1, 5)}, "the place-keyed map stays as it was"
+    assert [(entry["local_track_id"], entry["joined"]) for entry in parsed["entries"]] == [
+        (9105, "merged"), (9106, "merged")]

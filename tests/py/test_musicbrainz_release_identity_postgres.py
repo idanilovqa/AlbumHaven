@@ -706,7 +706,10 @@ def test_the_matched_edition_stores_its_track_order_for_the_data_correction(monk
     with isolatedPostgres._connect(setup_url) as connection:
         library_id = connection.execute("select library_id from library.local_albums where album_key = 'rel-cedar'"
                                         ).fetchone()["library_id"]
-        assert album_track_pairing(connection, library_id=library_id, album_key="rel-cedar") == {
+        found = album_track_pairing(connection, library_id=library_id, album_key="rel-cedar")
+        assert [(entry["disc_number"], entry["track_number"], entry["release_position"])
+                for entry in found.pop("entries")] == [(1, 1, 2), (1, 2, 1)]
+        assert found == {
             "release_mbid": RELEASE, "match_quality": "reordered", "track_order_differs": True,
             "pairing": {(1, 1): (1, 2), (1, 2): (1, 1)}}
         assert album_track_pairing(connection, library_id=library_id, album_key="rel-harbor") is None

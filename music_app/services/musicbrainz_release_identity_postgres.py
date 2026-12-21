@@ -1804,7 +1804,9 @@ def album_track_pairing(connection: Any, *, library_id: int, album_key: str) -> 
 
 def parse_track_pairing(row: Mapping[str, object]) -> dict[str, object] | None:
     """album_track_pairing's answer from a decision row with release_mbid, match_quality,
-    track_pairing and track_order_differs (None before the album was re-checked)."""
+    track_pairing and track_order_differs (None before the album was re-checked). ``pairing`` maps
+    places; ``entries`` keeps every stored entry as it is (its join and local_track_id), since files
+    without track tags, or a suite's parts, can share a place or a release track."""
     if not row.get("match_quality"):
         return None
     pairing = row.get("track_pairing")
@@ -1813,4 +1815,5 @@ def parse_track_pairing(row: Mapping[str, object]) -> dict[str, object] | None:
     return {"release_mbid": row.get("release_mbid"), "match_quality": row["match_quality"],
             "track_order_differs": bool(row.get("track_order_differs")),
             "pairing": {(int(item["disc_number"]), int(item["track_number"])):
-                        (int(item["release_disc"]), int(item["release_position"])) for item in pairing or []}}
+                        (int(item["release_disc"]), int(item["release_position"])) for item in pairing or []},
+            "entries": [dict(item) for item in pairing or []]}

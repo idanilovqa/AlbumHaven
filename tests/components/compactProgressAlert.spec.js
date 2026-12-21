@@ -20,8 +20,8 @@ test('a compact alert with progress is as wide as the table below it, its label 
     document.getElementById('host').innerHTML = `<div>${AlertComponent.buildOnPageAlertHtml({
       severity: 'info', role: 'status', flat: true, className: 'on-page-alert--compact',
       title: 'Updating suggestions', progress: { label: '1,240 of 14,000 albums', value: 9 },
-    })}</div>${buildCompactDataTable({ id: 'queue', ariaLabel: 'Changes', columns: [
-      { key: 'album', label: 'Album' }, { key: 'change', label: 'Change' }],
+    })}</div>${buildCompactDataTable({ id: 'queue', ariaLabel: 'Changes', columns: 'minmax(0,1fr) minmax(0,2fr)',
+      columnsConfig: [{ key: 'album', label: 'Album' }, { key: 'change', label: 'Change' }],
       rows: [{ key: 'one', cells: { album: 'Night Ferry', change: 'Lantern Sng → Lantern Song' } }] })}`;
   });
 
@@ -48,6 +48,7 @@ test('a compact alert with progress is as wide as the table below it, its label 
   expect(Math.abs(title.top - label.top)).toBeLessThanOrEqual(2);
   expect(label.left).toBeGreaterThan(title.right);
   // Exactly as wide as the table below it.
+  await expect(page.locator('#queue [role="cell"]').first()).toHaveText('Night Ferry');
   expect(table.width).toBeGreaterThan(900);
   expect(Math.abs(box.left - table.left)).toBeLessThanOrEqual(0.5);
   expect(Math.abs(box.width - table.width)).toBeLessThanOrEqual(0.5);

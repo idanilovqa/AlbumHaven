@@ -1559,3 +1559,13 @@ def test_a_compared_album_in_two_folders_lists_its_outside_folders_move():
     rows = [row for row in compare_album(album)["rows"] if row["kind"] == "album_folder"]
     assert [(row["current_value"], row["proposed_value"], row["mode"]) for row in rows] == [
         ("Ember extra", "Ember", "review")]
+
+
+def test_a_renamed_track_with_a_guests_copy_title_at_its_place_still_names_its_own():
+    # Same place, same title: no copy of one song when only one of them is under the old name.
+    album = _renamed(_album(["Coda"], ["Coda"], pairing=ORDER_EXACT))
+    album["tracks"][0]["track_id"] = 11
+    album["tracks"].append({"disc_number": 1, "track_number": 1, "title": "Coda", "artist": "Guest Singer",
+                            "track_id": 12})
+    rows = [row for row in compare_album(album)["rows"] if row["kind"] == "artist_rename" and row["field"] == "artist"]
+    assert [(row["track_number"], row.get("local_track_id")) for row in rows] == [(1, 11)]

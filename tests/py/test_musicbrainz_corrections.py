@@ -559,3 +559,19 @@ def test_0407_only_marks_albums_with_rows_rules_version_8_may_change():
         "update ", "delete ", "truncate", "alter ", "create ", "drop "))
     assert code.count("insert into library.musicbrainz_correction_refresh_marks (album_id)") == 1
     assert COMPARE_RULES_VERSION >= 8
+
+
+def test_a_stored_album_without_a_release_holds_a_rename_row_for_each_track_under_the_old_name():
+    from music_app.services.musicbrainz_corrections_postgres import compare_stored_album
+
+    row = {"state": None, "album_key": "ember", "title": "Ember", "artist_name": "Old Name",
+           "rename_from": "Old Name", "rename_to": "New Name", "proposals": [], "bonus_discs": [],
+           "tracks": [{"track_id": 7, "disc_number": 1, "track_number": 1, "title": "Glow", "artist": "Old Name",
+                       "duration_seconds": 0, "folder": "X:/Music/Ember", "root_kind": "main_library"},
+                      {"track_id": 8, "disc_number": 1, "track_number": 2, "title": "Ash", "artist": "Guest",
+                       "folder": "X:/Inbox/Ember", "root_kind": "new_arrivals"}]}
+    for state in (None, "release_group"):
+        rows = compare_stored_album({**row, "state": state})["rows"]
+        # The rename alone: no broken-file or folder row for an album compared against no release.
+        assert [(item["field"], item["disc_number"], item["track_number"], item["current_value"]) for item in rows] == [
+            ("album_artist", 0, 0, "Old Name"), ("artist", 1, 1, "Old Name")], state

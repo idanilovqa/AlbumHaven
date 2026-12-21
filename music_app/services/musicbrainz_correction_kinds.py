@@ -982,9 +982,17 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                    "proposed_value": str(rename["to"])}
         rows.append({**renamed, "field": "album_artist", "disc_number": 0, "track_number": 0,
                      "current_value": str(album.get("artist_name") or "")})
-        places = sorted({(local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0),
-                          str(local.get("artist") or ""), own(local) or 0)
-                         for local in album.get("tracks") or () if _same_name(local.get("artist"), rename["from"])})
+        # An album compared against no release passes its tracks with the rename alone.
+        tracks = list(album.get("tracks") or rename.get("tracks") or ())
+
+        def place_of(local):
+            return local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0)
+
+        # A place another artist's track also holds: no copies of one song, so each renamed track names its own.
+        mixed = {place_of(local) for local in tracks if not _same_name(local.get("artist"), rename["from"])}
+        places = sorted({(*place_of(local), str(local.get("artist") or ""),
+                          own(local) or (int(local.get("track_id") or 0) if place_of(local) in mixed else 0))
+                         for local in tracks if _same_name(local.get("artist"), rename["from"])})
         places = [place for place in places if place[:2] not in recorded_elsewhere]
         rows.extend({**renamed, "field": "artist", "disc_number": disc, "track_number": number, "current_value": artist,
                      **({"local_track_id": track_id} if track_id else {})}

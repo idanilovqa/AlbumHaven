@@ -70,3 +70,56 @@ def test_live_a_watcher_pass_over_the_guest_track_alone_keeps_it_on_its_album(wa
 
     assert _albums(fixture) == {"composer one::plain score::special edition": 7}, (
         "the guest's song is no album of its own")
+
+
+def _score_with_collection_copy(fixture):
+    """The score plus a track tagged "VA" on disc 1, and the guest's song again, same tags, in a Custom
+    Collection folder: two files now share the guest's album identity, one of them outside the album folder."""
+    entries, guest = _score(fixture)
+    entries[1].update(album_artist="VA")
+    copy = fixture.entry("Loose/Road Mix/03. Guest Song (Guest Singer).flac")
+    copy.update({key: guest[key] for key in ("album", "album_artist", "artist", "title", "track_number",
+                                             "disc_number", "edition", "year")},
+                exception_type="Custom Collection")
+    return [*entries, copy], copy
+
+
+def _album_of(fixture, path):
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        return connection.execute(
+            "select tracks.album_id from library.local_track_files files"
+            " join library.local_tracks tracks on tracks.id = files.track_id where files.private_path = %s",
+            (path,)).fetchone()["album_id"]
+
+
+def test_live_a_same_tag_copy_in_a_custom_collection_leaves_the_guest_track_on_its_album(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    entries, copy = _score_with_collection_copy(fixture)
+    fixture.seed(*entries)
+
+    assert _albums(fixture) == {"composer one::plain score::special edition": 7}, (
+        "the guest's song and the VA-tagged song both stay on the album; the copy makes no album")
+    assert _album_of(fixture, copy["path"]) is None, "the collection copy stays a loose collection track"
+
+
+def test_live_a_same_tag_copy_added_to_a_custom_collection_later_leaves_the_guest_track_on_its_album(
+        watcher_repair_inventory):
+    """The copy arrives after the album was built: the watcher pass reads it alone, and its album identity
+    reaches the guest's song in the album folder."""
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    fixture = watcher_repair_inventory
+    entries, copy = _score_with_collection_copy(fixture)
+    fixture.seed(*entries[:-1])
+    assert _albums(fixture) == {"composer one::plain score::special edition": 7}
+
+    TargetedLibraryReconciler(
+        fixture.config, repository=fixture.adapter, root_definitions=fixture.roots,
+        metadata_reader=lambda path: {**copy, "mtime": Path(path).stat().st_mtime, "size": Path(path).stat().st_size},
+        wait=lambda _seconds: None,
+    ).reconcile(SimpleNamespace(root_id="repair-main", paths=(Path(copy["path"]),), deleted_paths=(),
+                                deleted_subtrees=(), moves=()))
+
+    assert _albums(fixture) == {"composer one::plain score::special edition": 7}, (
+        "the copy's watcher pass leaves the guest's song on the album")
+    assert _album_of(fixture, copy["path"]) is None, "the collection copy stays a loose collection track"

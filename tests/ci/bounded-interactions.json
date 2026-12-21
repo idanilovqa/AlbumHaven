@@ -13986,7 +13986,7 @@
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#utilities_combine_album_folders",
-      "action": "Serve POST /utilities/problematic-files/album-combine: re-read the album's Problematic Files detail by key twice (once under the reservation), move only its other folders' music files into the kept folder, reread those files' tags, publish their moves in one commit, and remove the emptied folders",
+      "action": "Serve POST /utilities/problematic-files/album-combine: re-read the album's Problematic Files detail by key twice (once under the reservation), read the moved files' track ids by path once, move only its other folders' music files into the kept folder as one recorded relocation (relocate_many: the step recorded, its rows repointed in one transaction, each moved file's folder counts written, one keyed relation drain queued), reread those files' tags and publish them in one commit, and remove the emptied folders",
       "entrypoints": [
         "py:music_app/routes/api_wave_a_asgi_routes.py#utilities_combine_album_folders:route:POST /utilities/problematic-files/album-combine"
       ],
@@ -14005,11 +14005,11 @@
         "production": 1000
       },
       "budgets": {
-        "pool_leases": 0,
-        "sql_statements": 2,
-        "transactions": 1,
+        "pool_leases": 3,
+        "sql_statements": 11,
+        "transactions": 7,
         "filesystem_enumerations": 4,
-        "stat_calls": 44,
+        "stat_calls": 59,
         "path_resolves": 7,
         "open_calls": 3,
         "builder_calls": 0

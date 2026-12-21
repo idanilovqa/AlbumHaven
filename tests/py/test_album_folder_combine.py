@@ -1,6 +1,10 @@
 """Combine: the other folders' music files move into the kept folder under its naming,
-the moves are published for those files only, emptied folders go, and nothing moves on any conflict."""
+the moves go through the Edits Queue's recorded relocation once, the moved files' entries are published for
+those files only, emptied folders go, and nothing moves on any conflict."""
 from __future__ import annotations
+
+import inspect
+import shutil
 
 import pytest
 
@@ -9,6 +13,7 @@ from music_app.services.album_folder_combine import (
     AlbumFolderCombineService,
     combined_file_name,
 )
+from music_app.services.musicbrainz_file_steps import FileStepFailed
 
 
 class References:
@@ -42,10 +47,26 @@ def _library(tmp_path, *, other_extra=()):
     return kept, other, sources
 
 
+def _relocate(calls, *, fail_on=None):
+    """relocate_many as Combine calls it: the files move, or none do and FileStepFailed says why."""
+    def relocate(*, library_id, album_key, moves, reserved):
+        calls.setdefault("relocated", []).append({
+            "library_id": library_id, "album_key": album_key, "moves": [dict(move) for move in moves],
+            "reserved": reserved, "held": not calls["reservation"].released})
+        if fail_on and any(fail_on in str(move["source"]) for move in moves):
+            raise FileStepFailed("4 four.flac could not be moved: Access is denied.")
+        for move in moves:
+            shutil.move(str(move["source"]), str(move["target"]))
+    return relocate
+
+
 def _service(sources, calls, **overrides):
     reservation = Reservation()
     calls["reservation"] = reservation
     options = dict(
+        relocate=_relocate(calls),
+        track_ids=lambda paths: calls.setdefault("looked_up", []).append(sorted(paths)) or {
+            path: index + 10 for index, path in enumerate(sorted(paths))},
         load_detail=lambda key: calls.setdefault("details", []).append(key) or {"folder_sources": sources},
         references=References(),
         publish=lambda **values: calls.setdefault("published", []).append(values) or {"affected_album_keys": ["k"]},
@@ -65,10 +86,17 @@ def test_the_other_folders_files_move_into_the_kept_folder_named_like_its_files(
                                                              "04 - Four.flac"]
     assert not other.exists(), "the emptied folder is removed"
     assert result["moved"] == 2 and result["kept_folders"] == []
+    [relocated] = calls["relocated"]
+    sources_moved = [str(other / "two.flac"), str(other / "4 four.flac")]
+    assert relocated["moves"] == [
+        {"source": sources_moved[0], "target": str(kept / "02 - Two.flac"), "track_id": 11},
+        {"source": sources_moved[1], "target": str(kept / "04 - Four.flac"), "track_id": 10}]
+    assert (relocated["library_id"], relocated["album_key"]) == (1, "band::album")
+    assert relocated["reserved"] is True and relocated["held"], "one recorded step, under Combine's own reservation"
+    assert calls["looked_up"] == [sorted(sources_moved)], "the moved files' track ids, read once by path"
     [published] = calls["published"]
     assert published["root_id"] == "main"
-    assert [(move["source_root_id"], move["destination_root_id"], move["is_directory"]) for move in published["moves"]] \
-        == [("hoard", "main", False)] * 2
+    assert published["moves"] == (), "the relocation already repointed the rows; the publication never repoints again"
     assert sorted(published["active_file_entries"]) == [str(kept / "02 - Two.flac"), str(kept / "04 - Four.flac")]
     assert calls["details"] == ["band::album"] * 2, "read again under the reservation"
     assert calls["reservation"].released
@@ -91,18 +119,24 @@ def test_nothing_moves_on_a_conflict(tmp_path, case):
         (kept / "02 - Two.flac").write_bytes(b"x")
         before = sorted(str(path) for path in tmp_path.rglob("*"))
     if case == "move-fails":
-        import shutil
-
-        def move(source, destination):
-            if "4 four" in source:
-                raise PermissionError(13, "Access is denied")
-            return shutil.move(source, destination)
-        overrides["move"] = move
+        overrides["relocate"] = _relocate(calls, fail_on="4 four")
     keep_ref = "keep:stale" if case == "stale-ref" else _ref(sources[0])
-    with pytest.raises(AlbumCombineConflict):
+    with pytest.raises(AlbumCombineConflict) as refused:
         _service(sources, calls, **overrides).combine(library_id=1, album_key="band::album", keep_ref=keep_ref)
     assert sorted(str(path) for path in tmp_path.rglob("*")) == before
     assert "published" not in calls
+    if case == "move-fails":
+        assert str(refused.value) == "4 four.flac could not be moved: Access is denied. Nothing was moved."
+        assert calls["reservation"].released
+    else:
+        assert "relocated" not in calls, "a refusal before the moves never records a step"
+
+
+def test_combine_moves_files_only_through_the_recorded_relocation():
+    import music_app.services.album_folder_combine as combine
+
+    assert "move" not in inspect.signature(AlbumFolderCombineService).parameters
+    assert not hasattr(combine, "shutil"), "no unrecorded move is left in Combine"
 
 
 def test_a_moved_file_follows_the_kept_numbering_and_a_multi_disc_album_names_its_disc():

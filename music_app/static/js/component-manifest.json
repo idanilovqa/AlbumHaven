@@ -1635,6 +1635,7 @@
         "js/runtime/album-artbox.js",
         "js/runtime/album-track-table.js",
         "js/runtime/alert-components.js",
+        "js/runtime/browser-dialog-helpers.js",
         "js/runtime/compact-data-table.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/cover-lookup-modal-and-drawer.js",

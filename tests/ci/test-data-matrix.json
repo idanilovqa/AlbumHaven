@@ -71727,6 +71727,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: on a phone a folder row reads as one unit (album and field, source beside its folder) with its Move to line attached under it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r4-on-a-phone-a-folder-row-reads"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R8: at a 1024 px window the Edits Queue table fits with no sideways scroll, and every Undo sits whole inside its table",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r8-at-a-1024-px-window-the-edits"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/mobileGalleryHeaderTruncation.spec.js",
     "case": "mobile gallery header truncates long artist names without truncating artist separators",
     "profile": null,
@@ -104763,21 +104793,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/albumTrackTable.spec.js",
-    "case": "on a phone a Latin form takes its own line in parentheses and the credit a third line, in ink with a dim \"feat.\"",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "on a phone a Latin form takes its own line in parentheses and the credit a third line, in ink with a dim \"feat.\""
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/albumTrackTable.spec.js",
     "case": "a \"Local only\" badge and an edition heading's icon sit centred on their line at 390px",
     "profile": null,
     "setupScope": "suite",
@@ -104808,7 +104823,22 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/albumTrackTable.spec.js",
-    "case": "an EXTRA - Discogs heading carries the cover's Discogs link to its release at 390px",
+    "case": "on a phone a Latin form stays on the title's line after its dot and the credit takes the next line, in ink with a dim \"feat.\"",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-phone-a-latin-form-stays-on"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "an EXTRA - Discogs heading carries the cover's Discogs badge for its release at 390px",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -104823,7 +104853,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/albumTrackTable.spec.js",
-    "case": "an EXTRA - Discogs heading carries the cover's Discogs link to its release at 960px",
+    "case": "an EXTRA - Discogs heading carries the cover's Discogs badge for its release at 960px",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",

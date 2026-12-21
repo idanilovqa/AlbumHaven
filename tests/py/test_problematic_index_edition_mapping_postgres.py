@@ -182,3 +182,17 @@ def test_live_one_file_holding_a_medley_track_needs_no_combining(suite_library, 
 
     item = _by_name(_page(fixture)).get("Suite Album", {"problem_reasons": []})
     assert TRACKS_NEED_COMBINING not in item["problem_reasons"] and "musicbrainz_tracks_to_combine" not in item
+
+
+def test_live_two_full_length_copies_of_one_medley_need_no_combining(suite_library):
+    """Two files each as long as the release track are copies of it, not its parts: they don't add up to it."""
+    fixture = suite_library
+    suite = _album(fixture, "Suite Album")
+    _sql(fixture, "update library.local_tracks set duration_seconds = 299 where album_id = %(id)s and track_number = 2",
+         suite)
+    _release(fixture, [_medium(1, [("Harbor Suite I / Harbor Suite II", 300_000), ("Coda", 200_000)])])
+    # Old rows carry no local_track_id: the files are told apart by their track numbers.
+    _decide(fixture, suite, unpaired=[], pairing=[_merged(1, 1, 299.0), _merged(1, 2, 299.0), _pair(1, 2, track=4)])
+
+    item = _by_name(_page(fixture)).get("Suite Album", {"problem_reasons": []})
+    assert TRACKS_NEED_COMBINING not in item["problem_reasons"] and "musicbrainz_tracks_to_combine" not in item

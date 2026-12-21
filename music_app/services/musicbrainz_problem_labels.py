@@ -183,8 +183,9 @@ _RELEASE_TRACKS_SQL = """
 
 # The release tracks of a decision that several local tracks pair with, by key, with their summed local length. A
 # best fit's (``parts`` false) are any such tracks, with the local track numbers; the exact edition's (``parts``) are
-# its merged pairs held by 2 or more distinct files (a medley pairs one file once per segment: nothing to join),
-# with each file once (by the entry's local_track_id, else its disc and track number in the album).
+# its merged pairs held by 2 or more distinct files (by the entry's local_track_id, else its disc and track number
+# in the album) whose lengths add up to the release track's, within 2 s a file, while none alone is as long: copies
+# of a medley at its full length are no parts. Each file is listed once, and "Together" is their own sum.
 _PAIR_FILE_KEY = """coalesce('id:' || (pair ->> 'local_track_id'),
                    coalesce(nullif((pair ->> 'disc_number')::integer, 0), 1) || ':' || (pair ->> 'track_number'))"""
 
@@ -193,6 +194,9 @@ def _joined_tracks_sql(*, parts: bool) -> str:
     decision = "not decisions.no_matching_edition" if parts else "decisions.no_matching_edition"
     merged = "where pair ->> 'joined' = 'merged'" if parts else ""
     held = f"count(distinct {_PAIR_FILE_KEY})" if parts else "count(*)"
+    together = "round(files.seconds, 1)" if parts else "round(listed.seconds + joined.delta, 1)"
+    adds_up = ("\n        and abs(files.seconds - listed.seconds) <= 2 * files.file_count and not files.one_whole"
+               if parts else "")
     local = (f"jsonb_agg(distinct jsonb_build_object('key', {_PAIR_FILE_KEY}, 'pair', pair)) as entries" if parts else
              "jsonb_agg((pair ->> 'track_number')::integer order by (pair ->> 'track_number')::integer) as local_tracks")
     local_field = "'files', files.files" if parts else "'local_tracks', joined.local_tracks"
@@ -200,7 +204,9 @@ def _joined_tracks_sql(*, parts: bool) -> str:
       cross join lateral (
         select jsonb_agg(jsonb_build_object('track_number', file.track_number, 'title', file.title,
                                             'length_s', round(file.duration_seconds))
-                         order by file.disc, file.track_number) as files
+                         order by file.disc, file.track_number) as files,
+               count(*) as file_count, sum(file.duration_seconds) as seconds,
+               bool_or(abs(file.duration_seconds - listed.seconds) <= 2) as one_whole
         from (select distinct on (entry ->> 'key') entry -> 'pair' as pair
               from jsonb_array_elements(joined.entries) entries(entry)) entries
         join lateral (
@@ -217,7 +223,7 @@ def _joined_tracks_sql(*, parts: bool) -> str:
       select decisions.release_mbid,
              jsonb_agg(jsonb_build_object('disc', joined.disc, 'position', joined.position, 'title', listed.title,
                                           'length_s', round(listed.seconds), {local_field},
-                                          'local_s', round(listed.seconds + joined.delta, 1))
+                                          'local_s', {together})
                        order by joined.disc, joined.position) as tracks
       from library.local_album_musicbrainz_releases decisions
       join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
@@ -230,7 +236,7 @@ def _joined_tracks_sql(*, parts: bool) -> str:
       join lateral ({_RELEASE_TRACKS_SQL}) listed on listed.disc = joined.disc and listed.position = joined.position{files_join}
       where decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
         and decisions.state = 'release' and {decision}
-        and listed.seconds > 0 and joined.delta is not null
+        and listed.seconds > 0 and joined.delta is not null{adds_up}
       group by decisions.release_mbid
 """
 

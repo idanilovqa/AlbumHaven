@@ -177,7 +177,7 @@ test('actual Problematic Files detail composes the real shared review output', (
     buildAlbumDisplayCoverUrl: () => '',
     getAvailableAlbumMoveActions: () => [],
     buildUtilityAlbumArtbox: () => '<span>Existing cover</span>',
-    buildDetectedProblemsHtml: () => '<p>Existing problem list</p>',
+    buildDetectedProblemsHtml: (_album, _musicBrainz, sections = '') => `<p>Existing problem list</p>${sections}`,
     ButtonComponent: { renderActionButton: (config) => { actions.push(config); return '<button>Existing action</button>'; } },
   });
   const input = album();
@@ -344,7 +344,7 @@ function loadProblematicDisclosureLifecycle() {
     buildAlbumDisplayCoverUrl: () => '',
     getAvailableAlbumMoveActions: () => [],
     buildUtilityAlbumArtbox: () => '<span>Existing cover</span>',
-    buildDetectedProblemsHtml: () => '<p>Existing problem list</p>',
+    buildDetectedProblemsHtml: (_album, _musicBrainz, sections = '') => `<p>Existing problem list</p>${sections}`,
     ButtonComponent: { renderActionButton: () => '<button>Existing action</button>' },
     // A max-width:900px utility-layout rerender can occur while the page still
     // uses desktop navigation. Invoke that renderer path, without geometry claims.
@@ -691,7 +691,7 @@ test('each copy names its album, and a Duplicate files row names its song in the
 
 test('an open entry shows its Duplicate copies before its Detected problems', () => {
   const source = fs.readFileSync(path.join(runtime, 'utility-list-builders.js'), 'utf8');
-  const copies = source.indexOf('${buildDuplicateCopyReviewHtml(album)}');
-  const problems = source.indexOf('${buildDetectedProblemsHtml(album,');
-  assert.ok(copies > 0 && problems > copies, 'Duplicate copies must come before Detected problems');
+  // The copies follow the entry's problem-label row and come before Detected problems (buildDetectedProblemsHtml's sections).
+  assert.match(source, /buildDetectedProblemsHtml\(album, buildMusicBrainzAlbumSectionsHtml\(album\),\s*buildDuplicateCopyReviewHtml\(album\)/);
+  assert.match(source, /<div class="utility-album-problem-labels">\$\{albumProblems\}<\/div>\s*\$\{sectionsHtml\}\s*\$\{table \|\| musicBrainzHtml \? '<h4 class="utility-detail-section-title">Detected problems/);
 });

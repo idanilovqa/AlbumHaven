@@ -1520,16 +1520,23 @@ class PostgresScanCacheAdapter:
             }
             physical_roots = sorted({physical_album_root(path).replace('\\', '/') for path in context_paths})
             membership_context = {}
-            for raw_row in connection.execute(_targeted_membership_context_sql(), {
-                "source": _SOURCE, "album_identities": incoming_album_identities,
-                "identity_artists": sorted({identity.split("\x1f", 1)[0] for identity in incoming_album_identities}),
-                "identity_albums": sorted({identity.split("\x1f", 1)[1] for identity in incoming_album_identities}),
-                "physical_roots": physical_roots,
-            }).fetchall():
-                context_row = _row_mapping(raw_row)
-                context_entry = context_row.get("file_entry") or _fallback_file_entry(context_row)
-                if isinstance(context_entry, dict) and context_entry.get("path"):
-                    membership_context[str(context_entry["path"])] = dict(context_entry)
+            # An identity match in another folder brings its folder along (one more keyed read, never
+            # transitive): rebuilt without its neighbours, a guest's song there would become an album of its own.
+            for _hop in range(2):
+                for raw_row in connection.execute(_targeted_membership_context_sql(), {
+                    "source": _SOURCE, "album_identities": incoming_album_identities,
+                    "identity_artists": sorted({identity.split("\x1f", 1)[0] for identity in incoming_album_identities}),
+                    "identity_albums": sorted({identity.split("\x1f", 1)[1] for identity in incoming_album_identities}),
+                    "physical_roots": physical_roots,
+                }).fetchall():
+                    context_row = _row_mapping(raw_row)
+                    context_entry = context_row.get("file_entry") or _fallback_file_entry(context_row)
+                    if isinstance(context_entry, dict) and context_entry.get("path"):
+                        membership_context[str(context_entry["path"])] = dict(context_entry)
+                matched_roots = {physical_album_root(path).replace('\\', '/') for path in membership_context}
+                if matched_roots <= set(physical_roots):
+                    break
+                physical_roots = sorted(matched_roots | set(physical_roots))
             lap("targeted.membership_context")
             file_cache = _restore_structurally_inherited_covers(
                 file_cache,

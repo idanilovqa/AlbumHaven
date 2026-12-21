@@ -168,3 +168,64 @@ def test_album_folder_groups_join_disc_and_nested_folders_and_list_unrelated_one
     tampa = _tracks("Band/Solenium (Tampa)", [f"Tampa song {n}" for n in range(1, 10)])
     polish = _tracks("Band/Solenium (Polish)", [f"Polish song {n}" for n in range(1, 11)])
     assert album_folder_groups(tampa + polish) == []
+
+
+def test_sibling_folders_starting_with_a_disc_number_are_parts_of_one_album_folder():
+    """A bonus disc's folder carries its own subtitle ("CD2 - Nine Nights After"): siblings whose names both start
+    with a CD, Disc or Disk number are the discs of their parent album folder, whatever follows the number."""
+    from music_app.services.album_separation import album_folder_groups
+
+    for names in (("CD1 - Ten Floors Below", "CD2 - Nine Nights After"), ("Disc 1 - Main", "Disc 2 - Extras"),
+                  ("CD1", "CD2 (Live)"), ("Disk 1", "Disk 2 - Demos")):
+        main = _tracks(f"Band/Ten Floors Below/{names[0]}", ["Alpha", "Beta"], disc=1)
+        bonus = _tracks(f"Band/Ten Floors Below/{names[1]}", ["Gamma", "Delta"], disc=2)
+        folders = sorted(f"Band/Ten Floors Below/{name}" for name in names)
+        assert folder_separation_parts(main + bonus) == [folders], names
+        assert album_folder_groups(main + bonus) == [folders], names
+        assert album_in_multiple_folders(main + bonus) is False, names
+    # The same disc number twice, or a name that only contains "cd", is no disc folder of one album.
+    for names in (("CD1 - Ten Floors Below", "CD1 - Nine Nights After"), ("Ten Floors Below", "CDs I Own")):
+        tracks = (_tracks(f"Band/Ten Floors Below/{names[0]}", ["Alpha"], disc=1)
+                  + _tracks(f"Band/Ten Floors Below/{names[1]}", ["Gamma"], disc=2))
+        assert album_in_multiple_folders(tracks) is True, names
+    # Under different parents they are different album folders.
+    tracks = _tracks("Band/Ten Floors Below/CD1 - Main", ["Alpha"], disc=1) + _tracks("Band/Other/CD2 - Bonus", ["Gamma"], disc=2)
+    assert album_in_multiple_folders(tracks) is True
+
+
+def test_sibling_edition_folders_whose_numbers_hold_other_songs_separate_even_sharing_songs():
+    original = _tracks("Composer/1969 - Score/1996 - Original Edition", ["Opening", "Theme", "March", "Finale"])
+    extended = _tracks("Composer/1969 - Score/2001 - Extended Edition",
+                       ["Opening", "Prelude", "Theme (Short)", "Interlude", "March", "Finale"])
+    assert folder_separation_parts(original + extended) == [["Composer/1969 - Score/1996 - Original Edition"],
+                                                            ["Composer/1969 - Score/2001 - Extended Edition"]]
+
+
+def test_sibling_edition_folders_holding_the_same_songs_stay_one_album_for_the_duplicate_check():
+    songs = ["Opening", "Theme", "March"]
+    parts = folder_separation_parts(_tracks("Composer/Score/Original Edition", songs)
+                                    + _tracks("Composer/Score/Remastered Edition", songs))
+    assert parts == [["Composer/Score/Original Edition", "Composer/Score/Remastered Edition"]]
+
+
+def test_edition_folders_under_different_parents_follow_the_shared_song_rule():
+    first = _tracks("Composer/Score/Original Edition", ["Opening", "Theme", "March"])
+    second = _tracks("Incoming/Score/Extended Edition", ["Opening", "Prelude", "Theme"])
+    assert folder_separation_parts(first + second) == [["Composer/Score/Original Edition",
+                                                        "Incoming/Score/Extended Edition"]]
+
+
+def test_folders_named_for_two_releases_separate_even_under_different_parents_and_sharing_songs():
+    album = _tracks("Band/Albums/1994 - Sky Road (2017, North Press)",
+                    ["Sky Road", "Sand House", "Night Tram", "Love, Friends", "Song 5"])
+    single = _tracks("Band/Singles, EPs/1994 - Sky Road (1994, Old Press)",
+                     ["Sky Road", "Sand House", "Love, Friends", "Sky Road (Version)"])
+    assert folder_separation_parts(album + single) == [["Band/Albums/1994 - Sky Road (2017, North Press)"],
+                                                       ["Band/Singles, EPs/1994 - Sky Road (1994, Old Press)"]]
+
+
+def test_folders_named_for_two_releases_holding_the_same_songs_stay_one_album_for_the_duplicate_check():
+    songs = ["Sky Road", "Sand House"]
+    parts = folder_separation_parts(_tracks("Band/Albums/Sky Road (2017, North Press)", songs)
+                                    + _tracks("Band/Copies/Sky Road (1994, Old Press)", songs))
+    assert parts == [["Band/Albums/Sky Road (2017, North Press)", "Band/Copies/Sky Road (1994, Old Press)"]]

@@ -8401,10 +8401,26 @@ function buildAlbumDetailsSeriesHtml(album, { inline = false } = {}) {
   }).join('');
 }
 
+// An album the matcher found to be the bonus disc of another local album's edition: one line naming that album,
+// as a link that opens it, and the disc. It goes once the Edits Queue item adds the disc to that album.
+function buildAlbumDetailsBonusDiscHtml(album, { inline = false } = {}) {
+  const bonus = album?.musicbrainz_release?.bonus_disc_of;
+  const title = String(bonus?.title || '').trim();
+  const position = Number(bonus?.disc_position);
+  if (!title || !Number.isInteger(position) || position < 1) return '';
+  const discTitle = String(bonus.disc_title || '').trim();
+  const link = `<button type="button" class="ui-text-link album-details-series__link" title="Open this album" data-open-album-key="${escapeHtml(bonus.album_key || '')}" data-open-album-title="${escapeHtml(title)}">${escapeHtml(title)}</button>`;
+  const text = `${link}${escapeHtml(`, CD ${position}${discTitle ? ` • ${discTitle}` : ''}`)}`;
+  return inline
+    ? `<div class="album-details-series album-details-series--inline" data-album-details-bonus-disc><span class="album-details-series__label">Bonus disc of</span> <span class="album-details-series__names">${text}</span></div>`
+    : `<div class="album-details-series" data-album-details-bonus-disc><div class="section-split-label">Bonus disc of</div><span class="album-details-series__names">${text}</span></div>`;
+}
+
 // Web: under the cover. Phone: below the track table; the header never grows.
 function syncAlbumDetailsSeries(album, { cover, list, mobile } = {}) {
-  document.querySelectorAll('#track-modal [data-album-details-series]').forEach((block) => block.remove());
-  const html = buildAlbumDetailsSeriesHtml(album, { inline: !mobile });
+  document.querySelectorAll('#track-modal [data-album-details-series], #track-modal [data-album-details-bonus-disc]')
+    .forEach((block) => block.remove());
+  const html = buildAlbumDetailsBonusDiscHtml(album, { inline: !mobile }) + buildAlbumDetailsSeriesHtml(album, { inline: !mobile });
   if (!html) return;
   if (mobile) list?.insertAdjacentHTML('afterend', html);
   else cover?.insertAdjacentHTML('beforeend', html);
@@ -11692,6 +11708,14 @@ function handleSplitAlbumsSwitchKeydown(event) {
 function handleGalleryMainClick(event) {
   const seriesLink = event.target.closest?.('[data-open-series]');
   if (seriesLink) { event.preventDefault(); openSeriesGallery(seriesLink.dataset.openSeries); return true; }
+  // Another local album named by key (a bonus disc's main album): its Album Details, loaded by key.
+  const albumLink = event.target.closest?.('[data-open-album-key]');
+  if (albumLink) {
+    event.preventDefault();
+    const key = albumLink.dataset.openAlbumKey;
+    openTrackModal({ album_key: key, key, title: albumLink.dataset.openAlbumTitle || '', preview_only: true, tracks: [] });
+    return true;
+  }
   const artistLink = event.target.closest?.('[data-open-artist]');
   if (artistLink) { event.preventDefault(); event.stopPropagation?.(); openArtistGallery(artistLink.dataset.openArtist); return true; }
   if (event.target.closest?.('[data-close-mobile-artist-info]')) { event.preventDefault(); closeGalleryMainSurface(true); return true; }
@@ -35454,7 +35478,9 @@ function buildUtilityCollapsibleSection(sectionKey, title, contentHtml) {
   `;
 }
 
-function buildDetectedProblemsHtml(album, musicBrainzHtml = '') {
+// Problem labels sit under the entry's info block; sectionsHtml (its copies and album
+// folders) follows them, before Detected problems.
+function buildDetectedProblemsHtml(album, musicBrainzHtml = '', sectionsHtml = '') {
   const albumMissing = String(album?.inventory_status || '').trim().toLowerCase() === 'missing';
   if (albumMissing) {
     const canRemove = Boolean(album?.allowed_actions?.['library.inventory.manage']);
@@ -35466,6 +35492,7 @@ function buildDetectedProblemsHtml(album, musicBrainzHtml = '') {
           ${buildAlertLabelHtml({ severity: 'error', message: 'Album not found' })}
         </div>
       </div>
+      ${sectionsHtml}
       ${buildMissingAlbumDetailsHtml({
         canRemove,
         albumKey: album.key,
@@ -35564,6 +35591,7 @@ function buildDetectedProblemsHtml(album, musicBrainzHtml = '') {
   const selected = Object.values(state.utility.proposalSelections || {}).some(Boolean);
   return `<div class="sr-only" data-problem-exclusion-status role="status" tabindex="-1"></div>
     <div class="utility-album-problem-labels">${albumProblems}</div>
+    ${sectionsHtml}
     ${table || musicBrainzHtml ? '<h4 class="utility-detail-section-title">Detected problems</h4>' : ''}
     ${table ? `<div class="utility-detected-table">${table}</div>` : ''}
     ${musicBrainzHtml}
@@ -35818,9 +35846,8 @@ function buildProblematicAlbumDetail(album) {
       </div>
     </div>
     ${moveActionsHtml ? buildUtilityCollapsibleSection('moves', 'Move Album', moveActionsHtml) : ''}
-    ${buildDuplicateCopyReviewHtml(album)}
-    ${buildAlbumFolderReviewHtml(album)}
-    ${buildDetectedProblemsHtml(album, buildMusicBrainzAlbumSectionsHtml(album))}
+    ${buildDetectedProblemsHtml(album, buildMusicBrainzAlbumSectionsHtml(album),
+    buildDuplicateCopyReviewHtml(album) + buildAlbumFolderReviewHtml(album))}
     ${album.musicbrainz_correction ? buildMusicBrainzCorrectionHtml(album) : ''}
   `;
 }
@@ -38490,8 +38517,8 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
 }
 
 // `coverFields`: the change was a cover save, which never changes the album. The open release keeps its identity,
-// tracks, release tabs and second artbox and takes only the saved cover fields (owner 2026-12-11, Dragonland -
-// Holy War: rebuilding the releases from the save's answer dropped the second artbox and closed Album Details).
+// tracks, release tabs and second artbox and takes only the saved cover fields (rebuilding the releases from the
+// save's answer dropped the second artbox and closed Album Details).
 function updateTrackModalIfStillShowingAlbum(originalAlbum, updatedAlbums, options = {}) {
   const modalOpen = !document.getElementById('track-modal')?.hidden;
   if (!modalOpen) return;
@@ -39228,7 +39255,7 @@ function isMusicBrainzArtistProblem(item) {
   return item?.entity_kind === 'artist';
 }
 
-// A CUE sheet whose audio file has no album is listed on its own (owner, 2026-12-11): its entry names the sheet
+// A CUE sheet whose audio file has no album is listed on its own: its entry names the sheet
 // file and the problem, and has no album to open, edit or play.
 function isCueSheetProblem(item) {
   return item?.entity_kind === 'cue_sheet';
@@ -39244,8 +39271,7 @@ function buildCueSheetProblemDetail(item) {
     item.cue_title ? `Title: ${item.cue_title}` : '',
     trackCount ? `${trackCount} track${trackCount === 1 ? '' : 's'}` : '',
   ].filter(Boolean);
-  // Its folder reaches path readers only (owner, 2026-12-11: "put path to the cue sheet, so user can open it ... for
-  // owners only"; "The path should be the path to the folder, not to the file"), and opens only where this client
+  // Its path is the sheet's folder, not the file; it reaches path readers only and opens only where this client
   // may open one. Its Path row and problem label sit where an album's do.
   const folders = Array.isArray(item.open_directory_paths) ? item.open_directory_paths : [];
   const canOpenFolder = Boolean(item.allowed_actions?.['library.files.open_location']) && folders.length > 0;

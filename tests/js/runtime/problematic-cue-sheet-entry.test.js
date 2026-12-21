@@ -1,6 +1,6 @@
-// A CUE sheet whose audio has no album is a Problematic Files entry of its own (owner, 2026-12-11: "Show them in
-// PF list only (not in the library). With proper type."): its row and detail name the sheet and the problem, its
-// type is a filter like every other, and it never asks for an album detail.
+// A CUE sheet whose audio has no album is a Problematic Files entry of its own, listed there only (never in the
+// library) with its own type: its row and detail name the sheet and the problem, its type is a filter like every
+// other, and it never asks for an album detail.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -99,9 +99,7 @@ test('selecting a sheet never requests an album detail', async () => {
   assert.deepEqual(requests, []);
 });
 
-// Owner, 2026-12-11: "you need to put path to the cue sheet, so user can open it. and obviously open folder, if
-// the way user operates the app allows for that. for owners only"; "The path should be the path to the folder, not
-// to the file". The server sends the sheet's folder to path readers only, and allows opening it only to an owner
+// The entry's path is the sheet's folder, not the file, and opening it depends on the client. The server sends the sheet's folder to path readers only, and allows opening it only to an owner
 // on a client that can open one.
 const ownerSheet = (openLocation) => cueSheet({
   open_directory_paths: ['D:\\Music\\Owner\\Untagged Rip'],
@@ -134,7 +132,7 @@ test('a reader the server sends no path shows neither the path nor the folder ac
   assert.doesNotMatch(html, /data-problematic-detail-folders|data-open-problematic-album-folder|D:\\/);
 });
 
-// Owner, 2026-12-11: "All labels should start left edge under the info block". The problem label follows the
+// All labels start at the left edge under the info block. The problem label follows the
 // entry's header as an album's does (buildDetectedProblemsHtml), where the shared row aligns it with the info block;
 // the Path row is a line of the info block, as an album's.
 test('the problem label follows the header like an album\'s and the Path row is a line of the info block', () => {

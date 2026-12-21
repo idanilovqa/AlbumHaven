@@ -24476,14 +24476,10 @@ function captureLooseTracksSearchContext(els) {
   state.ui.looseTracksPendingFound = null;
 }
 
-// The found row's two 1.2 s blinks (.album-track-table__row--found in album-track-table.css, LOOSE-SEARCH-CLEAR-01).
-const LOOSE_TRACKS_FOUND_FLASH_MS = 2400;
-const LOOSE_TRACKS_FOUND_FLASH_SETTLE_MS = 250;
-
 const looseTracksRowFor = path => nonAlbumTrackSelectionController?.rowByPath?.get(path) || null;
 
 function startLooseTracksFoundFlash(path) {
-  state.ui.looseTracksFoundRow = { path, until: Date.now() + LOOSE_TRACKS_FOUND_FLASH_MS };
+  state.ui.looseTracksFoundRow = { path, until: Date.now() + ALBUM_TRACK_TABLE_FOUND_FLASH_MS };
 }
 
 // A found track on a page of the list not read yet (LOOSE-SEARCH-CLEAR-01) flashes once its row arrives; when the
@@ -24524,25 +24520,10 @@ function restoreLooseTracksSearchContext(els) {
 function flashLooseTracksFoundRow() {
   const found = state.ui.looseTracksFoundRow;
   if (!found) return;
-  const left = found.until - Date.now();
-  const row = looseTracksRowFor(found.path);
-  if (left <= 0) state.ui.looseTracksFoundRow = null;
-  if (left <= 0 || !row) return;
-  if (typeof revealAlbumTrackTableRow === 'function') revealAlbumTrackTableRow(row);
-  // A redrawn row continues the blinks already shown, so the track blinks exactly twice in all; a row kept through
-  // the redraw is already blinking.
-  if (!row.classList.contains('album-track-table__row--found')) {
-    const shown = LOOSE_TRACKS_FOUND_FLASH_MS - left;
-    if (shown > 0) row.style?.setProperty?.('animation-delay', `-${shown}ms`);
-    row.classList.add('album-track-table__row--found');
-  }
-  // The class goes a moment after the second blink ends, never cutting it short: the animation starts with the
-  // next style pass, after this timer is set.
-  scheduleBrowserTimeout(() => {
-    row.classList.remove('album-track-table__row--found');
-    row.style?.removeProperty?.('animation-delay');
+  const flashing = flashAlbumTrackTableFoundRow(looseTracksRowFor(found.path), found.until, () => {
     if (state.ui.looseTracksFoundRow === found) state.ui.looseTracksFoundRow = null;
-  }, left + LOOSE_TRACKS_FOUND_FLASH_SETTLE_MS);
+  });
+  if (!flashing) state.ui.looseTracksFoundRow = null;
 }
 
 function clearNonAlbumTrackSelection() {
@@ -34462,6 +34443,34 @@ function revealAlbumTrackTableRow(row) {
   if (cover && !row.contains(cover) && scroller.contains(cover)) {
     scroller.scrollTop -= Math.ceil(cover.getBoundingClientRect().bottom - top.top);
   }
+}
+
+// A found row (a cleared search's track in Loose Tracks, the Edits Queue opened at a change) comes into view and
+// blinks exactly twice, slowly, then goes plain: .album-track-table__row--found, two 1.2 s blinks
+// (LOOSE-SEARCH-CLEAR-01). Called again on each redraw while the flash lasts (until), it keeps the row in view and
+// blinking: a redrawn row continues the blinks already shown, so it blinks twice in all; a row kept through the
+// redraw is already blinking. False once the flash is over; onEnd runs as the class goes.
+const ALBUM_TRACK_TABLE_FOUND_FLASH_MS = 2400;
+const ALBUM_TRACK_TABLE_FOUND_FLASH_SETTLE_MS = 250;
+
+function flashAlbumTrackTableFoundRow(row, until, onEnd = () => {}) {
+  const left = until - Date.now();
+  if (left <= 0) return false;
+  if (!row) return true;
+  revealAlbumTrackTableRow(row);
+  if (!row.classList.contains('album-track-table__row--found')) {
+    const shown = ALBUM_TRACK_TABLE_FOUND_FLASH_MS - left;
+    if (shown > 0) row.style?.setProperty?.('animation-delay', `-${shown}ms`);
+    row.classList.add('album-track-table__row--found');
+  }
+  // The class goes a moment after the second blink ends, never cutting it short: the animation starts with the
+  // next style pass, after this timer is set.
+  scheduleBrowserTimeout(() => {
+    row.classList.remove('album-track-table__row--found');
+    row.style?.removeProperty?.('animation-delay');
+    onEnd();
+  }, left + ALBUM_TRACK_TABLE_FOUND_FLASH_SETTLE_MS);
+  return true;
 }
 
 // Brings a disc into view: when its heading or first search match is out of view, the heading moves to the
@@ -57631,7 +57640,7 @@ const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 const EDITS_QUEUE_SECTIONS = ['review', 'applied'];
 const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writeCount: 0,
   selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, failed: false,
-  busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map() };
+  busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), target: null, finding: null, found: null };
 
 // Albums listed only for a correction show only under the "Data Correction
 // Needed" filter; true shows them by default.
@@ -58177,6 +58186,7 @@ function renderUtilityEditsQueue() {
   });
   if (editsQueue.view === 'flat') mountEditsQueueList('flat');
   else (editsQueue.kinds || []).forEach((group) => mountEditsQueueList(group.kind));
+  flashEditsQueueFoundRow();
 }
 
 // A collapsed kind's rows are measured and mounted when it opens.
@@ -58236,6 +58246,7 @@ function renderEditsQueueKind(kind) {
     list.render(editsQueueListRows(key), '');
     const count = key === 'flat' ? detail?.querySelector?.('[data-edits-queue-flat-count]') : null;
     if (count) count.textContent = editsQueueChangeCount(editsQueueShownListedRows().length);
+    flashEditsQueueFoundRow();
     return;
   }
   const group = editsQueueGroup(kind);
@@ -58248,6 +58259,7 @@ function renderEditsQueueKind(kind) {
   slot.outerHTML = buildEditsQueueKindTableHtml(group);
   mountEditsQueueList(kind);
   editsQueue.selection?.refreshRows();
+  flashEditsQueueFoundRow();
 }
 
 // Opening a collapsed kind mounts its rows, reading its first page in each section once; collapsing one leaves it out
@@ -58315,6 +58327,7 @@ async function loadUtilityEditsQueue(force = false) {
   editsQueue.loading = Promise.all([corrections, lookups]).finally(() => {
     editsQueue.loading = null;
     if (state.utility.activeTab === 'edits-queue') renderUtilityEditsQueue();
+    if (editsQueue.target) editsQueue.finding = findEditsQueueTarget();
   });
   return editsQueue.loading;
 }
@@ -58646,18 +58659,21 @@ async function dismissMusicBrainzMatcherNotice() {
 
 const EDITS_QUEUE_PAGE_SIZE = 50;
 
-function loadEditsQueueKindPage(section, kind, { more = false } = {}) {
+function loadEditsQueueKindPage(section, kind, { more = false, through = '' } = {}) {
   const key = `${section}:${kind}`;
   const previous = editsQueue.pages[key] || null;
   // One read at a time per kind and section; one with no page left (or, opening, one already here) asks nothing.
   if (editsQueue.pageReads.has(key)) return editsQueue.pageReads.get(key);
   if (more ? !previous || previous.nextAfter === null : previous) return Promise.resolve();
   const after = more ? `&after=${encodeURIComponent(previous.nextAfter)}` : '';
-  const read = readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${section}${after}&limit=${EDITS_QUEUE_PAGE_SIZE}`)
+  // Read through an album (findEditsQueueTarget), the page says whether it reached it.
+  const read = readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${section}${after}&limit=${EDITS_QUEUE_PAGE_SIZE}${
+    through ? `&through=${encodeURIComponent(through)}` : ''}`)
     .then((payload) => {
       // A reload while it was on its way replaced the kind's rows: this page no longer follows them.
       if ((editsQueue.pages[key] || null) !== previous) return;
-      editsQueue.pages[key] = { rows: [...(previous?.rows || []), ...editsQueuePageRows(payload, section)], nextAfter: payload.next_after ?? null };
+      editsQueue.pages[key] = { rows: [...(previous?.rows || []), ...editsQueuePageRows(payload, section)], nextAfter: payload.next_after ?? null,
+        reached: through && payload.reached === true ? through : null };
       renderEditsQueueKind(kind);
     }, (error) => showToast(error?.message || 'Unable to load these changes.', 'error', 3200))
     .finally(() => editsQueue.pageReads.delete(key));
@@ -58791,6 +58807,71 @@ function openEditsQueueDataCorrection() {
   editsQueue.tab = 'data-correction';
   setUtilityActiveTab('edits-queue');
   openUtilityModal({ resetSearch: true, resetSelection: false, forceLoad: true });
+}
+
+// Go to Edits Queue (a Problematic Files change): the queue opens at the change's row, named by its album and change
+// as an Approve names it (EDITS_QUEUE_ROW_KEYS), with its kind. That kind, and the whole albums sent to review, read
+// on a page at a time as scrolling would, only until the page holding the album: the server says when a page
+// reaches it, so a change no longer queued stops there too. The row then comes into view and blinks twice, as a
+// cleared search's track does in Loose Tracks.
+const EDITS_QUEUE_WHOLE_ALBUMS = 'whole_album';
+
+function openEditsQueueRow(key) {
+  const row = Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((name) => [name, key[name]]));
+  row.disc_number = Number(row.disc_number);
+  row.track_number = Number(row.track_number);
+  const kinds = [...new Set([key.kind, EDITS_QUEUE_WHOLE_ALBUMS])];
+  kinds.forEach((kind) => editsQueue.collapsed.delete(kind));
+  editsQueue.found = null;
+  editsQueue.target = { id: editsQueueRowId(row), album_key: row.album_key, kinds };
+  openEditsQueueDataCorrection();
+}
+
+// The target's shown row (one change of several tracks is one row) and the kind listing it.
+function editsQueueTargetShown(target) {
+  for (const kind of target.kinds) {
+    const group = editsQueueGroup(kind);
+    const row = group && editsQueueShownRows(editsQueueKindRows(group))
+      .find((entry) => entry.members.some((member) => member.id === target.id));
+    if (row) return { row, kind };
+  }
+  return null;
+}
+
+async function findEditsQueueTarget() {
+  const target = editsQueue.target;
+  const pending = (section, kind) => {
+    const page = editsQueue.pages[`${section}:${kind}`];
+    return page && page.nextAfter !== null && page.reached !== target.album_key ? page : null;
+  };
+  for (const kind of target.kinds) {
+    for (const section of (editsQueueGroup(kind)?.sections || []).filter((name) => EDITS_QUEUE_SECTIONS.includes(name))) {
+      for (let page = pending(section, kind); page && editsQueue.target === target && !editsQueueTargetShown(target);
+        page = pending(section, kind)) {
+        await loadEditsQueueKindPage(section, kind, { more: true, through: target.album_key });
+        // The read failed, or the queue was read again meanwhile.
+        if (editsQueue.pages[`${section}:${kind}`] === page) break;
+      }
+    }
+  }
+  if (editsQueue.target !== target) return;
+  editsQueue.target = null;
+  const shown = editsQueueTargetShown(target);
+  if (!shown) return;
+  editsQueue.found = { id: shown.row.id, until: Date.now() + ALBUM_TRACK_TABLE_FOUND_FLASH_MS };
+  editsQueue.lists.get(editsQueue.view === 'flat' ? 'flat' : shown.kind)?.reveal(shown.row.id);
+  flashEditsQueueFoundRow();
+}
+
+// The found row stays in view and blinking through the queue's redraws while its flash lasts.
+function flashEditsQueueFoundRow() {
+  const found = editsQueue.found;
+  if (!found) return;
+  const row = getUtilityModalElements().detail?.querySelector?.(`[data-edits-queue-row="${cssEscape(found.id)}"]`) || null;
+  const flashing = flashAlbumTrackTableFoundRow(row, found.until, () => {
+    if (editsQueue.found === found) editsQueue.found = null;
+  });
+  if (!flashing) editsQueue.found = null;
 }
 
 function openEditsQueueLookup(id) {

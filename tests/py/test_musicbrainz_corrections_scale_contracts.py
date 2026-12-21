@@ -111,7 +111,7 @@ class _Library:
             "release_title": "Album 1", "artist_name": None, "year": 1999, "cover_path": None, "sort_title": "album 1",
             "signature": "new", "stored_signature": "old", "release_mbid": None, "rows": [], "kind": (params.get("kinds") or ["case"])[0],
             "albums": 1, "total": 1, "decided": 1, "album_keys": ["album-1"], "auto_submit_bulks": False, "section": "applied",
-            "changed_at": None, "kept": True,
+            "changed_at": None, "kept": True, "before_through": False,
         }])
 
 
@@ -187,8 +187,11 @@ def test_edits_queue_contract_reads_stored_totals_at_production_album_count():
 
 
 def test_edits_queue_page_contract_reads_one_page_at_production_album_count():
-    measure_scale_pair(run=_route("GET", "/api/musicbrainz/corrections/edits/case?section=applied&limit=50"),
-                       **_registered("py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_page"))
+    contract = _registered("py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_page")
+    measure_scale_pair(run=_route("GET", "/api/musicbrainz/corrections/edits/case?section=applied&limit=50"), **contract)
+    # Read through an album (the queue opened at a row): the same page, the album found by key in the same read.
+    measure_scale_pair(run=_route("GET", "/api/musicbrainz/corrections/edits/case?section=applied&limit=50"
+                                         "&through=album-9"), **contract)
 
 
 PICKED = {"album_key": "album-1", "field": "album", "disc_number": 0, "track_number": 0, "current_value": "album 1",

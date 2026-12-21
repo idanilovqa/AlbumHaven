@@ -646,9 +646,15 @@ _AUTO_SUBMIT_SQL = _active_library_cte() + """
 """
 # A page is two reads: each kind's albums from the page index, after the previous page's last, then only
 # those albums' rows (by the album index). A page ends at about %(rows)s rows: an album is kept while the
-# rows before it number fewer (so the first album always is), with its stored row count.
+# rows before it number fewer (so the first album always is), with its stored row count. Read through an
+# album (%(through)s, by its key in the same index), each album also says whether that one sorts after it.
 _KIND_PAGE_ALBUMS_SQL = _active_library_cte() + """
-    select page.kind, page.album_key, page.sort_title, page.running - page.row_count < %(rows)s as kept
+    select page.kind, page.album_key, page.sort_title, page.running - page.row_count < %(rows)s as kept,
+           exists (select 1 from library.local_album_musicbrainz_correction_groups target
+                   where target.library_id = (select library_id from active_library)
+                     and target.album_key = %(through)s and target.section = %(section)s
+                     and target.grouping = page.kind
+                     and (target.sort_title, target.album_key) > (page.sort_title, page.album_key)) as before_through
     from unnest(%(kinds)s::text[]) as kinds(kind)
     cross join lateral (
       select kinds.kind, groups.album_key, groups.sort_title, groups.row_count,
@@ -1031,28 +1037,32 @@ class MusicBrainzCorrectionsPostgresRepository:
                 sum(int(row["rows"]) for row in counted if row["section"] == WRITE_SECTION))
 
     def kind_pages(self, *, section: str, kinds: list[str], after: tuple[str, str] | None, limit: int,
-                   rows: int) -> dict[str, dict[str, object]]:
+                   rows: int, through: str | None = None) -> dict[str, dict[str, object]]:
         """Each group's next page in title order, after ``after`` (sort_title, album_key): at most ``limit``
-        albums, ending at about ``rows`` rows; ``more`` when albums follow. Read together, in two statements."""
+        albums, ending at about ``rows`` rows; ``more`` when albums follow; ``reached`` unless the group's album
+        ``through`` sorts after the page. Read together, in two statements."""
         after_title, after_key = after or ("", "")
         limit = max(1, int(limit))
         params = {"section": section, "kinds": list(kinds), "after_title": after_title, "after_key": after_key,
-                  "limit": limit + 1, "rows": max(1, int(rows))}
+                  "limit": limit + 1, "rows": max(1, int(rows)), "through": through}
         with self._connect(self._database_url) as connection:
             listed = [_row_mapping(row) for row in connection.execute(_KIND_PAGE_ALBUMS_SQL, params).fetchall()]
             kept = [entry for entry in listed if entry["kept"]]
             albums = {(row["kind"], row["album_key"]): row for row in map(_row_mapping, connection.execute(
                 _KIND_PAGE_SQL, {"section": section, "kinds": list(kinds),
                                  "album_keys": sorted({entry["album_key"] for entry in kept})}).fetchall())} if kept else {}
-        pages = {kind: {"albums": [], "more": False} for kind in kinds}
+        pages = {kind: {"albums": [], "more": False, "reached": True} for kind in kinds}
         for entry in listed:
             page = pages[entry["kind"]]
             if not entry["kept"] or len(page["albums"]) == limit:
                 page["more"] = True
                 continue
+            page["reached"] = not entry["before_through"]
             album = albums.get((entry["kind"], entry["album_key"]))
             if album is not None:
                 page["albums"].append({**album, "rows": _json(album["rows"]), "sort_title": entry["sort_title"]})
+        for page in pages.values():
+            page["reached"] = page["reached"] or not page["more"]
         return pages
 
     def write_albums(self, *, after: tuple[str, str] | None, limit: int) -> list[dict[str, object]]:

@@ -109,17 +109,20 @@ class MusicBrainzCorrectionService:
         return self._repository.kinds(section="applied")[1]
 
     def edits_queue_page(self, *, section: str, kind: str, after: tuple[str, str] | None,
-                         limit: int) -> dict[str, object]:
-        """One kind's next page: at most ``limit`` albums, ending at about EDITS_QUEUE_PAGE_ROWS rows."""
+                         limit: int, through: str | None = None) -> dict[str, object]:
+        """One kind's next page: at most ``limit`` albums, ending at about EDITS_QUEUE_PAGE_ROWS rows;
+        ``reached`` once no page after it holds the album ``through`` (the queue opened at its row)."""
         _section(section)
-        return self._pages(section=section, kinds=[kind], after=after, limit=limit)[kind]
+        return self._pages(section=section, kinds=[kind], after=after, limit=limit, through=through)[kind]
 
     def _pages(self, *, section: str, kinds: list[str], after: tuple[str, str] | None,
-               limit: int) -> dict[str, dict[str, object]]:
+               limit: int, through: str | None = None) -> dict[str, dict[str, object]]:
+        through_album = {"through": through} if through is not None else {}
         pages = self._repository.kind_pages(section=section, kinds=kinds, after=after, limit=limit,
-                                            rows=EDITS_QUEUE_PAGE_ROWS)
+                                            rows=EDITS_QUEUE_PAGE_ROWS, **through_album)
         return {kind: {"albums": [{**album, "rows": label_rows(album["rows"])} for album in page["albums"]],
-                       "more": page["more"]} for kind, page in pages.items()}
+                       "more": page["more"], **({"reached": page["reached"]} if through_album else {})}
+                for kind, page in pages.items()}
 
     def decide_rows(self, *, action: str, section: str, rows: list[Mapping[str, object]] | None,
                     actor_account_id: int | None) -> int:

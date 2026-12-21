@@ -6140,13 +6140,13 @@
       "rollback": "Test-only request-capture contract; loose-track hydration is unchanged. Reverting removes the test and returns this entry to an unresolved dynamic target, which the guard rejects."
     },
     {
-      "id": "js:runtime/modal-and-overlay-helpers.js#flashLooseTracksFoundRow",
-      "action": "scheduleBrowserTimeout timers installed by flashLooseTracksFoundRow",
+      "id": "js:runtime/album-track-table.js#flashAlbumTrackTableFoundRow",
+      "action": "scheduleBrowserTimeout timers installed by flashAlbumTrackTableFoundRow",
       "entrypoints": [
-        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#flashLooseTracksFoundRow:timer:scheduleBrowserTimeout"
+        "js:music_app/static/js/runtime/album-track-table.js#flashAlbumTrackTableFoundRow:timer:scheduleBrowserTimeout"
       ],
       "owners": [
-        "music_app/static/js/runtime/modal-and-overlay-helpers.js"
+        "music_app/static/js/runtime/album-track-table.js"
       ],
       "rules": [
         "BI-03"

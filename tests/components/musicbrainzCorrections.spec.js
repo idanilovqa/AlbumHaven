@@ -678,3 +678,58 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
   const { primary, selected } = await colours('#on-off-switch .ui-text-switch__option--off[aria-pressed="true"]');
   expect(selected, 'an On/Off switch shows Off neutral').not.toBe(primary);
 });
+
+// Go to Edits Queue (a Problematic Files change): the queue opens at the change's row, reading its kind on only
+// through the row's album, and the row shows whole, clear of the column header, blinking twice like a found Loose
+// Track before it goes plain.
+test('R7: opened at a change on a later page, the queue reads on through its album, shows its row unobscured and it blinks twice', async ({ page }) => {
+  await mount(page);
+  const firstCursor = '["harbor song 30","harbor-30"]';
+  await page.evaluate((cursor) => {
+    const album = (number) => ({ album_key: `harbor-${number}`, album_title: `Harbor Song ${number}`, artist_name: 'Harbor Lights',
+      release_mbid: '00000000-0000-4000-8000-0000000000c2', discogs_release_id: null, track_count: 9,
+      rows: [{ field: 'title', label: 'Track 3 title', disc_number: 1, track_number: 3, current_value: `lantern ${number}`,
+        proposed_value: `Lantern ${number}`, kind: 'track_title', mode: 'review', state: 'pending', track_title: `lantern ${number}` }] });
+    const numbered = (from) => Array.from({ length: 30 }, (_, index) => album(from + index));
+    const json = (body) => ({ ok: true, status: 200, json: async () => body });
+    window.pageReads = [];
+    window.setUtilityActiveTab = (tab) => { state.utility.activeTab = tab; };
+    window.openUtilityModal = () => { void loadUtilityEditsQueue(true); };
+    window.fetch = async (url) => {
+      if (url.startsWith('/api/musicbrainz/lookups')) return json({ queued: [] });
+      if (url.startsWith('/api/musicbrainz/corrections/edits/')) {
+        window.pageReads.push(url);
+        return json({ albums: numbered(31), next_after: '["harbor song 60","harbor-60"]', reached: true });
+      }
+      return json({ write_count: 0, settings: { auto_submit_bulks: false, next_run_at: null }, sections: {
+        review: { kinds: [{ kind: 'track_title', albums: 90, rows: 90 }],
+          pages: { track_title: { albums: numbered(1), next_after: cursor } } },
+        applied: { kinds: [], pages: {} } } });
+    };
+    openEditsQueueRow({ album_key: 'harbor-52', field: 'title', disc_number: 1, track_number: 3, current_value: 'lantern 52',
+      proposed_value: 'Lantern 52', kind: 'track_title' });
+  }, firstCursor);
+
+  const row = page.locator('#utility-problematic-detail').getByRole('row').filter({ hasText: 'Harbor Song 52' });
+  await expect(row).toHaveClass(/album-track-table__row--found/);
+  expect(await page.evaluate(() => window.pageReads)).toEqual([
+    `/api/musicbrainz/corrections/edits/track_title?section=review&after=${encodeURIComponent(firstCursor)}&limit=50&through=harbor-52`]);
+  // Whole and on top: inside what scrolls it, and its own top and bottom edges are under the pointer, not the header.
+  const placement = await row.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const scroller = findAlbumTrackTableScroller(node);
+    const view = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+    const own = (y) => node.contains(document.elementFromPoint(box.left + box.width / 2, y));
+    return { scrolled: Boolean(scroller && scroller.scrollTop > 0), inside: box.top >= view.top && box.bottom <= view.bottom,
+      top: own(box.top + 1), bottom: own(box.bottom - 1) };
+  });
+  expect(placement).toEqual({ scrolled: true, inside: true, top: true, bottom: true });
+  const blink = await row.evaluate((node) => {
+    const [animation] = node.getAnimations();
+    const timing = animation.effect.getComputedTiming();
+    return { name: animation.animationName, iterations: timing.iterations, duration: timing.duration };
+  });
+  expect(blink).toEqual({ name: 'album-track-table-found', iterations: 2, duration: 1200 });
+  await expect(row).not.toHaveClass(/album-track-table__row--found/, { timeout: 4000 });
+  await expect(page.locator('.album-track-table__row--found')).toHaveCount(0);
+});

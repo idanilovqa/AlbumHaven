@@ -1004,6 +1004,33 @@ def test_a_page_of_track_orders_holds_each_album_s_every_move_and_one_move_decid
 
 
 
+def test_a_page_read_through_an_album_says_whether_it_reached_that_album(monkeypatch):
+    # The Edits Queue opened at a row reads the row's kind a page at a time only until the page holding its
+    # album: each page read through an album says whether it got there, and an album not listed in the kind is
+    # reached at once, so no read goes past where it would be.
+    _setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(_setup_url) as connection:
+        for album_key in ("rel-cedar", "rel-harbor"):
+            _propose(connection, album_key, "track_number", "1", "2", "track_order", track=1)
+            _propose(connection, album_key, "track_number", "2", "1", "track_order", track=2)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+    first, second = [album["album_key"] for album in _kind_page(repository, section="applied", kind="track_order",
+                                                                    after=None, limit=5)]
+
+    def page(through, limit=1):
+        return service.edits_queue_page(section="applied", kind="track_order", after=None, limit=limit,
+                                        through=through)
+
+    short = page(second)
+    assert [album["album_key"] for album in short["albums"]] == [first] and short["more"] is True
+    assert short["reached"] is False, "the album sorts after this page"
+    assert page(first)["reached"] is True, "the page holds the album"
+    assert page(second, limit=2)["reached"] is True
+    assert page("rel-gone")["reached"] is True, "an album not listed in the kind is never read towards"
+    assert page("rel-else")["reached"] is True
+
+
 def _kind_page(repository, *, section, kind, after, limit):
     """One kind's albums of one page, not capped by rows."""
     return repository.kind_pages(section=section, kinds=[kind], after=after, limit=limit, rows=10_000)[kind]["albums"]

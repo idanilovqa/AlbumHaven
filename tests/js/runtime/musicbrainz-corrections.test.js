@@ -1281,3 +1281,76 @@ test('Flat lists changes by album and track, so a track\'s title and credit rows
   assert.equal((detail.innerHTML.match(/data-edits-queue-row-action="approve"/g) || []).length, 2, 'each row its own Approve');
   assert.doesNotMatch(text(detail.innerHTML), /Approve both|With the title above/);
 });
+
+// Go to Edits Queue (a Problematic Files change): the queue opens at the change's row, named as Approve names it
+// (its album and change) with its kind.
+const SAMPLE_PAGE_URL = '/api/musicbrainz/corrections/edits/case?section=applied&after=%5B%22lumor%22%2C%22lumor%22%5D&limit=50';
+
+function openedAtRowContext(extra = {}) {
+  const found = { classList: new Set(), style: { setProperty() {}, removeProperty() {} } };
+  const row = { classList: { add: (name) => found.classList.add(name), remove: (name) => found.classList.delete(name),
+    contains: (name) => found.classList.has(name) }, style: found.style, isConnected: true, parentElement: null };
+  const setup = queueContext(extra);
+  const { context, detail } = setup;
+  const timers = [];
+  Object.assign(context, {
+    setUtilityActiveTab: (tab) => { context.state.utility.activeTab = tab; },
+    openUtilityModal: () => { void context.loadUtilityEditsQueue(true); },
+    scheduleBrowserTimeout: (run, delay) => timers.push([run, delay]),
+  });
+  detail.querySelector = (selector) => {
+    const id = vm.runInContext('editsQueue.found?.id', context);
+    return id && selector === `[data-edits-queue-row="${context.cssEscape(id)}"]` ? row : null;
+  };
+  return { ...setup, found, timers };
+}
+
+const settled = async (context) => {
+  for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  await vm.runInContext('editsQueue.finding', context);
+};
+
+test('Go to Edits Queue reads the row\'s kind a page at a time only through its album, then the row blinks twice', async () => {
+  const { context, requests, found, timers } = openedAtRowContext({
+    [`GET ${SAMPLE_PAGE_URL}&through=sample`]: { status: 200, body: { albums: [{ ...ALBUM, album_key: 'sample',
+      album_title: 'The Sample', rows: [CASE_ROW] }], next_after: '["sample","sample"]', reached: true } } });
+
+  context.openEditsQueueRow({ ...picked(CASE_ROW, 'sample'), kind: 'case' });
+  await settled(context);
+
+  assert.deepEqual(requests.map(([, url]) => url).filter((url) => url.includes('/edits/')), [`${SAMPLE_PAGE_URL}&through=sample`],
+    'one page read through the album, and none past it though more follow');
+  const shown = vm.runInContext("editsQueueShownListedRows().find((row) => row.album_key === 'sample')", context);
+  assert.equal(vm.runInContext('editsQueue.found.id', context), shown.id);
+  assert.ok(found.classList.has('album-track-table__row--found'), 'the found row blinks as a found Loose Track does');
+  assert.equal(vm.runInContext('editsQueue.target', context), null);
+  const [end, delay] = timers[timers.length - 1];
+  assert.ok(delay >= 2400, 'two 1.2 s blinks, never cut short');
+  end();
+  assert.equal(found.classList.has('album-track-table__row--found'), false, 'then the row goes plain');
+});
+
+test('Go to Edits Queue at a row already shown reads no page; a collapsed kind opens for it', async () => {
+  const { context, requests, found } = openedAtRowContext();
+  context.toggleEditsQueueKind('case', false);
+
+  context.openEditsQueueRow({ ...picked(CASE_ROW), kind: 'case' });
+  await settled(context);
+
+  assert.deepEqual(requests.map(([, url]) => url).sort(), [QUEUE_URL, '/api/musicbrainz/lookups']);
+  assert.ok(found.classList.has('album-track-table__row--found'));
+});
+
+test('Go to Edits Queue at a row no longer queued stops at the page its album would be on, and nothing blinks', async () => {
+  const { context, requests, found } = openedAtRowContext({
+    [`GET ${SAMPLE_PAGE_URL}&through=gone`]: { status: 200, body: { albums: [{ ...ALBUM, album_key: 'sample',
+      album_title: 'The Sample', rows: [CASE_ROW] }], next_after: '["sample","sample"]', reached: true } } });
+
+  context.openEditsQueueRow({ ...picked(CASE_ROW, 'gone'), kind: 'case' });
+  await settled(context);
+
+  assert.equal(requests.filter(([, url]) => url.includes('/edits/')).length, 1, 'no read past where the album would be');
+  assert.equal(vm.runInContext('editsQueue.found', context), null);
+  assert.equal(found.classList.size, 0);
+  assert.equal(vm.runInContext('editsQueue.target', context), null);
+});

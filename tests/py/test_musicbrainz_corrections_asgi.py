@@ -90,9 +90,12 @@ class Corrections:
                              for section in ("review", "applied")},
                 "write_count": 9, "settings": {"auto_submit_bulks": True, "next_run_at": NOW.isoformat(), "changed_by": 7}}
 
-    def edits_queue_page(self, *, section, kind, after, limit):
-        self.calls.append(("edits_queue_page", {"section": section, "kind": kind, "after": after, "limit": limit}))
-        return self._page(after, limit)
+    def edits_queue_page(self, *, section, kind, after, limit, through=None):
+        self.calls.append(("edits_queue_page", {"section": section, "kind": kind, "after": after, "limit": limit,
+                                                **({"through": through} if through else {})}))
+        page = self._page(after, limit)
+        listed = [album["album_key"] for album in page["albums"]]
+        return {**page, "reached": not page["more"] or through is None or through <= listed[-1]}
 
     @staticmethod
     def _page(after, limit):
@@ -246,6 +249,25 @@ def test_the_edits_queue_lists_kinds_and_pages_albums_without_private_fields():
         assert request(app(), "GET", f"/api/musicbrainz/corrections/edits/case?after={quote(bad)}")[0] == 400
     assert "private" not in page["albums"][0]["rows"][0] and "track_title" in page["albums"][0]["rows"][0]
     assert request(app(), "GET", "/api/musicbrainz/corrections/edits?section=every")[0] == 400
+
+
+def test_a_page_read_through_an_album_says_whether_it_reached_it_and_a_plain_page_says_nothing():
+    corrections = Corrections()
+
+    _status, short = request(app(corrections=corrections), "GET",
+                             "/api/musicbrainz/corrections/edits/case?section=review&limit=1&through=album-2")
+    _status, holding = request(app(corrections=corrections), "GET",
+                               "/api/musicbrainz/corrections/edits/case?section=review&limit=2&through=album-1")
+    _status, plain = request(app(corrections=corrections), "GET",
+                             "/api/musicbrainz/corrections/edits/case?section=review&limit=1")
+
+    assert corrections.calls[0] == ("edits_queue_page", {"section": "review", "kind": "case", "after": None, "limit": 1,
+                                                         "through": "album-2"})
+    assert [album["album_key"] for album in short["albums"]] == ["album-0"] and short["reached"] is False
+    assert holding["reached"] is True
+    assert "reached" not in plain and "through" not in corrections.calls[2][1]
+    for bad in ("x" * 1025, "a\x00b", " "):
+        assert request(app(), "GET", f"/api/musicbrainz/corrections/edits/case?through={quote(bad)}")[0] == 400
 
 
 def test_one_read_opens_the_edits_queue_with_each_open_kinds_first_page_and_a_collapsed_kind_waits():

@@ -170,14 +170,18 @@ async def matcher_notice(request: Request) -> dict[str, object] | None:
 
 @router.get("/edits/{kind}")
 async def get_edits_queue_page(kind: str, request: Request, section: str = "applied", after: str = "",
-                               limit: int = 50):
+                               limit: int = 50, through: str = ""):
     """A page of albums of one kind (at most ``limit``, ending at about 50 rows), each with its rows; ``after`` is
-    the previous page's ``next_after``."""
+    the previous page's ``next_after``. Read through an album (``through``, its key: the queue opened at its row),
+    the page says whether it ``reached`` it, so no read goes past it."""
     await _require_current_library_owner(request)
     cursor = _page_cursor(after) if after else None
-    if section not in SECTIONS or not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None):
+    if section not in SECTIONS or not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None) \
+            or (through and not (through.strip() and len(through) <= 1024 and "\x00" not in through)):
         raise HTTPException(400, "Invalid page.")
-    return _queue_page(await _call(request, "edits_queue_page", section=section, kind=kind, after=cursor, limit=limit))
+    page = await _call(request, "edits_queue_page", section=section, kind=kind, after=cursor, limit=limit,
+                       **({"through": through} if through else {}))
+    return {**_queue_page(page), **({"reached": page["reached"] is True} if through else {})}
 
 
 def _queue_page(page: Mapping[str, object]) -> dict[str, object]:

@@ -428,12 +428,28 @@ def _suite_titles(album: Mapping[str, object],
     return titles
 
 
+def _credit_artists(credit: object) -> frozenset[str]:
+    return frozenset(str(part.get("artist_mbid") or "").lower() or comparable(part.get("name")).casefold()
+                     for part in credit or () if isinstance(part, Mapping))
+
+
+def track_credit(track: Mapping[str, object], release_credit: object) -> list[Mapping[str, object]]:
+    """A release track's artist: its own credit, or its recording's where the track's only repeats the release's
+    and the recording names another artist (a promo credited to one band holding another's recordings)."""
+    credit = list(track.get("artist_credit") or [])
+    recording = list(track.get("recording_artist_credit") or [])
+    if recording and credit and _credit_artists(credit) == _credit_artists(release_credit) \
+            and _credit_artists(recording) != _credit_artists(credit):
+        return recording
+    return credit
+
+
 def _names_every_track_artist(album: Mapping[str, object]) -> bool:
     """Whether a split album's artist ("Ada North / Ben South") names exactly the artists the release credits on
     its tracks, more than its own credit names: it stays, and each track takes its own artist (matcher 12). A
     release crediting them all ("Ada North; Ben South") is still proposed in its own form."""
     participants = collaboration_participants(album.get("artist_name"))
-    credits = [track.get("artist_credit") or [] for medium in album.get("media") or ()
+    credits = [track_credit(track, album.get("release_credit_parts")) for medium in album.get("media") or ()
                for track in medium.get("tracks") or ()]
     released = [{"name": name} for name in collaboration_participants(album.get("release_credit"))]
     if len(participants) < 2 or not credits or all(_credit_names(name, released) for name in participants):
@@ -626,7 +642,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         else:
             add("title", disc, number, local.get("title"), suite_titles.get(id(local), remote.get("title")),
                 remote=remote, local=local, suite=id(local) in suite_titles)
-        credit = remote.get("artist_credit") or []
+        credit = track_credit(remote, album.get("release_credit_parts"))
         # "Various Artists" names no one; a track takes only its own artist, and
         # keeps its tag where the credit is only another form of it ("LBN" for "Long Band Name").
         if not _various_artists_only(credit) and not _credited_form_of(local.get("artist"), credit):

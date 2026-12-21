@@ -924,9 +924,12 @@ class MusicBrainzClient:
             if not isinstance(medium, dict):
                 continue
             # Positions count audio tracks only, as a local rip numbers them.
+            # The recording's own credit too: a track credited to the release's artist may be another's recording.
             tracks = [{"position": index, "title": _text(track.get("title")),
                        "length": _integer(track.get("length")) or None,
-                       "artist_credit": _artist_credit(track.get("artist-credit"))}
+                       "artist_credit": _artist_credit(track.get("artist-credit")),
+                       "recording_artist_credit": _artist_credit(
+                           (track.get("recording") if isinstance(track.get("recording"), dict) else {}).get("artist-credit"))}
                       for index, track in enumerate(_audio_tracks(medium), start=1)]
             media.append({
                 "position": _integer(medium.get("position")), "title": _text(medium.get("title")) or None,

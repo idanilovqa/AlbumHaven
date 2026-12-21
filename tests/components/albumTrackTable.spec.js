@@ -813,3 +813,49 @@ test('a phone pinch size grows the whole track table at the page width, ellipsiz
   expect(large.titleEllipsized).toBe(true);
   await page.setContent('<div id="table"></div>');
 });
+
+// Album Details: the "Local only" badge and another edition's icon are centred on its title's text line, on a phone and on
+// a desktop, with or without a translation and a credit below the title.
+for (const width of [390, 960]) {
+  test(`a "Local only" badge and an edition icon sit centred on their title's line at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 720 });
+    await page.setContent('<div id="table"></div>');
+    for (const css of [baseLayoutCssPath, compactDataTableCssPath, albumTrackTableCssPath,
+      path.join(repositoryRoot, 'music_app/static/css/runtime/alert-components.css'), buttonComponentCssPath]) await page.addStyleTag({ path: css });
+    await page.evaluate(() => {
+      window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+    });
+    await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/button-component.js') });
+    for (const file of ['markup-format-helpers.js', 'alert-components.js', 'running-line.js', 'compact-data-table.js',
+      'player-track-source.js', 'album-track-table.js']) {
+      await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', file) });
+    }
+    await page.evaluate(() => {
+      document.getElementById('table').innerHTML = buildAlbumTrackTableHtml({ groups: [{ tracks: [
+        { path: 'a', title: 'Prologue', duration: '1:04', localOnly: true },
+        { path: 'b', title: 'Harbour Lights', duration: '3:10', localOnly: true, titleTranslation: 'Lights of the Harbour',
+          secondaryArtist: 'feat. Guest Singer' },
+        { path: 'c', title: 'Night Ferry', duration: '3:18', editionReleaseMbid: '00000000-0000-4000-8000-0000000000c4' },
+        // A long title ellipsizes before its badge, which stays in view.
+        { path: 'd', title: 'A very long local title that cannot fit beside its badge '.repeat(4), duration: '9:59', localOnly: true },
+      ] }] });
+    });
+    const offsets = await page.evaluate(() => [...document.querySelectorAll('.album-track-table__title-line')].map((line) => {
+      const range = document.createRange();
+      const ownText = line.querySelector('.album-track-table__title-text');
+      range.selectNodeContents(ownText.firstChild);
+      const text = range.getBoundingClientRect();
+      const badge = line.lastElementChild.getBoundingClientRect();
+      return { centre: (badge.top + badge.bottom) / 2 - (text.top + text.bottom) / 2, after: badge.left - ownText.getBoundingClientRect().right,
+        inside: badge.right <= line.closest('[data-cdt-column="title"]').getBoundingClientRect().right + 0.5,
+        clipped: ownText.scrollWidth > ownText.clientWidth };
+    }));
+    expect(offsets).toHaveLength(4);
+    expect(offsets.map((offset) => offset.clipped)).toEqual([false, false, false, true]);
+    for (const offset of offsets) {
+      expect(Math.abs(offset.centre)).toBeLessThanOrEqual(0.5);
+      expect(offset.after).toBeGreaterThan(0);
+      expect(offset.inside).toBe(true);
+    }
+  });
+}

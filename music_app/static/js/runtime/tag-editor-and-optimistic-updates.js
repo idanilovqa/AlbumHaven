@@ -2683,6 +2683,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     artist: albumDisplayArtist(album),
     artistCredit: albumDetailsArtistCredit(album),
     artistRomanized: albumDetailsRomanizedArtist(album),
+    artistAlternatives: album.musicbrainz_release?.artist_alternative_names,
     album: album.display_title || album.display_name || album.name || 'Album',
     alternativeTitles: album.musicbrainz_release?.alternative_titles,
     year: albumShownYear(album),
@@ -3309,8 +3310,8 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
     if (!answered || list.albumTrackSearchHighlightRender !== render || activeSearchHighlightQuery() !== query) return;
     list.querySelectorAll('.album-track-table__row').forEach((row) => {
       const title = row.querySelector('.album-track-table__title');
-      const titleText = title?.firstChild;
-      if (!titleText || titleText.nodeType !== Node.TEXT_NODE) return;
+      const titleText = albumTrackTitleText(title);
+      if (!titleText) return;
       // Album Details marks the matching track, not the letters in its title (owner 2026-11-21).
       const shownArtist = title.querySelector('.album-track-table__secondary')?.textContent;
       if (!searchMatchesTrackRow(titleText.textContent, shownArtist)) return;

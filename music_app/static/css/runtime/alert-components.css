@@ -209,6 +209,8 @@ button.alert-label:disabled { cursor: default; opacity: .72; }
   font-weight: 400;
   line-height: normal;
 }
+/* Compact: on a table row's text line (the row centres it on the line). */
+.ui-status-badge--compact { padding: 1px 6px; border-radius: 8px; font-size: 0.65rem; line-height: 1.3; }
 .ui-status-badge--info { --status-badge-ink: var(--appearance-player-accent, #55c7ff); --status-badge-line: var(--status-badge-ink); }
 .ui-status-badge--warning { --status-badge-ink: var(--appearance-warning, #e0aa50); --status-badge-line: var(--status-badge-ink); }
 /* The shared amber reads 2:1 on a light card; light themes darken it to at least 4.9:1 on each light palette's card. */

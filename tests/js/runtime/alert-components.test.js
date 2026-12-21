@@ -326,6 +326,10 @@ test('StatusBadge renders a non-interactive label in its neutral, info or warnin
   for (const variant of ['error', 'success', 'constructor']) {
     assert.throws(() => alerts.buildStatusBadgeHtml({ label: 'x', variant }), /Unknown StatusBadge variant/);
   }
+  // A compact badge sits on a table row's text line.
+  assert.equal(alerts.buildStatusBadgeHtml({ label: 'Local only', size: 'compact' }),
+    '<span class="ui-status-badge ui-status-badge--neutral ui-status-badge--compact">Local only</span>');
+  assert.throws(() => alerts.buildStatusBadgeHtml({ label: 'x', size: 'tiny' }), /Unknown StatusBadge size/);
   const context = { window: {} };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app/static/js/runtime/alert-components.js'), 'utf8'), context);

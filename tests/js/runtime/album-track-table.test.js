@@ -1354,9 +1354,23 @@ test('a local-only track kept in the album order shows a "Local only" StatusBadg
   const context = loadTrackTable();
   const row = (track) => context.buildAlbumTrackTableRow({ path: 'C:/Music/02.mp3', title: 'Salt Bell', trackNumber: 2,
     ...track }, 1, {});
-  const html = JSON.stringify(row({ localOnly: true }));
-  assert.match(html, /<span class=\\"ui-status-badge ui-status-badge--neutral\\" title=\\"Not on the MusicBrainz release.\\">Local only<\/span>/);
-  assert.doesNotMatch(JSON.stringify(row({})), /Local only/);
+  const title = (track) => row(track).cells.title.content;
+  // The compact badge shares the title's text line, centred on it, before the transliteration and the lines below.
+  assert.match(title({ localOnly: true, titleTransliteration: 'Saruto Beru', titleTranslation: 'Salt Bell (English)' }),
+    /^<span class="album-track-table__title"><span class="album-track-table__title-line"><span class="album-track-table__title-text">Salt Bell<\/span><span class="ui-status-badge ui-status-badge--neutral ui-status-badge--compact" title="Not on the MusicBrainz release.">Local only<\/span><\/span><span class="album-track-table__transliteration"/);
+  assert.match(title({}), /^<span class="album-track-table__title">Salt Bell</);
+  assert.doesNotMatch(title({}), /Local only|title-line/);
+});
+
+test('a row whose title shares its line with a badge still takes a renamed title', () => {
+  const context = loadTrackTable();
+  const text = { nodeType: 3, nodeValue: 'Salt Bell' };
+  const line = { firstChild: text };
+  const title = { firstChild: line, querySelector: (selector) => (selector === '.album-track-table__title-text' ? line : null),
+    insertAdjacentHTML() {} };
+  const row = { getAttribute: () => 'C:/Music/02.mp3', querySelector: () => title, classList: { add() {} } };
+  context.applyAlbumTrackRows({ querySelectorAll: () => [row] }, [{ path: 'C:/Music/02.mp3', title: 'Salt Bells' }]);
+  assert.equal(text.nodeValue, 'Salt Bells');
 });
 
 test('a bonus track from another edition links that edition on MusicBrainz with an icon beside its title', () => {
@@ -1366,7 +1380,11 @@ test('a bonus track from another edition links that edition on MusicBrainz with 
   const html = row({ editionReleaseMbid: '00000000-0000-4000-8000-0000000000c4' });
   assert.match(html, /class=\\"ui-external-link ui-external-link--musicbrainz ui-external-link--icon-only\\" href=\\"https:\/\/musicbrainz.org\/release\/00000000-0000-4000-8000-0000000000c4\\"/);
   assert.match(html, /aria-label=\\"Open the edition with this track on MusicBrainz\\"/);
-  assert.doesNotMatch(row({}), /ui-external-link/);
+  // On the title's own line, after the title and any "Local only" badge, centred on it like the badge.
+  assert.match(html, /<span class=\\"album-track-table__title-line\\"><span class=\\"album-track-table__title-text\\">Night Ferry<\/span><a class=\\"ui-external-link /);
+  assert.match(row({ editionReleaseMbid: '00000000-0000-4000-8000-0000000000c4', localOnly: true }),
+    /title-text\\">Night Ferry<\/span><span class=\\"ui-status-badge[^>]*>Local only<\/span><a class=\\"ui-external-link /);
+  assert.doesNotMatch(row({}), /ui-external-link|title-line/);
 });
 
 test('a title in another script shows its translation as a dimmed line of its own under it, apart from the credit line', () => {

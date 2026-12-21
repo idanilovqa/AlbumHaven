@@ -243,6 +243,14 @@
 :root[data-excluded-latin-languages~="tha"] .album-track-table__transliteration[data-latin-language="tha"],
 :root[data-excluded-latin-languages~="other"] .album-track-table__transliteration[data-latin-language="other"] { display: none; }
 .album-track-table__secondary { display: block; color: var(--appearance-muted, var(--muted)); font-size: 0.7rem; line-height: 1.15; }
+/* A title sharing its text line with a badge ("Local only") or an edition's icon: they sit centred on the title's
+   line and stay in view, the title ellipsizing before them. The line's own height is the font's (normal), so the
+   title text's box is its glyphs' box and centring the two centres the glyphs. */
+.album-track-table__title-line {
+  display: inline-flex; align-items: center; gap: 8px; max-inline-size: 100%; line-height: normal; vertical-align: top;
+}
+.album-track-table__title-line > * { flex: none; }
+.album-track-table__title-line > .album-track-table__title-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* A title's translation (matcher 12): dimmed and italic on a line of its own, so it never reads as the credit line. */
 .album-track-table__translation {
   display: block; overflow: hidden; color: var(--appearance-muted, var(--muted)); font-size: 0.7rem; font-style: italic;

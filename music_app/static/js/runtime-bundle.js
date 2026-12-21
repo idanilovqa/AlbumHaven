@@ -5519,8 +5519,10 @@ function buildOnPageAlertHtml(config = {}) {
 function buildStatusBadgeHtml(config = {}) {
   const variant = config.variant || 'neutral';
   if (!['neutral', 'info', 'warning'].includes(variant)) throw new TypeError('Unknown StatusBadge variant.');
+  // compact: sized for a table row's text line.
+  if (config.size !== undefined && config.size !== 'compact') throw new TypeError('Unknown StatusBadge size.');
   const title = String(config.title || '').trim();
-  return `<span class="ui-status-badge ui-status-badge--${variant}"${title ? ` title="${escapeAlertHtml(title)}"` : ''}>${escapeAlertHtml(config.label)}</span>`;
+  return `<span class="ui-status-badge ui-status-badge--${variant}${config.size ? ` ui-status-badge--${config.size}` : ''}"${title ? ` title="${escapeAlertHtml(title)}"` : ''}>${escapeAlertHtml(config.label)}</span>`;
 }
 
 if (typeof window !== 'undefined') {
@@ -8170,9 +8172,14 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     ? `<span title="${escapeHtml(artistRomanized)}">${escapeHtml(artistParts.name)}</span>`
     : escapeHtml(artistParts.name);
   const credited = Array.isArray(config.artistCredit) && config.artistCredit.length > 1;
-  const artist = credited ? buildArtistCreditHtml(config.artist, config.artistCredit) : (artistParts.qualifier
+  // "Artist [a.k.a. Other name]": another name the artist released this album under, dimmed after the artist.
+  const artistAlternatives = (Array.isArray(config.artistAlternatives) ? config.artistAlternatives : [])
+    .map((name) => String(name || '').trim()).filter(Boolean);
+  const artistAka = artistAlternatives.length
+    ? ` <span class="album-details-header__aka">[a.k.a. ${escapeHtml(artistAlternatives.join(', '))}]</span>` : '';
+  const artist = `${credited ? buildArtistCreditHtml(config.artist, config.artistCredit) : (artistParts.qualifier
     ? `${artistName} <span class="album-details-header__aka">${escapeHtml(artistParts.qualifier)}</span>`
-    : artistName);
+    : artistName)}${artistAka}`;
   // "Title (a.k.a. Other title)", dimmed, after the title and before the year.
   const alternatives = Array.isArray(config.alternativeTitles) ? config.alternativeTitles.filter(Boolean) : [];
   const album = `${escapeHtml(config.album || 'Album')}${alternatives.length
@@ -33980,6 +33987,12 @@ function albumTrackDisplayTitle(title) {
   return /^\?*$/.test(text) ? '[unknown]' : text;
 }
 
+// The title's own text node: the first child, or the text of the line it shares with a badge.
+function albumTrackTitleText(title) {
+  const text = (title?.querySelector?.('.album-track-table__title-text') || title)?.firstChild;
+  return text?.nodeType === 3 ? text : null;
+}
+
 // Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
 // written into the rendered rows, so every row keeps its element, order and place (a compact row's
 // credit shares its Play button's height; album-track-table.css). A row without a title keeps the shown one.
@@ -33991,9 +34004,8 @@ function applyAlbumTrackRows(root, trackRows) {
     const trackRow = byPath.get(row.getAttribute('data-track-row-path'));
     const title = row.querySelector('.album-track-table__title');
     if (!trackRow || !title || title.querySelector('.album-track-table__secondary')) continue;
-    if (trackRow.title != null && title.firstChild?.nodeType === 3) {
-      title.firstChild.nodeValue = albumTrackDisplayTitle(trackRow.title);
-    }
+    const titleText = albumTrackTitleText(title);
+    if (trackRow.title != null && titleText) titleText.nodeValue = albumTrackDisplayTitle(trackRow.title);
     const credit = String(trackRow.secondary_artist || '').trim();
     if (!credit) continue;
     title.insertAdjacentHTML('beforeend', buildAlbumTrackCreditHtml(credit, trackRow.secondary_credit));
@@ -34041,18 +34053,24 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   const mobileTitleSupplement = typeof config.mobileTitleSupplement === 'function'
     ? String(config.mobileTitleSupplement(track, index) || '')
     : '';
-  // A file the matched release lacks, kept in the album order (placeLeftoverSets): labelled beside its title.
+  // A file the matched release lacks, kept in the album order (placeLeftoverSets): labelled on its title's line.
   const localOnlyHtml = track.localOnly && typeof buildStatusBadgeHtml === 'function'
-    ? buildStatusBadgeHtml({ label: 'Local only', title: 'Not on the MusicBrainz release.' })
+    ? buildStatusBadgeHtml({ label: 'Local only', title: 'Not on the MusicBrainz release.', size: 'compact' })
     : '';
   // A bonus track from another edition: that edition on MusicBrainz, as the service's icon.
   const editionHtml = track.editionReleaseMbid && typeof ButtonComponent !== 'undefined'
     ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon',
       subject: 'the edition with this track', href: `https://musicbrainz.org/release/${track.editionReleaseMbid}` })
     : '';
+  // The badge and the edition's icon share the title's own line; a long title ellipsizes before them
+  // (albumTrackTitleText reads the title inside it).
+  const titleText = escapeHtml(albumTrackDisplayTitle(track.title));
+  const titleLineHtml = localOnlyHtml || editionHtml
+    ? `<span class="album-track-table__title-line"><span class="album-track-table__title-text">${titleText}</span>${localOnlyHtml}${editionHtml}</span>`
+    : titleText;
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(albumTrackDisplayTitle(track.title))}${latinHtml}${translationHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${localOnlyHtml}${editionHtml}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${titleLineHtml}${latinHtml}${translationHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.
@@ -62029,6 +62047,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     artist: albumDisplayArtist(album),
     artistCredit: albumDetailsArtistCredit(album),
     artistRomanized: albumDetailsRomanizedArtist(album),
+    artistAlternatives: album.musicbrainz_release?.artist_alternative_names,
     album: album.display_title || album.display_name || album.name || 'Album',
     alternativeTitles: album.musicbrainz_release?.alternative_titles,
     year: albumShownYear(album),
@@ -62655,8 +62674,8 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
     if (!answered || list.albumTrackSearchHighlightRender !== render || activeSearchHighlightQuery() !== query) return;
     list.querySelectorAll('.album-track-table__row').forEach((row) => {
       const title = row.querySelector('.album-track-table__title');
-      const titleText = title?.firstChild;
-      if (!titleText || titleText.nodeType !== Node.TEXT_NODE) return;
+      const titleText = albumTrackTitleText(title);
+      if (!titleText) return;
       // Album Details marks the matching track, not the letters in its title (owner 2026-11-21).
       const shownArtist = title.querySelector('.album-track-table__secondary')?.textContent;
       if (!searchMatchesTrackRow(titleText.textContent, shownArtist)) return;

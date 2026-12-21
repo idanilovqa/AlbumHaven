@@ -71637,6 +71637,96 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R7: opened at a change on a later page, the queue reads on through its album, shows its row unobscured and it blinks twice",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r7-opened-at-a-change-on-a-later"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R8: at 1024 px the Edits Queue tables scroll inside their pane, nothing passes its edge, and every action stays reachable",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r8-at-1024-px-the-edits-queue-tables"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R8: at 1280 px the Edits Queue tables scroll inside their pane, nothing passes its edge, and every action stays reachable",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r8-at-1280-px-the-edits-queue-tables"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R8: at 1024 px a blinking Edits Queue row shows its whole blink inside its scrolling table",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r8-at-1024-px-a-blinking-edits-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R8: at 1024 px a Problematic Files detected-problems table (dark) stays inside its pane and shows a focused pill's whole ring",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r8-at-1024-px-a-problematic-files-detected"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R8: at 1024 px a Problematic Files detected-problems table (light) stays inside its pane and shows a focused pill's whole ring",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r8-at-1024-px-a-problematic-files-detected"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/mobileGalleryHeaderTruncation.spec.js",
     "case": "mobile gallery header truncates long artist names without truncating artist separators",
     "profile": null,
@@ -81523,36 +81613,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/artistHeaderTwoLines.spec.js",
-    "case": "desktop artist line two has one fat dot before the genres and none between them",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "artist-genres-without-dots-between-owner-2026-12-01"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/artistHeaderTwoLines.spec.js",
-    "case": "desktop genres that do not fit are dropped whole and keep one fat dot",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "artist-genres-without-dots-between-owner-2026-12-01"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/artistHeaderTwoLines.spec.js",
     "case": "a desktop artist line with no shown genre (oversized) has no stray dot or gap",
     "profile": null,
     "setupScope": "suite",
@@ -81576,6 +81636,36 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "artist-genres-without-dots-between-owner-2026-12-01"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "desktop artist line two shows one fat dot and only the top genre (ranked)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "desktop-artist-line-two-shows-one-fat-dot"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "desktop artist line two shows one fat dot and only the top genre (crowded)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "desktop-artist-line-two-shows-one-fat-dot"
     ],
     "ownerApproval": "approved"
   },
@@ -104685,6 +104775,36 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "a \"Local only\" badge and an edition heading's icon sit centred on their line at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-local-only-badge-and-an-edition-heading"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "a \"Local only\" badge and an edition heading's icon sit centred on their line at 960px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-local-only-badge-and-an-edition-heading"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
@@ -110411,6 +110531,66 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/alertLabelChange.spec.js",
+    "case": "AlertLabel: the chip hugs its text and never overflows its container (desktop)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "alertlabel-the-chip-hugs-its-text-and-never"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/alertLabelChange.spec.js",
+    "case": "AlertLabel: the chip hugs its text and never overflows its container (mobile)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "alertlabel-the-chip-hugs-its-text-and-never"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/alertLabelChange.spec.js",
+    "case": "AlertLabel: the text has equal space above and below it, in a change and alone (desktop)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "alertlabel-the-text-has-equal-space-above-and"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/alertLabelChange.spec.js",
+    "case": "AlertLabel: the text has equal space above and below it, in a change and alone (mobile)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "alertlabel-the-text-has-equal-space-above-and"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/galleryCardCreditLinks.spec.js",
     "case": "desktop card credits are text links: plain at rest, underline and pointer on hover",
     "profile": null,
@@ -111065,6 +111245,111 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "an album with neither match asks nothing and sends no check"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/compactDataTableAttachedRow.spec.js",
+    "case": "CompactDataTable attached row: no divider above it, indented content, a connector from the row above",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "compactdatatable-attached-row-no-divider-above-it-indented"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/pathInputSuffix.spec.js",
+    "case": "PathInput suffix starts where the typed text ends, while typing, deleting and pasting, and after the placeholder",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "pathinput-suffix-starts-where-the-typed-text-ends"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/pathInputSuffix.spec.js",
+    "case": "PathInput suffix has no hover fill, underline or colour change, and shows the text cursor",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "pathinput-suffix-has-no-hover-fill-underline-or"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/pathInputSuffix.spec.js",
+    "case": "PathInput suffix sits on the typed text's line: same baseline and centre, empty or not, focused or not",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "pathinput-suffix-sits-on-the-typed-text-s"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailLabelAlignment.spec.js",
+    "case": "album labels start at the info block's left edge in the desktop Settings dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-labels-start-at-the-info-block-s"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailLabelAlignment.spec.js",
+    "case": "album labels start at the info block's left edge in a narrow Settings dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-labels-start-at-the-info-block-s"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailLabelAlignment.spec.js",
+    "case": "album labels start at the info block's left edge in the mobile Settings page",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-labels-start-at-the-info-block-s"
     ],
     "ownerApproval": "approved"
   }

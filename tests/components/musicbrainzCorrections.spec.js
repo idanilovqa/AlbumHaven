@@ -387,6 +387,59 @@ test('R4: on a phone each row is one multi-line cell beside its stacked Approve 
   await expect(detail.locator('[data-edits-queue-top]').getByRole('button', { name: 'Approve selected' })).toBeVisible();
 });
 
+// A phone's folder row: one compact unit, its Move to line hanging from its change.
+test('R4: on a phone a folder row reads as one unit (album and field, source beside its folder) with its Move to line attached under it', async ({ page }) => {
+  await mount(page, { width: 390, height: 844, phone: true });
+  await page.addScriptTag({ path: path.join(root, 'music_app/static/js/path-input.js') });
+  await page.evaluate(() => {
+    window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', 'library.files.move'].includes(action) };
+    const row = { section: 'review', album_key: 'ember season', album_title: 'Ember Season', artist_name: 'Fixture Avenue',
+      field: 'folder', disc_number: 0, track_number: 0, current_value: 'Ember Season (bonus tracks)', proposed_value: 'Ember Season',
+      kind: 'album_folder', state: 'pending', local_track_id: 7, move_parent: 'X:/Fixture Library/Fixture Avenue',
+      folder_name: '2018 - Fixture Avenue - Ember Season', release_mbid: '00000000-0000-4000-8000-0000000000c3' };
+    const listed = { ...row, id: editsQueueRowId(row) };
+    Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 0, selected: new Set(),
+      sections: { review: [{ kind: 'album_folder', albums: 1, rows: 1 }] }, lookups: [],
+      kinds: [{ kind: 'album_folder', albums: 1, rows: 1, sections: ['review'] }],
+      pages: { 'review:album_folder': { rows: [listed], nextAfter: null } } });
+    document.getElementById('utility-problematic-detail').innerHTML = buildEditsQueueHtml();
+  });
+  const detail = page.locator('#utility-problematic-detail');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  const row = detail.locator('[data-edits-queue-row]').first();
+  const move = detail.locator('[data-edits-queue-move]').first();
+  const summary = row.locator('[data-cdt-column="summary"]');
+
+  // Two lines, not one per part: the album with its field, then the source icon beside the folder it moves from.
+  await expect(summary.locator('> *')).toHaveCount(2);
+  await expect(summary.locator('> *').first()).toHaveText('Fixture Avenue · Ember Season · Folder');
+  const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
+  const [icon, from, to] = await Promise.all([summary.locator('.ui-external-link').first(),
+    summary.locator('.alert-label-change__from'), summary.locator('.alert-label-change .alert-label')].map(box));
+  expect(Math.abs((icon.top + icon.bottom) / 2 - (from.top + from.bottom) / 2), 'source icon beside its folder').toBeLessThanOrEqual(4);
+  expect(from.left).toBeGreaterThan(icon.right);
+  expect(to.top, 'New folder on the change line or right under it').toBeLessThan(from.bottom + from.height + 6);
+  const rowBox = await box(row);
+  expect(rowBox.height, 'no stretched row').toBeLessThanOrEqual(110);
+
+  // The Move to line hangs from that row: no gap between them, its elbow starting at the row's foot under the
+  // change's own column, and its box within the screen.
+  const moveBox = await box(move);
+  expect(Math.abs(moveBox.top - rowBox.bottom)).toBeLessThanOrEqual(1);
+  const elbow = await move.evaluate((node) => {
+    const style = getComputedStyle(node, '::before');
+    const own = node.getBoundingClientRect();
+    return { top: own.top + parseFloat(style.top), left: own.left + parseFloat(style.left), height: parseFloat(style.height) };
+  });
+  expect(Math.abs(elbow.top - moveBox.top)).toBeLessThanOrEqual(1);
+  expect(elbow.left).toBeGreaterThanOrEqual(icon.left - 1);
+  expect(elbow.left).toBeLessThan(from.left);
+  expect(elbow.height).toBeGreaterThan(0);
+  const field = await box(move.locator('.edits-queue-move__field'));
+  expect(field.right).toBeLessThanOrEqual(390);
+  expect(field.top).toBeGreaterThanOrEqual(moveBox.top);
+});
+
 test('R4: on a phone Write to files and Auto submit sit flush to their sides right under the header, and a wrapped change keeps clear of its neighbours', async ({ page }) => {
   await mount(page, { width: 390, height: 844, phone: true });
   await showQueue(page);
@@ -783,8 +836,8 @@ for (const width of [1024, 1280]) {
     expect(paneOverflow).toBe(0);
     expect(tables.length).toBeGreaterThan(0);
     for (const table of tables) {
-      // At 1024 px the queue's columns are wider than its pane and scroll in their own table; at 1280 px they fit.
-      expect(table).toEqual({ overflowX: 'auto', insidePane: true, scrolls: width === 1024, upAndDown: 0, edgeClipped: false });
+      // The queue's columns fit at both widths: its change column wraps rather than scroll the table.
+      expect(table).toEqual({ overflowX: 'auto', insidePane: true, scrolls: false, upAndDown: 0, edgeClipped: false });
     }
     // Scrolled to its end, each table shows its last row's actions whole and under the pointer.
     const actions = await page.locator('#utility-problematic-detail .compact-data-table[data-cdt-overflow="local"]').evaluateAll((all) => all.map((table) => {
@@ -801,6 +854,24 @@ for (const width of [1024, 1280]) {
     expect(actions.flat().every(Boolean)).toBe(true);
   });
 }
+
+test('R8: at a 1024 px window the Edits Queue table fits with no sideways scroll, and every Undo sits whole inside its table', async ({ page }) => {
+  await mount(page, { width: 1024, height: 800 });
+  await showQueue(page, { lookups: false });
+  const tables = await page.locator('#utility-problematic-detail .compact-data-table[id^="edits-queue-"]').evaluateAll((all) => all.map((table) => {
+    const frame = table.getBoundingClientRect();
+    const left = frame.left + table.clientLeft;
+    const right = left + table.clientWidth;
+    const undo = [...table.querySelectorAll('[data-edits-queue-row-action="undo"]')].filter((button) => button.getClientRects().length)
+      .map((button) => button.getBoundingClientRect());
+    return { overflow: table.scrollWidth - table.clientWidth, undos: undo.length,
+      inside: undo.every((box) => box.left >= left - 0.5 && box.right <= right + 0.5) };
+  }));
+  expect(tables.length).toBeGreaterThan(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  for (const table of tables) expect(table).toEqual({ overflow: 0, undos: table.undos, inside: true });
+  expect(tables.reduce((sum, table) => sum + table.undos, 0)).toBeGreaterThan(0);
+});
 
 test('R8: at 1024 px a blinking Edits Queue row shows its whole blink inside its scrolling table', async ({ page }) => {
   await mount(page, { width: 1024, height: 800 });

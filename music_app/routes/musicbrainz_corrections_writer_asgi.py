@@ -22,6 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
 from music_app.services.musicbrainz_corrections import next_auto_submit_at
+from music_app.services.musicbrainz_one_file import CUE_KIND, SPLIT_KIND
 from music_app.services.musicbrainz_corrections_write import (
     BONUS_DISC_FIELD, AlbumNotWritable, album_folder_moves, album_updates, broken_files, file_renames, folder_moves,
     row_identity)
@@ -242,7 +243,9 @@ class MusicBrainzCorrectionsWriter:
         wanted = None if picked is None else {row_identity(row) for row in picked}
         bonus_items = [row for row in album["rows"] if row["field"] == BONUS_DISC_FIELD
                        and (wanted is None or row_identity(row) in wanted)]
-        if not updates and not broken and not bonus_items and not relocations:
+        one_file = [row for row in album["rows"] if row.get("kind") in (CUE_KIND, SPLIT_KIND)
+                    and (wanted is None or row_identity(row) in wanted)]
+        if not updates and not broken and not bonus_items and not relocations and not one_file:
             return 0
         if updates and await self._write_tags(album, album_key, updates, renames, actor_account_id) is False:
             self._failed[album_key] = attempt
@@ -268,6 +271,14 @@ class MusicBrainzCorrectionsWriter:
                 refused = True
             else:
                 removed += 1
+        # An album in one file: split when approved (its CUE sheet then goes with the file), else its CUE sheet written.
+        if one_file:
+            reason = await run_in_threadpool(self._write_one_file, album, album_key, one_file)
+            if reason:
+                _LOGGER.warning("MusicBrainz corrections could not write an album in one file: %s", reason)
+                refused = True
+            else:
+                removed += len(one_file)
         applied = 0
         for row in bonus_items:
             if await self._write_bonus_disc(album, album_key, row, actor_account_id):
@@ -282,6 +293,15 @@ class MusicBrainzCorrectionsWriter:
             return None
         self._failed.pop(album_key, None)
         return (count if updates else 0) + removed + applied
+
+    def _write_one_file(self, album, album_key: str, rows) -> str | None:
+        from music_app.services.musicbrainz_one_file_steps import OneFileSteps
+
+        plan = _repository(self._config).one_file_plan(library_id=int(album["library_id"]), album_key=album_key)
+        if plan is None:
+            return "The album's file is no longer in the library."
+        steps = OneFileSteps(self._config)
+        return steps.split(plan) if any(row["kind"] == SPLIT_KIND for row in rows) else steps.write_cue(plan)
 
     async def _write_bonus_disc(self, album, album_key: str, row, actor_account_id: int) -> bool:
         """Apply one approved bonus-disc item: the main album's disc tags, then the bonus album's tags with the moves

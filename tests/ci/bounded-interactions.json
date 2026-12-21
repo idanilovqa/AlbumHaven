@@ -6531,6 +6531,28 @@
       "rollback": "Test-only contract; MusicBrainz Info is unchanged. Reverting removes the test and returns this entry to unproven hazards, which the guard rejects."
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#confirmEditsQueueSplit",
+      "action": "Split on an Edits Queue album in one file: one read of that album's new files for its dialog, then its one row approved",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#confirmEditsQueueSplit:request:readEditsQueueJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/split-plan"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#decideEditsQueueRows",
       "action": "readEditsQueueJson/sendEditsQueueChange requests installed by decideEditsQueueRows",
       "entrypoints": [
@@ -6930,6 +6952,28 @@
       "requestOwnership": {
         "allowed": [
           "/api/musicbrainz/corrections/write"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#undoEditsQueueWrittenCue",
+      "action": "Undo of a CUE sheet the app wrote: one request naming its album, then the queue reread",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#undoEditsQueueWrittenCue:request:sendEditsQueueChange"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/written-cue/undo"
         ],
         "forbidden": []
       }
@@ -16364,6 +16408,22 @@
       "rollback": "Revert the bounded data-correction commits together with migration 0260's readers."
     },
     {
+      "id": "py:routes/musicbrainz_corrections_asgi.py#get_split_plan",
+      "action": "Read one album's split: its one file and the new files' names and lengths, read by its key",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_corrections_asgi.py#get_split_plan:route:GET /split-plan"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_corrections_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/musicbrainz_corrections_asgi.py#get_write_run",
       "action": "Serve GET /write",
       "entrypoints": [
@@ -16461,6 +16521,44 @@
       "command": "python -m pytest tests/py/test_musicbrainz_corrections_asgi.py::test_saving_a_found_tracks_folder_resolves_only_the_named_folder_at_production_album_count",
       "testIdentity": "test_saving_a_found_tracks_folder_resolves_only_the_named_folder_at_production_album_count",
       "rollback": "Revert the found-track folder route with its contract."
+    },
+    {
+      "id": "py:routes/musicbrainz_corrections_asgi.py#undo_written_cue",
+      "action": "Undo one album's written CUE sheet: its record read by key, the one sheet removed if unchanged, its folder reconciled",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_corrections_asgi.py#undo_written_cue:route:POST /written-cue/undo"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "owners": [
+        "music_app/routes/musicbrainz_corrections_asgi.py",
+        "music_app/services/musicbrainz_one_file_steps.py",
+        "music_app/services/cue_external_writer.py"
+      ],
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "pool_leases": 3,
+        "sql_statements": 4,
+        "filesystem_enumerations": 0,
+        "stat_calls": 2,
+        "path_resolves": 3,
+        "open_calls": 1,
+        "media_parses": 0
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_one_file_bounded_contracts.py::test_undo_of_a_written_cue_sheet_removes_and_indexes_only_its_own_sheet_at_production_library_size",
+      "testIdentity": "test_undo_of_a_written_cue_sheet_removes_and_indexes_only_its_own_sheet_at_production_library_size",
+      "rollback": "Revert the written CUE sheet's Undo route with its contract."
     },
     {
       "id": "py:routes/musicbrainz_corrections_asgi.py#write_to_files",
@@ -18993,6 +19091,43 @@
       "command": "python -m pytest tests/py/test_cue_bounded_contracts.py::test_cue_external_write_reconcile_reads_only_the_corrected_sheet_at_production_library_size",
       "testIdentity": "test_cue_external_write_reconcile_reads_only_the_corrected_sheet_at_production_library_size",
       "rollback": "Revert the CUE external writer with its contract."
+    },
+    {
+      "id": "py:services/cue_external_writer.py#reconcile_external_cue",
+      "action": "Index one CUE sheet: the sources of its own folder discovered and reconciled for that changed path",
+      "entrypoints": [
+        "py:music_app/services/cue_external_writer.py#reconcile_external_cue:reconciler:name"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "owners": [
+        "music_app/services/cue_external_writer.py",
+        "music_app/services/library_indexing.py",
+        "music_app/services/scan_cache_persistence.py"
+      ],
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "pool_leases": 1,
+        "filesystem_enumerations": 0,
+        "stat_calls": 4,
+        "path_resolves": 3,
+        "open_calls": 1,
+        "media_parses": 0
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_one_file_bounded_contracts.py::test_a_written_cue_sheet_is_indexed_reading_only_its_own_folder_at_production_library_size",
+      "testIdentity": "test_a_written_cue_sheet_is_indexed_reading_only_its_own_folder_at_production_library_size",
+      "rollback": "Revert the written CUE sheet's indexing with its contract."
     },
     {
       "id": "py:services/deferred_missing_marks.py#run",

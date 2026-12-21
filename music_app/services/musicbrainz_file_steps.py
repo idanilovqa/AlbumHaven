@@ -27,6 +27,7 @@ from collections.abc import Iterable, Mapping
 from datetime import date
 from uuid import uuid4
 
+from music_app.services.musicbrainz_one_file import CUE_STEP, SPLIT_STEP
 from music_app.services.storage_devices import file_identity
 
 _TEMP_PREFIX = ".album-haven-rename-"
@@ -673,6 +674,10 @@ class FileStepsPostgres:
                 resolved.append((int(step["id"]), None))
             elif step["kind"] == "relocate":
                 resolved.append((int(step["id"]), self._recover_relocation(step)))
+            elif step["kind"] in (CUE_STEP, SPLIT_STEP):
+                from music_app.services.musicbrainz_one_file_steps import OneFileSteps
+
+                resolved.append((int(step["id"]), OneFileSteps(self._config, connect=self._connect).recover(step)))
             elif step["kind"] == "trash":
                 # Moved out but not yet retired: retired now. Still in place: never moved.
                 [move] = step["moves"]

@@ -1,0 +1,75 @@
+-- depends on: 0453_add_musicbrainz_album_folder_moves.sql
+-- depends on: 0448_add_musicbrainz_release_folder_moves.sql
+-- MusicBrainz Delivery 2. No stored row is changed here; albums are only marked for the corrections refresh.
+--
+-- An album held as one file that is its whole decided release (the matcher's 'whole_release_in_one_file'): an
+-- Edits Queue row writing a CUE sheet beside the file (kind 'one_file_cue', field 'cue', applied on its own), and for
+-- the formats the app can cut a row splitting the file into the release's tracks (kind 'one_file_split', field
+-- 'split', waiting for approval). Both are recorded file steps (kinds 'cue' and 'split').
+--
+-- Each CUE sheet the app writes is recorded with its exact bytes, so Undo removes only that file while unchanged,
+-- and the row stays listed as written. One row per album, read and written by its key.
+
+alter table library.local_album_musicbrainz_correction_rows
+  drop constraint if exists local_album_musicbrainz_correction_rows_kind_check,
+  add constraint local_album_musicbrainz_correction_rows_kind_check check (kind in (
+    'case', 'spacing', 'case_spacing', 'punctuation', 'accents', 'small_edit', 'edition_suffix',
+    'track_title', 'album_title', 'track_artist_renamed', 'track_artist_joined', 'album_artist_renamed',
+    'album_artist_joined', 'leading_the', 'placeholder', 'sequence_title', 'disc_split', 'bonus_disc',
+    'original_year', 'track_order', 'part_number', 'disc_track_number', 'broken_file', 'bonus_disc_of_album',
+    'suite_part', 'artist_rename', 'release_folder', 'album_folder', 'one_file_cue', 'one_file_split')),
+  drop constraint if exists local_album_musicbrainz_correction_rows_field_check,
+  add constraint local_album_musicbrainz_correction_rows_field_check check (field in (
+    'album', 'album_artist', 'title', 'artist', 'disc_number', 'disc_total', 'track_number', 'year', 'disc_subtitle',
+    'file', 'bonus_disc', 'folder', 'cue', 'split'));
+
+alter table library.local_album_tag_exceptions
+  drop constraint if exists local_album_tag_exceptions_field_check,
+  add constraint local_album_tag_exceptions_field_check check (field in (
+    'album', 'album_artist', 'title', 'artist', 'disc_number', 'disc_total', 'track_number', 'year', 'file',
+    'bonus_disc', 'folder', 'cue', 'split'));
+
+alter table library.musicbrainz_file_steps
+  drop constraint if exists musicbrainz_file_steps_kind_check,
+  add constraint musicbrainz_file_steps_kind_check check (kind in (
+    'rename', 'trash', 'move', 'relocate', 'cue', 'split'));
+
+create table if not exists library.musicbrainz_written_cue_sheets (
+  library_id bigint not null references library.libraries(id) on delete cascade,
+  album_key text not null,
+  cue_path text not null check (char_length(cue_path) between 1 and 4096),
+  audio_path text not null check (char_length(audio_path) between 1 and 4096),
+  content bytea not null check (octet_length(content) between 1 and 1048576),
+  content_sha256 text not null check (content_sha256 ~ '^[0-9a-f]{64}$'),
+  -- The release's tracks it plays (title, artist, disc and track number, length): a later split cuts by them.
+  -- jsonb-bound: per album's release tracklist (one release, at most 500 tracks)
+  tracks jsonb not null check (jsonb_typeof(tracks) = 'array' and jsonb_array_length(tracks) <= 500),
+  written_at timestamptz not null,
+  primary key (library_id, album_key)
+);
+
+-- A sheet written or removed again compares its album again (its row is written, then undone).
+create or replace function library.mark_musicbrainz_written_cue_album()
+returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+begin
+  insert into library.musicbrainz_correction_refresh_marks (album_id)
+  select albums.id from library.local_albums albums
+  where albums.library_id = case when TG_OP = 'DELETE' then old.library_id else new.library_id end
+    and albums.album_key = case when TG_OP = 'DELETE' then old.album_key else new.album_key end;
+  return null;
+end;
+$$;
+revoke all on function library.mark_musicbrainz_written_cue_album() from public;
+
+drop trigger if exists musicbrainz_written_cue_sheets_mark on library.musicbrainz_written_cue_sheets;
+create trigger musicbrainz_written_cue_sheets_mark
+  after insert or delete on library.musicbrainz_written_cue_sheets
+  for each row execute function library.mark_musicbrainz_written_cue_album();
+
+-- The albums the new rows can apply to now: one decided as a whole release in one file. One pass over the decisions
+-- carrying the signal, once.
+insert into library.musicbrainz_correction_refresh_marks (album_id)
+select albums.id
+from library.local_album_musicbrainz_releases decision
+join library.local_albums albums on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+where decision.state = 'release' and 'whole_release_in_one_file' = any(decision.signals);

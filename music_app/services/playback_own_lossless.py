@@ -166,6 +166,13 @@ def wavpack_length_seconds(path: Path) -> float | None:
     return first.total / rate if rate else None
 
 
+def wavpack_holds_dsd(path: Path) -> bool:
+    """Whether a WavPack file's stream (wherever it starts in the file) is DSD audio, by its first block's flag."""
+    with path.open("rb") as source:
+        first = _probe_wavpack(source, 0, _audio_end(source, source.seek(0, 2)))
+    return bool(first is not None and first.flags & _WAVPACK_DSD)
+
+
 def _wavpack_rate(first: _WavpackBlock | None) -> int | None:
     """The sample rate of a stream that starts at ``first`` with its stored total, at a rate WavPack's table
     names (never DSD); None for any other."""

@@ -29,6 +29,8 @@ ROUTES = [
     ("/api/musicbrainz/corrections/rows/{action}", "POST", "library.metadata_matches.review"),
     ("/api/musicbrainz/corrections/settings", "PUT", "library.metadata_matches.review"),
     ("/api/musicbrainz/corrections/move-target", "PUT", "library.files.move"),
+    ("/api/musicbrainz/corrections/split-plan", "GET", "library.problems.read"),
+    ("/api/musicbrainz/corrections/written-cue/undo", "POST", "library.files.edit_tags"),
     ("/api/musicbrainz/corrections/write", "POST", "library.files.edit_tags"),
     ("/api/musicbrainz/corrections/write", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/write/{run_id}/dismiss", "POST", "library.files.edit_tags"),
@@ -118,6 +120,11 @@ class Corrections:
             raise RuntimeError("database unavailable")
         return target["album_key"] == "lumor" and target["local_track_id"] == 41
 
+    def split_plan(self, *, album_key):
+        self.calls.append(("split_plan", {"album_key": album_key}))
+        return {"file_name": "Harbor Lights.mp3", "parts": [{"name": "01 - Harbor Gate.mp3", "length_seconds": 185}]} \
+            if album_key == "harbor" else None
+
     def save_settings(self, *, auto_submit_bulks, actor_account_id):
         self.calls.append(("save_settings", {"auto_submit_bulks": auto_submit_bulks,
                                              "actor_account_id": actor_account_id}))
@@ -159,6 +166,8 @@ def test_routes_are_registered_with_the_musicbrainz_owner_capabilities():
     ("GET", "/api/musicbrainz/corrections/write", None),
     ("POST", "/api/musicbrainz/corrections/write/r1/dismiss", None),
     ("POST", "/api/musicbrainz/corrections/notice/dismiss", None),
+    ("GET", "/api/musicbrainz/corrections/split-plan?album_key=harbor", None),
+    ("POST", "/api/musicbrainz/corrections/written-cue/undo", {"album_key": "harbor"}),
     ("PUT", "/api/musicbrainz/corrections/move-target", {"album_key": "lumor", "local_track_id": 41,
                                                          "parent_path": "", "folder_name": "", "folder_name_custom": False}),
 ])
@@ -633,3 +642,76 @@ def test_the_edits_queue_says_how_far_a_refresh_of_every_compared_album_is():
 
     assert status == 200 and queue["refreshing"] == {"checked": 3, "total": 9}
     assert request(app(), "GET", "/api/musicbrainz/corrections/edits?section=all")[1]["refreshing"] is None
+
+
+# -- An album in one file: its split and the CUE sheet the app wrote ------------------------------------------------
+
+SPLIT = {"album_key": "harbor", "field": "split", "disc_number": 0, "track_number": 0,
+         "current_value": "Harbor Lights.mp3", "proposed_value": "3"}
+
+
+def test_approving_a_split_needs_the_move_capability_and_nothing_is_decided_without_it():
+    corrections = Corrections()
+    status, _payload = request(app(owner(), corrections), "POST", "/api/musicbrainz/corrections/rows/approve",
+                               json_body={"section": "review", "rows": [SPLIT]})
+    assert status == 403 and corrections.calls == []
+
+    status, payload = request(app(mover(), corrections), "POST", "/api/musicbrainz/corrections/rows/approve",
+                              json_body={"section": "review", "rows": [SPLIT]})
+    assert (status, payload) == (200, {"decided": 2})
+    # Undoing a waiting split moves no file: a reviewer may.
+    status, _payload = request(app(owner(), corrections), "POST", "/api/musicbrainz/corrections/rows/undo",
+                               json_body={"section": "review", "rows": [SPLIT]})
+    assert status == 200
+
+
+def test_the_split_dialog_reads_the_new_files_of_that_album_alone():
+    corrections = Corrections()
+    status, payload = request(app(corrections=corrections), "GET",
+                              "/api/musicbrainz/corrections/split-plan?album_key=harbor")
+    assert status == 200
+    assert payload == {"file_name": "Harbor Lights.mp3", "parts": [{"name": "01 - Harbor Gate.mp3", "length_seconds": 185}]}
+    assert corrections.calls == [("split_plan", {"album_key": "harbor"})]
+    status, _payload = request(app(corrections=corrections), "GET", "/api/musicbrainz/corrections/split-plan?album_key=lumor")
+    assert status == 404
+
+
+def _undo_app(monkeypatch, *, enabled=True, reason=None):
+    undone = []
+    monkeypatch.setattr("music_app.routes.musicbrainz_corrections_asgi._undo_written_cue",
+                        lambda config, album_key, actor: undone.append((album_key, actor)) or reason)
+    # On the web, writing files takes the administrator capability besides Edit tags (capability presets).
+    built = app(actor_with("library.problems.read", "library.metadata_matches.review", "library.files.edit_tags",
+                           "capability.admin"))
+    built.state.config["ALBUM_HAVEN_MB_FILE_WRITES_ENABLED"] = enabled
+    return built, undone
+
+
+def test_undo_of_a_written_cue_sheet_removes_it_for_the_session_actor(monkeypatch):
+    built, undone = _undo_app(monkeypatch)
+    status, payload = request(built, "POST", "/api/musicbrainz/corrections/written-cue/undo",
+                              json_body={"album_key": "harbor"})
+    assert (status, payload) == (200, {"undone": True})
+    assert undone == [("harbor", 7)]
+
+
+def test_a_cue_sheet_changed_since_it_was_written_is_kept_and_the_reason_returned(monkeypatch):
+    built, _undone = _undo_app(monkeypatch, reason="The CUE sheet was changed since it was written, so it was kept.")
+    status, payload = request(built, "POST", "/api/musicbrainz/corrections/written-cue/undo",
+                              json_body={"album_key": "harbor"})
+    assert status == 409
+    assert payload["detail"] == "The CUE sheet was changed since it was written, so it was kept."
+
+
+@pytest.mark.parametrize("body", [{}, {"album_key": ""}, {"album_key": 3}, {"album_key": "harbor", "path": "X:/a.cue"}])
+def test_undo_names_one_album_and_nothing_else(monkeypatch, body):
+    built, undone = _undo_app(monkeypatch)
+    status, _payload = request(built, "POST", "/api/musicbrainz/corrections/written-cue/undo", json_body=body)
+    assert status == 400 and undone == []
+
+
+def test_with_file_writes_off_no_cue_sheet_is_removed(monkeypatch):
+    built, undone = _undo_app(monkeypatch, enabled=False)
+    status, _payload = request(built, "POST", "/api/musicbrainz/corrections/written-cue/undo",
+                               json_body={"album_key": "harbor"})
+    assert status == 409 and undone == []

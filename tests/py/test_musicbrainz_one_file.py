@@ -1,0 +1,430 @@
+"""An album held as one file of its whole release: its CUE sheet written (and undone), and its MP3 split.
+
+Files are made at test time (an invented release, a synthetic tone through ffmpeg); nothing reads private media and
+nothing connects to a database: a recording connection stands in for Postgres."""
+from __future__ import annotations
+
+import itertools
+import json
+from pathlib import Path
+
+import pytest
+
+from music_app.services.cue_external_writer import (
+    CueExternalWriteConflict, create_external_cue, remove_external_cue)
+from music_app.services.cue_program import decode_cue_text, parse_cue_program
+from music_app.services.musicbrainz_corrections_write import album_updates
+from music_app.services.musicbrainz_evidence import album_level, album_signals
+from music_app.services.musicbrainz_one_file import (
+    CUE_KIND, SPLIT_FORMATS, SPLIT_KIND, cue_path_for, one_file_rows, part_names, render_release_cue,
+    track_starts)
+from music_app.services.musicbrainz_one_file_steps import CUE_EXISTS, CUE_FAILED, OneFileSteps
+from music_app.services.musicbrainz_release_identity import _decision
+from tests.py.lossless_formats_testing import wrap_in_iso_image, write_tagged_track
+from tests.py.test_musicbrainz_whole_release_one_file import GROUP, RELEASE, TOTAL, _album, _remote
+
+TRACKS = [{"disc_number": 1, "track_number": 1, "title": "Harbor Gate", "artist": "", "length_ms": 2000},
+          {"disc_number": 1, "track_number": 2, "title": "Low Tide: Signal", "artist": "", "length_ms": 2000},
+          {"disc_number": 1, "track_number": 3, "title": "Copper Morning", "artist": "", "length_ms": 2000}]
+
+
+# -- Which albums ----------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("title", ["fuzzy", "typo", "partial"])
+def test_a_one_file_album_under_a_title_not_exactly_the_releases_is_never_its_whole_release_in_one_file(title):
+    """The CUE sheet and split rows trust a 'release' decision carrying the signal: the matcher only decides a whole
+    release in one file under the release's exact title. A one-file album's own signals, with any extra signal the
+    matcher may add, never make a near title such a decision."""
+    album = _album(TOTAL + 1)
+    signals = album_signals(album, _remote())
+    assert "whole_release_in_one_file" in signals
+    extras = ["year", "durations", "incomplete", "bonus_extras", "album_version", "lengths_proven"]
+    for count in range(len(extras) + 1):
+        for extra in itertools.combinations(extras, count):
+            found = signals | set(extra)
+            decision = _decision(album, {"title": title, "group": {"id": GROUP, "title": "Azure Gate"},
+                                         "signals": sorted(found), "level": album_level(title, found),
+                                         "release_id": RELEASE, "disc": None})
+            assert not (decision["state"] == "release" and "whole_release_in_one_file" in decision["signals"])
+
+
+def test_the_exact_title_decides_the_whole_release_in_one_file():
+    album = _album(TOTAL + 1)
+    signals = album_signals(album, _remote())
+    decision = _decision(album, {"title": "exact", "group": {"id": GROUP, "title": "Azure Gate"},
+                                 "signals": sorted(signals), "level": album_level("exact", signals),
+                                 "release_id": RELEASE, "disc": None})
+    assert decision["state"] == "release" and "whole_release_in_one_file" in decision["signals"]
+
+
+# -- Rows ------------------------------------------------------------------------------------------------------------
+
+def test_an_mp3_album_in_one_file_gets_its_cue_sheet_applied_and_a_split_waiting():
+    rows = one_file_rows({"one_file": {"file_name": "Tidewater Hours.mp3", "track_count": 11}}, source="musicbrainz",
+                         exceptions={})
+    assert [(row["kind"], row["field"], row["mode"], row["current_value"], row["proposed_value"]) for row in rows] == [
+        (CUE_KIND, "cue", "auto", "Tidewater Hours.mp3", "11"), (SPLIT_KIND, "split", "review", "Tidewater Hours.mp3", "11")]
+
+
+@pytest.mark.parametrize("name", ["Album.flac", "Album.wav", "Album.wv", "Album.tta", "Album.ape"])
+def test_formats_the_app_does_not_cut_get_the_cue_sheet_alone(name):
+    rows = one_file_rows({"one_file": {"file_name": name, "track_count": 9}}, source="musicbrainz", exceptions={})
+    assert [row["kind"] for row in rows] == [CUE_KIND]
+
+
+def test_the_split_formats_are_one_table_mp3_copied_and_a_wavpack_disc_image_reencoded():
+    assert SPLIT_FORMATS == {".mp3": "copy", ".iso.wv": "wavpack"}
+    assert [row["kind"] for row in one_file_rows({"one_file": {"file_name": "Album.ISO.wv", "track_count": 9}},
+                                                 source="musicbrainz", exceptions={})] == [CUE_KIND, SPLIT_KIND]
+
+
+def test_a_written_cue_sheet_keeps_its_row_and_split_while_the_album_shows_as_its_tracks():
+    rows = one_file_rows({"written_cue": {"file_name": "Northbound Static.mp3", "track_count": 12}},
+                         source="musicbrainz", exceptions={})
+    assert [(row["kind"], row["proposed_value"]) for row in rows] == [(CUE_KIND, "12"), (SPLIT_KIND, "12")]
+
+
+def test_a_removed_row_stays_removed_and_a_one_track_release_gets_nothing():
+    album = {"one_file": {"file_name": "Salt and Cedar.mp3", "track_count": 10}}
+    assert [row["kind"] for row in one_file_rows(
+        album, source="musicbrainz", exceptions={("cue", 0, 0, "Salt and Cedar.mp3", "10"): "removed_correction"})] \
+        == [SPLIT_KIND]
+    assert one_file_rows({"one_file": {"file_name": "Single.mp3", "track_count": 1}}, source="musicbrainz",
+                         exceptions={}) == []
+    assert one_file_rows({}, source="musicbrainz", exceptions={}) == []
+
+
+def test_the_rows_write_no_tags():
+    rows = one_file_rows({"one_file": {"file_name": "Paper Lanterns.mp3", "track_count": 9}}, source="musicbrainz",
+                         exceptions={})
+    assert album_updates({"rows": rows, "tracks": [{"track_id": 1, "disc_number": 1, "track_number": 1,
+                                                    "path": "X:/Paper Lanterns.mp3"}]}) == ({}, 0)
+
+
+# -- The CUE sheet ---------------------------------------------------------------------------------------------------
+
+def test_the_cue_sheet_plays_the_file_as_the_releases_tracks():
+    starts = track_starts(TRACKS, 6.2)
+    payload = render_release_cue(audio_name="Tidewater Hours.mp3", album_title="Tidewater Hours",
+                                 album_artist="Marlow Kite", tracks=TRACKS, starts=starts)
+    program = parse_cue_program(decode_cue_text(payload), source_name="Tidewater Hours.cue")
+    assert not program.problems
+    assert program.files == ("Tidewater Hours.mp3",)
+    assert [track.title for track in program.tracks] == ["Harbor Gate", "Low Tide: Signal", "Copper Morning"]
+    assert starts == [0, 150, 300]
+    assert payload.startswith(b"\xef\xbb\xbf") and b"\r\n" in payload
+
+
+def test_no_cue_sheet_when_a_length_is_unknown_or_the_tracks_do_not_fit_the_file():
+    assert track_starts([{**TRACKS[0], "length_ms": 0}, TRACKS[1]], 10) == []
+    assert track_starts(TRACKS, 3.9) == []
+
+
+def test_the_cue_sheet_is_named_as_its_file():
+    assert cue_path_for("X:\\Music\\Marlow Kite\\Tidewater Hours.mp3") == "X:\\Music\\Marlow Kite\\Tidewater Hours.cue"
+    assert cue_path_for("/music/Tidewater Hours.flac") == "/music/Tidewater Hours.cue"
+
+
+def test_a_new_cue_sheet_never_replaces_one_and_is_removed_only_as_written(tmp_path):
+    sheet = tmp_path / "Album.cue"
+    create_external_cue(sheet, b"written")
+    assert sheet.read_bytes() == b"written"
+    with pytest.raises(CueExternalWriteConflict, match="already exists"):
+        create_external_cue(sheet, b"other")
+    assert sheet.read_bytes() == b"written"
+    assert list(tmp_path.iterdir()) == [sheet]  # No temporary file is left.
+    sheet.write_bytes(b"edited")
+    with pytest.raises(CueExternalWriteConflict, match="changed since it was written"):
+        remove_external_cue(sheet, expected_source=b"written")
+    assert sheet.exists()
+    assert remove_external_cue(sheet, expected_source=b"edited") is True
+    assert remove_external_cue(sheet, expected_source=b"edited") is False
+
+
+class _Result:
+    def __init__(self, row=None, rowcount=1):
+        self._row, self.rowcount = row, rowcount
+
+    def fetchone(self):
+        return self._row
+
+
+class _Database:
+    """Records each statement; answers the step and written-sheet reads from what it holds."""
+
+    def __init__(self, written=None):
+        self.statements, self.steps, self.written = [], {}, written
+
+    def __call__(self, _url):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.statements.append((sql, params))
+        if "insert into library.musicbrainz_file_steps" in sql:
+            step = len(self.steps) + 1
+            self.steps[step] = {**params, "state": "planned", "moves": json.loads(params["moves"])}
+            return _Result({"id": step})
+        if "update library.musicbrainz_file_steps" in sql:
+            self.steps[params["id"]].update(state=params["state"], reason=params["reason"])
+            return _Result()
+        if "insert into library.musicbrainz_written_cue_sheets" in sql:
+            self.written = {**params, "library_id": params["library_id"], "tracks": json.loads(params["tracks"])}
+            return _Result()
+        if "select" in sql and "musicbrainz_written_cue_sheets" in sql:
+            return _Result(self.written)
+        if "delete from library.musicbrainz_written_cue_sheets" in sql:
+            self.written = None
+        return _Result()
+
+    def undone(self):
+        return [params for sql, params in self.statements if "'undone'" in sql]
+
+
+def _plan(folder: Path, name="Tidewater Hours.mp3", **extra):
+    return {"library_id": 7, "album_key": "marlow kite|tidewater hours", "path": str(folder / name),
+            "duration_seconds": 6.0, "root_path": str(folder), "root_id": "root-1", "album_title": "Tidewater Hours",
+            "album_artist": "Marlow Kite", "year": "2014", "release_mbid": RELEASE, "release_group_mbid": GROUP,
+            "tracks": TRACKS, "written": None, **extra}
+
+
+def _steps(database, **options):
+    reconciled = []
+    options.setdefault("reconcile_cue", lambda **kwargs: reconciled.append(kwargs))
+    steps = OneFileSteps({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, connect=database,
+                         queue_reconcile=lambda path: reconciled.append({"queued": path}), **options)
+    return steps, reconciled
+
+
+def test_the_cue_sheet_is_written_beside_the_file_indexed_and_recorded_with_its_bytes(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    database = _Database()
+    steps, reconciled = _steps(database)
+    assert steps.write_cue(_plan(tmp_path)) is None
+    sheet = tmp_path / "Tidewater Hours.cue"
+    assert database.written["content"] == sheet.read_bytes()
+    assert [step["state"] for step in database.steps.values()] == ["done"]
+    assert reconciled[0]["source_path"] == sheet and reconciled[0]["root_id"] == "root-1"
+    assert (tmp_path / "Tidewater Hours.mp3").read_bytes() == b"audio"  # The audio is never touched.
+
+
+def test_an_existing_cue_sheet_is_kept_and_the_row_says_why(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    (tmp_path / "Tidewater Hours.cue").write_bytes(b"the user's own")
+    database = _Database()
+    steps, reconciled = _steps(database)
+    assert steps.write_cue(_plan(tmp_path)) == CUE_EXISTS
+    assert (tmp_path / "Tidewater Hours.cue").read_bytes() == b"the user's own"
+    assert [(step["state"], step["reason"]) for step in database.steps.values()] == [("failed", CUE_EXISTS)]
+    assert database.written is None and reconciled == []
+
+
+def test_a_cue_sheet_that_is_not_indexed_is_removed_again(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    database = _Database()
+
+    def refuse(**_kwargs):
+        raise CueExternalWriteConflict("The corrected CUE program could not be reconciled.")
+
+    steps, _reconciled = _steps(database, reconcile_cue=refuse)
+    assert steps.write_cue(_plan(tmp_path)) == CUE_FAILED
+    assert not (tmp_path / "Tidewater Hours.cue").exists()
+    assert database.written is None
+
+
+def test_undo_removes_the_written_cue_sheet_and_records_the_row_undone(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    database = _Database()
+    steps, reconciled = _steps(database)
+    steps.write_cue(_plan(tmp_path))
+    steps._root_of = lambda _path: ("root-1", str(tmp_path))
+    assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
+    assert not (tmp_path / "Tidewater Hours.cue").exists()
+    assert database.written is None
+    assert [(row["field"], row["current"], row["proposed"]) for row in database.undone()] == [
+        ("cue", "Tidewater Hours.mp3", "3")]
+    assert {"queued": str(tmp_path / "Tidewater Hours.mp3")} in reconciled
+
+
+def test_undo_keeps_a_cue_sheet_edited_since_it_was_written(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    steps.write_cue(_plan(tmp_path))
+    (tmp_path / "Tidewater Hours.cue").write_bytes(b"edited by hand")
+    reason = steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3)
+    assert reason == "The CUE sheet was changed since it was written, so it was kept."
+    assert (tmp_path / "Tidewater Hours.cue").read_bytes() == b"edited by hand"
+    assert database.written is not None and database.undone() == []
+
+
+# -- The split -------------------------------------------------------------------------------------------------------
+
+def test_parts_are_named_as_combine_names_them():
+    assert part_names("X:/Album.mp3", TRACKS) == ["01 - Harbor Gate.mp3", "02 - Low Tide Signal.mp3",
+                                                  "03 - Copper Morning.mp3"]
+    two_discs = [TRACKS[0], {**TRACKS[1], "disc_number": 2, "track_number": 1}]
+    assert part_names("X:/Album.mp3", two_discs) == ["1-01 - Harbor Gate.mp3", "2-01 - Low Tide Signal.mp3"]
+
+
+@pytest.fixture
+def one_file_album(tmp_path):
+    write_tagged_track(tmp_path / "Tidewater Hours.mp3", seconds=6, tags={"title": "Tidewater Hours"},
+                       encoder="libmp3lame")
+    return tmp_path
+
+
+def _split_steps(database, removed):
+    return _steps(database, remove_original=lambda removal: (removed.append(removal),
+                                                              Path(removal["source"]).unlink()))[0]
+
+
+def test_an_mp3_is_cut_into_its_tracks_tagged_and_only_then_its_original_removed(one_file_album):
+    from mutagen import File as MutagenFile
+
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(one_file_album))
+    assert steps.split(_plan(one_file_album)) is None
+    names = sorted(path.name for path in one_file_album.iterdir())
+    assert names == ["01 - Harbor Gate.mp3", "02 - Low Tide Signal.mp3", "03 - Copper Morning.mp3"]
+    for number, name in enumerate(names, start=1):
+        audio = MutagenFile(one_file_album / name, easy=True)
+        assert abs(audio.info.length - 2.0) <= 1.0
+        assert audio["tracknumber"] == [str(number)] and audio["album"] == ["Tidewater Hours"]
+        assert audio["artist"] == ["Marlow Kite"]
+    assert len(removed) == 1
+    assert [step["state"] for step in database.steps.values()] == ["done"]
+
+
+def test_a_part_of_the_wrong_length_stops_the_split_and_keeps_the_original(one_file_album):
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(one_file_album))
+    steps._length = lambda _path: 0.5
+    reason = steps.split(_plan(one_file_album))
+    assert "came out 0 s long instead of 2 s" in reason
+    assert sorted(path.name for path in one_file_album.iterdir()) == ["Tidewater Hours.mp3"]
+    assert removed == [] and [step["state"] for step in database.steps.values()] == ["failed"]
+
+
+def test_a_part_name_already_taken_stops_the_split_before_any_file_is_touched(one_file_album):
+    (one_file_album / "02 - Low Tide Signal.mp3").write_bytes(b"someone else's")
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(one_file_album))
+    reason = "02 - Low Tide Signal.mp3 already exists, so Tidewater Hours.mp3 was not split."
+    assert steps.split(_plan(one_file_album)) == reason
+    assert (one_file_album / "02 - Low Tide Signal.mp3").read_bytes() == b"someone else's"
+    assert sorted(path.name for path in one_file_album.iterdir()) == ["02 - Low Tide Signal.mp3", "Tidewater Hours.mp3"]
+    assert [(step["state"], step["reason"]) for step in database.steps.values()] == [("failed", reason)], \
+        "the row shows why"
+    assert removed == []
+
+
+@pytest.mark.parametrize("name", ["Album.flac", "Album.wv"])
+def test_other_formats_are_never_split(tmp_path, name):
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    assert steps.split(_plan(tmp_path, name=name)) == f"{name} is not a file the app can split."
+    assert database.steps == {}
+
+
+def test_a_split_after_a_written_cue_sheet_cuts_by_its_tracks_and_removes_it(one_file_album):
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(one_file_album))
+    steps.write_cue(_plan(one_file_album))
+    written = dict(database.written)
+    plan = _plan(one_file_album, tracks=[], written={"cue_path": written["cue_path"], "content": written["content"],
+                                                     "tracks": written["tracks"]})
+    assert steps.split(plan) is None
+    assert not (one_file_album / "Tidewater Hours.cue").exists() and database.written is None
+    assert len(list(one_file_album.glob("0*.mp3"))) == 3
+
+
+def test_recovery_puts_back_a_split_the_original_survived(one_file_album):
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    part = one_file_album / "01 - Harbor Gate.mp3"
+    part.write_bytes(b"not this split's")
+    step = {"id": 1, "kind": "split", "library_id": 7, "album_key": "k",
+            "moves": [{"source": str(one_file_album / "Tidewater Hours.mp3"),
+                       "parts": [{"temp": str(one_file_album / ".album-haven-split-x.mp3"), "target": str(part),
+                                  "length": 2.0}]}]}
+    database.steps[1] = {"state": "planned"}
+    steps._length = lambda _path: 9.0
+    steps.recover(step)
+    assert part.read_bytes() == b"not this split's"  # Not as long as its slot: not this split's part.
+    assert database.steps[1]["state"] == "cancelled"
+
+
+# -- A WavPack disc image (".iso.wv") ---------------------------------------------------------------------------------
+
+@pytest.fixture
+def disc_image_album(tmp_path):
+    stream = write_tagged_track(tmp_path / "stream.wv", seconds=6, tags={})
+    image = wrap_in_iso_image(stream, tmp_path / "Tidewater Hours.iso.wv")
+    stream.unlink()
+    return tmp_path
+
+
+def test_a_pcm_wavpack_disc_image_is_split_into_lossless_wavpack_files_each_decoded_and_tagged(disc_image_album):
+    from mutagen import File as MutagenFile
+
+    from music_app.services.musicbrainz_one_file_steps import decoded_length
+
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(disc_image_album))
+    assert steps.split(_plan(disc_image_album, name="Tidewater Hours.iso.wv")) is None
+    names = sorted(path.name for path in disc_image_album.iterdir())
+    assert names == ["01 - Harbor Gate.wv", "02 - Low Tide Signal.wv", "03 - Copper Morning.wv"]
+    for number, name in enumerate(names, start=1):
+        part = disc_image_album / name
+        assert part.read_bytes()[:4] == b"wvpk", "a plain WavPack file"
+        assert abs(decoded_length(str(part)) - 2.0) <= 0.05, "lossless: every sample of its slot"
+        audio = MutagenFile(part)
+        assert str(audio["Title"]) == TRACKS[number - 1]["title"] and str(audio["Track"]) == str(number)
+    assert len(removed) == 1 and [step["state"] for step in database.steps.values()] == ["done"]
+
+
+def test_a_part_that_does_not_decode_to_its_length_deletes_every_part_and_keeps_the_image(disc_image_album):
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(disc_image_album))
+    from music_app.services.musicbrainz_one_file_steps import decoded_length
+
+    lengths = iter([2.0, 0.0])
+    steps._length = lambda path: next(lengths, decoded_length(path))
+    image = (disc_image_album / "Tidewater Hours.iso.wv").read_bytes()
+    reason = steps.split(_plan(disc_image_album, name="Tidewater Hours.iso.wv"))
+    assert reason == "A part of Tidewater Hours.iso.wv came out 0 s long instead of 2 s, so Tidewater Hours.iso.wv was " \
+                     "not split."
+    assert [path.name for path in disc_image_album.iterdir()] == ["Tidewater Hours.iso.wv"]
+    assert (disc_image_album / "Tidewater Hours.iso.wv").read_bytes() == image and removed == []
+
+
+def test_a_dsd_wavpack_is_refused_with_its_reason_and_left_whole(disc_image_album, tmp_path):
+    from music_app.services.playback_own_lossless import wavpack_holds_dsd
+
+    image = disc_image_album / "Tidewater Hours.iso.wv"
+    assert wavpack_holds_dsd(image) is False
+    data = bytearray(image.read_bytes())
+    first = data.find(b"wvpk")
+    data[first + 24:first + 28] = (int.from_bytes(data[first + 24:first + 28], "little") | 0x80000000).to_bytes(4, "little")
+    image.write_bytes(bytes(data))
+    assert wavpack_holds_dsd(image) is True
+
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(disc_image_album))
+    reason = "Tidewater Hours.iso.wv holds DSD audio, which the app does not split."
+    assert steps.split(_plan(disc_image_album, name="Tidewater Hours.iso.wv")) == reason
+    assert [path.name for path in disc_image_album.iterdir()] == ["Tidewater Hours.iso.wv"]
+    assert [(step["state"], step["reason"]) for step in database.steps.values()] == [("failed", reason)]

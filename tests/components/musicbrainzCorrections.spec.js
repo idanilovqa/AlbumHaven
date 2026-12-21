@@ -836,8 +836,8 @@ for (const width of [1024, 1280]) {
     expect(paneOverflow).toBe(0);
     expect(tables.length).toBeGreaterThan(0);
     for (const table of tables) {
-      // At 1024 px the queue's columns are wider than its pane and scroll in their own table; at 1280 px they fit.
-      expect(table).toEqual({ overflowX: 'auto', insidePane: true, scrolls: width === 1024, upAndDown: 0, edgeClipped: false });
+      // The queue's columns fit at both widths: its change column wraps rather than scroll the table.
+      expect(table).toEqual({ overflowX: 'auto', insidePane: true, scrolls: false, upAndDown: 0, edgeClipped: false });
     }
     // Scrolled to its end, each table shows its last row's actions whole and under the pointer.
     const actions = await page.locator('#utility-problematic-detail .compact-data-table[data-cdt-overflow="local"]').evaluateAll((all) => all.map((table) => {
@@ -854,6 +854,24 @@ for (const width of [1024, 1280]) {
     expect(actions.flat().every(Boolean)).toBe(true);
   });
 }
+
+test('R8: at a 1024 px window the Edits Queue table fits with no sideways scroll, and every Undo sits whole inside its table', async ({ page }) => {
+  await mount(page, { width: 1024, height: 800 });
+  await showQueue(page, { lookups: false });
+  const tables = await page.locator('#utility-problematic-detail .compact-data-table[id^="edits-queue-"]').evaluateAll((all) => all.map((table) => {
+    const frame = table.getBoundingClientRect();
+    const left = frame.left + table.clientLeft;
+    const right = left + table.clientWidth;
+    const undo = [...table.querySelectorAll('[data-edits-queue-row-action="undo"]')].filter((button) => button.getClientRects().length)
+      .map((button) => button.getBoundingClientRect());
+    return { overflow: table.scrollWidth - table.clientWidth, undos: undo.length,
+      inside: undo.every((box) => box.left >= left - 0.5 && box.right <= right + 0.5) };
+  }));
+  expect(tables.length).toBeGreaterThan(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  for (const table of tables) expect(table).toEqual({ overflow: 0, undos: table.undos, inside: true });
+  expect(tables.reduce((sum, table) => sum + table.undos, 0)).toBeGreaterThan(0);
+});
 
 test('R8: at 1024 px a blinking Edits Queue row shows its whole blink inside its scrolling table', async ({ page }) => {
   await mount(page, { width: 1024, height: 800 });

@@ -43,7 +43,7 @@ def test_live_the_copied_song_keeps_its_duplicate_mark_after_its_copy_becomes_a_
             "select album_key from library.local_albums where title = 'Treasures Collection'").fetchone()["album_key"]
 
     assert labels == {entry["path"]: LONE for entry in copies}, "each one-file copy is a loose track"
-    assert folders["Mixed"]["is_copy_container"], "a folder of loose copies"
+    assert folders["mixed"]["is_copy_container"], "a folder of loose copies"
     assert albums["Suites Only"]["copy_of"] == albums["Treasures Collection"]["id"], "linked to the album it copies"
     detail = PostgresLibraryBrowseRepository(fixture.config).build_album_detail_payload(owner_key)
     marked = {track["title"]: track for track in detail["tracks"] if track.get("is_problematic")}

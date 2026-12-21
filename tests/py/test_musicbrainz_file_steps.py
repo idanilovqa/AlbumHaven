@@ -239,3 +239,107 @@ def test_a_found_track_never_replaces_a_file_at_its_new_name(tmp_path):
     with pytest.raises(FileStepFailed):
         relocate_file(plan_relocation(str(source), str(target)), same_device=lambda _a, _b: True)
     assert source.exists() and target.read_bytes() == b"other"
+
+
+import contextlib  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from music_app.services.musicbrainz_file_steps import FileStepsPostgres  # noqa: E402
+
+
+class _ManySteps(FileStepsPostgres):
+    """The recorded step, its end and the rows' publication, kept in memory."""
+
+    def __init__(self, root):
+        super().__init__({}, roots=[{"id": "main", "path": str(root)}], count=lambda *pair: self.counted.append(pair))
+        self.recorded, self.finished, self.published, self.counted = [], [], [], []
+
+    def record(self, *, library_id, album_key, kind, moves, request_id):
+        self.recorded.append((kind, [dict(move) for move in moves]))
+        return 9
+
+    def finish(self, step_id, state, reason=None):
+        self.finished.append((step_id, state, reason))
+        return True
+
+
+@pytest.fixture
+def many(tmp_path, monkeypatch):
+    monkeypatch.setattr(steps, "finish_relocations",
+                        lambda _connection, step_id, moves, *, library_id: store.published.append(
+                            (step_id, [(move["source"], move["target"]) for move in moves])))
+    monkeypatch.setattr("music_app.services.gallery_projection_postgres.queue_journaled_relation_drain",
+                        lambda _config: None)
+    root = tmp_path / "Library"
+    store = _ManySteps(root)
+    store._connect = lambda _url: contextlib.nullcontext(type("C", (), {"execute": lambda *_a, **_k: None})())
+    kept, other = root / "Ember Season", root / "Ember Season (bonus tracks)"
+    kept.mkdir(parents=True)
+    (other / "CD2").mkdir(parents=True)
+    sources = [other / "11 - Song 11.flac", other / "CD2" / "12 - Song 12.flac"]
+    for index, source in enumerate(sources):
+        source.write_bytes(b"audio-%d" % index)
+    moves = [{"source": str(source), "target": str(kept / source.relative_to(other)), "track_id": 31 + index}
+             for index, source in enumerate(sources)]
+    return store, moves
+
+
+def test_a_list_of_files_moves_as_one_recorded_step_and_publishes_once(many, monkeypatch):
+    store, moves = many
+    monkeypatch.setattr("music_app.services.save_tasks.acquire_structural_tag_edit_reservation",
+                        lambda _keys: (_ for _ in ()).throw(AssertionError("the caller holds the reservation")))
+
+    store.relocate_many(library_id=1, album_key="ember", moves=moves, reserved=True)
+
+    assert [Path(move["target"]).read_bytes() for move in moves] == [b"audio-0", b"audio-1"]
+    assert not any(Path(move["source"]).exists() for move in moves)
+    [(kind, recorded)] = store.recorded
+    root = store._roots[0]["path"]
+    assert kind == "relocate" and [(move["source"], move["target"], move["root_id"], move["relative_path"])
+                                   for move in recorded] == [
+        (move["source"], move["target"], "main", str(Path(move["target"]).relative_to(root))) for move in moves]
+    assert store.published == [(9, [(move["source"], move["target"]) for move in moves])]
+    assert store.counted == [(move["source"], move["target"]) for move in moves]
+
+
+def test_a_file_that_cannot_move_puts_the_moved_ones_back_and_publishes_nothing(many):
+    store, moves = many
+    real = steps.relocate_file
+
+    def second_fails(move, **kwargs):
+        if move["source"] == moves[1]["source"]:
+            raise steps.FileStepFailed("12 - Song 12.flac could not be moved: The file is in use.")
+        real(move, **kwargs)
+
+    with pytest.raises(steps.FileStepFailed, match=r"^12 - Song 12\.flac could not be moved: The file is in use\.$"):
+        store.relocate_many(library_id=1, album_key="ember", moves=moves, reserved=True, files=second_fails)
+
+    assert [Path(move["source"]).read_bytes() for move in moves] == [b"audio-0", b"audio-1"]
+    assert not Path(moves[0]["target"]).exists()
+    assert store.finished == [(9, "failed", "12 - Song 12.flac could not be moved: The file is in use.")]
+    assert store.published == [] and store.counted == []
+
+
+def test_a_list_moved_outside_the_library_or_while_its_files_are_saved_is_refused(many, monkeypatch, tmp_path):
+    store, moves = many
+    outside = [{**moves[0], "target": str(tmp_path / "Elsewhere" / "11 - Song 11.flac")}]
+    with pytest.raises(steps.FileStepFailed, match="would not be in a library folder, so nothing was moved"):
+        store.relocate_many(library_id=1, album_key="ember", moves=outside, reserved=True)
+    assert store.recorded == []
+
+    monkeypatch.setattr("music_app.services.save_tasks.acquire_structural_tag_edit_reservation", lambda _keys: None)
+    with pytest.raises(steps.FileStepFailed, match="being saved"):
+        store.relocate_many(library_id=1, album_key="ember", moves=moves)
+    assert store.finished[-1][1] == "failed" and all(Path(move["source"]).exists() for move in moves)
+
+
+def test_a_list_a_crash_interrupted_keeps_each_file_where_it_is_and_publishes_the_moved_ones(many):
+    store, moves = many
+    planned = [{**steps.plan_relocation(move["source"], move["target"]), **move, "root_id": "main",
+                "relative_path": "x"} for move in moves]
+    steps.relocate_file(planned[0], same_device=lambda _a, _b: True)
+
+    store._recover_relocation({"id": 9, "library_id": 1, "moves": planned})
+
+    assert store.published == [(9, [(moves[0]["source"], moves[0]["target"])])]
+    assert Path(moves[1]["source"]).exists() and store.counted == [(moves[0]["source"], moves[0]["target"])]

@@ -371,15 +371,19 @@ _PRUNE_MOVED_PATHS_SQL = """
 """
 
 
-def finish_relocation(connection, step_id: int, move: Mapping[str, object], *, library_id: int) -> None:
-    """A relocated file's track and file rows take its new path, root and relative path; its old path keeps naming
-    the track for a while; the step is done. The caller holds the publication lock."""
+def finish_relocations(connection, step_id: int, moves: list[Mapping[str, object]], *, library_id: int) -> None:
+    """Relocated files' track and file rows take their new paths, roots and relative paths; a track's old path
+    keeps naming it for a while; the step is done. One transaction; the caller holds the publication lock. Rows
+    are matched by old path, so publishing the same moves again changes nothing."""
     from music_app.services.moved_track_files import repoint_track_files
 
     repoint_track_files(connection, [{"old_path": move["source"], "new_path": move["target"],
-                                      "relative_path": move["relative_path"], "root_id": move["root_id"]}])
-    connection.execute(_MOVED_PATH_SQL, {"library_id": int(library_id), "old_path": str(move["source"]),
-                                         "track_id": int(move["track_id"]), "days": MOVED_PATH_DAYS})
+                                      "relative_path": move["relative_path"], "root_id": move["root_id"]}
+                                     for move in moves])
+    for move in moves:
+        if move.get("track_id") is not None:
+            connection.execute(_MOVED_PATH_SQL, {"library_id": int(library_id), "old_path": str(move["source"]),
+                                                 "track_id": int(move["track_id"]), "days": MOVED_PATH_DAYS})
     connection.execute(_PRUNE_MOVED_PATHS_SQL)
     finish_step(connection, step_id, "done")
 
@@ -502,33 +506,96 @@ class FileStepsPostgres:
                     return str(error)
                 with self._connect(self._database_url) as connection:
                     connection.execute(inventory_publication_advisory_lock_sql())
-                    finish_relocation(connection, step, planned, library_id=library_id)
+                    finish_relocations(connection, step, [planned], library_id=library_id)
         finally:
             reservation.release()
         self._count_moved(source, target)
         queue_journaled_relation_drain(self._config)
         return None
 
+    def relocate_many(self, *, library_id: int, album_key: str, moves: list[Mapping[str, object]],
+                      reserved: bool = False, files=relocate_file) -> None:
+        """Move a list of files ({source, target, track_id or None}) as one recorded step, each into a configured
+        library root, and publish their rows once: file and track rows repointed by old path, the old paths of
+        tracks kept, both folders' counts followed, and the keyed relation drain queued. ``reserved`` says the caller
+        already holds the structural reservation on the album and these paths; otherwise it is taken here.
+
+        Raises FileStepFailed with the readable reason when the list cannot move: files already moved are put
+        back and nothing is published. Should putting one back fail, or the process stop part-way, the step stays
+        planned and recovery publishes the files that did move and leaves the others where they are."""
+        from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+        from music_app.services.library_watch_suppression import suppress_library_watch_events
+        from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
+        from music_app.services.save_tasks import (
+            acquire_structural_tag_edit_reservation, structural_tag_edit_resource_keys)
+
+        planned = []
+        for move in moves:
+            source, target = str(move["source"]), str(move["target"])
+            root = self._root_of(target)
+            if root is None:
+                raise FileStepFailed(f"{_name(target)} would not be in a library folder, so nothing was moved.")
+            planned.append({**plan_relocation(source, target), "root_id": root[0],
+                            "relative_path": _paths(target).relpath(target, root[1]),
+                            "track_id": None if move.get("track_id") is None else int(move["track_id"])})
+        if not planned:
+            return
+        step = self.record(library_id=library_id, album_key=album_key, kind="relocate", moves=planned,
+                           request_id=None)
+        touched = {str(move[key]) for move in planned for key in ("source", "target", "temp")}
+        reservation = None
+        if not reserved:
+            reservation = acquire_structural_tag_edit_reservation(structural_tag_edit_resource_keys(album_key, touched))
+            if reservation is None:
+                reason = f"{_name(str(planned[0]['source']))} is being saved, so nothing was moved."
+                self.finish(step, "failed", reason)
+                raise FileStepFailed(reason)
+        try:
+            with suppress_library_watch_events(touched):
+                done: list[Mapping[str, object]] = []
+                try:
+                    for move in planned:
+                        files(move)
+                        done.append(move)
+                except FileStepFailed as error:
+                    for move in reversed(done):
+                        # Left planned when a file cannot go back: recovery publishes where each file is.
+                        relocate_file(plan_relocation(str(move["target"]), str(move["source"])))
+                    self.finish(step, "failed", str(error))
+                    raise
+                with self._connect(self._database_url) as connection:
+                    connection.execute(inventory_publication_advisory_lock_sql())
+                    finish_relocations(connection, step, planned, library_id=library_id)
+        finally:
+            if reservation is not None:
+                reservation.release()
+        for move in planned:
+            self._count_moved(str(move["source"]), str(move["target"]))
+        queue_journaled_relation_drain(self._config)
+
     def _recover_relocation(self, step: Mapping[str, object]) -> str | None:
-        """A relocation a crash interrupted: finished once the file (found by its identity, or a checked copy) is at
-        its new name; otherwise the original stays and any copy is removed."""
+        """A relocation a crash interrupted: each file whose move finished (found at its new name, or a checked copy
+        there) is published at it; every other file stays where it was and any copy is removed."""
         from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
 
-        [move] = step["moves"]
-        source, target, temp = str(move["source"]), str(move["target"]), str(move["temp"])
-        moved = os.path.lexists(target) and (
-            not os.path.lexists(source) or _digest(target) == _digest(source))
+        moved = []
+        for move in step["moves"]:
+            source, target, temp = str(move["source"]), str(move["target"]), str(move["temp"])
+            if os.path.lexists(target) and (not os.path.lexists(source) or _digest(target) == _digest(source)):
+                if os.path.lexists(source):
+                    os.remove(source)  # The checked copy took its new name before the crash.
+                moved.append(move)
+            else:
+                with contextlib.suppress(OSError):
+                    os.remove(temp)
         if not moved:
-            with contextlib.suppress(OSError):
-                os.remove(temp)
             self.finish(int(step["id"]), "cancelled")
             return None
-        if os.path.lexists(source):
-            os.remove(source)  # The checked copy took its new name before the crash.
         with self._connect(self._database_url) as connection:
             connection.execute(inventory_publication_advisory_lock_sql())
-            finish_relocation(connection, int(step["id"]), move, library_id=int(step["library_id"]))
-        self._count_moved(source, target)
+            finish_relocations(connection, int(step["id"]), moved, library_id=int(step["library_id"]))
+        for move in moved:
+            self._count_moved(str(move["source"]), str(move["target"]))
         return None
 
     def _configured_roots(self) -> list[Mapping[str, object]]:

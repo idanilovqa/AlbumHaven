@@ -205,3 +205,59 @@ def test_a_found_track_whose_folder_is_gone_stays_with_the_reason(monkeypatch, t
 
     assert service.relocate(library_id=1, album_key="rel-cedar", move=move) == "That folder doesn't exist"
     assert source.exists()
+
+
+def test_a_list_of_files_moves_as_one_step_and_publishing_it_again_changes_no_row(monkeypatch, tmp_path):
+    # Two tracks' files in an outside folder move into the album folder under the caller's reservation; one step,
+    # one publication. The same moves published again (as a caller's own inventory publication would) match no row.
+    from music_app.services.moved_track_files import repoint_track_files
+
+    setup_url, *_rest = _seed(monkeypatch)
+    kept, other = tmp_path / "Ember Season", tmp_path / "Ember Season (bonus tracks)"
+    kept.mkdir()
+    other.mkdir()
+    with isolatedPostgres._connect(setup_url) as connection:
+        tracks = connection.execute(
+            "select tracks.id, tracks.library_id from library.local_tracks tracks join library.local_albums albums"
+            " on albums.id = tracks.album_id where albums.album_key = 'rel-cedar' order by tracks.track_number"
+            " limit 2").fetchall()
+        root_id = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active, metadata)"
+            " values (%s, %s, 'main_library', true, '{\"root_id\": \"main\"}'::jsonb) returning id",
+            (tracks[0]["library_id"], str(tmp_path))).fetchone()["id"]
+        sources = []
+        for index, track in enumerate(tracks, start=1):
+            source = other / f"{index:02} - Song {index}.flac"
+            source.write_bytes(b"audio %d" % index)
+            sources.append(source)
+            connection.execute("update library.local_tracks set track_key = %s where id = %s",
+                               (str(source), track["id"]))
+            connection.execute(
+                "insert into library.local_track_files (track_id, library_root_id, private_path, relative_path,"
+                " metadata) values (%s, %s, %s, %s, '{}'::jsonb)",
+                (track["id"], root_id, str(source), f"Ember Season (bonus tracks)\\{source.name}"))
+    counted = []
+    service = _steps_service(setup_url, tmp_path, [], None)
+    service._count = lambda old, new: counted.append((old, new))
+    moves = [{"source": str(source), "target": str(kept / source.name), "track_id": int(track["id"])}
+             for source, track in zip(sources, tracks)]
+
+    service.relocate_many(library_id=int(tracks[0]["library_id"]), album_key="rel-cedar", moves=moves,
+                          reserved=True)
+
+    ids = [int(track["id"]) for track in tracks]
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert _paths(connection, ids) == [(track_id, str(kept / source.name), f"Ember Season\\{source.name}",
+                                            str(kept / source.name)) for track_id, source in zip(ids, sources)]
+        steps = connection.execute("select id, state, jsonb_array_length(moves) as files"
+                                   " from library.musicbrainz_file_steps where kind = 'relocate'").fetchall()
+        assert [(row["state"], row["files"]) for row in steps] == [("done", 2)]
+        moved = connection.execute("select count(*) as n from library.local_track_file_moves").fetchone()["n"]
+        assert moved == 2
+        again = connection.execute(
+            "select count(*) as n from library.local_track_files where private_path = any(%s)",
+            ([str(source) for source in sources],)).fetchone()["n"]
+        assert again == 0
+        assert repoint_track_files(connection, [{"old_path": move["source"], "new_path": move["target"]}
+                                                for move in moves]) == [], "a second publication matches no row"
+    assert counted == [(move["source"], move["target"]) for move in moves]

@@ -5512,7 +5512,9 @@ function buildOnPageAlertHtml(config = {}) {
   const detailsHtml = String(config.detailsHtml || '');
   const role = config.role === 'status' ? 'status' : 'alert';
   const messageId = config.messageId ? ` id="${escapeAlertHtml(String(config.messageId))}"` : '';
-  return `<section class="on-page-alert on-page-alert--${severity}${className ? ` ${escapeAlertHtml(className)}` : ''}" role="${role}" data-on-page-alert="${severity}"><span class="on-page-alert__icon">${buildAlertIconHtml(severity)}</span><div class="on-page-alert__content">${title ? `<strong class="on-page-alert__title">${escapeAlertHtml(title)}</strong>` : ''}<p class="on-page-alert__message"${messageId}>${escapeAlertHtml(message)}</p>${detailsHtml}${actionsHtml ? `<div class="on-page-alert__actions">${actionsHtml}</div>` : ''}${buildAlertProgressHtml(config.progress)}</div></section>`;
+  // An empty message line only stays when another element names it by id (it is filled in later).
+  const messageHtml = message || messageId ? `<p class="on-page-alert__message"${messageId}>${escapeAlertHtml(message)}</p>` : '';
+  return `<section class="on-page-alert on-page-alert--${severity}${className ? ` ${escapeAlertHtml(className)}` : ''}" role="${role}" data-on-page-alert="${severity}"><span class="on-page-alert__icon">${buildAlertIconHtml(severity)}</span><div class="on-page-alert__content">${title ? `<strong class="on-page-alert__title">${escapeAlertHtml(title)}</strong>` : ''}${messageHtml}${detailsHtml}${actionsHtml ? `<div class="on-page-alert__actions">${actionsHtml}</div>` : ''}${buildAlertProgressHtml(config.progress)}</div></section>`;
 }
 
 // StatusBadge: short, non-interactive state text. Consumers choose only its label and variant;
@@ -24509,14 +24511,10 @@ function captureLooseTracksSearchContext(els) {
   state.ui.looseTracksPendingFound = null;
 }
 
-// The found row's two 1.2 s blinks (.album-track-table__row--found in album-track-table.css, LOOSE-SEARCH-CLEAR-01).
-const LOOSE_TRACKS_FOUND_FLASH_MS = 2400;
-const LOOSE_TRACKS_FOUND_FLASH_SETTLE_MS = 250;
-
 const looseTracksRowFor = path => nonAlbumTrackSelectionController?.rowByPath?.get(path) || null;
 
 function startLooseTracksFoundFlash(path) {
-  state.ui.looseTracksFoundRow = { path, until: Date.now() + LOOSE_TRACKS_FOUND_FLASH_MS };
+  state.ui.looseTracksFoundRow = { path, until: Date.now() + ALBUM_TRACK_TABLE_FOUND_FLASH_MS };
 }
 
 // A found track on a page of the list not read yet (LOOSE-SEARCH-CLEAR-01) flashes once its row arrives; when the
@@ -24557,25 +24555,10 @@ function restoreLooseTracksSearchContext(els) {
 function flashLooseTracksFoundRow() {
   const found = state.ui.looseTracksFoundRow;
   if (!found) return;
-  const left = found.until - Date.now();
-  const row = looseTracksRowFor(found.path);
-  if (left <= 0) state.ui.looseTracksFoundRow = null;
-  if (left <= 0 || !row) return;
-  if (typeof revealAlbumTrackTableRow === 'function') revealAlbumTrackTableRow(row);
-  // A redrawn row continues the blinks already shown, so the track blinks exactly twice in all; a row kept through
-  // the redraw is already blinking.
-  if (!row.classList.contains('album-track-table__row--found')) {
-    const shown = LOOSE_TRACKS_FOUND_FLASH_MS - left;
-    if (shown > 0) row.style?.setProperty?.('animation-delay', `-${shown}ms`);
-    row.classList.add('album-track-table__row--found');
-  }
-  // The class goes a moment after the second blink ends, never cutting it short: the animation starts with the
-  // next style pass, after this timer is set.
-  scheduleBrowserTimeout(() => {
-    row.classList.remove('album-track-table__row--found');
-    row.style?.removeProperty?.('animation-delay');
+  const flashing = flashAlbumTrackTableFoundRow(looseTracksRowFor(found.path), found.until, () => {
     if (state.ui.looseTracksFoundRow === found) state.ui.looseTracksFoundRow = null;
-  }, left + LOOSE_TRACKS_FOUND_FLASH_SETTLE_MS);
+  });
+  if (!flashing) state.ui.looseTracksFoundRow = null;
 }
 
 function clearNonAlbumTrackSelection() {
@@ -33871,7 +33854,9 @@ function buildCompactDataTableRowsHtml(config = {}) {
     }).join('');
     if (Object.prototype.hasOwnProperty.call(row || {}, 'fullSpanContent')) {
       const fullSpanLabel = String(row?.ariaLabel || '').trim();
-      return `<div role="row" class="compact-data-table-row compact-data-table-row--full-span${rowClassName ? ` ${rowClassName}` : ''}" data-cdt-row-key="${escapeHtml(row?.key || '')}"${dataAttributes}${fullSpanLabel ? ` aria-label="${escapeHtml(fullSpanLabel)}"` : ''}><div role="cell" data-cdt-full-span>${row.fullSpanContent || ''}</div></div>`;
+      // attached: the row above's sub-line (no divider between them, indented, joined by a connector).
+      const attached = row?.attached === true ? ' compact-data-table-row--attached' : '';
+      return `<div role="row" class="compact-data-table-row compact-data-table-row--full-span${attached}${rowClassName ? ` ${rowClassName}` : ''}" data-cdt-row-key="${escapeHtml(row?.key || '')}"${dataAttributes}${fullSpanLabel ? ` aria-label="${escapeHtml(fullSpanLabel)}"` : ''}><div role="cell" data-cdt-full-span>${row.fullSpanContent || ''}</div></div>`;
     }
     return `<div role="row" class="compact-data-table-row${rowClassName ? ` ${rowClassName}` : ''}" data-cdt-row-key="${escapeHtml(row?.key || '')}"${dataAttributes}${selected}${disabled}${busy}>${columns.map((column) => (
       buildCell(column, row?.cells?.[column.key] || '', 'cell')
@@ -34538,6 +34523,34 @@ function revealAlbumTrackTableRow(row) {
   if (cover && !row.contains(cover) && scroller.contains(cover)) {
     scroller.scrollTop -= Math.ceil(cover.getBoundingClientRect().bottom - top.top);
   }
+}
+
+// A found row (a cleared search's track in Loose Tracks, the Edits Queue opened at a change) comes into view and
+// blinks exactly twice, slowly, then goes plain: .album-track-table__row--found, two 1.2 s blinks
+// (LOOSE-SEARCH-CLEAR-01). Called again on each redraw while the flash lasts (until), it keeps the row in view and
+// blinking: a redrawn row continues the blinks already shown, so it blinks twice in all; a row kept through the
+// redraw is already blinking. False once the flash is over; onEnd runs as the class goes.
+const ALBUM_TRACK_TABLE_FOUND_FLASH_MS = 2400;
+const ALBUM_TRACK_TABLE_FOUND_FLASH_SETTLE_MS = 250;
+
+function flashAlbumTrackTableFoundRow(row, until, onEnd = () => {}) {
+  const left = until - Date.now();
+  if (left <= 0) return false;
+  if (!row) return true;
+  revealAlbumTrackTableRow(row);
+  if (!row.classList.contains('album-track-table__row--found')) {
+    const shown = ALBUM_TRACK_TABLE_FOUND_FLASH_MS - left;
+    if (shown > 0) row.style?.setProperty?.('animation-delay', `-${shown}ms`);
+    row.classList.add('album-track-table__row--found');
+  }
+  // The class goes a moment after the second blink ends, never cutting it short: the animation starts with the
+  // next style pass, after this timer is set.
+  scheduleBrowserTimeout(() => {
+    row.classList.remove('album-track-table__row--found');
+    row.style?.removeProperty?.('animation-delay');
+    onEnd();
+  }, left + ALBUM_TRACK_TABLE_FOUND_FLASH_SETTLE_MS);
+  return true;
 }
 
 // Brings a disc into view: when its heading or first search match is out of view, the heading moves to the
@@ -57985,7 +57998,7 @@ const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 const EDITS_QUEUE_SECTIONS = ['review', 'applied'];
 const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writeCount: 0,
   selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, failed: false,
-  busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map() };
+  busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), target: null, finding: null, found: null };
 
 // Albums listed only for a correction show only under the "Data Correction
 // Needed" filter; true shows them by default.
@@ -58091,6 +58104,13 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   track_order: 'MusicBrainz: track order differs',
   part_number: 'Part number named',
   disc_track_number: 'Track number on its disc',
+  suite_part: 'Part of a suite',
+  // One row per album of an artist the matcher confirmed under another name.
+  artist_rename: 'Artist renamed',
+  // A file with no audio: its track is deleted once approved and written, never automatically.
+  broken_file: 'Broken files',
+  // A track whose file sits in another album's folder: moved to its release's own folder once the user names where.
+  release_folder: 'Track from a release you don\'t have', album_folder: 'Album in multiple folders',
   whole_album: 'Whole albums to review',
   other_tags: 'Other tags',
 });
@@ -58224,7 +58244,7 @@ const EDITS_QUEUE_ROW_KEYS = ['album_key', 'field', 'disc_number', 'track_number
 const editsQueueRowId = (row) => JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) => row[key]));
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
   disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
-  total_discs: 'Disc total', genre: 'Genre' };
+  total_discs: 'Disc total', genre: 'Genre', folder: 'Folder' };
 
 // A kind's pages, waiting for approval first, and their rows.
 const editsQueueKindPages = (group) => (group.sections || [])
@@ -58360,15 +58380,113 @@ const EDITS_QUEUE_TABLE = {
   frame: 'outline',
 };
 
+// A broken file that stayed after its approval says why beside its change, and keeps waiting.
+function buildBrokenFileChangeHtml(row) {
+  const change = escapeHtml('track will be deleted');
+  return row.reason
+    ? `<span class="edits-queue-change">${change}${window.AlertComponent.buildSmallAlertHtml({ severity: 'warning', message: row.reason })}</span>`
+    : change;
+}
+
+// A found track's folder change: from the shared folder to a new one (its track column shows its release place).
+function buildReleaseFolderChangeHtml() {
+  return window.AlertComponent.buildAlertLabelChangeHtml({ from: 'In a shared folder', to: 'New folder' });
+}
+
+// Who may name the folder a found track moves to.
+const EDITS_QUEUE_MOVE_ACTION = 'library.files.move';
+
+// A found track's "Move to" line, attached under its row: the folder to hold the album folder, and dim after it
+// the album folder's name (the app's, or the user's own once changed).
+function editsQueueMoveLine(row) {
+  if (row.field !== 'folder' || window.AlbumHavenCapabilities?.allows?.(EDITS_QUEUE_MOVE_ACTION) !== true) return null;
+  const input = window.AlbumHavenPathInput.render({ value: row.move_parent || '', placeholder: 'Folder to hold the album folder',
+    ariaLabel: 'Folder to hold the album folder', browseLabel: 'Choose folder',
+    canBrowse: window.AlbumHavenCapabilities?.allows?.('library.filesystem.browse') === true,
+    suffix: { text: `/${row.move_folder || row.folder_name || ''}`, editable: true } });
+  return { key: `${row.id}:move`, attached: true, dataAttributes: { 'edits-queue-move': row.id },
+    fullSpanContent: `<div class="edits-queue-move"><span class="edits-queue-move__label">Move to</span><span class="edits-queue-move__field">${input}</span></div>` };
+}
+
+// A row, and a found track's "Move to" line under it.
+function editsQueueTableRows(row) {
+  const line = editsQueueMoveLine(row);
+  return line ? [editsQueueTableRow(row), line] : [editsQueueTableRow(row)];
+}
+
+// Save (or with an empty box clear) the folder a user named for a found track; a refusal says why, and the box
+// keeps the text.
+async function saveEditsQueueMoveTarget({ albumKey, trackId, parentPath, folderName, custom }) {
+  try {
+    const response = await fetch('/api/musicbrainz/corrections/move-target', { method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ album_key: albumKey, local_track_id: trackId, parent_path: String(parentPath || '').trim(),
+        folder_name: folderName, folder_name_custom: custom === true }) });
+    const body = await response.json().catch(() => ({}));
+    if (response.ok) return true;
+    throw new Error(typeof body?.detail === 'string' ? body.detail : '');
+  } catch (error) {
+    showToast(error?.message || 'MusicBrainz corrections are unavailable.', 'error');
+    return false;
+  }
+}
+
+// The "Move to" lines rendered under ``root`` keep their dim album folder name after the typed text; taking it
+// (a click) marks the line, so its next save reads the name from the box.
+function bindEditsQueueMoveLines(root) {
+  root?.querySelectorAll?.('[data-edits-queue-move]:not([data-edits-queue-move-bound])').forEach((line) => {
+    line.setAttribute('data-edits-queue-move-bound', '1');
+    const field = line.querySelector('.ui-path-input--suffixed');
+    if (field) window.AlbumHavenPathInput.bindSuffix(field, { onAdopt: () => line.setAttribute('data-edits-queue-move-adopted', '1') });
+  });
+}
+
+// "Choose folder" on a "Move to" line: the folder chosen fills the box and is saved.
+async function chooseEditsQueueMoveFolder(button) {
+  const input = button.closest('[data-edits-queue-move]')?.querySelector('input');
+  const chosen = input && await window.AlbumHavenPathInput.choose({ title: 'Choose folder',
+    onError: (error) => showToast(error.message, 'error') }).catch((error) => { showToast(error.message, 'error'); return null; });
+  if (!chosen || !input.isConnected) return;
+  input.value = chosen;
+  input.dispatchEvent(new Event('input'));
+  await handleEditsQueueMoveChange({ target: input });
+}
+
+// A "Move to" box changed (on leaving it, or Enter): saved by its track. Until the user takes the dim album folder
+// name (a click on it), the box holds the parent alone and the name stays the app's or the one saved; once taken, the
+// box's last part is the name. What was saved stays on the row for the next render.
+async function handleEditsQueueMoveChange(event) {
+  const line = event.target?.closest?.('[data-edits-queue-move]');
+  const row = line && editsQueueShownListedRows().find((entry) => entry.id === line.getAttribute('data-edits-queue-move'));
+  if (!row) return false;
+  const text = String(event.target.value || '').trim();
+  let parentPath = text, folderName = row.move_folder || row.folder_name || '', custom = row.move_folder_custom === true;
+  if (line.getAttribute('data-edits-queue-move-adopted') === '1' && text) {
+    const cut = Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\'));
+    [parentPath, folderName, custom] = [text.slice(0, Math.max(cut, 0)), text.slice(cut + 1), true];
+  }
+  const saved = await saveEditsQueueMoveTarget({ albumKey: row.album_key, trackId: row.local_track_id, parentPath,
+    folderName, custom });
+  // The shown row is built per render from its stored members: those keep it.
+  if (saved) [row, ...(row.members || [])].forEach((target) => Object.assign(target,
+    { move_parent: parentPath, move_folder: folderName, move_folder_custom: custom }));
+  return saved;
+}
+
 function editsQueueTableRow(row) {
   const edit = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
-    : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
-  // The user's own Edit Tags save says so after its change; the matcher's rows do not.
-  const change = row.save_id ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: 'Manual edit', size: 'small' })}</span>`
+    : row.kind === 'broken_file' ? buildBrokenFileChangeHtml(row)
+      : row.kind === 'release_folder' ? buildReleaseFolderChangeHtml()
+        : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
+  // The user's own Edit Tags save says so after its change.
+  const mark = row.save_id ? 'Manual edit' : '';
+  const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`
     : edit;
   const selected = editsQueue.selected.has(row.id);
   const track = row.tracksLabel || (row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ') : '');
-  const field = row.kind === 'track_order' ? 'Track order' : EDITS_QUEUE_FIELDS[row.field] || row.field;
+  // A broken file's row names its track; its change says the rest.
+  const field = row.kind === 'track_order' ? 'Track order' : row.kind === 'broken_file' ? ''
+    : EDITS_QUEUE_FIELDS[row.field] || row.field;
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
     className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
@@ -58376,7 +58494,7 @@ function editsQueueTableRow(row) {
       field: escapeHtml(field), change, source,
       // A phone's one cell: each line keeps clear of the buttons beside it, the source of the change above it.
       summary: `<div class="edits-queue-row-line">${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</div>`
-        + `<div class="edits-queue-row-line edits-queue-row-field">${escapeHtml(field)}</div>`
+        + (field ? `<div class="edits-queue-row-line edits-queue-row-field">${escapeHtml(field)}</div>` : '')
         + `<div class="edits-queue-row-line">${change}</div>${source ? `<div class="edits-queue-row-line edits-queue-row-source">${source}</div>` : ''}`,
       actions: buildEditsQueueRowActionsHtml(row) } };
 }
@@ -58386,7 +58504,7 @@ const editsQueueVirtualList = () => window.ProblematicFilesVirtualList || null;
 
 function buildEditsQueueTableHtml(id, ariaLabel, rows) {
   return buildCompactDataTable({ ...EDITS_QUEUE_TABLE, id, ariaLabel,
-    rows: editsQueueVirtualList() ? [] : rows.map(editsQueueTableRow) });
+    rows: editsQueueVirtualList() ? [] : rows.flatMap(editsQueueTableRows) });
 }
 
 // A kind's rows: its table, or while its first page is on its way (or it is collapsed and not yet read) a line.
@@ -58450,8 +58568,21 @@ function buildEditsQueueCorrectionsHtml() {
     id: 'edits-queue-auto-submit', label: 'Auto submit bulks', inline: true, checked: settings.auto_submit_bulks === true,
     disabled: editsQueue.busy || !reviewer })}</span>${buildEditsQueueWriteButtonHtml(reviewer)}</span>
     </div>
+    ${buildEditsQueueRefreshingHtml()}
     ${listed ? `<div class="edits-queue-tables">${listed}</div>`
     : '<div class="utility-empty-state">Nothing is waiting for approval, and nothing was applied automatically.</div>'}`;
+}
+
+// A refresh of every compared album (a new set of comparison rules) is checked off album by album as the
+// background refresh drains it; the queue says how far it is while it runs.
+function buildEditsQueueRefreshingHtml() {
+  const run = editsQueue.refreshing;
+  const total = Number(run?.total || 0);
+  if (!total) return '';
+  const checked = Math.min(total, Number(run.checked || 0));
+  const label = `${checked.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} albums`;
+  return `<div data-edits-queue-refreshing>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true,
+    title: 'Updating suggestions', progress: { label, value: (checked / total) * 100 } })}</div>`;
 }
 
 function buildEditsQueueLookupsHtml(items) {
@@ -58513,8 +58644,12 @@ function renderUtilityEditsQueue() {
   tables.querySelectorAll?.('[data-edits-queue-kind-group]').forEach((section) => {
     section.addEventListener('toggle', () => toggleEditsQueueKind(section.getAttribute('data-edits-queue-kind-group'), section.open));
   });
+  // A "Move to" box is saved when it changes (leaving it, or Enter).
+  tables.addEventListener?.('change', (event) => { void handleEditsQueueMoveChange(event); });
+  bindEditsQueueMoveLines(tables);
   if (editsQueue.view === 'flat') mountEditsQueueList('flat');
   else (editsQueue.kinds || []).forEach((group) => mountEditsQueueList(group.kind));
+  flashEditsQueueFoundRow();
 }
 
 // A collapsed kind's rows are measured and mounted when it opens.
@@ -58537,16 +58672,19 @@ function mountEditsQueueList(key) {
     || (key !== 'flat' && (!group || !editsQueueKindPages(group).length || !editsQueueKindOpen(key)))) return;
   const tableId = table.id;
   const items = editsQueueListRows(key);
-  const renderRow = (row) => buildCompactDataTableRowsHtml({ ...EDITS_QUEUE_TABLE, id: tableId, rows: [editsQueueTableRow(row)] });
-  // The list's stride is its first row's height in this layout, so its spacers hold the unmounted rows' place.
+  // A row and its "Move to" line are one item of the list.
+  const renderRow = (row) => buildCompactDataTableRowsHtml({ ...EDITS_QUEUE_TABLE, id: tableId, rows: editsQueueTableRows(row) });
+  // The list's stride is its first item's height in this layout, so its spacers hold the unmounted rows' place.
+  const before = body.children?.length || 0;
   body.insertAdjacentHTML('beforeend', items.length ? renderRow(items[0]) : '');
-  const rowStride = body.lastElementChild?.getBoundingClientRect().height || undefined;
-  body.lastElementChild?.remove();
+  const measured = [...(body.children || [])].slice(before);
+  const rowStride = measured.reduce((height, node) => height + node.getBoundingClientRect().height, 0) || undefined;
+  measured.forEach((node) => node.remove());
   const list = api.create({
     list: body,
     rowStride,
     renderRow,
-    onRangeRendered: () => editsQueue.selection?.refreshRows(),
+    onRangeRendered: () => { editsQueue.selection?.refreshRows(); bindEditsQueueMoveLines(body); },
     onNearEnd: () => {
       // A list still below the screen reads on once it scrolls into view.
       if (body.getBoundingClientRect().top > window.innerHeight) return;
@@ -58574,6 +58712,7 @@ function renderEditsQueueKind(kind) {
     list.render(editsQueueListRows(key), '');
     const count = key === 'flat' ? detail?.querySelector?.('[data-edits-queue-flat-count]') : null;
     if (count) count.textContent = editsQueueChangeCount(editsQueueShownListedRows().length);
+    flashEditsQueueFoundRow();
     return;
   }
   const group = editsQueueGroup(kind);
@@ -58586,6 +58725,7 @@ function renderEditsQueueKind(kind) {
   slot.outerHTML = buildEditsQueueKindTableHtml(group);
   mountEditsQueueList(kind);
   editsQueue.selection?.refreshRows();
+  flashEditsQueueFoundRow();
 }
 
 // Opening a collapsed kind mounts its rows, reading its first page in each section once; collapsing one leaves it out
@@ -58653,6 +58793,7 @@ async function loadUtilityEditsQueue(force = false) {
   editsQueue.loading = Promise.all([corrections, lookups]).finally(() => {
     editsQueue.loading = null;
     if (state.utility.activeTab === 'edits-queue') renderUtilityEditsQueue();
+    if (editsQueue.target) editsQueue.finding = findEditsQueueTarget();
   });
   return editsQueue.loading;
 }
@@ -58674,6 +58815,7 @@ function applyEditsQueueSections(payload) {
     editsQueue.sections[section] = Array.isArray(payload.sections?.[section]?.kinds) ? payload.sections[section].kinds : [];
   });
   editsQueue.writeCount = Number(payload.write_count || 0);
+  editsQueue.refreshing = payload.refreshing || null;
   mergeEditsQueueKinds();
 }
 
@@ -58694,7 +58836,7 @@ function editsQueuePageRows(page, section) {
   return (page.albums || []).flatMap((album) => (album.rows || []).map((row) => {
     const listed = { ...row, section, album_key: album.album_key, album_title: album.album_title, artist_name: album.artist_name,
       source: album.source, release_mbid: album.release_mbid, discogs_release_id: album.discogs_release_id,
-      track_count: album.track_count };
+      track_count: album.track_count, folder_name: album.folder_name };
     return { ...listed, id: editsQueueRowId(listed) };
   }));
 }
@@ -58984,18 +59126,21 @@ async function dismissMusicBrainzMatcherNotice() {
 
 const EDITS_QUEUE_PAGE_SIZE = 50;
 
-function loadEditsQueueKindPage(section, kind, { more = false } = {}) {
+function loadEditsQueueKindPage(section, kind, { more = false, through = '' } = {}) {
   const key = `${section}:${kind}`;
   const previous = editsQueue.pages[key] || null;
   // One read at a time per kind and section; one with no page left (or, opening, one already here) asks nothing.
   if (editsQueue.pageReads.has(key)) return editsQueue.pageReads.get(key);
   if (more ? !previous || previous.nextAfter === null : previous) return Promise.resolve();
   const after = more ? `&after=${encodeURIComponent(previous.nextAfter)}` : '';
-  const read = readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${section}${after}&limit=${EDITS_QUEUE_PAGE_SIZE}`)
+  // Read through an album (findEditsQueueTarget), the page says whether it reached it.
+  const read = readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${section}${after}&limit=${EDITS_QUEUE_PAGE_SIZE}${
+    through ? `&through=${encodeURIComponent(through)}` : ''}`)
     .then((payload) => {
       // A reload while it was on its way replaced the kind's rows: this page no longer follows them.
       if ((editsQueue.pages[key] || null) !== previous) return;
-      editsQueue.pages[key] = { rows: [...(previous?.rows || []), ...editsQueuePageRows(payload, section)], nextAfter: payload.next_after ?? null };
+      editsQueue.pages[key] = { rows: [...(previous?.rows || []), ...editsQueuePageRows(payload, section)], nextAfter: payload.next_after ?? null,
+        reached: through && payload.reached === true ? through : null };
       renderEditsQueueKind(kind);
     }, (error) => showToast(error?.message || 'Unable to load these changes.', 'error', 3200))
     .finally(() => editsQueue.pageReads.delete(key));
@@ -59131,6 +59276,71 @@ function openEditsQueueDataCorrection() {
   openUtilityModal({ resetSearch: true, resetSelection: false, forceLoad: true });
 }
 
+// Go to Edits Queue (a Problematic Files change): the queue opens at the change's row, named by its album and change
+// as an Approve names it (EDITS_QUEUE_ROW_KEYS), with its kind. That kind, and the whole albums sent to review, read
+// on a page at a time as scrolling would, only until the page holding the album: the server says when a page
+// reaches it, so a change no longer queued stops there too. The row then comes into view and blinks twice, as a
+// cleared search's track does in Loose Tracks.
+const EDITS_QUEUE_WHOLE_ALBUMS = 'whole_album';
+
+function openEditsQueueRow(key) {
+  const row = Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((name) => [name, key[name]]));
+  row.disc_number = Number(row.disc_number);
+  row.track_number = Number(row.track_number);
+  const kinds = [...new Set([key.kind, EDITS_QUEUE_WHOLE_ALBUMS])];
+  kinds.forEach((kind) => editsQueue.collapsed.delete(kind));
+  editsQueue.found = null;
+  editsQueue.target = { id: editsQueueRowId(row), album_key: row.album_key, kinds };
+  openEditsQueueDataCorrection();
+}
+
+// The target's shown row (one change of several tracks is one row) and the kind listing it.
+function editsQueueTargetShown(target) {
+  for (const kind of target.kinds) {
+    const group = editsQueueGroup(kind);
+    const row = group && editsQueueShownRows(editsQueueKindRows(group))
+      .find((entry) => entry.members.some((member) => member.id === target.id));
+    if (row) return { row, kind };
+  }
+  return null;
+}
+
+async function findEditsQueueTarget() {
+  const target = editsQueue.target;
+  const pending = (section, kind) => {
+    const page = editsQueue.pages[`${section}:${kind}`];
+    return page && page.nextAfter !== null && page.reached !== target.album_key ? page : null;
+  };
+  for (const kind of target.kinds) {
+    for (const section of (editsQueueGroup(kind)?.sections || []).filter((name) => EDITS_QUEUE_SECTIONS.includes(name))) {
+      for (let page = pending(section, kind); page && editsQueue.target === target && !editsQueueTargetShown(target);
+        page = pending(section, kind)) {
+        await loadEditsQueueKindPage(section, kind, { more: true, through: target.album_key });
+        // The read failed, or the queue was read again meanwhile.
+        if (editsQueue.pages[`${section}:${kind}`] === page) break;
+      }
+    }
+  }
+  if (editsQueue.target !== target) return;
+  editsQueue.target = null;
+  const shown = editsQueueTargetShown(target);
+  if (!shown) return;
+  editsQueue.found = { id: shown.row.id, until: Date.now() + ALBUM_TRACK_TABLE_FOUND_FLASH_MS };
+  editsQueue.lists.get(editsQueue.view === 'flat' ? 'flat' : shown.kind)?.reveal(shown.row.id);
+  flashEditsQueueFoundRow();
+}
+
+// The found row stays in view and blinking through the queue's redraws while its flash lasts.
+function flashEditsQueueFoundRow() {
+  const found = editsQueue.found;
+  if (!found) return;
+  const row = getUtilityModalElements().detail?.querySelector?.(`[data-edits-queue-row="${cssEscape(found.id)}"]`) || null;
+  const flashing = flashAlbumTrackTableFoundRow(row, found.until, () => {
+    if (editsQueue.found === found) editsQueue.found = null;
+  });
+  if (!flashing) editsQueue.found = null;
+}
+
 function openEditsQueueLookup(id) {
   const item = (editsQueue.lookups || []).find((entry) => String(entry.request_id) === String(id));
   if (!item) return;
@@ -59151,6 +59361,7 @@ function handleMusicBrainzCorrectionEvent(event) {
     ['[data-edits-queue-write]', (node) => { if (!node.disabled) void startEditsQueueWrite(); }],
     ['[data-edits-queue-top-action]', (node) => { if (!node.disabled) void decideEditsQueueTop(node.getAttribute('data-edits-queue-top-action')); }],
     ['[data-edits-queue-clear-selection]', () => editsQueue.selection?.clear()],
+    ['[data-edits-queue-move] [data-path-input-browse]', (node) => { if (!node.disabled) void chooseEditsQueueMoveFolder(node); }],
     ['[data-edits-queue-row-action]', (node) => {
       const row = editsQueueShownListedRows().find((entry) => entry.id === node.getAttribute('data-edits-queue-row-id'));
       const action = node.getAttribute('data-edits-queue-row-action');
@@ -62944,6 +63155,19 @@ function inOrderLocalOnly(groups, trackRowByPath) {
   }));
 }
 
+// A broken file proposed for deletion (display_local_only, from the Edits Queue's waiting row) closes the album under
+// "LOCAL ONLY" until it is removed; the album's other songs are headed with its name, unless they have a heading.
+const LOCAL_ONLY_SECTION = 'LOCAL ONLY';
+function placeLocalOnly(groups) {
+  const localOnly = groups.flatMap((group) => group.tracks.filter((track) => track.display_local_only));
+  if (!localOnly.length) return groups;
+  const placed = groups.map((group) => ({ ...group, tracks: group.tracks.filter((track) => !track.display_local_only) }))
+    .filter((group) => group.tracks.length);
+  if (!placed.length) return [{ ...groups[0], tracks: localOnly }];
+  const last = placed[placed.length - 1];
+  return [...placed.slice(0, -1), { ...last, tracks: [...last.tracks, ...localOnly] }];
+}
+
 // The matched release's CD names, as the server marks each row (release_disc, disc_name): a CD's
 // name, never a sub-section. A disc whose songs sit on one release CD takes that CD's name
 // (a tag's own disc subtitle wins); one folder holding several release CDs is shown as those CDs.
@@ -62967,8 +63191,17 @@ function nameReleaseDiscs(groups, trackRowByPath) {
   });
 }
 
+// A track at the place a MusicBrainz correction shows it (the matched edition's order, a renumbered extra), as
+// the server sends it beside the unchanged tags; the tags change when the Edits Queue writes them.
+function shownAlbumTrackPlace(track) {
+  const number = getPositiveAlbumTrackSortNumber(track?.display_track_number);
+  const disc = getPositiveAlbumTrackSortNumber(track?.display_disc_number);
+  if (number === null && disc === null) return track;
+  return { ...track, ...(number === null ? {} : { track_number: number }), ...(disc === null ? {} : { disc_number: disc }) };
+}
+
 function buildTrackListHtml(tracks, album = null, totalLength = null) {
-  const grouped = groupAlbumTracks(tracks, album);
+  const grouped = groupAlbumTracks((Array.isArray(tracks) ? tracks : []).map(shownAlbumTrackPlace), album);
   const playback = getPlayerPlaybackSnapshot();
   const currentTrackPath = String(state.player.current?.path || '');
   const trackRows = Array.isArray(album?.track_rows) ? album.track_rows : [];
@@ -62992,7 +63225,10 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       .map((discRating) => [discRating?.disc_key, discRating?.rating])
   );
   const localOnly = inOrderLocalOnly(grouped.groups, trackRowByPath);
-  const discGroups = placeLeftoverSets(nameReleaseDiscs(grouped.groups, trackRowByPath), trackRowByPath, localOnly);
+  const discGroups = placeLocalOnly(
+    placeLeftoverSets(nameReleaseDiscs(grouped.groups, trackRowByPath), trackRowByPath, localOnly));
+  const albumSection = discGroups.some((group) => group.tracks.some((track) => track.display_local_only))
+    ? String(album?.display_title || album?.name || '').trim() : '';
   const componentGroups = discGroups.map((group) => {
     let discLabel = String(group.discLabel || '').trim();
     if (!discLabel && Number.isInteger(group.discNumber) && group.discNumber > 0) {
@@ -63056,7 +63292,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         titleTranslation: displayTitle === String(trackRow?.title || '').trim()
           ? String(trackRow?.title_translation || '').trim() : '',
         // The matched release's sub-section heading (S8); never a tag.
-        section: localOnly.has(track) ? '' : String(trackRow?.section || '').trim(),
+        section: track.display_local_only ? LOCAL_ONLY_SECTION
+          : localOnly.has(track) ? '' : String(trackRow?.section || '').trim() || albumSection,
         localOnly: localOnly.has(track),
         // A bonus track from another edition of the album (BONUS FROM ANOTHER EDITION): that edition's MBID.
         editionReleaseMbid: String(trackRow?.edition_release_mbid || ''),
@@ -63154,7 +63391,8 @@ function getAlbumPlaybackContext(album) {
 }
 
 function buildQueueTracksForAlbum(album, startingTrackPath = '') {
-  const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
+  // Played in the order Album Details shows (shownAlbumTrackPlace).
+  const tracks = (Array.isArray(album?.tracks) ? album.tracks : []).map(shownAlbumTrackPlace);
   const grouped = groupAlbumTracks(tracks, album);
   const matchingGroup = grouped.groups.find((group) => (
     Array.isArray(group.tracks) && group.tracks.some((track) => String(

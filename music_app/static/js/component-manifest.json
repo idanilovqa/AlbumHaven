@@ -1629,6 +1629,7 @@
       "requires": [
         "js/button-component.js",
         "js/navigation-tree.js",
+        "js/path-input.js",
         "js/runtime/album-artbox.js",
         "js/runtime/album-track-table.js",
         "js/runtime/alert-components.js",

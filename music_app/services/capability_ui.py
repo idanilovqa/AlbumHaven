@@ -37,7 +37,8 @@ ACTION_SELECTORS = MappingProxyType({
     "library.inventory.manage": ("[data-remove-missing-album]",),
     # Readable file paths in track tables are owner-only; the server also omits loose-track display paths.
     "library.paths.read": ('.album-track-table [data-cdt-column="path"]',),
-    "library.files.move": (
+    # The older album move tool stays unavailable (capabilities.UNAVAILABLE_ACTIONS).
+    "library.albums.move": (
         "[data-move-problematic-album]",
         '[data-album-card-action="move_to_library"]', '[data-album-card-action="move_to_hoard"]',
     ),

@@ -563,8 +563,17 @@ color: var(--appearance-primary-button-ink, #fff);
 .ui-path-input { box-sizing: border-box; display: flex; align-items: center; min-width: 0; width: 100%; border: 1px solid var(--appearance-line, var(--border, var(--line))); border-radius: 10px; background: var(--appearance-control, var(--surface, var(--surface-2))); padding-right: 4px; }
 .ui-path-input input, .ui-path-input input:focus { flex: 1 1 auto; min-width: 0; min-height: 38px; padding: 0 12px; border: 0; background: transparent; color: inherit; box-shadow: none; outline: none; }
 .ui-path-input .action-button { flex: 0 0 auto; border: 0; }
-.ui-path-input:has(> input:disabled) { opacity: .45; cursor: not-allowed; }
-.ui-path-input:has(> input:disabled) input { cursor: not-allowed; }
+.ui-path-input:has(> input:disabled, > .ui-path-input__field > input:disabled) { opacity: .45; cursor: not-allowed; }
+.ui-path-input:has(> input:disabled, > .ui-path-input__field > input:disabled) input { cursor: not-allowed; }
+/* PathInput suffix: dim text drawn inline right after the typed text (or the placeholder), on the input's own text
+   line, by a ghost over the input (path-input.js bindSuffix gives it the input's font and scroll). The suffix is
+   plain dim text: no hover fill, underline or colour change. */
+.ui-path-input__field { position: relative; display: flex; flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.ui-path-input__field input { flex: 1 1 auto; }
+.ui-path-input__ghost { position: absolute; inset: 0; display: flex; align-items: center; padding: 0 12px; white-space: pre; pointer-events: none; }
+.ui-path-input__typed { flex: 0 0 auto; visibility: hidden; }
+.ui-path-input__suffix, .ui-path-input__suffix:hover { flex: 0 0 auto; color: var(--appearance-muted, var(--muted, currentColor)); opacity: .7; background: none; text-decoration: none; }
+.ui-path-input__suffix[data-path-input-suffix-editable] { pointer-events: auto; cursor: text; }
 .settings-folder-list { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
 
 /* Shared radio option: a plain native radio and its label, like the tag-writing choices in Settings (no frame). */

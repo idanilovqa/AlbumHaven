@@ -209,7 +209,7 @@ def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch)
     capped = repository.kind_pages(section="applied", kinds=["case", "spacing"], after=None, limit=50, rows=2)
     assert [album["album_key"] for album in capped["case"]["albums"]] == ["scale::10", "scale::4"], \
         "a page ends at its row cap"
-    assert capped["case"]["more"] is True and capped["spacing"] == {"albums": [], "more": False}
+    assert capped["case"]["more"] is True and capped["spacing"] == {"albums": [], "more": False, "reached": True}
     single = repository.kind_pages(section="applied", kinds=["case"], after=("album 7", "scale::7"), limit=50, rows=1)
     assert [album["album_key"] for album in single["case"]["albums"]] == ["scale::8"], "the first album always fits"
     last = repository.kind_pages(section="applied", kinds=["case"], after=("album 8", "scale::8"), limit=50, rows=50)

@@ -1185,6 +1185,24 @@
       "proof": "static"
     },
     {
+      "id": "js:path-input.js#bindSuffix",
+      "action": "Typing, scrolling or a click on the suffix in one PathInput updates that field's ghost line: its typed text and offset, or adopts the suffix",
+      "entrypoints": [
+        "js:music_app/static/js/path-input.js#bindSuffix:event:click",
+        "js:music_app/static/js/path-input.js#bindSuffix:event:input",
+        "js:music_app/static/js/path-input.js#bindSuffix:event:scroll"
+      ],
+      "owners": [
+        "music_app/static/js/path-input.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:path-input.js#choose",
       "action": "click listeners installed by choose",
       "entrypoints": [
@@ -1538,6 +1556,21 @@
       "testIdentity": "bounded interaction: each progressive track-table frame appends one batch of rows at any table size",
       "performanceTargets": [],
       "rollback": "Test-only contract; each frame already appends one 48-row batch. Reverting returns this entry to static proof, which the self-rescheduling batch frame does not pass."
+    },
+    {
+      "id": "js:runtime/album-track-table.js#flashAlbumTrackTableFoundRow",
+      "action": "scheduleBrowserTimeout timers installed by flashAlbumTrackTableFoundRow",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-track-table.js#flashAlbumTrackTableFoundRow:timer:scheduleBrowserTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-track-table.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     },
     {
       "id": "js:runtime/album-track-table.js#renderAlbumTrackTableProgressively",
@@ -3118,6 +3151,21 @@
       "rollback": "Test-only registration; the sheet swipe already writes one drag offset per touchmove, so removing the contract changes no product behavior."
     },
     {
+      "id": "js:runtime/cover-lookup-modal-and-drawer.js#chooseCurrentAlbumRelease",
+      "action": "A click on a current release in the shared chooser marks it chosen and enables the submit button",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#chooseCurrentAlbumRelease:event:click"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/cover-lookup-modal-and-drawer.js#clearCompletedCoverLookupTasks",
       "action": "fetch requests installed by clearCompletedCoverLookupTasks",
       "entrypoints": [
@@ -3488,21 +3536,6 @@
       "action": "setTimeout timers installed by preloadCoverLookupAlbumImageWithTimeout",
       "entrypoints": [
         "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#preloadCoverLookupAlbumImageWithTimeout:timer:setTimeout"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
-      "id": "js:runtime/cover-lookup-modal-and-drawer.js#chooseCurrentAlbumRelease",
-      "action": "A click on a current release in the shared chooser marks it chosen and enables the submit button",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#chooseCurrentAlbumRelease:event:click"
       ],
       "owners": [
         "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
@@ -6140,21 +6173,6 @@
       "rollback": "Test-only request-capture contract; loose-track hydration is unchanged. Reverting removes the test and returns this entry to an unresolved dynamic target, which the guard rejects."
     },
     {
-      "id": "js:runtime/modal-and-overlay-helpers.js#flashLooseTracksFoundRow",
-      "action": "scheduleBrowserTimeout timers installed by flashLooseTracksFoundRow",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#flashLooseTracksFoundRow:timer:scheduleBrowserTimeout"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/modal-and-overlay-helpers.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
       "id": "js:runtime/modal-and-overlay-helpers.js#hideGalleryFocusGlow",
       "action": "scheduleBrowserTimeout timers installed by hideGalleryFocusGlow",
       "entrypoints": [
@@ -6758,8 +6776,9 @@
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#renderUtilityEditsQueue",
-      "action": "Opening or collapsing an Edits Queue kind: an opened kind not yet read reads its first page, once",
+      "action": "Opening or collapsing an Edits Queue kind: an opened kind not yet read reads its first page, once; a changed New folder saves that one row",
       "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#renderUtilityEditsQueue:event:change",
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#renderUtilityEditsQueue:event:toggle"
       ],
       "owners": [
@@ -6770,6 +6789,28 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#saveEditsQueueMoveTarget",
+      "action": "A changed New folder saves its row's folder: one keyed PUT, nothing read",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#saveEditsQueueMoveTarget:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/move-target"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#scheduleEditsQueueWritePoll",
@@ -16326,6 +16367,41 @@
       ],
       "workClass": "affected-set",
       "proof": "static"
+    },
+    {
+      "id": "py:routes/musicbrainz_corrections_asgi.py#save_move_target",
+      "action": "Save one found track's New folder: its parent checked inside a library root, one keyed upsert",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_corrections_asgi.py#save_move_target:route:PUT /move-target"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_corrections_asgi.py",
+        "music_app/services/musicbrainz_release_folders.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "filesystem_enumerations": 0,
+        "stat_calls": 1,
+        "path_resolves": 3,
+        "open_calls": 0,
+        "media_parses": 0
+      },
+      "growth": {
+        "metric": "path_resolves",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_corrections_asgi.py::test_saving_a_found_tracks_folder_resolves_only_the_named_folder_at_production_album_count",
+      "testIdentity": "test_saving_a_found_tracks_folder_resolves_only_the_named_folder_at_production_album_count",
+      "rollback": "Revert the found-track folder route with its contract."
     },
     {
       "id": "py:routes/musicbrainz_corrections_asgi.py#write_to_files",

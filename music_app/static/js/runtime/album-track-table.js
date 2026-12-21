@@ -600,6 +600,34 @@ function revealAlbumTrackTableRow(row) {
   }
 }
 
+// A found row (a cleared search's track in Loose Tracks, the Edits Queue opened at a change) comes into view and
+// blinks exactly twice, slowly, then goes plain: .album-track-table__row--found, two 1.2 s blinks
+// (LOOSE-SEARCH-CLEAR-01). Called again on each redraw while the flash lasts (until), it keeps the row in view and
+// blinking: a redrawn row continues the blinks already shown, so it blinks twice in all; a row kept through the
+// redraw is already blinking. False once the flash is over; onEnd runs as the class goes.
+const ALBUM_TRACK_TABLE_FOUND_FLASH_MS = 2400;
+const ALBUM_TRACK_TABLE_FOUND_FLASH_SETTLE_MS = 250;
+
+function flashAlbumTrackTableFoundRow(row, until, onEnd = () => {}) {
+  const left = until - Date.now();
+  if (left <= 0) return false;
+  if (!row) return true;
+  revealAlbumTrackTableRow(row);
+  if (!row.classList.contains('album-track-table__row--found')) {
+    const shown = ALBUM_TRACK_TABLE_FOUND_FLASH_MS - left;
+    if (shown > 0) row.style?.setProperty?.('animation-delay', `-${shown}ms`);
+    row.classList.add('album-track-table__row--found');
+  }
+  // The class goes a moment after the second blink ends, never cutting it short: the animation starts with the
+  // next style pass, after this timer is set.
+  scheduleBrowserTimeout(() => {
+    row.classList.remove('album-track-table__row--found');
+    row.style?.removeProperty?.('animation-delay');
+    onEnd();
+  }, left + ALBUM_TRACK_TABLE_FOUND_FLASH_SETTLE_MS);
+  return true;
+}
+
 // Brings a disc into view: when its heading or first search match is out of view, the heading moves to the
 // top of the visible track area, below anything pinned over it inside the scroller.
 function revealAlbumTrackTableDisc(disc) {

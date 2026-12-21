@@ -22,7 +22,7 @@ function correctionItem(overrides = {}) {
   };
 }
 
-function loadContext({ items = [], responses = {}, owner = true, activeTab = 'problematic-files' } = {}) {
+function loadContext({ items = [], responses = {}, owner = true, activeTab = 'problematic-files', allowed = [] } = {}) {
   const requests = [];
   const toasts = [];
   const renders = [];
@@ -57,9 +57,11 @@ function loadContext({ items = [], responses = {}, owner = true, activeTab = 'pr
       return { ok: response.status < 400, status: response.status, json: async () => response.body };
     },
   };
-  context.window = { AlbumHavenCapabilities: { allows: (action) => owner && action === 'library.metadata_matches.review' } };
+  context.window = { ButtonComponent, AlbumHavenCapabilities: {
+    allows: (action) => owner && (action === 'library.metadata_matches.review' || allowed.includes(action)) } };
   vm.createContext(context);
   vm.runInContext(read('music_app/static/js/navigation-tree.js'), context);
+  vm.runInContext(read('music_app/static/js/path-input.js'), context);
   for (const file of [
     'music_app/static/js/runtime/markup-format-helpers.js',
     'music_app/static/js/runtime/alert-components.js',
@@ -175,7 +177,7 @@ const QUEUE_URL = '/api/musicbrainz/corrections/edits?section=all';
 
 // A kind's first page given as `GET /edits/<kind>?section=…&limit=50` arrives in the section's one read; each section
 // also answers its counts-only read (every kind collapsed), as a decision rereads them.
-function queueContext(extra = {}) {
+function queueContext(extra = {}, { allowed = [] } = {}) {
   const responses = {
     'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: APPLIED },
     'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: REVIEW },
@@ -201,12 +203,12 @@ function queueContext(extra = {}) {
   const one = (body, pages = body.pages) => ({ kinds: body.kinds || [], pages });
   const all = { section: 'all', sections: { review: one(review), applied: one(applied) }, write_count: applied.write_count,
     settings: applied.settings, writes_enabled: Boolean(review.writes_enabled || applied.writes_enabled),
-    write_run: applied.write_run ?? review.write_run ?? null };
+    write_run: applied.write_run ?? review.write_run ?? null, refreshing: applied.refreshing ?? review.refreshing ?? null };
   responses[`GET ${QUEUE_URL}`] ||= failed || { status: 200, body: all };
   const kinds = [...new Set([review, applied].flatMap((body) => (body.kinds || []).map((group) => group.kind)))].sort();
   responses[`GET ${countsOnlyUrl('all', kinds)}`] ||= failed || { status: 200, body: { ...all,
     sections: { review: one(review, {}), applied: one(applied, {}) } } };
-  return loadContext({ activeTab: 'edits-queue', responses });
+  return loadContext({ activeTab: 'edits-queue', responses, allowed });
 }
 
 const shownRow = (html, words) => html.split('data-cdt-row-key=').find((part) => part.includes(words)) || '';
@@ -449,6 +451,63 @@ function withUnsavedSaves(context, saves) {
     subscribe: (listener) => { context.unsavedListeners.push(listener); return () => {}; } };
   return sent;
 }
+
+test('a broken file is listed under Broken files as "track will be deleted", waiting for approval', async () => {
+  const broken = { field: 'file', disc_number: 1, track_number: 8, current_value: 'Prelude Fragment', proposed_value: 'delete',
+    kind: 'broken_file', mode: 'review', state: 'pending', track_title: 'Prelude Fragment' };
+  const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+    ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'broken_file', albums: 1, rows: 1 }],
+    pages: { ...FIRST_PAGES.review, broken_file: { albums: [{ ...ALBUM, rows: [broken] }], next_after: null } } } } });
+  await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML;
+
+  assert.match(text(html), /Broken files 1 album, 1 change/);
+  const row = shownRow(html, 'Prelude Fragment');
+  assert.match(text(row), /8 · Prelude Fragment.*track will be deleted/);
+  assert.doesNotMatch(text(row.slice(row.indexOf('>') + 1)), /delete →|→ delete|\bfile\b/,
+    'neither the stored value nor the field name is shown');
+  assert.match(row, /data-edits-queue-row-action="approve"/);
+});
+
+test('a broken file that stayed shows why on its waiting row, as a warning', async () => {
+  const broken = { field: 'file', disc_number: 1, track_number: 8, current_value: 'Prelude Fragment', proposed_value: 'delete',
+    kind: 'broken_file', mode: 'review', state: 'pending', track_title: 'Prelude Fragment',
+    reason: '08 - Prelude Fragment.flac plays now, so it was not removed.' };
+  const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+    ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'broken_file', albums: 1, rows: 1 }],
+    pages: { ...FIRST_PAGES.review, broken_file: { albums: [{ ...ALBUM, rows: [broken] }], next_after: null } } } } });
+  await context.loadUtilityEditsQueue(true);
+  const row = shownRow(detail.innerHTML, 'Prelude Fragment');
+
+  assert.match(text(row), /track will be deleted.*08 - Prelude Fragment\.flac plays now, so it was not removed\./);
+  assert.match(row, /class="small-alert small-alert--warning[^"]*"[^>]*aria-label="08 - Prelude Fragment\.flac plays now/);
+});
+
+test('an artist rename is one Artist renamed section: each album\'s album artist and its tracks under the old name', async () => {
+  const rename = { field: 'album_artist', disc_number: 0, track_number: 0, current_value: 'LMN', proposed_value: 'Lund Moor Nash',
+    kind: 'artist_rename', mode: 'review', state: 'pending' };
+  const track = { ...rename, field: 'artist', disc_number: 1, track_number: 2, track_title: 'Glow' };
+  const albums = [{ ...ALBUM, album_key: 'ember', album_title: 'Ember', artist_name: 'LMN', rows: [rename, track] },
+    { ...ALBUM, album_key: 'tide', album_title: 'Tide', artist_name: 'LMN', rows: [rename] }];
+  const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+    ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'artist_rename', albums: 2, rows: 3 }],
+    pages: { ...FIRST_PAGES.review, artist_rename: { albums, next_after: null } } } } });
+  await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML;
+
+  assert.equal((html.match(/data-edits-queue-kind-body="artist_rename"/g) || []).length, 1, 'one section');
+  for (const album of ['Ember', 'Tide']) {
+    const row = shownRow(html, album);
+    assert.match(row, /data-cdt-column="artist"[^>]*>LMN</, `${album}: under its artist`);
+    assert.match(row, /data-cdt-column="field"[^>]*>Album artist</, `${album}: its album artist`);
+    assert.match(text(row), /LMN → Lund Moor Nash/, `${album}: the change`);
+    assert.match(row, /data-edits-queue-row-action="approve"/, `${album}: waits for approval`);
+  }
+  const glow = shownRow(html, 'Glow');
+  assert.match(glow, /data-cdt-column="field"[^>]*>Artist</, 'a track still under the old name is its Artist');
+  assert.match(text(glow), /2 · Glow.*LMN → Lund Moor Nash/, 'with its track shown');
+  assert.doesNotMatch(html, /ui-status-badge--small">Artist rename</, 'no badge: its section says it');
+});
 
 test('an Edit Tags save with no answer is listed in its fields\' kinds like any applied change, Applied with Undo, never with its file paths', async () => {
   const { context, detail } = queueContext();
@@ -1247,4 +1306,217 @@ test('Flat lists changes by album and track, so a track\'s title and credit rows
   assert.match(text(detail.innerHTML), /2 changes .*Artist Fixture Jukebox → Fixture Jukebox feat\. Aubrey Example.* Approve Undo .*Title Ice Sample \(feat\. Aubrey Example\) → Ice Sample.* Approve Undo$/);
   assert.equal((detail.innerHTML.match(/data-edits-queue-row-action="approve"/g) || []).length, 2, 'each row its own Approve');
   assert.doesNotMatch(text(detail.innerHTML), /Approve both|With the title above/);
+});
+
+// Go to Edits Queue (a Problematic Files change): the queue opens at the change's row, named as Approve names it
+// (its album and change) with its kind.
+const SAMPLE_PAGE_URL = '/api/musicbrainz/corrections/edits/case?section=applied&after=%5B%22lumor%22%2C%22lumor%22%5D&limit=50';
+
+function openedAtRowContext(extra = {}) {
+  const found = { classList: new Set(), style: { setProperty() {}, removeProperty() {} } };
+  const row = { classList: { add: (name) => found.classList.add(name), remove: (name) => found.classList.delete(name),
+    contains: (name) => found.classList.has(name) }, style: found.style, isConnected: true, parentElement: null };
+  const setup = queueContext(extra);
+  const { context, detail } = setup;
+  const timers = [];
+  Object.assign(context, {
+    setUtilityActiveTab: (tab) => { context.state.utility.activeTab = tab; },
+    openUtilityModal: () => { void context.loadUtilityEditsQueue(true); },
+    scheduleBrowserTimeout: (run, delay) => timers.push([run, delay]),
+  });
+  detail.querySelector = (selector) => {
+    const id = vm.runInContext('editsQueue.found?.id', context);
+    return id && selector === `[data-edits-queue-row="${context.cssEscape(id)}"]` ? row : null;
+  };
+  return { ...setup, found, timers };
+}
+
+const settled = async (context) => {
+  for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  await vm.runInContext('editsQueue.finding', context);
+};
+
+test('Go to Edits Queue reads the row\'s kind a page at a time only through its album, then the row blinks twice', async () => {
+  const { context, requests, found, timers } = openedAtRowContext({
+    [`GET ${SAMPLE_PAGE_URL}&through=sample`]: { status: 200, body: { albums: [{ ...ALBUM, album_key: 'sample',
+      album_title: 'The Sample', rows: [CASE_ROW] }], next_after: '["sample","sample"]', reached: true } } });
+
+  context.openEditsQueueRow({ ...picked(CASE_ROW, 'sample'), kind: 'case' });
+  await settled(context);
+
+  assert.deepEqual(requests.map(([, url]) => url).filter((url) => url.includes('/edits/')), [`${SAMPLE_PAGE_URL}&through=sample`],
+    'one page read through the album, and none past it though more follow');
+  const shown = vm.runInContext("editsQueueShownListedRows().find((row) => row.album_key === 'sample')", context);
+  assert.equal(vm.runInContext('editsQueue.found.id', context), shown.id);
+  assert.ok(found.classList.has('album-track-table__row--found'), 'the found row blinks as a found Loose Track does');
+  assert.equal(vm.runInContext('editsQueue.target', context), null);
+  const [end, delay] = timers[timers.length - 1];
+  assert.ok(delay >= 2400, 'two 1.2 s blinks, never cut short');
+  end();
+  assert.equal(found.classList.has('album-track-table__row--found'), false, 'then the row goes plain');
+});
+
+test('Go to Edits Queue at a row already shown reads no page; a collapsed kind opens for it', async () => {
+  const { context, requests, found } = openedAtRowContext();
+  context.toggleEditsQueueKind('case', false);
+
+  context.openEditsQueueRow({ ...picked(CASE_ROW), kind: 'case' });
+  await settled(context);
+
+  assert.deepEqual(requests.map(([, url]) => url).sort(), [QUEUE_URL, '/api/musicbrainz/lookups']);
+  assert.ok(found.classList.has('album-track-table__row--found'));
+});
+
+test('Go to Edits Queue at a row no longer queued stops at the page its album would be on, and nothing blinks', async () => {
+  const { context, requests, found } = openedAtRowContext({
+    [`GET ${SAMPLE_PAGE_URL}&through=gone`]: { status: 200, body: { albums: [{ ...ALBUM, album_key: 'sample',
+      album_title: 'The Sample', rows: [CASE_ROW] }], next_after: '["sample","sample"]', reached: true } } });
+
+  context.openEditsQueueRow({ ...picked(CASE_ROW, 'gone'), kind: 'case' });
+  await settled(context);
+
+  assert.equal(requests.filter(([, url]) => url.includes('/edits/')).length, 1, 'no read past where the album would be');
+  assert.equal(vm.runInContext('editsQueue.found', context), null);
+  assert.equal(found.classList.size, 0);
+  assert.equal(vm.runInContext('editsQueue.target', context), null);
+});
+
+const FOLDER_ROW = { field: 'folder', disc_number: 1, track_number: 7, current_value: 'shared', proposed_value: '1:7',
+  kind: 'release_folder', mode: 'review', state: 'pending', track_title: 'Lantern Song', local_track_id: 41,
+  move_parent: null, move_folder: null, move_folder_custom: null };
+const FOUND_ALBUM = { ...ALBUM, album_key: 'northern', album_title: 'Northern Tales', artist_name: 'Various Artists',
+  folder_name: '2019 - Various Artists - Northern Tales' };
+const MOVE_ACTION = 'library.files.move';
+
+function foundTrackQueue(row = FOLDER_ROW, allowed = [MOVE_ACTION]) {
+  return queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+    ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'release_folder', albums: 1, rows: 1 }],
+    pages: { ...FIRST_PAGES.review, release_folder: { albums: [{ ...FOUND_ALBUM, rows: [row] }], next_after: null } } } } },
+  { allowed });
+}
+
+test('a track in another album\'s folder is listed under its kind as moving to its release\'s own folder', async () => {
+  const { context, detail } = foundTrackQueue();
+  await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML;
+
+  assert.match(text(html), /Track from a release you don(&#39;|')t have 1 album, 1 change/);
+  const row = shownRow(html, 'Lantern Song');
+  assert.match(row, /data-cdt-column="field"[^>]*>Folder</);
+  assert.match(text(row), /7 · Lantern Song.*In a shared folder → New folder/);
+  assert.match(row, /data-edits-queue-row-action="approve"/);
+});
+
+test('its "Move to" line sits under its row: the folder to hold the album folder, the app\'s name dim after it', async () => {
+  const { context, detail } = foundTrackQueue();
+  await context.loadUtilityEditsQueue(true);
+  const line = shownRow(detail.innerHTML, 'Move to');
+
+  assert.match(line, /^"[^"]*:move"/, 'keyed to its row');
+  assert.match(detail.innerHTML, /class="[^"]*compact-data-table-row--attached[^"]*" data-cdt-row-key="[^"]*:move"/,
+    'attached to its row');
+  assert.match(line, /<span class="edits-queue-move__label">Move to<\/span>/);
+  assert.match(line, /<input[^>]*value=""[^>]*placeholder="Folder to hold the album folder"/);
+  assert.match(line, /data-path-input-suffix data-path-input-suffix-editable>\/2019 - Various Artists - Northern Tales</);
+  assert.ok(detail.innerHTML.indexOf('Lantern Song') < detail.innerHTML.indexOf('Move to'), 'right under its row');
+});
+
+test('a saved folder shows as typed, with the user\'s own album folder name', async () => {
+  const { context, detail } = foundTrackQueue({ ...FOLDER_ROW, move_parent: 'X:/Library/Soundtracks',
+    move_folder: 'Northern Tales (Score)', move_folder_custom: true });
+  await context.loadUtilityEditsQueue(true);
+  const line = shownRow(detail.innerHTML, 'Move to');
+
+  assert.match(line, /value="X:\/Library\/Soundtracks"/);
+  assert.match(line, /data-path-input-suffix data-path-input-suffix-editable>\/Northern Tales \(Score\)</);
+});
+
+test('without the right to move files the row shows, but no "Move to" line', async () => {
+  const { context, detail } = foundTrackQueue(FOLDER_ROW, []);
+  await context.loadUtilityEditsQueue(true);
+
+  assert.match(text(detail.innerHTML), /In a shared folder → New folder/);
+  assert.doesNotMatch(detail.innerHTML, /Move to|compact-data-table-row--attached/);
+});
+
+test('a named folder is saved by its track; a refusal says why and the box keeps the text', async () => {
+  const url = 'PUT /api/musicbrainz/corrections/move-target';
+  const { context, requests, toasts } = loadContext({ activeTab: 'edits-queue', allowed: [MOVE_ACTION], responses: {
+    [url]: { status: 200, body: { saved: true, folder_name: '2019 - Various Artists - Northern Tales' } } } });
+
+  assert.equal(await context.saveEditsQueueMoveTarget({ albumKey: 'northern', trackId: 41, parentPath: ' X:/Library/Scores ',
+    folderName: '2019 - Various Artists - Northern Tales', custom: false }), true);
+  assert.deepEqual(requests.at(-1), ['PUT', '/api/musicbrainz/corrections/move-target', { album_key: 'northern',
+    local_track_id: 41, parent_path: 'X:/Library/Scores', folder_name: '2019 - Various Artists - Northern Tales',
+    folder_name_custom: false }]);
+
+  const refused = loadContext({ activeTab: 'edits-queue', allowed: [MOVE_ACTION], responses: {
+    [url]: { status: 400, body: { detail: "That folder doesn't exist" } } } });
+  assert.equal(await refused.context.saveEditsQueueMoveTarget({ albumKey: 'northern', trackId: 41, parentPath: 'X:/Nope',
+    folderName: 'Name', custom: true }), false);
+  assert.deepEqual(refused.toasts, [['error', "That folder doesn't exist"]]);
+});
+
+function moveLineEvent(rowId, value, { adopted = false } = {}) {
+  const line = { getAttribute: (name) => (name === 'data-edits-queue-move' ? rowId
+    : name === 'data-edits-queue-move-adopted' ? (adopted ? '1' : null) : null) };
+  return { target: { value, closest: (selector) => (selector === '[data-edits-queue-move]' ? line : null) } };
+}
+
+test('a "Move to" box is saved when it changes: the album folder\'s name follows the app until the user takes it', async () => {
+  const url = 'PUT /api/musicbrainz/corrections/move-target';
+  const { context, requests } = foundTrackQueue();
+  await context.loadUtilityEditsQueue(true);
+  const rowId = context.editsQueueShownListedRows().find((row) => row.field === 'folder').id;
+  const sent = () => requests.filter(([method, path]) => `${method} ${path}` === url).map(([, , body]) => body);
+
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, 'X:/Library/Scores'));
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, 'X:/Library/Scores/Northern Tales (Score)', { adopted: true }));
+  await context.handleEditsQueueMoveChange(moveLineEvent(rowId, '  '));
+
+  assert.deepEqual(sent(), [
+    { album_key: 'northern', local_track_id: 41, parent_path: 'X:/Library/Scores',
+      folder_name: '2019 - Various Artists - Northern Tales', folder_name_custom: false },
+    { album_key: 'northern', local_track_id: 41, parent_path: 'X:/Library/Scores', folder_name: 'Northern Tales (Score)',
+      folder_name_custom: true },
+    { album_key: 'northern', local_track_id: 41, parent_path: '', folder_name: 'Northern Tales (Score)',
+      folder_name_custom: true }]);
+  const row = context.editsQueueShownListedRows().find((entry) => entry.id === rowId);
+  assert.deepEqual([row.move_parent, row.move_folder, row.move_folder_custom], ['', 'Northern Tales (Score)', true],
+    'a later render keeps what was saved');
+});
+
+test('an album\'s files outside its folder are listed as moving from that folder into the album folder', async () => {
+  const row = { field: 'folder', disc_number: 0, track_number: 0, current_value: 'Ember extra', proposed_value: 'Ember',
+    kind: 'album_folder', mode: 'review', state: 'pending', local_track_id: 44 };
+  const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+    ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'album_folder', albums: 1, rows: 1 }],
+    pages: { ...FIRST_PAGES.review, album_folder: { albums: [{ ...ALBUM, album_title: 'Ember', rows: [row] }],
+      next_after: null } } } } });
+  await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML;
+
+  assert.match(text(html), /Album in multiple folders 1 album, 1 change/);
+  const shown = shownRow(html, 'Ember extra');
+  assert.match(shown, /data-cdt-column="field"[^>]*>Folder</);
+  assert.match(text(shown), /Ember extra → Ember/);
+});
+
+test('while suggestions are being updated the queue says how many albums of how many are done, under its controls', async () => {
+  const queue = (refreshing) => queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200,
+    body: { ...REVIEW, refreshing, pages: FIRST_PAGES.review } } });
+  const { context, detail } = queue({ checked: 1240, total: 14000 });
+  await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML;
+
+  const alert = html.match(/<div data-edits-queue-refreshing><section class="on-page-alert on-page-alert--info[^"]*" role="status"[\s\S]*?<\/section><\/div>/);
+  assert.ok(alert, 'one info status alert');
+  assert.equal(text(alert[0]), 'Updating suggestions 1,240 of 14,000 albums');
+  assert.match(alert[0], /<strong class="on-page-alert__title">Updating suggestions<\/strong><label class="on-page-alert__progress">/);
+  assert.match(alert[0], /<progress max="100" value="9" aria-label="1,240 of 14,000 albums">/);
+  assert.ok(html.indexOf('edits-queue-controls') < html.indexOf('data-edits-queue-refreshing'), 'under the controls');
+
+  const done = queue(null);
+  await done.context.loadUtilityEditsQueue(true);
+  assert.doesNotMatch(done.detail.innerHTML, /data-edits-queue-refreshing|Updating suggestions/);
 });

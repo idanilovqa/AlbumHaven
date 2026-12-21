@@ -29,6 +29,8 @@ from music_app.services.musicbrainz_corrections import (
     SECTIONS,
     build_musicbrainz_correction_service,
 )
+from music_app.services.musicbrainz_release_folders import FolderRefused, resolve_parent_folder
+from music_app.services.move_planner import safe_path_name
 from music_app.services.policy_asgi import allowed_actions_for_request
 
 router = APIRouter(prefix="/api/musicbrainz/corrections")
@@ -37,8 +39,8 @@ _UNAVAILABLE = "MusicBrainz corrections are unavailable."
 _PAGE_LIMIT = 200
 _ROW_FIELDS = ("field", "label", "disc_number", "track_number", "current_value", "proposed_value", "kind", "mode",
                "state", "source")
-# An Edits Queue row also names its track.
-_QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "track_title")
+# An Edits Queue row also names its track; a found track's folder row, its track and the folder the user named.
+_QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "track_title", "local_track_id", "move_parent", "move_folder", "move_folder_custom")
 # A picked row is named by its change; a decision names at most a page of them.
 _PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
 _PICKED_NUMBERS = ("disc_number", "track_number")
@@ -93,7 +95,15 @@ async def get_edits_queue(request: Request, section: str = "applied", collapsed:
             "write_count": int(result.get("write_count") or 0),
             "settings": {"auto_submit_bulks": settings.get("auto_submit_bulks") is True,
                          "next_run_at": settings.get("next_run_at")},
+            "refreshing": _queue_progress(result.get("refreshing")),
             **_write_state(request)}
+
+
+def _queue_progress(value: object) -> dict[str, int] | None:
+    """How far a refresh of every compared album is: its checked and total albums only."""
+    if not isinstance(value, Mapping) or not value.get("total"):
+        return None
+    return {"checked": int(value.get("checked") or 0), "total": int(value["total"])}
 
 
 def _queue_section(result: Mapping[str, object]) -> dict[str, object]:
@@ -170,14 +180,18 @@ async def matcher_notice(request: Request) -> dict[str, object] | None:
 
 @router.get("/edits/{kind}")
 async def get_edits_queue_page(kind: str, request: Request, section: str = "applied", after: str = "",
-                               limit: int = 50):
+                               limit: int = 50, through: str = ""):
     """A page of albums of one kind (at most ``limit``, ending at about 50 rows), each with its rows; ``after`` is
-    the previous page's ``next_after``."""
+    the previous page's ``next_after``. Read through an album (``through``, its key: the queue opened at its row),
+    the page says whether it ``reached`` it, so no read goes past it."""
     await _require_current_library_owner(request)
     cursor = _page_cursor(after) if after else None
-    if section not in SECTIONS or not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None):
+    if section not in SECTIONS or not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None) \
+            or (through and not (through.strip() and len(through) <= 1024 and "\x00" not in through)):
         raise HTTPException(400, "Invalid page.")
-    return _queue_page(await _call(request, "edits_queue_page", section=section, kind=kind, after=cursor, limit=limit))
+    page = await _call(request, "edits_queue_page", section=section, kind=kind, after=cursor, limit=limit,
+                       **({"through": through} if through else {}))
+    return {**_queue_page(page), **({"reached": page["reached"] is True} if through else {})}
 
 
 def _queue_page(page: Mapping[str, object]) -> dict[str, object]:
@@ -185,7 +199,8 @@ def _queue_page(page: Mapping[str, object]) -> dict[str, object]:
     albums = list(page.get("albums") or ())
     return {"albums": [{**{field: album.get(field) for field in ("album_key", "album_title", "artist_name", "year",
                                                                   "cover_path", "source", "release_mbid",
-                                                                  "discogs_release_id", "track_count")},
+                                                                  "discogs_release_id", "track_count",
+                                                                  "folder_name")},
                         "rows": _rows(album.get("rows"), _QUEUE_ROW_FIELDS)} for album in albums],
             "next_after": json.dumps([albums[-1]["sort_title"], albums[-1]["album_key"]], ensure_ascii=False)
             if page.get("more") and albums else None}
@@ -229,6 +244,47 @@ def _picked_rows(value: object) -> list[dict[str, object]] | None:
             return None
         picked.append(dict(row))
     return picked
+
+
+@router.put("/move-target")
+async def save_move_target(request: Request):
+    """The folder a user named to hold a found track's own album folder ({album_key, local_track_id, parent_path,
+    folder_name, folder_name_custom}); an empty parent clears it. The parent must be a folder inside a library
+    root; a refusal says why. The album folder's name is made safe for the file system."""
+    actor = await _require_current_library_owner(request)
+    body = await _request_object(request)
+    if not isinstance(body, Mapping) or set(body) != _MOVE_TARGET_FIELDS \
+            or not all(isinstance(body[name], str) and len(body[name]) <= 4096 and "\x00" not in body[name]
+                       for name in ("album_key", "parent_path", "folder_name")) \
+            or not body["album_key"].strip() or type(body["local_track_id"]) is not int \
+            or body["local_track_id"] <= 0 or not isinstance(body["folder_name_custom"], bool):
+        raise HTTPException(400, "Invalid data correction request.")
+    parent, name = body["parent_path"].strip(), ""
+    if parent:
+        if not body["folder_name"].strip():
+            raise HTTPException(400, "Invalid data correction request.")
+        name = safe_path_name(body["folder_name"])
+        try:
+            await run_in_threadpool(_check_parent_folder, request.app.state.config, parent)
+        except FolderRefused as refused:
+            raise HTTPException(400, str(refused)) from None
+    saved = await _call(request, "save_move_target", album_key=body["album_key"],
+                        local_track_id=body["local_track_id"], parent_path=parent, folder_name=name,
+                        folder_name_custom=body["folder_name_custom"] if parent else False,
+                        actor_account_id=actor.account_id)
+    if not saved:
+        raise HTTPException(404, "Invalid data correction request.")
+    return {"saved": True, "folder_name": name}
+
+
+_MOVE_TARGET_FIELDS = {"album_key", "local_track_id", "parent_path", "folder_name", "folder_name_custom"}
+
+
+def _check_parent_folder(config: Mapping[str, object], parent: str) -> None:
+    """``parent`` resolved inside a configured library root, or ``FolderRefused`` says why."""
+    from music_app.services.library_roots import get_library_roots
+
+    resolve_parent_folder(parent, get_library_roots(dict(config)))
 
 
 @router.put("/settings")

@@ -1432,8 +1432,13 @@ def track(request: Request, path: str = "") -> FileResponse:
     # is not a track (design: opaque track references).
     store = getattr(request.app.state, "track_reference_store", None)
     library_id = cover_library_id(getattr(request.state, "current_actor", None))
-    if not path or store is None or library_id is None or not store.is_track_file(library_id, path):
+    if not path or store is None or library_id is None:
         return _not_found()
+    if not store.is_track_file(library_id, path):
+        # A page loaded before its track's file moved plays the file the track has now.
+        path = store.moved_path(library_id, path)
+        if path is None:
+            return _not_found()
     resolved = resolve_configured_media_path(_app_config(request), path)
     if resolved is None:
         return _not_found()

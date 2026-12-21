@@ -106,3 +106,30 @@ def test_musicbrainz_lacks_the_edition_discogs_or_the_files_hold():
     # A release MusicBrainz has whole, cross-checked on Discogs, or an album MusicBrainz knows nothing of.
     assert musicbrainz_lacks_edition(_album(mb_state="release", reason="credit_disagrees"), found) is None
     assert musicbrainz_lacks_edition(_album(mb_state="unresolved"), None) is None
+
+
+# An artist neither MusicBrainz nor Discogs found (405674, 2641): the album alone is searched, strictly.
+UNFOUND = {"reason": "no_artist_found", "mb_state": "unresolved", "local_name": "Anders Vale & Skog"}
+
+
+def test_405674_an_unfound_artists_album_is_searched_by_its_title_then_title_and_local_name_only():
+    discogs = _discogs({711: ("Hedgehog", LOCAL)}, by_title=[], by_artist=[], credit="Anders Wale")
+    assert lookup_album(_album(**UNFOUND), discogs=discogs)["classification"] == "not_found"
+    searches = [(params.get("release_title"), params.get("artist"), params.get("q"))
+                for path, params in discogs.calls if path == "/database/search"]
+    assert searches == [("Hedgehog", None, None), ("Hedgehog", "Anders Vale & Skog", None)]
+
+
+def test_an_unfound_artists_album_takes_a_release_its_titles_count_and_lengths_agree_with_under_any_credit():
+    # Discogs spells the artist otherwise: the tracks alone decide.
+    discogs = _discogs({712: ("Hedgehog", LOCAL)}, by_artist=[], credit="Anders Wale")
+    found = lookup_album(_album(**UNFOUND), discogs=discogs)
+    assert found["classification"] == "found" and found["album"]["discogs_release_id"] == 712
+    assert {"track_list", "track_count", "durations"} <= set(found["album"]["signals"])
+
+
+def test_an_unfound_artists_album_never_takes_a_release_by_lengths_or_titles_alone():
+    shifted = [(title, seconds + 40) for title, seconds in LOCAL]
+    for tracks in (REMOTE, shifted):
+        discogs = _discogs({713: ("Hedgehog", tracks)}, credit="Anders Wale")
+        assert lookup_album(_album(**UNFOUND), discogs=discogs)["classification"] == "not_found"

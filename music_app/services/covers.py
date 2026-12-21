@@ -192,9 +192,10 @@ def measure_image_sharpness(image) -> float:
         return 0.0
 
 
-_EMBEDDED_ART_AUDIO_EXTENSIONS = frozenset({".mp3", ".flac", ".m4a", ".mp4", ".aac", ".ogg", ".opus", ".wv", ".tta"})
-# WavPack and TTA keep embedded art in an APEv2 "Cover Art (Front)" item.
-_APEV2_ART_AUDIO_EXTENSIONS = frozenset({".wv", ".tta"})
+_EMBEDDED_ART_AUDIO_EXTENSIONS = frozenset(
+    {".mp3", ".flac", ".m4a", ".mp4", ".aac", ".ogg", ".opus", ".wv", ".tta", ".ape"})
+# WavPack, TTA and Monkey's Audio keep embedded art in an APEv2 "Cover Art (Front)" item.
+_APEV2_ART_AUDIO_EXTENSIONS = frozenset({".wv", ".tta", ".ape"})
 _EMBEDDED_ART_PROBE_LIMIT = 3
 
 

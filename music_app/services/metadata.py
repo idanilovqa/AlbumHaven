@@ -343,9 +343,10 @@ def read_tags(path: Path) -> dict[str, object]:
                 "audio/flac": "FLAC",
                 "audio/x-wavpack": "WavPack",
                 "audio/x-tta": "TTA",
+                "audio/ape": "APE",
             }.get(mime, path.suffix.lstrip(".").upper() or None)
             data["bitrate"] = getattr(info, "bitrate", None)
-            if mime in ("audio/x-wavpack", "audio/x-tta") and info.length:
+            if mime in ("audio/x-wavpack", "audio/x-tta", "audio/ape") and info.length:
                 # Mutagen reads no bitrate for these; theirs is the file's average.
                 data["bitrate"] = round(path.stat().st_size * 8 / info.length)
             data["sample_rate"] = getattr(info, "sample_rate", None)

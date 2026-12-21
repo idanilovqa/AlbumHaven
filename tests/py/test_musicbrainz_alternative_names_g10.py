@@ -70,10 +70,11 @@ def test_the_same_name_an_unrelated_name_or_a_part_word_is_no_other_name():
         ("album_artist", "Mara Dune"), ("artist", "Mara Dune")]
 
 
-def _details(credit, state="release", mbid=OWN):
+def _details(credit, state="release", mbid=OWN, signals=(), local_artist="Rhys Calloway"):
     detail = {"artist": {"mbid": mbid}, "release": {
         "state": state, "release_group_mbid": "00000000-0000-4000-8000-000000000007", "artist_credit": credit,
-        "local_artist": "Rhys Calloway", "local_title": "Window", "release_title": "Window"}}
+        "local_artist": local_artist, "local_title": "Window", "release_title": "Window",
+        "signals": list(signals)}}
     return _album_musicbrainz_release(None, 1515, [], detail=detail)
 
 
@@ -82,3 +83,16 @@ def test_album_details_list_the_artists_alternative_names_from_its_release_credi
     assert _details([_part("Mara Dune")])["artist_alternative_names"] == []
     # Only a release decision credits the album; a release group alone names no credit.
     assert _details([_part("Calloway")], state="release_group")["artist_alternative_names"] == []
+
+
+def test_1054_a_band_credit_by_membership_shows_the_local_name_as_its_aka_and_is_still_proposed():
+    # The release credits the band the local artist plays in ("member of band", the decision's related_artist):
+    # the tags take the band, and Album Details shows "Hedgehog Choir [a.k.a. Rhys Calloway]", display only.
+    band = [_part("Hedgehog Choir")]
+    assert _details(band, signals=("related_artist", "track_list"))["artist_alternative_names"] == ["Rhys Calloway"]
+    assert _artist_rows(_album("Rhys Calloway", band)) == [("album_artist", "Hedgehog Choir"),
+                                                           ("artist", "Hedgehog Choir")]
+    # Without that relationship the local name is no a.k.a. of an unrelated credit.
+    assert _details(band)["artist_alternative_names"] == []
+    # Once the tags name the band, the credit is the artist's own name: nothing more to show.
+    assert _details(band, signals=("related_artist",), local_artist="Hedgehog Choir")["artist_alternative_names"] == []

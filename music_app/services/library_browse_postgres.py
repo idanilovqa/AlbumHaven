@@ -11829,6 +11829,7 @@ _ALBUM_RELEASE_COLUMN = """(
                'primary_type', release_group.primary_type, 'secondary_types', release_group.secondary_types,
                'artist_credit', release.artist_credit, 'local_title', album.title, 'release_title', release.title,
                'local_artist', (select owner.name from library.local_artists owner where owner.id = album.artist_id),
+               'signals', decision.signals,
                'album_key', album.album_key,
                'group_title', release_group.title, 'media', release.media, 'track_pairing', decision.track_pairing,
                'match_quality', decision.match_quality, 'track_order_differs', decision.track_order_differs,
@@ -11970,13 +11971,27 @@ def _album_musicbrainz_artist(connection: Any, album_id: object, *,
     return projection
 
 
+def _artist_alternative_names(row: Mapping[str, object], local_mbid: object) -> list[str]:
+    """``artist_alternative_names`` of a release decision: where the matcher accepted the credit as the band the
+    local artist plays in, or its member (``related_artist``), the local name the tags still hold; else the
+    release credit's other names of the local artist (``alternative_names``)."""
+    from music_app.services.artist_credits import alternative_names
+    from music_app.services.musicbrainz_evidence import name_keys
+    from music_app.services.musicbrainz_release_identity import credit_text
+
+    local = str(row.get("local_artist") or "").strip()
+    if "related_artist" in (row.get("signals") or ()):
+        return [local] if local and not name_keys(local) & name_keys(credit_text(row.get("artist_credit") or [])) \
+            else []
+    return alternative_names(local, row.get("artist_credit") or [], local_mbid=local_mbid)
+
+
 def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[object], *,
                                detail: Mapping[str, object] | None = None) -> dict[str, object] | None:
     """The album's MusicBrainz release decision for album details: where the main album
     ends (as the last main disc number), the release type and the track artists shown for
     tags that lost them; for an album MusicBrainz has no release for, its Discogs release's type
     (``discogs_album_details``). Display only; tags never change here."""
-    from music_app.services.artist_credits import alternative_names
     from music_app.services.discogs_album_details import discogs_album_details
     from music_app.services.musicbrainz_correction_display import credit_links, credited_artist_name
     from music_app.services.musicbrainz_release_identity import release_type_label
@@ -12009,10 +12024,10 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
         "credit_links": credit_links(row.get("artist_credit"), row.get("credit_artists")) if row["state"] == "release" else None,
         "alternative_titles": _alternative_album_titles(
             row.get("local_title"), (row.get("release_title"), row.get("group_title"))),
-        # The release credit's other names of the album's artist ("Calloway" for "Rhys Calloway"), for the header.
-        "artist_alternative_names": alternative_names(
-            row.get("local_artist"), row.get("artist_credit") or [],
-            local_mbid=(detail.get("artist") or {}).get("mbid")) if row["state"] == "release" else [],
+        # The release credit's other names of the album's artist ("Calloway" for "Rhys Calloway"), or the local name
+        # beside the band a membership credits ("Hedgehog Choir [a.k.a. Rhys Calloway]"), for the header. Display only.
+        "artist_alternative_names": _artist_alternative_names(row, (detail.get("artist") or {}).get("mbid"))
+        if row["state"] == "release" else [],
         # A remaster or remix year, shown beside the original year (musicbrainz_correction_display).
         "original_year": row.get("original_year"), "edition_year": row.get("edition_year"),
         # What Edit Tags warns against as you type (Delivery 2 tag warnings).

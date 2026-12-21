@@ -102,15 +102,16 @@ def test_the_musicbrainz_name_is_tried_before_saying_not_found():
 def test_one_name_is_never_searched_twice():
     discogs = _discogs(hits=0)
     _run(_Repository([_album(local_name="Vela", canonical_name="vela")]), discogs)
-    # One artist search, then the title alone.
-    assert [params.get("artist") for _path, params in discogs.calls] == ["Vela", None]
+    # One artist search, then the title alone, then one free-text search.
+    assert [(params.get("artist"), params.get("q")) for _path, params in discogs.calls] == [
+        ("Vela", None), (None, None), (None, "Vela Kingdom")]
 
 
-def test_one_album_costs_at_most_nine_requests():
-    # Two names and the title alone: a search and two releases each.
+def test_one_album_costs_at_most_thirteen_requests():
+    # Two names and the title alone: a search and two releases each; then one free-text search and three releases.
     discogs = _discogs(hits=5, tracks=[("Alpha", 91)])
     _run(_Repository([_album()]), discogs)
-    assert len(discogs.calls) == 9
+    assert len(discogs.calls) == 13
 
 
 @pytest.mark.parametrize("fail_after", [0, 1])
@@ -142,7 +143,7 @@ def test_a_job_asks_about_a_bounded_number_of_albums(waiting):
     asked = min(waiting, MAX_ALBUMS_PER_JOB)
     assert repository.limit == MAX_ALBUMS_PER_JOB
     assert len(repository.recorded) == asked
-    assert len(discogs.calls) == 3 * asked
+    assert len(discogs.calls) == 4 * asked  # three fielded searches and one free-text search each
     # A full job queues its artist again; a short one is done.
     assert len(repository.enqueued) == (1 if waiting >= MAX_ALBUMS_PER_JOB else 0)
 
@@ -282,7 +283,7 @@ def test_a_release_found_by_its_title_alone_never_counts_for_an_unrelated_credit
 
 
 
-def test_an_artist_the_discogs_fallback_identified_has_its_albums_asked_and_one_it_did_not_none():
+def test_an_artist_the_discogs_fallback_answered_has_its_albums_asked_and_an_outage_none():
     from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
 
     queued = []
@@ -290,6 +291,9 @@ def test_an_artist_the_discogs_fallback_identified_has_its_albums_asked_and_one_
     class Idle:
         def process_next(self, **_options):
             return {"processed": False}
+
+        def queue_discogs_found(self, local_artist_id):
+            pass
 
     class Fallback:
         def __init__(self, classification):
@@ -303,7 +307,8 @@ def test_an_artist_the_discogs_fallback_identified_has_its_albums_asked_and_one_
         def queue_artist(self, local_artist_id):
             queued.append(local_artist_id)
 
-    for classification in ("found", "not_found"):
+    # Found or not (G8: an album Discogs has is the album's source, whoever Discogs credits); a retry, none.
+    for classification in ("found", "not_found", "retry_wait"):
         MusicBrainzEnrichmentChain(Idle(), Idle(), Fallback(classification),
                                    album_discogs_processor=Lookups()).process_next(worker_id="w")
-    assert queued == [12]
+    assert queued == [12, 12]

@@ -28,7 +28,7 @@ from music_app.routes.api_rules_helpers import (
     text_problem_reason,
     year_problem_reason,
 )
-from music_app.services.album_local_extras import LOCAL_EXTRAS_SECTION
+from music_app.services.album_local_extras import BONUS_FROM_ANOTHER_EDITION_SECTION, LOCAL_EXTRAS_SECTION
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService, valid_tag_rating_sql
 from music_app.services.artist_family_links import (
     AlbumArtistFamily, family_related_albums_sql, load_album_artist_family,
@@ -54,6 +54,7 @@ from music_app.services.gallery_scope import (
 )
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members
 from music_app.services.artist_credit_parts import credit_artists_sql
+from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services.library_inventory_postgres import (
     MAX_NON_ALBUM_CANDIDATE_LIMIT,
     PostgresLibraryInventoryRepository,
@@ -11827,6 +11828,8 @@ _ALBUM_RELEASE_COLUMN = """(
                'original_year', decision.original_year, 'edition_year', decision.edition_year,
                'primary_type', release_group.primary_type, 'secondary_types', release_group.secondary_types,
                'artist_credit', release.artist_credit, 'local_title', album.title, 'release_title', release.title,
+               'local_artist', (select owner.name from library.local_artists owner where owner.id = album.artist_id),
+               'signals', decision.signals,
                'album_key', album.album_key,
                'group_title', release_group.title, 'media', release.media, 'track_pairing', decision.track_pairing,
                'match_quality', decision.match_quality, 'track_order_differs', decision.track_order_differs,
@@ -11837,7 +11840,7 @@ _ALBUM_RELEASE_COLUMN = """(
         on release_group.mbid = decision.release_group_mbid
       left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
       where decision.library_id = album.library_id and decision.album_key = album.album_key
-        and decision.state <> 'unresolved')"""
+        and decision.state <> 'unresolved' and not """ + out_of_scope_decision_sql("decision", "album") + """)"""
 # The library artists with a gallery that the album's track credits name: the names the tags credit, by key, and
 # the matched release's one-artist track credits, keyed as local_inventory_identity_key keys them.
 _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
@@ -11871,6 +11874,7 @@ _ALBUM_PAGES_COLUMN = f"""(
       from (select) as one
       left join library.local_album_musicbrainz_releases decision
         on decision.library_id = album.library_id and decision.album_key = album.album_key
+       and not {out_of_scope_decision_sql("decision", "album")}
       -- The artist fallback's release (with its sub-sections), else the one a per-album lookup found: the one
       -- order of discogs_release_id_sql, so Album Details shows the release the Edits Queue compares.
       cross join lateral (select {discogs_release_id_sql("album")} as discogs_release_id) discogs
@@ -11880,6 +11884,7 @@ _ALBUM_PAGES_COLUMN = f"""(
       cross join lateral (
         select coalesce(jsonb_agg(jsonb_build_object(
                  'path', files.private_path, 'outcome', leftovers.outcome,
+                 'release_mbid', leftovers.release_mbid::text,
                  'disc_position', leftovers.disc_position, 'disc_title', medium.title,
                  'release_title', edition.title, 'release_type', release_group.primary_type)
                  order by files.private_path), '[]'::jsonb) as rows
@@ -11896,7 +11901,7 @@ _ALBUM_PAGES_COLUMN = f"""(
           where leftovers.outcome = 'edition_disc' and item ->> 'position' = leftovers.disc_position::text
           limit 1) medium on true
         where leftovers.library_id = album.library_id and leftovers.album_key = album.album_key
-          and leftovers.outcome in ('none', 'edition_disc', 'own_release')) leftovers)"""
+          and leftovers.outcome in ('none', 'edition_disc', 'own_release', 'other_edition')) leftovers)"""
 _ALBUM_DISCOGS_COLUMN = f"""(
       select jsonb_build_object('formats', discogs_release.formats, 'album_key', album.album_key)
       from integration.discogs_releases discogs_release
@@ -11966,6 +11971,21 @@ def _album_musicbrainz_artist(connection: Any, album_id: object, *,
     return projection
 
 
+def _artist_alternative_names(row: Mapping[str, object], local_mbid: object) -> list[str]:
+    """``artist_alternative_names`` of a release decision: where the matcher accepted the credit as the band the
+    local artist plays in, or its member (``related_artist``), the local name the tags still hold; else the
+    release credit's other names of the local artist (``alternative_names``)."""
+    from music_app.services.artist_credits import alternative_names
+    from music_app.services.musicbrainz_evidence import name_keys
+    from music_app.services.musicbrainz_release_identity import credit_text
+
+    local = str(row.get("local_artist") or "").strip()
+    if "related_artist" in (row.get("signals") or ()):
+        return [local] if local and not name_keys(local) & name_keys(credit_text(row.get("artist_credit") or [])) \
+            else []
+    return alternative_names(local, row.get("artist_credit") or [], local_mbid=local_mbid)
+
+
 def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[object], *,
                                detail: Mapping[str, object] | None = None) -> dict[str, object] | None:
     """The album's MusicBrainz release decision for album details: where the main album
@@ -12004,6 +12024,10 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
         "credit_links": credit_links(row.get("artist_credit"), row.get("credit_artists")) if row["state"] == "release" else None,
         "alternative_titles": _alternative_album_titles(
             row.get("local_title"), (row.get("release_title"), row.get("group_title"))),
+        # The release credit's other names of the album's artist ("Calloway" for "Rhys Calloway"), or the local name
+        # beside the band a membership credits ("Hedgehog Choir [a.k.a. Rhys Calloway]"), for the header. Display only.
+        "artist_alternative_names": _artist_alternative_names(row, (detail.get("artist") or {}).get("mbid"))
+        if row["state"] == "release" else [],
         # A remaster or remix year, shown beside the original year (musicbrainz_correction_display).
         "original_year": row.get("original_year"), "edition_year": row.get("edition_year"),
         # What Edit Tags warns against as you type (Delivery 2 tag warnings).
@@ -12299,6 +12323,10 @@ def _leftover_placement(item: Mapping[str, object]) -> dict[str, object]:
         return {"path": item["path"], "section": LOCAL_EXTRAS_SECTION, "local_extra": True}
     if item["outcome"] == "edition_disc":
         return {"path": item["path"], "edition_disc": {"number": item["disc_position"], "title": item["disc_title"] or ""}}
+    if item["outcome"] == "other_edition":
+        # Placed like another release's songs, under one heading, each row linking the edition.
+        return {"path": item["path"], "section": BONUS_FROM_ANOTHER_EDITION_SECTION, "release_set": True,
+                "edition_release_mbid": item["release_mbid"]}
     heading = " • ".join(str(part).strip() for part in (item.get("release_title"), item.get("release_type"))
                          if str(part or "").strip())
     return {"path": item["path"], "section": heading or "Another release", "release_set": True}
@@ -12329,6 +12357,8 @@ def _apply_track_sections(album: dict[str, object] | None,
             if leftover.get("local_extra") or leftover.get("release_set"):
                 row["section"] = str(leftover["section"])
                 row["local_extra" if leftover.get("local_extra") else "release_set"] = True
+                if leftover.get("edition_release_mbid"):
+                    row["edition_release_mbid"] = leftover["edition_release_mbid"]
             else:
                 row["edition_disc"] = dict(leftover["edition_disc"])
             continue

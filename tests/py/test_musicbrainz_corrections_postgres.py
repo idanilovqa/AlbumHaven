@@ -44,6 +44,11 @@ def _store_release(connection, mbid, title, credit, media):
         (mbid, GROUP, title, json.dumps(credit), json.dumps(media), NOW))
 
 
+def _store_group(connection):
+    connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                       " values (%s, 'Amber Cedar', %s) on conflict do nothing", (GROUP, NOW))
+
+
 def _decide(connection, album_key, *, state="release", release=RELEASE, disc_position=None, signals=()):
     connection.execute(
         "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
@@ -1706,6 +1711,71 @@ def test_0421_marks_only_albums_with_an_approved_decision_once(monkeypatch):
     assert marked == ["rel-cedar"]
 
 
+SPLIT_MIGRATION = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+                   / "0436_mark_musicbrainz_corrections_for_split_disc_siblings.sql")
+
+
+def _marked(connection):
+    return {row["album_key"] for row in connection.execute(
+        "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+        " join library.local_albums albums on albums.id = marks.album_id")}
+
+
+def test_a_disc_decision_marks_the_albums_holding_the_releases_other_discs(monkeypatch):
+    # A double album split into two local albums: deciding, moving or dropping one half refreshes the other, whose
+    # disc title depends on it (matcher 12).
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    other = "00000000-0000-4000-8000-0000000000c3"
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_group(connection)
+        _store_release(connection, RELEASE, "Amber Cedar", _credit("Amberline"),
+                       [_medium(1, ("one", "Amberline")), _medium(2, ("two", "Amberline"))])
+        _store_release(connection, other, "Amber Cedar (Reissue)", _credit("Amberline"), [_medium(1, ("one", "Amberline"))])
+        _decide(connection, "rel-cedar", disc_position=1)
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        _decide(connection, "rel-harbor", disc_position=2)
+        assert _marked(connection) == {"rel-cedar", "rel-harbor"}
+
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("update library.local_album_musicbrainz_releases set release_mbid = %s, disc_position = 1"
+                           " where album_key = 'rel-harbor'", (other,))
+        assert _marked(connection) == {"rel-cedar", "rel-harbor"}, "the half it left"
+
+        connection.execute("update library.local_album_musicbrainz_releases set release_mbid = %s, disc_position = 2"
+                           " where album_key = 'rel-harbor'", (RELEASE,))
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("update library.local_album_musicbrainz_releases set match_quality = 'reordered', track_order_differs = true"
+                           " where album_key = 'rel-harbor'")
+        assert "rel-cedar" not in _marked(connection), "a change that keeps the disc marks no sibling"
+
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("delete from library.local_album_musicbrainz_releases where album_key = 'rel-harbor'")
+        assert _marked(connection) == {"rel-cedar", "rel-harbor"}
+
+        # The migration marks the halves already stored once.
+        _decide(connection, "rel-harbor", disc_position=2)
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(SPLIT_MIGRATION.read_text(encoding="utf-8"))
+        assert _marked(connection) == {"rel-cedar", "rel-harbor"}
+
+
+        # 0435: a named edition's year is stored with its own kind; only the three kinds are.
+        connection.execute("update library.local_album_musicbrainz_releases set edition_year = 2001,"
+                           " edition_kind = 'edition' where album_key = 'rel-cedar'")
+        with pytest.raises(Exception, match="edition_kind"):
+            with connection.transaction():
+                connection.execute("update library.local_album_musicbrainz_releases set edition_year = 2001,"
+                                   " edition_kind = 'reissue' where album_key = 'rel-cedar'")
+
+
+def test_the_split_sibling_migration_adds_one_keyed_trigger_and_marks_only():
+    sql = " ".join(SPLIT_MIGRATION.read_text(encoding="utf-8").lower().split())
+    assert sql.startswith("-- depends on: 0260_bound_musicbrainz_correction_reads.sql")
+    assert "sibling.release_mbid in (" in sql, "found through the decisions' release index"
+    assert "after update of state, release_mbid, disc_position" in sql
+    assert "update library." not in sql and "delete from" not in sql
+
+
 def test_a_broken_file_that_stayed_shows_why_on_its_waiting_row(monkeypatch):
     from music_app.services.musicbrainz_file_steps import finish_step, record_step
 
@@ -2032,3 +2102,63 @@ def test_a_refresh_of_every_compared_album_is_checked_off_as_the_refresh_drains_
     assert done["checked_albums"] == 2 and done["completed_at"] is not None, "the outside mark counts nothing"
     shown = repository.settings()
     assert shown["refresh_total"] is None and shown["refresh_checked"] is None
+
+
+def _album_rows(repository, album_key):
+    return [row[:3] for row in _rows(repository, album_key) if row[0] == "album"]
+
+
+def test_g10_deciding_the_other_half_of_a_split_album_drops_the_first_halfs_disc_title(monkeypatch):
+    # The disc title waits on a sibling decision (0436's marks): the sibling is in the signature, so the marked
+    # album is compared again and its disc-title row goes.
+    setup_url, repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_group(connection)
+        _store_release(connection, RELEASE, "Amber Cedar", _credit("Amberline"),
+                       [{**_medium(1, ("one", "Amberline")), "title": "Verse"},
+                        {**_medium(2, ("two", "Amberline")), "title": "Chorus"}])
+        _decide(connection, "rel-cedar", disc_position=1)
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    repository.refresh(observed_at=NOW)
+    assert [proposed for _field, _current, proposed in _album_rows(repository, "rel-cedar")] == ["Verse"]
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        _decide(connection, "rel-harbor", disc_position=2)
+    repository.refresh(observed_at=NOW)
+    assert "Verse" not in [proposed for _field, _current, proposed in _album_rows(repository, "rel-cedar")]
+
+
+def test_g10_matching_the_album_artist_later_marks_its_albums_and_compares_them_again(monkeypatch):
+    # The other-name rule reads the album artist's MusicBrainz artist: a new or changed match, or a per-album
+    # identity, marks the albums it names (0455), and the artist's MBID is in their signature.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    artist = "00000000-0000-4000-8000-0000000000a7"
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
+                           " values (%s, 'Amberline', %s)", (artist, NOW))
+        artist_id = connection.execute("select artist_id from library.local_albums where album_key = 'rel-cedar'"
+                                       ).fetchone()["artist_id"]
+        connection.execute("delete from library.local_artist_musicbrainz_matches where local_artist_id = %s",
+                           (artist_id,))
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(
+            "insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, artist_mbid, state,"
+            " decision_source, evidence_summary) select library_id, id, %s, 'matched', 'automatic', 'fixture'"
+            " from library.local_artists where id = %s", (artist, artist_id))
+        assert "rel-cedar" in _marked(connection)
+    assert repository.refresh(observed_at=NOW) >= 1  # its signature moved: compared again
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(
+            "insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, matcher_version)"
+            " select library_id, album_key, %s, 1 from library.local_albums where album_key = 'rel-harbor'",
+            (artist,))
+        assert _marked(connection) == {"rel-harbor"}
+        # An unchanged write marks nothing.
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("update library.local_album_artist_identities set artist_mbid = artist_mbid"
+                           " where album_key = 'rel-harbor'")
+        assert _marked(connection) == set()

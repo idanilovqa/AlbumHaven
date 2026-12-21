@@ -16,10 +16,12 @@ from psycopg.types.json import Jsonb
 
 LOCAL_EXTRAS_SECTION = "LOCAL EXTRAS"
 EXTRA_LOCAL_TRACKS_LABEL = "MBID: Extra local tracks"
-OUTCOMES = ("edition_disc", "own_release", "none", "waiting")
+# other_edition (matcher 12): the set sits among another edition's tracks, each song's place in ``edition_tracks``.
+OUTCOMES = ("edition_disc", "own_release", "other_edition", "none", "waiting")
+BONUS_FROM_ANOTHER_EDITION_SECTION = "BONUS FROM ANOTHER EDITION"
 
 _FIELDS = ("folder", "outcome", "track_ids", "release_mbid", "release_group_mbid", "disc_position", "signals",
-           "diagnostic")
+           "diagnostic", "edition_tracks")
 
 # One statement for every given album: rows equal to the stored ones are left alone, and the albums'
 # other rows (sets that now pair, or an empty list) are deleted in the same statement.
@@ -27,23 +29,23 @@ _WRITE_SQL = """
 with given as (
   select * from jsonb_to_recordset(%(rows)s) as given(
     album_key text, folder text, outcome text, track_ids bigint[], release_mbid uuid, release_group_mbid uuid,
-    disc_position integer, signals jsonb, diagnostic text, observed_at timestamptz)
+    disc_position integer, signals jsonb, diagnostic text, edition_tracks jsonb, observed_at timestamptz)
 ), upserted as (
   insert into library.local_album_musicbrainz_leftovers as stored (
     library_id, album_key, folder, outcome, track_ids, release_mbid, release_group_mbid, disc_position, signals,
-    diagnostic, observed_at, updated_at)
+    diagnostic, edition_tracks, observed_at, updated_at)
   select %(library_id)s, album_key, folder, outcome, track_ids, release_mbid, release_group_mbid, disc_position,
-         coalesce(signals, '[]'::jsonb), diagnostic, observed_at, now()
+         coalesce(signals, '[]'::jsonb), diagnostic, coalesce(edition_tracks, '[]'::jsonb), observed_at, now()
   from given
   on conflict (library_id, album_key, folder) do update set
     outcome = excluded.outcome, track_ids = excluded.track_ids, release_mbid = excluded.release_mbid,
     release_group_mbid = excluded.release_group_mbid, disc_position = excluded.disc_position,
-    signals = excluded.signals, diagnostic = excluded.diagnostic, observed_at = excluded.observed_at,
-    updated_at = excluded.updated_at
+    signals = excluded.signals, diagnostic = excluded.diagnostic, edition_tracks = excluded.edition_tracks,
+    observed_at = excluded.observed_at, updated_at = excluded.updated_at
   where (stored.outcome, stored.track_ids, stored.release_mbid, stored.release_group_mbid, stored.disc_position,
-         stored.signals, stored.diagnostic)
+         stored.signals, stored.diagnostic, stored.edition_tracks)
         is distinct from (excluded.outcome, excluded.track_ids, excluded.release_mbid, excluded.release_group_mbid,
-                          excluded.disc_position, excluded.signals, excluded.diagnostic)
+                          excluded.disc_position, excluded.signals, excluded.diagnostic, excluded.edition_tracks)
   returning album_key
 ), deleted as (
   delete from library.local_album_musicbrainz_leftovers stored
@@ -56,7 +58,7 @@ select album_key from upserted union select album_key from deleted order by albu
 
 _READ_SQL = """
 select album_key, folder, outcome, track_ids, release_mbid::text, release_group_mbid::text, disc_position, signals,
-       diagnostic, observed_at
+       diagnostic, edition_tracks, observed_at
 from library.local_album_musicbrainz_leftovers
 where library_id = %(library_id)s and album_key = any(%(album_keys)s)
 order by album_key, folder
@@ -79,6 +81,7 @@ def write_album_leftovers(connection, library_id: int,
             rows.append({"album_key": album_key, **{field: entry.get(field) for field in _FIELDS},
                          "track_ids": sorted(int(track_id) for track_id in entry.get("track_ids") or []),
                          "signals": list(entry.get("signals") or []),
+                         "edition_tracks": list(entry.get("edition_tracks") or []),
                          "observed_at": observed.isoformat() if hasattr(observed, "isoformat") else observed})
     with connection.cursor(row_factory=dict_row) as cursor:
         changed = cursor.execute(_WRITE_SQL, {"library_id": library_id, "rows": Jsonb(rows),

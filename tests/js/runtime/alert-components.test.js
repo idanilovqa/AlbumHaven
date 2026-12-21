@@ -320,6 +320,9 @@ test('StatusBadge renders a non-interactive label in its neutral, info or warnin
       `<span class="ui-status-badge ui-status-badge--${variant}">S · Sandbox</span>`);
   }
   assert.match(alerts.buildStatusBadgeHtml({ label: '<b>"x"</b>' }), />&lt;b&gt;&quot;x&quot;&lt;\/b&gt;</);
+  // An optional tooltip explains the label.
+  assert.equal(alerts.buildStatusBadgeHtml({ label: 'Local only', title: 'Not on "the" release.' }),
+    '<span class="ui-status-badge ui-status-badge--neutral" title="Not on &quot;the&quot; release.">Local only</span>');
   // Small sits beside small buttons, at their height and text size.
   assert.equal(alerts.buildStatusBadgeHtml({ label: 'Applied', size: 'small' }),
     '<span class="ui-status-badge ui-status-badge--neutral ui-status-badge--small">Applied</span>');

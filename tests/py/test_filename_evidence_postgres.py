@@ -237,3 +237,16 @@ def test_an_album_job_refreshes_its_own_albums_file_name_evidence_before_matchin
         rows = filename_evidence(connection, library_id, [albums[key]["album_key"] for key in albums])
     # The job's own album only.
     assert set(rows) == {albums["unparsed"]["album_key"]}
+
+
+def test_files_whose_tags_give_no_number_take_the_number_their_names_give():
+    """Titles tagged, numbers not: the album still keeps the file names' numbers as order evidence."""
+    from music_app.services.filename_evidence_postgres import _evidence
+    album = {"album_key": "k", "album_title": "Harbour Lights", "artist_name": "Example Band"}
+    files = [{"track_id": 100 + number, "track_title": title, "private_path": f"C:/m/Harbour Lights/({number:02d}) - {title}.mp3",
+              "root_path": "C:/m", "disc_number": None, "track_number": None}
+             for number, title in ((2, "Second Song"), (1, "First Song"))]
+    evidence = _evidence(album, files)
+    assert evidence and {track["track_id"]: track["number"] for track in evidence["tracks"]} == {102: 2, 101: 1}
+    tagged = [{**file, "track_number": index + 1} for index, file in enumerate(files)]
+    assert _evidence(album, tagged) is None

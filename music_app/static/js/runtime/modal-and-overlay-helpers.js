@@ -131,7 +131,7 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
     activateTriggerSurface(menu, hideAlbumCardContextMenu);
   }
   if (!phone && typeof appendAlbumMenuMusicBrainzSearchItems === 'function') {
-    void appendAlbumMenuMusicBrainzSearchItems(menu, menu.dataset.albumKey);
+    void appendAlbumMenuMusicBrainzSearchItems(menu, album);
   }
 }
 

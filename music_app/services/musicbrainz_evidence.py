@@ -11,6 +11,9 @@ import unicodedata
 from difflib import SequenceMatcher
 from itertools import permutations
 
+from music_app.services.musicbrainz_musical_keys import key_forms, names_a_work, works_differ
+from music_app.services.suite_titles import album_suites, parse_suite_title, strip_suite, suite_name_in, suite_runs
+
 # Letters NFKD does not decompose, and the Cyrillic and Greek alphabets, folded
 # to Latin so "Cønstantine", "ЯRuGa" and "Μόρσο" compare with "Constantine",
 # "YARuGA" and "Morso". Used only for comparison keys, never for display.
@@ -40,6 +43,17 @@ _SUBTITLE_SEPARATORS = (":", " - ", " – ", " — ", "～", "〜")
 _SOUNDTRACK_WORDS = re.compile(
     r"\s*(?:[-–—:,]\s*)?\b(?:(?:original\s+)?(?:motion\s+picture\s+|film\s+|movie\s+)?soundtrack"
     r"|music\s+from\s+(?:and\s+inspired\s+by\s+)?the\s+(?:motion\s+picture|film|movie)|ost)\b\s*", re.IGNORECASE)
+# "Music From Lantern Gate" is the album "Lantern Gate" (matcher 12).
+_MUSIC_FROM = re.compile(r"^\s*music\s+from\s+(?=\S.{3})", re.IGNORECASE)
+# Each Greek letter by its English name, and a Cyrillic name of it by its folded spelling: "Пси" is "Ψ"
+# (matcher 12). Latin words keep their own meaning ("Hi" is never "Χ").
+_GREEK_LETTERS = dict(zip("αβγδεζηθικλμνξοπρστυφχψω", (
+    "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon "
+    "phi chi psi omega").split()))
+_GREEK_NAMES = {**{name: name for name in _GREEK_LETTERS.values()},
+                "alfa": "alpha", "dzeta": "zeta", "teta": "theta", "lyambda": "lambda", "myu": "mu", "nyu": "nu",
+                "ksi": "xi", "omikron": "omicron", "ro": "rho", "ipsilon": "upsilon", "fi": "phi", "khi": "chi"}
+_GREEK_OR_CYRILLIC = re.compile(r"[\u0370-\u03ff\u0400-\u04ff]")
 # A disc label before the album's name: "CD 2 - Live at …".
 _DISC_PREFIX = re.compile(r"^\s*(?:cd|disc|disk)\s*\d{1,2}\s*[-–—:.]\s*", re.IGNORECASE)
 _NUMBER_WORDS = {word: index for index, word in enumerate(
@@ -53,9 +67,14 @@ _LATIN = re.compile(r"[a-zA-Z]")
 _GREEK = re.compile(r"[\u0370-\u03ff]")
 
 
+_NUMERO_DEGREE = re.compile(r"\bn°")
+
+
 def fold(value: object) -> str:
     """Lower-case words of letters and digits: no accents, no punctuation, one script."""
     text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    # "N°" writes the ordinal "Nº" (numero) with a degree sign.
+    text = _NUMERO_DEGREE.sub("no", text)
     # Accents go first, so accented Greek and Cyrillic letters reach the table too.
     text = "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
     text = text.translate(_FOLD)
@@ -89,6 +108,108 @@ def repaired(value: object) -> str | None:
     return " ".join(words) if changed else None
 
 
+# The code pages a Windows-1252 tag is also misread in: Baltic and Central European, whose letters stand
+# where Latin-1's did ("Prelśdio" for "Prelúdio", "Canēćo" for "Canção").
+_MISREAD_AS = ("cp1257", "cp1250")
+_NOT_WORD = re.compile(r"\W+")
+
+
+def misread_forms(value: object) -> set[str]:
+    """The tag as each of ``_MISREAD_AS`` would have misread it, restored. These are real letters in
+    those languages ("Wiśniewski"), so a form only compares (it agrees only with a title spelt so) and is
+    written only through ``mojibake_repair``."""
+    forms = set()
+    for code_page in _MISREAD_AS:
+        try:
+            forms.add(str(value or "").encode(code_page).decode("cp1252"))
+        except UnicodeError:
+            continue
+    return forms - {str(value or "")}
+
+
+def _plain_words(text: str) -> list[str]:
+    return [word for word in (_NOT_WORD.sub("", part.casefold()) for part in text.split()) if word]
+
+
+def mojibake_repair(value: object, reference: object) -> str | None:
+    """``value`` with its misread letters restored (``misread_forms``), when ``reference`` (the paired
+    release track's title) spells every word the repair changes so; else None."""
+    spelt = set(_plain_words(str(reference or "")))
+    for form in sorted(misread_forms(value)):
+        changed = [new for old, new in zip(_plain_words(str(value or "")), _plain_words(form)) if old != new]
+        if changed and all(word in spelt for word in changed):
+            return form
+    return None
+
+
+def _seconds(track: dict[str, object], field: str) -> float:
+    value = float(track.get(field) or 0)
+    return value / 1000 if field == "length" else value
+
+
+def joined_suites(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]],
+                  ) -> tuple[list[tuple[range, int]], list[tuple[int, range]]]:
+    """A suite one side holds as consecutive parts ("Cedar Suite I - Roots" … "IV - Crown") and the
+    other as one track naming it ("Cedar Suite"), their lengths adding up within 3 s or 3 % (matcher 12):
+    ``merged`` pairs each local run with its release track, ``split`` each local track with the
+    release's run. Every length must be known: only the sum proves it."""
+    def adds_up(seconds: float, length: float) -> bool:
+        return bool(seconds and length) and abs(seconds - length) <= max(3.0, 0.03 * length)
+
+    def joins(parts_side, whole_side, parts_field, whole_field):
+        found, used = [], set()
+        for start, end, name in suite_runs(track.get("title") for track in parts_side):
+            run = range(start, end)
+            if not name or len(run) < 2 or any(not _seconds(parts_side[index], parts_field) for index in run):
+                continue
+            total = sum(_seconds(parts_side[index], parts_field) for index in run)
+            whole = next((index for index, track in enumerate(whole_side) if index not in used
+                          and suite_name_in(track.get("title"), name) and parse_suite_title(track.get("title")) is None
+                          and adds_up(total, _seconds(track, whole_field))), None)
+            if whole is not None:
+                used.add(whole)
+                found.append((run, whole))
+        return found
+
+    merged = joins(local_tracks, remote_tracks, "duration_seconds", "length")
+    split = [(whole, run) for run, whole in joins(remote_tracks, local_tracks, "length", "duration_seconds")]
+    if not merged and not split:
+        merged = _unnamed_join(local_tracks, remote_tracks)
+    return merged, split
+
+
+# An unnamed suite's parts add up to its one release track within this share of its length, or 3 s.
+_UNNAMED_SUITE_SHARE = 0.01
+
+
+def _unnamed_join(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]
+                  ) -> list[tuple[range, int]]:
+    """A suite no title names (matcher 12): after the tracks that agree in place from the start, and before
+    those that agree from the end (two or more in all), one release track is left beside two or more files
+    whose lengths add up to its own: those files are that track."""
+    def agrees(local: dict[str, object], remote: dict[str, object]) -> bool:
+        gap, length = _seconds_apart(local, remote), float(remote.get("length") or 0) / 1000
+        return gap is not None and gap <= max(3.0, _TITLED_SHARE * length) and (
+            fold(local.get("title")) == fold(remote.get("title")) or bool(near_title(local.get("title"),
+                                                                                     remote.get("title"))))
+
+    head = 0
+    while head < min(len(local_tracks), len(remote_tracks)) and agrees(local_tracks[head], remote_tracks[head]):
+        head += 1
+    tail = 0
+    while tail < min(len(local_tracks), len(remote_tracks)) - head \
+            and agrees(local_tracks[-1 - tail], remote_tracks[-1 - tail]):
+        tail += 1
+    parts, wholes = range(head, len(local_tracks) - tail), range(head, len(remote_tracks) - tail)
+    if head + tail < 2 or len(wholes) != 1 or len(parts) < 2:
+        return []
+    seconds = [_seconds(local_tracks[index], "duration_seconds") for index in parts]
+    length = _seconds(remote_tracks[wholes[0]], "length")
+    if not all(seconds) or not length or abs(sum(seconds) - length) > max(3.0, _UNNAMED_SUITE_SHARE * length):
+        return []
+    return [(parts, wholes[0])]
+
+
 def _numbers_as_digits(text: str, words: dict[str, int] | None = None) -> str:
     """Folded number words as digits: "up to thirty three" is "up to 33". English by default;
     a Cyrillic title passes ``_CYRILLIC_NUMBER_WORDS`` ("Двадцать лет" is "20 лет")."""
@@ -102,6 +223,10 @@ def _numbers_as_digits(text: str, words: dict[str, int] | None = None) -> str:
         else:
             out.append(str(value) if value is not None else word)
     return " ".join(out)
+
+
+_POSSESSIVE = re.compile(r"['’]s\b", re.IGNORECASE)
+_LOOSE_NAME = "~"
 
 
 def name_keys(value: object) -> set[str]:
@@ -132,6 +257,12 @@ def name_keys(value: object) -> set[str]:
                 keys.add("".join(words[1:]))
             if len(words) > 1 and words[-1] in _ARTICLES:
                 keys.add("".join(words[:-1]))
+        # A band named after its leader, with a possessive or "& The" ("X's Y" is "X & The Y"): its words
+        # but those (matcher 12), a key of its own kind.
+        loose = [word for word in fold(_SEPARATORS.sub(" ", _POSSESSIVE.sub("", name))).split()
+                 if word not in _ARTICLES and word != "and"]
+        if len(loose) > 2:
+            keys.add(_LOOSE_NAME + "".join(loose))
     keys.discard("")
     if not keys and raw:
         keys.add(raw.casefold())
@@ -171,6 +302,7 @@ def title_keys(title: object, artist_names: tuple[str, ...] = ()) -> set[str]:
     bases = {raw, repaired(raw) or raw}
     bases |= {_DISC_MARKER.sub("", base) for base in bases} - {""}
     bases |= {" ".join(_SOUNDTRACK_WORDS.sub(" ", _DISC_PREFIX.sub("", base)).split()) for base in bases} - {""}
+    bases |= {_MUSIC_FROM.sub("", base) for base in bases}
     forms: set[str] = set()
     for base in bases:
         forms |= {base, _BRACKETS.sub(r" \1 ", base), _BRACKETS.sub(" ", base)}
@@ -205,10 +337,34 @@ def title_keys(title: object, artist_names: tuple[str, ...] = ()) -> set[str]:
                         found.add(initials + text[len(band):])
                 if text.endswith(" " + band):
                     found.add(text[:-len(band) - 1])
+            greek = _greek_named(form)
+            if greek:
+                found.add(greek)
             # Spacing-free keys agree only exactly, never as a near spelling.
             keys |= found | {_SPACELESS + _compact(key) for key in found}
     keys.discard("")
+    if not keys:
+        # A title of symbols alone ("+ −") agrees by its symbols, every dash or minus one (matcher 12).
+        symbols = _DASHES.sub("-", "".join(raw.split()))
+        keys = {_SPACELESS + symbols} if symbols else set()
     return keys
+
+
+_DASHES = re.compile(r"[\u2010-\u2015\u2212\ufe63\uff0d]")
+
+
+def _greek_named(form: str) -> str | None:
+    """The title with each Greek letter, and each Cyrillic name of one, read as its English name; None
+    when it has neither."""
+    if not _GREEK_OR_CYRILLIC.search(form):
+        return None
+    words, named = [], False
+    for word in re.findall(r"\w+", form):
+        name = _GREEK_LETTERS.get(word.casefold()) or (
+            _GREEK_NAMES.get(fold(word)) if _GREEK_OR_CYRILLIC.search(word) else None)
+        named = named or bool(name)
+        words.append(name or fold(word))
+    return " ".join(word for word in words if word) if named else None
 
 
 _AKA = re.compile(r"^\s*(?:aka|a\.k\.a\.?|also known as)\s*[:\-]?\s*", re.IGNORECASE)
@@ -272,16 +428,19 @@ def _within_typo_distance(a: str, b: str) -> bool:
 _GENERIC_TITLE_WORDS = frozenset(
     "album albums live best songs song music collection edition volume part hits greatest anthology "
     "sessions session demos demo remix remixes mixes version versions original soundtrack tracks".split())
+_EDITION_WORDS = frozenset("live acoustic unplugged demo demos remastered remaster deluxe edition version".split())
 _DENSE_SCRIPT = re.compile(r"[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u9fff\uac00-\ud7af]")
 
 
 def _contained(a: str, b: str) -> bool:
     """All words of one title of two or more words inside the other (one word in a
-    script written without spaces: "차연" in "차연 差延"), or most words shared with a
+    script written without spaces: "차연" in "차연 差延", or beside edition words alone), or most words shared with a
     distinctive one among them ("Keys to the Paradise" and "Keys to the Palace")."""
     small, large = sorted((set(a.split()), set(b.split())), key=len)
     dense_word = len(small) == 1 and len(next(iter(small))) >= 2 and _DENSE_SCRIPT.search(next(iter(small)))
-    if small < large and (len(small) >= 2 or dense_word):
+    # One word beside edition words alone ("Lantern" and "Live Lantern", matcher 12).
+    edition_only = small < large and large - small <= _EDITION_WORDS and len(next(iter(small), "")) >= 4
+    if small < large and (len(small) >= 2 or dense_word or edition_only):
         return True
     shared = small & large
     return len(shared) >= 2 and len(shared) / len(small | large) >= 0.5 and any(
@@ -375,12 +534,18 @@ def _reordered_agreement(local_title: object, remote_title: object) -> str | Non
     return "different" if all(numbers) and rests[0] == rests[1] and rests[0] else None
 
 
+_INSTRUMENTAL = re.compile(r"\binstrumentals?\b", re.IGNORECASE)
+
+
 def _agreement(local: set[str], local_title: object, remote: set[str], remote_title: object) -> str | None:
     """As ``_numbered_agreement``; but two titles agreeing only by the name before their two
     subtitles ("Sky Vela: Return of the Harbor", "Sky Vela: The Harbor Strikes Back") are two
     albums of one series, never exact; one title that is the other with a further subtitle is not. A franchise number before a subtitle is no volume when
     only one title prints it: "Sky Vela Episode V: The Harbor" is "Sky Vela: The Harbor". The same
-    parts in another order are the same title."""
+    parts in another order are the same title. An instrumental album and the regular one never agree, either way
+    ("Lantern Gate - The Instrumentals", "Lantern Gate"; matcher 12)."""
+    if bool(_INSTRUMENTAL.search(str(local_title or ""))) != bool(_INSTRUMENTAL.search(str(remote_title or ""))):
+        return None
     reordered = _reordered_agreement(local_title, remote_title)
     if reordered:
         return "exact" if reordered == "exact" else None
@@ -428,7 +593,8 @@ def _unnumbered_agreement(local: set[str], local_title: object, remote: set[str]
 def title_agreement(local_title: object, remote_title: object, artist_names: tuple[str, ...] = ()) -> str | None:
     """"exact" when keys agree; "fuzzy" for a near spelling of a title of 8+ characters;
     "typo" within a bounded edit distance; "partial" when one title holds the other's
-    words or subtitle. Typo and partial titles count only with a matching tracklist."""
+    words or subtitle. Typo and partial titles count only with a matching tracklist; a title of symbols alone
+    agrees only exactly."""
     return _agreement(title_keys(local_title, artist_names), local_title,
                       title_keys(remote_title, artist_names), remote_title)
 
@@ -460,7 +626,10 @@ def ranked_title_matches(local_title: object, groups: list[tuple[dict, set[str]]
             agreements.append(comment_agreement if _AKA.match(comment) else "partial")
         if agreements:
             matches.append((group, min(agreements, key=TITLE_RANK.__getitem__)))
-    return sorted(matches, key=lambda item: (TITLE_RANK[item[1]], fold(item[0].get("title")) != local_folded))
+    # Among equal titles, the group titled exactly like the album first, and another version
+    # ("X (instrumental)") after the regular ones.
+    return sorted(matches, key=lambda item: (TITLE_RANK[item[1]], fold(item[0].get("title")) != local_folded,
+                                             alternate_version(item[0].get("title"), (), local_title)))
 
 
 def year_of(value: object) -> int | None:
@@ -489,16 +658,27 @@ def _track_title_forms(title: object) -> set[str]:
     (2020 remastered)"), repaired when its tag was misread, and without a leading time span."""
     forms = set()
     for text in {str(title or ""), repaired(title) or "", _CONTRACTION.sub(_spelled_out, str(title or "")),
-                 _TIME_SPAN.sub("", str(title or ""))}:
-        # A title and its translation in brackets: "Winter (Зима)" is "Зима" too.
+                 _TIME_SPAN.sub("", str(title or "")), *misread_forms(title)}:
+        # A title and its translation in brackets: "Winter (Зима)" is "Зима" too; and beside it, in another
+        # script: "Медный Экспресс · The Copper Express" is either title (matcher 12).
         translations = {inner for inner in _BRACKETS.findall(text)
                         if _scripts(inner) and _scripts(inner).isdisjoint(_scripts(_BRACKETS.sub(" ", text)))}
+        sides = _TRANSLATION_SEPARATOR.split(text)
+        if len(sides) == 2 and all(_scripts(side) for side in sides) \
+                and _scripts(sides[0]).isdisjoint(_scripts(sides[1])):
+            translations |= set(sides)
         for form in {text, _BRACKETS.sub(" ", text), _WAVE_BRACKETS.sub(" ", text), *translations}:
             folded = fold(form)
-            forms |= {folded, _EDITION_SUFFIX.sub("", folded), part_form(folded)}
+            forms |= {folded, _EDITION_SUFFIX.sub("", folded), part_form(folded), _title_numbers(folded)}
+    # A classical title's key and work words in one language ("en Ré majeur" is "in D").
+    forms |= key_forms(title)
     # Spacing differs between tags and MusicBrainz ("Main Theme" / "MainTheme").
     forms |= {_SPACELESS + _compact(form) for form in forms}
     return forms - {"", _SPACELESS}
+
+
+# A title and its translation written side by side: "Медный Экспресс · The Copper Express".
+_TRANSLATION_SEPARATOR = re.compile(r"\s+[\u00b7=]\s+")
 
 
 # A part marker in any form: "Pt.1", "pt. I", "Part 1", "Part One" (folded "pt 1", "pt i", "part 1",
@@ -518,6 +698,15 @@ def part_form(folded: str) -> str:
         number = match.group(1) or match.group(2)
         return "part " + _ROMAN.get(number, number.lstrip("0"))
     return _PART_MARKER.sub(marker, folded)
+
+
+def _title_numbers(folded: str) -> str:
+    """A folded track title with its numbers as digits (matcher 12): number words, roman numerals of two
+    letters or more, and one roman letter as the last word ("Aorta - Tak I" is "aorta tak 1")."""
+    words = _numbers_as_digits(folded).split()
+    last = len(words) - 1
+    return " ".join(_ROMAN[word] if word in _ROMAN and (len(word) > 1 or 0 < index == last) else word
+                    for index, word in enumerate(words))
 
 
 # Words that name a version of a song rather than another song.
@@ -551,12 +740,12 @@ _TRUNCATED_TAG_LENGTHS = range(28, 31)
 _SUITE_MOVEMENTS = re.compile(r":\s| / |\s+[-–—]\s+")
 
 
-def _remote_title_forms(title: object, works: frozenset[str] = frozenset()) -> set[str]:
+def _remote_title_forms(title: object, works: frozenset[str] = frozenset(), *, bare_numbers: bool = True) -> set[str]:
     """A remote track title's forms, those of the suite title before its movements, and those
     of the movement after a work title several tracks share (``works``)."""
     head = _SUITE_MOVEMENTS.split(str(title or ""), maxsplit=1)[0]
     return _track_title_forms(title) | (_track_title_forms(head) if head != str(title or "") else set()) \
-        | _track_title_forms(without_work(title, works))
+        | _track_title_forms(without_work(title, works, bare_numbers=bare_numbers))
 
 
 # A work's title before its movement: "Mass: Kyrie", "Suite No. 2 : Masks", "Suite - Swing".
@@ -565,11 +754,15 @@ _WORK_SEPARATOR = re.compile(r"\s*:\s|\s+[-–—]\s+")
 
 def work_titles(titles) -> frozenset[str]:
     """Folded work titles a list of track titles names first: one before a colon or dash that
-    two or more titles share, and the words every title of three or more starts with
-    ("Polygon Part I" … "XII")."""
+    two or more titles share, the words every title of three or more starts with
+    ("Polygon Part I" … "XII"), and a suite's head before its numbered movements that two or more titles
+    share ("Harbour Empire I. Random Tide", "Part 2: A Sign", matcher 12)."""
     titles = [str(title or "") for title in titles]
     heads = [fold(_WORK_SEPARATOR.split(title, maxsplit=1)[0]) for title in titles if _WORK_SEPARATOR.search(title)]
     works = {head for head in heads if head and heads.count(head) > 1}
+    suites = [fold(found.group("head")) or "part" for title in titles
+              for found in [_NUMBERED_MOVEMENT.match(title)] if found and (found.group("head").strip() or found.group("part"))]
+    works |= {head for head in suites if suites.count(head) > 1}
     folded = [fold(title).split() for title in titles]
     if len(folded) >= 3 and all(folded):
         common = []
@@ -583,11 +776,23 @@ def work_titles(titles) -> frozenset[str]:
     return frozenset(works)
 
 
-def without_work(title: object, works: frozenset[str]) -> str:
-    """The folded title after one of ``works`` it starts with, else ""."""
+# A suite's movement after its head: "Harbour Empire II. The Crossing", "Part 2: A Sign" (``part`` with no head).
+_NUMBERED_MOVEMENT = re.compile(
+    r"^(?P<head>.*?)\s*\b(?P<part>part\s+|pt\.?\s*)?(?:\d{1,2}|[ivxIVX]{1,5})\s*[.:]\s*\S", re.IGNORECASE)
+# The movement number a work's title leaves in front: "ii the crossing".
+_LEADING_NUMBER = re.compile(r"^(?:\d{1,2}|[ivx]{1,5}) (?=\S)")
+
+
+def without_work(title: object, works: frozenset[str], *, bare_numbers: bool = True) -> str:
+    """The folded title after one of ``works`` it starts with and the movement number after it, else "".
+    Without ``bare_numbers`` a number alone after the work names no song: "" (both lists headed, "Other song 3"
+    and "Night Three" share only it; "Vela Part III" still meets a release titling it "III" alone)."""
     folded = fold(title)
-    return next((folded[len(work) + 1:] for work in sorted(works, key=len, reverse=True)
+    rest = next((folded[len(work) + 1:] for work in sorted(works, key=len, reverse=True)
                  if folded.startswith(work + " ")), "")
+    if not bare_numbers and (rest.strip() in _ROMAN or rest.strip().isdigit()):
+        return ""
+    return _LEADING_NUMBER.sub("", rest)
 
 
 def _starts_remote_title(title: object, remote_compacts: set[str]) -> bool:
@@ -619,6 +824,10 @@ def greeklish_same(local: object, remote: object) -> bool:
     remote_words = [_consonants(word) for word in fold(_BRACKETS.sub(" ", str(remote))).split()]
     local_words = [_consonants(word) for word in fold(_BRACKETS.sub(" ", str(local))).split()]
     return sum(map(len, remote_words)) >= 4 and local_words[:len(remote_words)] == remote_words
+
+
+# A rip's own length offset: every track longer, or every one shorter, by at most this much.
+_RIP_OFFSET_SECONDS = 10
 
 
 def consistent_offset(differences: list[float]) -> float | None:
@@ -672,6 +881,36 @@ def near_title(local: object, remote: object) -> float:
     return share if share >= _NEAR_TITLE_SHARE else 0
 
 
+_ALBUM_VERSION = re.compile(r"\s*[(\[]album version[)\]]\s*$", re.IGNORECASE)
+
+
+def _single_album_version(local_album: dict[str, object], remote_tracks: list[dict[str, object]]) -> set[str]:
+    """{"album_version"} for a one-song album, its song titled as the album, whose song is the release's
+    "<title> (Album Version)" within 3 s or 3 % (matcher 12): a single's other edits are not the album's
+    song, its album version is."""
+    tracks = local_album.get("tracks") or []
+    if len(tracks) != 1 or not local_album.get("title") or fold(tracks[0].get("title")) != fold(local_album["title"]):
+        return set()
+    seconds = float(tracks[0].get("duration_seconds") or 0)
+    return {"album_version"} if seconds and any(
+        _ALBUM_VERSION.search(str(track.get("title") or ""))
+        and fold(_ALBUM_VERSION.sub("", str(track.get("title")))) == fold(local_album["title"])
+        and abs(seconds - float(track.get("length") or 0) / 1000) <= max(3.0, 0.03 * seconds)
+        for track in remote_tracks) else set()
+
+
+def _another_work_in_place(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
+    """A classical work at a track's place that is another work, its length otherwise too, or more than a
+    quarter of the works in place other works: one mistagged work whose length fits is a tag to correct."""
+    ordered = sorted(local_tracks, key=lambda track: (int(track.get("disc_number") or 1),
+                                                       int(track.get("track_number") or 0)))
+    pairs = [(local, remote) for local, remote in zip(ordered, remote_tracks)
+             if names_a_work(local.get("title")) and names_a_work(remote.get("title"))]
+    differing = [(local, remote) for local, remote in pairs if works_differ(local.get("title"), remote.get("title"))]
+    return len(differing) * 4 > len(pairs) or any(not _every_position_fits([local], [remote], share=_TITLED_SHARE)
+                                                  for local, remote in differing)
+
+
 def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> set[str]:
     """The evidence beyond the title that a local album and a remote release share.
 
@@ -681,8 +920,15 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
     "lengths_differ" when every title agrees and every length is off by one offset, and
     "tracks_differ" when its fetched tracks agree on neither titles nor lengths.
     Every length off by one factor (a PAL or tape speed shift, "speed_shifted") is compared at that speed.
+    A release's filler tracks (``is_filler``) are no songs of it.
     """
-    signals = _album_signals(local_album, remote)
+    remote = {**remote, "tracks": [track for track in remote.get("tracks") or [] if not is_filler(track)]} \
+        if remote.get("tracks") else remote
+    signals = _album_signals(local_album, remote) | _single_album_version(local_album, remote.get("tracks") or [])
+    if _another_work_in_place(local_album.get("tracks") or [], remote.get("tracks") or []):
+        # A classical work at a track's place that is another work (its opus, number or key) is another
+        # recording programme, whatever else agrees (matcher 12).
+        return (signals - {"track_list", "durations", "superset", "incomplete", "renamed_track"}) | {"tracks_differ"}
     if signals & {"durations", "superset", "incomplete"}:
         return signals
     factor = _speed_factor(local_album, remote)
@@ -692,6 +938,24 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
         {**track, "length": float(track.get("length") or 0) * factor}
         for track in remote.get("tracks") or [] if isinstance(track, dict)]})
     return shifted | {"speed_shifted"} if shifted & {"durations", "superset"} else signals
+
+
+def without_brackets(title: object) -> str:
+    """The title without its bracketed parts: "X [Deluxe Edition] (Disc 2)" is "X"."""
+    return " ".join(_BRACKETS.sub(" ", str(title or "")).split())
+
+
+# A filler track is at most this long (milliseconds).
+_FILLER_MS = 10_000
+
+
+def is_filler(track: object) -> bool:
+    """A release track titled only by its own position number and a few seconds long: a spacer between songs
+    (matcher 12: an edition listing one after every song), no song of the release."""
+    if not isinstance(track, dict):
+        return False
+    return str(track.get("title") or "").strip() == str(track.get("position") or "") != "" \
+        and 0 < float(track.get("length") or 0) <= _FILLER_MS
 
 
 # A speed shift: every same-titled track's lengths in one ratio, within 0.5 % of each other, between 0.95 and
@@ -733,26 +997,42 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
     local_tracks = [track for track in local_album.get("tracks") or [] if isinstance(track, dict)]
     remote_tracks = [track for track in remote.get("tracks") or [] if isinstance(track, dict)]
     remote_count = len(remote_tracks) or int(remote.get("track_count") or 0)
+    # A suite one side joins in one track counts once on both sides (``joined_suites``).
+    merged, split = joined_suites(local_tracks, remote_tracks) if local_tracks and remote_tracks else ([], [])
+    joined_away = sum(len(run) - 1 for run, _whole in merged)
+    remote_count -= sum(len(run) - 1 for _whole, run in split)
     if len(local_tracks) == 1 and local_tracks[0].get("image") and remote_count != 1:
         # The whole disc in one image file: its songs have no files to compare, so the
         # tracklist neither agrees nor differs; the title and the year decide.
         return signals
-    if local_tracks and remote_count and abs(len(local_tracks) - remote_count) <= 1:
+    # A file of no length beside songs that have one is a broken file, no song (matcher 12).
+    sounding = [track for track in local_tracks if float(track.get("duration_seconds") or 0)] or local_tracks
+    if local_tracks and remote_count and abs(len(sounding) - joined_away - remote_count) <= 1:
         signals.add("track_count")
     if local_tracks and remote_tracks:
-        works = work_titles(track.get("title") for track in remote_tracks) | work_titles(
-            track.get("title") for track in local_tracks)
-        remote_by_title = {form: track for track in remote_tracks
-                           for form in _remote_title_forms(track.get("title"), works)}
+        remote_works = work_titles(track.get("title") for track in remote_tracks)
+        local_works = work_titles(track.get("title") for track in local_tracks)
+        works = remote_works | local_works
+        # Both lists headed: what follows each head must name a song, not a number alone (matcher 12).
+        bare = not (remote_works and local_works)
+        # A suite part also agrees by its song alone, whatever marks the part ("Part I -", "A)").
+        remote_songs, local_songs = _suite_songs(remote_tracks), _suite_songs(local_tracks)
+        remote_by_title = {form: track for track, song in zip(remote_tracks, remote_songs)
+                           for form in _remote_title_forms(track.get("title"), works, bare_numbers=bare)
+                           | _track_title_forms(song)}
         remote_compacts = {_compact(fold(track.get("title"))) for track in remote_tracks} - {""}
-        local_forms = [_track_title_forms(track.get("title")) | _track_title_forms(without_work(track.get("title"), works))
-                       for track in local_tracks]
+        local_forms = [_track_title_forms(track.get("title"))
+                       | _track_title_forms(without_work(track.get("title"), works, bare_numbers=bare))
+                       | _track_title_forms(song)
+                       for track, song in zip(local_tracks, local_songs)]
         local_titles = [forms for forms in local_forms if forms]
         greek = [track.get("title") for track in remote_tracks if _GREEK.search(str(track.get("title") or ""))]
-        shared = [forms for forms, track in zip(local_forms, local_tracks) if forms and (
-            forms & remote_by_title.keys() or _starts_remote_title(track.get("title"), remote_compacts)
+        joined = {index for run, _whole in merged for index in run} | {whole for whole, _run in split}
+        shared = [forms for position, (forms, track) in enumerate(zip(local_forms, local_tracks)) if forms and (
+            position in joined or forms & remote_by_title.keys() or _starts_remote_title(track.get("title"), remote_compacts)
             or any(greeklish_same(track.get("title"), title) for title in greek)
-            or any(_misspelt_with_its_length(track, remote) for remote in remote_tracks)
+            or any(_misspelt_with_its_length(track, remote) or _contained_with_its_length(track, remote)
+                   for remote in remote_tracks)
             or any(medley_agrees(track.get("title"), remote.get("title"), _track_title_forms)
                    for remote in remote_tracks if _MEDLEY_PARTS.search(str(remote.get("title") or ""))))]
         shorter = min(len(local_titles), len(remote_tracks))
@@ -768,15 +1048,26 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
         elif all(local_lengths):
             if len(local_lengths) == len(remote_lengths):
                 # Equal counts compare track by track: a matching total never hides a
-                # 7:40 track against a 3:00 one. Nearly all within 3 s, none past 15 s.
+                # 7:40 track against a 3:00 one. Nearly all within 3 s, none past 15 s but
+                # a bonus track, often recorded elsewhere (matcher 12).
                 gaps = [abs(a - b) for a, b in zip(local_lengths, remote_lengths)]
-                if sum(gap <= 3 for gap in gaps) >= 0.8 * len(gaps) and max(gaps) <= 15:
+                kept = [gap for gap, track in zip(gaps, local_tracks) if not _BONUS.search(str(track.get("title") or ""))]
+                if sum(gap <= 3 for gap in gaps) >= 0.8 * len(gaps) and max(kept or [0]) <= 15:
                     signals.add("durations")
                 elif len(shared) == len(local_tracks) and consistent_offset(
-                        [a - b for a, b in zip(local_lengths, remote_lengths)]) is not None:
-                    # Every title agrees and every length is off by about the same: another master
-                    # or trimmed gaps of the same album. Not evidence; no lengths are proposed.
-                    signals.add("lengths_differ")
+                        differences := [a - b for a, b in zip(local_lengths, remote_lengths)]) is not None:
+                    # Every title agrees and every length is off by about the same. Up to 10 s one way
+                    # (each track longer, or each shorter) is a rip's own offset, gaps kept or trimmed:
+                    # the lengths agree (matcher 12), marked "length_offset" so an edition whose lengths
+                    # fit as they are still leads, unless they share one ratio (a speed shift, compared
+                    # at that speed by album_signals). Further off is another master: not evidence, and
+                    # no lengths are proposed.
+                    if (all(d > 0 for d in differences) or all(d < 0 for d in differences)) \
+                            and max(map(abs, differences)) <= _RIP_OFFSET_SECONDS \
+                            and _speed_factor({"tracks": local_tracks}, {"tracks": remote_tracks}) is None:
+                        signals |= {"durations", "length_offset"}
+                    else:
+                        signals.add("lengths_differ")
             else:
                 pairs = [(float(track.get("duration_seconds") or 0),
                           float(remote_by_title[next(iter(forms & remote_by_title.keys()))].get("length") or 0) / 1000)
@@ -808,6 +1099,12 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
                 in_order = _pairing_in_order(local_tracks, remote_tracks, works)
                 if in_order:
                     signals |= {"incomplete", "track_list", "durations"} | ({"renamed_track"} if in_order[1] else set())
+                elif len(shared) >= 0.6 * len(local_tracks) and _every_position_fits(
+                        local_tracks, remote_tracks[:len(local_tracks)], share=_TITLED_SHARE, offset=True):
+                    # The edition's opening tracks, each in its place by its length, most by their titles too:
+                    # that edition, its last tracks missing and the other titles corrected (matcher 12).
+                    signals |= {"incomplete", "track_list", "durations"} \
+                        | ({"renamed_track"} if len(shared) < len(local_tracks) else set())
             elif (part := _part_of_edition(local_tracks, remote_tracks, works)) is not None:
                 # A part of an edition, its tracks in order (by index and by place) beside songs the edition
                 # lacks (local extras), most of the files from three: a few files never show the album matches
@@ -815,14 +1112,25 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
                 in_order = _paired_in_order(part, remote_tracks, works) is not None \
                     and _paired_in_order(sorted(part, key=_place), remote_tracks, works) is not None
                 signals |= {"incomplete", "partial_copy", "track_list", "durations"} if in_order else {"reordered_tracks"}
+        def near_in_place(local: dict[str, object], remote: dict[str, object]) -> bool:
+            # Every length fits in place, so a title before its parts' list, either side of a bilingual title
+            # ("A • B") and a title with its number set aside agree too: the lengths tell the songs apart.
+            title = GUEST.sub("", str(local.get("title") or ""))
+            forms = {remote.get("title"), _head(remote.get("title")), *_BILINGUAL.split(str(remote.get("title") or ""))}
+            unnumbered = "" if names_a_work(title) else _NUMBERED.sub(" ", title)
+            return any(near_title(title, form) or (len(fold(unnumbered).replace(" ", "")) >= 6
+                                                   and not names_a_work(form)
+                                                   and near_title(unnumbered, _NUMBERED.sub(" ", str(form or ""))))
+                       for form in forms if form) or _same_movement(local.get("title"), remote.get("title"), works)
+
+        if "track_list" not in signals and _every_position_fits(local_tracks, remote_tracks, share=_TITLED_SHARE) \
+                and sum(map(near_in_place, local_tracks, remote_tracks)) >= 0.9 * len(local_tracks):
+            # Wider title forms (a suite or work prefix, a guest, a dropped "The", a movement's act and number
+            # written another way, a title before its parts' list) where every length agrees in place, within
+            # 3 s or 3 % as a titled pair does (matcher 12).
+            signals.add("track_list")
         if "track_list" not in signals and _every_position_fits(local_tracks, remote_tracks):
-            if sum(bool(near_title(GUEST.sub("", str(local.get("title") or "")), remote.get("title")))
-                   or _same_movement(local.get("title"), remote.get("title"), works)
-                   for local, remote in zip(local_tracks, remote_tracks)) >= 0.9 * len(local_tracks):
-                # Wider title forms (a suite or work prefix, a guest, a dropped "The", a movement's
-                # act and number written another way) where every length agrees in place.
-                signals.add("track_list")
-            elif len(local_tracks) >= _LENGTHS_ONLY_TRACKS and _titles_unusable(local_tracks, remote_tracks):
+            if len(local_tracks) >= _LENGTHS_ONLY_TRACKS and _titles_unusable(local_tracks, remote_tracks):
                 # Names that cannot be compared (placeholders, another script) leave the
                 # lengths to decide: every one in place, from four tracks.
                 signals |= {"track_list", "lengths_only"}
@@ -855,6 +1163,7 @@ _MOST_OF_AN_EDITION = 0.8
 # An edition with extra local tracks holds at least this share of the album's tracks (its places, when
 # files share them).
 _EDITION_SHARE_OF_EXTRAS = 0.5
+_BONUS = re.compile(r"\bbonus\b", re.IGNORECASE)
 # An edition beside bonus files that is this share of the album's files confirms its artist.
 _MOST_OF_AN_ALBUM = 0.8
 # A renamed track's length is its edition track's, within this many seconds, beside at least this many
@@ -909,8 +1218,12 @@ def _paired_in_order(fewer: list[dict[str, object]], more: list[dict[str, object
     slots = list(places.values())
     paired, position, renamed_at = [], 0, None
     for count, track in enumerate(fewer):
+        # Of a place's files, one naming the same kind of version first: "Starfield" pairs with
+        # "Starfield", not with "Starfield (Instrumental)" beside it (matcher 12).
+        extra = bool(_EXTRA_MATERIAL.search(fold(track.get("title"))))
         found = _first_slot(slots, position, lambda index: _same_song(track, more[index], works)
-                            or _same_song(more[index], track, works))
+                            or _same_song(more[index], track, works),
+                            prefer=lambda index: bool(_EXTRA_MATERIAL.search(fold(more[index].get("title")))) != extra)
         if found is None and renamed and renamed_at is None:
             found = _first_slot(slots, position, lambda index: _lengths_within(track, more[index], _RENAMED_SECONDS))
             renamed_at = count if found is not None else None
@@ -930,10 +1243,11 @@ def _lengths_within(one: dict[str, object], other: dict[str, object], seconds: f
     return apart is not None and apart <= seconds
 
 
-def _first_slot(slots: list[list[int]], start: int, fits) -> tuple[int, int] | None:
-    """The first slot from ``start`` with an index that ``fits``: (slot, index)."""
+def _first_slot(slots: list[list[int]], start: int, fits, prefer=None) -> tuple[int, int] | None:
+    """The first slot from ``start`` with an index that ``fits``: (slot, index); within a slot, the first
+    whose ``prefer`` key is lowest."""
     for slot in range(start, len(slots)):
-        index = next((index for index in slots[slot] if fits(index)), None)
+        index = min((index for index in slots[slot] if fits(index)), key=prefer or (lambda _index: 0), default=None)
         if index is not None:
             return slot, index
     return None
@@ -954,15 +1268,19 @@ def _superset_pairing(edition: list[dict[str, object]], local_tracks: list[dict[
                       works: frozenset[str]) -> tuple[list[int], bool] | None:
     """An edition whose tracks all pair in order with local files, holding at least half the album: the
     pairing and whether a renamed track was needed. With files sharing a place (copies, other versions),
-    the album's places count, each paired with one of its files (matcher 11)."""
+    the album's places count, each paired with one of its files (matcher 11), and pairing by place wins
+    where only it leaves recognizable extras: songs 1-8 beside their instrumentals numbered 1-7 (matcher 12)."""
     if len(local_tracks) <= len(edition):
         return None
     paired = None
     if len(edition) >= max(3, _EDITION_SHARE_OF_EXTRAS * len(local_tracks)):
         paired = _pairing_in_order(edition, local_tracks, works)
     places = len({_place(track) for track in local_tracks})
-    if not paired and places < len(local_tracks) and len(edition) >= max(3, _EDITION_SHARE_OF_EXTRAS * places):
-        paired = _pairing_in_order(edition, local_tracks, works, by_place=True)
+    if (not paired or not _extras_recognizable(paired[0], local_tracks)) and places < len(local_tracks) \
+            and len(edition) >= max(3, _EDITION_SHARE_OF_EXTRAS * places):
+        by_place = _pairing_in_order(edition, local_tracks, works, by_place=True)
+        if not paired or by_place and _extras_recognizable(by_place[0], local_tracks):
+            paired = by_place
     return paired
 
 
@@ -987,9 +1305,59 @@ def _extras_recognizable(paired: list[int], local_tracks: list[dict[str, object]
                for index, track in extras)
 
 
-def _every_position_fits(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
-    gaps = [_seconds_apart(local, remote) for local, remote in zip(local_tracks, remote_tracks)]
-    return bool(gaps) and len(local_tracks) == len(remote_tracks) and all(gap is not None and gap <= 3 for gap in gaps)
+# Another version of an album's songs: "instrumental", "live", "remixes"; on a release, named in brackets
+# ("X (instrumental)", "[Live in Y]").
+_OTHER_VERSIONS = r"\b(?:instrumentals?|remix(?:es|ed)?|live|acoustic|demos?|karaoke|orchestral|unplugged|a ?cappella)\b"
+_VERSION_WORD = re.compile(_OTHER_VERSIONS, re.IGNORECASE)
+_ALTERNATE_VERSION = re.compile(r"[(\[][^)\]]*" + _OTHER_VERSIONS, re.IGNORECASE)
+
+
+def alternate_version(title: object, track_titles, album_title: object, *, local_titles=()) -> bool:
+    """Whether a release is another version of the album's songs (matcher 12): its title, or every one of its
+    tracks, names another version in brackets, while neither the album's own title nor every one of its files
+    names one. Such a release is the album's only when no regular release fits: its songs are a bonus part of
+    the regular one."""
+    local = [str(name or "") for name in local_titles]
+    if _VERSION_WORD.search(str(album_title or "")) or local and all(_VERSION_WORD.search(name) for name in local):
+        return False
+    titles = [str(name or "") for name in track_titles]
+    return bool(_ALTERNATE_VERSION.search(str(title or ""))
+                or titles and all(_ALTERNATE_VERSION.search(name) for name in titles))
+
+
+# A titled pair's lengths agree within 3 s or this share of the release's (another transfer's speed).
+_TITLED_SHARE = 0.03
+# A title before the list of its parts: "Glass Witnesses: a). Sea Song / b). Shore".
+_PARTS_LIST = re.compile(r"\s*:\s*(?:a|i|1)\s*[).].*$", re.IGNORECASE)
+
+
+def _suite_songs(tracks: list[dict[str, object]]) -> list[str | None]:
+    """Each track's song without its suite and part, for a suite part with a song; else None."""
+    titles = [str(track.get("title") or "") for track in tracks]
+    return [(strip_suite(title, part) or None) if part and part.song else None
+            for title, part in zip(titles, album_suites(titles))]
+
+
+_BILINGUAL = re.compile(r"\s+[•·|]\s+")
+_NUMBERED = re.compile(r"[#№]\s*\d+\b")
+
+
+def _head(title: object) -> str:
+    return _PARTS_LIST.sub("", str(title or ""))
+
+
+def _every_position_fits(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]], *,
+                         share: float = 0, offset: bool = False) -> bool:
+    """Every length agrees in place within 3 s, or ``share`` of the release track's length if that is more;
+    with ``offset``, measured from the median difference (a rip's own offset)."""
+    local_lengths = [float(track.get("duration_seconds") or 0) for track in local_tracks]
+    remote_lengths = [float(track.get("length") or 0) / 1000 for track in remote_tracks]
+    if not local_lengths or len(local_lengths) != len(remote_lengths) or not all(local_lengths + remote_lengths):
+        return False
+    differences = [local - remote for local, remote in zip(local_lengths, remote_lengths)]
+    shift = sorted(differences)[len(differences) // 2] if offset else 0
+    return all(abs(difference - shift) <= max(3, share * length)
+               for difference, length in zip(differences, remote_lengths))
 
 
 def _titles_unusable(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
@@ -1023,16 +1391,41 @@ def _incomplete(local_tracks: list[dict[str, object]], remote_tracks: list[dict[
 
 def _misspelt_with_its_length(local: dict[str, object], remote: dict[str, object]) -> bool:
     """A title a letter or two off (a tag or a MusicBrainz title that lost its accented letters)
-    with the same length, within 3 s."""
+    with the same length, within 3 s. A title of four letters may be one letter off after its first
+    ("Grey" and "Gray", matcher 12): the typo rule alone starts at five letters, since a short word a letter
+    off is often another word; the length is what tells a slip."""
     seconds, length = float(local.get("duration_seconds") or 0), float(remote.get("length") or 0) / 1000
-    return bool(seconds and length) and abs(seconds - length) <= 3 and _within_typo_distance(
-        _compact(fold(local.get("title"))), _compact(fold(remote.get("title"))))
+    if not (seconds and length) or abs(seconds - length) > 3:
+        return False
+    a, b = _compact(fold(local.get("title"))), _compact(fold(remote.get("title")))
+    return _within_typo_distance(a, b) or len(a) == len(b) == _SHORT_SLIP_LETTERS and a[0] == b[0] and sum(
+        x != y for x, y in zip(a, b)) == 1
+
+
+_SHORT_SLIP_LETTERS = 4
+# A title inside the other names its song from this many letters.
+_CONTAINED_TITLE_LETTERS = 4
+
+
+def _contained_with_its_length(local: dict[str, object], remote: dict[str, object]) -> bool:
+    """Every word of one title inside the other ("Second Battle - Intro" and "Second Battle", "[Bonus] Tribute -
+    My Sweet Lantern (Ada North)" and "My Sweet Lantern") with the same length, within 3 s (matcher 12). A title
+    naming only the other's part in brackets ("Finale" of "Harbour Clan (Finale)") is another track."""
+    seconds, length = float(local.get("duration_seconds") or 0), float(remote.get("length") or 0) / 1000
+    if not (seconds and length) or abs(seconds - length) > 3:
+        return False
+    titles = sorted((str(local.get("title") or ""), str(remote.get("title") or "")), key=lambda title: len(fold(title).split()))
+    shorter, longer = fold(titles[0]).split(), fold(titles[1]).split()
+    unbracketed = set(fold(_BRACKETS.sub(" ", titles[1])).split())
+    return len("".join(shorter)) >= _CONTAINED_TITLE_LETTERS and set(shorter) <= set(longer) \
+        and bool(set(shorter) & unbracketed)
 
 
 # A medley's parts: "Main Title / Harbour Lights". One named by one of its songs has at most
 # this many parts; its parts run together agree from this many letters at this similarity (a few
 # typos in a long run of cue names).
-_MEDLEY_PARTS = re.compile(r"\s+/\s+")
+# " / ", or a slash between two words of three letters or more ("Main Title/Harbour Lights", not "AC/DC").
+_MEDLEY_PARTS = re.compile(r"\s+/\s+|(?<=[^\W\d_]{3})/(?=[^\W\d_]{3})")
 _MEDLEY_PART_LIMIT = 3
 _MEDLEY_RUN_LETTERS = 20
 _MEDLEY_RUN_SIMILARITY = 0.9

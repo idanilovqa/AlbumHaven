@@ -1290,6 +1290,7 @@
     "js/runtime/album-track-table.js": {
       "requires": [
         "js/button-component.js",
+        "js/runtime/alert-components.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/compact-data-table.js",
         "js/runtime/gallery-main-components.js",
@@ -1628,6 +1629,7 @@
       "requires": [
         "js/button-component.js",
         "js/navigation-tree.js",
+        "js/path-input.js",
         "js/runtime/album-artbox.js",
         "js/runtime/album-track-table.js",
         "js/runtime/alert-components.js",

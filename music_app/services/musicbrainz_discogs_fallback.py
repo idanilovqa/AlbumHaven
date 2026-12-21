@@ -17,6 +17,7 @@ matcher still has to prove on album evidence. Nothing writes media tags.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 
 from music_app.services.discogs_metadata import DiscogsMetadataClient
@@ -31,7 +32,7 @@ from music_app.services.musicbrainz_evidence import (
     search_title,
     title_agreement,
 )
-from music_app.services.musicbrainz_track_order import pair_tracks
+from music_app.services.musicbrainz_track_order import lengths_agree_in_place, pair_tracks
 from music_app.services.tracklist_sections import discogs_sections, local_discs
 
 _MAX_ARTISTS = 3
@@ -74,12 +75,36 @@ def _title_parts(title: str) -> list[str]:
     return [part for part in dict.fromkeys(parts) if part]
 
 
+# Words Discogs and local tags abbreviate alike: each side is also compared with them spelt out.
+_SPELT_OUT = ((re.compile(r"\bdr\b\.?", re.IGNORECASE), "Doctor"), (re.compile(r"\bst\b\.?", re.IGNORECASE), "Saint"),
+              (re.compile(r"\bmt\b\.?", re.IGNORECASE), "Mount"), (re.compile(r"\s*&\s*"), " and "))
+
+
+def _spelt_out(title: str) -> str:
+    for pattern, word in _SPELT_OUT:
+        title = pattern.sub(word, title)
+    return title
+
+
 def _agreement(local_title: str, remote_title: str, names: tuple[str, ...]) -> str | None:
     for part in _title_parts(remote_title):
-        agreement = title_agreement(local_title, part, names)
+        agreement = title_agreement(local_title, part, names) \
+            or title_agreement(_spelt_out(local_title), _spelt_out(part), names)
         if agreement:
             return agreement
     return None
+
+
+# Quote marks the tags use for an apostrophe, and the punctuation a free-text search reads as noise.
+_APOSTROPHES = re.compile(r"[`´‘’ʼ′]")
+_SEARCH_NOISE = re.compile(r"[^\w\s']+")
+
+
+def discogs_search_title(title: object, *, free_text: bool = False) -> str:
+    """An album title as Discogs' search reads it best: without its brackets, edition words and disc
+    marker (``search_title``) and with straight apostrophes; for a free-text search, other punctuation dropped."""
+    title = _APOSTROPHES.sub("'", search_title(title))
+    return " ".join(_SEARCH_NOISE.sub(" ", title).split()) if free_text else title
 
 
 def resolve_with_discogs(context: dict[str, object], *, discogs: DiscogsMetadataClient, musicbrainz) -> dict[str, object]:
@@ -155,15 +180,66 @@ def _certain_album(album, agreement, release, year) -> dict[str, object] | None:
     for disc, tracks in candidates:
         signals = album_signals(album, {"first_release_date": year, "tracks": tracks})
         if album_level(agreement, signals) == "strong" and _CERTAIN <= signals:
-            return {**{key: release.get(key) for key in _DETAILS}, **_pairing(album.get("tracks") or [], tracks),
-                    "local_album_id": album.get("id"), "local_title": album["title"],
-                    "discogs_release_id": release["id"], "discogs_master_id": release.get("master_id"),
-                    "discogs_title": release["title"], "discogs_year": release.get("year"), "disc_position": disc,
-                    "artists": release.get("artists") or [],
-                    # The whole release is stored; ``disc_position`` names the disc that matched.
-                    "barcodes": release["barcodes"], "signals": sorted(signals), "tracks": release["tracks"],
-                    "track_sections": discogs_sections(local_discs(album.get("tracks") or []), tracks)}
+            return _found_album(album, release, tracks, disc, signals)
     return None
+
+
+def _found_album(album, release, tracks, disc, signals) -> dict[str, object]:
+    return {**{key: release.get(key) for key in _DETAILS}, **_pairing(album.get("tracks") or [], tracks),
+            "local_album_id": album.get("id"), "local_title": album["title"],
+            "discogs_release_id": release["id"], "discogs_master_id": release.get("master_id"),
+            "discogs_title": release["title"], "discogs_year": release.get("year"), "disc_position": disc,
+            "artists": release.get("artists") or [],
+            # The whole release is stored; ``disc_position`` names the disc that matched.
+            "barcodes": release["barcodes"], "signals": sorted(signals), "tracks": release["tracks"],
+            "track_sections": discogs_sections(local_discs(album.get("tracks") or []), tracks)}
+
+
+# A tracklist this long at least, for lengths alone to name the release.
+_LENGTH_MATCH_TRACKS = 3
+
+
+def _length_difference(local_tracks, tracks) -> float | None:
+    """The tracks' summed length difference in seconds where the whole release lists as many tracks as the files,
+    their lengths agree in place (the "durations" rule), and the tracklist is long enough to tell; else None."""
+    ordered = sorted(local_tracks, key=lambda track: (int(track.get("disc_number") or 1),
+                                                      int(track.get("track_number") or 0)))
+    if len(ordered) < _LENGTH_MATCH_TRACKS or not lengths_agree_in_place(ordered, tracks):
+        return None
+    return sum(abs(float(local.get("duration_seconds") or 0) - float(remote.get("length") or 0) / 1000)
+               for local, remote in zip(ordered, tracks))
+
+
+def release_by_lengths(album: dict[str, object], fetched: list[tuple[str, dict[str, object]]]) -> dict | None:
+    """The album's release among those its searches already fetched (no request of its own), for a tracklist
+    titled otherwise (translated or misspelled, G8): a release titled like the album, listing as many tracks as
+    the files at lengths that agree, the closest: a title search's first, then an artist and title search's, then
+    a free-text search's. A release only the title or free text found counts when its credit names the artist, as
+    a title search's must. ``fetched`` holds (the search's kind, release) in fetch order. None when none fits."""
+    local_title = str(album.get("title") or "")
+    names = tuple(str(album.get(key) or "") for key in ("local_name", "canonical_name") if album.get(key))
+    for kind in ("title", "artist", "free_text"):
+        best = None
+        for searched, release in fetched:
+            if searched != kind or not _agreement(local_title, release["title"], names) \
+                    or (kind != "artist" and not _credits(str(album.get("local_name") or ""), release)):
+                continue
+            difference = _length_difference(list(album.get("tracks") or []), release["tracks"])
+            if difference is not None and (best is None or difference < best[0]):
+                best = (difference, release)
+        if best:
+            release = best[1]
+            signals = {"track_count", "durations"} | ({"year"} if release.get("year") == album.get("year")
+                                                      else set())
+            return _found_album(album, release, release["tracks"], None, signals)
+    return None
+
+
+def _credits(artist_name: str, release: dict[str, object]) -> bool:
+    """Whether a release's credit names the artist or one of its participants, in any script."""
+    return credit_names_artist(artist_name, [
+        {"name": part.get("name"), "artist_name": part.get("anv"), "join_phrase": part.get("join") or " & "}
+        for part in release.get("artists") or []])
 
 
 def _media(tracks: list[dict[str, object]]) -> dict[int, list[dict[str, object]]]:
@@ -209,36 +285,82 @@ def refresh_certain_release(album: dict[str, object], *, release_id: int,
 # A barcode search, an artist and title search, and two releases from each.
 _SEARCH_REQUESTS = 6
 _SEARCH_RELEASES = 2
+# A free-text search of this many results, whose first _FREE_TEXT_RELEASES titled like the album are fetched.
+_FREE_TEXT_RESULTS = 25
+_FREE_TEXT_RELEASES = 3
 
 
 def search_certain_release(album: dict[str, object], *, artist_name: str, barcode: str | None,
-                           discogs: DiscogsMetadataClient, title_alone: bool = False) -> dict[str, object]:
+                           discogs: DiscogsMetadataClient, title_alone: bool = False,
+                           free_text: bool = False, fetched: list | None = None) -> dict[str, object]:
     """The Discogs release a local album certainly is, found by search (S8: a " / " album whose
     MusicBrainz release links to no Discogs release): the MusicBrainz barcode first, then the
-    artist and title. A candidate counts only by the fallback's own rule (title, track titles
-    and track count, a whole release or one disc). With ``title_alone`` it searches the title
+    artist and title. With ``free_text`` it makes one free-text search of the artist and title instead (matcher
+    12: a release the fielded search misses), and compares its first candidates titled like the album. A
+    candidate counts only by the fallback's own rule (title, track titles and track count, a whole release or
+    one disc), never by the search hit. With ``title_alone`` it searches the title
     only, for a release Discogs credits in another script or spelling, and a candidate counts
     only when its credit names the artist or one of its participants ("Илья Оринов" for
     "Ilya Orinov & Solar Lantern"). ``classification`` is "found" (with ``album``),
-    "not_found" when nothing is certain, or why Discogs did not answer."""
-    budget = _Budget(_SEARCH_REQUESTS)
+    "not_found" when nothing is certain, or why Discogs did not answer. Each release fetched is added to
+    ``fetched``, with the kind of search that listed it (``release_by_lengths``)."""
+    budget = _Budget(1 + _FREE_TEXT_RELEASES if free_text else _SEARCH_REQUESTS)
     names = (artist_name,)
-    # Discogs spells the apostrophe straight; local titles often carry the curly one (U+2019).
-    title = search_title(album.get("title")).replace("’", "'")
-    searches = ([{"barcode": barcode}] if barcode else []) + [
+    local_title = str(album.get("title") or "")
+    title = discogs_search_title(local_title)
+    searches = [] if free_text else ([{"barcode": barcode}] if barcode else []) + [
         {"title": title} if title_alone else {"artist": artist_name, "title": title}]
+
+    def certain(candidate_id: int):
+        looked_up = _call(budget, discogs.release, candidate_id)
+        release = (looked_up or {}).get("release")
+        if release and fetched is not None:
+            fetched.append(("title" if title_alone else "free_text" if free_text else "artist", release))
+        agreement = release and _agreement(local_title, release["title"], names)
+        return agreement and (not title_alone or _credits(artist_name, release)) \
+            and _certain_album(album, agreement, release, release.get("year"))
+
     try:
         for search in searches:
             found = _call(budget, discogs.search_releases, **search)
             for candidate in ((found or {}).get("releases") or [])[:_SEARCH_RELEASES]:
-                looked_up = _call(budget, discogs.release, candidate["id"])
-                release = (looked_up or {}).get("release")
-                agreement = release and _agreement(str(album.get("title") or ""), release["title"], names)
-                certain = agreement and (not title_alone or credit_names_artist(artist_name, [
-                    {"name": part.get("name"), "artist_name": part.get("anv"), "join_phrase": part.get("join") or " & "}
-                    for part in release.get("artists") or []])) \
-                    and _certain_album(album, agreement, release, release.get("year"))
-                if certain:
+                if album_found := certain(candidate["id"]):
+                    return {"classification": "found", "album": album_found}
+        if free_text:
+            found = _call(budget, discogs.search_releases, limit=_FREE_TEXT_RESULTS,
+                          query=f"{artist_name} {discogs_search_title(local_title, free_text=True)}")
+            # A result is titled "Artist - Title": only those whose title agrees are fetched and compared.
+            titled = [candidate for candidate in (found or {}).get("releases") or []
+                      if _agreement(local_title, candidate["title"].partition(" - ")[2] or candidate["title"], names)]
+            for candidate in titled[:_FREE_TEXT_RELEASES]:
+                if album_found := certain(candidate["id"]):
+                    return {"classification": "found", "album": album_found}
+    except _Failure as failure:
+        return {"classification": failure.classification}
+    return {"classification": "not_found"}
+
+
+def search_album_alone(album: dict[str, object], *, artist_name: str,
+                       discogs: DiscogsMetadataClient) -> dict[str, object]:
+    """The Discogs release of an album whose artist neither MusicBrainz nor Discogs found (G8): one search of its
+    title, then one of its title and the local artist name, two releases from each. Under any credit (Discogs may
+    spell the artist otherwise), a release counts only when its title, track titles, track count and lengths all
+    agree. ``classification`` "found" (with ``album``), "not_found", or why Discogs did not answer."""
+    budget = _Budget(_SEARCH_REQUESTS)
+    local_title = str(album.get("title") or "")
+    title = discogs_search_title(local_title)
+    asked: set[int] = set()
+    try:
+        for search in ({"title": title}, {"artist": artist_name, "title": title}):
+            found = _call(budget, discogs.search_releases, **search)
+            for candidate in ((found or {}).get("releases") or [])[:_SEARCH_RELEASES]:
+                if candidate["id"] in asked:
+                    continue
+                asked.add(candidate["id"])
+                release = (_call(budget, discogs.release, candidate["id"]) or {}).get("release")
+                agreement = release and _agreement(local_title, release["title"], (artist_name,))
+                certain = agreement and _certain_album(album, agreement, release, release.get("year"))
+                if certain and "durations" in certain["signals"]:
                     return {"classification": "found", "album": certain}
     except _Failure as failure:
         return {"classification": failure.classification}

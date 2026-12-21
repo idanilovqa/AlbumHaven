@@ -242,6 +242,13 @@
 :root[data-excluded-latin-languages~="tha"] .album-track-table__transliteration[data-latin-language="tha"],
 :root[data-excluded-latin-languages~="other"] .album-track-table__transliteration[data-latin-language="other"] { display: none; }
 .album-track-table__secondary { display: block; color: var(--appearance-muted, var(--muted)); font-size: 0.7rem; line-height: 1.15; }
+/* A title's translation (matcher 12): dimmed and italic on a line of its own, so it never reads as the credit line. */
+.album-track-table__translation {
+  display: block; overflow: hidden; color: var(--appearance-muted, var(--muted)); font-size: 0.7rem; font-style: italic;
+  line-height: 1.15; text-overflow: ellipsis; white-space: nowrap;
+}
+.album-track-table:not([data-density='default']) .album-track-table__row--translated [data-cdt-column="title"] { max-block-size: none; }
+.album-track-table__row--translated .album-track-table__title { padding-block: 3px; }
 .album-track-table__mobile-meta { display: none; }
 .album-track-table__metric { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .album-track-table__metric-empty { color: var(--appearance-muted, var(--muted)); }

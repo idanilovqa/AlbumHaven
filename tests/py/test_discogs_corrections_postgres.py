@@ -78,12 +78,13 @@ def test_an_album_discogs_found_for_it_alone_is_compared_the_same_way(monkeypatc
 
 
 def test_musicbrainz_wins_where_both_have_a_release(monkeypatch):
-    # Discogs is read only where MusicBrainz has no release.
+    # Discogs is read only where MusicBrainz has no release: a release group alone has no tracklist, so an album
+    # MusicBrainz decided only to one compares its found Discogs release (compare rules 10, 0437).
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         _store_discogs(connection, DISCOGS, "A Discogs Title", "Someone Else", ["Other 1", "Other 2"])
         _artist_fallback(connection, "rel-cedar", DISCOGS)
-        _lookup(connection, "rel-else", DISCOGS)  # a MusicBrainz release group: MusicBrainz still wins
+        _lookup(connection, "rel-else", DISCOGS)  # a MusicBrainz release group only: no MusicBrainz release
 
     repository.refresh(observed_at=NOW)
 
@@ -91,7 +92,8 @@ def test_musicbrainz_wins_where_both_have_a_release(monkeypatch):
     assert {source for *_change, source in _changes(repository, "rel-cedar")} == {"musicbrainz"}
     assert not {proposed for _field, proposed, *_rest in _changes(repository, "rel-cedar")} & {
         "A Discogs Title", "Someone Else", "Other 1", "Other 2"}
-    assert _stored(setup_url, "rel-else") is None
+    assert dict(_stored(setup_url, "rel-else")) == {"source": "discogs", "discogs_release_id": DISCOGS,
+                                                     "release_mbid": None}
 
 
 def test_a_changed_discogs_release_is_compared_again(monkeypatch):
@@ -133,3 +135,44 @@ def test_discogs_wins_where_mbid_info_found_the_musicbrainz_tracklist_malformed(
                                                       "release_mbid": None}
     assert {(field, source) for field, _proposed, _mode, source in _changes(repository, "rel-cedar")} == {
         ("album", "discogs"), ("title", "discogs")}
+
+
+def _richer(setup_url, album_key):
+    from music_app.services.musicbrainz_corrections_postgres import _COMPARE_SQL
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        album_id = connection.execute("select id from library.local_albums where album_key = %s",
+                                      (album_key,)).fetchone()["id"]
+        row = connection.execute(_COMPARE_SQL, {"album_ids": [album_id]}).fetchone()
+    return row and (row["richer_discogs_tracks"], row["richer_discogs_pairing"])
+
+
+def test_g8_a_musicbrainz_album_also_matched_on_discogs_reads_that_releases_titles_and_pairing(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    pairing = [{"disc_number": 1, "track_number": 2, "release_disc": 1, "release_position": 2}]
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_discogs(connection, DISCOGS, "Amber Cedar", "Amberline", ["Don't Wander", "Song 2 (Harbor Mix)"])
+        _lookup(connection, "rel-cedar", DISCOGS)
+        _store_discogs(connection, DISCOGS + 1, "Nothing At All", "Nobody", ["Song 1", "Song 2"])
+        _artist_fallback(connection, "rel-none", DISCOGS + 1)
+    repository.refresh(observed_at=NOW)
+    tracks, stored_pairing = _richer(setup_url, "rel-cedar")
+    assert [track["title"] for track in tracks] == ["Don't Wander", "Song 2 (Harbor Mix)"] and stored_pairing == []
+    # A Discogs-only album compares Discogs itself: no second reading.
+    assert _richer(setup_url, "rel-none") == (None, None)
+    with isolatedPostgres._connect(setup_url) as connection:
+        before = connection.execute("select count(*) as marks from library.musicbrainz_correction_refresh_marks"
+                                    ).fetchone()["marks"]
+        # The lookup's pairing changing marks the album (0455) and changes its signature.
+        connection.execute("update library.local_album_discogs_lookups set track_pairing = %s::jsonb"
+                           " where album_key = 'rel-cedar'", (json.dumps(pairing),))
+        after = connection.execute("select count(*) as marks from library.musicbrainz_correction_refresh_marks"
+                                   ).fetchone()["marks"]
+        signature = connection.execute("select signature from library.local_album_musicbrainz_corrections"
+                                       " where album_key = 'rel-cedar'").fetchone()["signature"]
+    assert after == before + 1
+    repository.refresh(observed_at=NOW)
+    assert _richer(setup_url, "rel-cedar")[1] == pairing
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select signature from library.local_album_musicbrainz_corrections"
+                                  " where album_key = 'rel-cedar'").fetchone()["signature"] != signature

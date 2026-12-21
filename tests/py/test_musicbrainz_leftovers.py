@@ -32,8 +32,9 @@ MATCHED = {"id": RELEASE, "release_group_id": GROUP, "media": [_medium(1, MAIN)]
 
 
 class Mirror:
-    def __init__(self, releases, *, on=(EDITION,), budget=100, failing=False):
+    def __init__(self, releases, *, on=(EDITION,), budget=100, failing=False, editions=()):
         self.releases, self.on, self.remaining, self.failing, self.calls = releases, on, budget, failing, []
+        self.editions = list(editions)
 
     def call(self, method, *args, **kwargs):
         if self.remaining <= 0:
@@ -46,6 +47,8 @@ class Mirror:
             title = args[0]
             return {"classification": "complete", "recordings": [
                 {"id": "r", "title": title, "artist_mbids": [ARTIST], "release_mbids": [RELEASE, *self.on]}]}
+        if method == "release_group_editions":
+            return {"classification": "complete", "releases": self.editions}
         assert method == "lookup_release_tracklist"
         release = self.releases.get(args[0])
         return {"classification": "complete" if release else "not_found", "release": release}
@@ -252,3 +255,40 @@ def test_a_file_left_at_the_slot_of_a_release_track_is_that_track_unconfirmed_ne
     album["tracks"].append({"id": 4, "title": "Bonus", "duration_seconds": 100, "disc_number": 1,
                             "track_number": 4, "folder": "Cedar"})
     assert [entry["track_ids"] for entry in album_leftovers(album, matched, [ARTIST], Mirror({}), observed_at=NOW)] == [[4]]
+
+
+LATER = "00000000-0000-4000-8000-0000000000c4"
+
+
+def _edition(mbid, date, bonus, disambiguation=None):
+    return {"id": mbid, "release_group_id": GROUP, "date": date, "disambiguation": disambiguation,
+            "media": [_medium(1, [*MAIN, ("Night Ferry", 200), *bonus])]}
+
+
+def test_songs_among_another_editions_tracks_are_a_bonus_from_that_edition_lengths_first_then_earliest():
+    # Neither a disc nor a release of their own: the album's group has an edition holding them among other tracks.
+    fitting = _edition(EDITION, "2008-09-30", [("Bonus One (outtake)", 181), ("Bonus Two", 190)], "anniversary")
+    off = _edition(LATER, "2001", [("Bonus One", 240), ("Bonus Two", 190)])
+    later = {**fitting, "id": EP, "date": "2010"}
+    mirror = Mirror({EDITION: fitting}, on=(), editions=[off, later, fitting])
+    entry = album_leftovers(_album(), MATCHED, [ARTIST], mirror, observed_at=NOW)[0]
+    assert (entry["outcome"], entry["release_mbid"], entry["release_group_mbid"], entry["track_ids"]) == (
+        "other_edition", EDITION, GROUP, [11, 12])
+    assert entry["edition_tracks"] == [
+        {"track_id": 11, "release_disc": 1, "release_position": 4, "title": "Bonus One (outtake)"},
+        {"track_id": 12, "release_disc": 1, "release_position": 5, "title": "Bonus Two"}]
+    assert entry["signals"] == ["durations", "track_list"]
+    assert mirror.calls.count("release_group_editions") == 1
+
+
+def test_a_set_another_edition_holds_only_in_part_stays_local_extras():
+    partial = _edition(EDITION, "2008", [("Bonus One", 180)])
+    assert _sets(Mirror({}, on=(), editions=[partial])) == [("Cedar/Bonus", "none", None, None, [11, 12])]
+
+
+def test_a_song_the_matched_release_holds_too_is_never_a_bonus_from_another_edition():
+    # Left unpaired only by an unsure pairing: every edition holds the release's own songs, so none is a bonus.
+    edition = _edition(EDITION, "2008", [("Bonus One", 180), ("Bonus Two", 190)])
+    album = _album(extra=[("Closing", 300)])
+    entries = album_leftovers(album, MATCHED, [ARTIST], Mirror({}, on=(), editions=[edition]), observed_at=NOW)
+    assert [entry["outcome"] for entry in entries] in ([], ["none"], ["waiting"])

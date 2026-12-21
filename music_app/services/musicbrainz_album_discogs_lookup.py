@@ -20,6 +20,8 @@ from music_app.services.musicbrainz_discogs_fallback import (
     job_retry_delay,
     pair_discogs_tracks,
     refresh_certain_release,
+    release_by_lengths,
+    search_album_alone,
     search_certain_release,
 )
 
@@ -30,6 +32,8 @@ from music_app.services.musicbrainz_discogs_fallback import (
 MAX_ALBUMS_PER_JOB = 20
 MAX_ORDER_VERSIONS = 6
 _NOT_AUDIO = ("dvd", "blu-ray", "vhs", "video")
+# An album whose artist neither MusicBrainz nor Discogs found: searched alone, strictly (``search_album_alone``).
+NO_ARTIST_FOUND = "no_artist_found"
 
 
 def lookup_album(album: dict[str, object], *, discogs) -> dict[str, object]:
@@ -87,21 +91,43 @@ def _find_release(album: dict[str, object], *, discogs) -> dict[str, object]:
         result = refresh_certain_release(album, release_id=int(album["known_release_id"]), discogs=discogs)
         if result["classification"] != "not_found":
             return result
+    if album.get("reason") == NO_ARTIST_FOUND:
+        return search_album_alone(album, artist_name=str(album.get("local_name") or "").strip(), discogs=discogs)
     names = {}
     for value in (album.get("local_name"), album.get("canonical_name")):
         name = str(value or "").strip()
         if name:
             names.setdefault(name.casefold(), name)
     result = {"classification": "invalid_request"}
+    fetched: list = []
     for name in names.values():
-        result = search_certain_release(album, artist_name=name, barcode=None, discogs=discogs)
+        result = search_certain_release(album, artist_name=name, barcode=None, discogs=discogs, fetched=fetched)
         if result["classification"] != "not_found":
             return result
     local_name = str(album.get("local_name") or "").strip()
     if local_name:
         result = search_certain_release(album, artist_name=local_name, barcode=None, discogs=discogs,
-                                        title_alone=True)
+                                        title_alone=True, fetched=fetched)
+    if result["classification"] == "not_found" and names:
+        # Then one free-text search of the first name and the title (matcher 12).
+        result = search_certain_release(album, artist_name=next(iter(names.values())), barcode=None,
+                                        discogs=discogs, free_text=True, fetched=fetched)
+    if result["classification"] == "not_found" and (by_lengths := release_by_lengths(album, fetched)):
+        # Last, a tracklist titled otherwise, among the releases already fetched: by track count and lengths (G8).
+        result = {"classification": "found", "album": by_lengths}
     return result
+
+
+def musicbrainz_lacks_edition(album: dict[str, object], found: dict[str, object] | None) -> str | None:
+    """What a lookup's answer says MusicBrainz lacks (0452, "MBID: Edition missing on MusicBrainz"):
+    ``discogs_edition``, an edition Discogs lists where MusicBrainz has no release, or only one missing some of
+    the files' tracks; ``files_edition``, with no Discogs release, the edition only the files hold of an album
+    MusicBrainz knows (a release group, no edition fits); else None."""
+    state, reason = album.get("mb_state"), album.get("reason")
+    if found:
+        lacking = state in ("unresolved", "release_group") or reason == "musicbrainz_tracks_missing"
+        return "discogs_edition" if lacking else None
+    return "files_edition" if state == "release_group" else None
 
 
 class AlbumDiscogsLookupProcessor:
@@ -144,7 +170,8 @@ class AlbumDiscogsLookupProcessor:
                                         retry_at=None if delay is None else observed_at + delay)
                 return {"processed": True, "state": state, "classification": classification, "job_id": job_id}
             self._repository.record(job_id=job_id, worker_id=worker_id, album=album, found=result.get("album"),
-                                    observed_at=observed_at)
+                                    observed_at=observed_at,
+                                    mb_needs_update=musicbrainz_lacks_edition(album, result.get("album")))
             found += classification == "found"
         self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", classification="complete",
                                 observed_at=observed_at)

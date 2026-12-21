@@ -4674,8 +4674,11 @@ function buildMusicBrainzCopiedLengthsHtml(copied) {
 }
 
 // The releases suggested for an album without a confirmed match, each with its local evidence and the shared
-// service badges to its MusicBrainz and, when known, Discogs page.
-function buildMusicBrainzSuggestedReleasesHtml(suggestions, { id, ariaLabel, heading = 'Suggested match' }) {
+// service badges to its MusicBrainz and, when known, Discogs page. ``prefix`` leads each release name; ``oneLine`` keeps
+// name and year on one line where the table has the width (stacked on phones).
+function buildMusicBrainzSuggestedReleasesHtml(suggestions, {
+  id, ariaLabel, heading = 'Suggested match', prefix = 'Suggested: ', oneLine = false,
+}) {
   return suggestions.length ? buildUtilityCompactTable({
     id, ariaLabel, columns: 'minmax(0,1.4fr) minmax(0,1fr) 72px', actionTrackWidth: '72px',
     columnsConfig: [{ key: 'release', label: heading }, { key: 'evidence', label: 'Local evidence' },
@@ -4687,7 +4690,7 @@ function buildMusicBrainzSuggestedReleasesHtml(suggestions, { id, ariaLabel, hea
         .map(([service, href]) => href && ButtonComponent.renderExternalServiceLink({ service, variant: 'icon', subject, href }))
         .filter(Boolean);
       return { key: suggestion.release_group_mbid || `${id}-${index}`, cells: {
-        release: `<span class="musicbrainz-identity-line"><span>Suggested: </span><strong>${escapeHtml(suggestion.title || 'Unknown release')}</strong>${suggestion.year ? `<small>${escapeHtml(suggestion.year)}</small>` : ''}</span>`,
+        release: `<span class="musicbrainz-identity-line${oneLine ? ' musicbrainz-identity-line--one-line' : ''}">${prefix ? `<span>${escapeHtml(prefix)}</span>` : ''}<strong>${escapeHtml(suggestion.title || 'Unknown release')}</strong>${suggestion.year ? `<small>${escapeHtml(suggestion.year)}</small>` : ''}</span>`,
         action: links.length ? `<span class="ui-external-link-list">${links.join('')}</span>` : '',
         evidence: `<span class="musicbrainz-identity-evidence">${escapeHtml(musicBrainzSuggestionEvidence(suggestion))}</span>`,
       } };

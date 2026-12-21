@@ -79,8 +79,9 @@ function buildMusicBrainzInfoVerifiedHtml(verified) {
 
 // How far a suggested release group agrees with the album (also Problematic Files' unlinked albums).
 function musicBrainzSuggestionEvidence(item) {
-  return item.title_agrees && item.tracks_agree === item.track_count ? `Title and ${item.track_count} tracks agree`
-    : `${item.tracks_agree} of ${item.track_count} tracks agree`;
+  const tracks = (count) => `${count} track${count === 1 ? '' : 's'}`;
+  return item.title_agrees && item.tracks_agree === item.track_count ? `Title and ${tracks(item.track_count)} agree`
+    : `${item.tracks_agree} of ${tracks(item.track_count)} ${item.track_count === 1 ? 'agrees' : 'agree'}`;
 }
 
 function musicBrainzInfoSuggestionsHtml(suggestions) {

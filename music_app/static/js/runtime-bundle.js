@@ -39558,8 +39558,11 @@ function buildMusicBrainzCopiedLengthsHtml(copied) {
 }
 
 // The releases suggested for an album without a confirmed match, each with its local evidence and the shared
-// service badges to its MusicBrainz and, when known, Discogs page.
-function buildMusicBrainzSuggestedReleasesHtml(suggestions, { id, ariaLabel, heading = 'Suggested match' }) {
+// service badges to its MusicBrainz and, when known, Discogs page. ``prefix`` leads each release name; ``oneLine`` keeps
+// name and year on one line where the table has the width (stacked on phones).
+function buildMusicBrainzSuggestedReleasesHtml(suggestions, {
+  id, ariaLabel, heading = 'Suggested match', prefix = 'Suggested: ', oneLine = false,
+}) {
   return suggestions.length ? buildUtilityCompactTable({
     id, ariaLabel, columns: 'minmax(0,1.4fr) minmax(0,1fr) 72px', actionTrackWidth: '72px',
     columnsConfig: [{ key: 'release', label: heading }, { key: 'evidence', label: 'Local evidence' },
@@ -39571,7 +39574,7 @@ function buildMusicBrainzSuggestedReleasesHtml(suggestions, { id, ariaLabel, hea
         .map(([service, href]) => href && ButtonComponent.renderExternalServiceLink({ service, variant: 'icon', subject, href }))
         .filter(Boolean);
       return { key: suggestion.release_group_mbid || `${id}-${index}`, cells: {
-        release: `<span class="musicbrainz-identity-line"><span>Suggested: </span><strong>${escapeHtml(suggestion.title || 'Unknown release')}</strong>${suggestion.year ? `<small>${escapeHtml(suggestion.year)}</small>` : ''}</span>`,
+        release: `<span class="musicbrainz-identity-line${oneLine ? ' musicbrainz-identity-line--one-line' : ''}">${prefix ? `<span>${escapeHtml(prefix)}</span>` : ''}<strong>${escapeHtml(suggestion.title || 'Unknown release')}</strong>${suggestion.year ? `<small>${escapeHtml(suggestion.year)}</small>` : ''}</span>`,
         action: links.length ? `<span class="ui-external-link-list">${links.join('')}</span>` : '',
         evidence: `<span class="musicbrainz-identity-evidence">${escapeHtml(musicBrainzSuggestionEvidence(suggestion))}</span>`,
       } };
@@ -57499,8 +57502,9 @@ function buildMusicBrainzInfoVerifiedHtml(verified) {
 
 // How far a suggested release group agrees with the album (also Problematic Files' unlinked albums).
 function musicBrainzSuggestionEvidence(item) {
-  return item.title_agrees && item.tracks_agree === item.track_count ? `Title and ${item.track_count} tracks agree`
-    : `${item.tracks_agree} of ${item.track_count} tracks agree`;
+  const tracks = (count) => `${count} track${count === 1 ? '' : 's'}`;
+  return item.title_agrees && item.tracks_agree === item.track_count ? `Title and ${tracks(item.track_count)} agree`
+    : `${item.tracks_agree} of ${tracks(item.track_count)} ${item.track_count === 1 ? 'agrees' : 'agree'}`;
 }
 
 function musicBrainzInfoSuggestionsHtml(suggestions) {

@@ -2164,6 +2164,12 @@
   min-width: 0;
 }
 
+/* Name and year on one line where the table has the width; stacked where the compact table stacks (phones). */
+.musicbrainz-identity-line--one-line { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+@media (max-width: 720px) {
+  .musicbrainz-identity-line--one-line { display: grid; }
+}
+
 .musicbrainz-identity-line small,
 .musicbrainz-identity-mbid,
 .musicbrainz-identity-evidence {

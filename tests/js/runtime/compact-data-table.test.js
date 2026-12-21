@@ -495,4 +495,8 @@ test('a full-span row attached to the row above renders as its sub-line: no divi
   assert.match(css, /\.compact-data-table-row \+ \.compact-data-table-row--attached\s*\{[^}]*border-top:\s*0/);
   assert.match(css, /\.compact-data-table-row--attached \[data-cdt-full-span\]\s*\{[^}]*padding-inline-start:\s*var\(--cdt-attached-indent/);
   assert.match(css, /\.compact-data-table-row--attached::before\s*\{[^}]*border-inline-start:[^}]*border-block-end:/);
+  // Equal specificity: the attached rules must come after the divider and cell padding rules they override.
+  const attachedAt = css.indexOf('.compact-data-table-row + .compact-data-table-row--attached');
+  assert.ok(attachedAt > css.indexOf('.compact-data-table-row + .compact-data-table-row {'), 'after the divider rule');
+  assert.ok(attachedAt > css.indexOf('.compact-data-table [role="cell"] {'), 'after the cell padding rule');
 });

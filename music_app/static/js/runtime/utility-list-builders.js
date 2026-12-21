@@ -4512,11 +4512,26 @@ function isMusicBrainzAlbumProblem(item) {
   return item?.entity_kind === 'musicbrainz_album';
 }
 
+// What the decided edition says about the album's tracklist: the gap labels (musicbrainz_problem_labels.py names
+// them too) and every detail line, kept together.
+const MUSICBRAINZ_EDITION_WORDING = {
+  missingTracks: 'MBID: Missing tracks',
+  missingCd: 'MBID: Missing CD',
+  tracksLine: (count, disc) => `MusicBrainz's edition has ${count} tracks on disc ${disc}; these aren't in your files:`,
+  discLine: (disc, count, tracks) => `${disc} of ${count} isn't in your files (${tracks} tracks).`,
+  mappingLine: "No MusicBrainz edition has your tracklist. On the closest edition, your tracks add up to these longer tracks:",
+  mappingColumns: { title: 'Track on MusicBrainz', length: 'Length', local: 'Your tracks', together: 'Together' },
+  copiedLine: 'MusicBrainz gives these tracks the same title and the same length to the second, so the length is likely copied from one to another:',
+  copiedColumns: { track: 'Track', title: 'Title on MusicBrainz', length: 'On MusicBrainz', local: 'Your file' },
+};
+
 // An album MusicBrainz has no info on (S5): its label and lookups. A listed album shows
 // them beneath its detected problems; an album listed only for this has this detail.
 // MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
 const MUSICBRAINZ_ALBUM_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Extra local tracks', 'MBID: No matching edition',
-  'MBID: Local album holds fewer tracks than every MusicBrainz edition', 'MBID: Remote info update needed'];
+  'MBID: Local album holds fewer tracks than every MusicBrainz edition', 'MBID: Remote info update needed',
+  MUSICBRAINZ_EDITION_WORDING.missingTracks, MUSICBRAINZ_EDITION_WORDING.missingCd,
+  'MBID: Bonus disc of another album'];
 function buildMusicBrainzLabelRowHtml(album, shown = []) {
   return (Array.isArray(album?.problem_reasons) ? album.problem_reasons : [])
     .filter(reason => MUSICBRAINZ_ALBUM_LABELS.includes(reason) && !shown.includes(reason))
@@ -4545,7 +4560,105 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_unlinked ? buildMusicBrainzUnlinkedBodyHtml(album.musicbrainz_unlinked) : '',
     album?.musicbrainz_album_key && reasons.includes(MUSICBRAINZ_HAS_NO_INFO_LABEL) ? buildMusicBrainzAlbumLookupHtml(album) : '',
     album?.musicbrainz_remote_lengths ? buildMusicBrainzRemoteLengthsHtml(album.musicbrainz_remote_lengths) : '',
+    album?.musicbrainz_edition_gaps ? buildMusicBrainzEditionGapsHtml(album.musicbrainz_edition_gaps) : '',
+    album?.musicbrainz_edition_mapping ? buildMusicBrainzEditionMappingHtml(album.musicbrainz_edition_mapping) : '',
+    album?.musicbrainz_copied_lengths ? buildMusicBrainzCopiedLengthsHtml(album.musicbrainz_copied_lengths) : '',
+    album?.musicbrainz_bonus_disc_of ? buildMusicBrainzBonusDiscHtml(album.musicbrainz_bonus_disc_of) : '',
   ].join('');
+}
+
+// "MBID: Bonus disc of another album": the local album whose edition holds this disc, as a link that opens it, and
+// the disc. The Edits Queue item that adds the disc to that album clears it.
+function buildMusicBrainzBonusDiscHtml(bonus) {
+  const title = String(bonus?.title || '').trim();
+  const position = Number(bonus?.disc_position);
+  if (!title || !Number.isInteger(position) || position < 1) return '';
+  const discTitle = String(bonus.disc_title || '').trim();
+  const link = `<button type="button" class="ui-text-link" data-open-album-key="${escapeHtml(bonus.album_key || '')}" data-open-album-title="${escapeHtml(title)}">${escapeHtml(title)}</button>`;
+  return `<p class="utility-detail-meta">Bonus disc of ${link}${escapeHtml(`, CD ${position}${discTitle ? ` • ${discTitle}` : ''}`)}</p>`;
+}
+
+// An album matched to an exact edition: the edition's tracks its files lack, disc by disc, and its discs no file
+// holds (the server lists audio discs only).
+function buildMusicBrainzEditionGapsHtml(gaps) {
+  const link = buildMusicBrainzExternalLinkHtml(gaps.musicbrainz_url, 'Open the edition on MusicBrainz',
+    { title: 'Open release page' });
+  const tracks = Array.isArray(gaps.missing_tracks) ? gaps.missing_tracks : [];
+  const discs = [...new Set(tracks.map((track) => track.disc))];
+  const trackTables = discs.map((disc) => {
+    const lacking = tracks.filter((track) => track.disc === disc);
+    const table = buildUtilityCompactTable({
+      id: `problematic-musicbrainz-missing-tracks-${disc}`, ariaLabel: `Tracks missing from disc ${disc}`,
+      columns: '56px minmax(0,1fr)',
+      columnsConfig: [{ key: 'track', label: 'Track' }, { key: 'title', label: 'Title on MusicBrainz' }],
+      headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline',
+      rows: lacking.map((track) => ({ key: `${disc}.${track.position}`, cells: {
+        track: escapeHtml(track.position), title: escapeHtml(track.title || '—'),
+      } })),
+    });
+    return `<p class="utility-detail-meta">${escapeHtml(MUSICBRAINZ_EDITION_WORDING.tracksLine(lacking[0].disc_track_count, disc))}</p>
+      <div class="utility-detected-table">${table}</div>`;
+  });
+  const discName = (item) => `${item.format || 'Disc'} ${item.position}`;
+  const line = (text) => `<p class="utility-detail-meta">${escapeHtml(text)}</p>`;
+  const missing = (Array.isArray(gaps.missing_discs) ? gaps.missing_discs : []).map((item) => (
+    line(MUSICBRAINZ_EDITION_WORDING.discLine(discName(item), item.disc_count, item.track_count))));
+  return `${[...trackTables, ...missing].join('')}<div class="utility-detected-actions">${link}</div>`;
+}
+
+// A length in seconds as m:ss, or h:mm:ss from an hour; a dash for none.
+function musicBrainzEditionLength(seconds) {
+  const total = Math.round(Number(seconds));
+  if (!(total > 0)) return '—';
+  const pad = (value) => String(value).padStart(2, '0');
+  const [hours, minutes] = [Math.floor(total / 3600), Math.floor((total % 3600) / 60)];
+  return hours ? `${hours}:${pad(minutes)}:${pad(total % 60)}` : `${minutes}:${pad(total % 60)}`;
+}
+
+// A table of an edition's tracks under its line, with the release page.
+function buildMusicBrainzEditionTracksHtml(edition, { id, ariaLabel, line, columns, columnsConfig, cells }) {
+  const tracks = Array.isArray(edition.tracks) ? edition.tracks : [];
+  const table = buildUtilityCompactTable({
+    id, ariaLabel, columns, columnsConfig, headers: 'visible', density: 'compact', overflow: 'local',
+    mobile: 'stack', frame: 'outline',
+    rows: tracks.map((track) => ({ key: `${track.disc}.${track.position}`, cells: cells(track) })),
+  });
+  const link = buildMusicBrainzExternalLinkHtml(edition.musicbrainz_url, 'Open the edition on MusicBrainz',
+    { title: 'Open release page' });
+  return `<p class="utility-detail-meta">${escapeHtml(line)}</p>
+    <div class="utility-detected-table">${table}</div><div class="utility-detected-actions">${link}</div>`;
+}
+
+// An album no edition matches: the closest edition's tracks that several of its tracks add up to.
+function buildMusicBrainzEditionMappingHtml(mapping) {
+  const words = MUSICBRAINZ_EDITION_WORDING.mappingColumns;
+  return buildMusicBrainzEditionTracksHtml(mapping, {
+    id: 'problematic-musicbrainz-edition-mapping', ariaLabel: 'Tracks your tracks add up to',
+    line: MUSICBRAINZ_EDITION_WORDING.mappingLine, columns: 'minmax(0,1.4fr) 80px minmax(0,1fr) 80px',
+    columnsConfig: [{ key: 'title', label: words.title }, { key: 'length', label: words.length },
+      { key: 'local', label: words.local }, { key: 'together', label: words.together }],
+    cells: (track) => ({
+      title: escapeHtml(track.title || '—'), length: escapeHtml(musicBrainzEditionLength(track.length_s)),
+      local: escapeHtml((Array.isArray(track.local_tracks) ? track.local_tracks : []).join(', ')),
+      together: escapeHtml(musicBrainzEditionLength(track.local_s)),
+    }),
+  });
+}
+
+// An edition whose tracks repeat one title and one length: MusicBrainz's data needs the update.
+function buildMusicBrainzCopiedLengthsHtml(copied) {
+  const words = MUSICBRAINZ_EDITION_WORDING.copiedColumns;
+  return buildMusicBrainzEditionTracksHtml(copied, {
+    id: 'problematic-musicbrainz-copied-lengths', ariaLabel: 'Tracks repeating a title and its length',
+    line: MUSICBRAINZ_EDITION_WORDING.copiedLine, columns: '56px minmax(0,1.4fr) 100px 80px',
+    columnsConfig: [{ key: 'track', label: words.track }, { key: 'title', label: words.title },
+      { key: 'length', label: words.length }, { key: 'local', label: words.local }],
+    cells: (track) => ({
+      track: escapeHtml(track.position), title: escapeHtml(track.title || '—'),
+      length: escapeHtml(musicBrainzEditionLength(track.length_s)),
+      local: escapeHtml(musicBrainzEditionLength(track.local_s)),
+    }),
+  });
 }
 
 // An album the user unlinked from MusicBrainz (Edit Tags' Continue & Unlink, a cleared MBID): no match is picked

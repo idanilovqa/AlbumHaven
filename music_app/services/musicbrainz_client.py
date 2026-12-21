@@ -94,6 +94,11 @@ def artist_url(mbid: object) -> str | None:
     return f"https://musicbrainz.org/artist/{normalized}" if normalized else None
 
 
+def release_url(mbid: object) -> str | None:
+    normalized = _valid_mbid(mbid)
+    return f"https://musicbrainz.org/release/{normalized}" if normalized else None
+
+
 def release_group_url(mbid: object) -> str | None:
     normalized = _valid_mbid(mbid)
     return f"https://musicbrainz.org/release-group/{normalized}" if normalized else None
@@ -265,13 +270,13 @@ _DATA_ARTIST_MBID = "33cf029c-63b0-41a0-9855-be2a3665fb3b"
 
 
 # Video media are not discs of the album (a bonus DVD).
-_VIDEO_FORMATS = frozenset({"dvd", "dvd-video", "blu-ray", "hd-dvd", "vhs", "vcd", "svcd", "umd", "laserdisc"})
+VIDEO_FORMATS = frozenset({"dvd", "dvd-video", "blu-ray", "hd-dvd", "vhs", "vcd", "svcd", "umd", "laserdisc"})
 
 
 def _is_audio_medium(medium: JsonDict) -> bool:
     # The video side of a hybrid disc ("DVDplus (DVD-Video side)") is video too.
     media_format = _text(medium.get("format")).casefold()
-    return media_format not in _VIDEO_FORMATS and "video side" not in media_format \
+    return media_format not in VIDEO_FORMATS and "video side" not in media_format \
         and _integer(medium.get("track-count")) > 0
 
 

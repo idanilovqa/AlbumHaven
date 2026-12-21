@@ -12,3 +12,6 @@ create table if not exists integration.discogs_release_musicbrainz_releases (
   checked_at timestamptz not null,
   check ((state = 'found') = (release_mbid is not null and how is not null))
 );
+-- Which Discogs releases name a MusicBrainz release, read by that release (whether an edition is in the library).
+create index if not exists discogs_release_musicbrainz_releases_release_mbid_idx
+  on integration.discogs_release_musicbrainz_releases (release_mbid);

@@ -12,12 +12,14 @@ import unicodedata
 from collections.abc import Mapping
 
 from music_app.services.artist_credit_parts import collapsed_credit
+from music_app.services.artist_credits import alternative_names
 from music_app.services.filename_evidence import is_placeholder
 from music_app.services.music_identity_matching import transliterate_cyrillic
 from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID
 from music_app.services.musicbrainz_evidence import collaboration_participants, mojibake_repair, name_keys
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
+from music_app.services.suite_titles import album_suites, headed_suite_title, richer_title, suite_heads, suite_title
 from music_app.services.tracklist_sections import local_disc_number, local_medium, musicbrainz_disc_names, untagged_disc
 
 KINDS = (
@@ -242,6 +244,13 @@ def _various_artists_only(credit: list[dict[str, object]]) -> bool:
                                 for part in credit)
 
 
+def _other_name_of(local_artist: object, credit: list[dict[str, object]], local_mbid: object) -> bool:
+    """Whether every artist a credit names is another name of the local artist (``alternative_names``): the tag
+    stays, and Album Details lists the credited name beside it."""
+    parts = collapsed_credit(credit)
+    return bool(parts) and len(alternative_names(local_artist, parts, local_mbid=local_mbid)) == len(parts)
+
+
 def _credited_form_of(local_artist: object, credit: list[dict[str, object]]) -> bool:
     """Whether a release credits the local artist alone under another credited form ("Robin's
     Ensemble" for "Ensemble"): shown on the album, never written to its tag."""
@@ -354,7 +363,9 @@ def _adds_version(current: object, proposed: object) -> bool:
 
 def _numerals_only(current: object, proposed: object) -> bool:
     """Whether two titles differ only by Roman against Arabic numerals ("Episode 1", "Episode I")."""
-    plain = lambda text: [plain_letters(comparable(token)) for token in str(text or "").split()]
+    # A lone dash or colon is no word: "Song - Coda" and "Song: Coda" differ by punctuation, not numerals.
+    plain = lambda text: [word for word in (plain_letters(comparable(token)) for token in str(text or "").split())
+                          if word]
     return plain(current) != plain(proposed) and _title_words(current) == _title_words(proposed)
 
 
@@ -399,12 +410,55 @@ def _part_to_bare_number(current: object, proposed: object) -> bool:
     return named is not None and named == _part(_BARE_PART, proposed)
 
 
+def _suite_titles(album: Mapping[str, object],
+                  pairs: list[tuple[int, int, Mapping[str, object], Mapping[str, object]]]) -> dict[int, str]:
+    """The title each paired suite track takes, by ``id`` of its local track: a suite head in front (an index,
+    then the name the album shares) stays before the source's song, or keeps a richer local title whole; a suite
+    part named on either side keeps that name in the one form (``suite_title``: "Part" reads ", Part I", a bare
+    number Roman, number words stay, never a letter). Tracks with neither take the source's title."""
+    tracks = list(album.get("tracks") or ())
+    remote_tracks = [track for medium in album.get("media") or () for track in medium.get("tracks") or ()]
+    heads = {id(track): head for track, head in zip(tracks, suite_heads(track.get("title") for track in tracks))}
+    local_parts = {id(track): part for track, part in zip(tracks, album_suites(track.get("title") for track in tracks))}
+    remote_parts = {id(track): part for track, part in
+                    zip(remote_tracks, album_suites(track.get("title") for track in remote_tracks))}
+    titles = {}
+    for _disc, _number, local, remote in pairs:
+        headed = headed_suite_title(heads.get(id(local)), local.get("title"), remote.get("title"))
+        local_part, remote_part = local_parts.get(id(local)), remote_parts.get(id(remote))
+        if headed is not None:
+            titles[id(local)] = headed
+        elif local_part is not None and remote_part is not None and remote_part.kind == "arabic" \
+                and local_part.kind != "arabic":
+            # A source numbering bare ("Titania (1)") never rewrites a part the tags name ("Titania Part 1").
+            continue
+        elif local_part is not None or remote_part is not None:
+            titles[id(local)] = suite_title(local.get("title"), local_part, remote.get("title"), remote_part)
+    return titles
+
+
+def _credit_artists(credit: object) -> frozenset[str]:
+    return frozenset(str(part.get("artist_mbid") or "").lower() or comparable(part.get("name")).casefold()
+                     for part in credit or () if isinstance(part, Mapping))
+
+
+def _track_credit(track: Mapping[str, object], release_credit: object) -> list[Mapping[str, object]]:
+    """A release track's artist: its own credit, or its recording's where the track's only repeats the release's
+    and the recording names another artist (a promo credited to one band holding another's recordings)."""
+    credit = list(track.get("artist_credit") or [])
+    recording = list(track.get("recording_artist_credit") or [])
+    if recording and credit and _credit_artists(credit) == _credit_artists(release_credit) \
+            and _credit_artists(recording) != _credit_artists(credit):
+        return recording
+    return credit
+
+
 def _names_every_track_artist(album: Mapping[str, object]) -> bool:
     """Whether a split album's artist ("Ada North / Ben South") names exactly the artists the release credits on
     its tracks, more than its own credit names: it stays, and each track takes its own artist (matcher 12). A
     release crediting them all ("Ada North; Ben South") is still proposed in its own form."""
     participants = collaboration_participants(album.get("artist_name"))
-    credits = [track.get("artist_credit") or [] for medium in album.get("media") or ()
+    credits = [_track_credit(track, album.get("release_credit_parts")) for medium in album.get("media") or ()
                for track in medium.get("tracks") or ()]
     released = [{"name": name} for name in collaboration_participants(album.get("release_credit"))]
     if len(participants) < 2 or not credits or all(_credit_names(name, released) for name in participants):
@@ -423,16 +477,23 @@ def _credit_names(names: str, credit: object) -> bool:
 
 
 def _proposed_value(field: str, current: object, proposed: object, album: Mapping[str, object],
-                    remote: Mapping[str, object] | None, local: Mapping[str, object] | None = None) -> str | None:
+                    remote: Mapping[str, object] | None, local: Mapping[str, object] | None = None, *,
+                    suite: bool = False) -> str | None:
     """The value to propose for a compared change, or None for none. A Roman against an Arabic numeral
-    is no change, nor is a named part against a bare number; a title drops "feat. X" only where the track's credit names X, else keeps it. An album title is proposed as the release has it, series words or not."""
+    is no change outside a suite (whose bare number reads Roman, ``_suite_titles``), nor is a named part against a bare number; a title drops "feat. X" only where the track's credit names X, else keeps it. An album title is proposed as the release has it, series words or not."""
     proposed = str(proposed or "").strip()
     if field in ("album", "title") and (repaired := mojibake_repair(current, proposed)):
         # Letters misread in another code page ("Prelśdio"): repaired, a richer local title kept whole
         # ("Prelúdio - Vidro" for the release's "Prelúdio", matcher 12).
         return repaired if comparable(repaired).startswith(comparable(proposed)) else proposed
-    if field in ("album", "title") and (_numerals_only(current, proposed) or _part_to_bare_number(current, proposed)):
+    if field in ("album", "title") and ((not suite and _numerals_only(current, proposed))
+                                       or _part_to_bare_number(current, proposed)):
         return None
+    if field == "title" and not suite and not _FEATURED.search(comparable(current)) \
+            and (richer := richer_title(current, proposed)) is not None:
+        # The files say more than the source ("Interlude - Glass"): only its spelling of the part both hold (G8).
+        # A "feat. X" the files add is the featured artist's rule below, not more of the title.
+        return richer if richer != str(current or "") else None
     if field == "title" and remote is not None and _adds_version(current, proposed) and not (
             same_track_title(current, remote.get("title")) and track_length_agrees(dict(local or {}), dict(remote))):
         # A version word ("(instrumental)", "(live)") only for the track that is that
@@ -542,7 +603,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     group_keys = {id(track): f"{int(medium.get('position') or 1)}:{int(track.get('position') or 0)}"
                   for medium in album.get("media") or [] for track in medium.get("tracks") or []}
 
-    def add(field, disc, track, current, proposed, kind=None, remote=None, local=None, extra=False):
+    def add(field, disc, track, current, proposed, kind=None, remote=None, local=None, extra=False, suite=False):
         if kind is None and (field, disc, track) in proposed_places:
             return
         change = (field, disc, track, str(current or ""), str(proposed or "").strip())
@@ -550,7 +611,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             if _withheld(field, current, proposed, album, group_tracks.get(group_keys.get(id(remote)))):
                 return
             if kind is None:
-                proposed = _proposed_value(field, current, proposed, album, remote, local)
+                proposed = _proposed_value(field, current, proposed, album, remote, local, suite=suite)
                 if proposed is None:
                     return
                 change = (field, disc, track, str(current or ""), proposed)
@@ -572,6 +633,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     add("album", 0, 0, album.get("title"), disc_title or album.get("release_title"))
     # "Various Artists" is proposed like any album artist; tracks keep their own.
     if not (_credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or [])
+            or _other_name_of(album.get("artist_name"), album.get("release_credit_parts") or [],
+                              album.get("artist_mbid"))
             or _names_every_track_artist(album)):
         add("album_artist", 0, 0, album.get("artist_name"), album.get("release_credit"))
     quality = (album.get("pairing") or {}).get("match_quality")
@@ -585,6 +648,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             pairs.append((copy[0], copy[1], local, remote))
     compared_titles = len(pairs)
     local_suites = _bare_suites(local.get("title") for local in album.get("tracks") or ())
+    suite_titles = _suite_titles(album, pairs)
     for disc, number, local, remote in pairs:
         # A release naming the part is proposed in its own form, numerals and separator included;
         # "Title: Part N" only where it numbers bare or names no part.
@@ -592,11 +656,16 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         if named and _part(_NAMED_PART, remote.get("title")) is None:
             add("title", disc, number, local.get("title"), named, "part_number")
         else:
-            add("title", disc, number, local.get("title"), remote.get("title"), remote=remote, local=local)
-        credit = remote.get("artist_credit") or []
-        # "Various Artists" names no one; a track takes only its own artist, and
-        # keeps its tag where the credit is only another form of it ("LBN" for "Long Band Name").
-        if not _various_artists_only(credit) and not _credited_form_of(local.get("artist"), credit):
+            add("title", disc, number, local.get("title"), suite_titles.get(id(local), remote.get("title")),
+                remote=remote, local=local, suite=id(local) in suite_titles)
+        credit = _track_credit(remote, album.get("release_credit_parts"))
+        # The album artist's own MusicBrainz artist names a track tagged with the album artist only.
+        own_mbid = album.get("artist_mbid") \
+            if comparable(local.get("artist")) == comparable(album.get("artist_name")) else None
+        # "Various Artists" names no one; a track takes only its own artist, and keeps its tag where the credit is
+        # only another form of it ("LBN" for "Long Band Name") or another name of the same act.
+        if not _various_artists_only(credit) and not _credited_form_of(local.get("artist"), credit) \
+                and not _other_name_of(local.get("artist"), credit, own_mbid):
             add("artist", disc, number, local.get("artist"), credit_text(credit))
     # A bonus track found on another edition of the album (BONUS FROM ANOTHER EDITION, matcher 12) takes that
     # edition's title: "edition_titles" holds each one's local place and the edition track's title.

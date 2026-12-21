@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-245:] == [
+    assert migration_names[-246:] == [
         "0044_create_tag_edit_intents.sql",
         "0045_add_non_album_candidate_index.sql",
         "0046_add_local_auth_lifecycle.sql",
@@ -723,6 +723,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0445_create_problematic_duplicate_item_repair.sql",
         "0446_add_discogs_release_musicbrainz_releases.sql",
         "0450_mark_rare_edition_albums_for_problematic_index.sql",
+        "0452_record_editions_musicbrainz_lacks.sql",
     ]
 
 
@@ -4407,5 +4408,22 @@ def test_discogs_release_link_migration_keeps_one_answer_per_discogs_release():
     assert "check (state in ('found', 'not_found'))" in sql
     assert "check (how in ('url_relation', 'tracks'))" in sql
     assert "check ((state = 'found') = (release_mbid is not null and how is not null))" in sql
+    # Which Discogs releases name a MusicBrainz release, read by that release.
+    assert ("create index if not exists discogs_release_musicbrainz_releases_release_mbid_idx\n"
+            "  on integration.discogs_release_musicbrainz_releases (release_mbid);") in sql
     # Each row is asked for by the matcher; the migration backfills nothing.
     assert "insert into" not in sql
+
+
+def test_editions_musicbrainz_lacks_migration_adds_the_reason_and_the_fact_and_backfills_nothing():
+    sql = (MIGRATIONS_DIR / "0452_record_editions_musicbrainz_lacks.sql").read_text(encoding="utf-8")
+
+    assert sql.startswith("-- depends on: 0438_version_discogs_lookup_searches.sql")
+    # 0419's reasons are kept and one is added.
+    for reason in ("'no_title_match'", "'credit_disagrees'", "'artist_unsure'", "'musicbrainz_unresolved'",
+                   "'musicbrainz_tracklist_malformed'", "'order_differs'", "'discogs_artist_only'",
+                   "'musicbrainz_tracks_missing'"):
+        assert reason in sql
+    assert "check (mb_needs_update is null or mb_needs_update in ('discogs_edition', 'files_edition'))" in sql
+    for forbidden in ("insert into", "update library.", "create trigger"):
+        assert forbidden not in sql.casefold(), forbidden

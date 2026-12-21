@@ -979,6 +979,28 @@ class MusicBrainzClient:
         return {"classification": "complete",
                 "discogs_release_id": discogs_link_id(payload.get("relations"), "release")}
 
+    def lookup_discogs_release_link(self, discogs_release_id: object) -> JsonDict:
+        """The MusicBrainz releases a Discogs release's page is related to (its current "discogs" URL
+        relations), MusicBrainz's order; ``not_found`` when MusicBrainz links none (0446)."""
+        release_id = _integer(discogs_release_id)
+        if release_id <= 0:
+            return {"classification": "invalid_request", "release_mbids": []}
+        query = urllib.parse.urlencode({"resource": f"https://www.discogs.com/release/{release_id}",
+                                        "inc": "release-rels", "fmt": "json"})
+        payload, transport = self.get_json(f"{self.base_url}/url?{query}", self.user_agent)
+        if not isinstance(payload, dict):
+            classification = _transport_classification(transport)
+            return {"classification": classification, "release_mbids": [],
+                    **({} if classification == "not_found" else {"transport": transport})}
+        mbids = []
+        for relation in payload.get("relations") or []:
+            if isinstance(relation, dict) and relation.get("type") == "discogs" and not relation.get("ended") \
+                    and relation.get("target-type") == "release" and isinstance(relation.get("release"), dict):
+                mbid = _valid_mbid(relation["release"].get("id"))
+                if mbid and mbid not in mbids:
+                    mbids.append(mbid)
+        return {"classification": "complete" if mbids else "not_found", "release_mbids": mbids}
+
     def lookup_release_transliteration(self, release_mbid: object) -> JsonDict:
         """The Latin pseudo-release holding a release's transliterated tracklist (S7), or None,
         the release's MusicBrainz language ("jpn"; "" when it gives none) and, for a

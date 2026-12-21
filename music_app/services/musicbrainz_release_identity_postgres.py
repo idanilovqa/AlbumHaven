@@ -203,7 +203,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                    json_agg(json_build_object(
                      'id', albums.id, 'title', albums.title, 'year', albums.release_year, 'tracks', album_tracks.tracks,
                      'duplicate_of', nullif(albums.metadata -> 'stray_duplicate_of', 'null'::jsonb),
-                     'folder_artist', folder_album.artist_name,
+                     'folder_artist', folder_album.artist_name, 'discogs_release', discogs_found.release,
                      'filename_evidence', case when evidence.id is not null then json_build_object(
                        'state', evidence.state, 'parsed_album', evidence.parsed_album,
                        'parsed_year', evidence.parsed_year, 'tracks', evidence.tracks) end)
@@ -272,6 +272,26 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
               where own_tracks.library_id = albums.library_id and own_tracks.album_id = albums.id
               having count(distinct siblings.id) = 1
             ) folder_album on true
+            -- The release Discogs found for the album (the per-album lookup's, else the artist fallback's) and,
+            -- asked within 30 days of the job's claim, the MusicBrainz release it is (0446): one more candidate for
+            -- the matcher.
+            left join library.local_album_discogs_lookups lookups
+              on lookups.library_id = albums.library_id and lookups.album_key = albums.album_key and lookups.state = 'found'
+            left join library.local_album_discogs_releases kept
+              on kept.library_id = albums.library_id and kept.album_key = albums.album_key
+            left join lateral (
+              select json_build_object(
+                       'id', found.id, 'title', found.title, 'tracks', found.tracks,
+                       'artists', (select coalesce(json_agg(artist ->> 'name'), '[]'::json)
+                                   from jsonb_array_elements(case when jsonb_typeof(found.artists) = 'array'
+                                                                  then found.artists else '[]'::jsonb end) artist
+                                   where coalesce(artist ->> 'name', '') <> ''),
+                       'link', case when links.checked_at > jobs.updated_at - interval '30 days' then json_build_object(
+                         'state', links.state, 'release_mbid', links.release_mbid, 'how', links.how) end) as release
+              from integration.discogs_releases found
+              left join integration.discogs_release_musicbrainz_releases links on links.discogs_release_id = found.id
+              where found.id = coalesce(lookups.discogs_release_id, kept.discogs_release_id)
+            ) discogs_found on true
             left join integration.musicbrainz_artists remote
               on remote.mbid = coalesce(identities.artist_mbid,
                                         case when matches.state = 'matched' then matches.artist_mbid end)
@@ -326,6 +346,10 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                     "rows": json.dumps([_album_row(album, groups, releases, observed) for album in albums]),
                 }).fetchone()
                 album_ids = [album["local_album_id"] for album in albums if album.get("local_album_id")]
+                links = [{"discogs_release_id": int(discogs_release_id), **answer} for outcome in outcomes
+                         for discogs_release_id, answer in (outcome.get("discogs_links") or {}).items()]
+                if links:
+                    connection.execute(_UPSERT_DISCOGS_LINKS, {"links": json.dumps(links), "observed_at": observed})
                 for outcome in outcomes:
                     if "artist_rename" in outcome:
                         _store_artist_rename(connection, job_id, outcome["artist_rename"], observed)
@@ -1164,6 +1188,29 @@ _MANUAL_YEAR_SOURCES = """
     where albums.id = any(%(album_ids)s::bigint[]) and decision.decision_source = 'manual'
 """
 
+# A release Discogs found for the album since its automatic decision, which named no release: the MusicBrainz
+# release that Discogs release is may decide it (0446). Once compared again, the decision is newer.
+_DISCOGS_FOUND_SINCE_SQL = """(releases.state <> 'release' and (
+         exists (select 1 from library.local_album_discogs_lookups lookups
+                 where lookups.library_id = albums.library_id and lookups.album_key = albums.album_key
+                   and lookups.state = 'found' and lookups.observed_at > releases.observed_at)
+         or exists (select 1 from library.local_album_discogs_releases kept
+                    where kept.library_id = albums.library_id and kept.album_key = albums.album_key
+                      and kept.observed_at > releases.observed_at)))"""
+
+# The MusicBrainz release each asked Discogs release is, or none: one row per Discogs release (0446).
+_UPSERT_DISCOGS_LINKS = """
+    insert into integration.discogs_release_musicbrainz_releases (discogs_release_id, state, release_mbid, how,
+                                                                 checked_at)
+    select (link ->> 'discogs_release_id')::bigint, link ->> 'state', (link ->> 'release_mbid')::uuid,
+           link ->> 'how', %(observed_at)s
+    from jsonb_array_elements(%(links)s::jsonb) link
+    join integration.discogs_releases found on found.id = (link ->> 'discogs_release_id')::bigint
+    on conflict (discogs_release_id) do update
+    set state = excluded.state, release_mbid = excluded.release_mbid, how = excluded.how,
+        checked_at = excluded.checked_at
+"""
+
 # A decision an older matcher made that the versions since can change: any made before the last
 # version that re-checks everything, else any but a release whose tracks pair in order.
 _OLDER_MATCHER_SQL = """(releases.matcher_version < %(recheck_all_before)s
@@ -1192,6 +1239,7 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
                  or (releases.decision_source = 'automatic'
                      and (""" + _OLDER_MATCHER_SQL + """
                           or releases.diagnostic = 'budget_exhausted'
+                          or """ + _DISCOGS_FOUND_SINCE_SQL + """
                           or releases.observed_at < %(observed_at)s - interval '""" + _STALE_AFTER + """')))))
     ), inserted as (
       insert into ops.metadata_enrichment_jobs (
@@ -1216,6 +1264,7 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
              or (releases.decision_source = 'automatic'
                  and (""" + _OLDER_MATCHER_SQL + """
                       or releases.diagnostic = 'budget_exhausted'
+                      or """ + _DISCOGS_FOUND_SINCE_SQL + """
                       or releases.observed_at < %(observed_at)s - interval '""" + _STALE_AFTER + """')))
     ), albums_inserted as (
       insert into ops.metadata_enrichment_jobs (

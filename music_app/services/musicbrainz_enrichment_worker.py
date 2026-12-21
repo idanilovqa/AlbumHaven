@@ -191,6 +191,11 @@ class MusicBrainzEnrichmentChain:
             if idle_step is not None:
                 result = idle_step.process_next(worker_id=worker_id)
                 if result.get("processed"):
+                    found_discogs = (idle_step is self._fallback and result.get("classification") == "found") \
+                        or (idle_step is self._album_discogs and result.get("found"))
+                    if found_discogs and result.get("local_artist_id"):
+                        # The MusicBrainz release each found Discogs release is may decide its album (0446).
+                        self._albums.queue_discogs_found(int(result["local_artist_id"]))
                     if idle_step is self._fallback and self._album_discogs is not None \
                             and result.get("classification") == "found" and result.get("local_artist_id"):
                         # Discogs knows the artist MusicBrainz lacks: each album is asked of Discogs too.

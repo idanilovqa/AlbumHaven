@@ -292,6 +292,9 @@ def test_an_artist_the_discogs_fallback_identified_has_its_albums_asked_and_one_
         def process_next(self, **_options):
             return {"processed": False}
 
+        def queue_discogs_found(self, local_artist_id):
+            pass
+
     class Fallback:
         def __init__(self, classification):
             self.classification = classification

@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-240:] == [
+    assert migration_names[-241:] == [
         "0044_create_tag_edit_intents.sql",
         "0045_add_non_album_candidate_index.sql",
         "0046_add_local_auth_lifecycle.sql",
@@ -718,6 +718,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0436_mark_musicbrainz_corrections_for_split_disc_siblings.sql",
         "0437_add_musicbrainz_other_edition_leftovers.sql",
         "0438_version_discogs_lookup_searches.sql",
+        "0446_add_discogs_release_musicbrainz_releases.sql",
     ]
 
 
@@ -4392,3 +4393,15 @@ def test_musicbrainz_info_migration_adds_provenance_group_credit_and_bounded_rel
     assert "references integration.musicbrainz_release_groups(mbid)" in lowered
     for forbidden in ("update library.", "insert into", "create trigger", "gallery_projection"):
         assert forbidden not in lowered, forbidden
+
+
+def test_discogs_release_link_migration_keeps_one_answer_per_discogs_release():
+    sql = (MIGRATIONS_DIR / "0446_add_discogs_release_musicbrainz_releases.sql").read_text(encoding="utf-8")
+
+    assert "create table if not exists integration.discogs_release_musicbrainz_releases" in sql
+    assert "discogs_release_id bigint primary key references integration.discogs_releases(id) on delete cascade" in sql
+    assert "check (state in ('found', 'not_found'))" in sql
+    assert "check (how in ('url_relation', 'tracks'))" in sql
+    assert "check ((state = 'found') = (release_mbid is not null and how is not null))" in sql
+    # Each row is asked for by the matcher; the migration backfills nothing.
+    assert "insert into" not in sql

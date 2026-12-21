@@ -376,6 +376,8 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
         return candidate["mbid"] in {part.get("artist_mbid") for part in credit} \
             or _contained_names_artist(local_name, credit)
 
+    links: dict[int, dict[str, object]] = {}
+    _discogs_linked_unresolved(albums, results, releases, links, mirror, credited=artists_own)
     _sample_unresolved(albums, results, releases, mirror, credited=artists_own)
     for index, (album, result) in enumerate(zip(albums, results)):
         if result.get("disc_position") and result.get("release_group_mbid"):
@@ -383,7 +385,7 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
             if standalone:
                 results[index], release = standalone
                 releases[release["id"]] = release
-    return _complete(albums, results, mirror, releases, names=names)
+    return {**_complete(albums, results, mirror, releases, names=names), "discogs_links": links}
 
 
 # Titles a credit search takes from any artist; a typo or partial title only from the artist's own releases, and
@@ -1020,11 +1022,15 @@ def _resolve_by_credit(albums: list[dict[str, object]], local_name: str, mirror:
             releases[release["id"]] = release
     # A display name accepts any credit; another local name only one naming it.
     display_name = " ".join(local_name.casefold().split()) in VA_NAMES
-    _sample_unresolved(albums, results, releases, mirror,
-                       credited=lambda release: display_name or credit_names_artist(
-                           local_name, release.get("artist_credit") or [])
-                       or credit_initials_name(local_name, release.get("artist_credit") or []))
-    return _complete(albums, results, mirror, releases, names=(local_name,))
+
+    def credited(release: dict[str, object]) -> bool:
+        credit = release.get("artist_credit") or []
+        return display_name or credit_names_artist(local_name, credit) or credit_initials_name(local_name, credit)
+
+    links: dict[int, dict[str, object]] = {}
+    _discogs_linked_unresolved(albums, results, releases, links, mirror, credited=credited)
+    _sample_unresolved(albums, results, releases, mirror, credited=credited)
+    return {**_complete(albums, results, mirror, releases, names=(local_name,)), "discogs_links": links}
 
 
 def _credited_release(album: dict[str, object], local_name: str, mirror: _Mirror,
@@ -1246,6 +1252,112 @@ def _sample_unresolved(albums: list[dict[str, object]], results: list[dict[str, 
     for index in unresolved[:_MAX_SAMPLED_ALBUMS]:
         found, release = _recording_sample_release(albums[index], mirror, fetched)
         if found is None:
+            continue
+        if not credited(release):
+            found["signals"] = sorted(set(found["signals"]) | {"artist_differs"})
+        results[index] = found
+        releases[release["id"]] = release
+
+
+# Releases an artist and title search lists that are compared with a Discogs release, by their track counts.
+_LINK_SEARCH_RELEASES = 2
+
+
+def musicbrainz_release_for_discogs(release: dict[str, object], mirror: _Mirror,
+                                    fetched: dict[str, dict[str, object] | None]) -> dict[str, object] | None:
+    """The MusicBrainz release a Discogs ``release`` is (0446): the one its URL relation names (of several, the
+    first whose tracks agree), else one an artist and title search lists whose tracks agree with it, one by one in
+    count and length (``_tracks_agree``). ``{state, release_mbid, how}``; None when the budget is spent."""
+    linked = mirror.call("lookup_discogs_release_link", release["id"])
+    if linked is None:
+        return None
+    tracks = release.get("tracks") or []
+    mbids = linked.get("release_mbids") or []
+    for mbid in mbids if len(mbids) > 1 else []:
+        full = _tracklist(mbid, mirror, fetched)
+        if full is False:
+            return None
+        if full and _tracks_agree(tracks, full):
+            return {"state": "found", "release_mbid": mbid, "how": "url_relation"}
+    if mbids:
+        return {"state": "found", "release_mbid": mbids[0], "how": "url_relation"}
+    artist, title = next(iter(release.get("artists") or []), None), release.get("title")
+    if artist and title and tracks:
+        found = mirror.call("search_releases", title, credit_name=artist)
+        if found is None:
+            return None
+        listed = [hit for hit in found.get("releases") or []
+                  if hit.get("id") and int(hit.get("track_count") or 0) == len(tracks)]
+        for hit in listed[:_LINK_SEARCH_RELEASES]:
+            full = _tracklist(hit["id"], mirror, fetched)
+            if full is False:
+                return None
+            if full and _tracks_agree(tracks, full):
+                return {"state": "found", "release_mbid": hit["id"], "how": "tracks"}
+    return {"state": "not_found", "release_mbid": None, "how": None}
+
+
+def _tracklist(mbid: str, mirror: _Mirror, fetched: dict[str, dict[str, object] | None]):
+    """A release's tracklist, asked for once; False when the budget is spent."""
+    if mbid not in fetched:
+        found = mirror.call("lookup_release_tracklist", mbid)
+        if found is None:
+            return False
+        fetched[mbid] = found.get("release")
+    return fetched[mbid]
+
+
+def _tracks_agree(tracks: list[dict[str, object]], full: dict[str, object]) -> bool:
+    """A Discogs tracklist and a MusicBrainz release, track by track: as many tracks, and each pair whose lengths
+    are both known within max(3 s, 3%), at least half of them known."""
+    remote = [track for medium in full.get("media") or [] for track in medium.get("tracks") or []]
+    if not tracks or len(remote) != len(tracks):
+        return False
+    known = [(int(local["length"]), int(other["length"])) for local, other in zip(tracks, remote)
+             if local.get("length") and other.get("length")]
+    return 2 * len(known) >= len(tracks) and all(
+        abs(local - other) <= max(3000, 0.03 * other) for local, other in known)
+
+
+def _discogs_linked_unresolved(albums: list[dict[str, object]], results: list[dict[str, object]],
+                               releases: dict[str, dict[str, object]], links: dict[int, dict[str, object]],
+                               mirror: _Mirror, *, credited) -> None:
+    """Each album left unresolved, or decided only to a release group, that Discogs found a release for
+    (``discogs_release``): the MusicBrainz release that Discogs release is, kept per Discogs release (``link``,
+    else asked and added to ``links``), is compared with the files as a search's release is, and decides only by
+    the matcher's own rules. A release whose credit ``credited`` does not accept is flagged ``artist_differs``."""
+    fetched: dict[str, dict[str, object] | None] = {}
+    for index, (album, result) in enumerate(zip(albums, results)):
+        discogs = album.get("discogs_release")
+        if not discogs or not (result["state"] == "release_group" or (
+                result["state"] == "unresolved" and result.get("diagnostic") not in {"duplicate", "budget_exhausted"})):
+            continue
+        # Kept from an earlier job, or asked for another album of this job (two copies share a release).
+        answer = discogs.get("link") or links.get(int(discogs["id"]))
+        if answer is None:
+            answer = musicbrainz_release_for_discogs(discogs, mirror, fetched)
+            if answer is None:
+                return
+            links[int(discogs["id"])] = answer
+        if answer["state"] != "found":
+            continue
+        full = _tracklist(answer["release_mbid"], mirror, fetched)
+        if full is False:
+            return
+        if not full or not full.get("release_group_id"):
+            continue
+        hit = {"id": full["id"], "title": full.get("title"), "date": full.get("date"),
+               "release_group_id": full["release_group_id"],
+               "track_count": sum(len(medium.get("tracks") or []) for medium in full.get("media") or [])}
+        agreement = title_agreement(album.get("title"), full.get("title")) or "tracks"
+        compared = _best_hit(album, [(hit, agreement)], mirror, fetched)
+        if compared is None:
+            return
+        best, release, _settled = compared
+        if best is None:
+            continue
+        found = _decision(album, {**best, "signals": set(best["signals"]) | {"discogs_link"}})
+        if found["state"] != "release":
             continue
         if not credited(release):
             found["signals"] = sorted(set(found["signals"]) | {"artist_differs"})
@@ -1788,6 +1900,12 @@ class MusicBrainzAlbumReleaseProcessor:
         """The artist's own match was just decided: compare its albums again."""
         self._repository.enqueue(reason="artist_identity_changed", observed_at=self._now(),
                                  local_artist_id=local_artist_id, force=True)
+
+    def queue_discogs_found(self, local_artist_id: int) -> None:
+        """Discogs found releases for the artist's albums: those it left without a release are compared again,
+        the MusicBrainz release each Discogs release is among their candidates (0446)."""
+        self._repository.enqueue(reason="discogs_release_found", observed_at=self._now(),
+                                 local_artist_id=local_artist_id)
 
     def process_next(self, *, worker_id: str, min_priority: int | None = None) -> dict[str, object]:
         """The next due job; with ``min_priority`` only the library owner's manual lookups, and no sweep."""

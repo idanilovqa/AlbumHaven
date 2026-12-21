@@ -146,7 +146,7 @@ _CERTAIN_SIGNALS = frozenset({"track_list", "track_count"})
 EDITION_IN_ORDER_SIGNALS = frozenset({"incomplete", "bonus_extras"})
 # The evidence classes short of certain that a decision keeps as its marker (0417), by tier.
 _CAUTIOUS_EVIDENCE = frozenset({"incomplete", "partial_copy", "bonus_extras", "lengths_proven", "renamed_track",
-                                "speed_shifted"})
+                                "speed_shifted", "closest_edition"})
 _OWNER_CHECK_EVIDENCE = frozenset({"artist_differs"})
 
 
@@ -556,8 +556,11 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
             continue
         release = _choose_edition(album, result, release, mirror, releases, asked, names,
                                   original_year=year_of(group.get("first_release_date")))
-        if closest:
+        if closest and result["release_mbid"] == closest["id"]:
             result["edition"]["no_matching_edition"] = True
+        elif closest:
+            # The browse held an edition that fits for certain after all.
+            result["signals"] = [signal for signal in result["signals"] if signal != "closest_edition"]
         result["track_artists"] = display_track_artists(album.get("tracks") or [], release,
                                                         pairing=result["edition"]["track_pairing"])
         discs = local_discs(album.get("tracks") or [])

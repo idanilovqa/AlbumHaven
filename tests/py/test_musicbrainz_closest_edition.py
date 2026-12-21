@@ -38,3 +38,8 @@ def test_the_album_release_is_chosen_over_a_release_combining_it_with_another():
 def test_an_edition_sharing_under_half_of_the_files_is_none():
     album = _album(SONGS)
     assert closest_edition(album, [_edition("few", SONGS[:2] + [("Else", 100), ("More", 100)])]) is None
+
+
+def test_a_closest_edition_is_a_cautious_decision():
+    from music_app.services.musicbrainz_release_identity import certainty_marker
+    assert certainty_marker("release", {"track_list", "closest_edition"}) == ("cautious", ["closest_edition"])

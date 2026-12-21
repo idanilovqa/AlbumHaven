@@ -51,23 +51,37 @@ export class UtilityEditsQueueActions {
     return (await this.utilityEditsQueueTab.kindRows(kind).allInnerTexts()).map((text) => text.replace(/\s+/g, ' ').trim());
   }
 
-  async openSection(name) {
-    await this.utilityEditsQueueTab.section(name).click();
-    await expect(this.utilityEditsQueueTab.section(name)).toHaveAttribute('aria-selected', 'true');
+  // The one row of `kind` naming `album` shows its own state: an applied change says Applied and offers only Undo;
+  // a change waiting for approval offers Approve, not yet pressed, beside Undo, and says nothing is applied.
+  async expectRowState(kind, album, state) {
+    const tab = this.utilityEditsQueueTab;
+    const row = tab.kindRows(kind).filter({ hasText: album });
+    await expect(row).toHaveCount(1);
+    if (state === 'applied') {
+      await expect(tab.rowStateBadge(row), 'applied automatically').toHaveText('Applied');
+      await expect(row.getByRole('button'), 'its one decision is Undo').toHaveText(['Undo']);
+      return;
+    }
+    await expect(tab.rowStateBadge(row), 'nothing applied yet').toHaveCount(0);
+    await expect(row.getByRole('button'), 'waits for approval').toHaveText(['Approve', 'Undo']);
+    await expect(row.getByRole('button', { name: 'Approve' })).toHaveAttribute('aria-pressed', 'false');
   }
 
-  // An Edit Tags save the server never took: its own kind lists its change approved, with no decision of its own,
-  // and Write to files is usable and counts it. Returns the kind's rows' text.
-  async expectUnsavedSaveListed({ artist, album, field, to, timeout = 30000 }) {
+  // An Edit Tags save the server never took: listed in its field's kind (`kind`) like any applied change, marked as
+  // a Manual edit, with Applied and Undo, and Write to files is usable and counts it. Returns its rows' text.
+  async expectUnsavedSaveListed({ kind, artist, album, field, to, timeout = 30000 }) {
     const tab = this.utilityEditsQueueTab;
-    await expect(tab.kindGroup('unsaved_edit')).toContainText('Edit Tags: not saved yet', { timeout });
-    const rows = tab.kindRows('unsaved_edit');
+    const rows = tab.manualEditRowsIn(kind);
     await expect(rows.first()).toBeVisible({ timeout });
+    await expect(tab.body, 'no section or badge of its own').not.toContainText(/not saved yet/i);
     const texts = await rows.allTextContents();
     for (const text of texts) {
       for (const part of [artist, album, field, '→', to]) expect(text, 'each row names its album, field and new value').toContain(part);
     }
-    await expect(tab.kindRowActions('unsaved_edit'), 'no Approve or Undo of its own').toHaveCount(0);
+    for (const row of await rows.all()) {
+      await expect(tab.rowStateBadge(row), 'applied, like any automatic change').toHaveText('Applied');
+      await expect(row.getByRole('button'), 'its one decision is Undo').toHaveText(['Undo']);
+    }
     await expect(tab.writeButton).toBeEnabled();
     await expect(tab.writeButton).toHaveText(/^Write to files \(\d+\)$/);
     return texts;
@@ -78,39 +92,30 @@ export class UtilityEditsQueueActions {
   }
 
   async expectNoUnsavedSaves(options = {}) {
-    await expect(this.utilityEditsQueueTab.kindGroup('unsaved_edit')).toHaveCount(0, { timeout: options.timeout || 30000 });
+    await expect(this.utilityEditsQueueTab.manualEditRows).toHaveCount(0, { timeout: options.timeout || 30000 });
   }
 
-  // The MusicBrainz Look Up tab shows its list or its empty state, never the "unavailable" alert.
-  async openLookUpTab() {
-    const { tab, body } = this.utilityEditsQueueTab;
-    await tab('MusicBrainz Look Up').click();
-    await expect(tab('MusicBrainz Look Up')).toHaveAttribute('aria-selected', 'true');
+  // The page has loaded, with no "unavailable" alert.
+  async expectLoaded() {
+    const { body } = this.utilityEditsQueueTab;
     await expect(body).not.toContainText('Loading the Edits Queue', { timeout: 60000 });
     await expect(body.getByRole('alert')).toHaveCount(0);
     await expect(body).not.toContainText('Edits Queue unavailable');
   }
 
-  // Whether this app can run a look up (enrichment on), as the server answers the tab's own read.
-  async lookUpsRun() {
-    const response = await this.utilityEditsQueueTab.page.request.get('/api/musicbrainz/lookups', { headers: { Accept: 'application/json' } });
-    expect(response.ok()).toBe(true);
-    return (await response.json()).queue_available;
-  }
-
+  // With nothing queued the page has no look ups section, and no error in its place.
   async expectNoLookUpsWaiting() {
-    await this.openLookUpTab();
-    await expect(this.utilityEditsQueueTab.body).toContainText(await this.lookUpsRun()
-      ? 'No MusicBrainz look ups are waiting.' : 'MusicBrainz look ups are not running, so none can be queued.');
-    await expect(this.utilityEditsQueueTab.lookups).toHaveCount(0);
+    await this.expectLoaded();
+    await expect(this.utilityEditsQueueTab.lookUpsSection).toHaveCount(0);
   }
 
+  // The queued look up is listed in the page's last section.
   async expectLookUpWaiting(albumTitle) {
-    await this.openLookUpTab();
-    const { body, lookups } = this.utilityEditsQueueTab;
-    await expect(body).toContainText(await this.lookUpsRun()
-      ? 'Queued look ups start together an hour after the oldest was added.'
-      : 'MusicBrainz look ups are not running, so none can be queued.');
+    await this.expectLoaded();
+    const { lookUpsSection, lookups, sections } = this.utilityEditsQueueTab;
+    await expect(lookUpsSection).toContainText('MusicBrainz look ups1 queued');
+    await expect(sections.last(), 'the look ups come last').toHaveAttribute('data-edits-queue-lookups', '1');
+    await expect(lookUpsSection).toContainText('Queued look ups start together an hour after the oldest was added.');
     await expect(lookups).toHaveCount(1);
     await expect(lookups.first()).toBeVisible();
     await expect(lookups.first()).toContainText(albumTitle);
@@ -135,6 +140,20 @@ export class UtilityEditsQueueActions {
       await expect.poll(async () => (await this.readScroll()).top).not.toBe(top);
     }
     throw new Error('The Edits Queue did not finish scrolling.');
+  }
+
+  // Scrolls down with the mouse wheel, a screen or more per turn, for `turns` turns or until the list ends. A
+  // long queue reads each kind's next page as its end comes near, so its end moves away while it scrolls.
+  async wheelDown(turns) {
+    const { scrollArea, page } = this.utilityEditsQueueTab;
+    await scrollArea.hover();
+    for (let turn = 0; turn < turns; turn += 1) {
+      const { top, max } = await this.readScroll();
+      if (top >= max - 1) break;
+      await page.mouse.wheel(0, 2000);
+      await expect.poll(async () => (await this.readScroll()).top).not.toBe(top);
+    }
+    return (await this.readScroll()).top;
   }
 
   // Scrolls with the mouse wheel until the target sits on screen between the controls and the player bar.
@@ -184,10 +203,10 @@ export class UtilityEditsQueueActions {
   // The controls line (Grouped/Flat, selection, bulk actions, Write) stays at the top of the scroll area while a
   // long list scrolls under it: flush with the area's top, usable, and no row hidden beneath it.
   async expectControlsPinnedWhileScrolling() {
-    const { controls, rows, scrollArea, player, selectors } = this.utilityEditsQueueTab;
+    const { controls, scrollArea, player, selectors } = this.utilityEditsQueueTab;
     const { max } = await this.readScroll();
     expect(max, 'the Edits Queue list is long enough to scroll').toBeGreaterThan(0);
-    expect(await this.wheelToEnd(1)).toBeGreaterThan(0);
+    expect(await this.wheelDown(8), 'scrolled well into the list').toBeGreaterThan(4000);
     const assertPinned = async () => {
       const [bar, box] = await Promise.all([controls.boundingBox(), scrollArea.boundingBox()]);
       expect(Math.abs(bar.y - box.y), 'the controls sit at the top of the scroll area').toBeLessThanOrEqual(1);
@@ -205,14 +224,14 @@ export class UtilityEditsQueueActions {
       if (playerBox) expect(bar.y + bar.height, 'the controls end above the player bar').toBeLessThanOrEqual(playerBox.y);
     };
     await assertPinned();
-    await expect(rows.last()).toBeInViewport();
     // While pinned the controls still answer: Flat, then Grouped again.
     for (const name of ['Flat', 'Grouped']) {
       await this.utilityEditsQueueTab.viewButton(name).click();
       await expect(this.utilityEditsQueueTab.viewButton(name)).toHaveAttribute('aria-pressed', 'true');
       await expect(controls).toBeInViewport();
     }
-    await this.wheelToEnd(1);
+    const before = (await this.readScroll()).top;
+    expect(await this.wheelDown(4), 'scrolled further down').toBeGreaterThan(before);
     await assertPinned();
   }
 

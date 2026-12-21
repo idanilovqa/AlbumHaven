@@ -46,6 +46,7 @@ _SAFE_PYTEST_ENV = {
     "ALBUM_HAVEN_SERIES_TREE_PASS_ENABLED": "0",
     # Its one-time walk of the library roots must not race other tests' database resets either.
     "ALBUM_HAVEN_FOLDER_FILE_COUNT_BACKFILL_ENABLED": "0",
+    "ALBUM_HAVEN_EMPTY_ALBUM_RETIREMENT_ENABLED": "0",
 }
 _LASTFM_SENSITIVE_ENV_KEYS = tuple(key for key in _SAFE_PYTEST_ENV if key.startswith("LASTFM_"))
 _SAFE_RUNTIME_CONFIG = {

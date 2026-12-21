@@ -865,8 +865,8 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     await stepLogger.step('Scroll into the first kind: its next page and a kind below opening never move the row on screen', async () => (
       utilityEditsQueueActions.expectPlaceKeptWhileLoadingAndExpanding('case')
     ));
-    // The Look Up tab showed only an error while no look up was stored (every read answered 503).
-    await stepLogger.step('Open the MusicBrainz Look Up tab with nothing queued: its empty state, no error', async () => (
+    // The look ups once showed only an error while none was stored (every read answered 503).
+    await stepLogger.step('With nothing queued the Edits Queue has no look ups section, and no error', async () => (
       utilityEditsQueueActions.expectNoLookUpsWaiting()
     ));
     const queued = await stepLogger.step('Queue one MusicBrainz look up in the isolated database', async () => (
@@ -879,7 +879,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         await galleryActions.goto('/?mobile_page=utilities&utility_tab=edits-queue');
         await utilityEditsQueueActions.openKindFirstPage('case');
         await utilityEditsQueueActions.expectControlsPinnedWhileScrolling();
-        // Loaded again, the Look Up tab lists the look up just queued.
+        // Loaded again, the page's last section lists the look up just queued.
         await utilityEditsQueueActions.expectLookUpWaiting(queued.albumTitle);
       } finally {
         await page.setViewportSize(desktop);

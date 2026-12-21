@@ -65,10 +65,11 @@ _UNLINK_SQL = f"""
       where {_THIS_ALBUM} and exists (select 1 from marked)
       returning id
     ), tracks as (
-      update library.local_tracks set corrected_title = null, corrected_artist = null
+      update library.local_tracks set corrected_title = null, corrected_artist = null, corrected_track_number = null
       from album
       where local_tracks.album_id = album.id
-        and (local_tracks.corrected_title is not null or local_tracks.corrected_artist is not null)
+        and (local_tracks.corrected_title is not null or local_tracks.corrected_artist is not null
+             or local_tracks.corrected_track_number is not null)
     )
     select exists (select 1 from marked) as unlinked;
 """

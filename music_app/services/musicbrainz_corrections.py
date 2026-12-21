@@ -92,22 +92,37 @@ class MusicBrainzCorrectionService:
                 "pages": self._pages(section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS)
                 if shown else {}}
 
+    def edits_queue_sections(self, *, collapsed: frozenset[str] = frozenset()) -> dict[str, object]:
+        """The one-page Edits Queue in one read: both sections' kinds with the first page of each kind not
+        ``collapsed`` (waiting for approval first), and the settings and Write to files count once."""
+        sections, write_count = {}, 0
+        for section in ("review", "applied"):
+            kinds, write_count = self._repository.kinds(section=section)
+            shown = [group["kind"] for group in kinds if group["kind"] not in collapsed]
+            sections[section] = {"kinds": kinds, "pages": self._pages(
+                section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}
+        return {"sections": sections, "write_count": write_count,
+                "settings": self._settings_payload(self._repository.settings())}
+
     def write_count(self) -> int:
         """How many rows Write to files writes: approved, and with "Write in tags" applied automatically."""
         return self._repository.kinds(section="applied")[1]
 
     def edits_queue_page(self, *, section: str, kind: str, after: tuple[str, str] | None,
-                         limit: int) -> dict[str, object]:
-        """One kind's next page: at most ``limit`` albums, ending at about EDITS_QUEUE_PAGE_ROWS rows."""
+                         limit: int, through: str | None = None) -> dict[str, object]:
+        """One kind's next page: at most ``limit`` albums, ending at about EDITS_QUEUE_PAGE_ROWS rows;
+        ``reached`` once no page after it holds the album ``through`` (the queue opened at its row)."""
         _section(section)
-        return self._pages(section=section, kinds=[kind], after=after, limit=limit)[kind]
+        return self._pages(section=section, kinds=[kind], after=after, limit=limit, through=through)[kind]
 
     def _pages(self, *, section: str, kinds: list[str], after: tuple[str, str] | None,
-               limit: int) -> dict[str, dict[str, object]]:
+               limit: int, through: str | None = None) -> dict[str, dict[str, object]]:
+        through_album = {"through": through} if through is not None else {}
         pages = self._repository.kind_pages(section=section, kinds=kinds, after=after, limit=limit,
-                                            rows=EDITS_QUEUE_PAGE_ROWS)
+                                            rows=EDITS_QUEUE_PAGE_ROWS, **through_album)
         return {kind: {"albums": [{**album, "rows": label_rows(album["rows"])} for album in page["albums"]],
-                       "more": page["more"]} for kind, page in pages.items()}
+                       "more": page["more"], **({"reached": page["reached"]} if through_album else {})}
+                for kind, page in pages.items()}
 
     def decide_rows(self, *, action: str, section: str, rows: list[Mapping[str, object]] | None,
                     actor_account_id: int | None) -> int:
@@ -120,6 +135,14 @@ class MusicBrainzCorrectionService:
         return self._repository.decide(
             decision=decision, from_states=states[section], rows=rows, section=section if rows is None else None,
             actor_account_id=actor_account_id, observed_at=self._now())
+
+    def save_move_target(self, *, album_key: str, local_track_id: int, parent_path: str, folder_name: str,
+                         folder_name_custom: bool, actor_account_id: int | None) -> bool:
+        """Save (or with no parent, clear) the folder a user named for a found track; False when the track has no
+        folder row to move by."""
+        return self._repository.save_move_target(
+            album_key=album_key, local_track_id=local_track_id, parent_path=parent_path, folder_name=folder_name,
+            folder_name_custom=folder_name_custom, actor_account_id=actor_account_id, observed_at=self._now())
 
     def save_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None) -> dict[str, object]:
         return self._settings_payload(self._repository.save_settings(

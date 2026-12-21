@@ -34,7 +34,7 @@
     "playwright.config.js | functional | albumSourceOwnership.spec.js | FTC-COVERS-029 duplicate physical sources keep Cover Lookup and saved cover inside the selected release folder": 78,
     "playwright.config.js | functional | albumSourceOwnership.spec.js | FTC-COVERS-043 differently tagged CD siblings expose only their own local cover": 73.5,
     "playwright.config.js | functional | albumSourceOwnership.spec.js | SMALL-SOUNDTRACK-GUEST a guest copy stays off the gallery and beside its soundtrack source in Problematic Files": 85.4,
-    "playwright.config.js | functional | albumTagRename.spec.js | FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser": 33.7,
+    "playwright.config.js | functional | albumTagRename.spec.js | FTC-ALBUM-DETAILS-029 an open Album Details whose album is regrouped into several albums elsewhere asks which one to open and opens it; one merged back follows its album; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the chooser": 33.7,
     "playwright.config.js | functional | albumTagRename.spec.js | FTC-COVERS-038 persisted lookup survives an album identity rename and app restart": 18.6,
     "playwright.config.js | functional | albumTagRename.spec.js | FTC-LIVE-UPDATES-001 a split and a merge saved in one browser show in another open browser on the same artist within 2 s, without a reload": 8.3,
     "playwright.config.js | functional | albumTagRename.spec.js | FTC-TAGS-008 completes an album rename before reporting the save task complete": 18.6,
@@ -430,6 +430,10 @@
     "playwright.config.js | functional | instantReturnBrowser.spec.js | FTC-IAR-W14 a navigation with no answer shows the saved library with the Offline line after 10 s, never sooner, and goes live in place when the answer comes": 21,
     "playwright.config.js | functional | instantReturnHeldConnections.spec.js | FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Offline. Can't load the details, check your network or try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload": 13.4,
     "playwright.config.js | functional | selectableText.functional.spec.js | FTC-TEXT-SELECT-001 gallery cards, Album Details and Loose Tracks rows highlight and copy their text while clicks, holds and row drags still work": 25,
-    "playwright.config.js | functional | editsQueueUnsavedEditTags.spec.js | FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as not saved yet, and Write to files writes it": 30.0
+    "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-066 after a split that leaves a missing file unsaved, choosing Ремиксы2 in the chooser opens Cover Look Up of Ремиксы2": 30.0,
+    "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-067 a lookup on the split album Ремиксы2, merged back, opens Cover Look Up of the merged Ремиксы from its notification on a fresh page": 30.0,
+    "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-068 after a split the chooser lists Ремиксы before Ремиксы2, and once Ремиксы is chosen its notification opens Cover Look Up of Ремиксы again on the same and a fresh page, whose header opens Album Details of Ремиксы": 30.0,
+    "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-069 after a split the chooser lists Ремиксы before Ремиксы2, and once Ремиксы2 is chosen its notification opens Cover Look Up of Ремиксы2 again on the same and a fresh page, whose header opens Album Details of Ремиксы2": 30.0,
+    "playwright.config.js | functional | editsQueueUnsavedEditTags.spec.js | FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as an applied Manual edit, and Write to files writes it": 30.0
   }
 }

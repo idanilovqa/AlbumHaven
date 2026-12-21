@@ -571,7 +571,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/albumTagRename.spec.js",
-              "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser",
+              "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is regrouped into several albums elsewhere asks which one to open and opens it; one merged back follows its album; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the chooser",
               "area": "tag-edit",
               "suite": "metadata-mutations"
             },
@@ -792,14 +792,6 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/editsQueueUnsavedEditTags.spec.js",
-              "case": "FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as not saved yet, and Write to files writes it",
-              "area": "tag-edit",
-              "suite": "metadata-mutations"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
               "test": "tests/e2e/specs/coverLookup.spec.js",
               "case": "FTC-COVERS-074 Cancel on a cover search that has already finished shows how it ended",
               "area": "cover-providers",
@@ -820,11 +812,19 @@
               "case": "FTC-SERIES-NAV-003 on a desktop a tree marks only the entry for the view on screen",
               "area": "series",
               "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
+              "case": "FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it",
+              "area": "problematic-files",
+              "suite": "playback-utilities"
             }
           ]
         }
       ],
-      "predictedSeconds": 2218.7
+      "predictedSeconds": 2253.2
     },
     {
       "name": "functional-3",
@@ -1330,18 +1330,10 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/instantReturnBrowser.spec.js",
-              "case": "FTC-IAR-W17 a library page kept with New Arrivals alone shows the three Sources saved since, once the server answers",
-              "area": "gallery-search",
-              "suite": "gallery-search-visual"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/albumTrackCredits.spec.js",
-              "case": "FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist's gallery from its name under the track title",
-              "area": "album-details",
-              "suite": "gallery-search-visual"
+              "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+              "case": "FTC-MBTW-002 an album artist change that no longer matches MusicBrainz asks first: No keeps the edit unsaved, Continue writes it and keeps the match",
+              "area": "tag-edit",
+              "suite": "metadata-mutations"
             }
           ]
         },
@@ -1364,7 +1356,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2210.8
+      "predictedSeconds": 2229.8
     },
     {
       "name": "functional-4",
@@ -1540,6 +1532,14 @@
               "case": "FTC-TAGS-047 opens Edit Tags from the context menu of an album a save just created, with no frame left on its card",
               "area": "tag-edit",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/editsQueueUnsavedEditTags.spec.js",
+              "case": "FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as an applied Manual edit, and Write to files writes it",
+              "area": "tag-edit",
+              "suite": "metadata-mutations"
             },
             {
               "config": "playwright.config.js",
@@ -2147,11 +2147,19 @@
               "case": "FTC-MBID-008 a Discogs release's changes apply or wait in the Edits Queue exactly as MusicBrainz ones",
               "area": "problematic-files",
               "suite": "playback-utilities"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+              "case": "FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album's match and queues its MusicBrainz look up",
+              "area": "tag-edit",
+              "suite": "metadata-mutations"
             }
           ]
         }
       ],
-      "predictedSeconds": 2212.1
+      "predictedSeconds": 2249.3
     },
     {
       "name": "functional-6",
@@ -2553,10 +2561,18 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
-              "case": "FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it",
-              "area": "problematic-files",
-              "suite": "playback-utilities"
+              "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+              "case": "FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big difference in one panel, and explains an opened difference in the footer",
+              "area": "tag-edit",
+              "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/albumTrackCredits.spec.js",
+              "case": "FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist's gallery from its name under the track title",
+              "area": "album-details",
+              "suite": "gallery-search-visual"
             }
           ]
         },
@@ -2579,7 +2595,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2222.2
+      "predictedSeconds": 2228.4
     },
     {
       "name": "functional-7",
@@ -2977,6 +2993,14 @@
               "case": "FTC-SERIES-NAV-004 on a desktop the collapsed side bar marks the tree of the page on screen, not a tree only opened",
               "area": "series",
               "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/instantReturnBrowser.spec.js",
+              "case": "FTC-IAR-W17 a library page kept with New Arrivals alone shows the three Sources saved since, once the server answers",
+              "area": "gallery-search",
+              "suite": "gallery-search-visual"
             }
           ]
         },
@@ -2996,7 +3020,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2222.9
+      "predictedSeconds": 2237.6
     },
     {
       "name": "functional-8",
@@ -3530,11 +3554,19 @@
               "case": "FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place",
               "area": "playback",
               "suite": "playback-utilities"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+              "case": "FTC-MBTW-005 \"Save anyway & Unlink\" in the one dialog saves the new title and removes this album's match",
+              "area": "tag-edit",
+              "suite": "metadata-mutations"
             }
           ]
         }
       ],
-      "predictedSeconds": 2218.1
+      "predictedSeconds": 2255.3
     },
     {
       "name": "functional-9",
@@ -3887,6 +3919,14 @@
               "case": "FTC-SERIES-NAV-002 on a phone each tree tap opens its view, closes the tree and marks only that entry",
               "area": "series",
               "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+              "case": "FTC-MBTW-004 a rename to a title the band has nowhere that also leaves MusicBrainz asks once: No keeps it unsaved, a chosen suggestion turns Save anyway into Save",
+              "area": "tag-edit",
+              "suite": "metadata-mutations"
             }
           ]
         },
@@ -3906,7 +3946,7 @@
           ]
         }
       ],
-      "predictedSeconds": 2214.2
+      "predictedSeconds": 2251.4
     }
   ]
 }

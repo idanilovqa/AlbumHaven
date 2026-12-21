@@ -110,6 +110,18 @@ def test_the_edits_queue_names_its_next_run_and_what_write_to_files_writes():
     assert service.submit_due_bulk_corrections() == 0
 
 
+def test_the_one_page_edits_queue_reads_both_sections_waiting_first_and_the_settings_once():
+    service = MusicBrainzCorrectionService(Repository(), now=lambda: NOW)
+
+    queue = service.edits_queue_sections(collapsed=frozenset({"case"}))
+
+    assert list(queue["sections"]) == ["review", "applied"]
+    assert all(part == {"kinds": [{"kind": "case", "albums": 1, "rows": 2}], "pages": {}} for part in queue["sections"].values())
+    assert queue["write_count"] == 4
+    assert queue["settings"] == {"auto_submit_bulks": True, "next_run_at": NOW + timedelta(minutes=30)}
+    assert list(service.edits_queue_sections()["sections"]["applied"]["pages"]) == ["case"]
+
+
 def test_an_albums_automatic_changes_say_whether_the_library_writes_them():
     # Display only lists automatic changes; Write in tags queues them for Write to files and the hourly run.
     service = MusicBrainzCorrectionService(Repository(), now=lambda: NOW)

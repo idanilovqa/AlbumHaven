@@ -12,8 +12,9 @@ _SECONDARY = {"compilation": "Compilation", "live": "Live", "soundtrack": "Sound
 
 
 def discogs_album_details(release: Mapping[str, object] | None) -> dict[str, object] | None:
-    """{"source": "discogs", "type_label"?} for Album Details, or None without a release. A release
-    whose formats name no type leaves the type out, so the local tag keeps showing."""
+    """{"source": "discogs", "album_key"?, "type_label"?} for Album Details, or None without a release. A
+    release whose formats name no type leaves the type out, so the local tag keeps showing. The album's key
+    lets Edit Tags ask before a rename makes a new album (row 11)."""
     if not release:
         return None
     descriptions = [str(item).strip().casefold() for fmt in release.get("formats") or []
@@ -21,6 +22,8 @@ def discogs_album_details(release: Mapping[str, object] | None) -> dict[str, obj
     primary = next((_PRIMARY[item] for item in descriptions if item in _PRIMARY), None)
     secondary = list(dict.fromkeys(_SECONDARY[item] for item in descriptions if item in _SECONDARY))
     details: dict[str, object] = {"source": "discogs"}
+    if release.get("album_key"):
+        details["album_key"] = str(release["album_key"])
     if label := release_type_label(primary or ("Album" if secondary else None), secondary):
         details["type_label"] = label
     return details

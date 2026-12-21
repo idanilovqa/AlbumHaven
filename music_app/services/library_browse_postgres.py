@@ -11903,7 +11903,7 @@ _ALBUM_PAGES_COLUMN = f"""(
         where leftovers.library_id = album.library_id and leftovers.album_key = album.album_key
           and leftovers.outcome in ('none', 'edition_disc', 'own_release', 'other_edition')) leftovers)"""
 _ALBUM_DISCOGS_COLUMN = f"""(
-      select jsonb_build_object('formats', discogs_release.formats)
+      select jsonb_build_object('formats', discogs_release.formats, 'album_key', album.album_key)
       from integration.discogs_releases discogs_release
       where discogs_release.id = {_album_discogs_release_id_sql("album")})"""
 _ALBUM_SERIES_COLUMN = """(

@@ -163,7 +163,7 @@ def _plan_move_to_library(album, settings: dict[str, object]) -> MovePlan | dict
     )
     root_path = Path(str(target_root.get("path") or "")).resolve(strict=False)
     layout_mode = str(target_root.get("layout_mode") or "artist").strip() or "artist"
-    artist_folder_name = _sanitize_folder_name(str(getattr(album, "album_artist", "") or "").strip())
+    artist_folder_name = safe_path_name(str(getattr(album, "album_artist", "") or "").strip())
 
     if layout_mode == "artist":
         destination = root_path / artist_folder_name / album_folder_name
@@ -192,7 +192,7 @@ def _plan_move_to_library(album, settings: dict[str, object]) -> MovePlan | dict
 
 
 def _find_reusable_artist_destination(main_roots: list[dict[str, object]], album_artist: object) -> tuple[dict[str, object], Path] | None:
-    artist_folder_name = _sanitize_folder_name(str(album_artist or "").strip())
+    artist_folder_name = safe_path_name(str(album_artist or "").strip())
     if not artist_folder_name:
         return None
     for root in main_roots:
@@ -273,16 +273,16 @@ def _album_spans_multiple_roots(album) -> bool:
 
 
 def _build_artist_album_folder_name(album, *, year: int) -> str:
-    return _sanitize_folder_name(f"{year} - {str(getattr(album, 'name', '') or '').strip()}")
+    return safe_path_name(f"{year} - {str(getattr(album, 'name', '') or '').strip()}")
 
 
 def _build_root_level_album_folder_name(album, *, year: int) -> str:
     artist = str(getattr(album, "album_artist", "") or "").strip()
     name = str(getattr(album, "name", "") or "").strip()
-    return _sanitize_folder_name(f"{year} - {artist} - {name}")
+    return safe_path_name(f"{year} - {artist} - {name}")
 
 
-def _sanitize_folder_name(value: str) -> str:
+def safe_path_name(value: str) -> str:
     text = _INVALID_WINDOWS_CHARS_RE.sub(" ", str(value or "").strip())
     text = " ".join(text.replace(".", ". ").split()).replace(". ", ".")
     text = text.strip(" .")

@@ -128,8 +128,10 @@ function buildOnPageAlertHtml(config = {}) {
 function buildStatusBadgeHtml(config = {}) {
   const variant = config.variant || 'neutral';
   if (!['neutral', 'info', 'warning'].includes(variant)) throw new TypeError('Unknown StatusBadge variant.');
+  if (config.size !== undefined && config.size !== 'small') throw new TypeError('Unknown StatusBadge size.');
+  const size = config.size ? ` ui-status-badge--${config.size}` : '';
   const title = String(config.title || '').trim();
-  return `<span class="ui-status-badge ui-status-badge--${variant}"${title ? ` title="${escapeAlertHtml(title)}"` : ''}>${escapeAlertHtml(config.label)}</span>`;
+  return `<span class="ui-status-badge ui-status-badge--${variant}${size}"${title ? ` title="${escapeAlertHtml(title)}"` : ''}>${escapeAlertHtml(config.label)}</span>`;
 }
 
 if (typeof window !== 'undefined') {

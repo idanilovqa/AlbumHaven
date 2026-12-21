@@ -596,6 +596,9 @@ test('Editorial table aligns left while its final 1px outline fades into the ori
   });
   expect(edge.width).toBe('1px');
   expect(edge.right).toBe('-1px');
+  // The edge sits on the table's border: the album's own table never scrolls on its own, so nothing clips it.
+  await expect(table).toHaveAttribute('data-cdt-overflow', 'none');
+  await expect(table).toHaveCSS('overflow-x', 'visible');
   expect(edge.backgroundImage).toContain('linear-gradient');
   expect(edge.backgroundImage).toContain('/ 0.75)');
   await expect(total).toHaveCSS('border-right-width', '1px');

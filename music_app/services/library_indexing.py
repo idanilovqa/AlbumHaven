@@ -21,6 +21,7 @@ from music_app.services.library import build_albums_from_file_cache
 from music_app.services.library_album_index import publish_library_albums
 from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS
 from music_app.services.library_roots import library_category_slug, root_definition_for_path
+from music_app.services.library_trash import is_trash_folder
 from music_app.services.storage_devices import physical_disk_key
 from music_app.services.metadata import (
     entry_awaits_cue_album_tags,
@@ -643,7 +644,8 @@ def _iter_scandir_entries(
         for entry in entries:
             try:
                 if entry.is_dir(follow_symlinks=False):
-                    child_dirs.append(Path(entry.path))
+                    if not is_trash_folder(entry.name):
+                        child_dirs.append(Path(entry.path))
                 else:
                     yield entry
             except OSError as error:

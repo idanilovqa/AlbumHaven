@@ -11,6 +11,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from music_app.services.album_separation_postgres import refresh_album_separation_parts
+from music_app.services.empty_local_album_retirement import _CARRIED_TABLES
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_album_disc_split_displays_postgres import CountingConnection
 
@@ -60,6 +61,15 @@ def library():
     yield setup_url, library_id, root_id, albums
 
 
+def _family(connection, library_id, base_key):
+    """The base album and its part albums: key -> number of tracks."""
+    return {row["album_key"]: row["tracks"] for row in connection.execute(
+        """select albums.album_key, count(tracks.id) as tracks from library.local_albums albums
+           left join library.local_tracks tracks on tracks.album_id = albums.id
+           where albums.library_id = %s and split_part(albums.album_key, '::part::', 1) = %s
+           group by albums.album_key""", (library_id, base_key)).fetchall()}
+
+
 def _rows(connection, library_id, album_key):
     return [(row["folder"].rsplit("/", 1)[-1], row["part_index"], row["part_count"], row["decided_by"])
             for row in connection.execute("""select folder, part_index, part_count, decided_by
@@ -73,8 +83,14 @@ def test_only_a_separating_album_gets_rows_and_the_refresh_is_keyed_and_idempote
     with isolatedPostgres._connect(setup_url) as connection:
         counting = CountingConnection(connection)
         changed = refresh_album_separation_parts(counting, library_id, [solenium["id"], interleaved["id"]])
-        assert counting.statements == 2  # tracks, then one write: however many albums the library holds
-        assert changed == (solenium["album_key"],)
+        # The tracks, one write, one move and the retirement check of the album the Polish tracks left: however
+        # many albums the library holds.
+        assert counting.statements == 3 + len(_CARRIED_TABLES) + 1
+        # Tampa holds the earliest track and keeps the key; the Polish part is its own album.
+        family = _family(connection, library_id, solenium["album_key"])
+        (part_key,) = set(family) - {solenium["album_key"]}
+        assert family == {solenium["album_key"]: 9, part_key: 10}
+        assert changed == tuple(sorted((solenium["album_key"], part_key)))
         # Parts in path order: "(Polish)" sorts before "(Tampa)"; a POSIX-style folder key keeps its case.
         assert _rows(connection, library_id, solenium["album_key"]) == [
             ("Solenium (Polish)", 0, 2, "folder_rule"), ("Solenium (Tampa)", 1, 2, "folder_rule")]
@@ -93,11 +109,16 @@ def test_an_album_that_stops_separating_loses_its_rows(library):
     solenium = albums["Solenium"]
     with isolatedPostgres._connect(setup_url) as connection:
         refresh_album_separation_parts(connection, library_id, [solenium["id"]])
-        # The Polish folder's songs are retagged to the Tampa titles: the same songs twice, one album.
+        (part_key,) = set(_family(connection, library_id, solenium["album_key"])) - {solenium["album_key"]}
+        # The Polish folder's songs, now on their part album, are retagged to the Tampa titles: the same songs
+        # twice, one album. The refresh reads the family through the base album alone.
         connection.execute("""update library.local_tracks set title = 'Tampa ' || track_number
-            where album_id = %s and track_key like '%%Polish%%'""", (solenium["id"],))
-        assert refresh_album_separation_parts(connection, library_id, [solenium["id"]]) == (solenium["album_key"],)
+            where track_key like %s""", (f"{solenium['album_key']}-Solenium (Polish)-%",))
+        assert refresh_album_separation_parts(connection, library_id, [solenium["id"]]) == tuple(
+            sorted((solenium["album_key"], part_key)))
         assert _rows(connection, library_id, solenium["album_key"]) == []
+        # Every track is back on the key and the emptied part album is retired.
+        assert _family(connection, library_id, solenium["album_key"]) == {solenium["album_key"]: 19}
 
 
 def test_the_track_read_uses_the_album_index_not_the_library(library):
@@ -109,3 +130,44 @@ def test_the_track_read_uses_the_album_index_not_the_library(library):
         plan = "\n".join(str(row["QUERY PLAN"]) for row in connection.execute(
             "explain " + _TRACKS_SQL, {"library_id": library_id, "album_ids": [albums["Solenium"]["id"]]}).fetchall())
     assert "Seq Scan" not in plan, plan
+
+
+def _family_track(track_id, folder, current_key, album_id, number, title):
+    return {"album_key": "a::solenium", "current_key": current_key, "album_id": album_id, "track_id": track_id,
+            "folder": folder, "disc_number": 1, "track_number": number, "title": title, "stored": False}
+
+
+def test_the_part_with_the_keys_earliest_track_keeps_the_key_and_every_other_part_gets_a_digest_key():
+    from music_app.services.album_separation_postgres import _part_moves, part_album_key
+
+    tracks = [
+        _family_track(10, "1/tampa", "a::solenium", 5, 1, "Tampa one"),
+        *(_family_track(20 + n, "1/polish", "a::solenium", 5, n, f"Polish {n}") for n in (1, 2, 3)),
+    ]
+    decided = {"album_keys": ["a::solenium"] * 2, "folders": ["1/polish", "1/tampa"], "indexes": [0, 1],
+               "counts": [2, 2]}
+    part = part_album_key("a::solenium", "1/polish")
+    assert part.startswith("a::solenium::part::") and "polish" not in part
+    assert _part_moves({"a::solenium": tracks}, decided) == [(21, part, 5, None), (22, part, 5, None), (23, part, 5, None)]
+
+
+def test_a_family_that_is_one_album_again_moves_its_part_tracks_back_to_the_key():
+    from music_app.services.album_separation_postgres import _part_moves, part_album_key
+
+    part = part_album_key("a::solenium", "1/polish")
+    tracks = [_family_track(10, "1/tampa", "a::solenium", 5, 1, "Tampa one"),
+              _family_track(21, "1/polish", part, 6, 1, "Tampa one")]
+    empty = {"album_keys": [], "folders": [], "indexes": [], "counts": []}
+    assert _part_moves({"a::solenium": tracks}, empty) == [(21, "a::solenium", 6, 5)]
+
+
+def test_an_album_whose_parts_are_already_in_place_moves_nothing():
+    from music_app.services.album_separation_postgres import _part_moves, part_album_key
+
+    part = part_album_key("a::solenium", "1/polish")
+    tracks = [_family_track(10, "1/tampa", "a::solenium", 5, 1, "Tampa one"),
+              _family_track(21, "1/polish", part, 6, 1, "Polish one")]
+    decided = {"album_keys": ["a::solenium"] * 2, "folders": ["1/polish", "1/tampa"], "indexes": [0, 1],
+               "counts": [2, 2]}
+    assert _part_moves({"a::solenium": tracks}, decided) == []
+    assert _part_moves({"a::solenium": tracks[:1]}, {"album_keys": [], "folders": [], "indexes": [], "counts": []}) == []

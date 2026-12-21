@@ -148,6 +148,9 @@
   overflow-wrap: anywhere;
   white-space: normal;
   border-radius: 11px;
+  /* The clamp box drops the pill's own centering: one line fills its minimum height with equal space above and
+     below (2px of border, then the line). */
+  padding-block: calc((var(--alert-label-min-height, 22px) - 2px - 1.15em) / 2);
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   line-clamp: 2;
@@ -157,7 +160,8 @@
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
-  min-height: 22px;
+  /* A host may raise the pill's height through this variable; its text stays centered. */
+  min-height: var(--alert-label-min-height, 22px);
   padding: 2px 7px;
   border: 1px solid color-mix(in srgb, var(--alert-edge) 72%, transparent);
   border-radius: 999px;
@@ -209,6 +213,8 @@ button.alert-label:disabled { cursor: default; opacity: .72; }
   font-weight: 400;
   line-height: normal;
 }
+/* Small sits beside small buttons: their height and text size, its label centered. */
+.ui-status-badge--small { display: inline-flex; align-items: center; box-sizing: border-box; height: 26px; padding: 0 8px; font-size: 0.75rem; }
 .ui-status-badge--info { --status-badge-ink: var(--appearance-player-accent, #55c7ff); --status-badge-line: var(--status-badge-ink); }
 .ui-status-badge--warning { --status-badge-ink: var(--appearance-warning, #e0aa50); --status-badge-line: var(--status-badge-ink); }
 /* The shared amber reads 2:1 on a light card; light themes darken it to at least 4.9:1 on each light palette's card. */

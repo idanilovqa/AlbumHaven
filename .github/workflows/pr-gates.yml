@@ -441,7 +441,7 @@ jobs:
           retention-days: 14
 
   test_components:
-    name: Component Tests (Pinned Chrome)
+    name: "Component Tests (Pinned Chrome): shard ${{ matrix.shard }}"
     needs:
       - review_scope
       - review_prerequisites
@@ -450,6 +450,12 @@ jobs:
     if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_components == 'true' }}
     runs-on: windows-2025
     timeout-minutes: 30
+    # Question 41 (owner-approved): three shards of spec files balanced by measured time
+    # (tests/ci/browser-suite-shards.json); the gates read the matrix's combined result.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -478,17 +484,23 @@ jobs:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_chrome.outputs.chrome-path }}
         run: node scripts/ci/write-foundation-version-manifest.cjs --profile=component --output=${{ runner.temp }}/foundation-version-manifest-component.json
 
+      - name: Validate browser suite shards
+        run: node scripts/ci/browser-suite-shard.cjs --validate
+
       - name: Run component tests
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_chrome.outputs.chrome-path }}
-        run: npm run test:component
+        run: |
+          $files = @(node scripts/ci/browser-suite-shard.cjs components ${{ matrix.shard }})
+          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Component shard ${{ matrix.shard }} has no files." }
+          npm run test:component -- @files
 
       # Screenshot failures keep their expected, actual and diff images for owner review.
       - name: Upload component test failure results
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:
-          name: component-test-results-${{ github.run_attempt }}
+          name: component-test-results-${{ matrix.shard }}-${{ github.run_attempt }}
           path: test-results/playwright-artifacts/components
           if-no-files-found: warn
           retention-days: 7
@@ -497,7 +509,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: foundation-versions-component-${{ github.run_attempt }}
+          name: foundation-versions-component-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/foundation-version-manifest-component.json
           if-no-files-found: error
           retention-days: 14
@@ -949,6 +961,8 @@ jobs:
   # P9-CI-051: the short auth suite runs in the admin suite's job instead of paying a job's setup of
   # its own. Each suite keeps its own database, step, diagnostics artifact and gate result: the
   # outputs report each suite's own outcome, under its own name, to the verification gates.
+  # Question 41 (owner-approved): Phase 7 runs in two jobs. This one runs the auth suite and the admin
+  # suite's shard 1; e2e_phase7_boundary runs admin shard 2 (tests/ci/browser-suite-shards.json).
   e2e_phase7:
     name: "E2E: Phase 7 Auth and Admin"
     needs:
@@ -1078,15 +1092,17 @@ jobs:
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
+          $files = @(node scripts/ci/browser-suite-shard.cjs phase7-admin 1)
+          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Phase 7 admin shard 1 has no files." }
           if ($env:FOCUSED_STAGE -eq "exact") {
             $caseIds = @($env:FOCUSED_EXACT_CASES_JSON | ConvertFrom-Json)
             if ($caseIds.Count -gt 0) {
               $casePattern = ($caseIds | ForEach-Object { [regex]::Escape([string]$_) }) -join "|"
-              npm run test:e2e:phase7:admin -- --grep $casePattern
+              npm run test:e2e:phase7:admin -- --grep $casePattern --pass-with-no-tests @files
               exit $LASTEXITCODE
             }
           }
-          npm run test:e2e:phase7:admin
+          npm run test:e2e:phase7:admin -- @files
 
       - name: Teardown isolated PostgreSQL for the admin suite
         if: ${{ always() }}
@@ -1129,9 +1145,123 @@ jobs:
           "auth_result=$(Get-SuiteResult $env:AUTH_OUTCOME $env:ADMIN_OUTCOME)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "admin_result=$(Get-SuiteResult $env:ADMIN_OUTCOME $env:AUTH_OUTCOME)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
+  e2e_phase7_boundary:
+    name: "E2E: Phase 7 Admin Capability Boundary"
+    needs:
+      - review_scope
+      - review_prerequisites
+      - pr_agent_review
+      - codex_review
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_phase7_admin == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: windows-2025
+    timeout-minutes: 40
+    outputs:
+      admin_result: ${{ steps.phase7_results.outputs.admin_result }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          version: "0.13.13"
+          enable-cache: false
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
+
+      - name: Set up pinned Chrome
+        id: setup_phase7_chrome
+        uses: browser-actions/setup-chrome@v2
+        with:
+          chrome-version: "151.0.7922.138"
+
+      - name: Provision isolated PostgreSQL for the admin suite
+        id: provision_phase7_admin
+        if: ${{ !cancelled() && steps.setup_phase7_chrome.outcome == 'success' && needs.review_scope.outputs.run_phase7_admin == 'true' }}
+        run: |
+          .\scripts\ci\bootstrap-windows-postgres.ps1 `
+            -Mode Provision `
+            -ExpectedMajorVersion 17 `
+            -Pgbin $env:PGBIN `
+            -HostName 127.0.0.1 `
+            -DatabaseSuffix "p7b_${{ github.run_id }}_${{ github.run_attempt }}" `
+            -StatePath "${{ runner.temp }}\album-haven-phase7-boundary.state.json" `
+            -AppPrivilegeMode Inherited `
+            -SkipFixtureLoad
+
+      - name: Run Phase 7 admin-management suite
+        id: phase7_admin
+        if: ${{ !cancelled() && steps.provision_phase7_admin.outcome == 'success' }}
+        env:
+          PLAYWRIGHT_BROWSER: chrome
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_phase7_chrome.outputs.chrome-path }}
+          FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
+          FOCUSED_EXACT_CASES_JSON: ${{ needs.review_scope.outputs.focused_exact_cases_json }}
+        run: |
+          $env:PGPASSWORD = $null
+          $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
+          $files = @(node scripts/ci/browser-suite-shard.cjs phase7-admin 2)
+          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Phase 7 admin shard 2 has no files." }
+          if ($env:FOCUSED_STAGE -eq "exact") {
+            $caseIds = @($env:FOCUSED_EXACT_CASES_JSON | ConvertFrom-Json)
+            if ($caseIds.Count -gt 0) {
+              $casePattern = ($caseIds | ForEach-Object { [regex]::Escape([string]$_) }) -join "|"
+              npm run test:e2e:phase7:admin -- --grep $casePattern --pass-with-no-tests @files
+              exit $LASTEXITCODE
+            }
+          }
+          npm run test:e2e:phase7:admin -- @files
+
+      - name: Teardown isolated PostgreSQL for the admin suite
+        if: ${{ always() }}
+        run: |
+          $statePath = "${{ runner.temp }}\album-haven-phase7-boundary.state.json"
+          if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+            .\scripts\ci\bootstrap-windows-postgres.ps1 `
+              -Mode Teardown `
+              -ExpectedMajorVersion 17 `
+              -Pgbin $env:PGBIN `
+              -HostName 127.0.0.1 `
+              -DatabaseSuffix "p7b_${{ github.run_id }}_${{ github.run_attempt }}" `
+              -StatePath $statePath
+          }
+
+      - name: Upload Phase 7 admin diagnostics
+        if: ${{ !cancelled() && (steps.provision_phase7_admin.outcome == 'failure' || steps.phase7_admin.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase7-admin-boundary-debug-${{ github.run_attempt }}
+          path: test-results/playwright-artifacts/phase7-admin
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Report Phase 7 suite results
+        id: phase7_results
+        if: ${{ always() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+          ADMIN_OUTCOME: ${{ steps.phase7_admin.outcome }}
+        run: |
+          $result = if ($env:ADMIN_OUTCOME -eq 'success' -and $env:JOB_STATUS -ne 'success') { $env:JOB_STATUS } elseif ($env:ADMIN_OUTCOME) { $env:ADMIN_OUTCOME } else { 'skipped' }
+          "admin_result=$result" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
   # Owner-approved (2026-11-29): the phone suites run on every pull request and gate the merge.
   e2e_mobile:
-    name: "E2E: Phone Layout and Feedback"
+    name: "E2E: Phone Layout and Feedback: shard ${{ matrix.shard }}"
     needs:
       - review_scope
       - review_prerequisites
@@ -1140,6 +1270,12 @@ jobs:
     if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 45
+    # Question 41 (owner-approved): four shards of the layout and feedback spec files, balanced by
+    # measured time (tests/ci/browser-suite-shards.json); the gates read the matrix's combined result.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -1179,31 +1315,45 @@ jobs:
             -ExpectedMajorVersion 17 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
-            -DatabaseSuffix "mob_${{ github.run_id }}_${{ github.run_attempt }}" `
+            -DatabaseSuffix "mob_${{ github.run_id }}_${{ github.run_attempt }}_${{ matrix.shard }}" `
             -StatePath "${{ runner.temp }}\album-haven-mobile.state.json" `
             -AppPrivilegeMode Inherited `
             -SkipFixtureLoad
 
+      - name: Select this shard's phone spec files
+        id: mobile_files
+        run: |
+          node scripts/ci/browser-suite-shard.cjs --validate
+          if ($LASTEXITCODE -ne 0) { throw "Browser suite shards are invalid." }
+          foreach ($suite in @('layout', 'feedback')) {
+            $files = @(node scripts/ci/browser-suite-shard.cjs "mobile-$suite" ${{ matrix.shard }})
+            if ($LASTEXITCODE -ne 0) { throw "Could not read the mobile-$suite shard." }
+            "$suite=$($files -join ' ')" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
       - name: Run phone layout suite
         id: mobile_layout
+        if: ${{ steps.mobile_files.outputs.layout != '' }}
         env:
           PLAYWRIGHT_BROWSER: chrome
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_mobile_chrome.outputs.chrome-path }}
+          SHARD_FILES: ${{ steps.mobile_files.outputs.layout }}
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
-          npm run test:e2e:mobile:layout
+          npm run test:e2e:mobile:layout -- @($env:SHARD_FILES -split ' ')
 
       # Runs after a layout failure too, so one run reports both phone suites.
       - name: Run phone feedback suite
-        if: ${{ !cancelled() && (steps.mobile_layout.outcome == 'success' || steps.mobile_layout.outcome == 'failure') }}
+        if: ${{ !cancelled() && steps.mobile_files.outputs.feedback != '' && steps.mobile_files.outcome == 'success' }}
         env:
           PLAYWRIGHT_BROWSER: chrome
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_mobile_chrome.outputs.chrome-path }}
+          SHARD_FILES: ${{ steps.mobile_files.outputs.feedback }}
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
-          npm run test:e2e:mobile:feedback
+          npm run test:e2e:mobile:feedback -- @($env:SHARD_FILES -split ' ')
 
       - name: Teardown isolated PostgreSQL
         if: ${{ always() }}
@@ -1215,7 +1365,7 @@ jobs:
               -ExpectedMajorVersion 17 `
               -Pgbin $env:PGBIN `
               -HostName 127.0.0.1 `
-              -DatabaseSuffix "mob_${{ github.run_id }}_${{ github.run_attempt }}" `
+              -DatabaseSuffix "mob_${{ github.run_id }}_${{ github.run_attempt }}_${{ matrix.shard }}" `
               -StatePath $statePath
           }
 
@@ -1223,7 +1373,7 @@ jobs:
         if: ${{ failure() && !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: mobile-e2e-debug-${{ github.run_attempt }}
+          name: mobile-e2e-debug-${{ matrix.shard }}-${{ github.run_attempt }}
           path: |
             test-results/mobile-layout
             test-results/mobile-feedback
@@ -2802,6 +2952,7 @@ jobs:
       - test_python
       - e2e_production_parity
       - e2e_phase7
+      - e2e_phase7_boundary
       - e2e_mobile
       - e2e_functional
       - e2e_performance_ci
@@ -2832,6 +2983,7 @@ jobs:
           # One job runs both Phase 7 suites and reports each suite's own result.
           PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7.outputs.auth_result || 'skipped' }}
           PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7.outputs.admin_result || 'skipped' }}
+          PHASE7_ADMIN_BOUNDARY_RESULT: ${{ needs.e2e_phase7_boundary.outputs.admin_result || 'skipped' }}
           MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
@@ -2850,7 +3002,7 @@ jobs:
               test_python = $env:PYTHON_RESULT
               e2e_production_parity = $env:PRODUCTION_PARITY_RESULT
               e2e_phase7_auth = $env:PHASE7_AUTH_RESULT
-              e2e_phase7_admin = $env:PHASE7_ADMIN_RESULT
+              e2e_phase7_admin = [string](node scripts/ci/join-shard-results.cjs $env:PHASE7_ADMIN_RESULT $env:PHASE7_ADMIN_BOUNDARY_RESULT)
               e2e_mobile = $env:MOBILE_RESULT
               e2e_functional = $env:FUNCTIONAL_RESULT
               e2e_performance_ci = $env:PERFORMANCE_RESULT
@@ -2870,6 +3022,7 @@ jobs:
       - test_python
       - e2e_production_parity
       - e2e_phase7
+      - e2e_phase7_boundary
       - e2e_mobile
       - e2e_functional
       - e2e_performance_ci
@@ -2912,9 +3065,12 @@ jobs:
               changeClass: process.env.CHANGE_CLASS, selectedJobs: JSON.parse(process.env.SELECTED_JOBS_JSON || "null"),
               jobResults: {
                 ...Object.fromEntries(Object.entries(needs).map(([job, { result }]) => [job, result])),
-                // One job runs both Phase 7 suites and reports a result for each.
+                // e2e_phase7 runs the auth suite and admin shard 1, e2e_phase7_boundary admin shard 2.
                 e2e_phase7_auth: needs.e2e_phase7.outputs.auth_result || "skipped",
-                e2e_phase7_admin: needs.e2e_phase7.outputs.admin_result || "skipped",
+                e2e_phase7_admin: require("./scripts/ci/join-shard-results.cjs").joinShardResults([
+                  needs.e2e_phase7.outputs.admin_result || "skipped",
+                  needs.e2e_phase7_boundary.outputs.admin_result || "skipped",
+                ]),
               },
             };
             require("node:fs").writeFileSync(process.argv[1], JSON.stringify(input));
@@ -2976,6 +3132,7 @@ jobs:
           # One job runs both Phase 7 suites and reports each suite's own result.
           PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7.outputs.auth_result || 'skipped' }}
           PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7.outputs.admin_result || 'skipped' }}
+          PHASE7_ADMIN_BOUNDARY_RESULT: ${{ needs.e2e_phase7_boundary.outputs.admin_result || 'skipped' }}
           MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
@@ -3007,7 +3164,7 @@ jobs:
               test_python = $env:PYTHON_RESULT
               e2e_production_parity = $env:PRODUCTION_PARITY_RESULT
               e2e_phase7_auth = $env:PHASE7_AUTH_RESULT
-              e2e_phase7_admin = $env:PHASE7_ADMIN_RESULT
+              e2e_phase7_admin = [string](node scripts/ci/join-shard-results.cjs $env:PHASE7_ADMIN_RESULT $env:PHASE7_ADMIN_BOUNDARY_RESULT)
               e2e_mobile = $env:MOBILE_RESULT
               e2e_functional = $env:FUNCTIONAL_RESULT
               e2e_performance_ci = $env:PERFORMANCE_RESULT

@@ -317,8 +317,12 @@ test('foundation validator enforces the approved portable and Windows gate contr
       /every verification gate must read the Phase 7 auth suite's own result/,
     ],
     [
-      workflow.replace('e2e_phase7_admin: needs.e2e_phase7.outputs.admin_result || "skipped",', ''),
-      /every verification gate must read the Phase 7 admin suite's own result/,
+      workflow.replace("PHASE7_ADMIN_BOUNDARY_RESULT: ${{ needs.e2e_phase7_boundary.outputs.admin_result || 'skipped' }}", ''),
+      /every verification gate must read the Phase 7 admin suite as both shards' joined result/,
+    ],
+    [
+      replaceInJob(workflow, 'e2e_phase7_boundary', /      admin_result: [^\r\n]*\r?\n/, ''),
+      /Phase 7 capability-boundary job must output its admin shard's own result/,
     ],
     [
       replaceInJob(workflow, 'test_python', /enable-cache:\s*false/, 'enable-cache: true'),

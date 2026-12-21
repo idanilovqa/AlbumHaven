@@ -42,12 +42,12 @@ function validInput(mode = 'trusted', reviewMode = 'full') {
 
 test('a trusted full run passes only when its functional matrix was every functional job', () => {
   const { FUNCTIONAL_JOBS, validateCloudVerificationGate } = require(validatorPath);
-  assert.equal(FUNCTIONAL_JOBS.length, 20);
+  assert.equal(FUNCTIONAL_JOBS.length, 22);
   assert.equal(validateCloudVerificationGate(validInput()).conclusion, 'success');
   for (const functionalJobs of [undefined, [], FUNCTIONAL_JOBS.slice(1), [...FUNCTIONAL_JOBS, 'functional-job-21']]) {
     const result = validateCloudVerificationGate({ ...validInput(), functionalJobs });
     assert.equal(result.conclusion, 'failure');
-    assert.deepEqual(result.errors, ['e2e_functional must run all 20 functional jobs']);
+    assert.deepEqual(result.errors, ['e2e_functional must run all 22 functional jobs']);
   }
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   assert.match(workflow, /FUNCTIONAL_JOBS_JSON: \$\{\{ needs\.review_scope\.outputs\.functional_jobs_json \}\}/);
@@ -65,10 +65,13 @@ test('workflow defines the cancellable Cloud Verification Gate for pull-request,
   for (const job of new Set(REQUIRED_JOBS.map(workflowJobOf))) {
     assert.match(gate, new RegExp(`\\s+- ${job}\\r?$`, 'm'));
   }
-  for (const suite of ['auth', 'admin']) {
-    assert.match(gate, new RegExp(`e2e_phase7_${suite} = \\$env:PHASE7_${suite.toUpperCase()}_RESULT`));
-    assert.ok(gate.includes(`e2e_phase7_${suite}: needs.e2e_phase7.outputs.${suite}_result || "skipped",`));
-  }
+  assert.match(gate, /e2e_phase7_auth = \$env:PHASE7_AUTH_RESULT/);
+  assert.ok(gate.includes('e2e_phase7_auth: needs.e2e_phase7.outputs.auth_result || "skipped",'));
+  // Question 41: the admin suite runs as two shards; the gate reads both shards' joined result.
+  assert.match(gate, /\s+- e2e_phase7_boundary\r?$/m);
+  assert.ok(gate.includes('e2e_phase7_admin = [string](node scripts/ci/join-shard-results.cjs $env:PHASE7_ADMIN_RESULT $env:PHASE7_ADMIN_BOUNDARY_RESULT)'));
+  assert.ok(gate.includes("PHASE7_ADMIN_BOUNDARY_RESULT: ${{ needs.e2e_phase7_boundary.outputs.admin_result || 'skipped' }}"));
+  assert.match(gate, /e2e_phase7_admin: require\("\.\/scripts\/ci\/join-shard-results\.cjs"\)\.joinShardResults\(\[\s*needs\.e2e_phase7\.outputs\.admin_result \|\| "skipped",\s*needs\.e2e_phase7_boundary\.outputs\.admin_result \|\| "skipped",/);
   assert.doesNotMatch(gate, /merge_cloud_reports|deploy_cloud_reports|cloud-test-report-/);
   assert.match(gate, /Non-authoritative fork conclusion/);
   assert.match(gate, /Non-authoritative fork conclusion:[\s\S]*maintainer must move or retrigger the pull request head in the trusted same-repository context[\s\S]*exit 1/);
@@ -128,13 +131,17 @@ test('workflow holds every test family behind successful review prerequisites', 
 
 test('Phase 7 focused exact runs grep requested FTC cases and related runs expand to the suite', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
-  const start = workflow.indexOf('  e2e_phase7:');
-  const nextJob = workflow.slice(start + 3).match(/^  [a-z0-9_]+:\s*$/m);
-  const block = workflow.slice(start, nextJob ? start + 3 + nextJob.index : workflow.length);
-  // Both suites share the job, so each step carries its own focused selection.
-  for (const suite of ['auth', 'admin']) {
+  const jobBlock = (name) => {
+    const start = workflow.indexOf(`  ${name}:`);
+    const nextJob = workflow.slice(start + 3).match(/^  [a-z0-9_]+:\s*$/m);
+    return workflow.slice(start, nextJob ? start + 3 + nextJob.index : workflow.length);
+  };
+  // Each suite step carries its own focused selection; the admin suite runs in two shard jobs.
+  for (const [job, suite] of [['e2e_phase7', 'auth'], ['e2e_phase7', 'admin'], ['e2e_phase7_boundary', 'admin']]) {
+    const block = jobBlock(job);
     const from = block.indexOf(`        id: phase7_${suite}`);
-    const step = block.slice(from, from + block.slice(from).search(new RegExp(`npm run test:e2e:phase7:${suite}\\r?\\n`)));
+    const step = block.slice(from, from + block.slice(from).search(new RegExp(`npm run test:e2e:phase7:${suite}(?: -- @files)?\\r?\\n`)));
+    if (suite === 'admin') assert.match(step, /--grep \$casePattern --pass-with-no-tests @files/);
     assert.match(step, /FOCUSED_STAGE: \$\{\{ needs\.review_scope\.outputs\.focused_stage \}\}/);
     assert.match(step, /FOCUSED_EXACT_CASES_JSON: \$\{\{ needs\.review_scope\.outputs\.focused_exact_cases_json \}\}/);
     assert.match(step, /if \(\$env:FOCUSED_STAGE -eq "exact"\)/);

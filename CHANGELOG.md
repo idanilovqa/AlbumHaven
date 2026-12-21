@@ -1,11 +1,16 @@
 # Changelog
 
-## 0.12.184 - 2026-12-20
+## 0.12.188 - 2026-12-21
 
 - Faster opening and browsing on large libraries: the screens and requests that read the whole library on every open now read only what they show. This fixes the high findings of the whole-library reads audit. The gallery, sidebar, Home counts, artist tree, rules, cover lookup and repair screens read one page or one album through an index. The artist tree loads a window of artists around the one shown instead of the whole tree. Ten new migrations (0368вЂ“0372, 0374, 0377вЂ“0381) add the indexes, counts and statistics these reads use.
 - Loose Tracks loads 100 tracks at a time (was 200) and loads the next page as you scroll, so the first page reads no more rows at 20,000 tracks than at a few hundred.
 - On first start, an empty library starts its first scan again, and a library whose gallery has never been prepared shows it about 3 seconds sooner. A library of 101 to 200 artists shows every artist in the sidebar again, not only the first 100, so an artist a scan adds there appears in the list.
+- Republishing a whole gallery scope numbers its artist tree by row address, so 20,000 new artists read about 10 rows each instead of every row against every row.
 - Tests: each route's row-count check now gives the same count on every run. Seeds are vacuumed and analyzed before measuring, and the cover lookup checks start from a clean in-memory task list.
+
+## 0.12.186 - 2026-12-21
+
+- CI and test harness only, no change to the app: the Playwright wrapper could kill processes that were never the app's. Windows keeps a dead parent's PID in a process's parent field, so when the app's PID matched one a boot-time system process still named as its parent, the wrapper's process-tree walk reached services.exe and everything it started while the app ran. In run 50511889567 that ended a PostgreSQL backend under the other functional lane, whose connections all dropped into crash recovery (FTC-COVERS-028), and the wrapper itself failed with exit 2 when sppsvc refused its kill. The walk now follows a parent link only to a process created no earlier than its parent, and never lists or walks a process whose start time it can't read. It never stops smss, csrss, wininit, winlogon, services, lsass or svchost, and logs a `[process-tree-protected]` line instead. It also no longer runs `taskkill /T`, which does its own parent-PID walk: it stops each checked process by PID, leaves first, and only while it still has the creation identity the snapshot read. No case, budget, timeout or assertion changed.
 
 ## 0.12.183 - 2026-12-19
 

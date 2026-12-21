@@ -4438,16 +4438,21 @@ def test_editions_musicbrainz_lacks_migration_adds_the_reasons_the_fact_and_queu
         assert forbidden not in sql.casefold(), forbidden
 
 
-def test_richer_discogs_titles_migration_watches_the_match_pairing_and_marks_once():
+def test_richer_discogs_titles_migration_watches_the_match_pairing_and_the_artist_identity():
     sql = (MIGRATIONS_DIR / "0455_compare_richer_discogs_titles.sql").read_text(encoding="utf-8")
 
     assert sql.startswith("-- depends on: 0404_compare_discogs_only_albums.sql")
     assert "after update of discogs_release_id, track_pairing on library.local_album_discogs_releases" in sql
     assert "after update of state, discogs_release_id, track_pairing on library.local_album_discogs_lookups" in sql
     assert sql.count("execute function library.mark_discogs_correction_album();") == 2
-    # 0404's function stays as it is; the only write is insert-only refresh marks, for every compared album.
-    assert "from library.local_albums albums\nwhere exists (select 1 from library.local_album_musicbrainz_releases" in sql
-    assert "create or replace function" not in sql
-    assert sql.count("insert into") == 1 and "insert into library.musicbrainz_correction_refresh_marks" in sql
+    # 0404's function stays as it is, and the one-time marks are 0456's: its only function marks the albums an
+    # artist identity or match change names, keyed, and nothing else writes.
+    assert "create or replace function library.mark_discogs_correction_album" not in sql
+    assert sql.count("create or replace function") == 1
+    assert sql.count("insert into library.musicbrainz_correction_refresh_marks") == 2
+    assert sql.count("insert into") == 2
+    for table in ("local_album_artist_identities", "local_artist_musicbrainz_matches"):
+        assert f"after insert or delete on library.{table}" in sql, table
+    assert "when (old.artist_mbid is distinct from new.artist_mbid)" in sql
     for forbidden in ("update library.", "delete from"):
         assert forbidden not in sql, forbidden

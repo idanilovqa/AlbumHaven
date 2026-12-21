@@ -78,12 +78,13 @@ def test_an_album_discogs_found_for_it_alone_is_compared_the_same_way(monkeypatc
 
 
 def test_musicbrainz_wins_where_both_have_a_release(monkeypatch):
-    # Discogs is read only where MusicBrainz has no release.
+    # Discogs is read only where MusicBrainz has no release: a release group alone has no tracklist, so an album
+    # MusicBrainz decided only to one compares its found Discogs release (compare rules 10, 0437).
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         _store_discogs(connection, DISCOGS, "A Discogs Title", "Someone Else", ["Other 1", "Other 2"])
         _artist_fallback(connection, "rel-cedar", DISCOGS)
-        _lookup(connection, "rel-else", DISCOGS)  # a MusicBrainz release group: MusicBrainz still wins
+        _lookup(connection, "rel-else", DISCOGS)  # a MusicBrainz release group only: no MusicBrainz release
 
     repository.refresh(observed_at=NOW)
 
@@ -91,7 +92,8 @@ def test_musicbrainz_wins_where_both_have_a_release(monkeypatch):
     assert {source for *_change, source in _changes(repository, "rel-cedar")} == {"musicbrainz"}
     assert not {proposed for _field, proposed, *_rest in _changes(repository, "rel-cedar")} & {
         "A Discogs Title", "Someone Else", "Other 1", "Other 2"}
-    assert _stored(setup_url, "rel-else") is None
+    assert dict(_stored(setup_url, "rel-else")) == {"source": "discogs", "discogs_release_id": DISCOGS,
+                                                     "release_mbid": None}
 
 
 def test_a_changed_discogs_release_is_compared_again(monkeypatch):

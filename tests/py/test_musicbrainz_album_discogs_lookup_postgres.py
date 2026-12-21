@@ -613,7 +613,7 @@ def test_a_not_found_answer_of_an_earlier_search_is_asked_again_once_and_a_found
     _answer(repository, artists["matched"])  # the first due album, "lacking", not found
     _answer(repository, artists["matched"], found=_FOUND)  # then "differing", found
     with isolatedPostgres._connect(url) as connection:
-        assert {row[0] for row in connection.execute(
+        assert {row["search_version"] for row in connection.execute(
             "select search_version from library.local_album_discogs_lookups").fetchall()} == {SEARCH_VERSION}
         connection.execute("update library.local_album_discogs_lookups set search_version = %s", (SEARCH_VERSION - 1,))
         connection.commit()

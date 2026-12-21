@@ -73,7 +73,7 @@ DECISIONS = frozenset({"undone", "approved"})
 # their rows name their tracks; a track paired by its file takes the pairing's place, and files of one merged
 # release track are named as its parts (0440); 11, a title the files or a matched Discogs release hold richer than
 # MusicBrainz is kept or proposed, a suite keeps its name and index, a track another artist recorded takes that
-# artist, and an artist's other name on its release is no rename (0455, which marks every compared album once).
+# artist, and an artist's other name on its release is no rename (0455; 0456 marks every compared album once).
 COMPARE_RULES_VERSION = 11
 
 _DECISION_MATCH = """
@@ -229,6 +229,28 @@ _ALBUM_FOLDERS_SQL = f"""(
           group by track_file.folder_key) own
     having count(*) > 1)"""
 
+# Three comparison inputs, read by key in both the comparison and the signature (0436, 0437 and 0455 mark them).
+# The album artist's own MusicBrainz artist: its per-album identity, else the artist's accepted match.
+_ARTIST_MBID_SQL = """coalesce((select identity.artist_mbid from library.local_album_artist_identities identity
+     where identity.library_id = albums.library_id and identity.album_key = albums.album_key limit 1),
+    (select matches.artist_mbid from library.local_artist_musicbrainz_matches matches
+     where matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+       and matches.state = 'matched'))::text"""
+# Another local album decided as another disc of the same release (a double album split in two), by the
+# decisions' release index.
+_OTHER_DISCS_LOCAL_SQL = """exists (select 1 from library.local_album_musicbrainz_releases sibling
+                   where sibling.release_mbid = decision.release_mbid and sibling.library_id = decision.library_id
+                     and sibling.album_key <> decision.album_key and sibling.state = 'release'
+                     and sibling.disc_position <> decision.disc_position)"""
+# Bonus tracks found on another edition (0437): each one's local place and that edition's title.
+_EDITION_TITLES_SQL = """(select json_agg(json_build_object('disc_number', nullif(tracks.disc_number, 0),
+                                              'track_number', tracks.track_number, 'proposed', placed ->> 'title'))
+            from library.local_album_musicbrainz_leftovers leftovers
+            cross join lateral jsonb_array_elements(leftovers.edition_tracks) as edition(placed)
+            join library.local_tracks tracks on tracks.id = (placed ->> 'track_id')::bigint
+            where leftovers.library_id = albums.library_id and leftovers.album_key = albums.album_key
+              and leftovers.outcome = 'other_edition')"""
+
 # The given albums' signatures: everything a comparison reads. A new input needs a mark in 0260's
 # (MusicBrainz) or 0404's (Discogs) triggers. Null parts are skipped, so a MusicBrainz album's holds.
 _SIGNATURES_SQL = _active_library_cte() + f"""
@@ -243,6 +265,10 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              case when jsonb_typeof(richer.track_pairing) = 'array' and jsonb_array_length(richer.track_pairing) > 0
                   then concat_ws(E'\\x1e', 'discogs-titles:' || richer.discogs_release_id, richer.tracks::text,
                                  richer.track_pairing::text) end,
+             -- Null when empty, so the signatures stored before them hold.
+             'artist:' || {_ARTIST_MBID_SQL},
+             case when decision.disc_position is not null and {_OTHER_DISCS_LOCAL_SQL} then 'other-discs' end,
+             {_EDITION_TITLES_SQL}::text,
              (select string_agg(concat_ws(E'\\x1e', tracks.disc_number, tracks.track_number, tracks.title,
                                           track_artists.name, tracks.metadata ->> 'disc_subtitle',
                                           -- A Discogs release pairs on lengths too; null, so MusicBrainz signatures hold.
@@ -297,31 +323,14 @@ _APPROVED_SQL = """
 # Everything one comparison needs, for the given albums.
 _COMPARE_SQL = f"""
     select decision.state, albums.id as album_id, albums.library_id, albums.album_key, albums.title, artists.name as artist_name,
-           -- The album artist's own MusicBrainz artist: its per-album identity, else the artist's accepted match.
-           coalesce((select identity.artist_mbid from library.local_album_artist_identities identity
-                     where identity.library_id = albums.library_id and identity.album_key = albums.album_key limit 1),
-                    (select matches.artist_mbid from library.local_artist_musicbrainz_matches matches
-                     where matches.library_id = artists.library_id and matches.local_artist_id = artists.id
-                       and matches.state = 'matched'))::text as artist_mbid,
+           {_ARTIST_MBID_SQL} as artist_mbid,
            releases.title as release_title, releases.artist_credit, releases.media, decision.disc_position,
            decision.release_mbid::text, decision.match_quality, decision.track_pairing, decision.track_order_differs,
            discogs.id as discogs_release_id, discogs.title as discogs_title, discogs.tracks as discogs_tracks,
            discogs.artists as discogs_artists,
            richer.tracks as richer_discogs_tracks, richer.track_pairing as richer_discogs_pairing,
-           -- Another local album decided as another disc of the same release (a double album split in two),
-           -- by the decisions' release index.
-           exists (select 1 from library.local_album_musicbrainz_releases sibling
-                   where sibling.release_mbid = decision.release_mbid and sibling.library_id = decision.library_id
-                     and sibling.album_key <> decision.album_key and sibling.state = 'release'
-                     and sibling.disc_position <> decision.disc_position) as other_discs_local,
-           -- Bonus tracks found on another edition (0437): each one's local place and that edition's title.
-           (select json_agg(json_build_object('disc_number', nullif(tracks.disc_number, 0),
-                                              'track_number', tracks.track_number, 'proposed', placed ->> 'title'))
-            from library.local_album_musicbrainz_leftovers leftovers
-            cross join lateral jsonb_array_elements(leftovers.edition_tracks) as edition(placed)
-            join library.local_tracks tracks on tracks.id = (placed ->> 'track_id')::bigint
-            where leftovers.library_id = albums.library_id and leftovers.album_key = albums.album_key
-              and leftovers.outcome = 'other_edition') as edition_titles,
+           {_OTHER_DISCS_LOCAL_SQL} as other_discs_local,
+           {_EDITION_TITLES_SQL} as edition_titles,
            coalesce((select json_agg(json_build_object(
                        'track_id', tracks.id,
                        'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,

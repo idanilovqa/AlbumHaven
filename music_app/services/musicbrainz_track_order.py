@@ -68,6 +68,10 @@ def _letters_only(title: object) -> str:
 _LOOSE_TITLE_SHARE = 0.6
 
 
+# A tag cut off inside a bracket it opened, on digits ("... (2").
+_CUT_IN_BRACKETS = re.compile(r"\(\d+$")
+
+
 def same_track_title(local: object, remote: object, works: frozenset[str] = frozenset()) -> bool:
     """The matcher's own track-title agreement: brackets, spacing, ID3v1 truncation, a work
     title several tracks share (``works``) and a medley's slashes aside."""
@@ -75,8 +79,11 @@ def same_track_title(local: object, remote: object, works: frozenset[str] = froz
         return _track_title_forms(title) | _track_title_forms(without_work(title, works))
 
     numbers, remote_numbers = part_numbers(local), part_numbers(remote)
-    if numbers and remote_numbers and numbers != remote_numbers:
-        # A cut-off or bracketed title never pairs another part ("Part I" is not "Part III").
+    if numbers and remote_numbers and numbers != remote_numbers \
+            and not (_CUT_IN_BRACKETS.search(str(local or ""))
+                     and _starts_remote_title(local, {_compact(fold(remote))} - {""})):
+        # A cut-off or bracketed title never pairs another part ("Part I" is not "Part III"); a tag
+        # cut off inside the number the release title goes on with ("(2" of "(2004 version)") is it.
         return False
     if keys_differ(local, remote):
         # Another key is another work, however close the rest ("in C major" is not "en Ré majeur").

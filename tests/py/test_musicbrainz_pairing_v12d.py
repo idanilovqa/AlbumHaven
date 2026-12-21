@@ -294,3 +294,13 @@ def test_a_stored_pairing_keeps_each_files_own_entry_with_its_join_and_track():
     assert parsed["pairing"] == {(1, 0): (1, 5)}, "the place-keyed map stays as it was"
     assert [(entry["local_track_id"], entry["joined"]) for entry in parsed["entries"]] == [
         (9105, "merged"), (9106, "merged")]
+
+
+def test_a_tag_cut_off_inside_a_year_in_brackets_is_that_version_not_a_part_number():
+    from music_app.services.musicbrainz_track_order import same_track_title
+    # 30 characters, an ID3v1 tag's length: "(2" is where "(2004 version)" was cut off.
+    assert same_track_title("Lanterns Over The Quiet Bay (2", "Lanterns over the Quiet Bay (2004 version)")
+    assert not same_track_title("Lanterns Over The Quiet Bay (2", "Lanterns over the Quiet Bay")
+    # A title of another length keeps its part number, and a cut-off part stays that part.
+    assert not same_track_title("Lanterns (2", "Lanterns (2004 version)")
+    assert not same_track_title("Lanterns Over The Bay, Part I", "Lanterns Over The Bay, Part III")

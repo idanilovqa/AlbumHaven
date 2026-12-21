@@ -563,10 +563,15 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
             continue
         release = _choose_edition(album, result, release, mirror, releases, asked, names,
                                   original_year=year_of(group.get("first_release_date")))
-        if closest and result["release_mbid"] == closest["id"]:
+        # One file a release splits into several tracks has an entry for each: count the files.
+        every_file_paired = len({(entry.get("local_track_id"), entry.get("disc_number"), entry.get("track_number"))
+                                 for entry in result["edition"]["track_pairing"] or []}) >= len(album.get("tracks") or [])
+        if closest and result["release_mbid"] == closest["id"] and (
+                result["edition"]["no_matching_edition"] or not every_file_paired):
             result["edition"]["no_matching_edition"] = True
         elif closest:
-            # The browse held an edition that fits for certain after all.
+            # The browse held an edition that fits for certain after all, or the closest one holds every
+            # file and simply has more tracks: the album's own edition, its other tracks stored as gaps.
             result["signals"] = [signal for signal in result["signals"] if signal != "closest_edition"]
         result["track_artists"] = display_track_artists(album.get("tracks") or [], release,
                                                         pairing=result["edition"]["track_pairing"])

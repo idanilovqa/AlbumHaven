@@ -93,7 +93,7 @@ VELA = "0383dadf-2a4e-4d10-a46a-e9e041da8eb4"
 SONGS = [(f"Scene {number}", 180 + number) for number in range(1, 9)]
 
 
-def _vela_groups(groups, title="Vela"):
+def _vela_groups(groups, title="Vela", local=SONGS):
     """Resolve the 1996 album "Vela" against an artist whose release groups are ``groups``:
     (id, title, first-release year, edition songs), browsed in pages of 100. Returns the decided
     album and the browsed offsets."""
@@ -146,7 +146,7 @@ def _vela_groups(groups, title="Vela"):
 
     album = {"id": 9, "title": title, "year": 1996,
              "tracks": [{"title": title, "duration_seconds": seconds, "disc_number": 1, "track_number": number}
-                        for number, (title, seconds) in enumerate(SONGS, start=1)]}
+                        for number, (title, seconds) in enumerate(local, start=1)]}
     outcome = resolve_album_releases({"artist_mbid": VELA, "canonical_name": "Vela", "local_name": "Vela",
                                       "albums": [album]},
                                      client=MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2",
@@ -223,3 +223,30 @@ def test_a_decision_short_of_certain_evidence_carries_its_tier_and_evidence_clas
     assert certainty_marker("release", {"track_list", "superset", "bonus_extras"}) == ("cautious", ["bonus_extras"])
     assert certainty_marker("release", certain | {"artist_differs"}) == ("owner_check", ["artist_differs"])
     assert certainty_marker("unresolved", {"partial_copy", "incomplete"}) == (None, None), "nothing decided, no marker"
+
+
+def test_an_edition_holding_every_file_among_more_tracks_is_the_albums_own_with_its_gaps():
+    """Every file pairs with the one edition of the group titled as the album, which simply has more
+    tracks (two between the files and two after them): that edition is the album's own, with its
+    gaps stored as missing tracks, not the closest of none."""
+    longer = SONGS[:3] + [("Lost Song", 205), ("Second Lost Song", 215)] + SONGS[3:] + [("Coda", 90), ("Reprise", 95)]
+    own = (_group(7), "Vela", 1996, longer)
+    decided, _browsed = _vela_groups([own])
+    assert (decided["state"], decided["release_mbid"]) == ("release", own[0])
+    assert not decided["edition"]["no_matching_edition"] and "closest_edition" not in decided["signals"]
+    assert [entry["release_position"] for entry in decided["edition"]["unpaired_release_positions"]] == [
+        4, 5, len(longer) - 1, len(longer)]
+
+
+def test_two_files_every_one_paired_with_a_longer_edition_take_it_as_the_albums_own_with_its_gaps():
+    """Two files are too few for a partial copy; the group's closest edition holds both, and nothing
+    else is local: it is the album's own edition, its other tracks stored as gaps."""
+    own = (_group(8), "Vela", 1996, SONGS)
+    decided, _browsed = _vela_groups([own], local=SONGS[2:4])
+    assert (decided["state"], decided["release_mbid"]) == ("release", own[0])
+    assert not decided["edition"]["no_matching_edition"] and "closest_edition" not in decided["signals"]
+    assert [entry["release_position"] for entry in decided["edition"]["unpaired_release_positions"]] == [
+        1, 2, 5, 6, 7, 8]
+    # A file the edition lacks keeps it the closest of none.
+    decided, _browsed = _vela_groups([own], local=SONGS[2:4] + [("Unrelated Song", 400)])
+    assert decided["edition"]["no_matching_edition"] and "closest_edition" in decided["signals"]

@@ -280,16 +280,23 @@ function albumTrackSectionKey(track) {
   return section && edition ? `${section}\u0000${edition}` : section;
 }
 
-// Bonus tracks from another edition: their heading links that edition on MusicBrainz, as the service's icon.
-// A set on the album's Discogs release (EXTRA - Discogs): the Discogs badge the album art shows, for that release.
-function albumTrackEditionLinkHtml(track) {
-  if (track?.editionReleaseMbid) {
-    return typeof ButtonComponent !== 'undefined' ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz',
-      variant: 'icon', subject: 'this edition', href: `https://musicbrainz.org/release/${track.editionReleaseMbid}` }) : '';
+// A sub-section's heading. Bonus tracks from another edition: the heading links that edition on MusicBrainz, as the
+// service's icon after it. A set on the album's Discogs release ("EXTRA - Discogs (<release title>)"): the Discogs
+// badge the album art shows, linking that release, stands in the heading for the word "Discogs".
+const ALBUM_TRACK_DISCOGS_SECTION = /^(EXTRA - )Discogs(.*)$/;
+function albumTrackSectionHeadingHtml(section, track) {
+  const title = (text) => `<span class="album-track-table__section-title">${escapeHtml(text.trim())}</span>`;
+  const discogs = ALBUM_TRACK_DISCOGS_SECTION.exec(section);
+  if (track?.editionDiscogsReleaseId && discogs && typeof buildAlbumServiceLinkHtml === 'function') {
+    const badge = buildAlbumServiceLinkHtml({ provider: 'discogs',
+      url: `https://www.discogs.com/release/${track.editionDiscogsReleaseId}` });
+    return `${title(discogs[1])}${badge}${discogs[2].trim() ? title(discogs[2]) : ''}`;
   }
-  return track?.editionDiscogsReleaseId && typeof buildAlbumServiceLinkHtml === 'function'
-    ? buildAlbumServiceLinkHtml({ provider: 'discogs', url: `https://www.discogs.com/release/${track.editionDiscogsReleaseId}` })
+  const edition = track?.editionReleaseMbid && typeof ButtonComponent !== 'undefined'
+    ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this edition',
+      href: `https://musicbrainz.org/release/${track.editionReleaseMbid}` })
     : '';
+  return `${title(section)}${edition}`;
 }
 
 // One section's table, as buildAlbumTrackTableHtml writes it. A section's rows may start at `group.rowOffset`
@@ -354,7 +361,7 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
         key: `section:${row.key}`,
         className: 'album-track-table__section-row',
         ariaLabel: section,
-        fullSpanContent: `<span class="album-track-table__section-heading"><span class="album-track-table__section-title">${escapeHtml(section)}</span>${albumTrackEditionLinkHtml(track)}</span>`,
+        fullSpanContent: `<span class="album-track-table__section-heading">${albumTrackSectionHeadingHtml(section, track)}</span>`,
       }, row] : [row];
     }),
     density: config.density === 'default' ? 'default' : 'compact',

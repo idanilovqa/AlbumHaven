@@ -767,6 +767,39 @@ test('Album Details lists LOCAL EXTRAS once, after the album\'s own songs, whate
   assert.equal(tableConfig.multiDisc, true);
 });
 
+test('Album Details numbers every set placed after the album\'s songs on from them, its tags unchanged', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const track = (folder, number) => ({ path: `C:/Music/${folder}/${number}.flac`, title: `${folder} ${number}`,
+    track_number: number, disc_number: 1, duration_seconds: 180 });
+  // Eight songs of the album's own; a Discogs set, another edition's bonus and a song found nowhere, each tagged from 1.
+  const own = [1, 2, 3, 4, 5, 6, 7, 8].map((number) => track('own', number));
+  const discogs = [1, 2, 3].map((number) => track('live', number));
+  const bonus = track('bonus', 1);
+  const found = track('found', 1);
+  const set = (item, row) => ({ path: item.path, track_number: item.track_number, ...row });
+  const rows = [
+    ...discogs.map((item) => set(item, { section: 'EXTRA - Discogs (Live at Lantern Hall)', release_set: true,
+      edition_discogs_release_id: 900006 })),
+    set(bonus, { section: 'BONUS FROM ANOTHER EDITION', release_set: true,
+      edition_release_mbid: '00000000-0000-4000-8000-0000000000c4' }),
+    set(found, { section: 'LOCAL EXTRAS', local_extra: true })];
+  context.buildTrackListHtml([...own, ...discogs, bonus, found], { track_rows: rows });
+
+  const shown = [...tableConfig.groups].flatMap((group) => [...group.tracks].map((item) => `${item.trackNumber} ${item.title}`));
+  assert.deepEqual(shown, ['1 own 1', '2 own 2', '3 own 3', '4 own 4', '5 own 5', '6 own 6', '7 own 7', '8 own 8',
+    '9 bonus 1', '10 live 1', '11 live 2', '12 live 3', '13 found 1']);
+  assert.deepEqual([...discogs, bonus, found].map((item) => item.track_number), [1, 2, 3, 1, 1], 'tags unchanged');
+});
+
 test('Album Details keeps a local-only track between the album\'s songs in its place, labelled; one after them goes under LOCAL EXTRAS', () => {
   let tableConfig = null;
   const context = loadHelper([], {

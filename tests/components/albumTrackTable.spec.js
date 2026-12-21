@@ -876,8 +876,8 @@ for (const width of [390, 960]) {
   });
 }
 
-// Album Details: a set on the album's Discogs release is headed "EXTRA - Discogs (<edition>)", followed by the
-// Discogs badge the album art shows, centred on the heading and opening that release in a new tab.
+// Album Details: a set on the album's Discogs release is headed "EXTRA - [Discogs badge] (<edition>)": the badge the
+// album art shows stands for the word Discogs, centred on the heading's text and opening that release in a new tab.
 for (const width of [390, 960]) {
   test(`an EXTRA - Discogs heading carries the cover's Discogs badge for its release at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 720 });
@@ -901,23 +901,28 @@ for (const width of [390, 960]) {
       ] }] });
     });
     const heading = page.locator('.album-track-table__section-heading');
-    await expect(heading.locator('.album-track-table__section-title')).toHaveText('EXTRA - Discogs (Live at Lantern Hall)');
+    await expect(heading).toHaveText('EXTRA -Discogs(Live at Lantern Hall)');
+    await expect(heading.locator('.album-track-table__section-title')).toHaveText(['EXTRA -', '(Live at Lantern Hall)']);
     const link = heading.locator('a.album-details-service-link');
+    await expect(link).toHaveCount(1);
     await expect(link).toBeVisible();
     await expect(link).toHaveText('Discogs');
     await expect(link).toHaveAttribute('href', 'https://www.discogs.com/release/900006');
     await expect(link).toHaveAttribute('target', '_blank');
     const placed = await page.evaluate(() => {
       const line = document.querySelector('.album-track-table__section-heading');
-      const title = line.querySelector('.album-track-table__section-title').getBoundingClientRect();
+      const [title, edition] = [...line.querySelectorAll('.album-track-table__section-title')].map((part) => part.getBoundingClientRect());
       const badge = line.querySelector('.album-details-service-link').getBoundingClientRect();
       const icon = line.querySelector('.album-details-service-link__icon').getBoundingClientRect();
       return { centre: (badge.top + badge.bottom) / 2 - (title.top + title.bottom) / 2, after: badge.left - title.right,
+        before: edition.left - badge.right, oneLine: Math.abs(edition.top - title.top) <= 0.5,
         icon: icon.width > 0 && icon.height > 0,
         songLinks: document.querySelectorAll('[data-track-row-path="b"] .album-details-service-link').length };
     });
     expect(Math.abs(placed.centre)).toBeLessThanOrEqual(0.5);
     expect(placed.after).toBeGreaterThan(0);
+    expect(placed.before).toBeGreaterThan(0);
+    expect(placed.oneLine).toBe(true);
     expect(placed.icon).toBe(true);
     expect(placed.songLinks).toBe(0);
   });

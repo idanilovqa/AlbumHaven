@@ -77,6 +77,9 @@ const RECLAIMED_PROCESS_EXIT_TIMEOUT_MS = 15000;
 const PROCESS_TREE_STOP_TIMEOUT_MS = 15000;
 const WINDOWS_PROCESS_TREE_MAX_DEPTH = 32;
 const WINDOWS_PROCESS_TREE_MAX_PROCESSES = 256;
+// Never stopped by any process-tree walk, whatever its links say: Windows' own session, service and
+// security processes, and the service hosts under them (run 50511889567).
+const PROTECTED_PROCESS_IMAGES = new Set(['smss', 'csrss', 'wininit', 'winlogon', 'services', 'lsass', 'svchost']);
 const ISOLATED_LIBRARY_CLEANUP_TIMEOUT_MS = 135000;
 const DEFAULT_FAKE_E2E_SETUP_DATABASE_URL = 'postgresql://album_haven_migrator@localhost:5432/album_haven_fake_e2e';
 const DEFAULT_FAKE_E2E_RUNTIME_DATABASE_URL = 'postgresql://album_haven_app@localhost:5432/album_haven_fake_e2e';
@@ -1719,16 +1722,16 @@ async function requestManagedIsolatedAppShutdown(child, providerPort, options = 
 
 // One snapshot after a clean exit: the app's descendants created before it exited that are still running. A
 // process that took the app's PID afterwards, and its children, were created after the exit and are not counted.
-// A survivor is a descendant created while the app ran: not before it, and not after it exited. Windows keeps
-// a dead parent's PID in ParentProcessId, so when the app reuses that PID, an older process (a boot-time
-// critical system process, on a hosted runner) is listed as its child; a later one can take a child's PID.
+// A survivor is a descendant created while the app ran: not before it, and not after it exited. The walk,
+// measured from the app's own start, already drops an older process that lists the app's reused PID as its
+// parent; this window also drops a later process that took a dead child's PID.
 function survivingManagedIsolatedAppProcesses(child, exitedAtMs, options = {}) {
   const readProcessTreeIdentitiesFn = options.readProcessTreeIdentitiesFn || readProcessTreeIdentities;
   const ticks = (value) => (/^\d+$/.test(String(value || '')) ? BigInt(value) : null);
   const startTicks = ticks(child.albumHavenCreationIdentity);
   if (startTicks === null) return [];
   const exitTicks = creationTicksAt(exitedAtMs);
-  const tree = readProcessTreeIdentitiesFn(child.pid);
+  const tree = readProcessTreeIdentitiesFn(child.pid, { rootCreationIdentity: child.albumHavenCreationIdentity });
   const imageByPid = new Map(tree.map((identity) => [identity.pid, identity.processName]));
   return tree.filter((identity) => {
     const created = ticks(identity.creationIdentity);
@@ -3106,105 +3109,67 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
   });
 }
 
+// Stops a process and the descendants the creation-order walk proves are its own, leaves first, each only
+// while it still has the creation identity its snapshot read. Never taskkill /T: that walks
+// ParentProcessId itself, following a dead parent's reused PID into unrelated processes (run 50511889567).
 function stopProcessTree(pid, options = {}) {
-  const runCommandFn = options.runCommandFn || runCommand;
   const processKillFn = options.processKillFn || process.kill.bind(process);
   const readProcessTreeIdentitiesFn = options.readProcessTreeIdentitiesFn
     || readProcessTreeIdentities;
-  const readProcessCreationIdentityFn = options.readProcessCreationIdentityFn
-    || readProcessCreationIdentity;
+  const readProcessCreationIdentitiesFn = options.readProcessCreationIdentitiesFn
+    || readProcessCreationIdentities;
   const expectedCreationIdentity = options.expectedCreationIdentity == null
     ? null
     : String(options.expectedCreationIdentity);
-  const expectedIdentityMatches = () => (
-    expectedCreationIdentity === null
-    || readProcessCreationIdentityFn(pid) === expectedCreationIdentity
-  );
-  const discoverProcessTree = () => readProcessTreeIdentitiesFn(pid, {
-    maxDepth: options.maxDepth,
-    maxProcesses: options.maxProcesses,
-  });
-  if (!expectedIdentityMatches()) {
-    return;
+  let processTree;
+  try {
+    processTree = readProcessTreeIdentitiesFn(pid, {
+      timeoutMs: PROCESS_TREE_STOP_TIMEOUT_MS,
+      ...(expectedCreationIdentity === null ? {} : { rootCreationIdentity: expectedCreationIdentity }),
+    });
+  } catch (discoveryError) {
+    throw new Error(
+      `Failed to stop process tree ${String(pid)}. discovery error=${String(discoveryError?.stack || discoveryError)}`,
+    );
   }
-
-  let processTree = null;
   if (expectedCreationIdentity !== null) {
-    processTree = discoverProcessTree();
     const rootIdentity = processTree.find((processIdentity) => (
       processIdentity.pid === pid && processIdentity.depth === 0
     ));
     if (rootIdentity?.creationIdentity !== expectedCreationIdentity) {
       return;
     }
-    if (!expectedIdentityMatches()) {
-      return;
-    }
   }
 
-  const result = runCommandFn('taskkill', ['/PID', String(pid), '/T', '/F'], {
-    stdio: 'pipe',
-    windowsHide: true,
-    timeout: PROCESS_TREE_STOP_TIMEOUT_MS,
-  });
-  if (!result.error && result.status === 0) {
-    return;
-  }
-
-  if (processTree === null) {
-    try {
-      processTree = discoverProcessTree();
-    } catch (discoveryError) {
-      throw new Error(
-        `Failed to stop process tree ${String(pid)}. `
-        + `taskkill status=${String(result.status)}; `
-        + `stdout=${JSON.stringify(String(result.stdout || ''))}; `
-        + `stderr=${JSON.stringify(String(result.stderr || ''))}; `
-        + `error=${result.error ? String(result.error.stack || result.error) : 'none'}; `
-        + `fallback discovery error=${String(discoveryError?.stack || discoveryError)}`,
-      );
-    }
-  }
-
-  const fallbackErrors = [];
-  let refusedKills = 0;
   const orderedProcessTree = [...processTree].sort((left, right) => right.depth - left.depth);
+  const errors = [];
+  let refusedKills = 0;
+  let currentIdentities;
+  try {
+    currentIdentities = readProcessCreationIdentitiesFn(orderedProcessTree.map(({ pid: treePid }) => treePid));
+  } catch (identityError) {
+    throw new Error(
+      `Failed to stop process tree ${String(pid)}. identity error=${String(identityError?.stack || identityError)}`,
+    );
+  }
   for (const processIdentity of orderedProcessTree) {
-    let currentIdentity;
-    try {
-      currentIdentity = readProcessCreationIdentityFn(processIdentity.pid);
-    } catch (identityError) {
-      fallbackErrors.push(
-        `pid=${processIdentity.pid} identity error=${String(identityError?.stack || identityError)}`,
-      );
-      continue;
-    }
-    if (currentIdentity !== processIdentity.creationIdentity) {
+    if (currentIdentities.get(processIdentity.pid) !== processIdentity.creationIdentity) {
       continue;
     }
     try {
       processKillFn(processIdentity.pid, 'SIGKILL');
-    } catch (fallbackError) {
-      if (fallbackError?.code === 'EPERM') refusedKills += 1;
-      if (fallbackError?.code !== 'ESRCH') {
-        fallbackErrors.push(
-          `pid=${processIdentity.pid} kill error=${String(fallbackError?.stack || fallbackError)}`,
-        );
+    } catch (killError) {
+      if (killError?.code === 'EPERM') refusedKills += 1;
+      if (killError?.code !== 'ESRCH') {
+        errors.push(`pid=${processIdentity.pid} kill error=${String(killError?.stack || killError)}`);
       }
     }
   }
 
-  if (fallbackErrors.length > 0) {
-    const error = new Error(
-      `Failed to stop process tree ${String(pid)}. `
-      + `taskkill status=${String(result.status)}; `
-      + `stdout=${JSON.stringify(String(result.stdout || ''))}; `
-      + `stderr=${JSON.stringify(String(result.stderr || ''))}; `
-      + `error=${result.error ? String(result.error.stack || result.error) : 'none'}; `
-      + `fallback errors=${fallbackErrors.join('; ')}`,
-    );
+  if (errors.length > 0) {
+    const error = new Error(`Failed to stop process tree ${String(pid)}. kill errors=${errors.join('; ')}`);
     // Windows refuses to terminate a process that is already exiting (ERROR_ACCESS_DENIED, EPERM in Node).
-    if (refusedKills === fallbackErrors.length) error.code = 'EPERM';
+    if (refusedKills === errors.length) error.code = 'EPERM';
     throw error;
   }
 }
@@ -3224,7 +3189,7 @@ function parseProcessIdentityRecords(stdout) {
     .filter((record) => Number.isInteger(record.pid) && record.pid > 0 && record.creationIdentity);
 }
 
-function parseProcessTreeIdentityRecords(stdout) {
+function parseProcessListRecords(stdout) {
   const normalized = String(stdout || '').trim();
   if (!normalized) {
     return [];
@@ -3234,17 +3199,13 @@ function parseProcessTreeIdentityRecords(stdout) {
   return records
     .map((record) => ({
       pid: Number(record?.pid),
-      creationIdentity: String(record?.creationIdentity || '').trim(),
-      depth: Number(record?.depth),
       parentPid: Number(record?.parentPid),
       ...(record?.processName ? { processName: String(record.processName) } : {}),
+      creationIdentity: record?.creationIdentity == null ? null : String(record.creationIdentity).trim() || null,
     }))
     .filter((record) => (
       Number.isInteger(record.pid)
       && record.pid > 0
-      && record.creationIdentity
-      && Number.isInteger(record.depth)
-      && record.depth >= 0
       && Number.isInteger(record.parentPid)
       && record.parentPid >= 0
     ));
@@ -3340,9 +3301,93 @@ function readProcessCreationIdentity(pid, options = {}) {
   return String(result.stdout || '').trim() || null;
 }
 
-function processTreeSnapshotCommand(rootPid, options = {}) {
+// The current creation identity of each PID still running, by PID, in one PowerShell call.
+function readProcessCreationIdentities(pids, options = {}) {
+  const ownerPids = [...new Set(pids)].filter((pid) => Number.isInteger(pid) && pid > 0);
+  if (!ownerPids.length) return new Map();
+  const runCommandFn = options.runCommandFn || runCommand;
+  const powershellCommand = [
+    `$ownerPids = @(${ownerPids.join(',')});`,
+    '$records = @();',
+    'foreach ($ownerPid in $ownerPids) {',
+    'try {',
+    '$ownerStartTime = (Get-Process -Id $ownerPid -ErrorAction Stop).StartTime;',
+    'if ($null -ne $ownerStartTime) {',
+    '$records += [PSCustomObject]@{ pid = [int]$ownerPid; creationIdentity = $ownerStartTime.ToUniversalTime().Ticks.ToString() };',
+    '}',
+    '} catch {}',
+    '}',
+    'ConvertTo-Json -InputObject $records -Compress',
+  ].join(' ');
+  const result = runCommandFn(
+    'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    ['-Command', powershellCommand],
+    { stdio: 'pipe', windowsHide: true, timeout: PROCESS_TREE_STOP_TIMEOUT_MS },
+  );
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`Failed to read creation identities: ${String(result.stderr || '').trim()}`);
+  }
+  return new Map(parseProcessIdentityRecords(result.stdout).map(({ pid, creationIdentity }) => [pid, creationIdentity]));
+}
+
+// A process's descendants by ParentProcessId, following a link only when the child was created no earlier
+// than its parent: Windows keeps a dead parent's PID, so a link to an older process is a reused PID, never a
+// child. The root's own creation time is the app's start when given (the root may have exited). A process
+// whose start time can't be read is not proven a child and is neither listed nor walked; neither is a
+// protected system image (PROTECTED_PROCESS_IMAGES), which is reported to onProtectedFn instead.
+function descendantsByCreationOrder(rootPid, processes, options = {}) {
   const maxDepth = Number(options.maxDepth || WINDOWS_PROCESS_TREE_MAX_DEPTH);
   const maxProcesses = Number(options.maxProcesses || WINDOWS_PROCESS_TREE_MAX_PROCESSES);
+  const onProtectedFn = options.onProtectedFn || (() => {});
+  const ticks = (value) => (/^\d+$/.test(String(value ?? '')) ? BigInt(value) : null);
+  const isProtected = (entry) => PROTECTED_PROCESS_IMAGES.has(String(entry.processName || '').toLowerCase());
+  const record = (entry, parentPid, depth) => ({
+    pid: entry.pid,
+    parentPid,
+    ...(entry.processName ? { processName: entry.processName } : {}),
+    creationIdentity: entry.creationIdentity,
+    depth,
+  });
+  const childrenByParent = new Map();
+  let root = null;
+  for (const entry of processes) {
+    if (entry.pid === rootPid) root = entry;
+    if (!childrenByParent.has(entry.parentPid)) childrenByParent.set(entry.parentPid, []);
+    childrenByParent.get(entry.parentPid).push(entry);
+  }
+  const records = [];
+  if (root && ticks(root.creationIdentity) !== null) {
+    if (isProtected(root)) onProtectedFn(record(root, 0, 0));
+    else records.push(record(root, 0, 0));
+  }
+  const rootTicks = ticks(options.rootCreationIdentity) ?? ticks(root?.creationIdentity);
+  if (rootTicks === null || (root && isProtected(root))) return records;
+  const seen = new Set([rootPid]);
+  const queue = [{ pid: rootPid, created: rootTicks, depth: 0 }];
+  while (queue.length) {
+    const parent = queue.shift();
+    for (const entry of childrenByParent.get(parent.pid) || []) {
+      const created = ticks(entry.creationIdentity);
+      if (seen.has(entry.pid) || created === null || created < parent.created) continue;
+      seen.add(entry.pid);
+      if (isProtected(entry)) {
+        onProtectedFn(record(entry, parent.pid, parent.depth + 1));
+        continue;
+      }
+      if (parent.depth >= maxDepth) {
+        throw new Error(`Process tree exceeds maximum depth ${maxDepth} at PID ${parent.pid}.`);
+      }
+      records.push(record(entry, parent.pid, parent.depth + 1));
+      if (records.length > maxProcesses) throw new Error(`Process tree exceeds ${maxProcesses} processes.`);
+      queue.push({ pid: entry.pid, created, depth: parent.depth + 1 });
+    }
+  }
+  return records;
+}
+
+// Every process with its parent PID, image name and creation identity (null when unreadable): no walk here.
+function processListCommand(options = {}) {
   const powershellCommand = [
     "$toolhelpSource = @'",
     'using System;',
@@ -3399,50 +3444,17 @@ function processTreeSnapshotCommand(rootPid, options = {}) {
     '}',
     "'@;",
     'if (-not ("AlbumHavenProcessSnapshot" -as [type])) { Add-Type -TypeDefinition $toolhelpSource }',
-    `$rootPid = ${rootPid};`,
-    `$maxDepth = ${maxDepth};`,
-    `$maxProcesses = ${maxProcesses};`,
-    '$allProcesses = @([AlbumHavenProcessSnapshot]::Read());',
-    '$childrenByParent = @{};',
-    'foreach ($candidate in $allProcesses) {',
-    '$parentPid = [int]$candidate.ParentProcessId;',
-    'if (-not $childrenByParent.ContainsKey($parentPid)) { $childrenByParent[$parentPid] = @() }',
-    '$childrenByParent[$parentPid] += [int]$candidate.ProcessId;',
+    // Start times first: a process created after this read has none and is never walked, and a PID reused
+    // between the two reads keeps the old holder's identity, which the kill's own identity check rejects.
+    '$starts = @{}; $names = @{};',
+    'foreach ($candidate in Get-Process) {',
+    '$names[[int]$candidate.Id] = [string]$candidate.ProcessName;',
+    'try { $startTime = $candidate.StartTime; if ($null -ne $startTime) { $starts[[int]$candidate.Id] = $startTime.ToUniversalTime().Ticks.ToString() } } catch {}',
     '}',
-    '$queue = [System.Collections.Generic.Queue[object]]::new();',
-    '$queue.Enqueue([PSCustomObject]@{ pid = [int]$rootPid; parentPid = 0; depth = 0 });',
-    '$seen = [System.Collections.Generic.HashSet[int]]::new();',
-    '$records = @();',
-    'while ($queue.Count -gt 0) {',
-    '$current = $queue.Dequeue();',
-    'if (-not $seen.Add([int]$current.pid)) { continue }',
-    'if ($seen.Count -gt $maxProcesses) { throw "Process tree exceeds $maxProcesses processes." }',
-    'try {',
-    '$currentProcess = Get-Process -Id $current.pid -ErrorAction Stop;',
-    '$startTime = $currentProcess.StartTime;',
-    'if ($null -eq $startTime) { throw "Process $($current.pid) has no creation identity." }',
-    '$records += [PSCustomObject]@{',
-    'pid = [int]$current.pid;',
-    'parentPid = [int]$current.parentPid;',
-    'processName = [string]$currentProcess.ProcessName;',
-    'creationIdentity = $startTime.ToUniversalTime().Ticks.ToString();',
-    'depth = [int]$current.depth',
-    '};',
-    '} catch {',
-    '$identityError = $_;',
-    'if (Get-Process -Id $current.pid -ErrorAction SilentlyContinue) { Write-Error $identityError; exit 1 }',
-    '}',
-    '$children = @();',
-    'if ($childrenByParent.ContainsKey([int]$current.pid)) {',
-    '$children = @($childrenByParent[[int]$current.pid]);',
-    '}',
-    'if ($children.Count -gt 0 -and $current.depth -ge $maxDepth) {',
-    'throw "Process tree exceeds maximum depth $maxDepth at PID $($current.pid)."',
-    '}',
-    'foreach ($childPid in $children) {',
-    '$queue.Enqueue([PSCustomObject]@{ pid = [int]$childPid; parentPid = [int]$current.pid; depth = [int]$current.depth + 1 });',
-    '}',
-    '}',
+    '$records = @(foreach ($entry in [AlbumHavenProcessSnapshot]::Read()) {',
+    '$entryPid = [int]$entry.ProcessId;',
+    '[PSCustomObject]@{ pid = $entryPid; parentPid = [int]$entry.ParentProcessId; processName = $names[$entryPid]; creationIdentity = $starts[$entryPid] }',
+    '});',
     'ConvertTo-Json -InputObject $records -Compress',
   ].join('\n');
   return [
@@ -3452,19 +3464,29 @@ function processTreeSnapshotCommand(rootPid, options = {}) {
   ];
 }
 
-function parseProcessTreeSnapshotResult(rootPid, result) {
+function parseProcessListResult(rootPid, result) {
   if (result.error) {
     throw result.error;
   }
   if (result.status !== 0) {
     throw new Error(`Failed to snapshot process tree ${rootPid}: ${String(result.stderr || '').trim()}`);
   }
-  return parseProcessTreeIdentityRecords(result.stdout);
+  return parseProcessListRecords(result.stdout);
+}
+
+function processTreeFromList(rootPid, processes, options) {
+  const onProtectedFn = options.onProtectedFn || ((detail) => process.stderr.write(
+    `[process-tree-protected] ${JSON.stringify({ pid: detail.pid, image: detail.processName, parentPid: detail.parentPid })}\n`,
+  ));
+  return descendantsByCreationOrder(rootPid, processes, { ...options, onProtectedFn });
 }
 
 function readProcessTreeIdentities(rootPid, options = {}) {
-  const runCommandFn = options.runCommandFn || runCommand;
-  return parseProcessTreeSnapshotResult(rootPid, runCommandFn(...processTreeSnapshotCommand(rootPid, options)));
+  const listProcessesFn = options.listProcessesFn || (() => {
+    const runCommandFn = options.runCommandFn || runCommand;
+    return parseProcessListResult(rootPid, runCommandFn(...processListCommand(options)));
+  });
+  return processTreeFromList(rootPid, listProcessesFn(), options);
 }
 
 // For the run's completion snapshots: PowerShell can take seconds to start on a busy
@@ -3472,11 +3494,8 @@ function readProcessTreeIdentities(rootPid, options = {}) {
 // output and firing its own deadlines.
 async function readProcessTreeIdentitiesAsync(rootPid, options = {}) {
   const runCommandFn = options.runCommandFn || runCommandAsync;
-  const command = processTreeSnapshotCommand(rootPid, {
-    timeoutMs: PROCESS_TREE_STOP_TIMEOUT_MS,
-    ...options,
-  });
-  return parseProcessTreeSnapshotResult(rootPid, await runCommandFn(...command));
+  const command = processListCommand({ timeoutMs: PROCESS_TREE_STOP_TIMEOUT_MS, ...options });
+  return processTreeFromList(rootPid, parseProcessListResult(rootPid, await runCommandFn(...command)), options);
 }
 
 // Every Chrome crashpad handler with its command line, creation identity, and whether
@@ -4342,6 +4361,9 @@ module.exports = {
     readPortOwningProcessIdentities,
     readProcessCreationIdentity,
     readProcessTreeIdentities,
+    descendantsByCreationOrder,
+    parseProcessListRecords,
+    readProcessCreationIdentities,
     readProcessTreeIdentitiesAsync,
     runCommandAsync,
     readCrashpadHandlers,

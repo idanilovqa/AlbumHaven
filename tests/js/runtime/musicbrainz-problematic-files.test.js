@@ -693,7 +693,7 @@ test('MusicBrainz labels are red for a problem and yellow for a suggestion or a 
   const red = ['MBID: Missing tracks', 'MBID: Missing CD', 'MBID: Extra local tracks', 'MBID: No matching edition',
     'MBID: Album not found', 'File may be cut off'];
   const yellow = ['MBID: Tracks need combining', 'MBID: Remote info update needed', 'MusicBrainz has no info',
-    'MBID: Rare edition', 'MBID: Edition missing on MusicBrainz', 'Album in one file: split suggested',
+    'MBID: Rare edition', 'MBID: Edition missing on MusicBrainz', 'File split suggested',
     "Track from a release you don't have", 'MBID: Bonus disc of another album', 'MBID: Edition split across albums'];
   const colour = (html, text) => html.match(new RegExp(`alert-label--(\\w+)"[^>]*>${context.escapeHtml(text)}<`))?.[1];
   // In the album's MusicBrainz label row.
@@ -740,7 +740,7 @@ test('a rare edition says what makes it rare under Detected problems, then the r
 
 test('an album of one file holding a whole release suggests splitting it, with the release linked', () => {
   const { context } = loadContext();
-  const html = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['Album in one file: split suggested'],
+  const html = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['File split suggested'],
     musicbrainz_one_file: { album_key: 'k', release_mbid: GERMAN, track_count: 9, total_seconds: 3137,
       musicbrainz_url: `https://musicbrainz.org/release/${GERMAN}` } });
   assert.match(html, /<p class="utility-detail-meta">This file is the whole release by length \(52:17\)\. Split it into its 9 tracks\?<\/p>/);

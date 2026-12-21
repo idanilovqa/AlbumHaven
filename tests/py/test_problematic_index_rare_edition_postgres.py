@@ -128,7 +128,7 @@ def test_live_a_rare_edition_lists_the_releases_the_matcher_suggests_in_its_plac
         "an album no longer rare lists no replacement"
 
 
-ONE_FILE = "Album in one file: split suggested"
+ONE_FILE = "File split suggested"
 
 
 def test_live_an_album_of_one_file_holding_a_whole_release_suggests_splitting_it(labelled_library):

@@ -4539,7 +4539,7 @@ const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', 'MBID: No matchi
   MUSICBRAINZ_EDITION_WORDING.missingCd, 'MBID: Album not found', 'File may be cut off'];
 const MUSICBRAINZ_SUGGESTION_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Remote info update needed',
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition', 'MBID: Edition missing on MusicBrainz',
-  'Album in one file: split suggested', "Track from a release you don't have",
+  'File split suggested', "Track from a release you don't have",
   'MBID: Bonus disc of another album', 'MBID: Edition split across albums'];
 const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];
 function musicBrainzLabelSeverity(reason) {

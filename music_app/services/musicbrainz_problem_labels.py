@@ -41,7 +41,7 @@ TRACKS_NEED_COMBINING_LABEL = "MBID: Tracks need combining"
 # The album's edition is rare: its decided release a bootleg or a pseudo-release, or its Discogs release unofficial.
 RARE_EDITION_LABEL = "MBID: Rare edition"
 # The album's one file holds the whole decided release by length (the matcher's signal): split it into its tracks.
-ONE_FILE_LABEL = "Album in one file: split suggested"
+ONE_FILE_LABEL = "File split suggested"
 # The album's Discogs lookup found an edition MusicBrainz lacks: Discogs lists it, or only the files hold it (0452).
 EDITION_MISSING_LABEL = "MBID: Edition missing on MusicBrainz"
 # The album holds a disc (or part) of an edition another album holds the rest of, and no album holds it whole (the

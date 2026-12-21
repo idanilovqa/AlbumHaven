@@ -2,9 +2,10 @@
 -- MusicBrainz Delivery 2: an album decided on an exact edition lists in the Problematic Files index the edition's
 -- tracks its files lack ("MBID: Missing tracks"), its audio discs no file holds ("MBID: Missing CD"; a video disc no
 -- file holds is a bonus disc and no problem), read from the decision's stored pairing (0410) and the release's discs.
--- The same inputs give two more: a best-fit decision (no edition matches) lists the release tracks several local
--- tracks add up to ("MBID: No matching edition"), and a release repeating one title and one length to the second
--- (a length copied on MusicBrainz) is "MBID: Remote info update needed".
+-- The same inputs give three more: a best-fit decision (no edition matches) lists the release tracks several local
+-- tracks add up to ("MBID: No matching edition"), an exact edition's track several files hold as its parts lists
+-- them with their summed length ("MBID: Tracks need combining"), and a release repeating one title and one length to
+-- the second (a length copied on MusicBrainz) is "MBID: Remote info update needed".
 --
 -- Their inputs mark the album through the journal the index drains (0188), in the writer's own transaction:
 --   * the album's decision: 0393's trigger, with one more watched table and the columns the labels read;
@@ -156,10 +157,9 @@ begin
            and (exists (select 1 from jsonb_array_elements(decisions.unpaired_release_positions) unpaired(pair)
                         where not (pair ? 'track_number'))
                 or jsonb_array_length(coalesce(releases.media, '[]'::jsonb)) > 1)
-           or decisions.no_matching_edition
-              and jsonb_array_length(decisions.track_pairing) > (
-                    select count(distinct (pair ->> 'release_disc', pair ->> 'release_position'))
-                    from jsonb_array_elements(decisions.track_pairing) pairs(pair))
+           or jsonb_array_length(decisions.track_pairing) > (
+                select count(distinct (pair ->> 'release_disc', pair ->> 'release_position'))
+                from jsonb_array_elements(decisions.track_pairing) pairs(pair))
            or exists (select 1
                       from jsonb_array_elements(coalesce(releases.media, '[]'::jsonb)) media(medium)
                       cross join lateral jsonb_array_elements(coalesce(medium -> 'tracks', '[]'::jsonb)) tracks(track)

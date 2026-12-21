@@ -251,3 +251,34 @@ def test_live_a_cue_image_beside_its_tracks_is_a_copy(library):
     assert [(source["copy_format"], source["track_count"]) for source in result["duplicate_sources"]] == [
         ("MP3", 3), ("CUE image", 1),
     ]
+
+
+# A folder holding a second file of only some tracks, untagged discs, one pair of names told apart and one title
+# twice in different case at different numbers: the repeated tracks are still a copy, listed and stored.
+PARTIAL_COPY = [(1, "Ash Song", 398, "Ash Song", 398), (2, "Winter Gate", 253, "Winter Gate", 253),
+                (3, "384", 265, "384 Remix", 265), (4, "Bright Star", 225, "Bright Star", 225),
+                (5, "Sun Rises", 306, "Sun Rises", 306), (6, "Short One", 99, "Short One", 99),
+                (7, "Love Song", 342, "Love Song", 342), (8, "Letter", 260, "Letter", 259),
+                (9, "Thunder", 272, "Thunder", 272), (10, "Tiz", 183, "Tiz", 183)]
+PARTIAL_SINGLES = [(11, "Born", 282), (11, "Red Sun", 261), (12, "Red sun", 261), (13, "Paradise", 328),
+                   (14, "Divided", 285), (15, "Cain", 317)]
+
+
+def test_live_a_folder_repeating_only_some_tracks_lists_their_copies(library):
+    entries = []
+    files = [(f"{number:02d} {first}.mp3", number, first, first_s) for number, first, first_s, *_ in PARTIAL_COPY]
+    files += [(f"{number:02d} {second} (1).mp3", number, second, second_s)
+              for number, _, _, second, second_s in PARTIAL_COPY]
+    files += [(f"{number:02d} {title}.mp3", number, title, seconds) for number, title, seconds in PARTIAL_SINGLES]
+    for index, (name, number, title, seconds) in enumerate(files, start=1):
+        entry = library.album("Partial", "Partial Copies", track=index)
+        path = Path(entry["path"]).with_name(name)
+        Path(entry["path"]).rename(path)
+        entry.update(path=str(path), title=title, track_number=number, disc_number=None, duration_seconds=seconds)
+        entries.append(entry)
+    library.seed(*entries)
+
+    result = _stored_result(library, entries[0])
+    assert result.get("has_duplicate_files") is True
+    assert sorted(source["track_count"] for source in result["duplicate_sources"]) == [9, 17]
+    assert "Duplicate files" in _problematic_reasons(library, entries[0])

@@ -2,8 +2,8 @@
 
 A one- or two-file stray copy matches its album's songs at their disc and track number. An album of 3 or more
 files is an incomplete copy of a fuller album of its own title when every file is a song of it at its place.
-A folder of loose copies (a container) is classified per changed folder, and only inside one does a two-file
-copy under another album title link to its album. A one-file copy never gets an album-level link.
+A folder of loose copies (a container) is classified per changed folder, and only inside one does a one- or
+two-file copy under another album title link to its album.
 """
 from __future__ import annotations
 
@@ -142,7 +142,7 @@ def _suites_case(fixture, *, alone=False, second_source=False, one_file=False):
 
 
 @pytest.mark.parametrize("case, linked",
-                         [("container", True), ("alone", False), ("two_sources", False), ("one_file", False)])
+                         [("container", True), ("alone", False), ("two_sources", False), ("one_file", True)])
 def test_live_a_differently_titled_copy_links_only_inside_a_container(watcher_repair_inventory, case, linked):
     fixture = watcher_repair_inventory
     _suites_case(fixture, alone=case == "alone", second_source=case == "two_sources", one_file=case == "one_file")
@@ -151,12 +151,44 @@ def test_live_a_differently_titled_copy_links_only_inside_a_container(watcher_re
 
     if case != "alone":
         assert folders["mixed"]["is_copy_container"] is True
-    if case == "one_file":
-        # A one-file copy is never an album-level copy; where it is a loose track it has no album row at all.
-        assert albums.get("Suites Only", {"copy_of": None})["copy_of"] is None
-        return
     expected = albums["Treasures Collection"]["id"] if linked else None
     assert albums["Suites Only"]["copy_of"] == expected
+    assert albums["Suites Only"]["stray_of"] is None
+
+
+LOOSE_TRACK = "Single track in a folder of unrelated tracks"
+
+
+@pytest.mark.parametrize("case, linked", [("labelled", True), ("unlabelled", False), ("other_artist", False)])
+def test_live_a_loose_single_track_beside_unrelated_files_links_to_its_album(watcher_repair_inventory, case, linked):
+    """A folder of unrelated tracks is no container; a lone copy the scan labels a loose track still links to its
+    album of the same artist, holding its song at its place."""
+    fixture = watcher_repair_inventory
+    artist = "Other Writer" if case == "other_artist" else "Score Writer"
+    unrelated = [entry for n in range(3)
+                 for entry in _album(fixture, "Soundtracks", f"Score {n}", artist=f"Composer {n}",
+                                     songs=((f"Theme {n}", 180 + n),))]
+    fixture.seed(*_album(fixture, "Treasures", "Treasures Collection", artist="Score Writer", year=2007,
+                         songs=SONGS[:4]),
+                 *_album(fixture, "Soundtracks", "Suites Only", artist=artist, year=2007, songs=SONGS[1:2],
+                         numbers=[2]),
+                 *unrelated)
+    if case != "unlabelled":
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            labelled = connection.execute(
+                r"""update library.local_track_files
+                   set metadata = metadata || jsonb_build_object('scan_cache',
+                     coalesce(metadata -> 'scan_cache', '{}'::jsonb) || jsonb_build_object('file_entry',
+                       coalesce(metadata #> '{scan_cache,file_entry}', '{}'::jsonb)
+                       || jsonb_build_object('local_album_membership_problem', %s::text)))
+                   where private_path ~ '[\\/]Soundtracks[\\/]02-'""", (LOOSE_TRACK,)).rowcount
+            connection.commit()
+        assert labelled == 1
+
+    albums, folders = _refresh(fixture)
+
+    assert folders["soundtracks"]["is_copy_container"] is False
+    assert albums["Suites Only"]["copy_of"] == (albums["Treasures Collection"]["id"] if linked else None)
     assert albums["Suites Only"]["stray_of"] is None
 
 

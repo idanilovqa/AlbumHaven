@@ -34,14 +34,16 @@ PARTIAL_ALBUM_LABEL = "MBID: Local album holds fewer tracks than every MusicBrai
 MISSING_TRACKS_LABEL = "MBID: Missing tracks"
 # An audio disc of the exact edition no file holds; a video disc no file holds (a bonus DVD) is no problem.
 MISSING_CD_LABEL = "MBID: Missing CD"
+# A track of the exact edition several files hold as its parts (merged pairs).
+TRACKS_NEED_COMBINING_LABEL = "MBID: Tracks need combining"
 LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
                     NO_MATCHING_EDITION_LABEL, PARTIAL_ALBUM_LABEL, MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
-                    MUSICBRAINZ_ARTIST_UNDECIDED_LABEL})
+                    TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths",
                  "musicbrainz_artist_undecided", "musicbrainz_unlinked", "musicbrainz_edition_gaps",
-                 "musicbrainz_edition_mapping", "musicbrainz_copied_lengths")
+                 "musicbrainz_edition_mapping", "musicbrainz_copied_lengths", "musicbrainz_tracks_to_combine")
 _CORRECTION_FIELDS = ("correction_count", "auto_count", "review_count", "review_whole")
 
 # A flagged album's release tracks without a length (its compared disc, or every disc), each with the local track
@@ -179,29 +181,59 @@ _RELEASE_TRACKS_SQL = """
           from jsonb_array_elements(coalesce(releases.media, '[]'::jsonb)) media(medium)
           cross join lateral jsonb_array_elements(coalesce(medium -> 'tracks', '[]'::jsonb)) tracks(track)"""
 
-# An album no edition matches, decided on the closest one (MBID Info's best fit), by key: the release tracks that
-# several local tracks add up to, with the local track numbers and their summed length. 0434 marks it.
-_EDITION_MAPPING_SQL = f"""
+# The release tracks of a decision that several local tracks pair with, by key, with their summed local length. A
+# best fit's (``parts`` false) are any such tracks, with the local track numbers; the exact edition's (``parts``) are
+# its merged pairs, with each file (by the entry's local_track_id, else its disc and track number in the album).
+def _joined_tracks_sql(*, parts: bool) -> str:
+    decision = "not decisions.no_matching_edition" if parts else "decisions.no_matching_edition"
+    merged = "where pair ->> 'joined' = 'merged'" if parts else ""
+    local = ("jsonb_agg(pair) as entries" if parts else
+             "jsonb_agg((pair ->> 'track_number')::integer order by (pair ->> 'track_number')::integer) as local_tracks")
+    local_field = "'files', files.files" if parts else "'local_tracks', joined.local_tracks"
+    files_join = f"""
+      cross join lateral (
+        select jsonb_agg(jsonb_build_object('track_number', file.track_number, 'title', file.title,
+                                            'length_s', round(file.duration_seconds))
+                         order by file.disc, file.track_number) as files
+        from jsonb_array_elements(joined.entries) entries(pair)
+        join lateral (
+          select tracks.track_number, tracks.title, tracks.duration_seconds,
+                 coalesce(nullif(tracks.disc_number, 0), 1) as disc
+          from library.local_tracks tracks
+          where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+            and case when pair ? 'local_track_id' then tracks.id = (pair ->> 'local_track_id')::bigint
+                     else tracks.track_number = (pair ->> 'track_number')::integer
+                          and coalesce(nullif(tracks.disc_number, 0), 1)
+                              = coalesce(nullif((pair ->> 'disc_number')::integer, 0), 1) end
+          limit 1) file on true) files""" if parts else ""
+    return f"""
       select decisions.release_mbid,
              jsonb_agg(jsonb_build_object('disc', joined.disc, 'position', joined.position, 'title', listed.title,
-                                          'length_s', round(listed.seconds), 'local_tracks', joined.local_tracks,
+                                          'length_s', round(listed.seconds), {local_field},
                                           'local_s', round(listed.seconds + joined.delta, 1))
                        order by joined.disc, joined.position) as tracks
       from library.local_album_musicbrainz_releases decisions
       join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
       cross join lateral (
         select (pair ->> 'release_disc')::integer as disc, (pair ->> 'release_position')::integer as position,
-               jsonb_agg((pair ->> 'track_number')::integer order by (pair ->> 'track_number')::integer)
-                 as local_tracks,
-               max((pair ->> 'length_delta_s')::numeric) as delta
+               {local}, max((pair ->> 'length_delta_s')::numeric) as delta
         from jsonb_array_elements(decisions.track_pairing) pairs(pair)
+        {merged}
         group by 1, 2 having count(*) > 1) joined
-      join lateral ({_RELEASE_TRACKS_SQL}) listed on listed.disc = joined.disc and listed.position = joined.position
+      join lateral ({_RELEASE_TRACKS_SQL}) listed on listed.disc = joined.disc and listed.position = joined.position{files_join}
       where decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
-        and decisions.state = 'release' and decisions.no_matching_edition
+        and decisions.state = 'release' and {decision}
         and listed.seconds > 0 and joined.delta is not null
       group by decisions.release_mbid
 """
+
+
+# An album no edition matches, decided on the closest one (MBID Info's best fit): the release tracks its tracks add
+# up to. 0434 marks it.
+_EDITION_MAPPING_SQL = _joined_tracks_sql(parts=False)
+# The exact edition's tracks several files hold as its parts (merged pairs): the files and their sum are the proof.
+# 0434 marks it.
+_TRACKS_TO_COMBINE_SQL = _joined_tracks_sql(parts=True)
 
 # MusicBrainz's own data, by key: tracks of the decided release sharing one title and one length to the second (a
 # length copied from one track to another), each with its file's length when a file pairs with it. 0434 marks it.
@@ -301,6 +333,8 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(edition)s::text, 1 where mapping.tracks is not null
                union
+               select %(combine)s::text, 1 where combined.tracks is not null
+               union
                select %(remote)s::text, 2 where copied.tracks is not null
                union
                select %(correction)s::text, 3 where unlinked.suggestions is not null
@@ -311,6 +345,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
            gaps.release_mbid as gaps_release_mbid, gaps.missing_tracks, gaps.missing_discs,
            mapping.release_mbid as mapping_release_mbid, mapping.tracks as mapping_tracks,
            copied.release_mbid as copied_release_mbid, copied.tracks as copied_tracks,
+           combined.release_mbid as combined_release_mbid, combined.tracks as combined_tracks,
            exists (select 1 from library.local_album_musicbrainz_correction_groups groups
                    where groups.library_id = albums.library_id and groups.album_key = albums.album_key
                      and groups.section = '{NEEDED_SECTION}') as needs_correction,
@@ -326,6 +361,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
     left join lateral ({_EDITION_GAPS_SQL}) gaps on true
     left join lateral ({_EDITION_MAPPING_SQL}) mapping on true
     left join lateral ({_COPIED_LENGTHS_SQL}) copied on true
+    left join lateral ({_TRACKS_TO_COMBINE_SQL}) combined on true
 """
 # For the index backfill (once, with its progress): the albums listed by a label alone.
 LABELLED_ALBUM_IDS_SQL = f"""
@@ -346,7 +382,8 @@ LABELLED_ALBUM_IDS_SQL = f"""
       or exists (select 1 from ({_EDITION_GAPS_SQL}) gaps
                  where jsonb_array_length(gaps.missing_tracks) + jsonb_array_length(gaps.missing_discs) > 0)
       or exists ({_EDITION_MAPPING_SQL})
-      or exists ({_COPIED_LENGTHS_SQL}))
+      or exists ({_COPIED_LENGTHS_SQL})
+      or exists ({_TRACKS_TO_COMBINE_SQL}))
 """
 # The library owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
 # the stored totals, one row per group (0260).
@@ -362,7 +399,8 @@ PAGE_OWNER_FILTER = f"""
 LABEL_PARAMETERS = {"no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL,
                     "remote": REMOTE_INFO_LABEL, "edition": NO_MATCHING_EDITION_LABEL, "partial": PARTIAL_ALBUM_LABEL,
                     "undecided": MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, "correction": DATA_CORRECTION_LABEL,
-                    "missing_tracks": MISSING_TRACKS_LABEL, "missing_cd": MISSING_CD_LABEL}
+                    "missing_tracks": MISSING_TRACKS_LABEL, "missing_cd": MISSING_CD_LABEL,
+                    "combine": TRACKS_NEED_COMBINING_LABEL}
 
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:
@@ -468,11 +506,13 @@ def edition_gaps(album: Mapping[str, object]) -> dict[str, object] | None:
 
 def edition_details(album: Mapping[str, object]) -> dict[str, object]:
     """What the decided edition says about the album's tracklist: its gaps, the tracks a best fit sums local tracks
-    into, and its tracks repeating one title and one length; each with the release's MusicBrainz page."""
+    into, its tracks repeating one title and one length, and its tracks several files hold as parts; each with the
+    release's MusicBrainz page."""
     details: dict[str, object] = {}
     if gaps := edition_gaps(album):
         details["musicbrainz_edition_gaps"] = gaps
-    for field, prefix in (("musicbrainz_edition_mapping", "mapping"), ("musicbrainz_copied_lengths", "copied")):
+    for field, prefix in (("musicbrainz_edition_mapping", "mapping"), ("musicbrainz_copied_lengths", "copied"),
+                          ("musicbrainz_tracks_to_combine", "combined")):
         if tracks := album.get(f"{prefix}_tracks"):
             release = album.get(f"{prefix}_release_mbid")
             details[field] = {"album_key": str(album["album_key"]), "release_mbid": release,

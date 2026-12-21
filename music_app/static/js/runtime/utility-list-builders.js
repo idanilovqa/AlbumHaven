@@ -4517,12 +4517,15 @@ function isMusicBrainzAlbumProblem(item) {
 const MUSICBRAINZ_EDITION_WORDING = {
   missingTracks: 'MBID: Missing tracks',
   missingCd: 'MBID: Missing CD',
+  tracksToCombine: 'MBID: Tracks need combining',
   tracksLine: (count, disc) => `MusicBrainz's edition has ${count} tracks on disc ${disc}; these aren't in your files:`,
   discLine: (disc, count, tracks) => `${disc} of ${count} isn't in your files (${tracks} tracks).`,
   mappingLine: "No MusicBrainz edition has your tracklist. On the closest edition, your tracks add up to these longer tracks:",
   mappingColumns: { title: 'Track on MusicBrainz', length: 'Length', local: 'Your tracks', together: 'Together' },
   copiedLine: 'MusicBrainz gives these tracks the same title and the same length to the second, so the length is likely copied from one to another:',
   copiedColumns: { track: 'Track', title: 'Title on MusicBrainz', length: 'On MusicBrainz', local: 'Your file' },
+  combineLine: 'On MusicBrainz these files are one track. Join them into one file, or keep them as its parts:',
+  combineSuggestion: 'Suggested: join these files into one track',
 };
 
 // An album MusicBrainz has no info on (S5): its label and lookups. A listed album shows
@@ -4530,7 +4533,8 @@ const MUSICBRAINZ_EDITION_WORDING = {
 // MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
 const MUSICBRAINZ_ALBUM_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Extra local tracks', 'MBID: No matching edition',
   'MBID: Local album holds fewer tracks than every MusicBrainz edition', 'MBID: Remote info update needed',
-  MUSICBRAINZ_EDITION_WORDING.missingTracks, MUSICBRAINZ_EDITION_WORDING.missingCd];
+  MUSICBRAINZ_EDITION_WORDING.missingTracks, MUSICBRAINZ_EDITION_WORDING.missingCd,
+  MUSICBRAINZ_EDITION_WORDING.tracksToCombine];
 function buildMusicBrainzLabelRowHtml(album, shown = []) {
   return (Array.isArray(album?.problem_reasons) ? album.problem_reasons : [])
     .filter(reason => MUSICBRAINZ_ALBUM_LABELS.includes(reason) && !shown.includes(reason))
@@ -4562,6 +4566,7 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_edition_gaps ? buildMusicBrainzEditionGapsHtml(album.musicbrainz_edition_gaps) : '',
     album?.musicbrainz_edition_mapping ? buildMusicBrainzEditionMappingHtml(album.musicbrainz_edition_mapping) : '',
     album?.musicbrainz_copied_lengths ? buildMusicBrainzCopiedLengthsHtml(album.musicbrainz_copied_lengths) : '',
+    album?.musicbrainz_tracks_to_combine ? buildMusicBrainzTracksToCombineHtml(album.musicbrainz_tracks_to_combine) : '',
   ].join('');
 }
 
@@ -4603,7 +4608,7 @@ function musicBrainzEditionLength(seconds) {
 }
 
 // A table of an edition's tracks under its line, with the release page.
-function buildMusicBrainzEditionTracksHtml(edition, { id, ariaLabel, line, columns, columnsConfig, cells }) {
+function buildMusicBrainzEditionTracksHtml(edition, { id, ariaLabel, line, columns, columnsConfig, cells, note = '' }) {
   const tracks = Array.isArray(edition.tracks) ? edition.tracks : [];
   const table = buildUtilityCompactTable({
     id, ariaLabel, columns, columnsConfig, headers: 'visible', density: 'compact', overflow: 'local',
@@ -4613,7 +4618,8 @@ function buildMusicBrainzEditionTracksHtml(edition, { id, ariaLabel, line, colum
   const link = buildMusicBrainzExternalLinkHtml(edition.musicbrainz_url, 'Open the edition on MusicBrainz',
     { title: 'Open release page' });
   return `<p class="utility-detail-meta">${escapeHtml(line)}</p>
-    <div class="utility-detected-table">${table}</div><div class="utility-detected-actions">${link}</div>`;
+    <div class="utility-detected-table">${table}</div>${note ? `<p class="utility-detail-meta">${escapeHtml(note)}</p>` : ''}
+    <div class="utility-detected-actions">${link}</div>`;
 }
 
 // An album no edition matches: the closest edition's tracks that several of its tracks add up to.
@@ -4627,6 +4633,25 @@ function buildMusicBrainzEditionMappingHtml(mapping) {
     cells: (track) => ({
       title: escapeHtml(track.title || '—'), length: escapeHtml(musicBrainzEditionLength(track.length_s)),
       local: escapeHtml((Array.isArray(track.local_tracks) ? track.local_tracks : []).join(', ')),
+      together: escapeHtml(musicBrainzEditionLength(track.local_s)),
+    }),
+  });
+}
+
+// The exact edition's tracks several files hold as its parts: each file, and their sum as the proof. Joining them is a
+// suggestion only.
+function buildMusicBrainzTracksToCombineHtml(combine) {
+  const words = MUSICBRAINZ_EDITION_WORDING.mappingColumns;
+  return buildMusicBrainzEditionTracksHtml(combine, {
+    id: 'problematic-musicbrainz-tracks-to-combine', ariaLabel: 'Tracks your files hold as parts',
+    line: MUSICBRAINZ_EDITION_WORDING.combineLine, note: MUSICBRAINZ_EDITION_WORDING.combineSuggestion,
+    columns: 'minmax(0,1.2fr) 80px minmax(0,1.4fr) 80px',
+    columnsConfig: [{ key: 'title', label: words.title }, { key: 'length', label: words.length },
+      { key: 'local', label: words.local }, { key: 'together', label: words.together }],
+    cells: (track) => ({
+      title: escapeHtml(track.title || '—'), length: escapeHtml(musicBrainzEditionLength(track.length_s)),
+      local: (Array.isArray(track.files) ? track.files : []).map((file) => escapeHtml(
+        `${file.track_number}. ${file.title || '—'} · ${musicBrainzEditionLength(file.length_s)}`)).join('<br>'),
       together: escapeHtml(musicBrainzEditionLength(track.local_s)),
     }),
   });

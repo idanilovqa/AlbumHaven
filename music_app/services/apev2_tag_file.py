@@ -1,4 +1,4 @@
-"""Edit Tags and embedded art for files tagged with APEv2: WavPack, and TTA without an ID3 tag.
+"""Edit Tags and embedded art for files tagged with APEv2: WavPack, Monkey's Audio, and TTA without an ID3 tag.
 
 Owner decision (2026-12-11): WavPack (.wv) and TTA (.tta) albums enter the library. Mutagen has no
 field-named ("easy") interface for APEv2, whose items have their own standard names ("Album Artist",
@@ -12,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from mutagen.apev2 import BINARY, TEXT, APENoHeaderError, APEv2
+from mutagen.monkeysaudio import MonkeysAudio
 from mutagen.trueaudio import TrueAudio
 from mutagen.wavpack import WavPack
 
@@ -42,7 +43,7 @@ _ITEMS: dict[str, tuple[str, ...]] = {
 
 def is_apev2_tagged(audio: object) -> bool:
     """Whether the file mutagen opened as `audio` keeps its tags in APEv2."""
-    return isinstance(audio, WavPack) or (isinstance(audio, TrueAudio) and audio.tags is None)
+    return isinstance(audio, (WavPack, MonkeysAudio)) or (isinstance(audio, TrueAudio) and audio.tags is None)
 
 
 class ApeTagFile:

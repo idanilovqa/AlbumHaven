@@ -9,10 +9,9 @@ try:
 except ImportError:
     MutagenFile = None
 try:
-    from mutagen.id3 import TXXX, Encoding
+    from mutagen.id3 import ID3, TXXX, Encoding
 except ImportError:
-    TXXX = None
-    Encoding = None
+    ID3 = TXXX = Encoding = None
 try:
     from mutagen.easyid3 import EasyID3
 except ImportError:
@@ -305,6 +304,20 @@ def _full_tag_aliases(tags: dict[str, object]) -> dict[str, object]:
     return aliases
 
 
+# A codec's name by the first of mutagen's mime types for the file that names one; any other is its extension.
+_CODEC_NAMES = {
+    "audio/mpeg": "MP3",
+    "audio/mp3": "MP3",
+    "audio/flac": "FLAC",
+    "audio/x-wavpack": "WavPack",
+    "audio/x-tta": "TTA",
+    "audio/ape": "APE",
+    "audio/ogg; codecs=opus": "Opus",
+    "audio/dsf": "DSD",
+}
+_AVERAGE_BITRATE_CODECS = frozenset({"WavPack", "TTA", "APE", "Opus"})
+
+
 def read_tags(path: Path) -> dict[str, object]:
     if MutagenFile is None:
         return read_apev2_tags(path)
@@ -336,16 +349,11 @@ def read_tags(path: Path) -> dict[str, object]:
         if info and getattr(info, "length", None):
             data["duration_seconds"] = int(info.length)
         if info:
-            mime = next(iter(getattr(audio_full, "mime", ()) or ()), "")
-            data["codec"] = {
-                "audio/mpeg": "MP3",
-                "audio/mp3": "MP3",
-                "audio/flac": "FLAC",
-                "audio/x-wavpack": "WavPack",
-                "audio/x-tta": "TTA",
-            }.get(mime, path.suffix.lstrip(".").upper() or None)
+            data["codec"] = next(
+                (_CODEC_NAMES[mime] for mime in getattr(audio_full, "mime", ()) or () if mime in _CODEC_NAMES),
+                path.suffix.lstrip(".").upper() or None)
             data["bitrate"] = getattr(info, "bitrate", None)
-            if mime in ("audio/x-wavpack", "audio/x-tta") and info.length:
+            if data["codec"] in _AVERAGE_BITRATE_CODECS and info.length:
                 # Mutagen reads no bitrate for these; theirs is the file's average.
                 data["bitrate"] = round(path.stat().st_size * 8 / info.length)
             data["sample_rate"] = getattr(info, "sample_rate", None)
@@ -668,11 +676,15 @@ def build_text_repairs_for_entry(entry: dict[str, object]) -> dict[str, str]:
 
 
 def _open_tag_file(path: Path, *, easy: bool):
-    """The file's tags as Edit Tags writes them: mutagen's, or its APEv2 tag under the same easy names."""
+    """The file's tags as Edit Tags writes them: mutagen's, its APEv2 tag under the same easy names, or a DSF
+    file's ID3 chunk under them."""
     from music_app.services.apev2_tag_file import ApeTagFile, is_apev2_tagged
+    from music_app.services.dsf_tag_file import DSF, EasyDsf
 
     audio = MutagenFile(path, easy=easy)
-    return ApeTagFile(path) if is_apev2_tagged(audio) else audio
+    if is_apev2_tagged(audio):
+        return ApeTagFile(path)
+    return EasyDsf(audio) if easy and isinstance(audio, DSF) else audio
 
 
 class TagVerificationError(RuntimeError):
@@ -822,7 +834,8 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
                         tags = getattr(audio_full, "tags", None)
                 exception_changed = False
                 if tags is not None:
-                    if TXXX is not None and tags.__class__.__module__.startswith("mutagen.id3"):
+                    # Any ID3 tag (an MP3's, or the one a DSF or WAV file holds in a chunk) takes a TXXX frame.
+                    if TXXX is not None and isinstance(tags, ID3):
                         existing = tags.getall("TXXX:AlbumHavenException") if hasattr(tags, "getall") else []
                         existing_value = ""
                         if existing:

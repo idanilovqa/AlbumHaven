@@ -207,9 +207,12 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
         outcome = _resolve(context, albums, mirror)
         local_name = str(context.get("local_name") or "")
         if local_name and outcome.get("classification") == "complete":
-            rename = artist_rename(local_name, outcome.get("albums") or [], outcome.get("releases") or {}, mirror)
+            rename = artist_rename(local_name, outcome.get("albums") or [], outcome.get("releases") or {}, mirror,
+                                   artist_known=bool(context.get("artist_mbid")))
             if rename is not False:  # False: not known this time (the budget is spent); the stored row stays
                 outcome["artist_rename"] = rename
+            if rename:
+                _accept_renamed(outcome, rename)
     except _ProviderFailure as failure:
         return failure.outcome
     _add_leftovers(context, albums, outcome, client)
@@ -364,7 +367,7 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
         found, release = _credited_release(albums[index], local_name, mirror)
         accepted = credited_elsewhere_accepted(found, release, local_name, candidate["mbid"], mirror, relations)
         if accepted is not None:
-            found["signals"] = sorted(set(found["signals"]) | accepted)
+            accept_credit(found, *accepted)
             results[index] = found
             releases[release["id"]] = release
     _separate_releases(albums, candidate["albums"], results, local_name, candidate["mbid"], mirror, releases,
@@ -395,25 +398,54 @@ _SEARCHED_TITLES = ("exact", "fuzzy")
 _MAX_CREDIT_SEARCH_ALBUMS = 6
 
 
+def accept_credit(found: dict[str, object], accepted: set[str], names: list[dict[str, object]]) -> None:
+    """A release accepted as the artist's (``credited_elsewhere_accepted``) is the artist's album, never credited
+    elsewhere (matcher 12); ``artist_names`` keeps the names it went by there ({name, kind, mbid}: an alias, the
+    band it is a member of, a name containing its own, or the name it was renamed to)."""
+    found["signals"] = sorted((set(found["signals"]) - {"artist_differs"}) | accepted)
+    found["artist_names"] = names
+
+
+def _accept_renamed(outcome: dict[str, object], rename: dict[str, object]) -> None:
+    """The albums decided to the act an artist is renamed to are the artist's (matcher 12)."""
+    names = [{"name": rename["credit_name"], "kind": "renamed", "mbid": rename["artist_mbid"]}]
+    releases = outcome.get("releases") or {}
+    for result in outcome.get("albums") or []:
+        credit = (releases.get(result.get("release_mbid") or "") or {}).get("artist_credit") or []
+        if result.get("state") == "release" and [part.get("artist_mbid") for part in credit] == [rename["artist_mbid"]]:
+            accept_credit(result, set(), names)
+
+
+def _credit_names(credit: list[dict[str, object]], kind: str, mbids: set[str] | None = None) -> list[dict[str, object]]:
+    return [{"name": str(part.get("name") or part.get("artist_name") or ""), "kind": kind,
+             "mbid": part.get("artist_mbid") or None}
+            for part in credit if mbids is None or part.get("artist_mbid") in mbids]
+
+
 def credited_elsewhere_accepted(found: dict[str, object], release: dict[str, object] | None, local_name: str,
-                                artist_mbid: str, mirror: _Mirror, relations: dict[str, set[str]]) -> set[str] | None:
+                                artist_mbid: str, mirror: _Mirror, relations: dict[str, set[str]]
+                                ) -> tuple[set[str], list[dict[str, object]]] | None:
     """Whether a release a credit search decided for an artist MusicBrainz knows is the artist's: its own credit,
     the same act's name (matcher 11), and (matcher 12) a credit naming the artist's band or member by a
     "member of band" relationship (``related_artist``, the album then credited to it), or a compilation listing
-    the artist among its track artists (``track_artist``). Returns the signals to add, None when not the
-    artist's. ``relations`` holds each artist's relationships, asked once per job."""
+    the artist among its track artists (``track_artist``). Returns the signals to add and the names the artist
+    went by (``accept_credit``), None when not the artist's. ``relations`` holds each artist's relationships,
+    asked once per job."""
     if not release or found["state"] != "release":
         return None
     credit = release.get("artist_credit") or []
-    if "artist_differs" not in found["signals"] or _contained_names_artist(local_name, credit):
-        return set()
+    if "artist_differs" not in found["signals"]:
+        return set(), []
+    if _contained_names_artist(local_name, credit):
+        return set(), _credit_names(credit, "contained")
     if artist_mbid in {part.get("artist_mbid") for medium in release.get("media") or []
                        for track in medium.get("tracks") or [] for part in track.get("artist_credit") or []}:
-        return {"track_artist"}
+        return {"track_artist"}, []
     if artist_mbid not in relations:
         asked = mirror.call("band_relations", artist_mbid)
         relations[artist_mbid] = set((asked or {}).get("artist_mbids") or ())
-    return {"related_artist"} if relations[artist_mbid] & {part.get("artist_mbid") for part in credit} else None
+    related = relations[artist_mbid] & {part.get("artist_mbid") for part in credit}
+    return ({"related_artist"}, _credit_names(credit, "member_of", related)) if related else None
 
 
 def _separate_releases(albums: list[dict[str, object]], evidences: list[dict[str, object]],
@@ -439,8 +471,8 @@ def _separate_releases(albums: list[dict[str, object]], evidences: list[dict[str
         accepted = credited_elsewhere_accepted(found, release, local_name, artist_mbid, mirror, relations)
         if accepted is None:
             continue
-        results[index] = {**found, "local_title": album.get("title"),
-                          "signals": sorted(set(found["signals"]) | accepted)}
+        accept_credit(found, *accepted)
+        results[index] = {**found, "local_title": album.get("title")}
         releases[release["id"]] = release
 
 
@@ -1228,12 +1260,14 @@ def _recording_sample_release(album: dict[str, object], mirror: _Mirror, fetched
 
 
 def artist_rename(local_name: str, results: list[dict[str, object]], releases: dict[str, dict[str, object]],
-                  mirror: _Mirror) -> dict[str, object] | None | bool:
+                  mirror: _Mirror, *, artist_known: bool = True) -> dict[str, object] | None | bool:
     """The local artist's MusicBrainz name, once one of its albums is decided to a release credited to one
     artist whose initials the local name is (matcher 12): every local album of the artist takes it (Edits
     Queue, 0443). None when no album confirms it, or when MusicBrainz has an artist named exactly as the
-    local one (that artist may be another act); False when the search is not answered. A name repeated
-    ("OBK/OBK") is that name."""
+    local one (that artist may be another act) unless the credited artist goes by the local name (an alias);
+    False when MusicBrainz is not answered. A name repeated ("OBK/OBK") is that name. For an artist MusicBrainz
+    does not know, two or more albums decided for certain to releases of one other act, and none to anyone
+    else's, rename it to that act (its name was wrong)."""
     parts = {part.strip() for part in re.split(r"[/;]", local_name)} - {""}
     name = parts.pop() if len(parts) == 1 else local_name
     for result in results:
@@ -1245,10 +1279,32 @@ def artist_rename(local_name: str, results: list[dict[str, object]], releases: d
         if found is None:
             return False
         if fold(name) in {fold(candidate.get("canonical_name")) for candidate in found.get("candidates") or []}:
-            return None
-        return {"local_name": local_name, "credit_name": str(credit[0].get("name") or credit[0].get("artist_name")),
-                "artist_mbid": credit[0]["artist_mbid"], "confirmed_by_album_id": result.get("local_album_id")}
-    return None
+            credited = mirror.call("lookup_artist", credit[0]["artist_mbid"], accept=("matched", "not_found"))
+            if credited is None:
+                return False
+            aliases = (credited.get("artist") or {}).get("aliases") or []
+            if fold(name) not in {fold(alias.get("name")) for alias in aliases}:
+                return None
+        return _rename(local_name, credit, result)
+    return None if artist_known else _renamed_by_albums(local_name, results, releases)
+
+
+def _rename(local_name: str, credit: list[dict[str, object]], result: dict[str, object]) -> dict[str, object]:
+    return {"local_name": local_name, "credit_name": str(credit[0].get("name") or credit[0].get("artist_name")),
+            "artist_mbid": credit[0]["artist_mbid"], "confirmed_by_album_id": result.get("local_album_id")}
+
+
+def _renamed_by_albums(local_name: str, results: list[dict[str, object]],
+                       releases: dict[str, dict[str, object]]) -> dict[str, object] | None:
+    decided = [(result, (releases.get(result.get("release_mbid") or "") or {}).get("artist_credit") or [])
+               for result in results if result.get("state") == "release"]
+    acts = {tuple(part.get("artist_mbid") for part in credit) for _result, credit in decided}
+    certain = [(result, credit) for result, credit in decided if _CERTAIN_SIGNALS <= set(result.get("signals") or ())]
+    if len(acts) != 1 or len(certain) < 2 or len(certain[0][1]) != 1 or not certain[0][1][0].get("artist_mbid") \
+            or " ".join(local_name.casefold().split()) in VA_NAMES:
+        return None
+    rename = _rename(local_name, certain[0][1], certain[0][0])
+    return None if fold(rename["credit_name"]) == fold(local_name) else rename
 
 
 def credit_initials_name(local_name: object, credit: list[dict[str, object]]) -> bool:

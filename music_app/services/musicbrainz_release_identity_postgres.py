@@ -828,7 +828,7 @@ def _album_row(album: dict[str, object], groups: dict[str, object], releases: di
             "diagnostic": diagnostic if diagnostic in DIAGNOSTICS else None,
             "main_disc_count": main.get("main_disc_count"), "main_disc_source": main.get("source"),
             "track_artists": album.get("track_artists") or [], "track_sections": album.get("track_sections") or [],
-            "disc_names": album.get("disc_names") or [],
+            "disc_names": album.get("disc_names") or [], "artist_names": album.get("artist_names") or [],
             "signals": list(album.get("signals") or []),
             "certainty_tier": tier, "uncertain_evidence": evidence,
             # Discogs did not answer: a fresh retry schedule starts now.
@@ -1736,7 +1736,8 @@ _REPLACE_ALBUMS = _active_library_cte() + """
       cross join jsonb_to_recordset(%(rows)s::jsonb) as rows(
         local_album_id bigint, state text, artist_mbid uuid, release_group_mbid uuid, release_mbid uuid,
         original_release_mbid uuid, disc_position integer, diagnostic text, main_disc_count integer,
-        main_disc_source text, track_artists jsonb, track_sections jsonb, disc_names jsonb, signals text[],
+        main_disc_source text, track_artists jsonb, track_sections jsonb, disc_names jsonb, artist_names jsonb,
+        signals text[],
         discogs_section_first_failed_at timestamptz, discogs_section_retry_at timestamptz,
         match_quality text, track_pairing jsonb, unpaired_release_positions jsonb, track_order_cause text,
         no_matching_edition boolean, track_order_differs boolean,
@@ -1751,7 +1752,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
       insert into library.local_album_musicbrainz_releases (
         library_id, album_key, state, artist_mbid, release_group_mbid, release_mbid, original_release_mbid,
         disc_position, diagnostic, main_disc_count, main_disc_source, track_artists, track_sections, disc_names,
-        signals, discogs_section_attempts, discogs_section_first_failed_at, discogs_section_retry_at,
+        artist_names, signals, discogs_section_attempts, discogs_section_first_failed_at, discogs_section_retry_at,
         match_quality, track_pairing, unpaired_release_positions, track_order_cause, no_matching_edition,
         track_order_differs, original_year,
         edition_year, edition_kind, certainty_tier, uncertain_evidence, decision_source, matcher_version, observed_at, created_at, updated_at)
@@ -1760,7 +1761,8 @@ _REPLACE_ALBUMS = _active_library_cte() + """
              incoming.release_group_mbid, incoming.release_mbid, incoming.original_release_mbid,
              incoming.disc_position, incoming.diagnostic, incoming.main_disc_count, incoming.main_disc_source,
              coalesce(incoming.track_artists, '[]'::jsonb), coalesce(incoming.track_sections, '[]'::jsonb),
-             coalesce(incoming.disc_names, '[]'::jsonb), coalesce(incoming.signals, '{}'::text[]),
+             coalesce(incoming.disc_names, '[]'::jsonb), coalesce(incoming.artist_names, '[]'::jsonb),
+             coalesce(incoming.signals, '{}'::text[]),
              case when incoming.discogs_section_first_failed_at is null then 0 else 1 end,
              incoming.discogs_section_first_failed_at, incoming.discogs_section_retry_at,
              incoming.match_quality, coalesce(incoming.track_pairing, '[]'::jsonb),
@@ -1781,7 +1783,8 @@ _REPLACE_ALBUMS = _active_library_cte() + """
             when excluded.discogs_section_attempts > 0
              and library.local_album_musicbrainz_releases.release_mbid = excluded.release_mbid
             then library.local_album_musicbrainz_releases.track_sections else excluded.track_sections end,
-          disc_names = excluded.disc_names, discogs_section_attempts = excluded.discogs_section_attempts,
+          disc_names = excluded.disc_names, artist_names = excluded.artist_names,
+          discogs_section_attempts = excluded.discogs_section_attempts,
           discogs_section_first_failed_at = excluded.discogs_section_first_failed_at,
           discogs_section_retry_at = excluded.discogs_section_retry_at,
           match_quality = excluded.match_quality, track_pairing = excluded.track_pairing,

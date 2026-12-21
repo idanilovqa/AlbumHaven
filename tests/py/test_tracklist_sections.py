@@ -510,3 +510,18 @@ def test_a_set_on_another_edition_is_a_bonus_from_that_edition_linking_it():
     assert _apply_track_sections(album, [placed])["track_rows"] == [
         {"path": "a/12", "track_number": 12, "section": "BONUS FROM ANOTHER EDITION", "release_set": True,
          "edition_release_mbid": edition}]
+
+
+def test_a_set_on_the_albums_discogs_release_is_an_extra_headed_by_that_release_and_linking_it():
+    placed = _leftover_placement({"path": "a/13", "outcome": "other_release", "discogs_release_id": 900006,
+                                  "discogs_title": "Live at Lantern Hall"})
+    assert placed == {"path": "a/13", "section": "EXTRA - Discogs (Live at Lantern Hall)", "release_set": True,
+                      "edition_discogs_release_id": 900006}
+    album = {"track_rows": [{"path": "a/13", "track_number": 13}]}
+    assert _apply_track_sections(album, [placed])["track_rows"] == [
+        {"path": "a/13", "track_number": 13, "section": "EXTRA - Discogs (Live at Lantern Hall)", "release_set": True,
+         "edition_discogs_release_id": 900006}]
+    # A release no longer stored keeps the heading without its title.
+    untitled = _leftover_placement({"path": "a/14", "outcome": "other_release", "discogs_release_id": 900006,
+                                    "discogs_title": None})
+    assert untitled["section"] == "EXTRA - Discogs"

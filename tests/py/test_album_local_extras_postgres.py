@@ -197,5 +197,5 @@ def test_a_set_on_the_albums_discogs_release_shows_under_that_releases_title_and
         stored = album_leftovers(connection, library_id, [amber["album_key"]])[amber["album_key"]]
         sections = {item["path"]: item for item in _album_release_pages(connection, amber["id"])[0] if item.get("path")}
     assert [(row["outcome"], row["discogs_release_id"]) for row in stored] == [("other_release", discogs_id)]
-    assert sections[amber["paths"][1]] == {"path": amber["paths"][1], "section": "Amber Cry (Deluxe) • Discogs",
-                                           "release_set": True}
+    assert sections[amber["paths"][1]] == {"path": amber["paths"][1], "section": "EXTRA - Discogs (Amber Cry (Deluxe))",
+                                           "release_set": True, "edition_discogs_release_id": discogs_id}

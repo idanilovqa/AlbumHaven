@@ -11939,10 +11939,9 @@ _ALBUM_PAGES_COLUMN = f"""(
                  'path', files.private_path, 'outcome', leftovers.outcome,
                  'release_mbid', leftovers.release_mbid::text,
                  'disc_position', leftovers.disc_position, 'disc_title', medium.title,
-                 -- A set on the album's Discogs release (0449) is headed by that release.
-                 'release_title', coalesce(edition.title, discogs_set.title),
-                 'release_type', coalesce(release_group.primary_type,
-                                          case when discogs_set.id is not null then 'Discogs' end))
+                 'release_title', edition.title, 'release_type', release_group.primary_type,
+                 -- A set on the album's Discogs release (0449): that release, by id and title.
+                 'discogs_release_id', leftovers.discogs_release_id, 'discogs_title', discogs_set.title)
                  order by files.private_path), '[]'::jsonb) as rows
         from library.local_album_musicbrainz_leftovers leftovers
         cross join lateral unnest(leftovers.track_ids) as leftover(track_id)
@@ -12384,6 +12383,11 @@ def _leftover_placement(item: Mapping[str, object]) -> dict[str, object]:
         return {"path": item["path"], "section": LOCAL_EXTRAS_SECTION, "local_extra": True}
     if item["outcome"] == "edition_disc":
         return {"path": item["path"], "edition_disc": {"number": item["disc_position"], "title": item["disc_title"] or ""}}
+    if item["outcome"] == "other_release":
+        # On the album's Discogs release only: headed by its title, the heading linking it on Discogs.
+        title = str(item.get("discogs_title") or "").strip()
+        return {"path": item["path"], "section": f"EXTRA - Discogs ({title})" if title else "EXTRA - Discogs",
+                "release_set": True, "edition_discogs_release_id": item["discogs_release_id"]}
     if item["outcome"] == "other_edition":
         # Placed like another release's songs, under one heading, each row linking the edition.
         return {"path": item["path"], "section": BONUS_FROM_ANOTHER_EDITION_SECTION, "release_set": True,
@@ -12418,8 +12422,9 @@ def _apply_track_sections(album: dict[str, object] | None,
             if leftover.get("local_extra") or leftover.get("release_set"):
                 row["section"] = str(leftover["section"])
                 row["local_extra" if leftover.get("local_extra") else "release_set"] = True
-                if leftover.get("edition_release_mbid"):
-                    row["edition_release_mbid"] = leftover["edition_release_mbid"]
+                for edition in ("edition_release_mbid", "edition_discogs_release_id"):
+                    if leftover.get(edition):
+                        row[edition] = leftover[edition]
             else:
                 row["edition_disc"] = dict(leftover["edition_disc"])
             continue

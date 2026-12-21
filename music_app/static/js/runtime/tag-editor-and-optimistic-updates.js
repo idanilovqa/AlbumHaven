@@ -3520,6 +3520,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         localOnly: localOnly.has(track),
         // A bonus track from another edition of the album (BONUS FROM ANOTHER EDITION): that edition's MBID.
         editionReleaseMbid: String(trackRow?.edition_release_mbid || ''),
+        // A set on the album's Discogs release (EXTRA - Discogs): that release's id.
+        editionDiscogsReleaseId: String(trackRow?.edition_discogs_release_id || ''),
         isCurrent: Boolean(isCurrentTrack),
         isPlaying: Boolean(isActivelyPlaying),
         isProblematic: Boolean(track.is_problematic),

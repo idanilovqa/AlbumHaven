@@ -15,7 +15,8 @@ from music_app.services.ffmpeg_runtime import (
     hidden_subprocess_creation_flags,
     resolve_ffmpeg_executable as _resolve_ffmpeg_executable,
 )
-from music_app.services.playback_own_lossless import ffmpeg_input
+from music_app.services.cd_image import descriptor_for
+from music_app.services.playback_own_lossless import ffmpeg_input_arguments
 from music_app.services.persistence_selection import select_runtime_persistence_adapter
 from music_app.services.saved_loops_postgres import SavedLoopsPostgresAdapter, LoopOrderError
 
@@ -209,6 +210,9 @@ def create_loop_file(config, source_path: Path, start_seconds: float, end_second
     with tempfile.TemporaryDirectory(prefix="album_haven_loop_") as tmp:
         temp_source = Path(tmp) / source_path.name
         shutil.copy2(source_path, temp_source)
+        if source_path.suffix.casefold() == ".mdf" and (descriptor := descriptor_for(source_path)) is not None:
+            # A CD image is read through its descriptor (cd_image), which the copy needs beside it.
+            shutil.copy2(descriptor, temp_source.with_name(descriptor.name))
         command = [
             ffmpeg,
             "-hide_banner",
@@ -217,8 +221,7 @@ def create_loop_file(config, source_path: Path, start_seconds: float, end_second
             "-y",
             "-ss",
             _format_timestamp(start),
-            "-i",
-            ffmpeg_input(temp_source),
+            *ffmpeg_input_arguments(temp_source),
             "-t",
             _format_timestamp(end - start),
             "-vn",

@@ -122,9 +122,13 @@ _DISCOGS_RELEASE = f"""left join lateral (
                           and musicbrainz.state in ('release', 'release_group')
                           and not '{MALFORMED_TRACKLIST_SIGNAL}' = any(musicbrainz.signals))
     ) discogs on true"""
-# The artist's confirmed rename (0443), by the album's artist: it compares the artist's undecided albums too.
-_ARTIST_RENAME = """left join library.local_artist_musicbrainz_renames artist_rename
-      on artist_rename.library_id = albums.library_id and artist_rename.local_artist_id = albums.artist_id"""
+# The confirmed artist rename (0443) of an album its decision lists, by the album's key: it compares a listed
+# undecided album too, and no album the decision leaves off.
+_ARTIST_RENAME = """left join library.local_album_musicbrainz_artist_renames listed_rename
+      on listed_rename.library_id = albums.library_id and listed_rename.album_key = albums.album_key
+    left join library.local_artist_musicbrainz_renames artist_rename
+      on artist_rename.library_id = listed_rename.library_id
+     and artist_rename.local_artist_id = listed_rename.local_artist_id"""
 _COMPARED = ("(decision.album_key is not null or discogs.id is not null"
              " or artist_rename.local_artist_id is not null)")
 

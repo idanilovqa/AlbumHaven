@@ -2,16 +2,17 @@
 -- MusicBrainz Delivery 2. No stored row is changed here.
 --
 -- An artist rename the release matcher confirmed: an album decided on a release whose credit is another form of
--- the local artist's name (its initials, "JBK" for "Jansen Barbieri Karn") confirms that artist, and the rename
--- extends to the artist's other local albums, decided or not. The matcher writes one row per local artist, and
--- none when MusicBrainz has an artist of exactly the local name. The Edits Queue proposes the rename on each of
--- the artist's albums, read by the artist's key.
+-- the local artist's name (its initials, "JBK" for "Jansen Barbieri Karn") confirms that artist. The matcher
+-- writes one row per local artist, and lists, one row each, the albums the rename covers: its decision leaves out
+-- an album already under the credited name or under another artist of the same name, and writes nothing when
+-- MusicBrainz has an artist of exactly the local name. The Edits Queue proposes the rename on each listed album
+-- alone, read by the album's key.
 --
--- Each change of a rename marks every album of its local artist for the corrections refresh, through the albums'
--- artist index: one artist's albums per row.
+-- A change of a listed album marks that album for the corrections refresh; a change of the artist's rename marks
+-- its listed albums, through the list's artist index.
 --
--- The Edits Queue row of a rename: field 'album_artist', kind 'artist_rename', one per album still under the old
--- name, always waiting for approval. Approving it also renames the track artists under the old name.
+-- The Edits Queue row of a rename: field 'album_artist', kind 'artist_rename', one per listed album still under
+-- the old name, always waiting for approval. Approving it also renames the track artists under the old name.
 
 create table if not exists library.local_artist_musicbrainz_renames (
   library_id bigint not null references library.libraries(id) on delete cascade,
@@ -27,29 +28,53 @@ create table if not exists library.local_artist_musicbrainz_renames (
   primary key (library_id, local_artist_id)
 );
 
+-- The albums a rename covers, as the matcher's decision lists them.
+create table if not exists library.local_album_musicbrainz_artist_renames (
+  library_id bigint not null,
+  album_key text not null,
+  local_artist_id bigint not null,
+  primary key (library_id, album_key),
+  foreign key (library_id, local_artist_id)
+    references library.local_artist_musicbrainz_renames (library_id, local_artist_id) on delete cascade
+);
+
+create index if not exists local_album_musicbrainz_artist_renames_artist_idx
+  on library.local_album_musicbrainz_artist_renames (library_id, local_artist_id);
+
 create or replace function library.mark_musicbrainz_artist_rename()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
 begin
-  if TG_OP <> 'INSERT' then
+  if TG_TABLE_NAME = 'local_artist_musicbrainz_renames' then
     insert into library.musicbrainz_correction_refresh_marks (album_id)
-    select albums.id from library.local_albums albums where albums.artist_id = old.local_artist_id;
-  end if;
-  if TG_OP = 'INSERT' or (TG_OP = 'UPDATE' and new.local_artist_id is distinct from old.local_artist_id) then
+    select albums.id from library.local_album_musicbrainz_artist_renames listed
+    join library.local_albums albums on albums.library_id = listed.library_id and albums.album_key = listed.album_key
+    where listed.library_id = new.library_id and listed.local_artist_id = new.local_artist_id;
+  else
     insert into library.musicbrainz_correction_refresh_marks (album_id)
-    select albums.id from library.local_albums albums where albums.artist_id = new.local_artist_id;
+    select albums.id from library.local_albums albums
+    where (TG_OP <> 'INSERT' and albums.library_id = old.library_id and albums.album_key = old.album_key)
+       or (TG_OP <> 'DELETE' and albums.library_id = new.library_id and albums.album_key = new.album_key);
   end if;
   return null;
 end;
 $$;
 
+-- A rename's own row changes only its listed albums' proposal; adding or dropping it lists or drops albums.
 drop trigger if exists musicbrainz_artist_rename_change on library.local_artist_musicbrainz_renames;
-create trigger musicbrainz_artist_rename_change
-  after insert or delete on library.local_artist_musicbrainz_renames
-  for each row execute function library.mark_musicbrainz_artist_rename();
-
 drop trigger if exists musicbrainz_artist_rename_update on library.local_artist_musicbrainz_renames;
 create trigger musicbrainz_artist_rename_update
   after update on library.local_artist_musicbrainz_renames
+  for each row when (old is distinct from new)
+  execute function library.mark_musicbrainz_artist_rename();
+
+drop trigger if exists musicbrainz_artist_rename_album_change on library.local_album_musicbrainz_artist_renames;
+create trigger musicbrainz_artist_rename_album_change
+  after insert or delete on library.local_album_musicbrainz_artist_renames
+  for each row execute function library.mark_musicbrainz_artist_rename();
+
+drop trigger if exists musicbrainz_artist_rename_album_update on library.local_album_musicbrainz_artist_renames;
+create trigger musicbrainz_artist_rename_album_update
+  after update on library.local_album_musicbrainz_artist_renames
   for each row when (old is distinct from new)
   execute function library.mark_musicbrainz_artist_rename();
 

@@ -1349,7 +1349,8 @@ def test_files_the_stored_pairing_merges_into_one_release_track_are_named_as_its
         ("title", "Finale", "The Crown II: Finale", "suite_part", "auto", "applied")}
 
 
-def test_a_confirmed_artist_rename_waits_on_every_album_of_the_artist_decided_or_not(monkeypatch):
+def test_a_confirmed_artist_rename_waits_on_each_album_its_decision_lists_decided_or_not(monkeypatch):
+    # rel-harbor is the artist's album the decision leaves off (say, already under another artist of that name).
     setup_url, repository, ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         album = connection.execute(
@@ -1367,17 +1368,22 @@ def test_a_confirmed_artist_rename_waits_on_every_album_of_the_artist_decided_or
             " credit_name, artist_mbid, confirmed_by_album_key, matcher_version, observed_at)"
             " select library_id, id, name, 'Amberline Collective', %s, 'rel-cedar', 5, %s"
             " from library.local_artists where id = %s", (AMBER, NOW, ids["amber"]))
+        connection.execute(
+            "insert into library.local_album_musicbrainz_artist_renames (library_id, album_key, local_artist_id)"
+            " select library_id, key, id from library.local_artists, unnest(array['rel-cedar', 'rel-ember']) key"
+            " where id = %s", (ids["amber"],))
     repository.refresh(observed_at=NOW)
 
     renamed = ("album_artist", "Amberline", "Amberline Collective", "artist_rename", "review", "pending")
-    for key in ("rel-cedar", "rel-harbor", "rel-ember"):
+    for key in ("rel-cedar", "rel-ember"):
         assert [row for row in _rows(repository, key) if row[0] in ("album_artist", "artist")] == [renamed], key
-    assert [row for row in _rows(repository, "rel-else") if row[3] == "artist_rename"] == []
+    for key in ("rel-harbor", "rel-else"):
+        assert [row for row in _rows(repository, key) if row[3] == "artist_rename"] == [], key
 
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("delete from library.local_artist_musicbrainz_renames")
     repository.refresh(observed_at=NOW)
-    for key in ("rel-cedar", "rel-harbor", "rel-ember"):
+    for key in ("rel-cedar", "rel-ember"):
         assert [row for row in _rows(repository, key) if row[3] == "artist_rename"] == [], key
 
 

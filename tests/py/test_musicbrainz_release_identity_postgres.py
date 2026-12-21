@@ -101,6 +101,7 @@ def _outcome(context):
                        "track_artists": [{"disc_number": 1, "track_number": 1, "artist": "Amberline",
                                           "artist_mbids": [AMBER]}],
                        "disc_names": [{"position": 1, "name": "Verse"}, {"position": 2, "name": "Chorus"}],
+                       "artist_names": [{"name": "Amberline Trio", "kind": "member_of", "mbid": AMBER}],
                        # An order-exact album stores every pair too, and the release tracks no file holds.
                        "edition": {"match_quality": "order_exact", "track_order_differs": False,
                                    "track_pairing": [{"disc_number": 1, "track_number": 1, "release_disc": 1,
@@ -128,8 +129,8 @@ def _rows(setup_url):
     with isolatedPostgres._connect(setup_url) as connection:
         return {row["album_key"]: row for row in connection.execute(
             "select album_key, state, release_group_mbid::text, release_mbid::text, diagnostic, main_disc_count,"
-            " main_disc_source, track_artists, decision_source, artist_mbid::text, disc_names, track_pairing,"
-            " unpaired_release_positions"
+            " main_disc_source, track_artists, decision_source, artist_mbid::text, disc_names, artist_names,"
+            " track_pairing, unpaired_release_positions"
             " from library.local_album_musicbrainz_releases").fetchall()}
 
 
@@ -156,6 +157,8 @@ def test_matched_artists_albums_get_a_release_or_a_stated_reason_and_nothing_els
     assert cedar["track_pairing"][0]["length_delta_s"] == -1.5 and cedar["track_pairing"][0]["joined"] is False
     assert cedar["unpaired_release_positions"] == [{"release_disc": 1, "release_position": 2}]
     assert rows["rel-harbor"]["disc_names"] == []
+    assert cedar["artist_names"] == [{"name": "Amberline Trio", "kind": "member_of", "mbid": AMBER}]
+    assert rows["rel-harbor"]["artist_names"] == []
     assert (rows["rel-harbor"]["state"], rows["rel-harbor"]["diagnostic"]) == ("unresolved", "tracks_differ")
     with isolatedPostgres._connect(setup_url) as connection:
         group = connection.execute("select primary_type, genres, tags from integration.musicbrainz_release_groups").fetchone()

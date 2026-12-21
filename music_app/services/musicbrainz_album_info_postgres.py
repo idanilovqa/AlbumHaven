@@ -321,6 +321,8 @@ _UPSERT_RELEASE_DECISION_SQL = """
                               then library.local_album_musicbrainz_releases.track_sections else '[]'::jsonb end,
         disc_names = case when library.local_album_musicbrainz_releases.release_mbid = excluded.release_mbid
                           then library.local_album_musicbrainz_releases.disc_names else '[]'::jsonb end,
+        artist_names = case when library.local_album_musicbrainz_releases.release_mbid = excluded.release_mbid
+                            then library.local_album_musicbrainz_releases.artist_names else '[]'::jsonb end,
         signals = '{}'::text[], match_quality = excluded.match_quality, track_pairing = excluded.track_pairing,
         unpaired_release_positions = excluded.unpaired_release_positions,
         track_order_cause = excluded.track_order_cause, no_matching_edition = false,

@@ -6,6 +6,7 @@ The copy's file keeps its own album row, as every tagged file no built album rep
 from __future__ import annotations
 
 from tests.e2e.support import isolatedPostgres
+from tests.py.test_copy_folder_duplicates_postgres import DUPLICATE
 from tests.py.test_copy_folder_links_live import SONGS, _album, _refresh
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
@@ -49,6 +50,8 @@ def test_live_the_copied_song_keeps_its_duplicate_mark_after_its_copy_becomes_a_
     marked = {track["title"]: track for track in detail["tracks"] if track.get("is_problematic")}
     assert set(marked) == {"Harbor Lights"}, "only the copied song carries the Problematic Files icon"
     assert marked["Harbor Lights"]["problem_track_path"] == copy_path
+    assert DUPLICATE in marked["Harbor Lights"]["problem_reasons"]
+    assert detail["has_duplicate_files"] is True
     assert len(detail["tracks"]) == len(SONGS), "the loose copy adds no row to the album"
 
 

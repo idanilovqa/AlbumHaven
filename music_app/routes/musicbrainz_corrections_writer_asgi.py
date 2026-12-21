@@ -23,7 +23,8 @@ from starlette.requests import Request
 
 from music_app.services.musicbrainz_corrections import next_auto_submit_at
 from music_app.services.musicbrainz_corrections_write import (
-    BONUS_DISC_FIELD, AlbumNotWritable, album_updates, broken_files, file_renames, folder_moves, row_identity)
+    BONUS_DISC_FIELD, AlbumNotWritable, album_folder_moves, album_updates, broken_files, file_renames, folder_moves,
+    row_identity)
 
 _LOGGER = logging.getLogger(__name__)
 _POLL_SECONDS = 60.0
@@ -181,7 +182,7 @@ class MusicBrainzCorrectionsWriter:
             self._failed[album_key] = attempt
             return None
         broken = broken_files(album, picked)
-        relocations = folder_moves(album, picked)
+        relocations = folder_moves(album, picked) + album_folder_moves(album, picked)
         # A found track that moves is named by its move ("07 - Title"), not renamed where it is.
         moving = {move["source"] for move in relocations}
         renames = [rename for rename in renames if rename[0] not in moving]
@@ -204,7 +205,8 @@ class MusicBrainzCorrectionsWriter:
                 refused = True
             else:
                 removed += 1
-        # Approved found tracks move into the album folder the user named, after the album's tags are written.
+        # Approved found tracks move into the album folder the user named, and an album's files outside its folder
+        # into it, after the album's tags are written.
         for move in relocations:
             reason = await run_in_threadpool(steps.relocate, library_id=int(album["library_id"]),
                                              album_key=album_key, move=move)

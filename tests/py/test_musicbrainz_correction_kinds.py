@@ -1503,3 +1503,59 @@ def test_a_renamed_track_sharing_its_place_with_a_guests_track_names_its_own():
                             "track_id": 12})
     rows = [row for row in compare_album(album)["rows"] if row["kind"] == "artist_rename" and row["field"] == "artist"]
     assert [(row["track_number"], row.get("local_track_id")) for row in rows] == [(1, 11)]
+
+
+from music_app.services.musicbrainz_correction_kinds import album_folder_rows  # noqa: E402
+
+
+def _spread(outside_root="main_library", home_root="main_library", outside="X:/Inbox/Northern Tales (extra)",
+            home="X:/Music/Northern Tales"):
+    """Northern Tales: tracks 1-3 in its own folder, 4-5 in a folder outside it."""
+    def track(track_id, number, folder, root):
+        return {"track_id": track_id, "disc_number": 1, "track_number": number, "title": f"Song {number}",
+                "folder": folder, "root_kind": root}
+    return ([track(10 + n, n, home, home_root) for n in (1, 2, 3)]
+            + [track(10 + n, n, outside, outside_root) for n in (4, 5)])
+
+
+def test_an_albums_files_in_a_folder_outside_its_own_are_one_row_moving_them_into_it():
+    [row] = album_folder_rows(_spread(), source="musicbrainz", exceptions={})
+    assert {key: row[key] for key in ("field", "disc_number", "track_number", "current_value", "proposed_value",
+                                      "kind", "mode", "local_track_id")} == {
+        "field": "folder", "disc_number": 0, "track_number": 0, "current_value": "Northern Tales (extra)",
+        "proposed_value": "Northern Tales", "kind": "album_folder", "mode": "review", "local_track_id": 14}
+
+
+def test_files_waiting_in_a_secondary_root_move_into_the_main_library_album_folder_on_their_own():
+    [row] = album_folder_rows(_spread(outside_root="new_arrivals"), source="musicbrainz", exceptions={})
+    assert row["mode"] == "auto"
+    for outside_root, home_root in (("main_library", "new_arrivals"), ("hoard", "new_arrivals"),
+                                    ("main_library", "main_library")):
+        [row] = album_folder_rows(_spread(outside_root, home_root), source="musicbrainz", exceptions={})
+        assert row["mode"] == "review", (outside_root, home_root)
+
+
+def test_disc_folders_of_one_album_folder_are_never_outside_it():
+    tracks = _spread(outside="X:/Music/Northern Tales/CD2")
+    assert album_folder_rows(tracks, source="musicbrainz", exceptions={}) == []
+    tracks = _spread(outside="X:/Music/Northern Tales CD2", home="X:/Music/Northern Tales CD1")
+    assert album_folder_rows(tracks, source="musicbrainz", exceptions={}) == []
+
+
+def test_one_folder_a_found_track_or_a_move_the_user_removed_makes_no_row():
+    one = [track for track in _spread() if track["track_number"] <= 3]
+    assert album_folder_rows(one, source="musicbrainz", exceptions={}) == []
+    found = [{**track, "foreign_folder": track["track_number"] > 3} for track in _spread()]
+    assert album_folder_rows(found, source="musicbrainz", exceptions={}) == [], "the found track's own row moves it"
+    removed = {("folder", 0, 0, "Northern Tales (extra)", "Northern Tales"): "removed"}
+    assert album_folder_rows(_spread(), source="musicbrainz", exceptions=removed) == []
+
+
+def test_a_compared_album_in_two_folders_lists_its_outside_folders_move():
+    album = _album(["Song 1", "Song 2"], ["Song 1", "Song 2"], pairing=ORDER_EXACT)
+    for track, folder in zip(album["tracks"], ("X:/Music/Ember", "X:/Inbox/Ember extra")):
+        track.update({"track_id": track["track_number"], "folder": folder, "root_kind": "main_library"})
+    album["tracks"].append({**album["tracks"][0], "track_id": 3, "track_number": 3, "title": "Song 3"})
+    rows = [row for row in compare_album(album)["rows"] if row["kind"] == "album_folder"]
+    assert [(row["current_value"], row["proposed_value"], row["mode"]) for row in rows] == [
+        ("Ember extra", "Ember", "review")]

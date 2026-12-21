@@ -179,7 +179,8 @@ _BONUS_DISC_WAITING_SQL = (f"({_bonus_decision_sql('decision')} and {_main_album
 # Each compared track's file's folder and that folder's stored audio count (0362), read by key.
 _TRACK_FOLDER_JOINS = """
     left join lateral (
-      select library.local_file_folder_key(file.private_path) as folder_key
+      select library.local_file_folder_key(file.private_path) as folder_key,
+             regexp_replace(file.private_path, '[\\\\/][^\\\\/]*$', '') as folder, file.library_root_id
       from library.local_track_files file where file.track_id = tracks.id order by file.id limit 1
     ) track_file on true
     left join library.local_folder_file_counts folder_counts
@@ -192,6 +193,15 @@ _FOREIGN_FOLDERS_SQL = f"""(
           where tracks.album_id = albums.id and {COMPARED_TRACK_SQL} and folder_counts.audio_file_count is not null
           group by track_file.folder_key) own
     where own.audio > 2 * own.files)"""
+
+# The album's file folders and their roots, when it has files in more than one (album_folder_rows' input).
+_ALBUM_FOLDERS_SQL = f"""(
+    select string_agg(own.folder_key || ':' || coalesce(own.root, ''), E'\\x1e' order by own.folder_key)
+    from (select track_file.folder_key, max(track_file.library_root_id)::text as root
+          from library.local_tracks tracks {_TRACK_FOLDER_JOINS}
+          where tracks.album_id = albums.id and {COMPARED_TRACK_SQL} and track_file.folder_key is not null
+          group by track_file.folder_key) own
+    having count(*) > 1)"""
 
 # The given albums' signatures: everything a comparison reads. A new input needs a mark in 0260's
 # (MusicBrainz) or 0404's (Discogs) triggers. Null parts are skipped, so a MusicBrainz album's holds.
@@ -230,7 +240,9 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              -- Null without a rename, so other signatures hold.
              'rename:' || artist_rename.local_name, artist_rename.credit_name,
              -- Null unless a file sits in another album's folder, so other signatures hold.
-             {_FOREIGN_FOLDERS_SQL})) as signature,
+             {_FOREIGN_FOLDERS_SQL},
+             -- Null unless the album's files are in more than one folder, so other signatures hold.
+             {_ALBUM_FOLDERS_SQL})) as signature,
            stored.signature as stored_signature
     from library.local_albums albums
     join active_library on active_library.library_id = albums.library_id
@@ -267,11 +279,14 @@ _COMPARE_SQL = f"""
                        'duration_seconds', tracks.duration_seconds,
                        'cue', tracks.evidence_source = 'cue_program',
                        -- Its file's folder and that folder's stored audio count, each read by key.
-                       'folder_key', track_file.folder_key, 'folder_audio_files', folder_counts.audio_file_count)
+                       'folder_key', track_file.folder_key, 'folder_audio_files', folder_counts.audio_file_count,
+                       -- Its folder and that folder's root kind, for an album in more than one folder.
+                       'folder', track_file.folder, 'root_kind', track_root.root_kind)
                        order by tracks.disc_number, tracks.track_number, tracks.id)
                      from library.local_tracks tracks
                      left join library.local_artists track_artists on track_artists.id = tracks.artist_id
                      {_TRACK_FOLDER_JOINS}
+                     left join library.library_roots track_root on track_root.id = track_file.library_root_id
                      where tracks.album_id = albums.id and {COMPARED_TRACK_SQL}), '[]'::json) as tracks,
            coalesce((select json_agg(json_build_object(
                        'field', proposal.field, 'disc_number', proposal.disc_number,

@@ -57754,7 +57754,7 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   // A file with no audio: its track is deleted once approved and written, never automatically.
   broken_file: 'Broken files',
   // A track whose file sits in another album's folder: moved to its release's own folder once the user names where.
-  release_folder: 'Track from a release you don\'t have',
+  release_folder: 'Track from a release you don\'t have', album_folder: 'Album in multiple folders',
   whole_album: 'Whole albums to review',
   other_tags: 'Other tags',
 });

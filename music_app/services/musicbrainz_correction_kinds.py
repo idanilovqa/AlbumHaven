@@ -39,6 +39,11 @@ BROKEN_FILE_VALUE = "delete"
 # A track whose file sits in another album's folder: its folder row's current value, and its kind.
 FOREIGN_FOLDER_VALUE = "shared"
 RELEASE_FOLDER_KIND = "release_folder"
+# An album's files in a folder outside its own album folder (Problematic Files' "Album in multiple folders"): one
+# row per outside folder, moving its files into the album folder. Applied on its own only from a secondary root
+# into the main library; otherwise it waits for approval.
+ALBUM_FOLDER_KIND = "album_folder"
+_MAIN_ROOT = "main_library"
 # Another local album that is a later disc of this album's edition: one item adds it (album_bonus_discs),
 # always waiting for approval. Its row names the pair: the bonus album's key, and its release and disc position.
 BONUS_DISC_KIND = "bonus_disc_of_album"
@@ -625,6 +630,42 @@ def _same_name(name: object, other: object) -> bool:
     return comparable(name).casefold() == comparable(other).casefold()
 
 
+def folder_base_name(folder: str) -> str:
+    return folder.replace("\\", "/").rstrip("/").rpartition("/")[2]
+
+
+def album_folder_rows(tracks: list[Mapping[str, object]], *, source: str,
+                      exceptions: Mapping[tuple, str]) -> list[dict[str, object]]:
+    """One row per folder of the album outside its own album folder: the album folders the folder rule keeps one
+    album (album_separation; disc and part folders belong to theirs), the one holding most of its tracks its own.
+    The row names both folders by name and its outside folder's first track. A folder of found tracks (another
+    album's folder) is the found tracks' own rows' to move; one the user removed from the queue stays."""
+    from music_app.services.album_separation import album_folder_groups
+
+    groups = album_folder_groups(tracks)
+    if len(groups) < 2:
+        return []
+    members = [[track for track in tracks if track.get("folder") in group] for group in groups]
+    home = max(range(len(groups)), key=lambda index: (len(members[index]), -index))
+    home_name = folder_base_name(min(groups[home], key=len))
+    home_roots = {track.get("root_kind") for track in members[home]}
+    rows = []
+    for index, group in enumerate(groups):
+        outside = members[index]
+        if index == home or not outside or all(track.get("foreign_folder") for track in outside):
+            continue
+        change = ("folder", 0, 0, folder_base_name(min(group, key=len)), home_name)
+        if change in exceptions:
+            continue
+        automatic = home_roots == {_MAIN_ROOT} and all(track.get("root_kind") not in (None, _MAIN_ROOT)
+                                                       for track in outside)
+        rows.append({"field": "folder", "disc_number": 0, "track_number": 0, "current_value": change[3],
+                     "proposed_value": change[4], "kind": ALBUM_FOLDER_KIND, "source": source, "extra": False,
+                     "mode": "auto" if automatic else "review",
+                     "local_track_id": min(int(track["track_id"]) for track in outside)})
+    return rows
+
+
 def mark_foreign_folders(tracks: list[dict[str, object]]) -> None:
     """Mark each track whose file sits in another album's folder: one whose other files (the folder's stored
     audio count less this album's own files there) outnumber the album's own. A folder with no stored count is
@@ -820,6 +861,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             rows.append({"field": "file", "disc_number": change[1], "track_number": change[2],
                          "current_value": change[3], "proposed_value": BROKEN_FILE_VALUE, "kind": "broken_file",
                          "source": source, "extra": False, "mode": "review"})
+    rows.extend(album_folder_rows(list(album.get("tracks") or ()), source=source, exceptions=exceptions))
     # A paired track whose file sits in another album's folder (or a library root) is proposed its release's own
     # folder, as the release's track: always waiting, and moved only once the user names where.
     if quality != "ambiguous":

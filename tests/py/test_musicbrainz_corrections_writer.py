@@ -16,7 +16,8 @@ import pytest
 from music_app.routes import musicbrainz_corrections_writer_asgi as writer_module
 from music_app.routes.musicbrainz_corrections_writer_asgi import WRITES_OFF, MusicBrainzCorrectionsWriter
 from music_app.services import musicbrainz_corrections_write
-from music_app.services.musicbrainz_corrections_write import AlbumNotWritable, album_updates, broken_files, folder_moves
+from music_app.services.musicbrainz_corrections_write import (
+    AlbumNotWritable, album_folder_moves, album_updates, broken_files, folder_moves)
 from tests.py.test_musicbrainz_corrections_asgi import Corrections, app
 from tests.py.test_musicbrainz_enrichment_asgi import actor_with
 from tests.py.test_musicbrainz_lookup_asgi import request
@@ -802,3 +803,44 @@ def test_a_found_track_that_stays_leaves_its_album_failed_with_why(monkeypatch, 
 
     assert writer.progress()["failed"] == 1
     assert "That folder doesn't exist" in caplog.text
+
+
+def _spread_album(*, parent=None):
+    def track(track_id, number, folder):
+        return {"track_id": track_id, "disc_number": 1, "track_number": number, "title": f"Song {number}",
+                "path": f"{folder}/0{number} - Song {number}.flac", "folder": folder, "root_kind": "main_library"}
+    tracks = [track(1, 1, "X:/Music/Ember"), track(2, 2, "X:/Music/Ember"), track(3, 3, "X:/Music/Ember"),
+              track(4, 4, "X:/Inbox/Ember extra"), track(5, 5, "X:/Inbox/Ember extra/CD2")]
+    rows = [{**_row("folder", "Ember", 0, 0, "Ember extra"), "kind": "album_folder", "local_track_id": 4,
+             "move_parent": parent, "move_folder": None}]
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def test_an_outside_folders_files_move_into_the_album_folder_keeping_their_names_and_disc_folders():
+    assert album_folder_moves(_spread_album()) == [
+        {"track_id": 4, "source": "X:/Inbox/Ember extra/04 - Song 4.flac", "parent_path": "X:/Music/Ember",
+         "folder_name": "", "file_name": "04 - Song 4.flac"},
+        {"track_id": 5, "source": "X:/Inbox/Ember extra/CD2/05 - Song 5.flac", "parent_path": "X:/Music/Ember",
+         "folder_name": "CD2", "file_name": "05 - Song 5.flac"}]
+    named = album_folder_moves(_spread_album(parent="X:/Music/Ember (Deluxe)"))
+    assert {move["parent_path"] for move in named} == {"X:/Music/Ember (Deluxe)"}, "the folder the user named"
+    album = _spread_album()
+    assert album_folder_moves(album, [{**album["rows"][0], "proposed_value": "other"}]) == [], "not picked"
+
+
+def test_an_outside_folder_already_moved_or_renamed_moves_nothing():
+    album = _spread_album()
+    for track in album["tracks"]:
+        track.update(folder="X:/Music/Ember", path=track["path"].replace("X:/Inbox/Ember extra", "X:/Music/Ember"))
+    assert album_folder_moves(album) == []
+
+
+def test_an_approved_outside_folder_moves_its_files_and_writes_no_tag(monkeypatch, saves):
+    steps = _with_steps(monkeypatch, Steps())
+    writer = _writer(monkeypatch, Repository({"lumor": _spread_album()}))
+    _run(writer, actor_account_id=7, total_rows=1)
+
+    assert saves == []
+    assert [event[1]["source"] for event in steps.events if event[0] == "relocate"] == [
+        "X:/Inbox/Ember extra/04 - Song 4.flac", "X:/Inbox/Ember extra/CD2/05 - Song 5.flac"]
+    assert writer.progress()["failed"] == 0

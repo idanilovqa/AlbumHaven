@@ -1466,3 +1466,19 @@ test('a "Move to" box is saved when it changes: the album folder\'s name follows
   assert.deepEqual([row.move_parent, row.move_folder, row.move_folder_custom], ['', 'Northern Tales (Score)', true],
     'a later render keeps what was saved');
 });
+
+test('an album\'s files outside its folder are listed as moving from that folder into the album folder', async () => {
+  const row = { field: 'folder', disc_number: 0, track_number: 0, current_value: 'Ember extra', proposed_value: 'Ember',
+    kind: 'album_folder', mode: 'review', state: 'pending', local_track_id: 44 };
+  const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+    ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'album_folder', albums: 1, rows: 1 }],
+    pages: { ...FIRST_PAGES.review, album_folder: { albums: [{ ...ALBUM, album_title: 'Ember', rows: [row] }],
+      next_after: null } } } } });
+  await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML;
+
+  assert.match(text(html), /Album in multiple folders 1 album, 1 change/);
+  const shown = shownRow(html, 'Ember extra');
+  assert.match(shown, /data-cdt-column="field"[^>]*>Folder</);
+  assert.match(text(shown), /Ember extra → Ember/);
+});

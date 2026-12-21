@@ -1951,3 +1951,50 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
                            " where folder_key = 'c:/fixture/harbor/amber cedar'", (len(tracks),))
     repository.refresh(observed_at=NOW)
     assert folder_rows() == [], "moved into the album's own folder"
+
+
+def test_an_albums_files_outside_its_folder_move_in_on_their_own_only_from_a_secondary_root(monkeypatch):
+    # The last song's file waits in New Arrivals, the others in the album's main-library folder: one row moves it
+    # in without approval. Once the album folder is a New Arrivals folder too, the row waits. Once the file is in
+    # the album folder, the row goes.
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        tracks = connection.execute(
+            "select tracks.id, tracks.title, tracks.library_id, albums.title as album"
+            " from library.local_tracks tracks join library.local_albums albums on albums.id = tracks.album_id"
+            " where albums.album_key = 'rel-cedar' order by tracks.track_number").fetchall()
+        assert len(tracks) >= 2
+        _store_release(connection, RELEASE, tracks[0]["album"], _credit("Robin Example"),
+                       [_medium(1, *((track["title"], "Robin Example") for track in tracks))])
+        _decide(connection, "rel-cedar")
+        library_id = tracks[0]["library_id"]
+        roots = {kind: connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+            " values (%s, %s, %s, true) returning id", (library_id, path, kind)).fetchone()["id"]
+            for kind, path in (("main_library", "C:\\fixture\\Music"), ("new_arrivals", "C:\\fixture\\Inbox"))}
+        last = len(tracks)
+        for index, track in enumerate(tracks, start=1):
+            root, path = (("new_arrivals", f"C:\\fixture\\Inbox\\Amber Cedar extra\\{index:02}.mp3") if index == last
+                          else ("main_library", f"C:\\fixture\\Music\\Amber Cedar\\{index:02}.mp3"))
+            connection.execute(
+                "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+                " values (%s, %s, %s, '{}'::jsonb)", (track["id"], roots[root], path))
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    repository.refresh(observed_at=NOW)
+
+    def folder_rows():
+        return [row for row in _rows(repository, "rel-cedar") if row[0] == "folder"]
+
+    assert folder_rows() == [("folder", "Amber Cedar extra", "Amber Cedar", "album_folder", "auto", "applied")]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_track_files set library_root_id = %s, private_path ="
+                           " replace(private_path, 'C:\\fixture\\Music', 'C:\\fixture\\Inbox')"
+                           " where private_path like 'C:\\\\fixture\\\\Music%%'", (roots["new_arrivals"],))
+    repository.refresh(observed_at=NOW)
+    assert [row[4] for row in folder_rows()] == ["review"], "both in New Arrivals: it waits"
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_track_files set private_path ="
+                           " replace(private_path, 'Amber Cedar extra', 'Amber Cedar')")
+    repository.refresh(observed_at=NOW)
+    assert folder_rows() == [], "in one folder now"

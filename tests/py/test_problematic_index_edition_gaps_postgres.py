@@ -216,3 +216,41 @@ def test_live_a_best_fit_edition_lists_no_gap(labelled_library):
     _decide(fixture, plain, pairing=[_pair(1, 1)], unpaired=[_gap(1, 2)], no_matching_edition=True)
 
     assert not _labels(_by_name(_page(fixture))["Plain Album"]), "a best-fit edition already says no edition matches"
+
+
+def _decide_incomplete(fixture, album, *, pairing, unpaired):
+    # As the matcher decides a lone file or a partial album to its release: state 'release', signal 'incomplete'.
+    _decide(fixture, album, pairing=pairing, unpaired=unpaired)
+    _sql(fixture, "update library.local_album_musicbrainz_releases set signals = array['incomplete', 'track_list',"
+                  " 'durations'] where album_key = %(album_key)s", dict(album))
+
+
+def test_live_a_partial_album_decided_incomplete_lists_the_tracks_its_files_lack(labelled_library):
+    fixture = labelled_library
+    quiet = _album(fixture, "Quiet Album")
+    _release(fixture, [_medium(1, ["Quiet Album", "Second Light", "Third Tide", "Fourth Bell"])])
+    _clear_marks(fixture)
+    _decide_incomplete(fixture, quiet, pairing=[_pair(1, 1)], unpaired=[_gap(1, 2), _gap(1, 3), _gap(1, 4)])
+    assert _marked(fixture, quiet)
+    item = _by_name(_page(fixture))["Quiet Album"]
+    assert _labels(item) == [MISSING_TRACKS]
+    assert [gap["position"] for gap in item["musicbrainz_edition_gaps"]["missing_tracks"]] == [2, 3, 4]
+
+
+def test_live_a_lone_file_decided_incomplete_lists_the_tracks_the_matchers_pairing_leaves(labelled_library):
+    # The matcher decides a lone file only in its own place with its own length; the decision stores what its pairing
+    # leaves: the release's other places, and no "no matching edition".
+    from music_app.services.musicbrainz_release_identity import no_matching_edition
+    from music_app.services.musicbrainz_track_order import pair_tracks
+
+    fixture = labelled_library
+    quiet = _album(fixture, "Quiet Album")
+    media = [_medium(1, ["Quiet Album", "Second Light", "Third Tide"])]
+    _release(fixture, media)
+    files = [{"id": 1, "title": "Quiet Album", "duration_seconds": 200.0, "track_number": 1, "disc_number": None}]
+    paired = pair_tracks(files, {"media": media})
+    assert not no_matching_edition(paired, files, {"media": media})
+    _decide_incomplete(fixture, quiet, pairing=paired["pairing"], unpaired=paired["missing"])
+    item = _by_name(_page(fixture))["Quiet Album"]
+    assert _labels(item) == [MISSING_TRACKS]
+    assert [gap["position"] for gap in item["musicbrainz_edition_gaps"]["missing_tracks"]] == [2, 3]

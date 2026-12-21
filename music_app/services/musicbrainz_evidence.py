@@ -1075,12 +1075,30 @@ def _speed_factor(local_album: dict[str, object], remote: dict[str, object]) -> 
 _WHOLE_RELEASE_SHARE = 0.01
 
 
-def _whole_release_in_one_file(local: dict[str, object], remote_tracks: list[dict[str, object]]) -> bool:
-    seconds = float(local.get("duration_seconds") or 0)
+def whole_release_length(seconds: float, remote_tracks: list[dict[str, object]]) -> bool:
+    """One file as long as a release of two tracks or more, all with lengths: their total, within 1% (3 s at
+    least). The matcher decides such a file as that release; LOCAL EXTRAS never lists it (matcher 12)."""
     lengths = [float(track.get("length") or 0) / 1000 for track in remote_tracks]
     if not seconds or len(lengths) < 2 or not all(lengths):
         return False
     return abs(seconds - sum(lengths)) <= max(3.0, _WHOLE_RELEASE_SHARE * sum(lengths))
+
+
+def _whole_release_in_one_file(local: dict[str, object], remote_tracks: list[dict[str, object]]) -> bool:
+    return whole_release_length(float(local.get("duration_seconds") or 0), remote_tracks)
+
+
+_LONG_WORK_SECONDS = 600
+
+
+def _long_works_in_place(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
+    """Long works (ten minutes or more each), one file each, every length the release's track for track
+    within 1% (matcher 12): lengths that long agree by chance no more than titles do."""
+    lengths = [float(track.get("length") or 0) / 1000 for track in remote_tracks]
+    seconds = [float(track.get("duration_seconds") or 0) for track in local_tracks]
+    return len(seconds) >= 2 and len(seconds) == len(lengths) and all(
+        own >= _LONG_WORK_SECONDS and abs(own - listed) <= max(3.0, _WHOLE_RELEASE_SHARE * listed)
+        for own, listed in zip(seconds, lengths))
 
 
 def _album_signals(local_album: dict[str, object], remote: dict[str, object]) -> set[str]:
@@ -1099,6 +1117,8 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
         # The whole release in one file (an image, a single rip): its length is the release's total
         # (matcher 12); a split into the release's tracks can be suggested.
         return signals | {"durations", "whole_release_in_one_file"}
+    if _long_works_in_place(local_tracks, remote_tracks):
+        signals.add("long_works_in_place")
     if len(local_tracks) == 1 and local_tracks[0].get("image") and remote_count != 1:
         # The whole disc in one image file: its songs have no files to compare, so the
         # tracklist neither agrees nor differs; the title and the year decide.
@@ -1177,7 +1197,7 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
                         or abs(sum(local_lengths) - sum(remote_lengths)) <= 0.02 * sum(remote_lengths) \
                         and (len(shared) >= 0.5 * len(local_tracks) or _titles_unusable(local_tracks, remote_tracks)):
                     signals.add("durations")
-        if "track_count" not in signals and _incomplete(local_tracks, remote_tracks):
+        if "track_count" not in signals and _incomplete(local_tracks, remote_tracks, local_album.get("title")):
             signals |= {"incomplete", "track_list", "durations"}
         superset = _superset_pairing(remote_tracks, local_tracks, works)
         if superset:
@@ -1468,12 +1488,15 @@ def _titles_unusable(local_tracks: list[dict[str, object]], remote_tracks: list[
     return has_non_latin_letters(*local_titles) != has_non_latin_letters(*(track.get("title") for track in remote_tracks))
 
 
-def _incomplete(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
-    """A few tracks of a longer release (decided, with the album marked incomplete): two
-    files or more, each in its own place of the release, within 3 s of its length, every word
-    of its title in that track's title ("Intro - Low Tide" is "Low Tide (intro) (live)").
-    One file never decides an album."""
-    if not 2 <= len(local_tracks) < len(remote_tracks):
+def _incomplete(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]],
+                album_title: object = None) -> bool:
+    """A few tracks of a longer release (decided, with the album marked incomplete): each file in its own place
+    of the release, within 3 s of its length, every word of its title in that track's title ("Intro - Low
+    Tide" is "Low Tide (intro) (live)"). One file only when it is not the album's title song, which may be
+    the single (matcher 12); the album's title and year then decide with it (``_decision``)."""
+    if not 1 <= len(local_tracks) < len(remote_tracks):
+        return False
+    if len(local_tracks) == 1 and (not fold(album_title) or fold(album_title) in fold(local_tracks[0].get("title"))):
         return False
     for track in local_tracks:
         place = int(track.get("track_number") or 0)

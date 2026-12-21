@@ -486,16 +486,22 @@ class _ProviderFailure(Exception):
 
 
 class _Mirror:
-    """The client behind a per-artist budget of mirror requests; a provider failure stops the artist."""
+    """The client behind a per-artist budget of mirror requests; a provider failure stops the artist. A request
+    the job already asked is answered from the job's own copy and spends nothing (matcher 12: six editions of
+    one release group ask the same questions); the copies end with the job."""
 
     def __init__(self, client, budget: int) -> None:
         self.remaining = budget
         self._client = copy.copy(client)
         get_json = client.get_json
+        answered: dict[str, object] = {}
 
         def counted(*args, **kwargs):
-            self.remaining -= 1
-            return get_json(*args, **kwargs)
+            key = repr((args, sorted(kwargs.items())))
+            if key not in answered:
+                self.remaining -= 1
+                answered[key] = get_json(*args, **kwargs)
+            return copy.deepcopy(answered[key])
 
         self._client.get_json = counted
 

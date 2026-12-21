@@ -25,7 +25,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable
 
-from music_app.services.musicbrainz_evidence import fold, without_brackets
+from music_app.services.musicbrainz_evidence import fold, whole_release_length, without_brackets
 from music_app.services.musicbrainz_track_order import pair_tracks, same_track_title, same_tracklist
 from music_app.services.tracklist_sections import local_discs
 
@@ -33,9 +33,8 @@ MAX_SEARCHES = 30
 MAX_CANDIDATES = 10
 # From this many songs, a release holding all but one is compared too: a misspelt title's search finds nothing.
 _ONE_UNFOUND_FROM = 5
-# A whole-album file: 20 minutes or more, within 1% of the release's length.
+# A whole-album file beside its split tracks: 20 minutes or more and the release's length (whole_release_length).
 _WHOLE_RELEASE_SECONDS = 20 * 60
-_WHOLE_RELEASE_SHARE = 0.01
 
 
 def album_leftovers(album: dict[str, object], release: dict[str, object], artist_mbids: Iterable[object], mirror,
@@ -45,11 +44,10 @@ def album_leftovers(album: dict[str, object], release: dict[str, object], artist
     disc shows "CD N • <medium title>")."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
     paired = pair_tracks(tracks, release)
-    release_seconds = sum((track.get("length") or 0) / 1000 for medium in release.get("media") or []
-                          for track in medium.get("tracks") or [])
+    release_tracks = [track for medium in release.get("media") or [] for track in medium.get("tracks") or []]
     # A file left at a release track's slot is that track, unconfirmed: never an extra.
     unpaired = [tracks[index] for index in paired["unpaired"]
-                if index not in paired["unconfirmed"] and not _whole_release(tracks[index], release_seconds)]
+                if index not in paired["unconfirmed"] and not _whole_release(tracks[index], release_tracks)]
     leftover = {id(track) for track in unpaired}
     unpaired += [copy for copy, song in album.get("copies") or () if id(song) in leftover]
     sets: dict[str, list[dict[str, object]]] = {}
@@ -131,10 +129,9 @@ def _other_edition(songs: list[dict[str, object]], release: dict[str, object],
                                 "title": title} for song, disc, position, _gap, title in chosen]}
 
 
-def _whole_release(track: dict[str, object], release_seconds: float) -> bool:
+def _whole_release(track: dict[str, object], release_tracks: list[dict[str, object]]) -> bool:
     seconds = float(track.get("duration_seconds") or 0)
-    return seconds >= _WHOLE_RELEASE_SECONDS \
-        and abs(seconds - release_seconds) <= _WHOLE_RELEASE_SHARE * release_seconds
+    return seconds >= _WHOLE_RELEASE_SECONDS and whole_release_length(seconds, release_tracks)
 
 
 def _find(songs: list[dict[str, object]], release: dict[str, object], artists: list[str], mirror,

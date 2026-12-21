@@ -297,3 +297,43 @@ def test_tree_reads_and_one_artist_patches_read_a_bounded_number_of_rows_at_any_
         scope.connection.close()
     print('artist tree scanned_rows', measured)
     assert measured[('window', TREE_PRODUCTION)] - measured[('window', TREE_SMALL)] <= TREE_WINDOW_GROWTH_CAP
+
+
+# A whole-scope rewrite (affected_album_keys null) numbers every artist into tree blocks right after inserting
+# them, before the statistics are refreshed; the numbering must stay linear in the scope's artists.
+TREE_REWRITE_ROWS_PER_ARTIST = 12
+
+
+def test_a_whole_scope_rewrite_numbers_the_tree_in_rows_linear_in_its_artists(database_url):
+    """scanned_rows of republishing a whole scope of fresh artists, at 20 and 20,000 artists: every table row
+    Postgres read, inside the functions too, stays within a fixed number of rows per artist."""
+    import psycopg
+    from psycopg.rows import dict_row
+
+    from tests.py.bounded_interactions import CountingConnection, OperationCounts, measure_scale_pair
+
+    measured = {}
+
+    def run(size):
+        with psycopg.connect(database_url, row_factory=dict_row) as connection:
+            scope = _Scope(connection, random.Random(size))
+            rows = [scope.row(*scope.new_artist(scope.name())) for _ in range(size)]
+            counts = OperationCounts()
+            assert CountingConnection(connection, counts, scan_rows=True).execute(
+                """select library.patch_gallery_membership(%s,%s,%s,%s,%s,%s,%s::jsonb,%s::text[],%s::jsonb)
+                   as published""",
+                (scope.library_id, scope.scope_key, scope.generation, scope.generation, scope.builder,
+                 uuid4().hex * 2, json.dumps({'synthetic': True}), None, json.dumps(rows))).fetchone()['published']
+            connection.commit()
+            assert scope.rows("""select count(*) from library.gallery_membership_artists
+                where library_id = %s and scope_key = %s and tree_block is not null""",
+                              (scope.library_id, scope.scope_key))[0][0] == size
+        measured[size] = counts.scanned_rows
+        return counts
+
+    interaction_id = 'py:services/gallery_artist_tree.py#whole-scope-rewrite'
+    budgets = {'scanned_rows': TREE_REWRITE_ROWS_PER_ARTIST * TREE_PRODUCTION}
+    measure_scale_pair(interaction_id=interaction_id, small=TREE_SMALL, large=TREE_PRODUCTION, run=run,
+                       budgets=budgets, growth=('scanned_rows', budgets['scanned_rows']),
+                       registry=_focused(interaction_id, budgets))
+    print('whole-scope rewrite scanned_rows', measured)

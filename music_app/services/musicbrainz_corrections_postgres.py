@@ -910,7 +910,8 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
     repeating an artist, and (MusicBrainz only) a suite's parts numbered bare. An album of a renamed artist with
     no release is compared for that rename alone."""
     rename = {"from": row["rename_from"], "to": row["rename_to"]} if row.get("rename_to") else None
-    if row.get("discogs_release_id") is None and row.get("state") in (None, "release_group"):
+    if row.get("discogs_release_id") is None and (row.get("state") == "release_group"
+                                                  or (rename is not None and row.get("state") is None)):
         return {**compare_album({"proposals": [proposal for proposal in _json(row.get("proposals")) or []
                                                if proposal.get("field") == "year"], "exceptions": exceptions,
                                  "approved": approved, "artist_name": row.get("artist_name"),

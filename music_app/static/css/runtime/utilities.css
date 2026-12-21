@@ -2022,7 +2022,7 @@
   overflow-wrap: anywhere;
   text-align: left;
   border-radius: 6px;
-  min-height: 26px;
+  --alert-label-min-height: 26px;
 }
 .utility-detected-table .compact-data-table { width: 100%; --cdt-mobile-min-width: 560px; }
 .utility-detected-table .compact-data-table-cell { min-width: 0; align-content: start; }

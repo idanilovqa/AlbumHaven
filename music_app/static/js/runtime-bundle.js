@@ -8248,15 +8248,19 @@ const ALBUM_SERVICE_LINK_PROVIDERS = Object.freeze({
   musicbrainz: Object.freeze({ label: 'MusicBrainz', host: /(^|\.)musicbrainz\.org$/, icon: '/static/images/icons/service-musicbrainz.png' }),
 });
 
-// Known release pages under the album art. Only HTTPS pages on each service's own host render.
+// One release page's badge (icon and service name), as under the album art and after a tracklist heading that
+// names a release. Only an HTTPS page on the service's own host renders.
+function buildAlbumServiceLinkHtml(link) {
+  const provider = ALBUM_SERVICE_LINK_PROVIDERS[String(link?.provider || '')];
+  let url = null;
+  try { url = new URL(String(link?.url || '')); } catch { url = null; }
+  if (!provider || !url || url.protocol !== 'https:' || !provider.host.test(url.hostname)) return '';
+  return `<a class="album-details-service-link" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer"><img class="album-details-service-link__icon" src="${provider.icon}" alt="" width="16" height="16"><span class="album-details-service-link__label">${provider.label}</span></a>`;
+}
+
+// Known release pages under the album art.
 function buildAlbumServiceLinksHtml(links = []) {
-  const items = (Array.isArray(links) ? links : []).map((link) => {
-    const provider = ALBUM_SERVICE_LINK_PROVIDERS[String(link?.provider || '')];
-    let url = null;
-    try { url = new URL(String(link?.url || '')); } catch { url = null; }
-    if (!provider || !url || url.protocol !== 'https:' || !provider.host.test(url.hostname)) return '';
-    return `<a class="album-details-service-link" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer"><img class="album-details-service-link__icon" src="${provider.icon}" alt="" width="16" height="16"><span class="album-details-service-link__label">${provider.label}</span></a>`;
-  }).filter(Boolean);
+  const items = (Array.isArray(links) ? links : []).map(buildAlbumServiceLinkHtml).filter(Boolean);
   return items.length ? `<div class="album-details-service-links" aria-label="Release pages">${items.join('')}</div>` : '';
 }
 
@@ -34206,16 +34210,14 @@ function albumTrackSectionKey(track) {
 }
 
 // Bonus tracks from another edition: their heading links that edition on MusicBrainz, as the service's icon.
-// A set on the album's Discogs release (EXTRA - Discogs): the Discogs link the album cover shows, for that release.
+// A set on the album's Discogs release (EXTRA - Discogs): the Discogs badge the album art shows, for that release.
 function albumTrackEditionLinkHtml(track) {
-  if (typeof ButtonComponent === 'undefined') return '';
   if (track?.editionReleaseMbid) {
-    return ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon',
-      subject: 'this edition', href: `https://musicbrainz.org/release/${track.editionReleaseMbid}` });
+    return typeof ButtonComponent !== 'undefined' ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz',
+      variant: 'icon', subject: 'this edition', href: `https://musicbrainz.org/release/${track.editionReleaseMbid}` }) : '';
   }
-  return track?.editionDiscogsReleaseId
-    ? ButtonComponent.renderExternalServiceLink({ service: 'discogs', subject: 'this edition',
-      href: `https://www.discogs.com/release/${track.editionDiscogsReleaseId}` })
+  return track?.editionDiscogsReleaseId && typeof buildAlbumServiceLinkHtml === 'function'
+    ? buildAlbumServiceLinkHtml({ provider: 'discogs', url: `https://www.discogs.com/release/${track.editionDiscogsReleaseId}` })
     : '';
 }
 

@@ -281,16 +281,14 @@ function albumTrackSectionKey(track) {
 }
 
 // Bonus tracks from another edition: their heading links that edition on MusicBrainz, as the service's icon.
-// A set on the album's Discogs release (EXTRA - Discogs): the Discogs link the album cover shows, for that release.
+// A set on the album's Discogs release (EXTRA - Discogs): the Discogs badge the album art shows, for that release.
 function albumTrackEditionLinkHtml(track) {
-  if (typeof ButtonComponent === 'undefined') return '';
   if (track?.editionReleaseMbid) {
-    return ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon',
-      subject: 'this edition', href: `https://musicbrainz.org/release/${track.editionReleaseMbid}` });
+    return typeof ButtonComponent !== 'undefined' ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz',
+      variant: 'icon', subject: 'this edition', href: `https://musicbrainz.org/release/${track.editionReleaseMbid}` }) : '';
   }
-  return track?.editionDiscogsReleaseId
-    ? ButtonComponent.renderExternalServiceLink({ service: 'discogs', subject: 'this edition',
-      href: `https://www.discogs.com/release/${track.editionDiscogsReleaseId}` })
+  return track?.editionDiscogsReleaseId && typeof buildAlbumServiceLinkHtml === 'function'
+    ? buildAlbumServiceLinkHtml({ provider: 'discogs', url: `https://www.discogs.com/release/${track.editionDiscogsReleaseId}` })
     : '';
 }
 

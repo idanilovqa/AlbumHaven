@@ -168,3 +168,17 @@ def test_live_an_exact_edition_track_several_files_hold_needs_combining_with_the
     assert _marked(fixture, suite)
     item = _by_name(_page(fixture))["Suite Album"]
     assert TRACKS_NEED_COMBINING not in item["problem_reasons"] and "musicbrainz_tracks_to_combine" not in item
+
+
+@pytest.mark.parametrize("by_id", [False, True], ids=["by_number", "by_track_id"])
+def test_live_one_file_holding_a_medley_track_needs_no_combining(suite_library, by_id):
+    """MusicBrainz's medley pairs one file once per segment, each entry merged: one file is nothing to join."""
+    fixture = suite_library
+    suite = _album(fixture, "Suite Album")
+    [first] = _sql(fixture, "select id from library.local_tracks where album_id = %(id)s and track_number = 1", suite)
+    _release(fixture, [_medium(1, [("Harbor Suite I / Harbor Suite II", 300_000), ("Coda", 200_000)])])
+    segment = {**_merged(1, 1, 0.0), **({"local_track_id": first["id"]} if by_id else {})}
+    _decide(fixture, suite, unpaired=[], pairing=[segment, segment, segment, _pair(1, 2, track=4)])
+
+    item = _by_name(_page(fixture)).get("Suite Album", {"problem_reasons": []})
+    assert TRACKS_NEED_COMBINING not in item["problem_reasons"] and "musicbrainz_tracks_to_combine" not in item

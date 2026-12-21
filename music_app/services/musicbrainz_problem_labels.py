@@ -183,11 +183,17 @@ _RELEASE_TRACKS_SQL = """
 
 # The release tracks of a decision that several local tracks pair with, by key, with their summed local length. A
 # best fit's (``parts`` false) are any such tracks, with the local track numbers; the exact edition's (``parts``) are
-# its merged pairs, with each file (by the entry's local_track_id, else its disc and track number in the album).
+# its merged pairs held by 2 or more distinct files (a medley pairs one file once per segment: nothing to join),
+# with each file once (by the entry's local_track_id, else its disc and track number in the album).
+_PAIR_FILE_KEY = """coalesce('id:' || (pair ->> 'local_track_id'),
+                   coalesce(nullif((pair ->> 'disc_number')::integer, 0), 1) || ':' || (pair ->> 'track_number'))"""
+
+
 def _joined_tracks_sql(*, parts: bool) -> str:
     decision = "not decisions.no_matching_edition" if parts else "decisions.no_matching_edition"
     merged = "where pair ->> 'joined' = 'merged'" if parts else ""
-    local = ("jsonb_agg(pair) as entries" if parts else
+    held = f"count(distinct {_PAIR_FILE_KEY})" if parts else "count(*)"
+    local = (f"jsonb_agg(distinct jsonb_build_object('key', {_PAIR_FILE_KEY}, 'pair', pair)) as entries" if parts else
              "jsonb_agg((pair ->> 'track_number')::integer order by (pair ->> 'track_number')::integer) as local_tracks")
     local_field = "'files', files.files" if parts else "'local_tracks', joined.local_tracks"
     files_join = f"""
@@ -195,7 +201,8 @@ def _joined_tracks_sql(*, parts: bool) -> str:
         select jsonb_agg(jsonb_build_object('track_number', file.track_number, 'title', file.title,
                                             'length_s', round(file.duration_seconds))
                          order by file.disc, file.track_number) as files
-        from jsonb_array_elements(joined.entries) entries(pair)
+        from (select distinct on (entry ->> 'key') entry -> 'pair' as pair
+              from jsonb_array_elements(joined.entries) entries(entry)) entries
         join lateral (
           select tracks.track_number, tracks.title, tracks.duration_seconds,
                  coalesce(nullif(tracks.disc_number, 0), 1) as disc
@@ -219,7 +226,7 @@ def _joined_tracks_sql(*, parts: bool) -> str:
                {local}, max((pair ->> 'length_delta_s')::numeric) as delta
         from jsonb_array_elements(decisions.track_pairing) pairs(pair)
         {merged}
-        group by 1, 2 having count(*) > 1) joined
+        group by 1, 2 having {held} > 1) joined
       join lateral ({_RELEASE_TRACKS_SQL}) listed on listed.disc = joined.disc and listed.position = joined.position{files_join}
       where decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
         and decisions.state = 'release' and {decision}

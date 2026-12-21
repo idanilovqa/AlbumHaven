@@ -11,7 +11,7 @@ the moved files back.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import re
@@ -33,7 +33,8 @@ _TRACK_IDS_SQL = """
 _EDITION_TRACKS_SQL = """
     select albums.album_key, albums.title as album_title, files.private_path as path, tracks.title,
            case when tracks.track_number > 0 then tracks.track_number end as track_number,
-           coalesce(nullif(tracks.disc_number, 0), 1) as disc_number
+           coalesce(nullif(tracks.disc_number, 0), 1) as disc_number,
+           tracks.disc_number as tagged_disc_number, tracks.metadata ->> 'total_discs' as total_discs
     from library.local_albums albums
     join library.local_tracks tracks on tracks.library_id = albums.library_id and tracks.album_id = albums.id
     join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
@@ -133,7 +134,8 @@ def folder_review_for(connection, library_id: int, discs: Iterable[Mapping[str, 
                                                         "album_keys": list(by_album)}).fetchall():
         if (key := str(row["album_key"])) in by_album:
             titles[key] = str(row["album_title"] or "")
-            by_album[key].append({name: row[name] for name in ("path", "track_number", "disc_number", "title")})
+            by_album[key].append({name: row[name] for name in (
+                "path", "track_number", "disc_number", "title", "tagged_disc_number", "total_discs")})
     return [{**source, "album_key": key, "album_title": titles.get(key, ""), "disc_number": disc}
             for key, disc in sorted(discs, key=lambda part: part[1]) for source in folder_sources(by_album[key])]
 
@@ -235,6 +237,7 @@ class EditionPlan:
     moves: list[tuple[str, str]]
     tag_writes: dict[str, dict[str, object]]
     discs: list[dict[str, object]]
+    previous: dict[str, dict[str, object]] = field(default_factory=dict)
 
 
 def _track_number(track: Mapping[str, object]) -> int:
@@ -270,7 +273,7 @@ def plan_edition_combine(members: list[Mapping[str, object]], keep_index: int, e
               for track in member["tracks"]}
     taken = {name.casefold() for name in kept_names}
     places: dict[tuple[int, int], str] = {}
-    moves, tag_writes = [], {}
+    moves, tag_writes, previous = [], {}, {}
     for index, member in enumerate(members):
         disc = int(member["disc_number"])
         halves = len(albums_by_disc[disc]) > 1
@@ -308,10 +311,13 @@ def plan_edition_combine(members: list[Mapping[str, object]], keep_index: int, e
             if number != _track_number(track):
                 values["track_number"] = number
             tag_writes[target] = values
+            previous[target] = {"album": member.get("album_title"), "disc_number": track.get(
+                "tagged_disc_number", track.get("disc_number")), "total_discs": track.get("total_discs"),
+                "track_number": track.get("track_number")}
     discs = [{"disc_number": disc, "track_numbers": sorted(number for place_disc, number in places
                                                          if place_disc == disc)}
              for disc in sorted(albums_by_disc)]
-    return EditionPlan(moves=moves, tag_writes=tag_writes, discs=discs)
+    return EditionPlan(moves=moves, tag_writes=tag_writes, discs=discs, previous=previous)
 
 
 def remove_if_empty(folder: Path, stop: Path) -> bool:
@@ -327,13 +333,53 @@ def remove_if_empty(folder: Path, stop: Path) -> bool:
     return not folder.exists()
 
 
+def _name(path: object) -> str:
+    """A file's or folder's name, never its path (Log History shows names only)."""
+    return re.split(r"[\\/]", str(path or "").rstrip("\\/"))[-1]
+
+
+_FIELD_LABELS = (("album", "Album"), ("disc_number", "Disc"), ("total_discs", "Discs"), ("track_number", "Track"))
+
+
+def _shown(value: object) -> str:
+    text = "" if value is None else str(value).strip()
+    return f'"{text}"' if text else "(blank)"
+
+
+def combine_moves_history_entry(album: str, plan: list[tuple[str, str]], kept_folder: str) -> dict[str, object]:
+    """Log History's entry for a Combine's moves: the album, and each file's old and new name."""
+    return {"action": "Combine moved files", "event_type": "album_combine_move", "source": "combine",
+            "level": "info", "album": album, "file_count": len(plan),
+            "file_names": [_name(destination) for _source, destination in plan],
+            "message": f'Moved into "{_name(kept_folder)}": ' + "; ".join(
+                f"{_name(source)} → {_name(destination)}" for source, destination in plan)}
+
+
+def combine_tags_history_entry(album: Mapping[str, object]) -> dict[str, object]:
+    """Log History's entry for one album's tag save of an edition's Combine (a ``tag_updates`` album): each
+    file's changed tags, old → new, so a search on either value finds it."""
+    previous = album.get("previous") or {}
+    lines = []
+    for path, updates in sorted((album.get("updates") or {}).items(), key=lambda item: _name(item[0])):
+        before = previous.get(path) or {}
+        changes = [f"{label} {_shown(before.get(name))} → {_shown(updates[name])}" for name, label in _FIELD_LABELS
+                   if name in updates and _shown(before.get(name)) != _shown(updates[name])]
+        if changes:
+            lines.append(f"{_name(path)}: " + ", ".join(changes))
+    return {"action": "Combine wrote tags", "event_type": "album_combine_tags", "source": "combine",
+            "level": "info", "album": str(album.get("title") or ""), "file_count": len(album.get("updates") or {}),
+            "file_names": [_name(path) for path in album.get("updates") or {}],
+            "message": "; ".join(lines) or "No tag changed."}
+
+
 class AlbumFolderCombineService:
     def __init__(self, config, *, load_detail: Callable[[str], Mapping[str, object] | None], references,
                  publish: Callable[..., Mapping[str, object]], refresh_entries: Callable[[dict[str, str]], dict],
                  root_for_path: Callable[[str], str | None], relocate: Callable[..., None],
                  track_ids: Callable[[list[str]], Mapping[str, int]], read_edition=None,
-                 reservation_acquirer=None):
+                 reservation_acquirer=None, append_history: Callable[[dict], object] | None = None):
         self._config = config
+        self._append_history = append_history
         self._load_detail = load_detail
         self._references = references
         self._publish = publish
@@ -345,7 +391,7 @@ class AlbumFolderCombineService:
         self._read_edition = read_edition
 
     def _move_and_publish(self, library_id: int, album_key: str, plan: list[tuple[str, str]],
-                          kept_folder: str) -> Mapping[str, object]:
+                          kept_folder: str, album: str) -> Mapping[str, object]:
         """The planned moves as one recorded relocation under the caller's reservation, then the moved files'
         reread tags and covers published (the relocation repointed their rows and released the publication lock,
         so this never repoints them again)."""
@@ -358,6 +404,11 @@ class AlbumFolderCombineService:
             reason = str(error)
             raise AlbumCombineConflict(
                 reason if "nothing was moved" in reason.casefold() else f"{reason} Nothing was moved.") from error
+        if self._append_history is not None:
+            try:
+                self._append_history(combine_moves_history_entry(album, plan, kept_folder))
+            except Exception:
+                pass  # The files moved; a history write never undoes that.
         return self._publish(root_id=self._root_for_path(kept_folder),
                              active_file_entries=self._refresh_entries(dict(plan)), moves=())
 
@@ -384,7 +435,8 @@ class AlbumFolderCombineService:
             if any(next(folder.glob("*.cue"), None) is not None for folder in others):
                 raise AlbumCombineConflict("A folder holds a CUE sheet; combine it by hand. Nothing was moved.")
             plan = plan_combine(sources, keep)
-            result = self._move_and_publish(library_id, album_key, plan, str(sources[keep]["folder_path"]))
+            result = self._move_and_publish(library_id, album_key, plan, str(sources[keep]["folder_path"]),
+                                            _name(sources[keep]["folder_path"]))
             kept_folders = [str(folder) for folder in others if not remove_if_empty(folder, folder.parent)]
             return {"moved": len(plan), "kept_folders": kept_folders, "publication": dict(result or {})}
         finally:
@@ -430,7 +482,8 @@ class AlbumFolderCombineService:
                 raise AlbumCombineConflict("A folder holds a CUE sheet; combine it by hand. Nothing was moved.")
             plan = plan_edition_combine(members, keep, edition, positions)
             if plan.moves:
-                self._move_and_publish(library_id, album_key, plan.moves, str(members[keep]["folder_path"]))
+                self._move_and_publish(library_id, album_key, plan.moves, str(members[keep]["folder_path"]),
+                                       str(edition.get("title") or ""))
             kept_folders = [str(folder) for folder in others if not remove_if_empty(folder, folder.parent)]
         finally:
             reservation.release()
@@ -438,23 +491,27 @@ class AlbumFolderCombineService:
         by_album: dict[str, dict[str, object]] = {}
         for member in members:
             album = by_album.setdefault(str(member["album_key"]), {
-                "album_key": str(member["album_key"]), "title": str(member.get("album_title") or ""), "updates": {}})
+                "album_key": str(member["album_key"]), "title": str(member.get("album_title") or ""), "updates": {},
+                "previous": {}})
             for track in member["tracks"]:
                 target = target_of.get(str(track["path"]), str(track["path"]))
                 album["updates"][target] = {name: str(value) for name, value in plan.tag_writes[target].items()}
+                album["previous"][target] = plan.previous.get(target, {})
         tag_updates = [{**album, "paths": list(album["updates"])} for album in by_album.values()]
         return {"moved": len(plan.moves), "kept_folders": kept_folders, "tag_updates": tag_updates}
 
 
-def album_combine_service(config, auth_policy_config) -> AlbumFolderCombineService:
+def album_combine_service(config, auth_policy_config, history_scope=None) -> AlbumFolderCombineService:
     """The service as the route runs it: the album's Problematic Files detail read by key, the copy reference
     signer, the Edits Queue's recorded relocation, the moved files' track ids read by path, the moved-file
-    publication of the album move, and its tag and cover reread of the moved files."""
+    publication of the album move, its tag and cover reread of the moved files, and Log History under the
+    request's ``history_scope``."""
     from music_app.services.cache import persist_moved_album_inventory_for_config
     from music_app.services.duplicate_copy_review import DuplicateCopyReferenceService
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
     from music_app.services.library_roots import get_library_roots, root_definition_for_path
     from music_app.services.move_executor import _refresh_cache_after_move
+    from music_app.services.log_history import append_log_history
     from music_app.services.musicbrainz_file_steps import FileStepsPostgres
     from music_app.services.postgres_connections import leased_connection
 
@@ -501,4 +558,5 @@ def album_combine_service(config, auth_policy_config) -> AlbumFolderCombineServi
         relocate=FileStepsPostgres(config, roots=roots).relocate_many,
         track_ids=track_ids,
         read_edition=read_edition,
+        append_history=lambda entry: append_log_history(config, entry, scope=history_scope),
     )

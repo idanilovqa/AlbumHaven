@@ -48,10 +48,12 @@ class _Writer:
 @pytest.fixture
 def combine(library_app, monkeypatch):  # noqa: F811 - fixture
     calls: list[tuple] = []
-    monkeypatch.setattr(routes, "album_combine_service", lambda _config, _policy: _Service(calls))
+    scopes: list[object] = []
+    monkeypatch.setattr(routes, "album_combine_service",
+                        lambda _config, _policy, history_scope: scopes.append(history_scope) or _Service(calls))
     writer = _Writer()
     library_app.state.musicbrainz_corrections_writer = writer
-    return SimpleNamespace(app=library_app, calls=calls, writer=writer)
+    return SimpleNamespace(app=library_app, calls=calls, writer=writer, scopes=scopes)
 
 
 def test_the_preview_answers_the_plan_and_starts_no_job(combine):
@@ -68,6 +70,9 @@ def test_confirming_moves_then_hands_every_albums_tags_to_one_job(combine):
     assert combine.calls == [("combine_edition", _BODY["album_key"], "ref", False)]
     [job] = combine.writer.jobs
     assert job["albums"] == _UPDATES
+    [scope] = combine.scopes
+    assert (scope.origin_kind, scope.library_id, scope.account_id) == ("request", job["library_id"], job["actor"]), \
+        "the moves reach Log History under the request's library and actor"
 
     status, _headers, body = run_asgi_request(combine.app, "GET", "/utilities/album-combine-tags/job-1")
     assert status == 200 and decode_json(body)["saved"] == 2
@@ -99,7 +104,7 @@ def _app_as(actor, monkeypatch, calls):
             self.calls.append(("combine", values["album_key"]))
             return {"moved": 1, "kept_folders": []}
 
-    monkeypatch.setattr(routes, "album_combine_service", lambda _config, _policy: Plain(calls))
+    monkeypatch.setattr(routes, "album_combine_service", lambda _config, _policy, _scope: Plain(calls))
     app = app_for(actor, Service())
     app.state.musicbrainz_corrections_writer = _Writer()
     return app

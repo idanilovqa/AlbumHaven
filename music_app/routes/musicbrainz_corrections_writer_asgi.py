@@ -46,6 +46,18 @@ def _file_steps(config):
     return FileStepsPostgres(config)
 
 
+def _append_combine_tags_history(config, library_id: int, actor_account_id: int, album) -> None:
+    """Log History's entry for one saved album of an edition's Combine: its files' tags, old → new."""
+    from music_app.services.album_folder_combine import combine_tags_history_entry
+    from music_app.services.log_history import HistoryScope, append_log_history
+
+    try:
+        append_log_history(config, combine_tags_history_entry(album), scope=HistoryScope(
+            library_id=int(library_id), account_id=int(actor_account_id), origin_kind="background"))
+    except Exception:
+        _LOGGER.warning("An edition Combine's tag save was not recorded in Log History.")
+
+
 def _repository(config):
     from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 
@@ -155,6 +167,8 @@ class MusicBrainzCorrectionsWriter:
                     break
                 job["saved"] += 1
                 title = None
+                await run_in_threadpool(_append_combine_tags_history, self._config, library_id, actor_account_id,
+                                        album)
         except asyncio.CancelledError:
             raise
         except Exception:

@@ -28,7 +28,8 @@ def _folder(tmp_path: Path, album_key: str, name: str, titles: list[str], disc: 
         path.write_bytes(b"x")
         tracks.append({"path": str(path), "title": title, "track_number": number, "disc_number": 1,
                        "album": name.split(" - ", 1)[1]})
-    return {"album_key": album_key, "disc_number": disc, "folder_path": str(folder), "tracks": tracks}
+    return {"album_key": album_key, "album_title": name.split(" - ", 1)[1], "disc_number": disc,
+            "folder_path": str(folder), "tracks": tracks}
 
 
 def _members(tmp_path):
@@ -162,7 +163,8 @@ def _edition_service(members, calls, edition=EDITION, positions=None):
         track_ids=lambda paths: {path: 1 for path in paths},
         read_edition=lambda library_id, album_key: calls.setdefault("read", []).append(album_key) or (
             edition, members, positions or {}),
-        reservation_acquirer=lambda keys: calls.setdefault("reserved", []).append(sorted(keys)) or reservation)
+        reservation_acquirer=lambda keys: calls.setdefault("reserved", []).append(sorted(keys)) or reservation,
+        append_history=lambda entry: calls.setdefault("history", []).append(entry))
 
 
 def test_the_preview_lists_the_plan_and_moves_nothing(tmp_path):
@@ -282,3 +284,33 @@ def test_an_untrusted_or_unconfirmed_or_uneven_match_gives_no_places(tmp_path, d
 
     members = _halves(tmp_path)
     assert paired_positions([{**_decision(members[0]["album_key"], "order_exact"), **decision}], members[:1]) == {}
+
+
+def test_the_moves_reach_log_history_under_the_editions_title(tmp_path):
+    members = _members(tmp_path)
+    calls = {}
+    _edition_service(members, calls).combine_edition(
+        library_id=1, album_key=members[0]["album_key"], keep_ref=_ref(members[0]))
+    [entry] = calls["history"]
+    assert (entry["action"], entry["event_type"], entry["album"]) == ("Combine moved files", "album_combine_move",
+                                                                      "Tidal Atlas")
+    assert entry["message"] == ('Moved into "2011 - Tidal Atlas (CD 1)": 01 - South Reef.flac → 2-01 - South Reef.flac;'
+                                " 02 - Undertow.flac → 2-02 - Undertow.flac")
+    assert str(tmp_path) not in repr(entry)
+
+
+def test_each_albums_tag_entry_lists_every_changed_tag_old_to_new_by_file_name(tmp_path):
+    from music_app.services.album_folder_combine import combine_tags_history_entry
+
+    members = _members(tmp_path)
+    members[1]["tracks"][0]["total_discs"] = "1"
+    result = _edition_service(members, {}).combine_edition(
+        library_id=1, album_key=members[0]["album_key"], keep_ref=_ref(members[0]))
+    entry = combine_tags_history_entry(result["tag_updates"][1])
+    assert (entry["action"], entry["event_type"], entry["album"]) == ("Combine wrote tags", "album_combine_tags",
+                                                                      "Tidal Atlas (CD 2)")
+    assert entry["file_names"] == ["2-01 - South Reef.flac", "2-02 - Undertow.flac"]
+    assert entry["message"] == (
+        '2-01 - South Reef.flac: Album "Tidal Atlas (CD 2)" → "Tidal Atlas", Disc "1" → "2", Discs "1" → "2"; '
+        '2-02 - Undertow.flac: Album "Tidal Atlas (CD 2)" → "Tidal Atlas", Disc "1" → "2", Discs (blank) → "2"')
+    assert str(tmp_path) not in repr(entry)

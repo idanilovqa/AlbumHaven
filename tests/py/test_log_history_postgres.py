@@ -185,3 +185,30 @@ def test_append_serialization_prevents_late_lower_revisions_entering_old_snapsho
         first.result(timeout=5); second.result(timeout=5)
     assert ids(adapter.export(scope=scope,query=query(),snapshot=before['snapshot']))==['seed']
     assert set(ids(adapter.export(scope=scope,query=query())))=={'seed','first','second'}
+
+
+def test_combine_moves_and_tag_saves_are_found_by_type_date_and_a_changed_value(log_store):
+    """Combine's moves and each album's tag save reach Log History: a type filter, a date window and a search on
+    a file name or on an old or new tag value each find the entry."""
+    from music_app.services.album_folder_combine import combine_moves_history_entry, combine_tags_history_entry
+
+    _adapter,scope=subject(log_store)
+    config=log_store['config']
+    moved=history.append_log_history(config,combine_moves_history_entry('Tidal Atlas',[
+        ('X:/Hoard/Tidal Atlas (CD 2)/01 - South Reef.flac','X:/Music/Tidal Atlas/2-01 - South Reef.flac')],
+        'X:/Music/Tidal Atlas'),scope=scope)
+    tagged=history.append_log_history(config,combine_tags_history_entry({'title':'Tidal Atlas (CD 2)',
+        'updates':{'X:/Music/Tidal Atlas/2-01 - South Reef.flac':{'album':'Tidal Atlas','disc_number':'2'}},
+        'previous':{'X:/Music/Tidal Atlas/2-01 - South Reef.flac':{'album':'Tidal Atlas (CD 2)','disc_number':1}}}),
+        scope=scope)
+    window={'from_utc':(log_store['now']-timedelta(minutes=5)).isoformat(),
+            'to_utc':(log_store['now']+timedelta(minutes=5)).isoformat()}
+    def found(**fields): return ids(history.load_log_history_snapshot(config,scope=scope,query={**window,**fields}))
+    assert found(event_types=['Combine moved files'])==[moved['id']]
+    assert found(event_types=['Combine wrote tags'])==[tagged['id']]
+    assert found(text='01 - South Reef.flac')==[moved['id']], 'the old file name'
+    assert found(text='Tidal Atlas (CD 2)" →')==[tagged['id']], 'an old tag value'
+    assert found(text='Disc "1" → "2"')==[tagged['id']], 'a changed value, old to new'
+    assert found(text='Hoard')==[], 'no folder of a path'
+    assert ids(history.load_log_history_snapshot(config,scope=scope,query={
+        'from_utc':(log_store['now']+timedelta(hours=1)).isoformat()}))==[], 'outside the date window'

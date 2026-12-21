@@ -205,6 +205,11 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
     mirror = _Mirror(client, budget)
     try:
         outcome = _resolve(context, albums, mirror)
+        local_name = str(context.get("local_name") or "")
+        if local_name and outcome.get("classification") == "complete":
+            rename = artist_rename(local_name, outcome.get("albums") or [], outcome.get("releases") or {}, mirror)
+            if rename is not False:  # False: not known this time (the budget is spent); the stored row stays
+                outcome["artist_rename"] = rename
     except _ProviderFailure as failure:
         return failure.outcome
     _add_leftovers(context, albums, outcome, client)
@@ -1164,6 +1169,30 @@ def _recording_sample_release(album: dict[str, object], mirror: _Mirror, fetched
     best, release, _settled = compared
     result = _decision(album, {**best, "signals": set(best["signals"]) | {"recording_sample"}})
     return (result, release) if result["state"] == "release" else (None, None)
+
+
+def artist_rename(local_name: str, results: list[dict[str, object]], releases: dict[str, dict[str, object]],
+                  mirror: _Mirror) -> dict[str, object] | None | bool:
+    """The local artist's MusicBrainz name, once one of its albums is decided to a release credited to one
+    artist whose initials the local name is (matcher 12): every local album of the artist takes it (Edits
+    Queue, 0443). None when no album confirms it, or when MusicBrainz has an artist named exactly as the
+    local one (that artist may be another act); False when the search is not answered. A name repeated
+    ("OBK/OBK") is that name."""
+    parts = {part.strip() for part in re.split(r"[/;]", local_name)} - {""}
+    name = parts.pop() if len(parts) == 1 else local_name
+    for result in results:
+        credit = (releases.get(result.get("release_mbid") or "") or {}).get("artist_credit") or []
+        if result.get("state") != "release" or len(credit) != 1 or not credit[0].get("artist_mbid") \
+                or not credit_initials_name(local_name, credit):
+            continue
+        found = mirror.call("search_artists", name)
+        if found is None:
+            return False
+        if fold(name) in {fold(candidate.get("canonical_name")) for candidate in found.get("candidates") or []}:
+            return None
+        return {"local_name": local_name, "credit_name": str(credit[0].get("name") or credit[0].get("artist_name")),
+                "artist_mbid": credit[0]["artist_mbid"], "confirmed_by_album_id": result.get("local_album_id")}
+    return None
 
 
 def credit_initials_name(local_name: object, credit: list[dict[str, object]]) -> bool:

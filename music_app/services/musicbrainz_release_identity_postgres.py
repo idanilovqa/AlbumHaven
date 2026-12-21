@@ -322,6 +322,9 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                     "rows": json.dumps([_album_row(album, groups, releases, observed) for album in albums]),
                 }).fetchone()
                 album_ids = [album["local_album_id"] for album in albums if album.get("local_album_id")]
+                for outcome in outcomes:
+                    if "artist_rename" in outcome:
+                        _store_artist_rename(connection, job_id, outcome["artist_rename"], observed)
                 boxes = sorted({album["release_mbid"] for album in albums
                                 if "box_set_discs" in (album.get("signals") or ()) and album.get("release_mbid")})
                 if boxes:
@@ -1543,6 +1546,50 @@ _UPSERT_SERIES = """
     set name = excluded.name, series_type = excluded.series_type, disambiguation = excluded.disambiguation,
         refreshed_at = excluded.refreshed_at, updated_at = excluded.updated_at;
 """
+
+# The job's local artist renamed to its MusicBrainz name (matcher 12): one row per local artist, changed
+# only when its values change (each change marks the artist's albums for the corrections refresh).
+# -- depends on: 0443_add_musicbrainz_artist_renames.sql
+_UPSERT_ARTIST_RENAME = """
+    insert into library.local_artist_musicbrainz_renames (
+      library_id, local_artist_id, local_name, credit_name, artist_mbid, confirmed_by_album_key,
+      matcher_version, observed_at)
+    select jobs.library_id, jobs.local_artist_id, %(local_name)s, %(credit_name)s, %(artist_mbid)s::uuid,
+           albums.album_key, %(matcher_version)s, %(observed_at)s
+    from ops.metadata_enrichment_jobs jobs
+    join library.local_albums albums on albums.library_id = jobs.library_id and albums.id = %(album_id)s
+    where jobs.id = %(job_id)s and jobs.local_artist_id is not null
+    on conflict (library_id, local_artist_id) do update
+    set local_name = excluded.local_name, credit_name = excluded.credit_name, artist_mbid = excluded.artist_mbid,
+        confirmed_by_album_key = excluded.confirmed_by_album_key, matcher_version = excluded.matcher_version,
+        observed_at = excluded.observed_at
+    where (library.local_artist_musicbrainz_renames.local_name, library.local_artist_musicbrainz_renames.credit_name,
+           library.local_artist_musicbrainz_renames.artist_mbid,
+           library.local_artist_musicbrainz_renames.confirmed_by_album_key)
+          is distinct from (excluded.local_name, excluded.credit_name, excluded.artist_mbid,
+                            excluded.confirmed_by_album_key)
+"""
+# -- depends on: 0443_add_musicbrainz_artist_renames.sql
+_DELETE_ARTIST_RENAME = """
+    delete from library.local_artist_musicbrainz_renames renames
+    using ops.metadata_enrichment_jobs jobs
+    where jobs.id = %(job_id)s and renames.library_id = jobs.library_id
+      and renames.local_artist_id = jobs.local_artist_id
+"""
+
+
+def _store_artist_rename(connection, job_id: int, rename: dict[str, object] | None, observed: datetime) -> None:
+    """Store the job's artist rename, or drop it when the rename no longer holds."""
+    if not rename:
+        connection.execute(_DELETE_ARTIST_RENAME, {"job_id": _positive_id(job_id)})
+        return
+    connection.execute(_UPSERT_ARTIST_RENAME, {
+        "job_id": _positive_id(job_id), "album_id": int(rename["confirmed_by_album_id"]),
+        "local_name": _bounded_text(rename["local_name"], 512, required=True),
+        "credit_name": _bounded_text(rename["credit_name"], 512, required=True),
+        "artist_mbid": str(rename["artist_mbid"]), "matcher_version": RELEASE_MATCHER_VERSION,
+        "observed_at": observed})
+
 
 # Albums of the job's library decided to one box set on their own disc numbers (matcher 12): two or more
 # holding disjoint discs are its parts, each marked with the box position of its first local disc (0442);

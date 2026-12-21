@@ -159,3 +159,36 @@ def test_one_song_is_its_singles_album_version_where_album_song_and_release_shar
 def test_a_boxset_part_is_a_stored_diagnostic():
     from music_app.services.musicbrainz_release_identity import DIAGNOSTICS
     assert "boxset_part_of_local_albums" in DIAGNOSTICS, "stored with its decision, not dropped"
+
+
+class _ArtistSearch:
+    def __init__(self, names):
+        self.names, self.calls = names, []
+
+    def call(self, method, *args, **_kwargs):
+        self.calls.append((method, args))
+        return {"classification": "complete", "candidates": [{"canonical_name": name} for name in self.names]}
+
+
+def test_an_album_confirming_the_artist_by_its_initials_renames_the_local_artist_unless_that_name_is_an_artist():
+    from music_app.services.musicbrainz_release_identity import artist_rename
+    credit = [{"name": "Orin Barrow Kale", "artist_mbid": "00000000-0000-4000-8000-0000000000e1",
+               "artist_name": "Orin Barrow Kale", "join_phrase": ""}]
+    results = [{"local_album_id": 7, "state": "release", "release_mbid": "rel"},
+               {"local_album_id": 8, "state": "unresolved", "release_mbid": None}]
+    releases = {"rel": {"id": "rel", "artist_credit": credit}}
+    assert artist_rename("OBK", results, releases, _ArtistSearch(["Orin Barrow Kale"])) == {
+        "local_name": "OBK", "credit_name": "Orin Barrow Kale",
+        "artist_mbid": "00000000-0000-4000-8000-0000000000e1", "confirmed_by_album_id": 7}
+    # MusicBrainz has an artist named exactly as the local one: no rename.
+    assert artist_rename("OBK", results, releases, _ArtistSearch(["OBK"])) is None
+    assert artist_rename("OBK/OBK", results, releases, _ArtistSearch(["OBK"])) is None
+
+    class _Spent:
+        def call(self, *_args, **_kwargs):
+            return None
+    assert artist_rename("OBK", results, releases, _Spent()) is False
+    # A credit the local name already is, or no decided album, renames nothing and asks nothing.
+    quiet = _ArtistSearch([])
+    assert artist_rename("Orin Barrow Kale", results, releases, quiet) is None
+    assert artist_rename("OBK", results[1:], releases, quiet) is None and quiet.calls == []

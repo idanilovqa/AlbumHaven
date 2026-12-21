@@ -14,6 +14,7 @@ from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noq
 
 SONGS = (("Morning Bell", 205), ("Harbor Lights", 310), ("Paper Moon", 265), ("Long Road", 240),
          ("Quiet Field", 198), ("Last Train", 333))
+ALPHA_SONGS = (("Red Sky", 201), ("Blue Sea", 212), ("Green Hill", 223), ("Gold Sun", 234))
 
 
 def _album(fixture, folder, album, *, artist="Main Artist", year=1995, songs=SONGS, numbers=None, root=0):
@@ -106,9 +107,9 @@ def test_live_a_folder_of_loose_copies_of_three_albums_is_a_container(watcher_re
     wholes = [*_album(fixture, "Alpha", "Alpha Songs", artist="Alpha Band", songs=SONGS[:2]),
               *_album(fixture, "Beta", "Beta Songs", artist="Beta Band", songs=SONGS[2:4]),
               *_album(fixture, "Gamma", "Gamma Songs", artist="Gamma Band", songs=SONGS[4:])]
-    loose = [*_album(fixture, "Mixed", "Alpha Extras", artist="Alpha Band", songs=SONGS[:1]),
-             *_album(fixture, "Mixed", "Beta Extras", artist="Beta Band", songs=SONGS[2:3], numbers=[1]),
-             *_album(fixture, "Mixed", "Gamma Extras", artist="Gamma Band", songs=SONGS[4:5], numbers=[1])]
+    loose = [*_album(fixture, "Mixed", "Alpha Extras", artist="Alpha Band", songs=SONGS[:2]),
+             *_album(fixture, "Mixed", "Beta Extras", artist="Beta Band", songs=SONGS[2:4]),
+             *_album(fixture, "Mixed", "Gamma Extras", artist="Gamma Band", songs=SONGS[4:])]
     unique = [entry for n in range(3)
               for entry in _album(fixture, "Collection", f"Song {n}", artist=f"Act {n}", songs=((f"Only Here {n}", 200),))]
     pair = [*_album(fixture, "Pair", "Pair One", artist="Pair Band", songs=SONGS[:1]),
@@ -118,30 +119,33 @@ def test_live_a_folder_of_loose_copies_of_three_albums_is_a_container(watcher_re
     _albums, folders = _refresh(fixture)
 
     assert folders["mixed"]["is_copy_container"] is True
-    assert (folders["mixed"]["file_count"], folders["mixed"]["album_count"], folders["mixed"]["copy_file_count"]) == (3, 3, 3)
+    assert (folders["mixed"]["file_count"], folders["mixed"]["album_count"], folders["mixed"]["copy_file_count"]) == (6, 3, 6)
     assert folders["collection"]["is_copy_container"] is False
     assert folders["pair"]["is_copy_container"] is False
 
 
-def _suites_case(fixture, *, alone=False, second_source=False):
+def _suites_case(fixture, *, alone=False, second_source=False, one_file=False):
     wholes = [*_album(fixture, "Treasures", "Treasures Collection", artist="Score Writer", year=2007,
                       songs=SONGS[:4]),
-              *_album(fixture, "Alpha", "Alpha Songs", artist="Alpha Band", songs=SONGS[4:])]
+              *_album(fixture, "Alpha", "Alpha Songs", artist="Alpha Band", songs=ALPHA_SONGS)]
     if second_source:
         wholes += _album(fixture, "Box", "Box Set", artist="Score Writer", year=2007, songs=SONGS[:3])
     folder = "Suites" if alone else "Mixed"
-    copy = _album(fixture, folder, "Suites Only", artist="Score Writer", year=2007, songs=SONGS[1:2], numbers=[2])
+    songs = SONGS[1:2] if one_file else SONGS[1:3]
+    copy = _album(fixture, folder, "Suites Only", artist="Score Writer", year=2007, songs=songs,
+                  numbers=range(2, 2 + len(songs)))
     neighbours = [] if alone else [
-        *_album(fixture, "Mixed", "Alpha Extras", artist="Alpha Band", songs=SONGS[4:5], numbers=[1]),
-        *_album(fixture, "Mixed", "Alpha Bits", artist="Alpha Band", songs=SONGS[5:6], numbers=[2]),
+        *_album(fixture, "Mixed", "Alpha Extras", artist="Alpha Band", songs=ALPHA_SONGS[:2]),
+        *_album(fixture, "Mixed", "Alpha Bits", artist="Alpha Band", songs=ALPHA_SONGS[2:], numbers=[3, 4]),
     ]
     fixture.seed(*wholes, *copy, *neighbours)
 
 
-@pytest.mark.parametrize("case, linked", [("container", True), ("alone", False), ("two_sources", False)])
+@pytest.mark.parametrize("case, linked",
+                         [("container", True), ("alone", False), ("two_sources", False), ("one_file", True)])
 def test_live_a_differently_titled_copy_links_only_inside_a_container(watcher_repair_inventory, case, linked):
     fixture = watcher_repair_inventory
-    _suites_case(fixture, alone=case == "alone", second_source=case == "two_sources")
+    _suites_case(fixture, alone=case == "alone", second_source=case == "two_sources", one_file=case == "one_file")
 
     albums, folders = _refresh(fixture)
 
@@ -150,6 +154,108 @@ def test_live_a_differently_titled_copy_links_only_inside_a_container(watcher_re
     expected = albums["Treasures Collection"]["id"] if linked else None
     assert albums["Suites Only"]["copy_of"] == expected
     assert albums["Suites Only"]["stray_of"] is None
+
+
+LOOSE_TRACK = "Single track in a folder of unrelated tracks"
+
+
+@pytest.mark.parametrize("case, linked", [("labelled", True), ("unlabelled", False), ("other_artist", False)])
+def test_live_a_loose_single_track_beside_unrelated_files_links_to_its_album(watcher_repair_inventory, case, linked):
+    """A folder of unrelated tracks is no container; a lone copy the scan labels a loose track still links to its
+    album of the same artist, holding its song at its place."""
+    fixture = watcher_repair_inventory
+    artist = "Other Writer" if case == "other_artist" else "Score Writer"
+    unrelated = [entry for n in range(3)
+                 for entry in _album(fixture, "Soundtracks", f"Score {n}", artist=f"Composer {n}",
+                                     songs=((f"Theme {n}", 180 + n),))]
+    fixture.seed(*_album(fixture, "Treasures", "Treasures Collection", artist="Score Writer", year=2007,
+                         songs=SONGS[:4]),
+                 *_album(fixture, "Soundtracks", "Suites Only", artist=artist, year=2007, songs=SONGS[1:2],
+                         numbers=[2]),
+                 *unrelated)
+    if case != "unlabelled":
+        assert _label_loose(fixture, r"Soundtracks[\\/]02-") == 1
+
+    albums, folders = _refresh(fixture)
+
+    assert folders["soundtracks"]["is_copy_container"] is False
+    assert albums["Suites Only"]["copy_of"] == (albums["Treasures Collection"]["id"] if linked else None)
+    assert albums["Suites Only"]["stray_of"] is None
+
+
+def _label_loose(fixture, path_pattern):
+    """Labels as loose tracks the live files whose path, after a separator, matches ``path_pattern``."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        labelled = connection.execute(
+            r"""update library.local_track_files
+               set metadata = metadata || jsonb_build_object('scan_cache',
+                 coalesce(metadata -> 'scan_cache', '{}'::jsonb) || jsonb_build_object('file_entry',
+                   coalesce(metadata #> '{scan_cache,file_entry}', '{}'::jsonb)
+                   || jsonb_build_object('local_album_membership_problem', %s::text)))
+               where private_path ~ %s""", (LOOSE_TRACK, r"[\\/]" + path_pattern)).rowcount
+        connection.commit()
+    return labelled
+
+
+def test_live_the_album_a_loose_copy_copies_marks_that_song_in_album_details(watcher_repair_inventory):
+    """A song copied, under another title, into a folder of loose copies: its album marks that song in Album
+    Details, through the copy link, whatever label the copy's file carries."""
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    fixture = watcher_repair_inventory
+    second = (("Blue Window", 222), ("Red Roof", 248), ("Grey Stair", 201))
+    third = (("Green Door", 187), ("White Gate", 276), ("Black Fence", 233))
+    copies = [*_album(fixture, "Mixed", "Suites Only", songs=SONGS[1:2], numbers=[2]),
+              *_album(fixture, "Mixed", "Other Thing", songs=second[:1], numbers=[1]),
+              *_album(fixture, "Mixed", "Third Thing", songs=third[2:], numbers=[3])]
+    fixture.seed(*_album(fixture, "Treasures", "Treasures Collection"),
+                 *_album(fixture, "Second", "Second Album", songs=second),
+                 *_album(fixture, "Third", "Third Album", songs=third), *copies)
+    assert _label_loose(fixture, r"Mixed[\\/]") == 3
+    albums, folders = _refresh(fixture)
+    assert folders["mixed"]["is_copy_container"] is True
+    assert albums["Suites Only"]["copy_of"] == albums["Treasures Collection"]["id"]
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        owner_key = connection.execute(
+            "select album_key from library.local_albums where title = 'Treasures Collection'").fetchone()["album_key"]
+
+    detail = PostgresLibraryBrowseRepository(fixture.config).build_album_detail_payload(owner_key)
+
+    marked = {track["title"]: track for track in detail["tracks"] if track.get("is_problematic")}
+    assert set(marked) == {"Harbor Lights"}
+    assert marked["Harbor Lights"]["problem_track_path"] == copies[0]["path"]
+    assert "Duplicate track outside album folder" in marked["Harbor Lights"]["problem_reasons"]
+    assert detail["has_duplicate_files"] is True
+    assert len(detail["tracks"]) == len(SONGS)
+
+
+def test_live_an_album_held_twice_at_one_path_under_two_roots_is_a_duplicate(watcher_repair_inventory):
+    """The same folder, at the same path, under two library roots: one album whose every song is held twice. Both
+    copies are its duplicate sources, a song titled "?" included."""
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    fixture = watcher_repair_inventory
+    def copy(root):
+        tracks = _album(fixture, "Garden Artist/2005 - Garden", "Garden", artist="Garden Artist", year=2005,
+                        songs=(("Lantern Path", 230), ("Spiral Flame", 456)), root=root)
+        untitled = fixture.entry("Garden Artist/2005 - Garden/03 - .flac", root=root, album="Garden", artist="Garden Artist")
+        untitled.update(album_artist="Garden Artist", title="?", track_number=3, duration_seconds=281, year=2005)
+        # Tagged without a disc number, as such copies usually are.
+        return [{**track, "disc_number": None} for track in (*tracks, untitled)]
+
+    fixture.seed(*copy(0), *copy(1))
+    repository = PostgresLibraryBrowseRepository(fixture.config)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        keys = [row["album_key"] for row in connection.execute(
+            "select album_key from library.local_albums where title = 'Garden'")]
+    assert len(keys) == 1
+
+    detail = repository.build_album_detail_payload(keys[0])
+    assert detail["has_duplicate_files"] is True
+    assert sorted(source["track_count"] for source in detail["duplicate_sources"]) == [3, 3]
+    problem = repository.build_problematic_file_detail_payload(keys[0])
+    assert "Duplicate files" in problem["problem_reasons"]
+    assert len(problem["duplicate_sources"]) == 2
 
 
 def test_live_a_container_whose_sources_leave_stops_being_one_and_drops_its_links(watcher_repair_inventory):
@@ -166,7 +272,7 @@ def test_live_a_container_whose_sources_leave_stops_being_one_and_drops_its_link
                                         coalesce(metadata -> 'scan_cache', '{}'::jsonb) || '{"stale": true}')
                where private_path ~ '[\\/](Treasures|Alpha)[\\/]'""").rowcount
         connection.commit()
-    assert left == 6
+    assert left == 8
     albums, folders = _refresh(fixture)
 
     assert folders["mixed"]["is_copy_container"] is False
@@ -224,3 +330,30 @@ def test_live_a_song_held_by_many_albums_relinks_them_in_work_linear_in_its_hold
     assert work_320 <= 150 * 320, f"The copy-link step did {work_320:.0f} rows of work for 320 holders."
     assert work_320 <= 8 * 1.25 * work_40, (
         f"The copy-link work grew from {work_40:.0f} to {work_320:.0f} rows for 8 times the holders.")
+
+
+def test_live_songs_every_album_holds_relink_in_work_linear_in_the_albums(watcher_repair_inventory):
+    """The same songs on every album, as a generated library has them (each "Track 1" at the same place and
+    length): half the albums hold 3 of them, half 4, each album under its own title and artist, so none is a copy
+    of another. Relinking all of them pairs a copy only with an album it could be a copy of (the same title, or
+    the same artist for a copy in a container of copies), so the work grows with the albums, never with the
+    3-track albums times the 4-track ones; a whole-library pass over such a library otherwise spilled to disk.
+
+    The guarded property is linear growth: 8 times the albums costs at most 8 times the work (with a 25 %
+    margin)."""
+    fixture = watcher_repair_inventory
+
+    def albums(count):
+        return [entry for index in range(count) for entry in _album(
+            fixture, f"Generated {index:03}", f"Generated Album {index:03}", artist=f"Generated Artist {index:03}",
+            songs=SONGS[:3 + index % 2])]
+
+    fixture.seed(*albums(40))
+    albums_40, work_40 = _relink_work(fixture)
+    fixture.seed(*albums(320))  # A seed is the whole library's snapshot.
+    albums_320, work_320 = _relink_work(fixture)
+    print(f"40 albums: {work_40:.0f} plan rows; 320 albums: {work_320:.0f} plan rows")
+
+    assert (albums_40, albums_320) == (40, 320)
+    assert work_320 <= 8 * 1.25 * work_40, (
+        f"The copy-link work grew from {work_40:.0f} to {work_320:.0f} rows for 8 times the albums.")

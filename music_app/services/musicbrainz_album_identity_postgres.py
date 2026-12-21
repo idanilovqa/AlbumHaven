@@ -97,6 +97,22 @@ _ALBUM_ARTIST_SQL = _active_library_cte() + """
       on albums.library_id = active_library.library_id and albums.album_key = %(album_key)s;
 """
 
+# The actor may review this album's library's metadata matches (``albums`` is the album row).
+ALBUM_REVIEWER_SQL = """
+    join app.accounts actor
+      on actor.id = %(actor_account_id)s and actor.is_active is true and actor.disabled_at is null
+    where (
+      exists (
+        select 1 from app.bootstrap_owners bootstrap
+        where bootstrap.account_id = actor.id and bootstrap.owner_key = 'local-bootstrap-owner')
+      or exists (
+        select 1 from app.capabilities capability
+        where capability.account_id = actor.id
+          and capability.capability_key = 'library.metadata_matches.review'
+          and capability.scope_kind = 'library' and capability.scope_id = albums.library_id)
+    )
+"""
+
 _TARGET_SQL = _active_library_cte() + """
     select albums.library_id, albums.album_key, albums.artist_id as local_artist_id,
            artists.name as local_artist_name, matches.state as match_state,
@@ -117,18 +133,7 @@ _TARGET_SQL = _active_library_cte() + """
       on artists.library_id = albums.library_id and artists.id = albums.artist_id
     left join library.local_artist_musicbrainz_matches matches
       on matches.library_id = albums.library_id and matches.local_artist_id = albums.artist_id
-    join app.accounts actor
-      on actor.id = %(actor_account_id)s and actor.is_active is true and actor.disabled_at is null
-    where (
-      exists (
-        select 1 from app.bootstrap_owners bootstrap
-        where bootstrap.account_id = actor.id and bootstrap.owner_key = 'local-bootstrap-owner')
-      or exists (
-        select 1 from app.capabilities capability
-        where capability.account_id = actor.id
-          and capability.capability_key = 'library.metadata_matches.review'
-          and capability.scope_kind = 'library' and capability.scope_id = albums.library_id)
-    )
+""" + ALBUM_REVIEWER_SQL + """
     for update of albums;
 """
 

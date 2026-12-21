@@ -17,6 +17,8 @@ from tests.py.test_musicbrainz_problem_lifecycle_postgres import GERMAN, NOW, TR
 pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
 
 ARTISTS = [{"mbid": GERMAN, "canonical_name": "Axxis"}, {"mbid": TRANCE, "canonical_name": "Axxis"}]
+# A third band of the name that no local album has (owner, third band: "Yes, suggest it").
+THIRD = "00000000-0000-4000-8000-0000000003b1"
 
 
 def _suggestion(album_id, *, favoured=GERMAN, found=(1, 0)):
@@ -47,10 +49,11 @@ def split(monkeypatch):
     matcher = MusicBrainzEnrichmentPostgresRepository(config, connect=connect)
     identities = MusicBrainzAlbumIdentityPostgresRepository(config, connect=connect)
 
-    def recheck(suggestions=(), *, decided=(), unchecked=(), at=NOW):
+    def recheck(suggestions=(), *, decided=(), unchecked=(), at=NOW, suggested_artists=()):
         matcher.record_automatic_outcome(
             local_artist_id=artist_id, state="per_album", artist=None, confidence=1, observed_at=at,
-            evidence_summary="Your albums belong to 2 MusicBrainz artists.", identity_artists=ARTISTS,
+            evidence_summary="Your albums belong to 2 MusicBrainz artists.",
+            identity_artists=[*ARTISTS, *suggested_artists],
             album_identities=list(decided), album_suggestions=list(suggestions),
             album_suggestions_unchecked=list(unchecked))
 
@@ -127,6 +130,26 @@ def test_an_unknown_actor_and_an_unproposed_artist_write_nothing(split):
     assert split["assign"](actor=987654) == "not_found"
     assert split["assign"]("00000000-0000-4000-8000-000000000099") == "changed"
     assert split["rows"]("select 1 from library.local_album_artist_identities") == []
+
+
+def test_a_third_same_named_band_no_local_album_has_is_suggested_and_can_be_assigned(split):
+    """U8: the matcher may favour a third band of the name; the entry lists it under its own name,
+    favoured and pre-selected, decides nothing, and Assign files the album to it."""
+    split["recheck"]([{"local_album_id": split["album"], "favoured_mbid": THIRD, "artists": [
+        {"artist_mbid": THIRD, "found": 2, "sampled": 3, "folder_album": None}]}],
+        suggested_artists=[{"mbid": THIRD, "canonical_name": "Axxis", "disambiguation": "third band",
+                            "country_code": "SE"}])
+
+    (listed,) = split["listed"]()
+    assert [(item["artist_mbid"], item["canonical_name"], item["disambiguation"], item["favoured"])
+            for item in listed["artist_undecided"]["candidates"]] == [(THIRD, "Axxis", "third band", True)]
+    assert split["rows"]("select 1 from library.local_album_artist_identities") == []
+    assert split["rows"]("select state from library.local_artist_musicbrainz_matches")[0]["state"] == "per_album"
+
+    assert split["assign"](THIRD) == "assigned"
+    stored = split["rows"]("select artist_mbid::text, decision_source from library.local_album_artist_identities")
+    assert [(row["artist_mbid"], row["decision_source"]) for row in stored] == [(THIRD, "manual")]
+    assert split["listed"]() == []
 
 
 def test_assign_refreshes_that_album_only_never_the_whole_gallery(split):

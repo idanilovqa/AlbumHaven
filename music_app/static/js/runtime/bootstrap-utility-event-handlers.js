@@ -639,6 +639,15 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  // Another local album named by key (a bonus disc's main album): its Album Details above Problematic Files.
+  const albumLink = event.target.closest('[data-open-album-key]');
+  if (albumLink) {
+    event.preventDefault();
+    const key = albumLink.dataset.openAlbumKey;
+    openTrackModal({ album_key: key, key, title: albumLink.dataset.openAlbumTitle || '', preview_only: true, tracks: [] }, { foreground: true });
+    return;
+  }
+
   if (event.target.closest('[data-open-problematic-album-details="1"]')) {
     event.preventDefault();
     openTrackModal(getSelectedProblematicAlbum(), { foreground: true });

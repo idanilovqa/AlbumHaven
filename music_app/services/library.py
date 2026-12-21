@@ -1863,9 +1863,12 @@ def _link_duplicate_album_sources(
     defer_source_payloads: bool = False,
     cooperative: bool = False,
     related_artists: Collection[frozenset[str]] = frozenset(),
+    separate_copy_keys: Collection[str] = frozenset(),
 ) -> list[dict[str, object]]:
     """Link physical copies across edition records without changing their queues. ``related_artists``:
-    the pairs of folded album artists the stored Artist Family links (``_cross_artist_copies``)."""
+    the pairs of folded album artists the stored Artist Family links (``_cross_artist_copies``).
+    ``separate_copy_keys``: albums linked as incomplete copies of another album (copy_folder_links); each one's
+    files are a container of their own within their folder, so the unrelated files beside them never hide it."""
     containers: dict[str, dict[str, Track]] = {}
     folder_paths: dict[str, str] = {}
     album_folder_keys: list[list[str]] = []
@@ -1876,8 +1879,9 @@ def _link_duplicate_album_sources(
             (track.path, track.disc_number, track.album, track.edition)
             for track in album.tracks
         ])
+        separate = album.key in separate_copy_keys
         for track, folder in zip(album.tracks, album_containers):
-            key = os.path.normcase(folder)
+            key = os.path.normcase(folder) + (f"\0{album.key}" if separate else "")
             folder_keys.append(key)
             folder_paths.setdefault(key, folder)
             containers.setdefault(key, {})[os.path.normcase(str(track.path))] = track

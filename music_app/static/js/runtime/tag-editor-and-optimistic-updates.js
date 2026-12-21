@@ -198,6 +198,7 @@ function applyCueSheetEditsToGallery(tagEditor, updates) {
   updateOpenTrackModalAfterTagEdit(source, reconciled, { tagEditMutationClaim });
   renderView({ preserveScroll: true, preserveAbsoluteScroll: true, preserveMountedGalleryChildren: true });
   tagEditor.album = optimistic[0];
+  delete tagEditor.musicbrainzRelease; // Read again from the saved album.
   return true;
 }
 
@@ -2682,6 +2683,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     artist: albumDisplayArtist(album),
     artistCredit: albumDetailsArtistCredit(album),
     artistRomanized: albumDetailsRomanizedArtist(album),
+    artistAlternatives: album.musicbrainz_release?.artist_alternative_names,
     album: album.display_title || album.display_name || album.name || 'Album',
     alternativeTitles: album.musicbrainz_release?.alternative_titles,
     year: albumShownYear(album),
@@ -3308,8 +3310,8 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
     if (!answered || list.albumTrackSearchHighlightRender !== render || activeSearchHighlightQuery() !== query) return;
     list.querySelectorAll('.album-track-table__row').forEach((row) => {
       const title = row.querySelector('.album-track-table__title');
-      const titleText = title?.firstChild;
-      if (!titleText || titleText.nodeType !== Node.TEXT_NODE) return;
+      const titleText = albumTrackTitleText(title);
+      if (!titleText) return;
       // Album Details marks the matching track, not the letters in its title (owner 2026-11-21).
       const shownArtist = title.querySelector('.album-track-table__secondary')?.textContent;
       if (!searchMatchesTrackRow(titleText.textContent, shownArtist)) return;
@@ -3322,10 +3324,11 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
 // Song sets the album's matched release lacks, as the server marks their rows: a set on another edition
 // (edition_disc) is that edition's disc, placed in disc order and never naming the edition; a set that is another
 // release (release_set) follows the album's songs under that release's heading, one heading per release; a set
-// found nowhere (local_extra) closes the last disc under "LOCAL EXTRAS". All leave the disc their tags name.
-function placeLeftoverSets(groups, trackRowByPath) {
+// found nowhere (local_extra) closes the last disc under "LOCAL EXTRAS". All leave the disc their tags name, except
+// a song found nowhere that sits before its disc's last song of the release: it keeps its place (inOrderLocalOnly).
+function placeLeftoverSets(groups, trackRowByPath, inOrder) {
   const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
-  const isLocalExtra = (track) => Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set);
+  const isLocalExtra = (track) => !inOrder.has(track) && Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set);
   const editionDisc = (track) => Number(rowOf(track)?.edition_disc?.number) || 0;
   const moved = (track) => isLocalExtra(track) || editionDisc(track) > 0;
   const tracks = groups.flatMap((group) => group.tracks);
@@ -3359,6 +3362,35 @@ function placeLeftoverSets(groups, trackRowByPath) {
   return [...placed.slice(0, -1), { ...last, tracks: [...last.tracks, ...extras] }];
 }
 
+// The tracks found nowhere (local_extra) that come before their disc's last song of the matched release, at a track
+// number no other file of the disc has (a place of the album's own numbering, not another folder's songs beside it):
+// shown in their place, labelled "Local only", not under LOCAL EXTRAS.
+function inOrderLocalOnly(groups, trackRowByPath) {
+  const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
+  const apart = (track) => Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set || rowOf(track)?.edition_disc);
+  return new Set(groups.flatMap((group) => {
+    const last = group.tracks.findLastIndex((track) => !apart(track));
+    const number = (track) => Number(track.track_number) || 0;
+    const files = new Map();
+    group.tracks.forEach((track) => files.set(number(track), (files.get(number(track)) || 0) + 1));
+    return group.tracks.filter((track, index) => index < last && rowOf(track)?.local_extra && number(track) > 0
+      && files.get(number(track)) === 1);
+  }));
+}
+
+// A broken file proposed for deletion (display_local_only, from the Edits Queue's waiting row) closes the album under
+// "LOCAL ONLY" until it is removed; the album's other songs are headed with its name, unless they have a heading.
+const LOCAL_ONLY_SECTION = 'LOCAL ONLY';
+function placeLocalOnly(groups) {
+  const localOnly = groups.flatMap((group) => group.tracks.filter((track) => track.display_local_only));
+  if (!localOnly.length) return groups;
+  const placed = groups.map((group) => ({ ...group, tracks: group.tracks.filter((track) => !track.display_local_only) }))
+    .filter((group) => group.tracks.length);
+  if (!placed.length) return [{ ...groups[0], tracks: localOnly }];
+  const last = placed[placed.length - 1];
+  return [...placed.slice(0, -1), { ...last, tracks: [...last.tracks, ...localOnly] }];
+}
+
 // The matched release's CD names, as the server marks each row (release_disc, disc_name): a CD's
 // name, never a sub-section. A disc whose songs sit on one release CD takes that CD's name
 // (a tag's own disc subtitle wins); one folder holding several release CDs is shown as those CDs.
@@ -3382,8 +3414,17 @@ function nameReleaseDiscs(groups, trackRowByPath) {
   });
 }
 
+// A track at the place a MusicBrainz correction shows it (the matched edition's order, a renumbered extra), as
+// the server sends it beside the unchanged tags; the tags change when the Edits Queue writes them.
+function shownAlbumTrackPlace(track) {
+  const number = getPositiveAlbumTrackSortNumber(track?.display_track_number);
+  const disc = getPositiveAlbumTrackSortNumber(track?.display_disc_number);
+  if (number === null && disc === null) return track;
+  return { ...track, ...(number === null ? {} : { track_number: number }), ...(disc === null ? {} : { disc_number: disc }) };
+}
+
 function buildTrackListHtml(tracks, album = null, totalLength = null) {
-  const grouped = groupAlbumTracks(tracks, album);
+  const grouped = groupAlbumTracks((Array.isArray(tracks) ? tracks : []).map(shownAlbumTrackPlace), album);
   const playback = getPlayerPlaybackSnapshot();
   const currentTrackPath = String(state.player.current?.path || '');
   const trackRows = Array.isArray(album?.track_rows) ? album.track_rows : [];
@@ -3406,7 +3447,11 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     (Array.isArray(albumPreference.disc_ratings) ? albumPreference.disc_ratings : [])
       .map((discRating) => [discRating?.disc_key, discRating?.rating])
   );
-  const discGroups = placeLeftoverSets(nameReleaseDiscs(grouped.groups, trackRowByPath), trackRowByPath);
+  const localOnly = inOrderLocalOnly(grouped.groups, trackRowByPath);
+  const discGroups = placeLocalOnly(
+    placeLeftoverSets(nameReleaseDiscs(grouped.groups, trackRowByPath), trackRowByPath, localOnly));
+  const albumSection = discGroups.some((group) => group.tracks.some((track) => track.display_local_only))
+    ? String(album?.display_title || album?.name || '').trim() : '';
   const componentGroups = discGroups.map((group) => {
     let discLabel = String(group.discLabel || '').trim();
     if (!discLabel && Number.isInteger(group.discNumber) && group.discNumber > 0) {
@@ -3466,8 +3511,15 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
           && (typeof latinFormShown !== 'function' || latinFormShown(trackRow?.title_transliteration_language))
           ? String(trackRow?.title_transliteration || '').trim() : '',
         titleTransliterationLanguage: String(trackRow?.title_transliteration_language || ''),
+        // Its translation, from a Latin-titled edition of the same recordings; none beside a corrected title.
+        titleTranslation: displayTitle === String(trackRow?.title || '').trim()
+          ? String(trackRow?.title_translation || '').trim() : '',
         // The matched release's sub-section heading (S8); never a tag.
-        section: String(trackRow?.section || '').trim(),
+        section: track.display_local_only ? LOCAL_ONLY_SECTION
+          : localOnly.has(track) ? '' : String(trackRow?.section || '').trim() || albumSection,
+        localOnly: localOnly.has(track),
+        // A bonus track from another edition of the album (BONUS FROM ANOTHER EDITION): that edition's MBID.
+        editionReleaseMbid: String(trackRow?.edition_release_mbid || ''),
         isCurrent: Boolean(isCurrentTrack),
         isPlaying: Boolean(isActivelyPlaying),
         isProblematic: Boolean(track.is_problematic),
@@ -3562,17 +3614,23 @@ function getAlbumPlaybackContext(album) {
 }
 
 function buildQueueTracksForAlbum(album, startingTrackPath = '') {
-  const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
-  const grouped = groupAlbumTracks(tracks);
+  // Played in the order Album Details shows (shownAlbumTrackPlace).
+  const tracks = (Array.isArray(album?.tracks) ? album.tracks : []).map(shownAlbumTrackPlace);
+  const grouped = groupAlbumTracks(tracks, album);
   const matchingGroup = grouped.groups.find((group) => (
     Array.isArray(group.tracks) && group.tracks.some((track) => String(
       track.path || track.cue_segment_ref || track.cueSegmentRef || '',
     ) === String(startingTrackPath || ''))
   ));
-  const fallbackGroup = grouped.groups.find((group) => Array.isArray(group.tracks) && group.tracks.length);
-  const queueTracks = Array.isArray((matchingGroup || fallbackGroup)?.tracks)
-    ? (matchingGroup || fallbackGroup).tracks.map((track) => buildPlayerTrackPayload(track, album)).filter(Boolean)
-    : [];
+  const startingGroup = matchingGroup || grouped.groups.find((group) => Array.isArray(group.tracks) && group.tracks.length);
+  // A main CD plays on through the album's other main CDs in disc order; a bonus disc plays alone.
+  const queueGroups = startingGroup && !startingGroup.isBonus
+    ? grouped.groups.filter((group) => !group.isBonus)
+    : [startingGroup].filter(Boolean);
+  const queueTracks = queueGroups
+    .flatMap((group) => (Array.isArray(group.tracks) ? group.tracks : []))
+    .map((track) => buildPlayerTrackPayload(track, album))
+    .filter(Boolean);
   const currentIndex = queueTracks.findIndex((track) => String(track.path || '') === String(startingTrackPath || ''));
   return {
     tracks: queueTracks,

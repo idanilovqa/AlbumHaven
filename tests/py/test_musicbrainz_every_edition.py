@@ -166,7 +166,8 @@ def test_wider_title_forms_count_only_where_every_position_fits_within_3_seconds
     local = _local(["Project Blue: a. Vela Morning", "The Harbour Lights", "Cedar Hall (feat. Amberline)",
                     "Lantern Fields", "Elements I - Quiet Water", "Amber Road"])
     assert "track_list" in _signals(local, TITLES)
-    longer = _local(local["tracks"] and [track["title"] for track in local["tracks"]], [*SECONDS[:5], SECONDS[5] + 9])
+    # A title inside the other with its own length counts on its own (matcher 12), so every length is off here.
+    longer = _local([track["title"] for track in local["tracks"]], [length + 9 for length in SECONDS])
     assert "track_list" not in _signals(longer, TITLES)
 
 
@@ -258,3 +259,56 @@ def test_one_folder_numbered_across_two_discs_is_in_place_on_the_two_disc_editio
                            {"position": 2, "tracks": _tracks(TITLES[3:], SECONDS[3:])}]}
     album = {**_local(), "tracks": [{**track, "disc_number": None} for track in _local()["tracks"]]}
     assert preferred_release(album, digital, [digital, two_discs], ("", ""), original_year=1972) == two_discs
+
+
+def test_the_albums_own_group_keeps_its_every_edition_search_after_a_joined_group_ranks_higher():
+    """The album's own group's closest release titles its songs in another script; a joined group
+    ("Night Lights / Vela", two albums in one) holds them all in order among its other songs and ranks
+    higher. Every edition of the album's own group is still compared, and its edition with these
+    titles decides."""
+    translated = [f"Песня номер {index} = Distant Song {index}" for index in range(1, 7)]
+    joined = "6b0e2f4c-1d3a-4c5e-8f70-000000000002"
+    joined_release = "6b0e2f4c-1d3a-4c5e-8f70-0000000000c1"
+    groups = {
+        # A vinyl pressing a few seconds off on every side.
+        GROUP: [{"id": CLOSEST, "media": [{"position": 1, "tracks": _tracks(
+            translated, [seconds + (4 if index % 2 else -5) for index, seconds in enumerate(SECONDS)])}]},
+                {"id": FITTING, "media": [{"position": 1, "tracks": _tracks(TITLES)}]}],
+        joined: [{"id": joined_release, "media": [{"position": 1, "tracks": _tracks(
+            ["Night One", "Night Two", *TITLES], [200, 210, *SECONDS])}]}],
+    }
+
+    class GroupsMirror:
+        remaining = 100
+
+        def call(self, method, group_id, **kwargs):
+            editions = groups[group_id]
+            if method == "release_group_editions":
+                return {"classification": "complete", "releases": editions}
+            assert method == "release_group_tracks", method
+            first = editions[0]
+            if kwargs.get("exclude"):
+                return {"classification": "not_found", "tracks": []}
+            return {"classification": "complete", "release_id": first["id"], "other_releases": False,
+                    "tracks": [{"title": track["title"], "length": track["length"]}
+                               for track in first["media"][0]["tracks"]]}
+
+    evidence = {**_evidence(), "alternatives": [({"id": joined, "title": "Night Lights / Vela",
+                                                  "first_release_date": "1995"}, "partial")]}
+    assert _fetch_tracks(evidence, {**_local(), "year": 1972}, GroupsMirror()) is True
+    assert (evidence["group"]["id"], evidence["release_id"]) == (GROUP, FITTING)
+    assert {"track_list", "track_count"} <= evidence["signals"]
+
+
+def test_lengths_that_agree_only_at_another_speed_never_outrank_the_dated_edition():
+    # Two editions with the album's titles and count: an undated one whose lengths all fit at one other speed,
+    # and a dated one whose lengths fit at no single speed. Neither lists the files' lengths, so they fit
+    # equally and the dated (earliest) edition wins.
+    from music_app.services.musicbrainz_release_identity import preferred_release
+
+    album = _local(seconds=[round(length * 1.02, 1) for length in SECONDS])
+    undated = {"id": CLOSEST, "date": "", "title": "Vela", "media": [{"position": 1, "tracks": _tracks(TITLES)}]}
+    dated = {"id": FITTING, "date": "2003-07-01", "title": "Vela",
+             "media": [{"position": 1, "tracks": _tracks(TITLES, [241, 202, 305, 226, 267, 189])}]}
+    assert preferred_release(album, undated, [undated, dated], ("", "")) == dated
+    assert preferred_release(album, dated, [undated, dated], ("", "")) is None

@@ -86,7 +86,7 @@ def plan_combine(folder_sources: list[Mapping[str, object]], keep_index: int) ->
     return plan
 
 
-def _remove_if_empty(folder: Path, stop: Path) -> bool:
+def remove_if_empty(folder: Path, stop: Path) -> bool:
     """Removes the folder and its empty subfolders when no file is left in them; True when it is gone."""
     for directory, _subfolders, files in os.walk(folder, topdown=False):
         if files:
@@ -152,7 +152,7 @@ class AlbumFolderCombineService:
                              "source_root_id": self._root_for_path(source), "destination_root_id": kept_root,
                              "is_directory": False} for source, destination in plan),
             )
-            kept_folders = [str(folder) for folder in others if not _remove_if_empty(folder, folder.parent)]
+            kept_folders = [str(folder) for folder in others if not remove_if_empty(folder, folder.parent)]
             return {"moved": len(plan), "kept_folders": kept_folders, "publication": dict(result or {})}
         finally:
             reservation.release()

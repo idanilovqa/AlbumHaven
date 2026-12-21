@@ -393,10 +393,12 @@ def test_foreground_edit_refuses_an_unpublished_library_level_journal_row():
                 return Cursor([{'legacy_semantics': scoped.LEGACY_ALIAS_POLICY,
                                 'current_semantics': scoped.CURRENT_ALIAS_POLICY,
                                 'source_fingerprint': 'source', 'publication_xid': '1'}])
+            if 'from library.local_relation_album_facts' in sql:
+                # The facts read (its copy-link steps read local_albums too) ends with the batch's row of copy
+                # links and separation tracks, its facts null.
+                return Cursor([{'copy_linked_ids': [], 'separation_tracks': []}])
             if 'from library.local_albums' in sql:
                 return Cursor([{'id': 1, 'album_key': 'one'}])
-            if 'from library.local_relation_album_facts' in sql:
-                return Cursor([])
             if 'select album_id,album_keys from library.local_relation_dirty_albums' in sql:
                 return Cursor([])
             if 'select 1 from library.local_relation_dirty_albums' in sql:

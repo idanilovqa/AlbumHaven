@@ -1,9 +1,9 @@
-"""An album's original release year and, for a remaster or remix, its second year.
+"""An album's original release year and, for a remaster, a remix or a named edition, its second year.
 
 The original year is the release group's first-release year, remix albums included: a remix
 filed as its own release group has its own first year. A second year is shown only for a
-specific remaster or remix, named in the matched release's title or disambiguation or in the
-album's own title; a plain later pressing shows none. A year written beside that word wins
+specific remaster, remix or named edition ("deluxe edition", "50th anniversary"), named in the
+matched release's title or disambiguation or in the album's own title; a plain later pressing shows none. A year written beside that word wins
 over the release date. Without a matched release, the album's tag year stands in for it.
 
 A compilation's group, or a 2-in-1 group joining this album with another ("Cookin' /
@@ -16,7 +16,9 @@ from collections.abc import Mapping
 
 from music_app.services.musicbrainz_evidence import fold
 
-_MARKER = re.compile(r"\b(?:(?P<remix>remix(?:ed|es)?)|(?P<remaster>re-?master(?:ed)?))\b", re.IGNORECASE)
+_MARKER = re.compile(r"\b(?:(?P<remix>remix(?:ed|es)?)|(?P<remaster>re-?master(?:ed)?)|(?P<edition>super\s+deluxe"
+                     r"|(?:deluxe|expanded|special|collector'?s|legacy|anniversary)\s+edition"
+                     r"|\d+(?:st|nd|rd|th)\s+anniversary))\b", re.IGNORECASE)
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
 # Two albums' titles joined into one 2-in-1 group title.
 _JOINED_TITLES = re.compile(r"\s+[/+]\s+")
@@ -30,10 +32,10 @@ def _year(value: object) -> int | None:
 
 
 def _marker(texts: list[str]) -> tuple[str, int | None] | None:
-    """The first remaster or remix word in ``texts``, with the year written beside it."""
+    """The first remaster, remix or named-edition words in ``texts``, with the year written beside them."""
     for text in texts:
         for found in _MARKER.finditer(text):
-            kind = "remix" if found["remix"] else "remaster"
+            kind = "remix" if found["remix"] else "remaster" if found["remaster"] else "edition"
             before = re.search(rf"((?:19|20)\d\d){_BETWEEN.pattern}$", text[:found.start()])
             after = re.match(rf"{_BETWEEN.pattern}((?:19|20)\d\d)(?!\d)", text[found.end():])
             year = before or after
@@ -51,7 +53,7 @@ def _collects_albums(group: Mapping[str, object], album_title: object) -> bool:
 
 def album_years(group: Mapping[str, object] | None, release: Mapping[str, object] | None, *,
                 album_title: object, tag_year: object) -> tuple[int | None, int | None, str | None]:
-    """(original year, second year, 'remaster' | 'remix') for one album; Nones where unknown."""
+    """(original year, second year, 'remaster' | 'remix' | 'edition') for one album; Nones where unknown."""
     original = _year((group or {}).get("first_release_date"))
     if original is None or _collects_albums(group, album_title):
         return None, None, None

@@ -64,3 +64,81 @@ for (const { name, width } of [{ name: 'desktop', width: 1280 }, { name: 'mobile
     expect(pillBox.height).toBeLessThanOrEqual(2 * lineHeight + 8);
   });
 }
+
+// A label's outline closely encloses its text: no label wraps on a wide screen, and the chip ends within its
+// padding of the text. On a phone narrower than a label, it wraps inside its container and never overflows.
+for (const { name, width, cell } of [{ name: 'desktop', width: 1280, cell: 120 }, { name: 'mobile', width: 375, cell: 343 }]) {
+  test(`AlertLabel: the chip hugs its text and never overflows its container (${name})`, async ({ page }) => {
+    const texts = ['MBID: Missing CD', 'MBID: Edition missing on MusicBrainz', 'Album in one file: split suggested',
+      'MBID: Local album holds fewer tracks than every MusicBrainz edition'];
+    await page.setViewportSize({ width, height: 600 });
+    await page.setContent(`<!doctype html><html><body style="margin:0;background:#111;color:#ddd;font:14px system-ui">
+      <div style="padding:16px">${texts.map(() => `<div class="cell" style="width:${cell}px;margin-bottom:8px"></div>`).join('')}</div>
+      </body></html>`);
+    await page.addStyleTag({ path: path.join(staticRoot, 'css', 'runtime/alert-components.css') });
+    await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', 'alert-components.js') });
+    const measured = await page.evaluate((list) => [...document.querySelectorAll('.cell')].map((cellNode, index) => {
+      cellNode.innerHTML = window.AlertComponent.buildAlertLabelHtml({ severity: 'warning', message: list[index] });
+      const chip = cellNode.firstElementChild;
+      const range = document.createRange();
+      range.selectNodeContents(chip);
+      const lines = [...range.getClientRects()];
+      const box = chip.getBoundingClientRect();
+      const style = getComputedStyle(chip);
+      const inner = box.right - parseFloat(style.paddingRight) - parseFloat(style.borderRightWidth);
+      return { lines: new Set(lines.map((line) => Math.round(line.top))).size,
+        slack: inner - Math.max(...lines.map((line) => line.right)), overflow: box.right - cellNode.getBoundingClientRect().right };
+    }), texts);
+    if (name === 'desktop') {
+      for (const label of measured) {
+        expect(label.lines).toBe(1);
+        expect(Math.abs(label.slack)).toBeLessThanOrEqual(0.5);
+      }
+    } else {
+      // Only the longest label is wider than a phone; every other one keeps one line and hugs its text.
+      for (const label of measured.slice(0, 3)) {
+        expect(label.lines).toBe(1);
+        expect(Math.abs(label.slack)).toBeLessThanOrEqual(0.5);
+      }
+      for (const label of measured) expect(label.overflow).toBeLessThanOrEqual(0.5);
+    }
+  });
+}
+
+// A pill's text sits on its center line: as much space above its capital letters as below their baseline, inside
+// the border, in a change (where the pill wraps to two lines at most) and on its own, at the desktop and the mobile
+// size. The font's ascent box is not the measure: its ascent and descent differ by font.
+for (const { name, width, fontSize } of [{ name: 'desktop', width: 1280, fontSize: 14 }, { name: 'mobile', width: 390, fontSize: 13 }]) {
+  test(`AlertLabel: the text has equal space above and below it, in a change and alone (${name})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 400 });
+    await page.setContent(`<!doctype html><html><body style="margin:0;background:#111;color:#ddd;font:${fontSize}px system-ui">
+      <div id="change" style="padding:12px"></div><div id="alone" style="padding:12px"></div></body></html>`);
+    await page.addStyleTag({ path: path.join(staticRoot, 'css', 'runtime/alert-components.css') });
+    await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', 'alert-components.js') });
+    await page.evaluate(() => {
+      document.getElementById('change').innerHTML = window.AlertComponent.buildAlertLabelChangeHtml({
+        from: 'In a shared folder', to: 'Its own folder, as track 07' });
+      document.getElementById('alone').innerHTML = window.AlertComponent.buildAlertLabelHtml({
+        severity: 'info', message: 'Its own folder, as track 07' });
+    });
+
+    for (const selector of ['#change .alert-label', '#alone .alert-label']) {
+      await expect(page.locator(selector)).toHaveText('Its own folder, as track 07');
+      const insets = await page.locator(selector).evaluate((pill) => {
+        const style = getComputedStyle(pill);
+        const box = pill.getBoundingClientRect();
+        const probe = document.createElement('span');
+        probe.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
+        pill.prepend(probe);
+        const baseline = probe.getBoundingClientRect().top;
+        probe.remove();
+        const context = document.createElement('canvas').getContext('2d');
+        context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const cap = context.measureText('H').actualBoundingBoxAscent;
+        return { above: baseline - cap - (box.top + parseFloat(style.borderTopWidth)),
+                 below: box.bottom - parseFloat(style.borderBottomWidth) - baseline };
+      });
+      expect(Math.abs(insets.above - insets.below), `${selector} ${JSON.stringify(insets)}`).toBeLessThanOrEqual(1);
+    }
+  });
+}

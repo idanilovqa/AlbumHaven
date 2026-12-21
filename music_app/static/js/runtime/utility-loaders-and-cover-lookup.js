@@ -632,8 +632,7 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
         state.utility[owner] = (state.utility[owner] || []).map((item) => (
           String(item?.key || '') === normalizedKey
             ? {
-              ...item,
-              ...detail,
+              ...(typeof withRowMusicBrainzLabels === 'function' ? withRowMusicBrainzLabels(item, detail) : { ...item, ...detail }),
               detail_loaded: true,
               detail_load_failed: false,
             }

@@ -265,7 +265,7 @@ test('external service link CSS uses panel text, a non-colour cue and the real s
   };
   assert.match(rule('.ui-external-link'), /color:\s*inherit;/, 'link text uses the surrounding text colour, not the link accent');
   assert.match(rule('.ui-external-link'), /text-decoration:\s*none;/);
-  assert.match(rule('.ui-external-link:hover'), /text-decoration:\s*underline/);
+  assert.match(rule('.ui-external-link:not(.ui-external-link--icon-only):hover'), /text-decoration:\s*underline/);
   assert.match(rule('.ui-external-link:focus-visible'), /text-decoration:\s*underline;\s*text-decoration-thickness:\s*2px/,
     'keyboard focus shows a thicker underline');
   assert.match(rule('.ui-external-link'), /outline:\s*none/, 'no outline box in any state, including the browser focus ring');
@@ -355,9 +355,34 @@ test('a full text switch renders the state it is given', () => {
   assert.match(button.renderTextSwitch({ label: 'View', attribute: 'data-view' }), /data-view="on" aria-pressed="false"/);
 });
 
+test('an external link may name the linked band or release, and MusicBrainz release group pages are accepted', () => {
+  const button = require(componentPath);
+  const mbid = '11111111-1111-4111-8111-111111111111';
+  const html = button.renderExternalServiceLink({
+    service: 'musicbrainz', href: `https://musicbrainz.org/release-group/${mbid}`, subject: 'Harbour Lights', text: 'Harbour Lights (1998)' });
+  assert.match(html, /aria-label="Open Harbour Lights on MusicBrainz"/);
+  assert.match(html, /<span class="ui-external-link__text">Harbour Lights \(1998\)<\/span><\/a>$/);
+  assert.match(button.renderExternalServiceLink({ service: 'musicbrainz', href: `https://musicbrainz.org/artist/${mbid}`, text: '<b>' }),
+    /&lt;b&gt;/, 'the text is escaped');
+});
+
 test('only a choice text switch is marked as a pair of peer options', () => {
   const button = require(componentPath);
   assert.match(button.renderTextSwitch({ label: 'View', attribute: 'data-view', choice: true }),
     /class="ui-text-switch ui-text-switch--full ui-text-switch--choice"/);
   assert.doesNotMatch(button.renderTextSwitch({ label: 'View', attribute: 'data-view' }), /--choice/);
+});
+
+test('a service badge (icon-only external link) shows no underline or fill on hover; only keyboard focus marks it', () => {
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
+  const hoverRules = [...css.matchAll(/([^{}]*\.ui-external-link[^{}]*:hover[^{}]*)\{([^}]*)\}/g)];
+  assert.ok(hoverRules.length > 0);
+  for (const [, selector, body] of hoverRules) {
+    if (/--icon-only/.test(selector.replace(/:not\([^)]*\)/g, ''))) assert.fail(`icon-only hover rule: ${selector.trim()}`);
+    if (/text-decoration\s*:\s*underline/.test(body)) {
+      assert.match(selector, /:not\(\.ui-external-link--icon-only\)/, `${selector.trim()} underlines a badge`);
+    }
+    assert.doesNotMatch(body, /background(-color)?\s*:/, `${selector.trim()} fills on hover`);
+  }
+  assert.match(css, /\.ui-external-link--icon-only:focus-visible\s*\{[^}]*background-size:\s*100% 2px/);
 });

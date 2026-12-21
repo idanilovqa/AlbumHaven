@@ -216,23 +216,17 @@ async function desktopSummary(page, { width, artist }) {
   }, DESKTOP_ARTISTS[artist]);
 }
 
-test('desktop artist line two has one fat dot before the genres and none between them', async ({ page }) => {
-  const seen = await desktopSummary(page, { width: 1280, artist: 'ranked' });
-  expect(seen.shown).toEqual(['art rock', 'pop', 'pop rock']);
-  expect(seen.dots, 'exactly one fat dot, before the first genre').toEqual(['gallery-bar__artist-genres::before']);
-  for (const gap of seen.gaps) expect(Math.abs(gap - 6), 'genres are spaced by a small gap').toBeLessThanOrEqual(0.5);
-  expect(seen.lead, 'the dot and its spacing sit between the count and the first genre').toBeGreaterThan(12);
-  expect(seen.cut).toEqual([]);
-});
-
-test('desktop genres that do not fit are dropped whole and keep one fat dot', async ({ page }) => {
-  const seen = await desktopSummary(page, { width: 1024, artist: 'crowded' });
-  expect(seen.shown.length, 'some genres show').toBeGreaterThan(1);
-  expect(seen.shown.length, 'the genres that do not fit are dropped').toBeLessThan(seen.total);
-  expect(seen.dots).toEqual(['gallery-bar__artist-genres::before']);
-  for (const gap of seen.gaps) expect(Math.abs(gap - 6)).toBeLessThanOrEqual(0.5);
-  expect(seen.cut, 'genres end before the buttons and are never cut').toEqual([]);
-});
+// Line two holds the count, one fat dot and only the highest-ranked genre, however many the artist has.
+for (const artist of ['ranked', 'crowded']) {
+  test(`desktop artist line two shows one fat dot and only the top genre (${artist})`, async ({ page }) => {
+    const seen = await desktopSummary(page, { width: 1280, artist });
+    expect(seen.total, 'the header renders one genre').toBe(1);
+    expect(seen.shown).toEqual([DESKTOP_ARTISTS[artist].artist_musicbrainz.genres[0]]);
+    expect(seen.dots, 'exactly one fat dot, before the genre').toEqual(['gallery-bar__artist-genres::before']);
+    expect(seen.lead, 'the dot and its spacing sit between the count and the genre').toBeGreaterThan(12);
+    expect(seen.cut, 'the genre ends before the buttons and is never cut').toEqual([]);
+  });
+}
 
 for (const artist of ['oversized', 'none']) {
   test(`a desktop artist line with no shown genre (${artist}) has no stray dot or gap`, async ({ page }) => {

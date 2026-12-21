@@ -131,7 +131,7 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
     activateTriggerSurface(menu, hideAlbumCardContextMenu);
   }
   if (!phone && typeof appendAlbumMenuMusicBrainzSearchItems === 'function') {
-    void appendAlbumMenuMusicBrainzSearchItems(menu, menu.dataset.albumKey);
+    void appendAlbumMenuMusicBrainzSearchItems(menu, album);
   }
 }
 
@@ -1925,14 +1925,10 @@ function captureLooseTracksSearchContext(els) {
   state.ui.looseTracksPendingFound = null;
 }
 
-// The found row's two 1.2 s blinks (.album-track-table__row--found in album-track-table.css, LOOSE-SEARCH-CLEAR-01).
-const LOOSE_TRACKS_FOUND_FLASH_MS = 2400;
-const LOOSE_TRACKS_FOUND_FLASH_SETTLE_MS = 250;
-
 const looseTracksRowFor = path => nonAlbumTrackSelectionController?.rowByPath?.get(path) || null;
 
 function startLooseTracksFoundFlash(path) {
-  state.ui.looseTracksFoundRow = { path, until: Date.now() + LOOSE_TRACKS_FOUND_FLASH_MS };
+  state.ui.looseTracksFoundRow = { path, until: Date.now() + ALBUM_TRACK_TABLE_FOUND_FLASH_MS };
 }
 
 // A found track on a page of the list not read yet (LOOSE-SEARCH-CLEAR-01) flashes once its row arrives; when the
@@ -1973,25 +1969,10 @@ function restoreLooseTracksSearchContext(els) {
 function flashLooseTracksFoundRow() {
   const found = state.ui.looseTracksFoundRow;
   if (!found) return;
-  const left = found.until - Date.now();
-  const row = looseTracksRowFor(found.path);
-  if (left <= 0) state.ui.looseTracksFoundRow = null;
-  if (left <= 0 || !row) return;
-  if (typeof revealAlbumTrackTableRow === 'function') revealAlbumTrackTableRow(row);
-  // A redrawn row continues the blinks already shown, so the track blinks exactly twice in all; a row kept through
-  // the redraw is already blinking.
-  if (!row.classList.contains('album-track-table__row--found')) {
-    const shown = LOOSE_TRACKS_FOUND_FLASH_MS - left;
-    if (shown > 0) row.style?.setProperty?.('animation-delay', `-${shown}ms`);
-    row.classList.add('album-track-table__row--found');
-  }
-  // The class goes a moment after the second blink ends, never cutting it short: the animation starts with the
-  // next style pass, after this timer is set.
-  scheduleBrowserTimeout(() => {
-    row.classList.remove('album-track-table__row--found');
-    row.style?.removeProperty?.('animation-delay');
+  const flashing = flashAlbumTrackTableFoundRow(looseTracksRowFor(found.path), found.until, () => {
     if (state.ui.looseTracksFoundRow === found) state.ui.looseTracksFoundRow = null;
-  }, left + LOOSE_TRACKS_FOUND_FLASH_SETTLE_MS);
+  });
+  if (!flashing) state.ui.looseTracksFoundRow = null;
 }
 
 function clearNonAlbumTrackSelection() {

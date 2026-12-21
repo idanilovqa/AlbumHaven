@@ -109,7 +109,8 @@ def test_a_found_release_that_no_longer_fits_is_searched_again():
     result = lookup_album(_album(known_release_id=600), discogs=discogs)
     assert result["classification"] == "not_found"
     assert discogs.calls[0] == ("/releases/600", {})
-    assert [path for path, _params in discogs.calls].count("/database/search") == 2
+    # The artist and title, the title alone, then free text.
+    assert [path for path, _params in discogs.calls].count("/database/search") == 3
 
 
 def test_the_release_request_is_the_only_one_a_found_album_costs():
@@ -123,3 +124,32 @@ def test_discogs_is_searched_by_the_title_without_its_disc_and_edition_words():
     search_certain_release({**_album(), "title": "Kingdom [Deluxe Edition] (Disc 2)"}, artist_name="Vela",
                            barcode=None, discogs=discogs)
     assert discogs.calls[0] == ("/database/search", {**discogs.calls[0][1], "release_title": "Kingdom"})
+
+
+def test_an_artist_record_keeps_the_country_its_profile_states():
+    """Discogs stands in for MusicBrainz in the Gallery header: the artist's country is the one its
+    profile clearly states, from the one artist request the identity job already makes."""
+    stated = DiscogsMetadataClient(lambda _path, _params: {
+        "name": "Vela (3)", "profile": "Progressive folk band from Sweden. Later they toured Japan.", "aliases": []})
+    unclear = DiscogsMetadataClient(lambda _path, _params: {
+        "name": "Vela (3)", "profile": "Played across Europe and Japan.", "aliases": []})
+
+    assert stated.artist(42)["artist"]["country"] == "SE"
+    assert unclear.artist(42)["artist"]["country"] is None
+
+
+def test_a_suites_index_entry_lists_its_sub_tracks_named_suite_numeral_and_song():
+    payload = _payload()
+    payload["tracklist"] = [
+        {"position": "1", "type_": "track", "title": "Opening", "duration": "3:20"},
+        {"position": "2", "type_": "index", "title": "Cedar Suite", "duration": "16:40", "sub_tracks": [
+            {"position": "2.a", "type_": "track", "title": "I. Roots", "duration": "4:00"},
+            {"position": "2.b", "type_": "track", "title": "II - Bark", "duration": "3:20"},
+            {"position": "2.c", "type_": "track", "title": "Leaves", "duration": "4:20"},
+            {"position": "2.d", "type_": "track", "title": "4: Crown", "duration": "5:00"}]},
+        {"position": "3", "type_": "track", "title": "Closing", "duration": "5:00"}]
+    tracks = _client(payload).release(600)["release"]["tracks"]
+    assert [(track["position"], track["title"], track["length"]) for track in tracks] == [
+        ("1", "Opening", 200000), ("2.a", "Cedar Suite - I - Roots", 240000), ("2.b", "Cedar Suite - II - Bark", 200000),
+        ("2.c", "Cedar Suite - III - Leaves", 260000), ("2.d", "Cedar Suite - IV - Crown", 300000),
+        ("3", "Closing", 300000)]

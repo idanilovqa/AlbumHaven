@@ -162,3 +162,31 @@ def test_a_two_in_one_group_gives_no_original_year(group_title):
 def test_an_album_titled_with_a_slash_keeps_its_own_groups_year():
     title = "Fixture / Album"
     assert _years(first="1977", title=title, group_title=title) == (1977, None, None)
+
+
+EDITION_MIGRATION = MIGRATION.parent / "0435_allow_musicbrainz_named_edition_kind.sql"
+
+
+@pytest.mark.parametrize("disambiguation", ["deluxe edition", "Super Deluxe", "50th anniversary", "expanded edition",
+                                            "deluxe edition, remastered"])
+def test_a_named_edition_is_a_specific_edition_with_its_own_year(disambiguation):
+    release = {"date": "2001-03-27", "title": "Fixture Album", "disambiguation": disambiguation}
+    assert _years(release=release) == (1977, 2001, "edition")
+
+
+def test_an_edition_named_in_the_albums_own_title_applies_to_the_matched_release():
+    assert _years(release={"date": "2001", "title": "Fixture Album"},
+                  title="Fixture Album [Deluxe Edition] (Disc 2)") == (1977, 2001, "edition")
+
+
+@pytest.mark.parametrize("title", ["Anniversary Waltz", "Special Delivery", "Deluxe Motel", "Legacy"])
+def test_an_edition_word_in_a_plain_title_is_no_edition(title):
+    # "Deluxe" alone names an edition only beside the word edition; an album may be titled with one of these words.
+    assert _years(release={"date": "2001", "title": title}, title=title) == (1977, None, None)
+
+
+def test_the_edition_migration_only_widens_the_kind_check():
+    sql = " ".join(EDITION_MIGRATION.read_text(encoding="utf-8").lower().split())
+    assert sql.startswith("-- depends on: 0280_add_album_original_years.sql")
+    assert "edition_kind in ('remaster', 'remix', 'edition')" in sql
+    assert "update " not in sql and "insert into" not in sql and "delete from" not in sql, "no data change"

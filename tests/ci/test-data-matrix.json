@@ -71428,21 +71428,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "E2: the MusicBrainz Look Up tab lists queued look ups with when they start, in the same list",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "musicbrainz-edits-queue-lookups"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "I1: album details show the a.k.a. title dimmed, at the title size, after the title and before the year",
     "profile": null,
     "setupScope": "suite",
@@ -71458,36 +71443,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "P2: on a phone the Edits Queue MusicBrainz Look Up list keeps open/remove within the screen",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "musicbrainz-edits-queue-phone-lookups"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "R4: Waiting for approval is a table per kind with full album context, the old → new change and one top pair",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "musicbrainz-edits-queue-waiting-tables"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "R4: holding a row selects it, a click adds another, the top pair relabels in place and × resets it",
     "profile": null,
     "setupScope": "suite",
@@ -71496,21 +71451,6 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-edits-queue-row-selection"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "R4: Applied automatically offers Undo only; an undone row stays listed without actions",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "musicbrainz-edits-queue-applied-undo"
     ],
     "ownerApproval": "approved"
   },
@@ -71601,6 +71541,186 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-edits-queue-virtual-rows-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: changes waiting for approval are a table per kind with full album context, the old → new change and one top pair",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "R4: changes waiting for approval are a table per kind with full album context, the old → new change and one top pair"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: one page lists every kind, waiting first, each row with its own state, and the queued look ups last",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "R4: one page lists every kind, waiting first, each row with its own state, and the queued look ups last"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: an Edit Tags save the server never answered is listed in its fields' kinds, Applied with Undo, and Undo discards it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "R4: an Edit Tags save the server never answered is listed in its fields' kinds, Applied with Undo, and Undo discards it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "E2: the last section lists queued look ups with when they start, in the same list",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "E2: the last section lists queued look ups with when they start, in the same list"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: on a phone Write to files and Auto submit sit flush to their sides right under the header, and a wrapped change keeps clear of its neighbours",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "R4: on a phone Write to files and Auto submit sit flush to their sides right under the header, and a wrapped change keeps clear of its neighbours"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "P2: on a phone the Edits Queue look ups keep open/remove within the screen",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "P2: on a phone the Edits Queue look ups keep open/remove within the screen"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R7: opened at a change on a later page, the queue reads on through its album, shows its row unobscured and it blinks twice",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r7-opened-at-a-change-on-a-later"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R8: at 1024 px the Edits Queue tables scroll inside their pane, nothing passes its edge, and every action stays reachable",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r8-at-1024-px-the-edits-queue-tables"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R8: at 1280 px the Edits Queue tables scroll inside their pane, nothing passes its edge, and every action stays reachable",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r8-at-1280-px-the-edits-queue-tables"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R8: at 1024 px a blinking Edits Queue row shows its whole blink inside its scrolling table",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r8-at-1024-px-a-blinking-edits-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R8: at 1024 px a Problematic Files detected-problems table (dark) stays inside its pane and shows a focused pill's whole ring",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r8-at-1024-px-a-problematic-files-detected"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R8: at 1024 px a Problematic Files detected-problems table (light) stays inside its pane and shows a focused pill's whole ring",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r8-at-1024-px-a-problematic-files-detected"
     ],
     "ownerApproval": "approved"
   },
@@ -77996,6 +78116,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/galleryCardMetadataMotion.spec.js",
+    "case": "a phone card title cut at two lines breaks inside words to fill both lines; a title that fits keeps its words",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a phone card title cut at two lines breaks inside words to fill both lines; a title that fits keeps its words"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/looseTracksPerformance.spec.js",
     "case": "large loose-track sections stay responsive and stable at 390px",
     "profile": null,
@@ -79139,6 +79274,53 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
+    "case": "FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:artist-undecided-third-band"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-artist-undecided-suggested-third-band",
+      "mbid-album-artist-assignment",
+      "mbid-album-details-identity"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-artist-undecided"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzAlbumInfo.spec.js",
+    "case": "FTC-MBID-009 MusicBrainz Info shows each album's release, suggestions or none, and a pasted release moves the album to its band",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:album-info-scenes"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-album-info-stored-release",
+      "mbid-album-info-suggestions",
+      "mbid-album-info-discogs-release",
+      "mbid-album-info-paste-and-save"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-album-info"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
     "case": "FTC-MBID-002 a split name lists each MusicBrainz artist; a person and their band are separate artists",
     "profile": "functional-core",
     "setupScope": "isolated",
@@ -79692,6 +79874,209 @@
         "process": "restart"
       }
     }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+    "case": "FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big difference in one panel, and explains an opened difference in the footer",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:tag-warnings-001"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbtw-near-spelling-hint",
+      "mbtw-big-difference-panel",
+      "mbtw-opened-difference-footer-note"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-tag-warnings-001"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+    "case": "FTC-MBTW-002 an album artist change that no longer matches MusicBrainz asks first: No keeps the edit unsaved, Continue writes it and keeps the match",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:tag-warnings-002"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbtw-no-longer-matches-confirm",
+      "mbtw-continue-keeps-match-as-tag-exception",
+      "written-tags-and-album-details"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-tag-warnings-002"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+    "case": "FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album's match and queues its MusicBrainz look up",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:tag-warnings-003"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbtw-continue-and-unlink",
+      "mbtw-unlinked-album-queued-for-look-up",
+      "mbtw-unlinked-album-in-data-correction"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-tag-warnings-003"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+    "case": "FTC-MBTW-004 a rename to a title the band has nowhere that also leaves MusicBrainz asks once: No keeps it unsaved, a chosen suggestion turns Save anyway into Save",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:tag-warnings-004"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbtw-new-album-combined-dialog",
+      "mbtw-chosen-suggestion-saves",
+      "written-tags-and-album-details"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-tag-warnings-004"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+    "case": "FTC-MBTW-005 \"Save anyway & Unlink\" in the one dialog saves the new title and removes this album's match",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:tag-warnings-005"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbtw-save-anyway-and-unlink",
+      "written-tags-and-album-details"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-tag-warnings-005"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+    "case": "FTC-MBID-005 Album Details links the Discogs release an album lookup found",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:discogs-lookup-found"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-discogs-lookup-release-page"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-discogs-lookup-release-page"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+    "case": "FTC-MBID-006 Album Details shows a Discogs-only album's release type and genres",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:discogs-fallback-release-details"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-discogs-release-type",
+      "mbid-discogs-album-genres",
+      "mbid-discogs-fallback-release-page"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-discogs-album-details"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+    "case": "FTC-MBID-007 the Gallery header shows a Discogs-only artist's country, top genre and Discogs page",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:discogs-artist-identity"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-discogs-header-country",
+      "mbid-discogs-header-top-genre",
+      "mbid-discogs-artist-info-link"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-discogs-artist-header"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+    "case": "FTC-MBID-008 a Discogs release's changes apply or wait in the Edits Queue exactly as MusicBrainz ones",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:discogs-fallback-tracklist"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-discogs-auto-applied",
+      "mbid-discogs-waits-for-approval"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-discogs-edits-queue"
+    },
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -80602,7 +80987,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/editsQueueUnsavedEditTags.spec.js",
-    "case": "FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as not saved yet, and Write to files writes it",
+    "case": "FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as an applied Manual edit, and Write to files writes it",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -81228,36 +81613,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/artistHeaderTwoLines.spec.js",
-    "case": "desktop artist line two has one fat dot before the genres and none between them",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "artist-genres-without-dots-between-owner-2026-12-01"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/artistHeaderTwoLines.spec.js",
-    "case": "desktop genres that do not fit are dropped whole and keep one fat dot",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "artist-genres-without-dots-between-owner-2026-12-01"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/artistHeaderTwoLines.spec.js",
     "case": "a desktop artist line with no shown genre (oversized) has no stray dot or gap",
     "profile": null,
     "setupScope": "suite",
@@ -81281,6 +81636,36 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "artist-genres-without-dots-between-owner-2026-12-01"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "desktop artist line two shows one fat dot and only the top genre (ranked)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "desktop-artist-line-two-shows-one-fat-dot"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "desktop artist line two shows one fat dot and only the top genre (crowded)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "desktop-artist-line-two-shows-one-fat-dot"
     ],
     "ownerApproval": "approved"
   },
@@ -104375,6 +104760,51 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "on a phone a Latin form takes its own line in parentheses and the credit a third line, in ink with a dim \"feat.\"",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on a phone a Latin form takes its own line in parentheses and the credit a third line, in ink with a dim \"feat.\""
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "a \"Local only\" badge and an edition heading's icon sit centred on their line at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-local-only-badge-and-an-edition-heading"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "a \"Local only\" badge and an edition heading's icon sit centred on their line at 960px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-local-only-badge-and-an-edition-heading"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
@@ -107209,6 +107639,106 @@
     }
   },
   {
+    "config": "playwright.mobile-layout.config.js",
+    "project": "",
+    "test": "tests/e2e/mobile-layout/mobileLayout.spec.js",
+    "case": "D2 row 37: a long press offers \"Go to artist\" once per credited artist and opens that artist",
+    "profile": null,
+    "setupScope": "isolated",
+    "stateMode": "global-mutation",
+    "databaseScenarios": [
+      "generated:phase7-mobile-reset"
+    ],
+    "filesystemScenarios": [
+      "generated:mobile-layout-media"
+    ],
+    "expectedContracts": [
+      "D2 row 37: a long press offers \"Go to artist\" once per credited artist and opens that artist"
+    ],
+    "ownerApproval": "approved",
+    "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
+  },
+  {
+    "config": "playwright.mobile-layout.config.js",
+    "project": "",
+    "test": "tests/e2e/mobile-layout/mobileLayout.spec.js",
+    "case": "D2 row 20: a phone tracklist puts the Latin form on its own line and the credit on a third, in ink with a dim \"feat.\"",
+    "profile": null,
+    "setupScope": "isolated",
+    "stateMode": "global-mutation",
+    "databaseScenarios": [
+      "generated:phase7-mobile-reset"
+    ],
+    "filesystemScenarios": [
+      "generated:mobile-layout-media"
+    ],
+    "expectedContracts": [
+      "D2 row 20: a phone tracklist puts the Latin form on its own line and the credit on a third, in ink with a dim \"feat.\""
+    ],
+    "ownerApproval": "approved",
+    "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
+  },
+  {
+    "config": "playwright.mobile-layout.config.js",
+    "project": "",
+    "test": "tests/e2e/mobile-layout/mobileLayout.spec.js",
+    "case": "D2 row 21: Settings excludes Japanese with a grey removable pill and the tracklist drops its Latin form",
+    "profile": null,
+    "setupScope": "isolated",
+    "stateMode": "global-mutation",
+    "databaseScenarios": [
+      "generated:phase7-mobile-reset"
+    ],
+    "filesystemScenarios": [
+      "generated:mobile-layout-media"
+    ],
+    "expectedContracts": [
+      "D2 row 21: Settings excludes Japanese with a grey removable pill and the tracklist drops its Latin form"
+    ],
+    "ownerApproval": "approved",
+    "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
+  },
+  {
+    "config": "playwright.mobile-layout.config.js",
+    "project": "",
+    "test": "tests/e2e/mobile-layout/mobileLayout.spec.js",
+    "case": "D2 U2: a phone card title cut at two lines fills both lines; a title that fits keeps whole words",
+    "profile": null,
+    "setupScope": "isolated",
+    "stateMode": "global-mutation",
+    "databaseScenarios": [
+      "generated:phase7-mobile-reset"
+    ],
+    "filesystemScenarios": [
+      "generated:mobile-layout-media"
+    ],
+    "expectedContracts": [
+      "D2 U2: a phone card title cut at two lines fills both lines; a title that fits keeps whole words"
+    ],
+    "ownerApproval": "approved",
+    "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
+  },
+  {
+    "config": "playwright.mobile-layout.config.js",
+    "project": "",
+    "test": "tests/e2e/mobile-layout/mobileLayout.spec.js",
+    "case": "D2 rows 38/39: a phone card and list row show the source as a frameless glyph on the cover, not in the card text",
+    "profile": null,
+    "setupScope": "isolated",
+    "stateMode": "global-mutation",
+    "databaseScenarios": [
+      "generated:phase7-mobile-reset"
+    ],
+    "filesystemScenarios": [
+      "generated:mobile-layout-media"
+    ],
+    "expectedContracts": [
+      "D2 rows 38/39: a phone card and list row show the source as a frameless glyph on the cover, not in the card text"
+    ],
+    "ownerApproval": "approved",
+    "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
+  },
+  {
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/appCopy.spec.js",
@@ -107257,14 +107787,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/galleryGenrePill.spec.js",
-    "case": "a card's genre pill sits on its bottom line and leaves artist and year whole",
+    "case": "a card's genre pill sits on its tracks line, between the track count and the length, and leaves artist and year whole",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "gallery-card-genre-pill-bottom-line"
+      "a card's genre pill sits on its tracks line, between the track count and the length, and leaves artist and year whole"
     ],
     "ownerApproval": "approved"
   },
@@ -110001,6 +110531,66 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/alertLabelChange.spec.js",
+    "case": "AlertLabel: the chip hugs its text and never overflows its container (desktop)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "alertlabel-the-chip-hugs-its-text-and-never"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/alertLabelChange.spec.js",
+    "case": "AlertLabel: the chip hugs its text and never overflows its container (mobile)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "alertlabel-the-chip-hugs-its-text-and-never"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/alertLabelChange.spec.js",
+    "case": "AlertLabel: the text has equal space above and below it, in a change and alone (desktop)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "alertlabel-the-text-has-equal-space-above-and"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/alertLabelChange.spec.js",
+    "case": "AlertLabel: the text has equal space above and below it, in a change and alone (mobile)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "alertlabel-the-text-has-equal-space-above-and"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/galleryCardCreditLinks.spec.js",
     "case": "desktop card credits are text links: plain at rest, underline and pointer on hover",
     "profile": null,
@@ -110025,6 +110615,741 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "gallery-card-credit-plain-text-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryCardLatinHover.spec.js",
+    "case": "desktop cards show both Latin forms in parentheses and no native tooltip",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "desktop cards show both Latin forms in parentheses and no native tooltip"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryCardLatinHover.spec.js",
+    "case": "a cut-off title shows the app-styled HoverLabel under it; a title that fits shows none",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a cut-off title shows the app-styled HoverLabel under it; a title that fits shows none"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryCardLatinHover.spec.js",
+    "case": "Settings \"Exclude languages\" hides the title's Latin form; a phone card shows none in its title",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Settings \"Exclude languages\" hides the title's Latin form; a phone card shows none in its title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryCardPhoneGlyphs.spec.js",
+    "case": "phone cards: the source is a frameless glyph at the cover's top-left, the warning a bare triangle at its bottom-right",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone cards: the source is a frameless glyph at the cover's top-left, the warning a bare triangle at its bottom-right"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryCardPhoneGlyphs.spec.js",
+    "case": "phone list: the source is a frameless glyph at the cover's top-left, the warning a bare triangle at its bottom-right",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone list: the source is a frameless glyph at the cover's top-left, the warning a bare triangle at its bottom-right"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryCardPhoneGlyphs.spec.js",
+    "case": "phone cards: a missing album's triangle sits right above its \"Album not found\" alert, inside the cover",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone cards: a missing album's triangle sits right above its \"Album not found\" alert, inside the cover"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryCardPhoneGlyphs.spec.js",
+    "case": "phone list: a missing album's triangle sits right above its \"Album not found\" alert, inside the cover",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone list: a missing album's triangle sits right above its \"Album not found\" alert, inside the cover"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryCardPhoneGlyphs.spec.js",
+    "case": "desktop cards keep the framed SmallAlert badge, shown on hover",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "desktop cards keep the framed SmallAlert badge, shown on hover"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "a big album and artist change asks with the approved three actions",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a big album and artist change asks with the approved three actions"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "an artist two letters away asks too",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an artist two letters away asks too"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "a near spelling of the album keeps the plain confirm",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a near spelling of the album keeps the plain confirm"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "an artist one letter away keeps the plain confirm",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an artist one letter away keeps the plain confirm"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "a single-track edit keeps the plain confirm",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a single-track edit keeps the plain confirm"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "a track title change keeps the plain confirm",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a track title change keeps the plain confirm"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "without match review there is no Continue & Unlink",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "without match review there is no Continue & Unlink"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "a later plain edit gets the plain confirm back",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a later plain edit gets the plain confirm back"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorMusicBrainzHints.spec.js",
+    "case": "a near spelling shows a MusicBrainz hint under the field",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a near spelling shows a MusicBrainz hint under the field"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorMusicBrainzHints.spec.js",
+    "case": "the hint also works on a track title",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the hint also works on a track title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorMusicBrainzHints.spec.js",
+    "case": "a big difference shows the panel, field by field",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a big difference shows the panel, field by field"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorMusicBrainzHints.spec.js",
+    "case": "an artist one to three letters away is a hint; a word added is the panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an artist one to three letters away is a hint; a word added is the panel"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorMusicBrainzHints.spec.js",
+    "case": "no match or the same value shows no glow, line or panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "no match or the same value shows no glow, line or panel"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorMusicBrainzHints.spec.js",
+    "case": "a difference that existed when the editor opened is explained once, in the footer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a difference that existed when the editor opened is explained once, in the footer"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorMusicBrainzHints.spec.js",
+    "case": "the footer keeps its height with or without the note",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the footer keeps its height with or without the note"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorMusicBrainzHints.spec.js",
+    "case": "a hint for a name with quotes still takes the click its own field's change re-syncs under",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a hint for a name with quotes still takes the click its own field's change re-syncs under"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorMusicBrainzHints.spec.js",
+    "case": "an editor opened before Album Details loaded takes the match when the details arrive",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an editor opened before Album Details loaded takes the match when the details arrive"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorMusicBrainzHints.spec.js",
+    "case": "with every track selected the album hint shows and Use this writes every track",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "with every track selected the album hint shows and Use this writes every track"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "a new album asks first, with the suggestions as tree rows and Save anyway",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a new album asks first, with the suggestions as tree rows and Save anyway"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "choosing a suggestion turns the action into Save, which saves that release's title",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "choosing a suggestion turns the action into Save, which saves that release's title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "Save anyway keeps the user's title and saves with Continue",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Save anyway keeps the user's title and saves with Continue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "No returns to the editor with the edits kept",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "No returns to the editor with the edits kept"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "with no suggestions only No and Save anyway show",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "with no suggestions only No and Save anyway show"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "a known album goes straight on",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a known album goes straight on"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "a failed check goes straight on",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a failed check goes straight on"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "an edit of one track of several, or no album change, asks nothing",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an edit of one track of several, or no album change, asks nothing"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "a rename that is a new album and no longer matches MusicBrainz asks once, listing what changes",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a rename that is a new album and no longer matches MusicBrainz asks once, listing what changes"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "Save anyway & Unlink saves with Unlink",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Save anyway & Unlink saves with Unlink"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "without match review there is no Unlink",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "without match review there is no Unlink"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "a suggestion equal to the matched release saves with no MusicBrainz answer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a suggestion equal to the matched release saves with no MusicBrainz answer"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "a new album that still matches MusicBrainz asks alone, and the confirm follows as built",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a new album that still matches MusicBrainz asks alone, and the confirm follows as built"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "the combined answer saves at once; only a lone row 11 opens the confirm",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the combined answer saves at once; only a lone row 11 opens the confirm"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "an album matched only on Discogs asks alone: No and Save anyway, never Unlink, then the confirm as built",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an album matched only on Discogs asks alone: No and Save anyway, never Unlink, then the confirm as built"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorNewAlbumWarning.spec.js",
+    "case": "an album with neither match asks nothing and sends no check",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an album with neither match asks nothing and sends no check"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/compactDataTableAttachedRow.spec.js",
+    "case": "CompactDataTable attached row: no divider above it, indented content, a connector from the row above",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "compactdatatable-attached-row-no-divider-above-it-indented"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/pathInputSuffix.spec.js",
+    "case": "PathInput suffix starts where the typed text ends, while typing, deleting and pasting, and after the placeholder",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "pathinput-suffix-starts-where-the-typed-text-ends"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/pathInputSuffix.spec.js",
+    "case": "PathInput suffix has no hover fill, underline or colour change, and shows the text cursor",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "pathinput-suffix-has-no-hover-fill-underline-or"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/pathInputSuffix.spec.js",
+    "case": "PathInput suffix sits on the typed text's line: same baseline and centre, empty or not, focused or not",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "pathinput-suffix-sits-on-the-typed-text-s"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailLabelAlignment.spec.js",
+    "case": "album labels start at the info block's left edge in the desktop Settings dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-labels-start-at-the-info-block-s"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailLabelAlignment.spec.js",
+    "case": "album labels start at the info block's left edge in a narrow Settings dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-labels-start-at-the-info-block-s"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailLabelAlignment.spec.js",
+    "case": "album labels start at the info block's left edge in the mobile Settings page",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-labels-start-at-the-info-block-s"
     ],
     "ownerApproval": "approved"
   }

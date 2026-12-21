@@ -1609,6 +1609,19 @@ _ALBUM_ATTENTION_SQL = _active_library_cte() + """
 """
 
 
+# One album's candidate artists (``suggestions``), as "MusicBrainz: artist undecided" lists them, the favoured
+# first; each artist and its first country read by key. Shared with the Problematic Files index's label row.
+ARTIST_UNDECIDED_CANDIDATES_SQL = """
+      jsonb_agg(jsonb_build_object(
+        'artist_mbid', suggestions.artist_mbid, 'canonical_name', remote.canonical_name,
+        'disambiguation', remote.disambiguation, 'artist_kind', remote.artist_kind,
+        'country', (select countries.country_code from integration.musicbrainz_artist_countries countries
+                    where countries.artist_mbid = suggestions.artist_mbid order by countries.country_code limit 1),
+        'found', suggestions.found_count, 'sampled', suggestions.sampled_count,
+        'folder_album', suggestions.folder_album, 'favoured', suggestions.favoured)
+        order by suggestions.favoured desc, suggestions.found_count desc, suggestions.artist_mbid)"""
+
+
 # Starts from the stored suggestions (a handful of albums), never from the library. An album
 # decided since, the library owner's choice included, or whose name is no longer split, is not listed.
 _ARTIST_UNDECIDED_SQL = _active_library_cte() + """
@@ -1616,26 +1629,12 @@ _ARTIST_UNDECIDED_SQL = _active_library_cte() + """
            albums.artist_id as local_artist_id, artists.name as artist_name,
            album_tracks.track_count, proposed.candidates
     from (
-      select suggestions.library_id, suggestions.album_key,
-             jsonb_agg(jsonb_build_object(
-               'artist_mbid', suggestions.artist_mbid, 'canonical_name', remote.canonical_name,
-               'disambiguation', remote.disambiguation, 'artist_kind', remote.artist_kind,
-               'country', country.country_code,
-               'found', suggestions.found_count, 'sampled', suggestions.sampled_count,
-               'folder_album', suggestions.folder_album, 'favoured', suggestions.favoured)
-               order by suggestions.favoured desc, suggestions.found_count desc, suggestions.artist_mbid) as candidates
+      select suggestions.library_id, suggestions.album_key, """ + ARTIST_UNDECIDED_CANDIDATES_SQL + """ as candidates
       from active_library
       join library.local_album_artist_suggestions suggestions
         on suggestions.library_id = active_library.library_id
        and (%(album_key)s::text is null or suggestions.album_key = %(album_key)s::text)
       join integration.musicbrainz_artists remote on remote.mbid = suggestions.artist_mbid
-      left join lateral (
-        select countries.country_code
-        from integration.musicbrainz_artist_countries countries
-        where countries.artist_mbid = suggestions.artist_mbid
-        order by countries.country_code
-        limit 1
-      ) country on true
       group by suggestions.library_id, suggestions.album_key
     ) proposed
     join library.local_albums albums
@@ -2218,6 +2217,8 @@ def _replace_album_identities_sql() -> str:
           where identities.library_id = artist_albums.library_id
             and identities.album_key = artist_albums.album_key
             and identities.decision_source = 'automatic'
+            -- A split name's album filed by its own certain release (the release matcher's) stays.
+            and identities.evidence ->> 'method' is distinct from 'release'
             and not exists (select 1 from wanted where wanted.library_id = identities.library_id
                                                    and wanted.album_key = identities.album_key)
           returning 1

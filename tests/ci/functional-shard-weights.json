@@ -260,6 +260,8 @@
     "playwright.config.js | functional | musicbrainzArtistIdentity.spec.js | FTC-MBID-001 a matched artist shows its MusicBrainz name, country, genres and links": 46,
     "playwright.config.js | functional | musicbrainzArtistIdentity.spec.js | FTC-MBID-002 a split name lists each MusicBrainz artist; a person and their band are separate artists": 4.6,
     "playwright.config.js | functional | musicbrainzArtistIdentity.spec.js | FTC-MBID-003 an Unconfirmed match and its filter are in the first Problematic Files page": 67,
+    "playwright.config.js | functional | musicbrainzAlbumInfo.spec.js | FTC-MBID-009 MusicBrainz Info shows each album's release, suggestions or none, and a pasted release moves the album to its band": 30,
+    "playwright.config.js | functional | musicbrainzArtistIdentity.spec.js | FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it": 12,
     "playwright.config.js | functional | nonAlbumRarity.spec.js | FTC-NON-ALBUM-010 / FTC-NON-ALBUM-009 / FTC-NON-ALBUM-008 / FTC-NON-ALBUM-007 / FTC-NON-ALBUM-006 / FTC-TAGS-007 / FTC-NON-ALBUM-005 keeps rarity modal transitions and sibling album state canonical": 17.8,
     "playwright.config.js | functional | nonAlbumRarity.spec.js | FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problematic Files": 17.2,
     "playwright.config.js | functional | nonAlbumRarity.spec.js | FTC-NON-ALBUM-012 renders exception groups as the approved compact track table": 15.9,
@@ -428,6 +430,10 @@
     "playwright.config.js | functional | instantReturnBrowser.spec.js | FTC-IAR-W14 a navigation with no answer shows the saved library with the Offline line after 10 s, never sooner, and goes live in place when the answer comes": 21,
     "playwright.config.js | functional | instantReturnHeldConnections.spec.js | FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Offline. Can't load the details, check your network or try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload": 13.4,
     "playwright.config.js | functional | selectableText.functional.spec.js | FTC-TEXT-SELECT-001 gallery cards, Album Details and Loose Tracks rows highlight and copy their text while clicks, holds and row drags still work": 25,
-    "playwright.config.js | functional | editsQueueUnsavedEditTags.spec.js | FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as not saved yet, and Write to files writes it": 30.0
+    "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-066 after a split that leaves a missing file unsaved, choosing Ремиксы2 in the chooser opens Cover Look Up of Ремиксы2": 30.0,
+    "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-067 a lookup on the split album Ремиксы2, merged back, opens Cover Look Up of the merged Ремиксы from its notification on a fresh page": 30.0,
+    "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-068 after a split the chooser lists Ремиксы before Ремиксы2, and once Ремиксы is chosen its notification opens Cover Look Up of Ремиксы again on the same and a fresh page, whose header opens Album Details of Ремиксы": 30.0,
+    "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-069 after a split the chooser lists Ремиксы before Ремиксы2, and once Ремиксы2 is chosen its notification opens Cover Look Up of Ремиксы2 again on the same and a fresh page, whose header opens Album Details of Ремиксы2": 30.0,
+    "playwright.config.js | functional | editsQueueUnsavedEditTags.spec.js | FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as an applied Manual edit, and Write to files writes it": 30.0
   }
 }

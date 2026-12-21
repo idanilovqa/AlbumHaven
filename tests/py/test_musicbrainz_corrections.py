@@ -100,7 +100,7 @@ def test_the_edits_queue_names_its_next_run_and_what_write_to_files_writes():
     repository = service._repository
     assert service.edits_queue(section="applied") == {"section": "applied", "kinds": [
         {"kind": "case", "albums": 1, "rows": 2}], "write_count": 4,
-        "settings": {"auto_submit_bulks": True, "next_run_at": NOW + timedelta(minutes=30)},
+        "settings": {"auto_submit_bulks": True, "next_run_at": NOW + timedelta(minutes=30)}, "refreshing": None,
         "pages": {"case": {"albums": [{"album_key": "lumor", "rows": []}], "more": False}}}
     assert repository.pages == {"section": "applied", "kinds": ["case"], "after": None, "limit": 50, "rows": 50}, \
         "a first page ends at about 50 rows"
@@ -108,6 +108,18 @@ def test_the_edits_queue_names_its_next_run_and_what_write_to_files_writes():
     with pytest.raises(ValueError):
         service.edits_queue(section="everything")
     assert service.submit_due_bulk_corrections() == 0
+
+
+def test_the_one_page_edits_queue_reads_both_sections_waiting_first_and_the_settings_once():
+    service = MusicBrainzCorrectionService(Repository(), now=lambda: NOW)
+
+    queue = service.edits_queue_sections(collapsed=frozenset({"case"}))
+
+    assert list(queue["sections"]) == ["review", "applied"]
+    assert all(part == {"kinds": [{"kind": "case", "albums": 1, "rows": 2}], "pages": {}} for part in queue["sections"].values())
+    assert queue["write_count"] == 4
+    assert queue["settings"] == {"auto_submit_bulks": True, "next_run_at": NOW + timedelta(minutes=30)}
+    assert list(service.edits_queue_sections()["sections"]["applied"]["pages"]) == ["case"]
 
 
 def test_an_albums_automatic_changes_say_whether_the_library_writes_them():
@@ -547,3 +559,31 @@ def test_0407_only_marks_albums_with_rows_rules_version_8_may_change():
         "update ", "delete ", "truncate", "alter ", "create ", "drop "))
     assert code.count("insert into library.musicbrainz_correction_refresh_marks (album_id)") == 1
     assert COMPARE_RULES_VERSION >= 8
+
+
+def test_the_queue_says_how_far_a_refresh_of_every_compared_album_is_from_the_settings_read():
+    repository = Repository()
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    assert service.edits_queue_sections()["refreshing"] is None
+    assert service.edits_queue(section="applied")["refreshing"] is None
+
+    repository.settings = lambda: {"auto_submit_bulks": False, "changed_at": None,
+                                   "refresh_checked": 1240, "refresh_total": 14000}
+    assert service.edits_queue_sections()["refreshing"] == {"checked": 1240, "total": 14000}
+    assert service.edits_queue(section="review")["refreshing"] == {"checked": 1240, "total": 14000}
+
+
+def test_a_stored_album_without_a_release_holds_a_rename_row_for_each_track_under_the_old_name():
+    from music_app.services.musicbrainz_corrections_postgres import compare_stored_album
+
+    row = {"state": None, "album_key": "ember", "title": "Ember", "artist_name": "Old Name",
+           "rename_from": "Old Name", "rename_to": "New Name", "proposals": [], "bonus_discs": [],
+           "tracks": [{"track_id": 7, "disc_number": 1, "track_number": 1, "title": "Glow", "artist": "Old Name",
+                       "duration_seconds": 0, "folder": "X:/Music/Ember", "root_kind": "main_library"},
+                      {"track_id": 8, "disc_number": 1, "track_number": 2, "title": "Ash", "artist": "Guest",
+                       "folder": "X:/Inbox/Ember", "root_kind": "new_arrivals"}]}
+    for state in (None, "release_group"):
+        rows = compare_stored_album({**row, "state": state})["rows"]
+        # The rename alone: no broken-file or folder row for an album compared against no release.
+        assert [(item["field"], item["disc_number"], item["track_number"], item["current_value"]) for item in rows] == [
+            ("album_artist", 0, 0, "Old Name"), ("artist", 1, 1, "Old Name")], state

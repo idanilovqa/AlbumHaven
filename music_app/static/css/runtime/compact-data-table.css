@@ -87,6 +87,36 @@
   border-top: 1px solid color-mix(in srgb, var(--cdt-divider, rgba(148, 163, 184, 0.18)) 65%, transparent);
 }
 
+/* A full-span row attached to the row above (rows: { attached: true }) reads as that row's sub-line: no divider
+   between them, its content indented, and a thin elbow from the row above down to the content. It follows the
+   divider and cell rules it overrides. */
+.compact-data-table-row--attached {
+  --cdt-attached-indent: 28px;
+  position: relative;
+  padding-top: 0;
+}
+
+.compact-data-table-row + .compact-data-table-row--attached {
+  border-top: 0;
+}
+
+.compact-data-table-row--attached [data-cdt-full-span] {
+  padding-inline-start: var(--cdt-attached-indent);
+}
+
+.compact-data-table-row--attached::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: calc(var(--cdt-row-padding-inline, 12px) + 6px);
+  inline-size: calc(var(--cdt-attached-indent) - 12px);
+  block-size: calc(50% - var(--cdt-row-padding-block-end, 7px) / 2);
+  border-inline-start: 1px solid var(--cdt-connector, color-mix(in srgb, var(--muted, #94a3b8) 45%, transparent));
+  border-block-end: 1px solid var(--cdt-connector, color-mix(in srgb, var(--muted, #94a3b8) 45%, transparent));
+  border-end-start-radius: 6px;
+  pointer-events: none;
+}
+
 .compact-data-table [data-cdt-action] {
   width: var(--cdt-action-track, auto);
   justify-self: end;
@@ -190,9 +220,11 @@
     padding-top: 0;
   }
 
+  /* The action cell spans the identity and its evidence line, so its divider runs the row's full height. */
   .compact-data-table[data-cdt-mobile="stack"] [data-cdt-action] {
     grid-column: 2;
-    grid-row: 1;
+    grid-row: 1 / span 2;
+    align-self: stretch;
   }
 
   .compact-data-table[data-cdt-mobile="stack"] .compact-data-table-header {

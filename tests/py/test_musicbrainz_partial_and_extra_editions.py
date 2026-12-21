@@ -93,7 +93,7 @@ VELA = "0383dadf-2a4e-4d10-a46a-e9e041da8eb4"
 SONGS = [(f"Scene {number}", 180 + number) for number in range(1, 9)]
 
 
-def _vela_groups(groups, title="Vela"):
+def _vela_groups(groups, title="Vela", local=SONGS):
     """Resolve the 1996 album "Vela" against an artist whose release groups are ``groups``:
     (id, title, first-release year, edition songs), browsed in pages of 100. Returns the decided
     album and the browsed offsets."""
@@ -127,6 +127,8 @@ def _vela_groups(groups, title="Vela"):
                                                       "artist-credit": credit, "media": [
                                                           {"position": 1, "format": "CD",
                                                            "track-count": len(tracks(group)), "tracks": tracks(group)}]}]}, OK
+        if parsed.path.endswith("/release-group/"):
+            return {"release-groups": []}, OK
         if "/release-group/" in parsed.path:
             group = parsed.path.rsplit("/", 1)[-1]
             return {"id": group, "title": by_id[group][0], "primary-type": "Album", "secondary-types": ["Soundtrack"],
@@ -138,11 +140,13 @@ def _vela_groups(groups, title="Vela"):
                     "media": [{"position": 1, "track-count": len(tracks(group)), "tracks": tracks(group)}]}, OK
         if parsed.path.endswith("/release/") or parsed.path.endswith("/recording/"):
             return {"count": 0, "releases": [], "recordings": []}, OK
+        if parsed.path.endswith("/release-group/"):
+            return {"release-groups": []}, OK
         raise AssertionError(f"unexpected request {url}")
 
     album = {"id": 9, "title": title, "year": 1996,
              "tracks": [{"title": title, "duration_seconds": seconds, "disc_number": 1, "track_number": number}
-                        for number, (title, seconds) in enumerate(SONGS, start=1)]}
+                        for number, (title, seconds) in enumerate(local, start=1)]}
     outcome = resolve_album_releases({"artist_mbid": VELA, "canonical_name": "Vela", "local_name": "Vela",
                                       "albums": [album]},
                                      client=MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2",
@@ -187,20 +191,24 @@ def test_a_budget_spent_before_the_albums_year_is_reached_decides_no_group_of_an
     casts = [(_group(20 + number), "Vela", 1976 + number, STAGE[3]) for number in range(40)]
     revival = (_group(9), "Vela", 2025, SONGS)
     decided, _browsed = _vela_groups([STAGE, revival, *casts, FILM])
-    assert decided["release_group_mbid"] != revival[0] and decided["release_mbid"] is None
+    # The group decided keeps its closest edition, marked as no matching edition (matcher 12).
+    assert decided["release_group_mbid"] != revival[0]
+    assert decided["release_mbid"] == decided["release_group_mbid"] and decided["edition"]["no_matching_edition"]
 
 
 def test_a_group_joining_the_albums_title_with_others_never_decides_on_an_edition_of_another_count():
     """"Cold Harbour / Night Lights" (two albums in one) holds every file in order among its other songs,
     and "Cold Harbour / Lantern Road" every file but the last two: the files are one of its albums, which
-    shows nothing about which release is the album's own. The group titled as the album stays."""
+    shows nothing about which release is the album's own. The group titled as the album stays, with its
+    closest edition marked as no matching edition (matcher 12)."""
     own = (_group(4), "Cold Harbour", 1976, STAGE[3])
     lights = (_group(5), "Cold Harbour / Night Lights", 1990,
               SONGS + [("Light One", 200), ("Light Two", 210), ("Light Three", 220)])
     road = (_group(6), "Cold Harbour / Lantern Road", 1990, SONGS[:6])
     for joined in (lights, road):
         decided, _browsed = _vela_groups([own, joined], title="Cold Harbour")
-        assert (decided["release_group_mbid"], decided["release_mbid"]) == (own[0], None), joined[1]
+        assert (decided["release_group_mbid"], decided["release_mbid"]) == (own[0], own[0]), joined[1]
+        assert "closest_edition" in decided["signals"] and decided["edition"]["no_matching_edition"]
 
 
 # The less than certain marker ---------------------------------------------------------------------
@@ -215,3 +223,58 @@ def test_a_decision_short_of_certain_evidence_carries_its_tier_and_evidence_clas
     assert certainty_marker("release", {"track_list", "superset", "bonus_extras"}) == ("cautious", ["bonus_extras"])
     assert certainty_marker("release", certain | {"artist_differs"}) == ("owner_check", ["artist_differs"])
     assert certainty_marker("unresolved", {"partial_copy", "incomplete"}) == (None, None), "nothing decided, no marker"
+
+
+def test_an_edition_holding_every_file_among_more_tracks_is_the_albums_own_with_its_gaps():
+    """Every file pairs with the one edition of the group titled as the album, which simply has more
+    tracks (two between the files and two after them): that edition is the album's own, with its
+    gaps stored as missing tracks, not the closest of none."""
+    longer = SONGS[:3] + [("Lost Song", 205), ("Second Lost Song", 215)] + SONGS[3:] + [("Coda", 90), ("Reprise", 95)]
+    own = (_group(7), "Vela", 1996, longer)
+    decided, _browsed = _vela_groups([own])
+    assert (decided["state"], decided["release_mbid"]) == ("release", own[0])
+    assert not decided["edition"]["no_matching_edition"] and "closest_edition" not in decided["signals"]
+    assert [entry["release_position"] for entry in decided["edition"]["unpaired_release_positions"]] == [
+        4, 5, len(longer) - 1, len(longer)]
+
+
+def test_two_files_every_one_paired_with_a_longer_edition_take_it_as_the_albums_own_with_its_gaps():
+    """Two files are too few for a partial copy; the group's closest edition holds both, and nothing
+    else is local: it is the album's own edition, its other tracks stored as gaps."""
+    own = (_group(8), "Vela", 1996, SONGS)
+    decided, _browsed = _vela_groups([own], local=SONGS[2:4])
+    assert (decided["state"], decided["release_mbid"]) == ("release", own[0])
+    assert not decided["edition"]["no_matching_edition"] and "closest_edition" not in decided["signals"]
+    assert [entry["release_position"] for entry in decided["edition"]["unpaired_release_positions"]] == [
+        1, 2, 5, 6, 7, 8]
+    # A file the edition lacks keeps it the closest of none.
+    decided, _browsed = _vela_groups([own], local=SONGS[2:4] + [("Unrelated Song", 400)])
+    assert decided["edition"]["no_matching_edition"] and "closest_edition" in decided["signals"]
+
+
+def test_files_after_an_editions_own_in_order_leave_it_the_albums_own_with_its_gaps():
+    """Four files pair in order with a longer edition and two more follow them: the edition is the
+    album's own, its other tracks gaps, the two files left over for LOCAL EXTRAS. A file among the
+    edition's own, or fewer than three paired, keeps it the closest of none."""
+    own = (_group(8), "Vela", 1996, SONGS)
+    extras = [("Unrelated Song", 400), ("Another Unrelated Song", 410)]
+    decided, _browsed = _vela_groups([own], local=SONGS[1:5] + extras)
+    assert (decided["state"], decided["release_mbid"]) == ("release", own[0])
+    assert not decided["edition"]["no_matching_edition"] and "closest_edition" not in decided["signals"]
+    assert [entry["release_position"] for entry in decided["edition"]["unpaired_release_positions"]] == [1, 6, 7, 8]
+    decided, _browsed = _vela_groups([own], local=SONGS[1:3] + extras[:1] + SONGS[3:5])
+    assert decided["edition"]["no_matching_edition"]
+    decided, _browsed = _vela_groups([own], local=SONGS[1:3] + extras)
+    assert decided["state"] != "release" or decided["edition"]["no_matching_edition"]
+
+
+def test_extras_after_an_edition_whose_lengths_are_off_keep_it_the_closest_of_none():
+    from music_app.services.musicbrainz_release_identity import extras_trail
+    release = {"media": [{"position": 1, "tracks": [{"position": n, "length": 200_000} for n in range(1, 6)]}]}
+    paired = {"unpaired": [4, 5], "aligned": True,
+              "pairing": [{"release_disc": 1, "release_position": n, "length_delta_s": delta}
+                          for n, delta in enumerate((0.5, -1.0, 2.0, 40.0), start=1)]}
+    assert not extras_trail(paired, 6, release)
+    # Within 3 % of a 200 s track (6 s) it fits, as a title pair does.
+    fitting = paired["pairing"][:3] + [{**paired["pairing"][3], "length_delta_s": 5.5}]
+    assert extras_trail({**paired, "pairing": fitting}, 6, release)

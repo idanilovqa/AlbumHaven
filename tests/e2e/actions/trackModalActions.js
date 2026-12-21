@@ -153,6 +153,22 @@ export class TrackModalActions {
     return this.trackModal.headerTags.allInnerTexts();
   }
 
+  // The release type and every genre of the header (its pill list keeps them all, shown or behind its "…").
+  async readReleaseTypeAndGenres() {
+    const { headerGenreList, headerReleaseType } = this.trackModal;
+    const genres = await headerGenreList.count() ? await headerGenreList.first().getAttribute('data-metadata-pill-values') : '[]';
+    return { releaseType: String(await headerReleaseType.first().textContent() || '').trim(), genres: JSON.parse(genres || '[]') };
+  }
+
+  // The release pages under the album art: each link's label and address.
+  async readReleasePages() {
+    const links = await this.trackModal.releasePageLinks.all();
+    return Promise.all(links.map(async (link) => ({
+      label: String(await link.textContent() || '').trim(),
+      href: await link.getAttribute('href'),
+    })));
+  }
+
   async waitForReady(options = {}) {
     await this.trackModal.waitForPageCondition((selectors) => {
       const modal = document.querySelector(selectors.dialogSelector);

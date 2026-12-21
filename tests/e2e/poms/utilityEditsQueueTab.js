@@ -3,16 +3,22 @@ import { UtilityMainBody } from './utilityMainBody.js';
 
 const ROW = '[data-edits-queue-row]';
 const KIND_GROUP = '[data-edits-queue-kind-group]';
+const MANUAL_EDIT = { selector: '.ui-status-badge', hasText: /^Manual edit$/ };
 
-// Settings → Edits Queue (MusicBrainz Delivery 2): a table per Data Correction kind, and the controls line above them;
-// the MusicBrainz Look Up tab lists the waiting look ups.
+// Settings → Edits Queue (MusicBrainz Delivery 2): one page, a table per Data Correction kind under the controls line,
+// and the queued MusicBrainz look ups as its last section while any are queued.
 export class UtilityEditsQueueTab extends BasePage {
   constructor(page, testInfo = null) {
     super(page, testInfo);
     this.rows = page.locator(ROW);
     this.controls = page.locator('.edits-queue-controls');
     this.body = page.locator('.edits-queue-body');
-    this.lookups = page.locator('.edits-queue-body .edits-queue-entry[data-edits-queue-lookup]');
+    this.lookUpsSection = page.locator('[data-edits-queue-lookups]');
+    this.lookups = this.lookUpsSection.locator('.edits-queue-entry[data-edits-queue-lookup]');
+    // The page's sections in order: the kinds, then the look ups.
+    this.sections = page.locator(`${KIND_GROUP}, [data-edits-queue-lookups]`);
+    // Rows of the user's own Edit Tags saves, which the server never answered.
+    this.manualEditRows = page.locator(ROW).filter({ has: page.locator(MANUAL_EDIT.selector, { hasText: MANUAL_EDIT.hasText }) });
     this.openKindGroups = page.locator(`${KIND_GROUP}[open]`);
     this.kindGroups = page.locator(KIND_GROUP);
     this.writeButton = page.locator('[data-edits-queue-write]');
@@ -27,21 +33,22 @@ export class UtilityEditsQueueTab extends BasePage {
     };
   }
 
-  tab(name) {
-    return this.page.getByRole('tab', { name, exact: true });
-  }
-
-  // Applied automatically / Waiting for approval.
-  section(name) {
-    return this.page.getByRole('tab', { name, exact: true });
-  }
-
   kindGroup(kind) {
     return this.page.locator(`${KIND_GROUP}[data-edits-queue-kind-group="${kind}"]`);
   }
 
   kindRows(kind) {
     return this.kindGroup(kind).locator(ROW);
+  }
+
+  // A kind's rows from the user's own Edit Tags saves.
+  manualEditRowsIn(kind) {
+    return this.kindRows(kind).filter({ has: this.page.locator(MANUAL_EDIT.selector, { hasText: MANUAL_EDIT.hasText }) });
+  }
+
+  // A row's state badge beside its buttons (Applied, Undone).
+  rowStateBadge(row) {
+    return row.locator('[data-cdt-column="actions"] .ui-status-badge');
   }
 
   kindRowActions(kind) {

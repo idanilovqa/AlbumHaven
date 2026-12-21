@@ -84,16 +84,23 @@ function buildAlbumMenuMusicBrainzItems() {
   ];
 }
 
-async function appendAlbumMenuMusicBrainzSearchItems(menu, albumKey) {
-  if (!canRequestMusicBrainzLookups() || !albumKey) return;
+// Asked by the album's key, as its menu actions are (never by its track paths, which name no album here).
+async function appendAlbumMenuMusicBrainzSearchItems(menu, album) {
+  const albumKey = String(album?.key || '');
+  if (!mayRequestMusicBrainzLookups() || !albumKey) return;
   try {
     const response = await fetch(`/api/musicbrainz/lookups/target?album_key=${encodeURIComponent(albumKey)}`,
       { headers: { Accept: 'application/json' } });
     const target = response.ok ? (await response.json())?.target : null;
-    if (!target || menu.hidden || menu.dataset.albumKey !== albumKey) return;
+    if (!target || menu.hidden || menu.albumContext !== album) return;
+    const search = canRequestMusicBrainzLookups();
     const items = [
-      target.artist_has_mbid ? '' : '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-artist">Search MusicBrainz for the artist</button>',
-      target.album_has_mbid ? '' : '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-album">Search MusicBrainz for the album</button>',
+      !search || target.artist_has_mbid ? '' : '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-artist">Search MusicBrainz for the artist</button>',
+      !search || target.album_has_mbid ? '' : '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-album">Search MusicBrainz for the album</button>',
+      // MusicBrainz Info, appended with the Search items so nothing moves under the pointer; it verifies with
+      // its own client, so it stays while lookups cannot be queued.
+      target.identity_editable ? `<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-album-info">${
+        target.album_has_mbid ? 'Edit MusicBrainz ID' : 'Add MusicBrainz Release Group ID'}</button>` : '',
     ].join('');
     if (items) menu.insertAdjacentHTML('beforeend', items);
   } catch {
@@ -109,6 +116,10 @@ const ALBUM_MENU_MUSICBRAINZ_ACTIONS = {
 };
 
 function runAlbumMenuMusicBrainzAction(action, album) {
+  if (action === 'musicbrainz-album-info') {
+    if (album?.key) void openMusicBrainzAlbumInfo(album.key);
+    return true;
+  }
   const request = ALBUM_MENU_MUSICBRAINZ_ACTIONS[action];
   if (!request) return false;
   if (album?.key) void requestMusicBrainzLookup({ targetKind: request[0], mode: request[1], albumKey: album.key });

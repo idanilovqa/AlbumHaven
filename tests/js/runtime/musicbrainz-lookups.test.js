@@ -69,9 +69,10 @@ test('no menu offers a lookup until the server says one can run, nor while enric
     'GET /api/musicbrainz/lookups': { status: 200, body: { queued: [], batches: [], queue_available: false } } } });
   assert.deepEqual([...off.context.buildAlbumMenuMusicBrainzItems()], []);
   const shown = menu();
-  await off.context.appendAlbumMenuMusicBrainzSearchItems(shown, 'k1');
+  await off.context.appendAlbumMenuMusicBrainzSearchItems(shown, shown.albumContext);
   assert.deepEqual(shown.inserted, []);
-  assert.equal(off.requests.length, 0, 'no target status is asked for');
+  // Only MusicBrainz Info, which needs no queue, asks for the album's target status.
+  assert.deepEqual(off.requests.map(([method, url]) => `${method} ${url}`), ['GET /api/musicbrainz/lookups/target?album_key=k1']);
 
   await off.context.refreshMusicBrainzLookupNotifications({ force: true });
   assert.equal(off.context.canRequestMusicBrainzLookups(), false);
@@ -83,7 +84,7 @@ test('no menu offers a lookup until the server says one can run, nor while enric
 
 function menu(albumKey = 'k1') {
   const inserted = [];
-  return { hidden: false, dataset: { albumKey }, inserted, insertAdjacentHTML: (_where, html) => inserted.push(html) };
+  return { hidden: false, albumContext: { key: albumKey }, inserted, insertAdjacentHTML: (_where, html) => inserted.push(html) };
 }
 
 test('the album menu offers both queue lookups, in full MusicBrainz wording, only to the library owner', () => {
@@ -100,24 +101,24 @@ test('search items appear only for what has no MBID, and only on the menu still 
     status: 200, body: { target: { artist_has_mbid: artist, album_has_mbid: album } } } });
 
   let open = menu();
-  await loadContext({ responses: target(false, false) }).context.appendAlbumMenuMusicBrainzSearchItems(open, 'k1');
+  await loadContext({ responses: target(false, false) }).context.appendAlbumMenuMusicBrainzSearchItems(open, open.albumContext);
   assert.match(open.inserted[0], />Search MusicBrainz for the artist<.*>Search MusicBrainz for the album</s);
 
   open = menu();
-  await loadContext({ responses: target(true, false) }).context.appendAlbumMenuMusicBrainzSearchItems(open, 'k1');
+  await loadContext({ responses: target(true, false) }).context.appendAlbumMenuMusicBrainzSearchItems(open, open.albumContext);
   assert.doesNotMatch(open.inserted[0], /for the artist/);
   assert.match(open.inserted[0], /for the album/);
 
   open = menu();
-  await loadContext({ responses: target(true, true) }).context.appendAlbumMenuMusicBrainzSearchItems(open, 'k1');
+  await loadContext({ responses: target(true, true) }).context.appendAlbumMenuMusicBrainzSearchItems(open, open.albumContext);
   assert.deepEqual(open.inserted, []);
 
   open = menu('k2');
-  await loadContext({ responses: target(false, false) }).context.appendAlbumMenuMusicBrainzSearchItems(open, 'k1');
+  await loadContext({ responses: target(false, false) }).context.appendAlbumMenuMusicBrainzSearchItems(open, { key: 'k1' });
   assert.deepEqual(open.inserted, [], 'another album\'s menu is left alone');
 
   const { context, requests } = loadContext({ allowed: false });
-  await context.appendAlbumMenuMusicBrainzSearchItems(menu(), 'k1');
+  await context.appendAlbumMenuMusicBrainzSearchItems(menu(), { key: 'k1' });
   assert.deepEqual(requests, []);
 });
 

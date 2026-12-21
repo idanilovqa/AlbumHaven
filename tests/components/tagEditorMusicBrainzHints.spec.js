@@ -15,7 +15,7 @@ test.use({ viewport: { width: 1280, height: 800 } });
 const RELEASE = { release: 'Brackenfold Choir – Signal Atlas (2003)', album: 'Signal Atlas', album_artist: 'Brackenfold Choir',
   tracks: { 'Signal Atlas/05.flac': 'Stockholm Lights' } };
 
-async function mountEditor(page, { values = {}, release = RELEASE, selected = ['Signal Atlas/05.flac'] } = {}) {
+async function mountEditor(page, { values = {}, release = RELEASE, selected = ['Signal Atlas/05.flac'], album = null } = {}) {
   await page.setContent(`<!doctype html><html><body><div class="tag-editor-modal"><div class="tag-editor-dialog">
     <form class="tag-editor-form" id="tag-editor-form"><div class="tag-editor-artwork" id="tag-editor-artwork"></div>
       ${field('album_artist')}${field('album')}${field('title')}</form>
@@ -26,12 +26,18 @@ async function mountEditor(page, { values = {}, release = RELEASE, selected = ['
   for (const js of ['button-component.js', 'editor-page.js', 'runtime/alert-components.js', 'runtime/musicbrainz-tag-warnings.js', 'runtime/tag-editor-musicbrainz-hints.js']) {
     await page.addScriptTag({ path: path.join(root, 'music_app/static/js', js) });
   }
-  await page.evaluate(({ values, release, selected }) => {
+  await page.evaluate(({ values, release, selected, album }) => {
     const initial = { album_artist: 'Brackenfold Choir', album: 'Signal Atlas', title: 'Stockholm Lights', ...values };
     window.escapeHtml = (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
-    window.state = { tagEditor: { album: { musicbrainz_release: release ? { tag_values: release } : null },
+    window.state = { tagEditor: { album: album || { musicbrainz_release: release ? { tag_values: release } : null },
       tracks: selected.map((path) => ({ path })), values: Object.fromEntries(selected.map((path) => [path, { ...initial }])) } };
     window.getSelectedTagEditorPaths = () => selected;
+    // As in the app: the tags each track opened with, its identity, and the Album Details loaded so far.
+    window.getTrackTagInitialValues = () => ({ ...initial });
+    window.getTagEditorTrackIdentity = (track) => track.path;
+    window.getAlbumRequestKey = (album) => album?.album_key || '';
+    window.loadedAlbumDetails = new Map();
+    window.getCachedHydratedTrackModalAlbum = (key) => window.loadedAlbumDetails.get(key) || null;
     window.getTagEditorFieldDisplayValue = (name, paths) => {
       const shown = new Set(paths.map((path) => window.state.tagEditor.values[path][name]));
       return { value: shown.size === 1 ? [...shown][0] : '', mixed: shown.size > 1 };
@@ -42,6 +48,8 @@ async function mountEditor(page, { values = {}, release = RELEASE, selected = ['
         selected.forEach((path) => { window.state.tagEditor.values[path][input.getAttribute('data-tag-field')] = input.value; });
         window.syncTagEditorMusicBrainzHints();
       });
+      // As in the app, a field's change (it fires on the mousedown that leaves it) syncs the editor again.
+      input.addEventListener('change', () => queueMicrotask(() => window.syncTagEditorMusicBrainzHints()));
     });
     window.EditorPage.mountFooter(document.getElementById('tag-editor-footer'), { showReset: false, canSave: false,
       leadingElement: [document.getElementById('tag-editor-musicbrainz-note')],
@@ -49,10 +57,29 @@ async function mountEditor(page, { values = {}, release = RELEASE, selected = ['
       primary: { label: 'Apply', attributes: { id: 'tag-editor-apply' } } });
     document.addEventListener('click', (event) => window.handleTagEditorMusicBrainzHintClick(event));
     window.syncTagEditorMusicBrainzHints();
-  }, { values, release, selected });
+  }, { values, release, selected, album });
 }
 
 const input = (page, name) => page.locator(`#tag-editor-form [data-tag-field="${name}"]`);
+
+test('an editor opened before Album Details loaded takes the match when the details arrive', async ({ page }) => {
+  // Edit Tags opened from the gallery's copy of the album, which carries no match: nothing shows yet.
+  await mountEditor(page, { album: { album_key: 'brackenfold choir::signal atlas' }, values: { title: 'Stockholm Light' } });
+  await expect(page.locator('#tag-editor-musicbrainz-note')).toBeHidden();
+  await input(page, 'album').fill('Signal Atlsa');
+  await expect(input(page, 'album')).not.toHaveClass(/ui-field-warning-glow/);
+
+  await page.evaluate((release) => {
+    const details = { album_key: 'brackenfold choir::signal atlas', musicbrainz_release: { tag_values: release } };
+    window.loadedAlbumDetails.set(details.album_key, details);
+    window.refreshTagEditorMusicBrainzRelease(details.album_key, details);
+  }, RELEASE);
+
+  // The note measures the tags the editor opened with, not the album typed since.
+  await expect(page.locator('#tag-editor-musicbrainz-note')).toBeVisible();
+  await expect(input(page, 'album')).toHaveClass(/ui-field-warning-glow/);
+  await expect(page.locator('label:has([data-tag-field="album"]) .tag-editor-musicbrainz-hint')).toHaveText('MusicBrainz: Signal Atlas (Use this)');
+});
 
 test('a near spelling shows a MusicBrainz hint under the field', async ({ page }) => {
   await mountEditor(page);
@@ -68,6 +95,24 @@ test('a near spelling shows a MusicBrainz hint under the field', async ({ page }
   await expect(input(page, 'album')).not.toHaveClass(/ui-field-warning-glow/);
   await expect(hint).toHaveCount(0);
   expect(await page.evaluate(() => window.state.tagEditor.values['Signal Atlas/05.flac'].album)).toBe('Signal Atlas');
+});
+
+test('a hint for a name with quotes still takes the click its own field\'s change re-syncs under', async ({ page }) => {
+  const release = { ...RELEASE, album: 'Signal "Atlas" O\'Neil' };
+  await mountEditor(page, { release, values: { album: 'Signal "Atlas" O\'Neil' } });
+  await input(page, 'album').fill('Signal "Atlas" ONeil');
+  await page.locator('label:has([data-tag-field="album"]) .tag-editor-musicbrainz-hint').getByRole('button', { name: 'Use this' }).click();
+  await expect(input(page, 'album')).toHaveValue('Signal "Atlas" O\'Neil');
+});
+
+test('with every track selected the album hint shows and Use this writes every track', async ({ page }) => {
+  const release = { ...RELEASE, tracks: { ...RELEASE.tracks, 'Signal Atlas/06.flac': 'Harbour Lights' } };
+  await mountEditor(page, { release, selected: ['Signal Atlas/05.flac', 'Signal Atlas/06.flac'] });
+  await input(page, 'album').fill('Signal Atlsa');
+  await expect(input(page, 'album')).toHaveClass(/ui-field-warning-glow/);
+  await page.locator('label:has([data-tag-field="album"]) .tag-editor-musicbrainz-hint').getByRole('button', { name: 'Use this' }).click();
+  expect(await page.evaluate(() => Object.values(window.state.tagEditor.values).map((values) => values.album)))
+    .toEqual(['Signal Atlas', 'Signal Atlas']);
 });
 
 test('the hint also works on a track title', async ({ page }) => {

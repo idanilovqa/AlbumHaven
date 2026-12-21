@@ -3304,7 +3304,7 @@ def test_track_upsert_retires_only_vacated_albums_in_same_connection(
         assert carry_params == delete_params == expected
 
 
-def test_retirement_carries_ratings_then_deletes_only_unowned_empty_albums():
+def test_retirement_carries_ratings_then_deletes_every_vacated_album_left_empty():
     from music_app.services import empty_local_album_retirement as retirement
 
     executed = []
@@ -3319,13 +3319,10 @@ def test_retirement_carries_ratings_then_deletes_only_unowned_empty_albums():
     assert "on conflict (library_id, album_key, account_id, disc_key) do nothing" in disc_carry
     assert "on conflict (library_id, album_key) do nothing" in identity_carry
     assert "state.provenance" in carry and "state.provenance" in disc_carry and "state.tag_differs" in identity_carry
-    assert "carried.rating is not distinct from state.rating" in delete
-    assert "and carried.disc_key = state.disc_key" in delete
-    assert "carried.artist_mbid is not distinct from state.artist_mbid" in delete
-    carried_guards = {"rating", "disc_rating", "artist_identity"}
-    for name, clause in retirement.RETIREMENT_GUARDS:
-        for sql in (delete, carry, disc_carry, identity_carry):
-            assert (_normalized_sql(clause) in sql) is (name not in carried_guards)
+    # An empty row goes whatever it holds; only a track keeps it.
+    for sql in (delete, carry, disc_carry, identity_carry):
+        assert _normalized_sql(retirement.RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL) in sql
+    assert "carried." not in delete
 
 
 def test_set_based_track_file_sql_preserves_scoped_upsert_contract():

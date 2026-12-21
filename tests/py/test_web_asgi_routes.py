@@ -1586,6 +1586,34 @@ def test_asgi_view_data_omit_sidebar_skips_cached_library_hydration_for_follow_u
     assert build_calls == [[]]
 
 
+def test_a_page_loaded_before_its_track_moved_plays_it_from_its_new_file(app, monkeypatch):
+    # The page still names the old path; the track's moved-path row points it at the file the track has now.
+    _authorize_loop_fixture(monkeypatch)
+    from music_app.services.library_roots import normalize_library_root_settings
+
+    settings = normalize_library_root_settings(
+        {}, fallback_main_root=Path(app.config["MUSIC_DIR"]).expanduser().resolve(strict=False))
+    app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
+    monkeypatch.setattr("music_app.services.library_roots.PostgresLibraryRootSettingsStore",
+                        lambda config: SimpleNamespace(load_settings=lambda: dict(settings)))
+    old_path = (Path(app.config["MUSIC_DIR"]) / "Shared Album" / "05 - Lantern.mp3").resolve()
+    new_path = (Path(app.config["MUSIC_DIR"]) / "2019 - Various Artists - Northern Tales"
+                / "07 - Lantern Song.mp3").resolve()
+    new_path.parent.mkdir(parents=True, exist_ok=True)
+    new_path.write_bytes(b"moved-track")
+    asgi_app = _make_asgi_app(app)
+    asgi_app.state.flask_app = _FatalFlaskBridge()
+    name_track_file(asgi_app, new_path)
+    asgi_app.state.track_reference_store.moved[(1, str(old_path))] = str(new_path)
+
+    status, _headers, body = _run_asgi_request(asgi_app, "GET", "/track", query={"path": str(old_path)})
+    unknown_status, *_rest = _run_asgi_request(
+        asgi_app, "GET", "/track", query={"path": str(old_path.with_name("never.mp3"))})
+
+    assert (status, body) == (200, b"moved-track")
+    assert unknown_status == 404
+
+
 def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monkeypatch):
     _authorize_loop_fixture(monkeypatch)
     from music_app.services.library_roots import normalize_library_root_settings

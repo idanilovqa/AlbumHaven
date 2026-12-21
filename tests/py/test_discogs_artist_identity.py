@@ -107,6 +107,9 @@ def test_a_new_musicbrainz_match_or_found_discogs_albums_queue_the_artists_ident
             calls.append(self.name)
             return self.result
 
+        def queue_discogs_found(self, local_artist_id):
+            pass
+
         def queue_artist(self, local_artist_id):
             queued.append((self.name, local_artist_id))
 
@@ -127,3 +130,18 @@ def test_a_new_musicbrainz_match_or_found_discogs_albums_queue_the_artists_ident
     MusicBrainzEnrichmentChain(Step("artists", idle), Step("albums", idle), album_discogs_processor=Step("lookups", idle),
                                discogs_identity_processor=identity).process_next(worker_id="w")
     assert calls == ["artists", "albums", "lookups", "identity"]
+
+
+def test_an_unchanged_identity_whose_artist_was_never_read_is_fetched_once_and_its_genres_refreshed():
+    """Discogs stands in for MusicBrainz in the Gallery header: an identity stored before the artist's
+    country was kept has its artist record read once; every run stores, so the header's genres follow."""
+    current = {"discogs_artist_id": 11, "source": "musicbrainz_relationship", "certainty_tier": None,
+               "uncertain_evidence": None, "conflicting_discogs_artist_id": None}
+    for known, asked in (([], [11]), ([11], [])):
+        repository, discogs = _Repository({"musicbrainz_link": 11, "credited": [], "known_ids": known,
+                                           "current": current}), _Discogs()
+        result = DiscogsArtistIdentityProcessor(repository=repository, discogs=discogs, now=lambda: NOW).process_next(
+            worker_id="w")
+        assert result["state"] == "succeeded" and discogs.asked == asked
+        assert repository.stored[0]["row"] is None
+        assert (repository.stored[0]["artist"] or {}).get("id") == (11 if asked else None)

@@ -68,15 +68,17 @@ class DiscogsArtistIdentityProcessor:
         row = decide_identity(musicbrainz_link=context.get("musicbrainz_link"),
                               credited=list(context.get("credited") or []), current=context.get("current"))
         artist = None
-        if row and row["discogs_artist_id"] not in set(context.get("known_ids") or ()):
-            # Its Discogs artist record is kept first, as the identity refers to it.
-            found = self._discogs.artist(int(row["discogs_artist_id"]))
+        # The identity's Discogs artist record, kept first as the identity refers to it; an unchanged identity's
+        # record is read again once when its profile was never read (the Gallery header's country).
+        target = (row or context.get("current") or {}).get("discogs_artist_id")
+        if target and target not in set(context.get("known_ids") or ()):
+            found = self._discogs.artist(int(target))
             classification = str(found.get("classification") or "provider_unavailable")
             if classification != "complete":
                 return self._retry(job_id, attempts, worker_id, classification, observed_at)
             artist = found["artist"]
-        if row:
-            self._repository.store(job_id=job_id, worker_id=worker_id, row=row, artist=artist, observed_at=observed_at)
+        # Every run stores: the identity when it changed, and the artist's Discogs genres for the header.
+        self._repository.store(job_id=job_id, worker_id=worker_id, row=row, artist=artist, observed_at=observed_at)
         self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded",
                                 classification="stored" if row else "unchanged", observed_at=observed_at)
         return {"processed": True, "state": "succeeded", "job_id": job_id, "stored": bool(row)}

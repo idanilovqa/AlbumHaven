@@ -31,7 +31,7 @@ def _medium(position, title, tracks):
                        for number, (name, seconds) in enumerate(tracks, start=1)]}
 
 
-def _client(*, part_tracks=SECOND, included=True, searchable=False, calls=None):
+def _client(*, part_tracks=SECOND, included=True, searchable=False, calls=None, part_title="Vela Project: Dark Rooms"):
     calls = [] if calls is None else calls
 
     def get_json(url, _agent, **_kwargs):
@@ -48,20 +48,20 @@ def _client(*, part_tracks=SECOND, included=True, searchable=False, calls=None):
                 "media": [_medium(1, "Sky Path", FIRST), _medium(2, "Dark Rooms", SECOND)]}]}, OK
         if parsed.path.endswith("/release/") and "query" in query:
             found = searchable and "Dark Rooms" in query["query"][0]
-            return {"releases": [{"id": PART, "title": "Vela Project: Dark Rooms", "date": "2015",
+            return {"releases": [{"id": PART, "title": part_title, "date": "2015",
                                   "track-count": len(part_tracks),
-                                  "release-group": {"id": PART_GROUP, "title": "Vela Project: Dark Rooms"},
+                                  "release-group": {"id": PART_GROUP, "title": part_title},
                                   "artist-credit": _credit(PROJECT)}] if found else []}, OK
         if parsed.path.endswith("/recording") or parsed.path.endswith("/recording/"):
             return {"recordings": []}, OK
         if parsed.path.endswith(f"/release-group/{DOUBLE_GROUP}"):
             relations = [{"type": "included in", "direction": "backward", "target-type": "release_group",
-                          "release_group": {"id": PART_GROUP, "title": "Vela Project: Dark Rooms"}}]
+                          "release_group": {"id": PART_GROUP, "title": part_title}}]
             return {"id": DOUBLE_GROUP, "title": "Twin Rooms", "primary-type": "Album", "first-release-date": "2014",
                     "artist-credit": _credit(ARTIST, PROJECT),
                     "relations": relations if included and "release-group-rels" in inc else []}, OK
         if parsed.path.endswith(f"/release-group/{PART_GROUP}"):
-            return {"id": PART_GROUP, "title": "Vela Project: Dark Rooms", "primary-type": "Album",
+            return {"id": PART_GROUP, "title": part_title, "primary-type": "Album",
                     "first-release-date": "2015", "relations": []}, OK
         if parsed.path.endswith("/release") and "release-group" in query:
             group = query["release-group"][0]
@@ -71,7 +71,7 @@ def _client(*, part_tracks=SECOND, included=True, searchable=False, calls=None):
             return {"releases": [{"id": DOUBLE, "date": "2014", "status": "Official",
                                   "media": [_medium(1, "Sky Path", FIRST), _medium(2, "Dark Rooms", SECOND)]}]}, OK
         if parsed.path.endswith(f"/release/{PART}"):
-            return {"id": PART, "title": "Vela Project: Dark Rooms", "date": "2015",
+            return {"id": PART, "title": part_title, "date": "2015",
                     "release-group": {"id": PART_GROUP}, "artist-credit": _credit(PROJECT),
                     "media": [{**_medium(1, None, part_tracks), "tracks": [
                         {**track, "artist-credit": _credit(PROJECT)}
@@ -80,6 +80,8 @@ def _client(*, part_tracks=SECOND, included=True, searchable=False, calls=None):
             return {"id": DOUBLE, "title": "Twin Rooms", "date": "2014", "release-group": {"id": DOUBLE_GROUP},
                     "artist-credit": _credit(ARTIST, PROJECT),
                     "media": [_medium(1, "Sky Path", FIRST), _medium(2, "Dark Rooms", SECOND)]}, OK
+        if parsed.path.endswith("/release-group/"):
+            return {"release-groups": []}, OK
         raise AssertionError(f"unexpected request {url}")
 
     client = MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)
@@ -124,3 +126,13 @@ def test_a_standalone_release_with_other_tracks_leaves_the_disc_decision():
 def test_without_any_standalone_release_the_disc_decision_stays():
     album, _outcome = _resolve(_client(included=False))
     assert (album["release_group_mbid"], album["release_mbid"], album["disc_position"]) == (DOUBLE_GROUP, DOUBLE, 2)
+
+
+def test_a_standalone_release_fitting_only_by_its_lengths_leaves_a_disc_fitting_by_titles_and_lengths():
+    """A disc of a reissue that lists the album's songs under their own titles at their own lengths
+    fits better than the original release of the same title whose titles are translated: lengths
+    alone never take an album from a disc that agrees on both."""
+    translated = [(f"Mörkt rum {number}", seconds) for number, (_name, seconds) in enumerate(SECOND, start=1)]
+    album, _outcome = _resolve(_client(part_tracks=translated, part_title="Dark Rooms"))
+    assert (album["state"], album["release_group_mbid"], album["release_mbid"], album["disc_position"]) == (
+        "release", DOUBLE_GROUP, DOUBLE, 2)

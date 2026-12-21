@@ -8,7 +8,8 @@ number never matches), found through 0415's index. Two things follow from it:
 - ``metadata.incomplete_copy_of`` on an album that is an incomplete copy of a fuller one (more tracks, years
   that agree, every one of its songs a song of the fuller album at its place). Of the same folded title when
   it has 3 or more tracks; of another title, by the same album artist, only for 1 or 2 tracks in container
-  folders and when exactly one album qualifies. An album folded as a stray copy gets no such link. The link
+  folders, or one track the scan labels a loose track (a single track in a folder of unrelated tracks), and
+  when exactly one album qualifies. An album folded as a stray copy gets no such link. The link
   never folds a card: the duplicate results read it as they read ``stray_duplicate_of``.
 
 Everything is keyed: the relation pass hands in the albums it publishes, and the folders, copies and fuller
@@ -23,6 +24,8 @@ from music_app.services.album_local_membership import physical_album_folder_sql
 from music_app.services.scoped_relation_projection import STRAY_NAMED_ALBUM_SQL
 
 BATCH = 500
+# The scan's membership label on a file that is a lone track among unrelated ones (album_local_membership).
+LOOSE_TRACK_LABEL = "Single track in a folder of unrelated tracks"
 _FOLDER = physical_album_folder_sql("files.private_path")
 _OTHER_FOLDER = physical_album_folder_sql("other_files.private_path")
 
@@ -207,52 +210,78 @@ def _links_ctes(album_ids_sql: str, *, counted: bool) -> str:
     ), copy_sizes as materialized (
       select distinct album_id, track_count, all_placed from copy_tracks
     ), copy_files as materialized (
-      -- The live files of candidates of 1 or 2 tracks, each with its folder, worked out once.
-      select copy_tracks.album_id, files.library_root_id, files.folder_key
+      -- The live files of candidates of 1 or 2 tracks, each with its folder and whether the scan labels it a
+      -- loose track, worked out once.
+      select copy_tracks.album_id, copy_tracks.track_count, files.library_root_id, files.folder_key, files.loose
       from copy_tracks
-      cross join lateral (select files.library_root_id, {_FOLDER} as folder_key from library.local_track_files files
+      cross join lateral (select files.library_root_id, {_FOLDER} as folder_key,
+                                 files.metadata #>> '{{scan_cache,file_entry,local_album_membership_problem}}'
+                                   = '{LOOSE_TRACK_LABEL}' as loose
+                          from library.local_track_files files
                           where files.track_id = copy_tracks.id and files.scan_cache_stale is false offset 0) files
       where copy_tracks.track_count <= 2
-    ), in_containers as materialized (
-      -- A candidate of 1 or 2 tracks whose every live file sits in a container of loose copies.
-      select album_id from copy_sizes where track_count <= 2
-      except
-      select copy_files.album_id from copy_files
-      left join lateral (select classes.is_copy_container from library.local_folder_copy_classes classes
-                         where classes.library_id = %(library_id)s and classes.library_root_id = copy_files.library_root_id
-                           and classes.folder_key = copy_files.folder_key offset 0) classes on true
-      {counted_join}
-      where not coalesce({counted_class}classes.is_copy_container, false)
+    ), artist_linkable as materialized (
+      -- A candidate that may link to an album of another title by its artist: of 1 or 2 tracks whose every live
+      -- file sits in a container of loose copies, or of one track whose file the scan labels a loose track.
+      (select album_id from copy_sizes where track_count <= 2
+       except
+       select copy_files.album_id from copy_files
+       left join lateral (select classes.is_copy_container from library.local_folder_copy_classes classes
+                          where classes.library_id = %(library_id)s and classes.library_root_id = copy_files.library_root_id
+                            and classes.folder_key = copy_files.folder_key offset 0) classes on true
+       {counted_join}
+       where not coalesce({counted_class}classes.is_copy_container, false))
+      union
+      select album_id from copy_files where track_count = 1 and loose
     ), source_songs as materialized (
       -- The live tracks holding the candidates' songs in albums of more tracks than the smallest candidate,
       -- with their album's live track count: only a fuller album can be a source, so equal copies of one song
       -- never pair up.
-      select copies.*, sizes.track_count from ({_copies_of('copy_tracks')}) copies
+      select copies.*, sizes.track_count, source_album.pair_keys from ({_copies_of('copy_tracks')}) copies
       cross join lateral (
         select count(*) as track_count from library.local_tracks tracks
         where tracks.album_id = copies.album_id and {_LIVE_FILE.format(track='tracks')}) sizes
+      cross join lateral (
+        -- What a copy can be paired with this album by: its title, and its artist (see pair_key below).
+        select array_remove(array[
+                 't:' || library.duplicate_identity_text(albums.title),
+                 'a:' || nullif(library.duplicate_identity_text(
+                           coalesce(nullif(albums.metadata ->> 'album_artist', ''), artists.name)), '')],
+                 null) as pair_keys
+        from library.local_albums albums
+        left join lateral (select artists.name from library.local_artists artists
+                           where artists.id = albums.artist_id offset 0) artists on true
+        where albums.id = copies.album_id offset 0) source_album
       where copies.album_id is not null and {_LIVE_FILE.format(track='copies')}
         and sizes.track_count > (select min(track_count) from copy_sizes)
     ), matched as materialized (
       -- Per candidate and fuller album, how many of the candidate's songs it holds at their place: each song's
-      -- copies and sources meet in one grouped pass, so the work is the pairs themselves.
+      -- copies and sources meet in one grouped pass, so the work is the pairs themselves. A copy meets only the
+      -- sources it could qualify with (below): those of its own title when it has 3 tracks or more, and those
+      -- of its artist when it may link by artist (artist_linkable). A song every album holds (a generated library's "Track 1") so
+      -- pairs no unrelated albums: the pairs grow with the albums, never with copies times sources.
       select copy.album_id as copy_id, source.album_id as source_id, source.track_count,
         count(distinct copy.id) as songs, copy.track_count as copy_track_count, copy.all_placed,
         copy.album_title_identity, copy.artist_identity, copy.release_year, copy.folded
       from (select jsonb_agg(placed.copy_track) filter (where placed.copy_track is not null) as copies,
                    jsonb_agg(placed.source_song) filter (where placed.source_song is not null) as sources
-            from (select title_identity, track_number, disc, duration_seconds,
+            from (select title_identity, track_number, disc, duration_seconds, pair_key,
                          jsonb_build_object('id', id, 'album_id', album_id, 'track_count', track_count,
                                             'all_placed', all_placed, 'album_title_identity', album_title_identity,
                                             'artist_identity', artist_identity, 'release_year', release_year,
                                             'folded', folded) as copy_track,
                          null::jsonb as source_song
                   from copy_tracks
+                  cross join lateral unnest(array_remove(array[
+                    case when track_count >= 3 then 't:' || album_title_identity end,
+                    case when album_id in (select album_id from artist_linkable)
+                         then 'a:' || nullif(artist_identity, '') end], null)) as pair_key
                   union all
-                  select title_identity, track_number, disc, duration_seconds, null,
+                  select title_identity, track_number, disc, duration_seconds, pair_key, null,
                          jsonb_build_object('album_id', album_id, 'track_count', track_count)
-                  from source_songs) placed
-            group by title_identity, track_number, disc, duration_seconds) song
+                  from source_songs cross join lateral unnest(source_songs.pair_keys) as pair_key) placed
+            where pair_key is not null
+            group by title_identity, track_number, disc, duration_seconds, pair_key) song
       cross join lateral jsonb_to_recordset(song.copies) as copy(
         id bigint, album_id bigint, track_count bigint, all_placed boolean, album_title_identity text,
         artist_identity text, release_year integer, folded boolean)
@@ -276,7 +305,7 @@ def _links_ctes(album_ids_sql: str, *, counted: bool) -> str:
         and (
           (matched.copy_track_count >= 3
            and library.duplicate_identity_text(sources.title) = matched.album_title_identity)
-          or (matched.copy_id in (select album_id from in_containers)
+          or (matched.copy_id in (select album_id from artist_linkable)
               and library.duplicate_identity_text(sources.title) <> matched.album_title_identity
               and matched.artist_identity <> ''
               and library.duplicate_identity_text(

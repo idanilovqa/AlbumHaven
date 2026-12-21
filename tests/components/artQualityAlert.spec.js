@@ -15,11 +15,13 @@ async function mountAlbumPage(page, { mobile = false, setting = 'enabled' } = {}
     await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
   }
   await page.addScriptTag({ content: `function escapeHtml(v){return String(v ?? '').replaceAll('"','&quot;');} function usesMobilePageLayout(){return ${mobile};}` });
-  for (const file of ['alert-components.js', 'album-details-components.js']) {
+  await page.addScriptTag({ path: path.join(staticRoot, 'js/button-component.js') });
+  // The header's genre pills come from the shared pill list in gallery-main-components.js.
+  for (const file of ['alert-components.js', 'gallery-main-components.js', 'album-details-components.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
   }
   await page.evaluate(() => {
-    document.querySelector('.track-modal-header').innerHTML = buildAlbumDetailsHeaderHtml({ layout: 'classic_bar', artist: 'Sandy Alex G', album: 'Rocket', poorArtQuality: true });
+    document.querySelector('.track-modal-header').innerHTML = buildAlbumDetailsHeaderHtml({ layout: 'classic_bar', artist: 'Corin Vale', album: 'Glass Harbor', poorArtQuality: true });
     renderAlbumArtQualityAlert(document.getElementById('track-modal-cover'), { poor_art_quality: true });
   });
 }

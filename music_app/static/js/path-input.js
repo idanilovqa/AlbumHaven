@@ -17,7 +17,51 @@
       // Browse permission is explicit so hosts can toggle the button without losing it.
       attributes: { 'data-path-input-browse': true, 'data-path-input-browsable': Boolean(options.canBrowse), ...(options.browseAttributes || {}) },
     });
-    return `<div class="ui-path-input ui-input-action${options.className ? ` ${escape(options.className)}` : ''}"><input type="text" autocomplete="off" value="${escape(options.value || '')}" aria-label="${escape(options.ariaLabel || 'Server path')}" placeholder="${escape(options.placeholder || '')}"${options.disabled ? ' disabled' : ''}${inputAttributes}>${browse}${options.trailingHtml || ''}</div>`;
+    const input = `<input type="text" autocomplete="off" value="${escape(options.value || '')}" aria-label="${escape(options.ariaLabel || 'Server path')}" placeholder="${escape(options.placeholder || '')}"${options.disabled ? ' disabled' : ''}${inputAttributes}>`;
+    const suffix = options.suffix && String(options.suffix.text || '') ? options.suffix : null;
+    // A suffix: dim text the field completes the typed path with, drawn inline right after the typed text (or the
+    // placeholder) by a ghost line over the input; bindSuffix keeps it there.
+    const field = suffix
+      ? `<span class="ui-path-input__field">${input}<span class="ui-path-input__ghost" aria-hidden="true"><span class="ui-path-input__typed">${escape(options.value || options.placeholder || '')}</span><span class="ui-path-input__suffix" data-path-input-suffix${suffix.editable ? ' data-path-input-suffix-editable' : ''}>${escape(suffix.text)}</span></span></span>`
+      : input;
+    return `<div class="ui-path-input ui-input-action${suffix ? ' ui-path-input--suffixed' : ''}${options.className ? ` ${escape(options.className)}` : ''}">${field}${browse}${options.trailingHtml || ''}</div>`;
+  }
+
+  /* Keeps a rendered suffix right after the typed text: the ghost takes the input's font, its typed part the
+     input's value (the placeholder when empty), and it moves with the input's horizontal scroll. A click on an
+     editable suffix makes it the user's own text. Returns the function that removes the listeners. */
+  function bindSuffix(container, { onAdopt } = {}) {
+    const input = container.querySelector('input');
+    const ghost = container.querySelector('.ui-path-input__ghost');
+    const typed = container.querySelector('.ui-path-input__typed');
+    const suffix = container.querySelector('[data-path-input-suffix]');
+    if (!input || !ghost || !typed || !suffix) return () => {};
+    const style = getComputedStyle(input);
+    ghost.style.font = style.font;
+    ghost.style.letterSpacing = style.letterSpacing;
+    const sync = () => {
+      typed.textContent = input.value || input.placeholder || '';
+      ghost.style.transform = input.scrollLeft ? `translateX(-${input.scrollLeft}px)` : '';
+    };
+    const adopt = (event) => {
+      if (!suffix.hasAttribute('data-path-input-suffix-editable')) return;
+      event?.preventDefault?.();
+      input.value = `${input.value}${suffix.textContent}`;
+      suffix.remove();
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+      sync();
+      if (typeof onAdopt === 'function') onAdopt(input.value);
+    };
+    input.addEventListener('input', sync);
+    input.addEventListener('scroll', sync);
+    suffix.addEventListener('click', adopt);
+    sync();
+    return () => {
+      input.removeEventListener('input', sync);
+      input.removeEventListener('scroll', sync);
+      suffix.removeEventListener('click', adopt);
+    };
   }
 
   /* Browses server-side folders inside the configured bounds and resolves to the chosen path or null. */
@@ -84,7 +128,7 @@
     });
   }
 
-  const api = { render, choose };
+  const api = { render, choose, bindSuffix };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (scope) scope.AlbumHavenPathInput = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -282,3 +282,57 @@ def test_live_a_folder_repeating_only_some_tracks_lists_their_copies(library):
     assert result.get("has_duplicate_files") is True
     assert sorted(source["track_count"] for source in result["duplicate_sources"]) == [9, 17]
     assert "Duplicate files" in _problematic_reasons(library, entries[0])
+
+
+def _execute(library, statement, params=None):
+    import psycopg
+
+    with psycopg.connect(library.setup_url) as connection:
+        connection.execute(statement, params)
+
+
+def _covered_copies(library):
+    """FLAC and MP3 copies in one covered album folder: duplicates are the album's only problem."""
+    entries = _copy_entries(library, ("mp3", "flac"))
+    cover = Path(entries[0]["path"]).with_name("cover.jpg")
+    cover.write_bytes(b"cover fixture")
+    for entry in entries:
+        entry.update(cover_path=str(cover), local_cover_width=1200, local_cover_height=1200)
+    library.seed(*entries)
+    assert _problematic_reasons(library, entries[0]) == {"Duplicate files"}
+    return entries
+
+
+def _prepare(library):
+    from music_app.services import problematic_index
+
+    problematic_index.prepare_for_serving(library.repository)
+
+
+def test_live_a_problematic_files_rebuild_lists_copies_one_folder_holds(library):
+    """The whole-library rebuild evaluates an album whose stored duplicate result has copies, wherever they sit."""
+    entries = _covered_copies(library)
+    _execute(library, "delete from library.problematic_index_dirty_albums")
+    _execute(library, "update library.problematic_index_state set builder_version = 'previous'")
+
+    _prepare(library)
+
+    assert _problematic_reasons(library, entries[0]) == {"Duplicate files"}
+
+
+def test_live_a_duplicate_results_backfill_finding_new_copies_lists_their_album(library):
+    """A new duplicate-results version that finds copies the previous one did not marks that album, by key, for
+    its Problematic Files item: the stored result alone is not the item."""
+    entries = _covered_copies(library)
+    key = library.key(entries[0])
+    # As the previous version left it: no copies stored, no item, no marks.
+    _execute(library, "delete from library.album_duplicate_results where album_key = %s", (key,))
+    _execute(library, """delete from library.problematic_index_items
+                   where album_id = (select id from library.local_albums where album_key = %s)""", (key,))
+    _execute(library, "delete from library.problematic_index_dirty_albums")
+    _execute(library, "update library.album_duplicate_results_state set version = 'previous'")
+
+    _prepare(library)
+
+    assert _stored_result(library, entries[0]).get("has_duplicate_files") is True
+    assert _problematic_reasons(library, entries[0]) == {"Duplicate files"}

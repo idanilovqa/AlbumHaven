@@ -967,16 +967,27 @@ def _backfill_duplicate_results(repository: Any, connection: Any, library_id: in
             ))
             if report:
                 report("Duplicate results", start + len(batch), len(album_keys))
+        # An album whose stored result this version changes is marked, by key, for its Problematic Files item:
+        # the item reads its duplicates when it is evaluated, never from this table afterwards.
+        previous = {int(_value(row, "album_id")): _value(row, "result") for row in connection.execute(
+            "select album_id, result from library.album_duplicate_results where library_id = %s", (library_id,),
+        ).fetchall()}
+        current = {int(row["album_id"]): json.loads(str(row["result"])) for row in rows}
+        changed = sorted(album_id for album_id in previous.keys() | current.keys()
+                         if previous.get(album_id) != current.get(album_id))
         connection.execute("delete from library.album_duplicate_results where library_id = %s", (library_id,))
         if rows:
             connection.cursor().executemany(_DUPLICATE_RESULT_SQL, rows)
+        if changed:
+            connection.cursor().executemany("select library.mark_problematic_album_dirty(%s, %s)",
+                                            [(library_id, album_id) for album_id in changed])
         connection.execute(
             """update library.album_duplicate_results_state set status = 'ready', updated_at = now()
                where library_id = %s and version = %s""",
             (library_id, DUPLICATE_RESULTS_VERSION),
         )
     _LOGGER.info("Duplicate results backfill completed %s", json.dumps({
-        "albums": len(album_keys), "stored_results": len(rows),
+        "albums": len(album_keys), "stored_results": len(rows), "changed_results": len(changed),
         "elapsed_ms": round((time.monotonic() - started) * 1000, 1),
     }))
 

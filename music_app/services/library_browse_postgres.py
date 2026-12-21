@@ -16913,6 +16913,10 @@ def _problematic_files_sql(
                    or position('издание' in file_album) > 0
                    or position('remaster' in file_album) > 0)""",
             "select album_id from duplicate_album_ids",
+            # Copies the stored duplicate results hold wherever they sit (one folder's copies, linked copies).
+            """select results.album_id from library.album_duplicate_results results
+               join bootstrap_context on bootstrap_context.library_id = results.library_id
+               where (results.result ->> 'has_duplicate_files')::boolean""",
             "select album_id from file_rating_mismatch_albums",
             """select album_id from active_track_order_rollup
                where incomplete_track_order is true""",

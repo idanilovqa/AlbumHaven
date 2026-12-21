@@ -4610,11 +4610,24 @@ function buildMusicBrainzEditionGapsHtml(gaps) {
   return `${[...trackTables, ...missing].join('')}<div class="utility-detected-actions">${link}</div>`;
 }
 
-// An album holding one disc of an edition other albums of yours hold the rest of: names them and the choice.
+// An album holding one disc of an edition other albums of yours hold the rest of, or part of a disc whose rest they
+// hold: names them and the choice.
 function buildMusicBrainzEditionPartsHtml(parts) {
-  const others = (parts.others || []).map((other) => `CD ${other.disc_number} is your album "${other.title || ''}"`);
-  const sentence = `This album is CD ${parts.disc_number} of a ${parts.total_discs}-CD edition. ${others.join('; ')}.`
-    + ' No album of yours holds the whole edition. Combine them to keep the edition as one album, or leave them as they are.';
+  const others = parts.others || [];
+  const disc = Number(parts.disc_number);
+  const halves = others.length > 0 && others.every((other) => Number(other.disc_number) === disc);
+  let opening;
+  if (halves) {
+    const titles = others.map((other) => `"${other.title || ''}"`);
+    const named = titles.length > 1 ? `albums ${titles.slice(0, -1).join(', ')} and ${titles[titles.length - 1]}` : `album ${titles[0]}`;
+    const whole = Number(parts.total_discs) > 1 ? `CD ${disc} of its edition` : 'the album';
+    opening = `This album holds part of ${whole}; the rest of it is your ${named}.`;
+  } else {
+    const named = others.map((other) => `CD ${other.disc_number} is your album "${other.title || ''}"`);
+    opening = `This album is CD ${disc} of a ${parts.total_discs}-CD edition. ${named.join('; ')}.`;
+  }
+  const sentence = `${opening} No album of yours holds the whole edition.`
+    + ' Combine them to keep the edition as one album, or leave them as they are.';
   return `<p class="utility-detail-meta">${escapeHtml(sentence)}</p>`;
 }
 

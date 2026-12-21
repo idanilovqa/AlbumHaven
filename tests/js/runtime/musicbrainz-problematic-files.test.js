@@ -764,3 +764,18 @@ test('an album holding one disc of an edition names the album holding the other 
       { album_key: 'a::b', title: 'First', disc_number: 1 }, { album_key: 'a::c', title: 'Third', disc_number: 3 }] } });
   assert.match(three, /This album is CD 2 of a 3-CD edition\. CD 1 is your album &quot;First&quot;; CD 3 is your album &quot;Third&quot;\. No album/);
 });
+
+test('two halves of one disc say the album holds part of it and name the rest', () => {
+  const { context } = loadContext();
+  const reasons = ['MBID: Other disc in another album'];
+  const twoCd = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: reasons, musicbrainz_edition_parts: {
+    disc_number: 2, total_discs: 2, others: [{ album_key: 'a::b', title: 'Second Half', disc_number: 2 }] } });
+  assert.match(twoCd, /<p class="utility-detail-meta">This album holds part of CD 2 of its edition; the rest of it is your album &quot;Second Half&quot;\. No album of yours holds the whole edition\. Combine them to keep the edition as one album, or leave them as they are\.<\/p>/);
+  const oneCd = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: reasons, musicbrainz_edition_parts: {
+    disc_number: 1, total_discs: 1, others: [{ album_key: 'a::b', title: 'Second Half', disc_number: 1 }] } });
+  assert.match(oneCd, /This album holds part of the album; the rest of it is your album &quot;Second Half&quot;\. No album/);
+  const three = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: reasons, musicbrainz_edition_parts: {
+    disc_number: 1, total_discs: 1, others: [{ album_key: 'a::b', title: 'B', disc_number: 1 },
+                                             { album_key: 'a::c', title: 'C', disc_number: 1 }] } });
+  assert.match(three, /the rest of it is your albums &quot;B&quot; and &quot;C&quot;\. No album/);
+});

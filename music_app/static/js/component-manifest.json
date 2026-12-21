@@ -1316,6 +1316,7 @@
         "js/runtime/album-details-cache.js",
         "js/runtime/album-details-components.js",
         "js/runtime/alert-components.js",
+        "js/runtime/android-bridge-client.js",
         "js/runtime/browser-navigation-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/browser-viewport-helpers.js",

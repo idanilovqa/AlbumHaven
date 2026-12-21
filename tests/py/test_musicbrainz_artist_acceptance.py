@@ -81,9 +81,9 @@ def test_album_416189_negative_one_album_or_a_known_artist_or_a_second_act_renam
 # a compilation listing it) is the artist's album, never credited elsewhere; the names it went by are kept.
 def test_album_1515_an_accepted_credit_is_the_artists_and_keeps_the_name_it_went_by():
     found = {"state": "release", "signals": ["artist_differs", "durations", "track_count", "track_list"]}
-    accept_credit(found, {"related_artist"}, [{"name": "Manning Ensemble", "kind": "member_of", "mbid": KALE}])
+    accept_credit(found, {"related_artist"}, [{"name": "Kale Ensemble", "kind": "member_of", "mbid": KALE}])
     assert found["signals"] == ["durations", "related_artist", "track_count", "track_list"]
-    assert found["artist_names"] == [{"name": "Manning Ensemble", "kind": "member_of", "mbid": KALE}]
+    assert found["artist_names"] == [{"name": "Kale Ensemble", "kind": "member_of", "mbid": KALE}]
 
 
 def test_album_4376_negative_an_accepted_compilation_names_no_other_artist():
@@ -97,7 +97,7 @@ def test_album_1515_the_names_an_accepted_album_went_by_are_stored_with_its_deci
 
     from music_app.services.musicbrainz_release_identity_postgres import _album_row
 
-    names = [{"name": "Manning Ensemble", "kind": "member_of", "mbid": KALE}]
+    names = [{"name": "Kale Ensemble", "kind": "member_of", "mbid": KALE}]
     found = {"local_album_id": 5, "state": "release", "release_mbid": "rel", "signals": ["related_artist"],
              "artist_names": names}
     observed = datetime(2026, 1, 1, tzinfo=timezone.utc)

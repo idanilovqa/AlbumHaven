@@ -58582,7 +58582,7 @@ function buildEditsQueueRefreshingHtml() {
   const checked = Math.min(total, Number(run.checked || 0));
   const label = `${checked.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} albums`;
   return `<div data-edits-queue-refreshing>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true,
-    title: 'Updating suggestions', progress: { label, value: (checked / total) * 100 } })}</div>`;
+    className: 'on-page-alert--compact', title: 'Updating suggestions', progress: { label, value: (checked / total) * 100 } })}</div>`;
 }
 
 function buildEditsQueueLookupsHtml(items) {

@@ -322,6 +322,27 @@ button.small-alert[data-open-musicbrainz-artist-problem]:is(:hover, :focus-visib
 .on-page-alert--inline-actions .on-page-alert__actions { margin-top: 5px; }
 .on-page-alert__progress { display: grid; gap: 8px; margin-top: 16px; color: var(--muted, var(--appearance-muted, #b8c7d6)); }
 .on-page-alert__progress progress { width: 100%; height: 8px; accent-color: var(--text, #f9fafb); }
+/* Compact with progress: the title and the progress label share the message line and the bar runs under both, so
+   the box holds that content and its padding only. The bar adds no width of its own (contain: inline-size). */
+.on-page-alert--compact .on-page-alert__content:has(> .on-page-alert__progress) {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: start;
+  column-gap: 8px;
+  row-gap: 4px;
+  font-size: 0.82rem;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.on-page-alert--compact .on-page-alert__content:has(> .on-page-alert__progress) > .on-page-alert__title { font-size: inherit; }
+.on-page-alert--compact .on-page-alert__progress { display: contents; }
+.on-page-alert--compact .on-page-alert__progress progress {
+  grid-column: 1 / -1;
+  width: auto;
+  height: 4px;
+  margin: 0;
+  contain: inline-size;
+}
 .on-page-alert__actions .ui-button:not(.ui-button--small) {
   min-height: 44px;
   padding: 0 16px;

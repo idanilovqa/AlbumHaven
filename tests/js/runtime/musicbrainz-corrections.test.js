@@ -1511,6 +1511,7 @@ test('while suggestions are being updated the queue says how many albums of how 
 
   const alert = html.match(/<div data-edits-queue-refreshing><section class="on-page-alert on-page-alert--info[^"]*" role="status"[\s\S]*?<\/section><\/div>/);
   assert.ok(alert, 'one info status alert');
+  assert.match(alert[0], /^<div data-edits-queue-refreshing><section class="[^"]*\bon-page-alert--compact\b/, 'the compact alert');
   assert.equal(text(alert[0]), 'Updating suggestions 1,240 of 14,000 albums');
   assert.match(alert[0], /<strong class="on-page-alert__title">Updating suggestions<\/strong><label class="on-page-alert__progress">/);
   assert.match(alert[0], /<progress max="100" value="9" aria-label="1,240 of 14,000 albums">/);

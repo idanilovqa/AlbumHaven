@@ -7,6 +7,9 @@ is a double album, and medium 1 is never a bonus. An album that is one disc loca
 tracks agree with exactly one such disc (track count and titles, as the matcher compares an album with a
 release). The same disc in several editions is one fit; the main album's own edition is chosen when it holds it.
 
+``find_boxset_parts`` decides a box release of three or more media held as several local albums of one artist:
+each part agrees, disc by disc, with exactly one run of the box's media, and no run is claimed twice.
+
 ``bonus_disc_plan`` is what the Edits Queue item applies: both albums' files under the main album's folder in
 subtitled disc folders ("CD1 - <main title>", "CD2 - <disc title>"), and the bonus tracks taking the main album's
 album, album artist, year and genres with their disc. Pure: the caller reads the rows by key and applies the
@@ -14,6 +17,7 @@ plan through Combine's mover and the tag writer.
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Mapping
 import re
 
@@ -62,6 +66,46 @@ def find_bonus_disc(album_tracks: list[Mapping[str, object]],
                 if str(release["release_mbid"]) == str(group.get("main_release_mbid") or ""):
                     found.update(release_mbid=str(release["release_mbid"]), disc_position=position)
     return next(iter(fits.values())) if len(fits) == 1 else None
+
+
+def _runs(discs: list[list[Mapping[str, object]]], media: Mapping[int, list[str]]) -> list[tuple[int, int]]:
+    """The runs of ``media`` (first and last position) that the local discs agree with, disc by disc."""
+    positions = sorted(media)
+    return [(positions[start], positions[start + len(discs) - 1])
+            for start in range(len(positions) - len(discs) + 1)
+            if all(_fits(disc, media[positions[start + offset]]) for offset, disc in enumerate(discs))]
+
+
+def find_boxset_parts(albums: Iterable[Mapping[str, object]],
+                      groups: Iterable[Mapping[str, object]]) -> dict[str, object] | None:
+    """The box release of three or more media that two or more of the given albums (one artist's, each with
+    ``album_key`` and ``tracks``) are parts of, or None. ``groups`` holds the candidate release groups with their
+    stored ``releases``. Each part agrees with exactly one run of the box's media, and no run is claimed twice;
+    of several boxes the one with the most parts wins, then the one with the fewest media."""
+    discs_by_album = {str(album["album_key"]): local_discs(list(album.get("tracks") or ())) for album in albums}
+    best: tuple[tuple[int, int, int], dict[str, object]] | None = None
+    order = 0
+    for group in groups:
+        for release in group.get("releases") or ():
+            media = _media(release)
+            order += 1
+            if len(media) < 3:
+                continue
+            runs = {key: found[0] for key, discs in discs_by_album.items()
+                    if discs and len(found := _runs(discs, media)) == 1}
+            claimed = Counter(position for first, last in runs.values() for position in range(first, last + 1))
+            parts = sorted(({"album_key": key, "first_disc": first, "last_disc": last}
+                            for key, (first, last) in runs.items()
+                            if all(claimed[position] == 1 for position in range(first, last + 1))),
+                           key=lambda part: part["first_disc"])
+            if len(parts) < 2:
+                continue
+            rank = (-len(parts), len(media), order)
+            if best is None or rank < best[0]:
+                best = (rank, {"release_group_mbid": str(group["release_group_mbid"]),
+                               "release_mbid": str(release["release_mbid"]),
+                               "main_album_key": parts[0]["album_key"], "parts": parts})
+    return best[1] if best else None
 
 
 def _folder_name(disc: int, title: str) -> str:

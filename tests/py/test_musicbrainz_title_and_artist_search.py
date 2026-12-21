@@ -156,3 +156,19 @@ def test_a_folder_name_is_only_a_hint_the_credit_must_agree_with():
     mirror = _GroupMirror()
     _decided(_in_folder(_album(), "Orin Vale - 2016 - Lantern Gate"), "Lantern Collective", mirror)
     assert mirror.group_queries == [(("Lantern Gate", "Lantern Collective"), {})]
+
+
+def test_an_album_its_artists_groups_leave_undecided_is_searched_by_title_and_artist_too():
+    from music_app.services.musicbrainz_release_identity import _search_unmatched_titles
+    album = _album()
+    for state, diagnostic in (("release_group", None), ("unresolved", "title_only"), ("unresolved", "tracks_differ")):
+        results = [{"local_album_id": album["id"], "state": state, "diagnostic": diagnostic, "signals": ["track_list"],
+                    "release_group_mbid": "00000000-0000-4000-8000-00000000ffff" if state != "unresolved" else None}]
+        releases = _search_unmatched_titles([album], results, "Lantern Collective", _GroupMirror())
+        assert (results[0]["state"], results[0]["release_mbid"]) == ("release", RELEASE)
+        assert RELEASE in releases
+    # A release already decided is never searched again.
+    mirror = _GroupMirror()
+    decided = [{"local_album_id": album["id"], "state": "release", "diagnostic": None, "signals": []}]
+    _search_unmatched_titles([album], decided, "Lantern Collective", mirror)
+    assert "search_release_groups" not in mirror.calls

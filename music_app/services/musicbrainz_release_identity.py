@@ -537,11 +537,27 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
         if release and "lengths_proven" in result["signals"] and _rival_by_lengths(album, result, release, mirror, asked):
             result.update(state="release_group", release_mbid=None)
             continue
+        group = release_groups.get(result.get("release_group_mbid")) or {}
+        closest = None
+        if not release and result["state"] == "release_group" and "track_list" in result["signals"] \
+                and not result.get("disc_position"):
+            # No edition of the group is the album's own: the closest one, its differences shown as
+            # missing and extra tracks (matcher 12).
+            listing = _ask_once(asked, mirror, "release_group_editions", result["release_group_mbid"])
+            closest = closest_edition(album, (listing or {}).get("releases") or [],
+                                      year_of(group.get("first_release_date")))
+            found = _ask_once(asked, mirror, "lookup_release_tracklist", closest["id"]) if closest else None
+            if found and found.get("release"):
+                release = releases[closest["id"]] = found["release"]
+                result.pop("suggestion", None)
+                result.update(state="release", release_mbid=closest["id"],
+                              signals=sorted(set(result["signals"]) | {"closest_edition"}))
         if not release:
             continue
-        group = release_groups.get(result.get("release_group_mbid")) or {}
         release = _choose_edition(album, result, release, mirror, releases, asked, names,
                                   original_year=year_of(group.get("first_release_date")))
+        if closest:
+            result["edition"]["no_matching_edition"] = True
         result["track_artists"] = display_track_artists(album.get("tracks") or [], release,
                                                         pairing=result["edition"]["track_pairing"])
         discs = local_discs(album.get("tracks") or [])
@@ -670,6 +686,33 @@ def _date_order(date: object) -> int:
     missing; an undated release last."""
     parts = (str(date or "").split("-") + ["", ""])[:3]
     return int("".join(part.zfill(width) if part.isdigit() else "9" * width for part, width in zip(parts, (4, 2, 2))))
+
+
+_COMBINED = re.compile(r"\s(?:/|\+|&)\s")
+
+
+def closest_edition(album: dict[str, object], editions: list[dict[str, object]],
+                    original_year: int | None = None) -> dict[str, object] | None:
+    """For an album whose group has no edition of its own, the edition closest to its files (matcher 12):
+    the most files paired, then the album's own release over one combining it with another ("A / B"),
+    then the nearest track count, the group's original year and the earliest. None when no edition pairs
+    at least half of the files, and two."""
+    tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
+    title = fold(album.get("title"))
+    best, best_rank = None, None
+    for edition in editions:
+        count = sum(len(medium.get("tracks") or []) for medium in edition.get("media") or [])
+        if not count:
+            continue
+        paired = len(pair_tracks(tracks, edition)["pairing"])
+        if paired < max(2, (len(tracks) + 1) // 2):
+            continue
+        combined = bool(_COMBINED.search(str(edition.get("title") or ""))) and fold(edition.get("title")) != title
+        rank = (paired, not combined, -abs(count - len(tracks)),
+                bool(original_year) and year_of(edition.get("date")) == original_year, -_date_order(edition.get("date")))
+        if best_rank is None or rank > best_rank:
+            best, best_rank = edition, rank
+    return best
 
 
 def preferred_release(album: dict[str, object], release: dict[str, object], editions: list[dict[str, object]],
@@ -1284,14 +1327,19 @@ def _title_and_artist_search(album: dict[str, object], local_name: str) -> tuple
     return (hint.get("album") if not title or is_placeholder("album", title) else title) or title, hint["artist_hint"]
 
 
+_SEARCHED_AGAIN = frozenset({"no_title_match", "title_only", "tracks_differ"})
+
+
 def _search_unmatched_titles(albums: list[dict[str, object]], results: list[dict[str, object]], local_name: str,
                              mirror: _Mirror) -> dict[str, dict[str, object]]:
-    """Each album of a known artist none of its own groups is titled like, searched by title and artist name
-    (matcher 11): a release it decides replaces the album's result. Stops when the budget is spent. Returns
-    the releases decided."""
+    """Each album of a known artist its own groups leave without a release (none titled like it, matcher 11;
+    a group with no edition of its own, or titled like it with other tracks, matcher 12), searched by title
+    and artist name: the index finds a group an artist's long list of groups may not reach. A release it
+    decides replaces the album's result. Stops when the budget is spent. Returns the releases decided."""
     releases, related = {}, {}
     for index, result in enumerate(results):
-        if result["state"] != "unresolved" or result["diagnostic"] != "no_title_match":
+        if not (result["state"] == "release_group"
+                or (result["state"] == "unresolved" and result["diagnostic"] in _SEARCHED_AGAIN)):
             continue
         found = _release_by_title_and_artist(albums[index], local_name, mirror, related)
         if found is None:

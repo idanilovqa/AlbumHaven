@@ -703,7 +703,7 @@ def folder_base_name(folder: str) -> str:
 def album_folder_rows(tracks: list[Mapping[str, object]], *, source: str,
                       exceptions: Mapping[tuple, str]) -> list[dict[str, object]]:
     """One row per folder of the album outside its own album folder: the album folders the folder rule keeps one
-    album (album_separation; disc and part folders belong to theirs), the one holding most of its tracks its own.
+    album (album_separation; disc and part folders belong to theirs), the one holding most of its tracks its own (of two holding as many, the one in the main library).
     The row names both folders by name and its outside folder's first track. A folder of found tracks (another
     album's folder) is the found tracks' own rows' to move; one the user removed from the queue stays."""
     from music_app.services.album_separation import album_folder_groups
@@ -712,7 +712,8 @@ def album_folder_rows(tracks: list[Mapping[str, object]], *, source: str,
     if len(groups) < 2:
         return []
     members = [[track for track in tracks if track.get("folder") in group] for group in groups]
-    home = max(range(len(groups)), key=lambda index: (len(members[index]), -index))
+    home = max(range(len(groups)), key=lambda index: (
+        len(members[index]), all(track.get("root_kind") == _MAIN_ROOT for track in members[index]), -index))
     home_name = folder_base_name(min(groups[home], key=len))
     home_roots = {track.get("root_kind") for track in members[home]}
     rows = []

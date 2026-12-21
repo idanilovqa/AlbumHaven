@@ -1996,7 +1996,7 @@ def test_a_track_in_another_albums_folder_waits_to_move_until_its_folder_is_its_
     assert repository.save_move_target(**{**saved, "local_track_id": tracks[1]["id"]}) is False, "no folder row"
     page = repository.kind_pages(section="review", kinds=["release_folder"], after=None, limit=10, rows=50)
     album = page["release_folder"]["albums"][0]
-    assert album["folder_name"] == f"Robin Example - {tracks[0]['album']}", "no year known: artist - album"
+    assert album["folder_name"] == f"1993 - Robin Example - {tracks[0]['album']}", "year - artist - album"
     assert [(row["local_track_id"], row["move_parent"], row["move_folder"], row["move_folder_custom"])
             for row in album["rows"]] == [(tracks[0]["id"], "X:\\Library\\Scores", "Amber Cedar", True)]
     assert repository.save_move_target(**{**saved, "parent_path": "", "folder_name": ""}) is True

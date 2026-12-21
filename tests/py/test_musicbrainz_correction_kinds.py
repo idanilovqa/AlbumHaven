@@ -1569,3 +1569,15 @@ def test_a_renamed_track_with_a_guests_copy_title_at_its_place_still_names_its_o
                             "track_id": 12})
     rows = [row for row in compare_album(album)["rows"] if row["kind"] == "artist_rename" and row["field"] == "artist"]
     assert [(row["track_number"], row.get("local_track_id")) for row in rows] == [(1, 11)]
+
+
+def test_of_two_folders_holding_as_many_tracks_the_main_library_one_is_the_albums_own():
+    # One track in the main-library album folder, one in New Arrivals: path order would make New Arrivals home.
+    tracks = [{"track_id": 21, "disc_number": 1, "track_number": 1, "title": "Song 1", "folder": "X:/Music/Northern Tales",
+               "root_kind": "main_library"},
+              {"track_id": 22, "disc_number": 1, "track_number": 2, "title": "Song 2",
+               "folder": "X:/Inbox/Northern Tales (extra)", "root_kind": "new_arrivals"}]
+    for ordered in (tracks, tracks[::-1]):
+        [row] = album_folder_rows(ordered, source="musicbrainz", exceptions={})
+        assert (row["current_value"], row["proposed_value"], row["mode"], row["local_track_id"]) == (
+            "Northern Tales (extra)", "Northern Tales", "auto", 22)

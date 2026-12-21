@@ -33,6 +33,7 @@ from music_app.services.musicbrainz_evidence import (
     joined_suites,
     _compact,
     _contained_with_its_length,
+    _scripts,
     _starts_remote_title,
     _track_title_forms,
     _within_typo_distance,
@@ -50,6 +51,7 @@ from music_app.services.musicbrainz_evidence import (
     work_titles,
 )
 from music_app.services.musicbrainz_musical_keys import keys_differ
+from music_app.services.track_transliteration import romaji_reads_as
 from music_app.services.tracklist_sections import local_disc_number, untagged_disc
 
 # The matcher's own per-track length agreement (album_signals' "durations").
@@ -70,6 +72,32 @@ _LOOSE_TITLE_SHARE = 0.6
 
 # A tag cut off inside a bracket it opened, on digits ("... (2").
 _CUT_IN_BRACKETS = re.compile(r"\(\d+$")
+# A name that is no name ("Track 3", "Untitled", "?"), in letters only.
+_UNNAMED = re.compile(r"^(?:(?:hidden|bonus|audio)?track|piste|titel|untitled|unknown|part|pt)?(?:\d*|[ivx]+)$")
+_LINK_WORDS = frozenset("the a an of and in on to at for de la le les el du des der die das und".split())
+# A title naming a release track pairs with it off in length (a name beats a length) up to this far.
+_TITLED_OFF_SECONDS = 30
+_TITLED_OFF_SHARE = 0.3
+
+
+def _titles_contradict(local: object, remote: object, works: frozenset[str] = frozenset()) -> bool:
+    """Two real titles in one script that share no word and are not one spelling apart: a length
+    alone never makes them one song ("Coral Gate" is not "Lantern Lies"). A name that is no name
+    ("Track 3", or a work's part alone: "Lantern Vale, Part 3"), or a title in another script (a
+    translation), leaves the length to decide."""
+    texts = [str(local or ""), str(remote or "")]
+
+    def unnamed(text: str) -> bool:
+        part = without_work(text, works)
+        return bool(_UNNAMED.match(_letters_only(text)) or part and _UNNAMED.match(_letters_only(part)))
+
+    if any(unnamed(text) for text in texts):
+        return False
+    scripts = [_scripts(text) for text in texts]
+    if not scripts[0] or scripts[0] != scripts[1]:
+        return False
+    words = [set(re.findall(r"\w+", fold(text))) - _LINK_WORDS for text in texts]
+    return not words[0] & words[1] and title_share(*texts) < _LOOSE_TITLE_SHARE
 
 
 def same_track_title(local: object, remote: object, works: frozenset[str] = frozenset()) -> bool:
@@ -94,6 +122,7 @@ def same_track_title(local: object, remote: object, works: frozenset[str] = froz
     return bool(forms(local) & remote_forms) \
         or _starts_remote_title(local, {remote_compact} - {""}) \
         or greeklish_same(local, remote) \
+        or romaji_reads_as(local, remote) \
         or folded in works and remote_folded.startswith(folded + " ") \
         or len(compact) >= _TYPO_TITLE_LENGTH and not loosely_same_song(local, remote) and any(
             len(other) >= _TYPO_TITLE_LENGTH and _within_typo_distance(compact, other)
@@ -245,11 +274,28 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
                                           if rival_scores.get(others[0], 0) >= best] == [index]:
             pairs[index] = others[0]
     taken = set(pairs.values()) | covered
+    # A file titled like one free release track whose length it misses pairs with it all the same (a name
+    # beats a length: another transfer, a split point shifted), where its length fits no other free track
+    # (else the name is on the wrong file), the gap stays within 30 s or 30 % and the pair keeps the order.
+    # A joined release track ("… / Hidden Song") has its own length rule (_joined_pairs).
+    for index in sorted(misnamed - set(pairs)):
+        own = [other for other in titled[index] if other not in taken]
+        if len(own) != 1 or _JOINED.search(str(remote[own[0]].get("title") or "")) or any(
+                _fits(local_tracks[index], remote[other], offset) for other in range(len(remote)) if other not in taken):
+            continue
+        length = float(remote[own[0]].get("length") or 0) / 1000
+        if gap(index, own[0]) <= max(_TITLED_OFF_SECONDS, _TITLED_OFF_SHARE * length) \
+                and all(pairs[other] < own[0] for other in pairs if other < index) \
+                and all(pairs[other] > own[0] for other in pairs if other > index):
+            pairs[index] = own[0]
+            taken.add(own[0])
+            misnamed.discard(index)
     # The tracks still left pair in order, each within 3 s (or by a similar title where the release
     # has no length): the most such pairs. A title naming a part or version of another release
     # song is that song, never the one its length happens to fit.
     left = [index for index in range(len(local_tracks)) if index not in pairs]
     free = [other for other in range(len(remote)) if other not in taken]
+    named = {other for others in titled.values() for other in others}
     versions = {index: {other for other in range(len(remote)) if index not in misnamed and loosely_same_song(
         local_tracks[index].get("title"), remote[other].get("title"))} for index in left}
 
@@ -258,7 +304,11 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
             return False
         if _difference(local_tracks[index], remote[other]) is None:
             return title_share(local_tracks[index].get("title"), remote[other].get("title")) >= _LOOSE_TITLE_SHARE
-        return _fits(local_tracks[index], remote[other], offset)
+        # Names crossed between files (a misnamed file whose length fits a track another file names) pair
+        # by length; any other title that contradicts the release's never pairs by length alone.
+        return _fits(local_tracks[index], remote[other], offset) and (
+            index in misnamed and other in named
+            or not _titles_contradict(local_tracks[index].get("title"), remote[other].get("title"), works))
 
     for index, other in _in_order_pairs(left, free, {(index, other) for index in left for other in free
                                                      if leftover_fits(index, other)}):

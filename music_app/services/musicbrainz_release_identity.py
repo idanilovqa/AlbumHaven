@@ -52,6 +52,7 @@ from music_app.services.musicbrainz_enrichment import (
     _Mirror,
     _ProviderFailure,
     _compare_tracks,
+    _date_order,
     _fetch_tracks,
     _gather_album_evidence,
     _match_box_set_discs,
@@ -697,14 +698,19 @@ def _ask_once(asked: dict[tuple[str, str], object], mirror: _Mirror, method: str
     return asked[(method, mbid)]
 
 
-def _date_order(date: object) -> int:
-    """A release date's order, earliest lowest: "1998" after "1998-07-09"; an unknown part ("1998-??-09") as if
-    missing; an undated release last."""
-    parts = (str(date or "").split("-") + ["", ""])[:3]
-    return int("".join(part.zfill(width) if part.isdigit() else "9" * width for part, width in zip(parts, (4, 2, 2))))
-
-
 _COMBINED = re.compile(r"\s(?:/|\+|&)\s")
+
+
+def _restarting_folders(tracks: list[dict[str, object]]) -> list[list[dict[str, object]]]:
+    """An album's folders when two or more each number their files from 1 (two albums or two discs
+    merged), else none. Only files with an id and a folder are told apart."""
+    folders: dict[str, list[dict[str, object]]] = {}
+    for track in tracks:
+        if track.get("folder") and track.get("id") is not None:
+            folders.setdefault(str(track["folder"]), []).append(track)
+    starting = [folder for folder in folders.values()
+                if any(int(track.get("track_number") or 0) == 1 for track in folder)]
+    return starting if len(starting) >= 2 else []
 
 
 def closest_edition(album: dict[str, object], editions: list[dict[str, object]],
@@ -715,13 +721,21 @@ def closest_edition(album: dict[str, object], editions: list[dict[str, object]],
     at least half of the files, and two."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
     title = fold(album.get("title"))
+    restarts = _restarting_folders(tracks)
     best, best_rank = None, None
     for edition in editions:
         count = sum(len(medium.get("tracks") or []) for medium in edition.get("media") or [])
         if not count:
             continue
-        paired = len(pair_tracks(tracks, edition)["pairing"])
+        pairing = pair_tracks(tracks, edition)["pairing"]
+        paired = len(pairing)
         if paired < max(2, (len(tracks) + 1) // 2):
+            continue
+        # Folders that each number from 1 are two albums merged (or two discs): an edition pairing only
+        # one of them is not the album's (matcher 12, two bands' albums of one title).
+        paired_ids = {row.get("local_track_id") for row in pairing}
+        if any(2 * len([track for track in folder if track.get("id") in paired_ids]) < len(folder)
+               for folder in restarts):
             continue
         combined = bool(_COMBINED.search(str(edition.get("title") or ""))) and fold(edition.get("title")) != title
         rank = (paired, not combined, -abs(count - len(tracks)),
@@ -1710,10 +1724,14 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
     if "tracks_differ" in signals and level is None:
         malformed = _heading_listed_as_track(album, evidence)
         return _unresolved(album, "musicbrainz_tracklist_malformed" if malformed else "tracks_differ")
-    if 0 < len(album.get("tracks") or []) <= 2 and "track_list" not in signals:
+    whole = "whole_release_in_one_file" in signals and evidence.get("title") == "exact"
+    if 0 < len(album.get("tracks") or []) <= 2 and "track_list" not in signals and not whole:
         # One or two songs prove nothing by a length, a year or a count: only their titles decide (matcher 12).
         return _unresolved(album, "tracks_differ")
-    if len(album.get("tracks") or []) == 1 and not _ONE_SONG_SIGNALS <= signals:
+    if whole:
+        # One file as long as the whole release, under its title: that release (matcher 12).
+        level = "strong"
+    elif len(album.get("tracks") or []) == 1 and not _ONE_SONG_SIGNALS <= signals:
         # One song matches only on everything: its title, its length and the year (its credit: see
         # _one_song_credited_elsewhere). Or the album's title song is the single's own album version.
         # (album_signals' "album_version", for a release titled exactly as the album).
@@ -1743,7 +1761,7 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
     # Every length in place beside the album's own title is the release, its titles corrected.
     lengths_proven = not near and evidence.get("title") == "exact" and {"lengths_proven", "track_count"} <= signals
     certain = level == "strong" and (_CERTAIN_SIGNALS <= signals or signals & EDITION_IN_ORDER_SIGNALS
-                                     or lengths_proven) and evidence.get("release_id")
+                                     or lengths_proven or whole) and evidence.get("release_id")
     if album.get("derived") or any(track.get("derived") for track in album.get("tracks") or []):
         # Read through placeholder tags filled from file names: this album's own release, never
         # evidence of who its local artist is.

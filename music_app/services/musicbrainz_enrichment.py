@@ -1459,7 +1459,7 @@ def _every_edition(album: dict[str, object], best: dict[str, object], mirror) ->
                 continue
             trial = {**best, "remote": remote, "signals": signals, "level": album_level(best["title"], signals),
                      "release_id": edition["id"], "disc": disc}
-            rank = _edition_rank(trial, album)
+            rank = _edition_rank(trial, album, edition.get("date"))
             if found is None or rank > found_rank:
                 found, found_rank = trial, rank
     return found
@@ -1472,15 +1472,23 @@ _JOINED_TITLES = re.compile(r"\s/\s")
 _EDITION_IN_ORDER = frozenset({"incomplete", "bonus_extras"})
 
 
-def _edition_rank(trial: dict[str, object], album: dict[str, object]) -> tuple:
+def _date_order(date: object) -> int:
+    """A release date's order, earliest lowest: "1998" after "1998-07-09"; an unknown part ("1998-??-09") as if
+    missing; an undated release last."""
+    parts = (str(date or "").split("-") + ["", ""])[:3]
+    return int("".join(part.zfill(width) if part.isdigit() else "9" * width for part, width in zip(parts, (4, 2, 2))))
+
+
+def _edition_rank(trial: dict[str, object], album: dict[str, object], date: object = None) -> tuple:
     """``album_rank``, then among editions of another count the one pairing the most files (matcher 12: one whose
     second disc is the album's own second disc before one leaving that disc as extras), then the one closest to
-    the files' count."""
+    the files' count, then the earliest (the original edition among equal reissues)."""
     if _CERTAIN_SIGNALS <= trial["signals"]:
-        return (*album_rank(trial), 0, 0)
+        return (*album_rank(trial), 0, 0, 0)
     paired = len(pair_tracks(album.get("tracks") or [],
                              {"media": [{"position": 1, "tracks": trial["remote"]["tracks"]}]})["pairing"])
-    return (*album_rank(trial), paired, -abs(len(trial["remote"]["tracks"]) - len(album.get("tracks") or [])))
+    return (*album_rank(trial), paired, -abs(len(trial["remote"]["tracks"]) - len(album.get("tracks") or [])),
+            -_date_order(date))
 
 
 def _match_box_set_discs(candidate, albums, local_name, mirror) -> None:

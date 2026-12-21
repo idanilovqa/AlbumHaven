@@ -27,6 +27,7 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Any
 
@@ -290,6 +291,38 @@ def track_translations(tracks: Iterable[Mapping[str, object]], *, stored: Mappin
     if not shared:
         return {}
     return dict(zip(recordings, shared.most_common(1)[0][0]))
+
+
+# A long vowel written out or not ("Toudai" / "Todai"): the same reading.
+_LONG_VOWELS = re.compile(r"(?:ou|oo|uu|aa|ii|ee)")
+# How nearly two readings agree to be one title: one slip in about ten letters.
+_READING_SHARE = 0.85
+
+
+@lru_cache(maxsize=4096)
+def _reading_key(title: str) -> str | None:
+    """A Japanese title's romaji, folded and with long vowels shortened; None when it holds no
+    Japanese or cutlet cannot read it."""
+    if not _JAPANESE_RUN.search(title) or not _has(title, _KANA + _HAN):
+        return None
+    latin = _romaji(_bracketed(title)[0] or title)
+    return _LONG_VOWELS.sub(lambda found: found.group()[0], latin_search_key(latin)) if latin else None
+
+
+def romaji_reads_as(local: object, remote: object) -> bool:
+    """A title in Latin letters that reads as a Japanese one (matcher 12): the Japanese title's romaji
+    and the Latin title, outside its brackets (an English translation), agree with long vowels written
+    or not and spacing aside ("Aoi Todai" is 青い灯台, read "Aoi toudai")."""
+    latin_text, japanese = str(local or ""), str(remote or "")
+    if needs_transliteration(latin_text) or not needs_transliteration(japanese):
+        latin_text, japanese = japanese, latin_text
+    if needs_transliteration(latin_text):
+        return False
+    reading = _reading_key(japanese)
+    latin = _LONG_VOWELS.sub(lambda found: found.group()[0], latin_search_key(_bracketed(latin_text)[0]))
+    if not reading or len(latin) < 3:
+        return False
+    return reading == latin or SequenceMatcher(None, reading, latin).ratio() >= _READING_SHARE
 
 
 def latin_search_key(text: object) -> str:

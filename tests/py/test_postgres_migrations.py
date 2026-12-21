@@ -4403,5 +4403,8 @@ def test_discogs_release_link_migration_keeps_one_answer_per_discogs_release():
     assert "check (state in ('found', 'not_found'))" in sql
     assert "check (how in ('url_relation', 'tracks'))" in sql
     assert "check ((state = 'found') = (release_mbid is not null and how is not null))" in sql
+    # Which Discogs releases name a MusicBrainz release, read by that release.
+    assert ("create index if not exists discogs_release_musicbrainz_releases_release_mbid_idx\n"
+            "  on integration.discogs_release_musicbrainz_releases (release_mbid);") in sql
     # Each row is asked for by the matcher; the migration backfills nothing.
     assert "insert into" not in sql

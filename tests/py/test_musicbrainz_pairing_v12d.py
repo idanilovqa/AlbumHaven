@@ -239,3 +239,14 @@ def test_a_band_named_after_its_leader_agrees_written_with_a_possessive_or_with_
     assert name_keys("Orin Vale’s Glass Project") & name_keys("Orin Vale & The Glass Project")
     assert name_keys("Orin Vale's Glass Project") & name_keys("Orin Vale and the Glass Project")
     assert not name_keys("Orin Vale") & name_keys("Orin Vale & The Glass Project")
+
+
+def test_titles_whose_numbers_are_swapped_agree_where_every_length_fits_in_place():
+    local = [("Групповая импровизация №2", 952), ("Групповая импровизация №1", 2808)]
+    remote = [("Групповая Импровизация # 1 • Group Improvisation # 1", 956),
+              ("Групповая Импровизация # 2 • Group Improvisation # 2", 2800)]
+    assert "track_list" in album_signals({"tracks": _files(local)}, {"tracks": _release(remote)["media"][0]["tracks"]})
+    # Lengths out of place leave the numbers to tell the songs apart.
+    swapped = [(title, seconds) for (title, _), (_, seconds) in zip(remote, reversed(remote))]
+    assert "track_list" not in album_signals({"tracks": _files(local)},
+                                             {"tracks": _release(swapped)["media"][0]["tracks"]})

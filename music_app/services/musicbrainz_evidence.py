@@ -1074,9 +1074,14 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
                     and _paired_in_order(sorted(part, key=_place), remote_tracks, works) is not None
                 signals |= {"incomplete", "partial_copy", "track_list", "durations"} if in_order else {"reordered_tracks"}
         def near_in_place(local: dict[str, object], remote: dict[str, object]) -> bool:
+            # Every length fits in place, so a title before its parts' list, either side of a bilingual title
+            # ("A • B") and a title with its number set aside agree too: the lengths tell the songs apart.
             title = GUEST.sub("", str(local.get("title") or ""))
-            return bool(near_title(title, remote.get("title"))) or bool(near_title(title, _head(remote.get("title")))) \
-                or _same_movement(local.get("title"), remote.get("title"), works)
+            forms = {remote.get("title"), _head(remote.get("title")), *_BILINGUAL.split(str(remote.get("title") or ""))}
+            unnumbered = _NUMBERED.sub(" ", title)
+            return any(near_title(title, form) or (len(fold(unnumbered).replace(" ", "")) >= 6
+                                                   and near_title(unnumbered, _NUMBERED.sub(" ", str(form or ""))))
+                       for form in forms if form) or _same_movement(local.get("title"), remote.get("title"), works)
 
         if "track_list" not in signals and _every_position_fits(local_tracks, remote_tracks, share=_TITLED_SHARE) \
                 and sum(map(near_in_place, local_tracks, remote_tracks)) >= 0.9 * len(local_tracks):
@@ -1291,6 +1296,10 @@ def _suite_songs(tracks: list[dict[str, object]]) -> list[str | None]:
     titles = [str(track.get("title") or "") for track in tracks]
     return [(strip_suite(title, part) or None) if part and part.song else None
             for title, part in zip(titles, album_suites(titles))]
+
+
+_BILINGUAL = re.compile(r"\s+[•·|]\s+")
+_NUMBERED = re.compile(r"(?:[#№]|\bno\.?)?\s*\d+\b", re.IGNORECASE)
 
 
 def _head(title: object) -> str:

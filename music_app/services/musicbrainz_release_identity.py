@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 
 import re
+from collections import defaultdict
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
@@ -67,6 +68,7 @@ from music_app.services.musicbrainz_track_order import (
     same_track_title,
     same_recordings,
     same_tracklist,
+    track_length_agrees,
 )
 from music_app.services.track_transliteration import needs_transliteration, transliteration_media
 from music_app.services.tracklist_sections import (
@@ -1154,6 +1156,13 @@ def _release_or_disc(album: dict[str, object], release: dict[str, object], full:
     """The album against the whole release, and against each disc of a multi-disc one: the evidence that agrees
     best, with the ``remote`` it compared; None for another version of the album."""
     media = [medium for medium in full.get("media") or [] if medium.get("tracks")]
+    if box_set_discs_agree(album.get("tracks") or [], media):
+        # Discs of a box set, by the box's own disc numbers: the box, its other discs missing (matcher 12).
+        signals = {"box_set_discs", "incomplete", "track_list", "durations"}
+        return {"title": agreement, "group": {"id": release["release_group_id"]}, "signals": signals,
+                "level": album_level(agreement, signals), "release_id": release["id"], "disc": None,
+                "remote": {"first_release_date": release.get("date"),
+                           "tracks": [track for medium in media for track in medium["tracks"]]}}
     trials = [(None, [track for medium in media for track in medium["tracks"]])]
     if len(media) > 1:
         trials += [(int(medium.get("position") or index), medium["tracks"]) for index, medium in enumerate(media, 1)]
@@ -1338,6 +1347,25 @@ def _family_name_names_artist(local_name: str, credits: list[dict[str, object]])
 
 
 _YEAR_IN_TITLE = re.compile(r"\b(?:19|20)\d{2}\b")
+
+
+def box_set_discs_agree(tracks: list[dict[str, object]], media: list[dict[str, object]]) -> bool:
+    """The album's files on two or more discs of a release of more, by the release's disc numbers, each disc
+    the release's own track by track: the same titles and lengths (``track_length_agrees``)."""
+    by_disc: dict[int, list[dict[str, object]]] = defaultdict(list)
+    for track in tracks:
+        by_disc[int(track.get("disc_number") or 0)].append(track)
+    numbered = {int(medium.get("position") or 0): medium.get("tracks") or [] for medium in media}
+    if len(by_disc) < 2 or len(numbered) <= len(by_disc) or not set(by_disc) <= set(numbered) - {0}:
+        return False
+    for disc, files in by_disc.items():
+        listed = numbered[disc]
+        files = sorted(files, key=lambda track: int(track.get("track_number") or 0))
+        if len(files) != len(listed) or not all(
+                same_track_title(local.get("title"), remote.get("title")) and track_length_agrees(local, remote)
+                for local, remote in zip(files, listed)):
+            return False
+    return True
 
 
 def _names_another_version(album: dict[str, object], release: dict[str, object]) -> bool:

@@ -98,3 +98,34 @@ def test_a_credit_whose_initials_spell_the_local_name_is_the_artists_own():
               {"name": "Barrow", "artist_name": "Barrow", "join_phrase": " & "},
               {"name": "Kale", "artist_name": "Kale", "join_phrase": ""}]
     assert credit_initials_name("OBK", joined)
+
+
+BOX = {"id": "00000000-0000-4000-8000-0000000000f1", "title": "Harbour Nights", "date": "2008", "track_count": 5,
+       "release_group_id": "00000000-0000-4000-8000-0000000000f2", "release_group_title": "Harbour Nights",
+       "credits": []}
+BOX_MEDIA = [{"position": 1, "tracks": [{"position": 1, "title": "First Night, Part 1", "length": 2528000}]},
+             {"position": 2, "tracks": [{"position": 1, "title": "First Night, Part 2", "length": 3220000}]},
+             {"position": 3, "tracks": [{"position": 1, "title": "Second Night, Part 1", "length": 4105000}]},
+             {"position": 4, "tracks": [{"position": 1, "title": "Second Night, Part 2", "length": 2588000},
+                                        {"position": 2, "title": "Encore", "length": 300000}]}]
+
+
+def _night(discs, songs):
+    return {"id": 11, "title": "Harbour Nights: Second Night", "year": 2008,
+            "tracks": [{"title": title, "track_number": n, "disc_number": disc, "duration_seconds": seconds}
+                       for n, (disc, title, seconds) in enumerate(zip(discs, *zip(*songs)), 1)]}
+
+
+def test_an_album_holding_two_discs_of_a_box_by_their_numbers_is_that_box_its_other_discs_missing():
+    from music_app.services.musicbrainz_release_identity import _release_or_disc
+    album = _night([3, 4, 4], [("Second Night, Part 1", 4104), ("Second Night, Part 2", 2586), ("Encore", 299)])
+    evidence = _release_or_disc(album, BOX, {"id": BOX["id"], "media": BOX_MEDIA}, "partial")
+    assert {"box_set_discs", "incomplete", "track_list", "durations"} <= evidence["signals"]
+    assert evidence["level"] == "strong" and evidence["disc"] is None
+    # A disc whose songs differ, or files on discs the box numbers otherwise, are not.
+    wrong = _night([3, 4, 4], [("Second Night, Part 1", 4104), ("Other Song", 2586), ("Encore", 299)])
+    assert "box_set_discs" not in (_release_or_disc(wrong, BOX, {"id": BOX["id"], "media": BOX_MEDIA}, "partial")
+                                   or {"signals": set()})["signals"]
+    moved = _night([1, 2, 2], [("Second Night, Part 1", 4104), ("Second Night, Part 2", 2586), ("Encore", 299)])
+    assert "box_set_discs" not in (_release_or_disc(moved, BOX, {"id": BOX["id"], "media": BOX_MEDIA}, "partial")
+                                   or {"signals": set()})["signals"]

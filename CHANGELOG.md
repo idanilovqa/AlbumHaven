@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.196 - 2026-12-21
+
+- Test harness only, no change to the app (owner-approved question 48). Every watcher spec's fixture cleanup now stops the app before it deletes the watched media, then removes the owned inventory and starts the replacement app. Before, the deletion happened under the running watcher, which started a targeted reconciliation that the stop then cut off, and the inventory cleanup refused what it left (FTC-PREVIEW-STORAGE-001/002 in #456 run 50880356922). A failed stop is reported with the other cleanup failures, and the media and inventory are still removed. No case, budget, timeout or assertion changed.
+
 ## 0.12.186 - 2026-12-21
 
 - CI and test harness only, no change to the app: the Playwright wrapper could kill processes that were never the app's. Windows keeps a dead parent's PID in a process's parent field, so when the app's PID matched one a boot-time system process still named as its parent, the wrapper's process-tree walk reached services.exe and everything it started while the app ran. In run 50511889567 that ended a PostgreSQL backend under the other functional lane, whose connections all dropped into crash recovery (FTC-COVERS-028), and the wrapper itself failed with exit 2 when sppsvc refused its kill. The walk now follows a parent link only to a process created no earlier than its parent, and never lists or walks a process whose start time it can't read. It never stops smss, csrss, wininit, winlogon, services, lsass or svchost, and logs a `[process-tree-protected]` line instead. It also no longer runs `taskkill /T`, which does its own parent-PID walk: it stops each checked process by PID, leaves first, and only while it still has the creation identity the snapshot read. No case, budget, timeout or assertion changed.

@@ -3326,6 +3326,7 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
 // release (release_set) follows the album's songs under that release's heading, one heading per release; a set
 // found nowhere (local_extra) closes the last disc under "LOCAL EXTRAS". All leave the disc their tags name, except
 // a song found nowhere that sits before its disc's last song of the release: it keeps its place (inOrderLocalOnly).
+// The sets after the album's songs are numbered on from that disc's last number (continuedNumber), their tags kept.
 function placeLeftoverSets(groups, trackRowByPath, inOrder) {
   const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
   const isLocalExtra = (track) => !inOrder.has(track) && Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set);
@@ -3357,9 +3358,10 @@ function placeLeftoverSets(groups, trackRowByPath, inOrder) {
     return { track, rank: headingRank.get(heading), index };
   }).sort((left, right) => left.rank - right.rank || left.index - right.index).map((item) => item.track);
   if (!extras.length) return placed;
-  if (!placed.length) return [{ ...groups[0], tracks: extras }];
-  const last = placed[placed.length - 1];
-  return [...placed.slice(0, -1), { ...last, tracks: [...last.tracks, ...extras] }];
+  const last = placed.length ? placed[placed.length - 1] : { ...groups[0], tracks: [] };
+  const from = Math.max(0, ...last.tracks.map((track, index) => Number(getAlbumTrackDisplayNumber(track, index)) || 0));
+  const numbered = extras.map((track, index) => ({ ...track, continuedNumber: from + index + 1 }));
+  return [...placed.slice(0, -1), { ...last, tracks: [...last.tracks, ...numbered] }];
 }
 
 // The tracks found nowhere (local_extra) that come before their disc's last song of the matched release, at a track
@@ -3475,7 +3477,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       const currentTimeDisplay = isCurrentTrack
         ? `${formatLoopTime(playback.currentTime || 0)} / ${duration || formatTrackDuration(playback.duration) || '0:00'}`
         : duration;
-      const trackValue = getAlbumTrackDisplayNumber(track, index);
+      const trackValue = track.continuedNumber || getAlbumTrackDisplayNumber(track, index);
       const trackRow = trackRowByPath.get(trackPath) || null;
       // An applied MusicBrainz data correction (S4) shows in place of the tag; the tag stays.
       const displayTitle = String(track.display_title || trackRow?.title || track.title || '').trim();

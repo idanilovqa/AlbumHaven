@@ -8254,15 +8254,19 @@ const ALBUM_SERVICE_LINK_PROVIDERS = Object.freeze({
   musicbrainz: Object.freeze({ label: 'MusicBrainz', host: /(^|\.)musicbrainz\.org$/, icon: '/static/images/icons/service-musicbrainz.png' }),
 });
 
-// Known release pages under the album art. Only HTTPS pages on each service's own host render.
+// One release page's badge (icon and service name), as under the album art and after a tracklist heading that
+// names a release. Only an HTTPS page on the service's own host renders.
+function buildAlbumServiceLinkHtml(link) {
+  const provider = ALBUM_SERVICE_LINK_PROVIDERS[String(link?.provider || '')];
+  let url = null;
+  try { url = new URL(String(link?.url || '')); } catch { url = null; }
+  if (!provider || !url || url.protocol !== 'https:' || !provider.host.test(url.hostname)) return '';
+  return `<a class="album-details-service-link" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer"><img class="album-details-service-link__icon" src="${provider.icon}" alt="" width="16" height="16"><span class="album-details-service-link__label">${provider.label}</span></a>`;
+}
+
+// Known release pages under the album art.
 function buildAlbumServiceLinksHtml(links = []) {
-  const items = (Array.isArray(links) ? links : []).map((link) => {
-    const provider = ALBUM_SERVICE_LINK_PROVIDERS[String(link?.provider || '')];
-    let url = null;
-    try { url = new URL(String(link?.url || '')); } catch { url = null; }
-    if (!provider || !url || url.protocol !== 'https:' || !provider.host.test(url.hostname)) return '';
-    return `<a class="album-details-service-link" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer"><img class="album-details-service-link__icon" src="${provider.icon}" alt="" width="16" height="16"><span class="album-details-service-link__label">${provider.label}</span></a>`;
-  }).filter(Boolean);
+  const items = (Array.isArray(links) ? links : []).map(buildAlbumServiceLinkHtml).filter(Boolean);
   return items.length ? `<div class="album-details-service-links" aria-label="Release pages">${items.join('')}</div>` : '';
 }
 
@@ -34211,18 +34215,23 @@ function albumTrackSectionKey(track) {
   return section && edition ? `${section}\u0000${edition}` : section;
 }
 
-// Bonus tracks from another edition: their heading links that edition on MusicBrainz, as the service's icon.
-// A set on the album's Discogs release (EXTRA - Discogs): the Discogs link the album cover shows, for that release.
-function albumTrackEditionLinkHtml(track) {
-  if (typeof ButtonComponent === 'undefined') return '';
-  if (track?.editionReleaseMbid) {
-    return ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon',
-      subject: 'this edition', href: `https://musicbrainz.org/release/${track.editionReleaseMbid}` });
+// A sub-section's heading. Bonus tracks from another edition: the heading links that edition on MusicBrainz, as the
+// service's icon after it. A set on the album's Discogs release ("EXTRA - Discogs (<release title>)"): the Discogs
+// badge the album art shows, linking that release, stands in the heading for the word "Discogs".
+const ALBUM_TRACK_DISCOGS_SECTION = /^(EXTRA - )Discogs(.*)$/;
+function albumTrackSectionHeadingHtml(section, track) {
+  const title = (text) => `<span class="album-track-table__section-title">${escapeHtml(text.trim())}</span>`;
+  const discogs = ALBUM_TRACK_DISCOGS_SECTION.exec(section);
+  if (track?.editionDiscogsReleaseId && discogs && typeof buildAlbumServiceLinkHtml === 'function') {
+    const badge = buildAlbumServiceLinkHtml({ provider: 'discogs',
+      url: `https://www.discogs.com/release/${track.editionDiscogsReleaseId}` });
+    return `${title(discogs[1])}${badge}${discogs[2].trim() ? title(discogs[2]) : ''}`;
   }
-  return track?.editionDiscogsReleaseId
-    ? ButtonComponent.renderExternalServiceLink({ service: 'discogs', subject: 'this edition',
-      href: `https://www.discogs.com/release/${track.editionDiscogsReleaseId}` })
+  const edition = track?.editionReleaseMbid && typeof ButtonComponent !== 'undefined'
+    ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this edition',
+      href: `https://musicbrainz.org/release/${track.editionReleaseMbid}` })
     : '';
+  return `${title(section)}${edition}`;
 }
 
 // One section's table, as buildAlbumTrackTableHtml writes it. A section's rows may start at `group.rowOffset`
@@ -34287,7 +34296,7 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
         key: `section:${row.key}`,
         className: 'album-track-table__section-row',
         ariaLabel: section,
-        fullSpanContent: `<span class="album-track-table__section-heading"><span class="album-track-table__section-title">${escapeHtml(section)}</span>${albumTrackEditionLinkHtml(track)}</span>`,
+        fullSpanContent: `<span class="album-track-table__section-heading">${albumTrackSectionHeadingHtml(section, track)}</span>`,
       }, row] : [row];
     }),
     density: config.density === 'default' ? 'default' : 'compact',
@@ -63269,6 +63278,7 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
 // release (release_set) follows the album's songs under that release's heading, one heading per release; a set
 // found nowhere (local_extra) closes the last disc under "LOCAL EXTRAS". All leave the disc their tags name, except
 // a song found nowhere that sits before its disc's last song of the release: it keeps its place (inOrderLocalOnly).
+// The sets after the album's songs are numbered on from that disc's last number (continuedNumber), their tags kept.
 function placeLeftoverSets(groups, trackRowByPath, inOrder) {
   const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
   const isLocalExtra = (track) => !inOrder.has(track) && Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set);
@@ -63300,9 +63310,10 @@ function placeLeftoverSets(groups, trackRowByPath, inOrder) {
     return { track, rank: headingRank.get(heading), index };
   }).sort((left, right) => left.rank - right.rank || left.index - right.index).map((item) => item.track);
   if (!extras.length) return placed;
-  if (!placed.length) return [{ ...groups[0], tracks: extras }];
-  const last = placed[placed.length - 1];
-  return [...placed.slice(0, -1), { ...last, tracks: [...last.tracks, ...extras] }];
+  const last = placed.length ? placed[placed.length - 1] : { ...groups[0], tracks: [] };
+  const from = Math.max(0, ...last.tracks.map((track, index) => Number(getAlbumTrackDisplayNumber(track, index)) || 0));
+  const numbered = extras.map((track, index) => ({ ...track, continuedNumber: from + index + 1 }));
+  return [...placed.slice(0, -1), { ...last, tracks: [...last.tracks, ...numbered] }];
 }
 
 // The tracks found nowhere (local_extra) that come before their disc's last song of the matched release, at a track
@@ -63418,7 +63429,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       const currentTimeDisplay = isCurrentTrack
         ? `${formatLoopTime(playback.currentTime || 0)} / ${duration || formatTrackDuration(playback.duration) || '0:00'}`
         : duration;
-      const trackValue = getAlbumTrackDisplayNumber(track, index);
+      const trackValue = track.continuedNumber || getAlbumTrackDisplayNumber(track, index);
       const trackRow = trackRowByPath.get(trackPath) || null;
       // An applied MusicBrainz data correction (S4) shows in place of the tag; the tag stays.
       const displayTitle = String(track.display_title || trackRow?.title || track.title || '').trim();

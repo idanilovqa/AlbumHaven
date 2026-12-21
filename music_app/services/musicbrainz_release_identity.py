@@ -647,6 +647,7 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
             if original:
                 result["original_release_mbid"] = original_id
         result["main_disc"] = main_disc_count(discs, original=original, matched=release, fewest_discs=fewest_discs)
+    align_release_parts(albums, results, releases)
     group_editions = {mbid: release_group_edition_rows(found.get("releases") or [])
                       for (method, mbid), found in asked.items()
                       if method == "release_group_editions" and found.get("classification") == "complete"}
@@ -943,15 +944,59 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
             best_release = found["release"]
     releases[best_release["id"]] = best_release
     result["release_mbid"] = best_release["id"]
-    result["edition"] = {"match_quality": best["quality"], "track_pairing": best["pairing"],
-                         "track_order_differs": best["quality"] != "order_exact",
-                         "unpaired_release_positions": best["missing"], "track_order_cause": best["cause"],
-                         "no_matching_edition": no_matching_edition(
-                             best, tracks, {"media": [medium]} if medium else best_release),
-                         # Read by the closest-edition pass only; never stored.
-                         "holds_the_files": not best["unpaired"] or extras_trail(
-                             best, len(tracks), {"media": [medium]} if medium else best_release)}
+    result["edition"] = _edition_fields(best, tracks, {"media": [medium]} if medium else best_release)
     return best_release
+
+
+def _edition_fields(best: dict[str, object], tracks: list[dict[str, object]],
+                    compared: dict[str, object]) -> dict[str, object]:
+    """A decided album's ``edition``, from its files paired (``best``) with the release or its disc (``compared``)."""
+    return {"match_quality": best["quality"], "track_pairing": best["pairing"],
+            "track_order_differs": best["quality"] != "order_exact",
+            "unpaired_release_positions": best["missing"], "track_order_cause": best["cause"],
+            "no_matching_edition": no_matching_edition(best, tracks, compared),
+            # Read by the closest-edition pass only; never stored.
+            "holds_the_files": not best["unpaired"] or extras_trail(best, len(tracks), compared)}
+
+
+def align_release_parts(albums: list[dict[str, object]], results: list[dict[str, object]],
+                        releases: dict[str, dict[str, object]]) -> None:
+    """Albums of one artist each decided as another disc of one release group, on different editions of it, all
+    take the earliest of those editions holding every one of them at its disc (each file paired, in order), so
+    their parts are one release's (``mark_release_parts``) (matcher 12). Two albums of one disc are copies, and
+    left alone; so are parts no one edition holds."""
+    by_group: dict[str, list[tuple[dict[str, object], dict[str, object]]]] = defaultdict(list)
+    for album, result in zip(albums, results):
+        if result.get("state") == "release" and result.get("disc_position") and result.get("release_mbid") in releases:
+            by_group[str(result.get("release_group_mbid"))].append((album, result))
+    for parts in by_group.values():
+        chosen = {str(result["release_mbid"]) for _album, result in parts}
+        if len(chosen) < 2 or len({result["disc_position"] for _album, result in parts}) < len(parts):
+            continue
+        for mbid in sorted(chosen, key=lambda mbid: (_date_order(releases[mbid].get("date")), mbid)):
+            fitted = []
+            for album, result in parts:
+                tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
+                medium = next((part for part in releases[mbid].get("media") or []
+                               if int(part.get("position") or 0) == result["disc_position"]), None)
+                best = pair_tracks(tracks, {"media": [medium]}) if medium else None
+                if not best or best["quality"] != "order_exact" or best["unpaired"]:
+                    break
+                fitted.append((album, result, tracks, medium, best))
+            if len(fitted) < len(parts):
+                continue
+            for album, result, tracks, medium, best in fitted:
+                if result["release_mbid"] == mbid:
+                    continue
+                result["release_mbid"] = mbid
+                result["edition"] = _edition_fields(best, tracks, {"media": [medium]})
+                result["edition"].pop("holds_the_files")
+                result["track_artists"] = display_track_artists(album.get("tracks") or [], releases[mbid],
+                                                                pairing=best["pairing"])
+                result["disc_names"] = musicbrainz_disc_names(releases[mbid])
+                result["main_disc"] = main_disc_count(local_discs(album.get("tracks") or []), original=None,
+                                                      matched=releases[mbid], fewest_discs=None)
+            break
 
 
 def no_matching_edition(paired: dict[str, object], tracks: list[dict[str, object]],

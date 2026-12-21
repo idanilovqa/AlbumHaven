@@ -675,6 +675,27 @@ test('Album Details lists LOCAL EXTRAS once, after the album\'s own songs, whate
   assert.equal(tableConfig.multiDisc, true);
 });
 
+test('Album Details keeps a local-only track between the album\'s songs in its place, labelled; one after them goes under LOCAL EXTRAS', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const track = (number) => ({ path: `C:/Music/own/${number}.flac`, title: `song ${number}`, track_number: number,
+    disc_number: 1, duration_seconds: 180 });
+  const tracks = [track(1), track(2), track(3), track(4)];
+  const extra = (item) => ({ path: item.path, track_number: item.track_number, section: 'LOCAL EXTRAS', local_extra: true });
+  context.buildTrackListHtml(tracks, { track_rows: [extra(tracks[1]), extra(tracks[3])] });
+
+  const shown = [...tableConfig.groups].map((group) => [...group.tracks].map((item) => `${item.title}|${item.section}|${Boolean(item.localOnly)}`));
+  assert.deepEqual(shown, [['song 1||false', 'song 2||true', 'song 3||false', 'song 4|LOCAL EXTRAS|false']]);
+});
+
 test('Album Details shows a set found on another edition as that disc, in disc order, without the edition', () => {
   let tableConfig = null;
   const context = loadHelper([], {

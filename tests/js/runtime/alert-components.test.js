@@ -324,6 +324,9 @@ test('StatusBadge renders a non-interactive label in its neutral, info or warnin
   assert.equal(alerts.buildStatusBadgeHtml({ label: 'Applied', size: 'small' }),
     '<span class="ui-status-badge ui-status-badge--neutral ui-status-badge--small">Applied</span>');
   assert.throws(() => alerts.buildStatusBadgeHtml({ label: 'x', size: 'large' }), /Unknown StatusBadge size/);
+  // An optional tooltip explains the label.
+  assert.equal(alerts.buildStatusBadgeHtml({ label: 'Local only', title: 'Not on "the" release.' }),
+    '<span class="ui-status-badge ui-status-badge--neutral" title="Not on &quot;the&quot; release.">Local only</span>');
   for (const variant of ['error', 'success', 'constructor']) {
     assert.throws(() => alerts.buildStatusBadgeHtml({ label: 'x', variant }), /Unknown StatusBadge variant/);
   }

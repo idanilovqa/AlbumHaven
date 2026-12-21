@@ -29,6 +29,7 @@ from music_app.services.album_local_extras import write_album_leftovers
 from music_app.services.filename_evidence import overlay_filename_evidence
 from music_app.services.filename_evidence_postgres import refresh_artist_filename_evidence, refresh_filename_evidence
 from music_app.services.musicbrainz_evidence import has_non_latin_letters
+from music_app.services.loose_album_scope import LOOSE_FILE_SQL
 from music_app.services.musicbrainz_original_year import album_years
 from music_app.services.musicbrainz_release_identity import (
     DIAGNOSTICS,
@@ -66,10 +67,13 @@ _TWO_SONGS_SQL = """(select count(*) from library.local_tracks tracks
 # album with no such track is left out, and its stored decision stays for when the files return. Not a
 # whole-album image an active CUE sheet splits: its CUE tracks are compared instead, as browse shows them. Not a
 # CUE track no active sheet plays: a replaced revision's, or the losing sheet's of a doubly played image.
+# A compared track has a live file that is no loose track (loose_album_scope): an album of loose tracks
+# alone, like one whose files are gone, has no compared track and is matched to no release.
 COMPARED_TRACK_SQL = """(
                   not exists (select 1 from library.local_track_files files where files.track_id = tracks.id)
                   or exists (select 1 from library.local_track_files files
-                             where files.track_id = tracks.id and files.scan_cache_stale is false))
+                             where files.track_id = tracks.id and files.scan_cache_stale is false
+                               and not (""" + LOOSE_FILE_SQL + """)))
                 and (tracks.evidence_source is distinct from 'cue_program'
                      or exists (select 1 from library.cue_track_segments segments
                                 join library.cue_programs programs
@@ -199,7 +203,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                    json_agg(json_build_object(
                      'id', albums.id, 'title', albums.title, 'year', albums.release_year, 'tracks', album_tracks.tracks,
                      'duplicate_of', nullif(albums.metadata -> 'stray_duplicate_of', 'null'::jsonb),
-                     'folder_artist', folder_album.artist_name,
+                     'folder_artist', folder_album.artist_name, 'discogs_release', discogs_found.release,
                      'filename_evidence', case when evidence.id is not null then json_build_object(
                        'state', evidence.state, 'parsed_album', evidence.parsed_album,
                        'parsed_year', evidence.parsed_year, 'tracks', evidence.tracks) end)
@@ -268,6 +272,26 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
               where own_tracks.library_id = albums.library_id and own_tracks.album_id = albums.id
               having count(distinct siblings.id) = 1
             ) folder_album on true
+            -- The release Discogs found for the album (the per-album lookup's, else the artist fallback's) and,
+            -- asked within 30 days of the job's claim, the MusicBrainz release it is (0446): one more candidate for
+            -- the matcher.
+            left join library.local_album_discogs_lookups lookups
+              on lookups.library_id = albums.library_id and lookups.album_key = albums.album_key and lookups.state = 'found'
+            left join library.local_album_discogs_releases kept
+              on kept.library_id = albums.library_id and kept.album_key = albums.album_key
+            left join lateral (
+              select json_build_object(
+                       'id', found.id, 'title', found.title, 'tracks', found.tracks,
+                       'artists', (select coalesce(json_agg(artist ->> 'name'), '[]'::json)
+                                   from jsonb_array_elements(case when jsonb_typeof(found.artists) = 'array'
+                                                                  then found.artists else '[]'::jsonb end) artist
+                                   where coalesce(artist ->> 'name', '') <> ''),
+                       'link', case when links.checked_at > jobs.updated_at - interval '30 days' then json_build_object(
+                         'state', links.state, 'release_mbid', links.release_mbid, 'how', links.how) end) as release
+              from integration.discogs_releases found
+              left join integration.discogs_release_musicbrainz_releases links on links.discogs_release_id = found.id
+              where found.id = coalesce(lookups.discogs_release_id, kept.discogs_release_id)
+            ) discogs_found on true
             left join integration.musicbrainz_artists remote
               on remote.mbid = coalesce(identities.artist_mbid,
                                         case when matches.state = 'matched' then matches.artist_mbid end)
@@ -322,6 +346,17 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                     "rows": json.dumps([_album_row(album, groups, releases, observed) for album in albums]),
                 }).fetchone()
                 album_ids = [album["local_album_id"] for album in albums if album.get("local_album_id")]
+                links = [{"discogs_release_id": int(discogs_release_id), **answer} for outcome in outcomes
+                         for discogs_release_id, answer in (outcome.get("discogs_links") or {}).items()]
+                if links:
+                    connection.execute(_UPSERT_DISCOGS_LINKS, {"links": json.dumps(links), "observed_at": observed})
+                for outcome in outcomes:
+                    if "artist_rename" in outcome:
+                        _store_artist_rename(connection, job_id, outcome["artist_rename"], observed)
+                boxes = sorted({album["release_mbid"] for album in albums
+                                if "box_set_discs" in (album.get("signals") or ()) and album.get("release_mbid")})
+                if boxes:
+                    connection.execute(_MARK_BOXSET_PARTS, {"job_id": _positive_id(job_id), "boxes": boxes})
                 if album_ids:
                     connection.execute(_FILE_SPLIT_ALBUMS_BY_RELEASE, {
                         "album_ids": album_ids, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION})
@@ -1153,6 +1188,29 @@ _MANUAL_YEAR_SOURCES = """
     where albums.id = any(%(album_ids)s::bigint[]) and decision.decision_source = 'manual'
 """
 
+# A release Discogs found for the album since its automatic decision, which named no release: the MusicBrainz
+# release that Discogs release is may decide it (0446). Once compared again, the decision is newer.
+_DISCOGS_FOUND_SINCE_SQL = """(releases.state <> 'release' and (
+         exists (select 1 from library.local_album_discogs_lookups lookups
+                 where lookups.library_id = albums.library_id and lookups.album_key = albums.album_key
+                   and lookups.state = 'found' and lookups.observed_at > releases.observed_at)
+         or exists (select 1 from library.local_album_discogs_releases kept
+                    where kept.library_id = albums.library_id and kept.album_key = albums.album_key
+                      and kept.observed_at > releases.observed_at)))"""
+
+# The MusicBrainz release each asked Discogs release is, or none: one row per Discogs release (0446).
+_UPSERT_DISCOGS_LINKS = """
+    insert into integration.discogs_release_musicbrainz_releases (discogs_release_id, state, release_mbid, how,
+                                                                 checked_at)
+    select (link ->> 'discogs_release_id')::bigint, link ->> 'state', (link ->> 'release_mbid')::uuid,
+           link ->> 'how', %(observed_at)s
+    from jsonb_array_elements(%(links)s::jsonb) link
+    join integration.discogs_releases found on found.id = (link ->> 'discogs_release_id')::bigint
+    on conflict (discogs_release_id) do update
+    set state = excluded.state, release_mbid = excluded.release_mbid, how = excluded.how,
+        checked_at = excluded.checked_at
+"""
+
 # A decision an older matcher made that the versions since can change: any made before the last
 # version that re-checks everything, else any but a release whose tracks pair in order.
 _OLDER_MATCHER_SQL = """(releases.matcher_version < %(recheck_all_before)s
@@ -1181,6 +1239,7 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
                  or (releases.decision_source = 'automatic'
                      and (""" + _OLDER_MATCHER_SQL + """
                           or releases.diagnostic = 'budget_exhausted'
+                          or """ + _DISCOGS_FOUND_SINCE_SQL + """
                           or releases.observed_at < %(observed_at)s - interval '""" + _STALE_AFTER + """')))))
     ), inserted as (
       insert into ops.metadata_enrichment_jobs (
@@ -1205,6 +1264,7 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
              or (releases.decision_source = 'automatic'
                  and (""" + _OLDER_MATCHER_SQL + """
                       or releases.diagnostic = 'budget_exhausted'
+                      or """ + _DISCOGS_FOUND_SINCE_SQL + """
                       or releases.observed_at < %(observed_at)s - interval '""" + _STALE_AFTER + """')))
     ), albums_inserted as (
       insert into ops.metadata_enrichment_jobs (
@@ -1540,6 +1600,112 @@ _UPSERT_SERIES = """
         refreshed_at = excluded.refreshed_at, updated_at = excluded.updated_at;
 """
 
+# The job's local artist renamed to its MusicBrainz name (matcher 12): one row per local artist, changed
+# only when its values change (each change marks the artist's albums for the corrections refresh).
+# -- depends on: 0443_add_musicbrainz_artist_renames.sql
+_UPSERT_ARTIST_RENAME = """
+    insert into library.local_artist_musicbrainz_renames (
+      library_id, local_artist_id, local_name, credit_name, artist_mbid, confirmed_by_album_key,
+      matcher_version, observed_at)
+    select jobs.library_id, jobs.local_artist_id, %(local_name)s, %(credit_name)s, %(artist_mbid)s::uuid,
+           albums.album_key, %(matcher_version)s, %(observed_at)s
+    from ops.metadata_enrichment_jobs jobs
+    join library.local_albums albums on albums.library_id = jobs.library_id and albums.id = %(album_id)s
+    where jobs.id = %(job_id)s and jobs.local_artist_id is not null
+    on conflict (library_id, local_artist_id) do update
+    set local_name = excluded.local_name, credit_name = excluded.credit_name, artist_mbid = excluded.artist_mbid,
+        confirmed_by_album_key = excluded.confirmed_by_album_key, matcher_version = excluded.matcher_version,
+        observed_at = excluded.observed_at
+    where (library.local_artist_musicbrainz_renames.local_name, library.local_artist_musicbrainz_renames.credit_name,
+           library.local_artist_musicbrainz_renames.artist_mbid,
+           library.local_artist_musicbrainz_renames.confirmed_by_album_key)
+          is distinct from (excluded.local_name, excluded.credit_name, excluded.artist_mbid,
+                            excluded.confirmed_by_album_key)
+"""
+# -- depends on: 0443_add_musicbrainz_artist_renames.sql
+_DELETE_ARTIST_RENAME = """
+    delete from library.local_artist_musicbrainz_renames renames
+    using ops.metadata_enrichment_jobs jobs
+    where jobs.id = %(job_id)s and renames.library_id = jobs.library_id
+      and renames.local_artist_id = jobs.local_artist_id
+"""
+
+
+# The albums a rename covers: every album of the job's local artist, decided or not, except one already
+# tagged with the credited name. An unchanged album keeps its row (no mark); one that leaves the list loses
+# it. Keyed by the artist's albums.
+# -- depends on: 0443_add_musicbrainz_artist_renames.sql
+_UPSERT_ARTIST_RENAME_ALBUMS = """
+    with listed as (
+      select albums.library_id, albums.album_key, jobs.local_artist_id
+      from ops.metadata_enrichment_jobs jobs
+      join library.local_albums albums
+        on albums.library_id = jobs.library_id and albums.artist_id = jobs.local_artist_id
+      where jobs.id = %(job_id)s and jobs.local_artist_id is not null
+        and lower(btrim(coalesce(albums.metadata ->> 'album_artist', ''))) <> lower(btrim(%(credit_name)s))
+    ), gone as (
+      delete from library.local_album_musicbrainz_artist_renames renames
+      using ops.metadata_enrichment_jobs jobs
+      where jobs.id = %(job_id)s and renames.library_id = jobs.library_id
+        and renames.local_artist_id = jobs.local_artist_id
+        and not exists (select 1 from listed where listed.library_id = renames.library_id
+                                               and listed.album_key = renames.album_key)
+    )
+    insert into library.local_album_musicbrainz_artist_renames (library_id, album_key, local_artist_id)
+    select library_id, album_key, local_artist_id from listed
+    on conflict (library_id, album_key) do update set local_artist_id = excluded.local_artist_id
+    where library.local_album_musicbrainz_artist_renames.local_artist_id <> excluded.local_artist_id
+"""
+
+
+def _store_artist_rename(connection, job_id: int, rename: dict[str, object] | None, observed: datetime) -> None:
+    """Store the job's artist rename and the albums it covers (the artist row first), or drop it when the
+    rename no longer holds (its album list goes with it)."""
+    if not rename:
+        connection.execute(_DELETE_ARTIST_RENAME, {"job_id": _positive_id(job_id)})
+        return
+    connection.execute(_UPSERT_ARTIST_RENAME, {
+        "job_id": _positive_id(job_id), "album_id": int(rename["confirmed_by_album_id"]),
+        "local_name": _bounded_text(rename["local_name"], 512, required=True),
+        "credit_name": _bounded_text(rename["credit_name"], 512, required=True),
+        "artist_mbid": str(rename["artist_mbid"]), "matcher_version": RELEASE_MATCHER_VERSION,
+        "observed_at": observed})
+    connection.execute(_UPSERT_ARTIST_RENAME_ALBUMS, {
+        "job_id": _positive_id(job_id), "credit_name": _bounded_text(rename["credit_name"], 512, required=True)})
+
+
+# Albums of the job's library decided to one box set on their own disc numbers (matcher 12): two or more
+# holding disjoint discs are its parts, each marked with the box position of its first local disc (0442);
+# otherwise plain release decisions. Read and written by the release index, per box just stored.
+_MARK_BOXSET_PARTS = """
+    with parts as (
+      select decisions.library_id, decisions.album_key, decisions.release_mbid,
+             array(select distinct (entry ->> 'disc_number')::integer
+                   from jsonb_array_elements(decisions.track_pairing) entry
+                   where entry ? 'disc_number') as discs
+      from library.local_album_musicbrainz_releases decisions
+      join ops.metadata_enrichment_jobs jobs on jobs.id = %(job_id)s and jobs.library_id = decisions.library_id
+      where decisions.release_mbid = any(%(boxes)s::uuid[]) and decisions.state = 'release'
+        and decisions.decision_source = 'automatic' and 'box_set_discs' = any(decisions.signals)
+    ), boxes as (
+      select parts.library_id, parts.release_mbid, count(distinct parts.album_key) >= 2
+             and count(disc) = count(distinct disc) as joined
+      from parts cross join unnest(parts.discs) disc
+      group by parts.library_id, parts.release_mbid
+    ), marked as (
+      select parts.library_id, parts.album_key,
+             case when boxes.joined then 'boxset_part_of_local_albums' end as diagnostic,
+             case when boxes.joined then (select min(disc) from unnest(parts.discs) disc) end as disc_position
+      from parts join boxes using (library_id, release_mbid)
+    )
+    update library.local_album_musicbrainz_releases decisions
+    set diagnostic = marked.diagnostic, disc_position = marked.disc_position
+    from marked
+    where decisions.library_id = marked.library_id and decisions.album_key = marked.album_key
+      and (decisions.diagnostic, decisions.disc_position) is distinct from (marked.diagnostic, marked.disc_position)
+"""
+
+
 _UPSERT_RELEASE = """
     insert into integration.musicbrainz_releases (
       mbid, release_group_mbid, title, release_date, country, barcode, status, disambiguation, artist_credit, media,
@@ -1721,7 +1887,9 @@ def album_track_pairing(connection: Any, *, library_id: int, album_key: str) -> 
 
 def parse_track_pairing(row: Mapping[str, object]) -> dict[str, object] | None:
     """album_track_pairing's answer from a decision row with release_mbid, match_quality,
-    track_pairing and track_order_differs (None before the album was re-checked)."""
+    track_pairing and track_order_differs (None before the album was re-checked). ``pairing`` maps
+    places; ``entries`` keeps every stored entry as it is (its join and local_track_id), since files
+    without track tags, or a suite's parts, can share a place or a release track."""
     if not row.get("match_quality"):
         return None
     pairing = row.get("track_pairing")
@@ -1730,4 +1898,5 @@ def parse_track_pairing(row: Mapping[str, object]) -> dict[str, object] | None:
     return {"release_mbid": row.get("release_mbid"), "match_quality": row["match_quality"],
             "track_order_differs": bool(row.get("track_order_differs")),
             "pairing": {(int(item["disc_number"]), int(item["track_number"])):
-                        (int(item["release_disc"]), int(item["release_position"])) for item in pairing or []}}
+                        (int(item["release_disc"]), int(item["release_position"])) for item in pairing or []},
+            "entries": [dict(item) for item in pairing or []]}

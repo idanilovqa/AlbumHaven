@@ -5521,7 +5521,8 @@ function buildStatusBadgeHtml(config = {}) {
   if (!['neutral', 'info', 'warning'].includes(variant)) throw new TypeError('Unknown StatusBadge variant.');
   if (config.size !== undefined && config.size !== 'small') throw new TypeError('Unknown StatusBadge size.');
   const size = config.size ? ` ui-status-badge--${config.size}` : '';
-  return `<span class="ui-status-badge ui-status-badge--${variant}${size}">${escapeAlertHtml(config.label)}</span>`;
+  const title = String(config.title || '').trim();
+  return `<span class="ui-status-badge ui-status-badge--${variant}${size}"${title ? ` title="${escapeAlertHtml(title)}"` : ''}>${escapeAlertHtml(config.label)}</span>`;
 }
 
 if (typeof window !== 'undefined') {
@@ -22682,7 +22683,7 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
     activateTriggerSurface(menu, hideAlbumCardContextMenu);
   }
   if (!phone && typeof appendAlbumMenuMusicBrainzSearchItems === 'function') {
-    void appendAlbumMenuMusicBrainzSearchItems(menu, menu.dataset.albumKey);
+    void appendAlbumMenuMusicBrainzSearchItems(menu, album);
   }
 }
 
@@ -34015,9 +34016,15 @@ function buildAlbumTrackCreditHtml(credit, parts = null) {
   return `<span class="album-track-table__secondary"${linked ? '' : ` title="${escapeHtml(credit)}"`}><span>${text}</span></span>`;
 }
 
+// A title no tag reader could read (empty, or question marks alone) shows as "[unknown]".
+function albumTrackDisplayTitle(title) {
+  const text = String(title || '').trim();
+  return /^\?*$/.test(text) ? '[unknown]' : text;
+}
+
 // Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
 // written into the rendered rows, so every row keeps its element, order and place (a compact row's
-// credit shares its Play button's height; album-track-table.css).
+// credit shares its Play button's height; album-track-table.css). A row without a title keeps the shown one.
 function applyAlbumTrackRows(root, trackRows) {
   if (!root?.querySelectorAll || !Array.isArray(trackRows)) return;
   const byPath = new Map(trackRows.map((row) => [String(row?.path || ''), row]));
@@ -34026,8 +34033,9 @@ function applyAlbumTrackRows(root, trackRows) {
     const trackRow = byPath.get(row.getAttribute('data-track-row-path'));
     const title = row.querySelector('.album-track-table__title');
     if (!trackRow || !title || title.querySelector('.album-track-table__secondary')) continue;
-    const displayTitle = String(trackRow.title || '').trim();
-    if (displayTitle && title.firstChild?.nodeType === 3) title.firstChild.nodeValue = displayTitle;
+    if (trackRow.title != null && title.firstChild?.nodeType === 3) {
+      title.firstChild.nodeValue = albumTrackDisplayTitle(trackRow.title);
+    }
     const credit = String(trackRow.secondary_artist || '').trim();
     if (!credit) continue;
     title.insertAdjacentHTML('beforeend', buildAlbumTrackCreditHtml(credit, trackRow.secondary_credit));
@@ -34063,15 +34071,30 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   // A title in another script than Latin or Cyrillic: its Latin form after a dot (1A); a phone gives it a line.
   const latin = String(track.titleTransliteration || '').trim();
   if (latin) classes.push('album-track-table__row--latin');
+  // The title's translation from an edition in Latin script (matcher 12): a dimmed line of its own under the title,
+  // apart from the credit line.
+  const translation = String(track.titleTranslation || '').trim();
+  if (translation) classes.push('album-track-table__row--translated');
+  const translationHtml = translation
+    ? `<span class="album-track-table__translation">${escapeHtml(translation)}</span>` : '';
   const latinHtml = latin
     ? `<span class="album-track-table__transliteration" data-latin-language="${escapeHtml(track.titleTransliterationLanguage || '')}"><span aria-hidden="true">•</span>${escapeHtml(latin)}</span>`
     : '';
   const mobileTitleSupplement = typeof config.mobileTitleSupplement === 'function'
     ? String(config.mobileTitleSupplement(track, index) || '')
     : '';
+  // A file the matched release lacks, kept in the album order (placeLeftoverSets): labelled beside its title.
+  const localOnlyHtml = track.localOnly && typeof buildStatusBadgeHtml === 'function'
+    ? buildStatusBadgeHtml({ label: 'Local only', title: 'Not on the MusicBrainz release.' })
+    : '';
+  // A bonus track from another edition: that edition on MusicBrainz, as the service's icon.
+  const editionHtml = track.editionReleaseMbid && typeof ButtonComponent !== 'undefined'
+    ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon',
+      subject: 'the edition with this track', href: `https://musicbrainz.org/release/${track.editionReleaseMbid}` })
+    : '';
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${latinHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(albumTrackDisplayTitle(track.title))}${latinHtml}${translationHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${localOnlyHtml}${editionHtml}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.
@@ -57152,13 +57175,15 @@ function buildAlbumMenuMusicBrainzItems() {
   ];
 }
 
-async function appendAlbumMenuMusicBrainzSearchItems(menu, albumKey) {
+// Asked by the album's key, as its menu actions are (never by its track paths, which name no album here).
+async function appendAlbumMenuMusicBrainzSearchItems(menu, album) {
+  const albumKey = String(album?.key || '');
   if (!mayRequestMusicBrainzLookups() || !albumKey) return;
   try {
     const response = await fetch(`/api/musicbrainz/lookups/target?album_key=${encodeURIComponent(albumKey)}`,
       { headers: { Accept: 'application/json' } });
     const target = response.ok ? (await response.json())?.target : null;
-    if (!target || menu.hidden || menu.dataset.albumKey !== albumKey) return;
+    if (!target || menu.hidden || menu.albumContext !== album) return;
     const search = canRequestMusicBrainzLookups();
     const items = [
       !search || target.artist_has_mbid ? '' : '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-artist">Search MusicBrainz for the artist</button>',
@@ -62534,10 +62559,11 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
 // Song sets the album's matched release lacks, as the server marks their rows: a set on another edition
 // (edition_disc) is that edition's disc, placed in disc order and never naming the edition; a set that is another
 // release (release_set) follows the album's songs under that release's heading, one heading per release; a set
-// found nowhere (local_extra) closes the last disc under "LOCAL EXTRAS". All leave the disc their tags name.
-function placeLeftoverSets(groups, trackRowByPath) {
+// found nowhere (local_extra) closes the last disc under "LOCAL EXTRAS". All leave the disc their tags name, except
+// a song found nowhere that sits before its disc's last song of the release: it keeps its place (inOrderLocalOnly).
+function placeLeftoverSets(groups, trackRowByPath, inOrder) {
   const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
-  const isLocalExtra = (track) => Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set);
+  const isLocalExtra = (track) => !inOrder.has(track) && Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set);
   const editionDisc = (track) => Number(rowOf(track)?.edition_disc?.number) || 0;
   const moved = (track) => isLocalExtra(track) || editionDisc(track) > 0;
   const tracks = groups.flatMap((group) => group.tracks);
@@ -62569,6 +62595,22 @@ function placeLeftoverSets(groups, trackRowByPath) {
   if (!placed.length) return [{ ...groups[0], tracks: extras }];
   const last = placed[placed.length - 1];
   return [...placed.slice(0, -1), { ...last, tracks: [...last.tracks, ...extras] }];
+}
+
+// The tracks found nowhere (local_extra) that come before their disc's last song of the matched release, at a track
+// number no other file of the disc has (a place of the album's own numbering, not another folder's songs beside it):
+// shown in their place, labelled "Local only", not under LOCAL EXTRAS.
+function inOrderLocalOnly(groups, trackRowByPath) {
+  const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
+  const apart = (track) => Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set || rowOf(track)?.edition_disc);
+  return new Set(groups.flatMap((group) => {
+    const last = group.tracks.findLastIndex((track) => !apart(track));
+    const number = (track) => Number(track.track_number) || 0;
+    const files = new Map();
+    group.tracks.forEach((track) => files.set(number(track), (files.get(number(track)) || 0) + 1));
+    return group.tracks.filter((track, index) => index < last && rowOf(track)?.local_extra && number(track) > 0
+      && files.get(number(track)) === 1);
+  }));
 }
 
 // The matched release's CD names, as the server marks each row (release_disc, disc_name): a CD's
@@ -62618,7 +62660,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     (Array.isArray(albumPreference.disc_ratings) ? albumPreference.disc_ratings : [])
       .map((discRating) => [discRating?.disc_key, discRating?.rating])
   );
-  const discGroups = placeLeftoverSets(nameReleaseDiscs(grouped.groups, trackRowByPath), trackRowByPath);
+  const localOnly = inOrderLocalOnly(grouped.groups, trackRowByPath);
+  const discGroups = placeLeftoverSets(nameReleaseDiscs(grouped.groups, trackRowByPath), trackRowByPath, localOnly);
   const componentGroups = discGroups.map((group) => {
     let discLabel = String(group.discLabel || '').trim();
     if (!discLabel && Number.isInteger(group.discNumber) && group.discNumber > 0) {
@@ -62678,8 +62721,14 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
           && (typeof latinFormShown !== 'function' || latinFormShown(trackRow?.title_transliteration_language))
           ? String(trackRow?.title_transliteration || '').trim() : '',
         titleTransliterationLanguage: String(trackRow?.title_transliteration_language || ''),
+        // Its translation, from a Latin-titled edition of the same recordings; none beside a corrected title.
+        titleTranslation: displayTitle === String(trackRow?.title || '').trim()
+          ? String(trackRow?.title_translation || '').trim() : '',
         // The matched release's sub-section heading (S8); never a tag.
-        section: String(trackRow?.section || '').trim(),
+        section: localOnly.has(track) ? '' : String(trackRow?.section || '').trim(),
+        localOnly: localOnly.has(track),
+        // A bonus track from another edition of the album (BONUS FROM ANOTHER EDITION): that edition's MBID.
+        editionReleaseMbid: String(trackRow?.edition_release_mbid || ''),
         isCurrent: Boolean(isCurrentTrack),
         isPlaying: Boolean(isActivelyPlaying),
         isProblematic: Boolean(track.is_problematic),

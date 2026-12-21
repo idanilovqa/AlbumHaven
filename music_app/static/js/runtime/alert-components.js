@@ -130,7 +130,8 @@ function buildStatusBadgeHtml(config = {}) {
   if (!['neutral', 'info', 'warning'].includes(variant)) throw new TypeError('Unknown StatusBadge variant.');
   if (config.size !== undefined && config.size !== 'small') throw new TypeError('Unknown StatusBadge size.');
   const size = config.size ? ` ui-status-badge--${config.size}` : '';
-  return `<span class="ui-status-badge ui-status-badge--${variant}${size}">${escapeAlertHtml(config.label)}</span>`;
+  const title = String(config.title || '').trim();
+  return `<span class="ui-status-badge ui-status-badge--${variant}${size}"${title ? ` title="${escapeAlertHtml(title)}"` : ''}>${escapeAlertHtml(config.label)}</span>`;
 }
 
 if (typeof window !== 'undefined') {

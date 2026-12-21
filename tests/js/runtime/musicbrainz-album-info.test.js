@@ -53,7 +53,7 @@ const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
 
 function menu() {
   const inserted = [];
-  return { hidden: false, dataset: { albumKey: 'k1' }, inserted, insertAdjacentHTML: (_where, html) => inserted.push(html) };
+  return { hidden: false, albumContext: { key: 'k1' }, inserted, insertAdjacentHTML: (_where, html) => inserted.push(html) };
 }
 
 // MusicBrainz Info verifies with its own client, so it is offered while lookups cannot be queued (enrichment off)
@@ -66,7 +66,7 @@ test('the album menu offers MusicBrainz Info after the Search items, worded by w
   ]) {
     const { context } = loadContext({ responses: target(extra) });
     const shown = menu();
-    await context.appendAlbumMenuMusicBrainzSearchItems(shown, 'k1');
+    await context.appendAlbumMenuMusicBrainzSearchItems(shown, shown.albumContext);
     const html = shown.inserted.join('');
     assert.doesNotMatch(html, /musicbrainz-search/, 'no Search items while lookups cannot be queued');
     if (expected) {

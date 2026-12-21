@@ -23,6 +23,9 @@ def _resolve(case: str) -> tuple[dict[str, object], list[dict[str, object]]]:
     def get_json(url, _agent, **_kwargs):
         parsed = urlparse(url)
         key = parsed.path.replace("/ws/2", "") + "?" + parsed.query
+        if parsed.path.endswith("/recording/") and key not in _FIXTURE["responses"]:
+            # An unresolved album's songs searched as recordings (matcher 12): on no other release.
+            return {"recordings": []}, OK
         assert key in _FIXTURE["responses"], f"unrecorded mirror request {key}"
         return _FIXTURE["responses"][key], OK
 

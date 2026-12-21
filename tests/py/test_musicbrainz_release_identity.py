@@ -372,7 +372,7 @@ def test_a_decision_reached_through_file_names_is_flagged_so_it_never_promotes_t
     from music_app.services.musicbrainz_release_identity import _decision
 
     album = {"id": 1, "title": "Cedar", "year": 1993, "derived": album_derived,
-             "tracks": [{"title": "Song", "derived": track_derived}]}
+             "tracks": [{"title": "Song", "derived": track_derived}, {"title": "Other Song"}]}
     evidence = {"title": "exact", "group": {"id": "g"}, "signals": {"track_list", "track_count"},
                 "level": "strong", "release_id": "r", "disc": None}
 

@@ -611,6 +611,11 @@ function renderSidebar() {
   const sidebarShowAllArtistsOverride = Object.prototype.hasOwnProperty.call(state.gallery, 'sidebarShowAllArtistsOverride')
     ? state.gallery.sidebarShowAllArtistsOverride
     : null;
+  // While the library's tree waits for its first publication (awaitFirstArtistTreePublication), the rows the
+  // page already has stay clickable, the start-up preview's or a selected page's own artist (FTC-GALLERY-STARTUP-008P,
+  // FTC-GALLERY-PUBLICATION-001), and placeholder rows stand under them for the rest until the published tree
+  // replaces them (owner, question 36). A search tree lists its own matches.
+  const treeBuilding = Boolean(state.ui.rootArtistTreeBuilding) && !String(v?.query || '').trim();
   const sidebarArtists = resolveSidebarArtists(v, sidebarOverride);
   const pendingSidebarSelectedArtist = String(state.ui.pendingSidebarSelectedArtist || '').trim();
   const usePendingSidebarSelection = (
@@ -668,6 +673,7 @@ function renderSidebar() {
     selectedArtistOverride: selectionSuppressed ? '' : effectiveView.selected_artist,
     allArtistsActiveOverride: effectiveAllArtistsActive,
     virtualWindow,
+    treeBuilding,
   };
   el.dataset.sidebarVirtualized = virtualWindow.virtualized ? 'true' : 'false';
   const structureSignature = buildSidebarStructureSignature(sidebarArtists, sidebarRenderOptions);
@@ -675,7 +681,7 @@ function renderSidebar() {
     applySidebarSelectionMarkup(el, sidebarRenderOptions);
   } else {
     const focusIdentity = captureSidebarFocus(el);
-    el.innerHTML = buildSidebarHtml(v, sidebarArtists, sidebarRenderOptions);
+    renderSidebarListMarkup(el, v, sidebarArtists, sidebarRenderOptions);
     el.dataset.sidebarStructureSignature = structureSignature;
     restoreSidebarFocus(el, focusIdentity);
   }

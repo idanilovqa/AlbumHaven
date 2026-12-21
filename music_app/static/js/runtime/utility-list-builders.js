@@ -3499,8 +3499,8 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
 }
 
 // `coverFields`: the change was a cover save, which never changes the album. The open release keeps its identity,
-// tracks, release tabs and second artbox and takes only the saved cover fields (owner 2026-12-11, Dragonland -
-// Holy War: rebuilding the releases from the save's answer dropped the second artbox and closed Album Details).
+// tracks, release tabs and second artbox and takes only the saved cover fields (rebuilding the releases from the
+// save's answer dropped the second artbox and closed Album Details).
 function updateTrackModalIfStillShowingAlbum(originalAlbum, updatedAlbums, options = {}) {
   const modalOpen = !document.getElementById('track-modal')?.hidden;
   if (!modalOpen) return;
@@ -4235,7 +4235,7 @@ function isMusicBrainzArtistProblem(item) {
   return item?.entity_kind === 'artist';
 }
 
-// A CUE sheet whose audio file has no album is listed on its own (owner, 2026-12-11): its entry names the sheet
+// A CUE sheet whose audio file has no album is listed on its own: its entry names the sheet
 // file and the problem, and has no album to open, edit or play.
 function isCueSheetProblem(item) {
   return item?.entity_kind === 'cue_sheet';
@@ -4251,8 +4251,7 @@ function buildCueSheetProblemDetail(item) {
     item.cue_title ? `Title: ${item.cue_title}` : '',
     trackCount ? `${trackCount} track${trackCount === 1 ? '' : 's'}` : '',
   ].filter(Boolean);
-  // Its folder reaches path readers only (owner, 2026-12-11: "put path to the cue sheet, so user can open it ... for
-  // owners only"; "The path should be the path to the folder, not to the file"), and opens only where this client
+  // Its path is the sheet's folder, not the file; it reaches path readers only and opens only where this client
   // may open one. Its Path row and problem label sit where an album's do.
   const folders = Array.isArray(item.open_directory_paths) ? item.open_directory_paths : [];
   const canOpenFolder = Boolean(item.allowed_actions?.['library.files.open_location']) && folders.length > 0;

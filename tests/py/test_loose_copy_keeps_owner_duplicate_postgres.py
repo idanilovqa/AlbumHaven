@@ -41,6 +41,10 @@ def test_live_the_copied_song_keeps_its_duplicate_mark_after_its_copy_becomes_a_
 
     assert label == LONE and "Suites Only" not in albums, "the one-file copy is a loose track, not an album"
     assert owners == {albums["Treasures Collection"]["id"]}, "the copy names the one album it copies"
+    relinked, _folders = _refresh(fixture)
+    assert {title: (row["copy_of"], row["stray_of"]) for title, row in relinked.items()} == {
+        title: (row["copy_of"], row["stray_of"]) for title, row in albums.items()}, (
+        "the assigned copy changes no album's own copy links")
     detail = PostgresLibraryBrowseRepository(fixture.config).build_album_detail_payload(owner_key)
     marked = {track["title"]: track for track in detail["tracks"] if track.get("is_problematic")}
     assert set(marked) == {"Harbor Lights"}, "only the copied song carries the Problematic Files icon"

@@ -178,6 +178,12 @@ _APPROVED_SQL = """
 # Everything one comparison needs, for the given albums.
 _COMPARE_SQL = f"""
     select decision.state, albums.id as album_id, albums.library_id, albums.album_key, albums.title, artists.name as artist_name,
+           -- The album artist's own MusicBrainz artist: its per-album identity, else the artist's accepted match.
+           coalesce((select identity.artist_mbid from library.local_album_artist_identities identity
+                     where identity.library_id = albums.library_id and identity.album_key = albums.album_key limit 1),
+                    (select matches.artist_mbid from library.local_artist_musicbrainz_matches matches
+                     where matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+                       and matches.state = 'matched'))::text as artist_mbid,
            releases.title as release_title, releases.artist_credit, releases.media, decision.disc_position,
            decision.release_mbid::text, decision.match_quality, decision.track_pairing, decision.track_order_differs,
            discogs.id as discogs_release_id, discogs.title as discogs_title, discogs.tracks as discogs_tracks,
@@ -818,6 +824,7 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
     release = collapsed_release(remote["release_credit_parts"], remote["media"])
     compared = compare_album({
         **remote, **release, **local, "title": row.get("title"), "artist_name": row.get("artist_name"),
+        "artist_mbid": row.get("artist_mbid"),
         "release_credit": credited_album_artist(release["release_credit_parts"]) or None,
         "tracks": _json(row.get("tracks")) or [], "exceptions": exceptions, "approved": approved})
     reasons = ["credit_repeats_artist"] if release["credit_repeats_artist"] else []

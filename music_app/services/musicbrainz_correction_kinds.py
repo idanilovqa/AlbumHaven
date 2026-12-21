@@ -12,6 +12,7 @@ import unicodedata
 from collections.abc import Mapping
 
 from music_app.services.artist_credit_parts import collapsed_credit
+from music_app.services.artist_credits import alternative_names
 from music_app.services.filename_evidence import is_placeholder
 from music_app.services.music_identity_matching import transliterate_cyrillic
 from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID
@@ -241,6 +242,13 @@ def _various_artists_only(credit: list[dict[str, object]]) -> bool:
     return bool(credit) and all(str(part.get("artist_mbid") or "").lower() == VARIOUS_ARTISTS_MBID
                                 or comparable(part.get("name")).strip().casefold() == "various artists"
                                 for part in credit)
+
+
+def _other_name_of(local_artist: object, credit: list[dict[str, object]], local_mbid: object) -> bool:
+    """Whether every artist a credit names is another name of the local artist (``alternative_names``): the tag
+    stays, and Album Details lists the credited name beside it."""
+    parts = collapsed_credit(credit)
+    return bool(parts) and len(alternative_names(local_artist, parts, local_mbid=local_mbid)) == len(parts)
 
 
 def _credited_form_of(local_artist: object, credit: list[dict[str, object]]) -> bool:
@@ -619,6 +627,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     add("album", 0, 0, album.get("title"), disc_title or album.get("release_title"))
     # "Various Artists" is proposed like any album artist; tracks keep their own.
     if not (_credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or [])
+            or _other_name_of(album.get("artist_name"), album.get("release_credit_parts") or [], album.get("artist_mbid"))
             or _names_every_track_artist(album)):
         add("album_artist", 0, 0, album.get("artist_name"), album.get("release_credit"))
     quality = (album.get("pairing") or {}).get("match_quality")
@@ -645,7 +654,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         credit = track_credit(remote, album.get("release_credit_parts"))
         # "Various Artists" names no one; a track takes only its own artist, and
         # keeps its tag where the credit is only another form of it ("LBN" for "Long Band Name").
-        if not _various_artists_only(credit) and not _credited_form_of(local.get("artist"), credit):
+        if not _various_artists_only(credit) and not _credited_form_of(local.get("artist"), credit) \
+                and not _other_name_of(local.get("artist"), credit, album.get("artist_mbid")
+                                       if comparable(local.get("artist")) == comparable(album.get("artist_name")) else None):
             add("artist", disc, number, local.get("artist"), credit_text(credit))
     # A bonus track found on another edition of the album (BONUS FROM ANOTHER EDITION, matcher 12) takes that
     # edition's title: "edition_titles" holds each one's local place and the edition track's title.

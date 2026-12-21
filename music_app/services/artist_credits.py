@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import re
 
+from collections.abc import Mapping, Sequence
+
+from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.music_identity_matching import same_artist_credit_spelling
+from music_app.services.musicbrainz_album_credit_match import is_generic_artist
+from music_app.services.musicbrainz_evidence import collaboration_participants, name_keys
+from music_app.services.suite_titles import fold
 from music_app.services.utils import repair_display_text
 
 
@@ -100,3 +106,44 @@ def deduplicate_repeated_album_artist_members(value: object) -> list[str]:
         seen.add(normalized)
         unique_parts.append(part)
     return unique_parts if found_duplicate else []
+
+
+# Display names name no artist ("Various Artists", "Unknown Artist"), as the album credit match reads them.
+_DISPLAY_NAMES = name_keys("Various Artists") | name_keys("Unknown Artist")
+
+
+def _names_no_one(name: object) -> bool:
+    return bool(name_keys(name) & _DISPLAY_NAMES) or is_generic_artist(name)
+
+
+def _holds(longer: str, shorter: str) -> bool:
+    return bool(shorter) and longer != shorter and f" {shorter} " in f" {longer} "
+
+
+def alternative_names(local_name: object, credits: Sequence[Mapping[str, object]], *,
+                      local_mbid: object = None) -> list[str]:
+    """The release credit's names that are another name of the local artist, in credit order: a credited artist
+    with the local name among its MusicBrainz aliases, or another MusicBrainz artist than the local artist's own
+    match (``local_mbid``) whose name the local one holds whole as words ("Calloway" for "Rhys Calloway") or that
+    holds it ("Rhys Calloway Band"). Without a known match a contained name is a spelling of the same artist, as is
+    the local artist's own MusicBrainz artist under another name. The local name itself, a display or generic name,
+    a collaboration's part and an unrelated one are none."""
+    local = str(local_name or "").strip()
+    if not local or _names_no_one(local):
+        return []
+    own = str(local_mbid or "").lower()
+    local_keys, words = name_keys(local), fold(local)
+    found: list[str] = []
+    for part in collapsed_credit(credits):
+        name = str(part.get("name") or "").strip()
+        keys = name_keys(name)
+        if not name or keys & local_keys or _names_no_one(name) or name in found:
+            continue
+        aliased = local_keys & set().union(*(name_keys(alias) for alias in part.get("aliases") or []), set())
+        other = bool(own) and str(part.get("artist_mbid") or "").lower() not in {"", own}
+        # A collaboration on either side ("Ada North / Ben South", "Ada North feat. Cal") holds a part, not a name.
+        contained = other and not collaboration_participants(local) and not collaboration_participants(name) and (
+            _holds(words, fold(name)) or _holds(fold(name), words))
+        if aliased or contained:
+            found.append(name)
+    return found

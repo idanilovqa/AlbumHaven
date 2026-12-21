@@ -1412,15 +1412,21 @@ def test_a_confirmed_artist_rename_is_one_waiting_row_on_each_album_of_the_artis
     for medium in album["media"]:
         for track in medium["tracks"]:
             track["artist_credit"] = [{"name": "Lund Moor Nash"}]
+    album["tracks"].append({"disc_number": 1, "track_number": 3, "title": "Guest Song", "artist": "LMN & Fen Ash"})
     rows = [row for row in compare_album(album)["rows"] if row["field"] in ("album_artist", "artist")]
-    # The rename stands in for the album's own artist rows: one row, never one per track.
-    assert [(row["field"], row["track_number"], row["current_value"], row["proposed_value"], row["kind"],
-             row["mode"]) for row in rows] == [("album_artist", 0, "LMN", "Lund Moor Nash", "artist_rename", "review")]
+    # The rename holds the album's own artist rows: its album artist, and each track still under the old name, at
+    # its place. A track credited with someone else keeps its own row.
+    renamed = [(row["field"], row["disc_number"], row["track_number"], row["current_value"], row["proposed_value"],
+                row["mode"]) for row in rows if row["kind"] == "artist_rename"]
+    assert renamed == [("album_artist", 0, 0, "LMN", "Lund Moor Nash", "review"),
+                       ("artist", 1, 1, "LMN", "Lund Moor Nash", "review"),
+                       ("artist", 1, 2, "LMN", "Lund Moor Nash", "review")]
 
 
 def test_an_undecided_album_of_a_renamed_artist_holds_the_rename_row_alone():
     album = _renamed({"title": "Album", "tracks": [{"disc_number": 1, "track_number": 1, "title": "x", "artist": "LMN"}]})
-    assert [(row["field"], row["kind"]) for row in compare_album(album)["rows"]] == [("album_artist", "artist_rename")]
+    assert [(row["field"], row["kind"]) for row in compare_album(album)["rows"]] == [
+        ("album_artist", "artist_rename"), ("artist", "artist_rename")]
 
 
 def test_an_album_no_longer_under_the_renamed_name_has_no_rename_row():
@@ -1488,3 +1494,12 @@ def test_a_track_is_in_another_albums_folder_where_that_folders_other_files_outn
               track("x:/half/a", 2), track("x:/uncounted", None), track(None, None)]
     mark_foreign_folders(tracks)
     assert [bool(entry.get("foreign_folder")) for entry in tracks] == [True, False, False, False, False, False]
+
+
+def test_a_renamed_track_sharing_its_place_with_a_guests_track_names_its_own():
+    album = _renamed(_album(["Song 1"], ["Song 1"], pairing=ORDER_EXACT))
+    album["tracks"][0]["track_id"] = 11
+    album["tracks"].append({"disc_number": 1, "track_number": 1, "title": "Coda", "artist": "Guest Singer",
+                            "track_id": 12})
+    rows = [row for row in compare_album(album)["rows"] if row["kind"] == "artist_rename" and row["field"] == "artist"]
+    assert [(row["track_number"], row.get("local_track_id")) for row in rows] == [(1, 11)]

@@ -1484,9 +1484,19 @@ def test_a_confirmed_artist_rename_waits_on_each_album_its_decision_lists_decide
             " where id = %s", (ids["amber"],))
     repository.refresh(observed_at=NOW)
 
+    # Its album artist and each of its tracks still under the old name, in one rename.
     renamed = ("album_artist", "Amberline", "Amberline Collective", "artist_rename", "review", "pending")
+    track = ("artist", "Amberline", "Amberline Collective", "artist_rename", "review", "pending")
+    with isolatedPostgres._connect(setup_url) as connection:
+        under_old_name = {row["album_key"]: row["count"] for row in connection.execute(
+            "select albums.album_key, count(*) as count from library.local_tracks tracks"
+            " join library.local_albums albums on albums.id = tracks.album_id"
+            " where albums.album_key in ('rel-cedar', 'rel-ember') and tracks.artist_id = %s"
+            " group by albums.album_key", (ids["amber"],)).fetchall()}
     for key in ("rel-cedar", "rel-ember"):
-        assert [row for row in _rows(repository, key) if row[0] in ("album_artist", "artist")] == [renamed], key
+        assert under_old_name[key] >= 1, key
+        assert [row for row in _rows(repository, key) if row[0] in ("album_artist", "artist")] == [
+            renamed, *[track] * under_old_name[key]], key
     for key in ("rel-harbor", "rel-else"):
         assert [row for row in _rows(repository, key) if row[3] == "artist_rename"] == [], key
 

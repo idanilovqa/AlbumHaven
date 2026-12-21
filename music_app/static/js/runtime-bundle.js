@@ -58121,8 +58121,8 @@ function editsQueueTableRow(row) {
     : row.kind === 'broken_file' ? buildBrokenFileChangeHtml(row)
       : row.kind === 'release_folder' ? buildReleaseFolderChangeHtml()
         : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
-  // The user's own Edit Tags save says so after its change, and an artist rename that it renames the artist.
-  const mark = row.save_id ? 'Manual edit' : row.kind === 'artist_rename' ? 'Artist rename' : '';
+  // The user's own Edit Tags save says so after its change.
+  const mark = row.save_id ? 'Manual edit' : '';
   const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`
     : edit;
   const selected = editsQueue.selected.has(row.id);

@@ -832,12 +832,20 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                              **({"local_track_id": local["track_id"]} if local.get("track_id") else {})})
     rename = album.get("artist_rename")
     if rename and _same_name(album.get("artist_name"), rename["from"]):
-        # In place of the album's own artist rows.
+        # In place of the album's own artist rows: its album artist, and each track still under the old name, at its
+        # place (copies at one place are one row; where two different tracks share it, the row names its own).
         rows = [row for row in rows if row["field"] != "album_artist"
                 and not (row["field"] == "artist" and _same_name(row["current_value"], rename["from"]))]
-        rows.append({"field": "album_artist", "disc_number": 0, "track_number": 0,
-                     "current_value": str(album.get("artist_name") or ""), "proposed_value": str(rename["to"]),
-                     "kind": ARTIST_RENAME_KIND, "kept": False, "source": source, "extra": False, "mode": "review"})
+        renamed = {"kind": ARTIST_RENAME_KIND, "kept": False, "source": source, "extra": False, "mode": "review",
+                   "proposed_value": str(rename["to"])}
+        rows.append({**renamed, "field": "album_artist", "disc_number": 0, "track_number": 0,
+                     "current_value": str(album.get("artist_name") or "")})
+        places = sorted({(local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0),
+                          str(local.get("artist") or ""), own(local) or 0)
+                         for local in album.get("tracks") or () if _same_name(local.get("artist"), rename["from"])})
+        rows.extend({**renamed, "field": "artist", "disc_number": disc, "track_number": number, "current_value": artist,
+                     **({"local_track_id": track_id} if track_id else {})}
+                    for disc, number, artist, track_id in places)
     for bonus in album.get("bonus_discs") or ():
         rows.append({"field": "bonus_disc", "disc_number": 0, "track_number": 0,
                      "current_value": str(bonus["album_key"]),

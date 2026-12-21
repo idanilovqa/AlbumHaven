@@ -919,7 +919,7 @@ _SYNC_SQL = _active_library_cte() + f"""
        and (applied.local_track_id is null or applied.local_track_id = tracks.id)
       left join library.local_artists track_artist on track_artist.id = tracks.artist_id
       left join applied renamed
-        on renamed.album_key = scope.album_key and renamed.kind = 'artist_rename'
+        on renamed.album_key = scope.album_key and renamed.kind = 'artist_rename' and renamed.field = 'album_artist'
        and lower(track_artist.name) = lower(renamed.current_value)
       group by tracks.id, scope.album_key
     ), tracks_changed as (

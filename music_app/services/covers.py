@@ -193,10 +193,26 @@ def measure_image_sharpness(image) -> float:
 
 
 _EMBEDDED_ART_AUDIO_EXTENSIONS = frozenset(
-    {".mp3", ".flac", ".m4a", ".mp4", ".aac", ".ogg", ".opus", ".wv", ".tta", ".ape"})
+    {".mp3", ".flac", ".m4a", ".mp4", ".aac", ".ogg", ".opus", ".wv", ".tta", ".ape", ".dsf"})
 # WavPack, TTA and Monkey's Audio keep embedded art in an APEv2 "Cover Art (Front)" item.
 _APEV2_ART_AUDIO_EXTENSIONS = frozenset({".wv", ".tta", ".ape"})
 _EMBEDDED_ART_PROBE_LIMIT = 3
+
+
+def _vorbis_pictures(values) -> list[object]:
+    """The pictures an Ogg file's Vorbis comments hold (base64 FLAC picture blocks), skipping an unreadable one."""
+    import base64
+    import binascii
+
+    from mutagen.flac import Picture, error as FlacError
+
+    pictures = []
+    for value in values:
+        try:
+            pictures.append(Picture(base64.b64decode(value)))
+        except (binascii.Error, ValueError, FlacError):
+            continue
+    return pictures
 
 
 def embedded_front_cover_bytes(folder: Path) -> bytes | None:
@@ -232,6 +248,8 @@ def embedded_front_cover_bytes(folder: Path) -> bytes | None:
         tags = getattr(audio, "tags", None)
         if tags is not None and hasattr(tags, "getall"):
             pictures.extend(tags.getall("APIC"))
+        elif tags is not None and hasattr(tags, "get"):
+            pictures.extend(_vorbis_pictures(tags.get("metadata_block_picture") or ()))
         front = next((picture for picture in pictures if getattr(picture, "type", None) == 3), None)
         picture = front or (pictures[0] if pictures else None)
         if picture is not None and getattr(picture, "data", None):

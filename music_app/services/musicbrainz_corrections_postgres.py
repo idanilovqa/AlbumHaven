@@ -66,7 +66,8 @@ DECISIONS = frozenset({"undone", "approved"})
 # wrapper-only titles only on a release group's consensus, numerals and featured artists kept, and version
 # words only where a track's length agrees: 0407); 9, a Discogs release pairs by position where each track
 # keeps its title or its length in place (0428); 10, of two different tracks at one place only the release song's
-# pairs, the other follows the last track, and their rows name their tracks (0440).
+# pairs, the other follows the last track, and their rows name their tracks; a track paired by its file takes
+# the pairing's place, and files of one merged release track are named as its parts (0440).
 COMPARE_RULES_VERSION = 10
 
 _DECISION_MATCH = """
@@ -904,6 +905,7 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         remote = {"release_title": row.get("release_title"), "release_credit_parts": _json(row.get("artist_credit")),
                   "media": _json(row.get("media"))}
         local = {"disc_position": row.get("disc_position"), "pairing": parse_track_pairing(row),
+                 "pairing_entries": _json(row.get("track_pairing")) or [],
                  "proposals": _json(row.get("proposals")) or [], "bonus_discs": _json(row.get("bonus_discs")) or [],
                  "bonus_disc_waiting": bool(row.get("bonus_disc_waiting"))}
     release = collapsed_release(remote["release_credit_parts"], remote["media"])

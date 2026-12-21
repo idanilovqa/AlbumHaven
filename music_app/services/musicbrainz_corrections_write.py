@@ -97,7 +97,8 @@ def file_renames(album: Mapping[str, object], picked: Iterable[Mapping[str, obje
     "09 - Song.mp3"). Other names are left as they are. A name another file keeps (``exists`` says, beyond the
     album's renamed files), or two files taking one name, stops the album's write. Renames that swap names are
     both made. A track renumbered at a place it shared with a release song (a row naming its track) is renamed only
-    from the number it leaves: a file already saying another number keeps its name."""
+    from the number it leaves: a file already saying another number keeps its name. An untagged file's row leaves
+    the number of its place."""
     from music_app.services.move_planner import safe_path_name
 
     wanted = None if picked is None else {row_identity(row) for row in picked}
@@ -111,7 +112,8 @@ def file_renames(album: Mapping[str, object], picked: Iterable[Mapping[str, obje
         place = ("track", int(named)) if named else (int(row["disc_number"] or 0), int(row["track_number"] or 0))
         if row["field"] == "track_number" and (row.get("kind") == "track_order"
                                                or (named and row.get("kind") == "disc_track_number")):
-            numbers[place] = (int(row["proposed_value"]), int(row["current_value"]) if named else None)
+            numbers[place] = (int(row["proposed_value"]),
+                              int(row["current_value"] or row["track_number"]) if named else None)
         elif row["field"] == "title" and int(row["track_number"] or 0) > 0 and str(row["proposed_value"] or "").strip():
             titles[place] = str(row["proposed_value"])
     renames: list[tuple[str, str]] = []

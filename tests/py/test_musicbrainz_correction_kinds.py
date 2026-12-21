@@ -72,7 +72,7 @@ def test_an_original_year_is_a_four_digit_year_replacing_another_or_none(current
 def test_trivial_kinds_apply_automatically_and_the_rest_wait_for_the_owner():
     assert AUTO_KINDS == {"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit", "leading_the",
                           "placeholder", "sequence_title", "disc_split", "disc_track_number", "bonus_disc", "original_year",
-                          "track_order"}
+                          "track_order", "suite_part"}
 
 
 def _album(tracks, remote, **extra):
@@ -1151,6 +1151,62 @@ def test_two_tracks_at_one_place_neither_the_release_songs_stay_unpaired():
     assert [row for row in compare_album(album)["rows"] if row["track_number"] == 1] == []
 
 
+def _entry(place, release_position, track_id, **extra):
+    """One track_pairing entry as the matcher stores it: the track's place, its release track, and its file."""
+    return {"disc_number": 1, "track_number": place, "release_disc": 1, "release_position": release_position,
+            "local_track_id": track_id, **extra}
+
+
+def _untagged_reordered():
+    """Four files with no disc or track tags, their order read from their names ("(01) - ..."), the release holding
+    them in another order: the matcher's track_order proposals name each file's place."""
+    album = _album(["Moon Road", "Harbor Lights", "Low Tide", "Glass Field"],
+                   ["Harbor Lights", "Moon Road", "Low Tide", "Glass Field"],
+                   pairing={"match_quality": "reordered", "pairing": {}})
+    for track_id, track in enumerate(album["tracks"], start=201):
+        track.update(disc_number=None, track_number=None, track_id=track_id)
+    album["pairing_entries"] = [_entry(1, 2, 201), _entry(2, 1, 202), _entry(3, 3, 203), _entry(4, 4, 204)]
+    album["proposals"] = [_proposal("track_number", "", str(new), "track_order", disc=1, track=place)
+                          for place, new in ((1, 2), (2, 1), (3, 3), (4, 4))]
+    return album
+
+
+def test_untagged_tracks_pair_by_their_files_and_their_order_rows_name_their_tracks():
+    rows = compare_album(_untagged_reordered())["rows"]
+    assert [(row["track_number"], row["current_value"], row["proposed_value"], row.get("local_track_id"), row["kind"])
+            for row in rows] == [(1, "", "2", 201, "track_order"), (2, "", "1", 202, "track_order"),
+                                 (3, "", "3", 203, "track_order"), (4, "", "4", 204, "track_order")]
+
+
+def test_a_track_paired_by_its_file_takes_its_corrections_at_its_place():
+    album = _untagged_reordered()
+    album["tracks"][0]["title"] = "moon road"
+    [row] = [row for row in compare_album(album)["rows"] if row["field"] == "title"]
+    assert (row["track_number"], row["proposed_value"], row["local_track_id"]) == (1, "Moon Road", 201)
+
+
+def _merged_suite(last_titles=("Opening", "Finale")):
+    """Four songs in place, then two files the release holds as one track, "The Crown": the matcher's merged join."""
+    songs = ["Song 1", "Song 2", "Song 3", "Song 4"]
+    album = _album(songs + list(last_titles), songs + ["The Crown"], pairing=ORDER_EXACT)
+    for track_id, track in enumerate(album["tracks"], start=301):
+        track["track_id"] = track_id
+    album["pairing_entries"] = [_entry(place, place, 300 + place) for place in range(1, 5)] + [
+        _entry(5, 5, 305, joined="merged", length_delta_s=-7.0), _entry(6, 5, 306, joined="merged", length_delta_s=-7.0)]
+    return album
+
+
+def test_files_the_release_holds_as_one_track_are_named_as_its_parts_automatically():
+    rows = [row for row in compare_album(_merged_suite())["rows"] if row["field"] == "title"]
+    assert [(row["track_number"], row["proposed_value"], row["kind"], row["mode"]) for row in rows] == [
+        (5, "The Crown I: Opening", "suite_part", "auto"), (6, "The Crown II: Finale", "suite_part", "auto")]
+
+
+def test_parts_already_named_for_the_suite_keep_their_titles():
+    album = _merged_suite(("The Crown I: Opening", "The Crown, Part 2"))
+    assert [row for row in compare_album(album)["rows"] if row["field"] == "title"] == []
+
+
 def test_a_matchers_own_track_number_at_the_place_wins_over_the_gap_renumber():
     album = _with_extras([12])
     album["proposals"] = [{**_proposal("track_number", "12", "10", "track_order", disc=1, track=12), "extra": True}]
@@ -1328,3 +1384,12 @@ def test_a_bonus_disc_album_proposes_no_disc_rows_of_its_own_while_its_item_wait
     disc_fields = {"disc_number", "disc_subtitle", "track_number"}
     assert {row[0] for row in _rows(bonus_album())} >= {"disc_number", "disc_subtitle"}
     assert not {row[0] for row in _rows(bonus_album(bonus_disc_waiting=True))} & disc_fields
+
+
+def test_of_two_files_paired_to_one_release_song_at_one_place_only_the_release_song_pairs():
+    album = _album(["Opening", "Song 2"], ["Opening", "Song 2"], pairing=ORDER_EXACT)
+    album["tracks"].append({**album["tracks"][0], "title": "night one", "track_id": 99})
+    for track_id, track in zip((1, 2), album["tracks"]):
+        track["track_id"] = track_id
+    album["pairing_entries"] = [_entry(1, 1, 1), _entry(2, 2, 2), _entry(1, 1, 99)]
+    assert [row for row in compare_album(album)["rows"] if row["field"] == "title"] == []

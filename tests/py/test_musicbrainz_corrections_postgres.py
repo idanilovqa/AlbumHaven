@@ -1327,6 +1327,28 @@ def test_a_flat_album_of_a_two_disc_release_stores_disc_numbers_track_numbers_an
     assert ("disc_subtitle", "", "Verse", "disc_split", "auto", "applied") not in disc_rows()
 
 
+def test_files_the_stored_pairing_merges_into_one_release_track_are_named_as_its_parts(monkeypatch):
+    # The release holds rel-cedar's two files as one track; the stored pairing names each file.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    first, second = _track_id(setup_url, "rel-cedar-1"), _track_id(setup_url, "rel-cedar-2")
+    merged = {"release_disc": 1, "release_position": 1, "joined": "merged", "length_delta_s": -7.0}
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update integration.musicbrainz_releases set media = %s,"
+                           " refreshed_at = refreshed_at + interval '1 minute' where mbid = %s",
+                           (json.dumps([_medium(1, ("The Crown", "Amberline"))]), RELEASE))
+        for key, title in (("rel-cedar-1", "Opening"), ("rel-cedar-2", "Finale")):
+            connection.execute("update library.local_tracks set title = %s where track_key = %s", (title, key))
+        connection.execute("update library.local_album_musicbrainz_releases set track_pairing = %s"
+                           " where album_key = 'rel-cedar'",
+                           (json.dumps([{"disc_number": 1, "track_number": 1, "local_track_id": first, **merged},
+                                        {"disc_number": 1, "track_number": 2, "local_track_id": second, **merged}]),))
+    repository.refresh(observed_at=NOW)
+
+    assert {row for row in _rows(repository, "rel-cedar") if row[0] == "title"} == {
+        ("title", "Opening", "The Crown I: Opening", "suite_part", "auto", "applied"),
+        ("title", "Finale", "The Crown II: Finale", "suite_part", "auto", "applied")}
+
+
 def test_a_title_and_its_credit_row_are_decided_each_on_its_own(monkeypatch):
     # Each row is a separate change; undoing or approving one never touches the other.
     setup_url, repository, _ids = _corrections(monkeypatch)

@@ -82,6 +82,11 @@ def _to_roman(number: int) -> str:
     return out
 
 
+def roman_numeral(number: int) -> str:
+    """A part number as a capital Roman numeral: 2 is "II"."""
+    return _to_roman(int(number)).upper()
+
+
 def _index(text: str) -> tuple[int, Numeral] | None:
     folded = text.lower()
     if folded.isdigit():

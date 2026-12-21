@@ -16,7 +16,10 @@
 -- release song's number), the one whose title is the release song's pairs, and the other follows the last track.
 -- Rows at such a place name their track (local_track_id), so each writes its own. Albums decided to a release
 -- with two different titles at one place are marked once for the background refresh, in one pass over their
--- tracks.
+-- tracks. A track paired by its file (the pairing's local track id, as an untagged file's place read from its
+-- name) takes the place the pairing gives it, and a track-order proposal at a place no single tagged track holds
+-- names that file. Files the release holds as one track (the pairing's merged join) are named as its parts,
+-- "<release track> I: <title>", kind 'suite_part', applied automatically.
 
 alter table library.local_album_musicbrainz_correction_rows
   drop constraint if exists local_album_musicbrainz_correction_rows_kind_check,
@@ -24,7 +27,8 @@ alter table library.local_album_musicbrainz_correction_rows
     'case', 'spacing', 'case_spacing', 'punctuation', 'accents', 'small_edit', 'edition_suffix',
     'track_title', 'album_title', 'track_artist_renamed', 'track_artist_joined', 'album_artist_renamed',
     'album_artist_joined', 'leading_the', 'placeholder', 'sequence_title', 'disc_split', 'bonus_disc',
-    'original_year', 'track_order', 'part_number', 'disc_track_number', 'broken_file', 'bonus_disc_of_album')),
+    'original_year', 'track_order', 'part_number', 'disc_track_number', 'broken_file', 'bonus_disc_of_album',
+    'suite_part')),
   drop constraint if exists local_album_musicbrainz_correction_rows_field_check,
   add constraint local_album_musicbrainz_correction_rows_field_check check (field in (
     'album', 'album_artist', 'title', 'artist', 'disc_number', 'disc_total', 'track_number', 'year', 'disc_subtitle',

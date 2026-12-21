@@ -19,7 +19,7 @@ from music_app.services.musicbrainz_evidence import collaboration_participants, 
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
 from music_app.services.suite_titles import (
-    SuitePart, album_suites, parse_suite_title, song_separator, suite_key, suite_title)
+    SuitePart, album_suites, parse_suite_title, roman_numeral, song_separator, suite_key, suite_name_in, suite_title)
 from music_app.services.suite_titles import fold as suite_fold
 from music_app.services.tracklist_sections import local_disc_number, local_medium, untagged_disc
 
@@ -27,7 +27,7 @@ KINDS = (
     "case", "spacing", "case_spacing", "punctuation", "accents", "small_edit", "edition_suffix",
     "track_title", "album_title", "track_artist_renamed", "track_artist_joined", "album_artist_renamed",
     "album_artist_joined", "leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc",
-    "original_year", "track_order", "part_number", "disc_track_number",
+    "original_year", "track_order", "part_number", "disc_track_number", "suite_part",
 )
 # A broken file's row proposes deleting its track; the stored value names that change.
 BROKEN_FILE_VALUE = "delete"
@@ -52,7 +52,7 @@ _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "
 # (track_order) is the matcher's too, one proposal for the album: no edition has the album's own order (the
 # matcher would have matched it), so the edition's order is shown at once and Undo keeps the album's.
 AUTO_KINDS = _SPELLING_KINDS | {"leading_the", "placeholder", "sequence_title", "disc_split", "disc_track_number", "bonus_disc",
-                                "original_year", "track_order"}
+                                "original_year", "track_order", "suite_part"}
 REVIEW_KINDS = frozenset(KINDS) - AUTO_KINDS
 # The Edits Queue review group of albums the guard (or an ambiguous pairing) sends to review whole.
 WHOLE_ALBUM_GROUP = "whole_album"
@@ -470,7 +470,8 @@ def paired_tracks(album: Mapping[str, object]) -> list[tuple[int, int, Mapping[s
     position only where the titles agree. An ambiguous pairing pairs none. Of two different local tracks at one
     position (a disc tagged without its number, an album's own song numbered again), only the one whose title is
     the release song's pairs, when exactly one is; their rows name their tracks (``shared_places``). An
-    untagged track is disc 1, or disc 0 beside a tagged disc, as the matcher's pairing addresses it."""
+    untagged track is disc 1, or disc 0 beside a tagged disc, as the matcher's pairing addresses it. A pairing
+    entry naming the track's file pairs it, at the entry's place (an untagged file's, read from its name)."""
     pairing = album.get("pairing")
     quality = (pairing or {}).get("match_quality")
     if quality == "ambiguous":
@@ -486,21 +487,49 @@ def paired_tracks(album: Mapping[str, object]) -> list[tuple[int, int, Mapping[s
     titles: dict[tuple[int, int], set[str]] = {}
     for disc, number, local in addressed:
         titles.setdefault((disc, number), set()).add(comparable(local.get("title")).casefold())
+    by_file = pairing_by_file(album)
     pairs = []
     for disc, number, local in addressed:
-        if quality == "reordered" or stored:
+        # A pairing that names the track's file pairs it at the place it gives (an untagged file's, from its name).
+        place = (disc, number)
+        if (entry := by_file.get(int(local.get("track_id") or 0))) is not None:
+            place = (int(entry["disc_number"]), int(entry["track_number"]))
+            remote = by_position.get((int(entry["release_disc"]), int(entry["release_position"])))
+        elif quality == "reordered" or stored:
             remote = by_position.get(stored.get((disc, number)))
         else:
             remote = by_position.get((first_medium + local_medium(disc, disc_tags), number))
             if remote is not None and pairing is None and not same_track_title(local.get("title"), remote.get("title")):
                 remote = None
-        if remote is not None and len(titles[(disc, number)]) > 1:
+        if remote is not None and number and len(titles[(disc, number)]) > 1:
             release_song = {title for title in titles[(disc, number)] if same_track_title(title, remote.get("title"))}
             if len(release_song) != 1 or comparable(local.get("title")).casefold() not in release_song:
                 remote = None
         if remote is not None:
-            pairs.append((disc, number, local, remote))
+            pairs.append((*place, local, remote))
     return pairs
+
+
+def pairing_by_file(album: Mapping[str, object]) -> dict[int, Mapping[str, object]]:
+    """The stored pairing's entries (``pairing_entries``, as the matcher writes track_pairing) by the local track
+    each names; none for an ambiguous pairing."""
+    if ((album.get("pairing") or {}).get("match_quality")) == "ambiguous":
+        return {}
+    return {int(entry["local_track_id"]): entry for entry in album.get("pairing_entries") or ()
+            if entry.get("local_track_id")}
+
+
+def merged_suites(album: Mapping[str, object]) -> dict[int, int]:
+    """Each local track of a merged join (several files the release holds as one track) with its part number, the
+    files in their places' order."""
+    groups: dict[tuple[int, int], list[Mapping[str, object]]] = {}
+    for entry in pairing_by_file(album).values():
+        if entry.get("joined") == "merged":
+            groups.setdefault((int(entry["release_disc"]), int(entry["release_position"])), []).append(entry)
+    return {int(entry["local_track_id"]): part
+            for entries in groups.values() if len(entries) > 1
+            for part, entry in enumerate(sorted(entries, key=lambda item: (int(item["disc_number"]),
+                                                                            int(item["track_number"]))), start=1)}
 
 
 def shared_places(album: Mapping[str, object]) -> set[tuple[int, int]]:
@@ -670,7 +699,16 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     for part in map(suite_parts.get, map(id, local_tracks)):
         if (separator := song_separator(part)) is not None:
             separators.setdefault(suite_key(part)[0], separator)
+    merged = merged_suites(album)
     for disc, number, local, remote in pairs:
+        if (part := merged.get(int(local.get("track_id") or 0))) is not None:
+            # A file of a track the release holds whole is named as its part ("The Crown I: Opening"), unless its
+            # title already names that suite.
+            suite = str(remote.get("title") or "").strip()
+            if suite and not suite_name_in(local.get("title"), suite):
+                add("title", disc, number, local.get("title"), f"{suite} {roman_numeral(part)}: {local.get('title')}",
+                    "suite_part", track_id=own(local))
+            continue
         # Whichever side names a suite keeps its name and index, in the one form for the index.
         local_part, remote_part = suite_parts.get(id(local)), suite_parts.get(id(remote))
         proposed = suite_title(local.get("title"), local_part, remote.get("title"), remote_part,
@@ -721,9 +759,18 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         held = shared & {(disc, number) for disc, number, _local, _remote in pairs}
         for disc, number, proposed, track_id in _shared_renumbers(album, paired_ids, held):
             add("track_number", disc, number, str(number), str(proposed), "disc_track_number", track_id=track_id)
+    # A proposal at a place no single tagged track holds (an untagged file's, from its name) names its file.
+    tagged = {}
+    for local in album.get("tracks") or ():
+        place = (local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0))
+        tagged[place] = None if place in tagged or place in shared else local.get("track_id")
+    files = {(int(entry["disc_number"]), int(entry["track_number"])): int(track_id)
+             for track_id, entry in pairing_by_file(album).items()}
     for proposal, kind in proposals:
-        add(proposal["field"], int(proposal.get("disc_number") or 0), int(proposal.get("track_number") or 0),
-            proposal.get("current_value"), proposal.get("proposed_value"), kind, extra=bool(proposal.get("extra")))
+        place = (int(proposal.get("disc_number") or 0), int(proposal.get("track_number") or 0))
+        add(proposal["field"], place[0], place[1],
+            proposal.get("current_value"), proposal.get("proposed_value"), kind, extra=bool(proposal.get("extra")),
+            track_id=None if tagged.get(place) or not place[1] else files.get(place))
     substantial = sum(1 for row in rows if row["field"] == "title" and row["kind"] == "track_title")
     review_whole = quality == "ambiguous" or (compared_titles > 0 and substantial / compared_titles > GUARD_SHARE)
     automatic = AUTO_KINDS | (PERFECT_MATCH_AUTO_KINDS if perfect_match(album, quality, pairs) else frozenset())

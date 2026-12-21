@@ -116,6 +116,7 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   track_order: 'MusicBrainz: track order differs',
   part_number: 'Part number named',
   disc_track_number: 'Track number on its disc',
+  suite_part: 'Part of a suite',
   // A file with no audio: its track is deleted once approved and written, never automatically.
   broken_file: 'Broken files',
   whole_album: 'Whole albums to review',

@@ -696,3 +696,24 @@ def test_a_row_naming_its_track_writes_that_track_alone_where_two_share_a_place(
 def test_a_renumbered_track_at_a_shared_place_renames_its_file_only_from_its_old_number(extra_file, renamed):
     renames = _renames(_shared_place(extra_file))
     assert renames == ([] if renamed is None else [(f"/fixture/a/{extra_file}", f"/fixture/a/{renamed}")])
+
+
+def _untagged_reordered():
+    """Three files with no disc or track tags, numbered by their names; the track order swaps the first two, each
+    row naming its file."""
+    tracks = [{"track_id": track_id, "path": f"/fixture/a/({number:02d}) - {title}.mp3", "disc_number": None,
+               "track_number": None} for track_id, number, title in ((21, 1, "Moon Road"), (22, 2, "Harbor Lights"),
+                                                                    (23, 3, "Low Tide"))]
+    rows = [{**_row("track_number", proposed, 1, place, ""), "kind": "track_order", "local_track_id": track_id}
+            for place, proposed, track_id in ((1, "2", 21), (2, "1", 22), (3, "3", 23))]
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def test_an_untagged_files_track_order_tags_and_renames_the_file_its_row_names():
+    updates, count = album_updates(_untagged_reordered())
+    assert (updates, count) == ({"/fixture/a/(01) - Moon Road.mp3": {"track_number": "2"},
+                                 "/fixture/a/(02) - Harbor Lights.mp3": {"track_number": "1"},
+                                 "/fixture/a/(03) - Low Tide.mp3": {"track_number": "3"}}, 3)
+    assert sorted(_renames(_untagged_reordered())) == [
+        ("/fixture/a/(01) - Moon Road.mp3", "/fixture/a/(02) - Moon Road.mp3"),
+        ("/fixture/a/(02) - Harbor Lights.mp3", "/fixture/a/(01) - Harbor Lights.mp3")]

@@ -174,7 +174,7 @@ def test_a_found_track_moves_into_the_named_album_folder_and_its_old_path_names_
             (track["id"], root_id, str(source), "Shared Album\\05 - Lantern.flac"))
     counted = []
     service = _steps_service(setup_url, tmp_path, [], None)
-    service._count = lambda old, new: counted.append((old, new))
+    service._count = counted.extend
     move = {"track_id": int(track["id"]), "source": str(source), "parent_path": str(scores),
             "folder_name": "2019 - Various Artists - Northern Tales", "file_name": "07 - Lantern Song.flac"}
 
@@ -238,7 +238,7 @@ def test_a_list_of_files_moves_as_one_step_and_publishing_it_again_changes_no_ro
                 (track["id"], root_id, str(source), f"Ember Season (bonus tracks)\\{source.name}"))
     counted = []
     service = _steps_service(setup_url, tmp_path, [], None)
-    service._count = lambda old, new: counted.append((old, new))
+    service._count = counted.extend
     moves = [{"source": str(source), "target": str(kept / source.name), "track_id": int(track["id"])}
              for source, track in zip(sources, tracks)]
 

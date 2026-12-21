@@ -229,10 +229,43 @@ def _split_library(base: Path, album_count: int) -> tuple[list[dict[str, object]
 def test_album_combine_route_contract_moves_only_the_albums_other_folder_at_production_library_size(
     library_app, tmp_path, monkeypatch,
 ):
-    from music_app.services import cache
+    import contextlib
+
+    from music_app.services import cache, folder_file_counts, gallery_projection_postgres, library_roots
+    from music_app.services import postgres_connections
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
     current: dict[str, object] = {}
+
+    class Result:
+        rowcount = 1
+
+        def __init__(self, rows):
+            self._rows = rows
+
+        def fetchone(self):
+            return self._rows[0] if self._rows else None
+
+        def fetchall(self):
+            return list(self._rows)
+
+    class Connection:
+        """The database the relocation and the track-id read reach: each statement and lease counted."""
+
+        def execute(self, query, params=None):
+            current["counts"].count("sql_statements")
+            if "local_track_files where private_path = any" in query:
+                return Result([{"private_path": path, "track_id": index + 1}
+                               for index, path in enumerate(params["paths"])])
+            if "returning id" in query.casefold():
+                return Result([{"id": 9}])
+            return Result([])
+
+    @contextlib.contextmanager
+    def lease(_database_url, **_options):
+        current["counts"].count("pool_leases")
+        current["counts"].count("transactions")
+        yield Connection()
 
     def detail(_self, album_key):
         # The album's Problematic Files detail, read by key (once to check the request, once under the reservation).
@@ -242,17 +275,30 @@ def test_album_combine_route_contract_moves_only_the_albums_other_folder_at_prod
 
     def persist(_config, *, root_id, active_file_entries, moves):
         current["counts"].count("transactions")
-        current["published"] = sorted(move["destination_path"] for move in moves)
+        assert moves == (), "the relocation repointed the rows already"
+        current["published"] = sorted(active_file_entries)
         return {"affected_album_keys": [_ALBUM_KEY]}
+
+    def count_folders(_store, _request, reading=None):
+        # Each moved file's two folder counts, one keyed write.
+        current["counts"].count("transactions")
 
     monkeypatch.setattr(PostgresLibraryBrowseRepository, "build_problematic_file_detail_payload", detail)
     monkeypatch.setattr(cache, "persist_moved_album_inventory_for_config", persist)
+    monkeypatch.setattr(postgres_connections, "leased_connection", lease)
+    monkeypatch.setattr(folder_file_counts.FolderFileCountStore, "record_request", count_folders)
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain",
+                        lambda _config, **_options: current.setdefault("drains", []).append(_ALBUM_KEY))
 
     def run(album_count: int) -> OperationCounts:
         counts = OperationCounts()
         for attempt in ("warm", "counted"):
-            sources, kept, other = _split_library(tmp_path / f"library-{album_count}" / attempt, album_count)
-            current.update(sources=sources, counts=OperationCounts() if attempt == "warm" else counts)
+            base = tmp_path / f"library-{album_count}" / attempt
+            sources, kept, other = _split_library(base, album_count)
+            monkeypatch.setattr(library_roots, "get_library_roots", lambda _config, base=base: [
+                {"id": "main", "path": str((base / "main").resolve())},
+                {"id": "hoard", "path": str((base / "hoard").resolve())}])
+            current.update(sources=sources, counts=OperationCounts() if attempt == "warm" else counts, drains=[])
             keep_ref = _copy_ref(library_app, [track["path"] for track in sources[0]["tracks"]])
 
             def request():
@@ -266,6 +312,7 @@ def test_album_combine_route_contract_moves_only_the_albums_other_folder_at_prod
                     f"{number:02d} - Song {number}.flac" for number in range(1, _TRACKS + 1)]
                 assert not other.exists()
                 assert current["published"] == sorted(str(kept / f"{n:02d} - Song {n}.flac") for n in (2, 4, 6))
+                assert current["drains"] == [_ALBUM_KEY], "one keyed relation drain, queued"
 
             if attempt == "warm":
                 request()

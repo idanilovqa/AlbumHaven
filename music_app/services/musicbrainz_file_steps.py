@@ -509,7 +509,7 @@ class FileStepsPostgres:
                     finish_relocations(connection, step, [planned], library_id=library_id)
         finally:
             reservation.release()
-        self._count_moved(source, target)
+        self._count_moved([(source, target)])
         queue_journaled_relation_drain(self._config)
         return None
 
@@ -569,8 +569,7 @@ class FileStepsPostgres:
         finally:
             if reservation is not None:
                 reservation.release()
-        for move in planned:
-            self._count_moved(str(move["source"]), str(move["target"]))
+        self._count_moved([(str(move["source"]), str(move["target"])) for move in planned])
         queue_journaled_relation_drain(self._config)
 
     def _recover_relocation(self, step: Mapping[str, object]) -> str | None:
@@ -594,8 +593,7 @@ class FileStepsPostgres:
         with self._connect(self._database_url) as connection:
             connection.execute(inventory_publication_advisory_lock_sql())
             finish_relocations(connection, int(step["id"]), moved, library_id=int(step["library_id"]))
-        for move in moved:
-            self._count_moved(str(move["source"]), str(move["target"]))
+        self._count_moved([(str(move["source"]), str(move["target"])) for move in moved])
         return None
 
     def _configured_roots(self) -> list[Mapping[str, object]]:
@@ -603,14 +601,19 @@ class FileStepsPostgres:
 
         return list(self._roots if self._roots is not None else get_library_roots(dict(self._config)))
 
-    def _count_moved(self, source: str, target: str) -> None:
-        """The two folders' stored file counts follow the move, as a watcher event would."""
+    def _count_moved(self, moved: list[tuple[str, str]]) -> None:
+        """Every folder the moved files left or entered follows them, as a watcher event would: one write (one
+        transaction) for the whole list, whatever its length."""
         if self._count is not None:
-            self._count(source, target)
+            self._count(moved)
             return
         from music_app.services.folder_file_counts import FolderFileCountStore, FolderReading
 
-        FolderFileCountStore(self._config).record_request(None, FolderReading(changes={source: -1, target: 1}))
+        changes: dict[str, int] = {}
+        for source, target in moved:
+            changes[source] = changes.get(source, 0) - 1
+            changes[target] = changes.get(target, 0) + 1
+        FolderFileCountStore(self._config).record_request(None, FolderReading(changes=changes))
 
     def record(self, *, library_id: int, album_key: str, kind: str, moves, request_id: str | None) -> int:
         with self._connect(self._database_url) as connection:

@@ -251,7 +251,7 @@ class _ManySteps(FileStepsPostgres):
     """The recorded step, its end and the rows' publication, kept in memory."""
 
     def __init__(self, root):
-        super().__init__({}, roots=[{"id": "main", "path": str(root)}], count=lambda *pair: self.counted.append(pair))
+        super().__init__({}, roots=[{"id": "main", "path": str(root)}], count=lambda moved: self.counted.append(list(moved)))
         self.recorded, self.finished, self.published, self.counted = [], [], [], []
 
     def record(self, *, library_id, album_key, kind, moves, request_id):
@@ -299,7 +299,7 @@ def test_a_list_of_files_moves_as_one_recorded_step_and_publishes_once(many, mon
                                    for move in recorded] == [
         (move["source"], move["target"], "main", str(Path(move["target"]).relative_to(root))) for move in moves]
     assert store.published == [(9, [(move["source"], move["target"]) for move in moves])]
-    assert store.counted == [(move["source"], move["target"]) for move in moves]
+    assert store.counted == [[(move["source"], move["target"]) for move in moves]], "one count write for the list"
 
 
 def test_a_file_that_cannot_move_puts_the_moved_ones_back_and_publishes_nothing(many):
@@ -342,4 +342,19 @@ def test_a_list_a_crash_interrupted_keeps_each_file_where_it_is_and_publishes_th
     store._recover_relocation({"id": 9, "library_id": 1, "moves": planned})
 
     assert store.published == [(9, [(moves[0]["source"], moves[0]["target"])])]
-    assert Path(moves[1]["source"]).exists() and store.counted == [(moves[0]["source"], moves[0]["target"])]
+    assert Path(moves[1]["source"]).exists() and store.counted == [[(moves[0]["source"], moves[0]["target"])]]
+
+
+def test_a_list_of_files_moved_writes_the_folders_counts_once_whatever_its_length(many, monkeypatch):
+    # One FolderFileCountStore write (one transaction) for every folder the list touched, not one per file.
+    store, moves = many
+    store._count = None
+    writes = []
+    monkeypatch.setattr("music_app.services.folder_file_counts.FolderFileCountStore.__init__",
+                        lambda self, _config: None)
+    monkeypatch.setattr("music_app.services.folder_file_counts.FolderFileCountStore.record_request",
+                        lambda self, _request, reading: writes.append(dict(reading.changes)))
+
+    store.relocate_many(library_id=1, album_key="ember", moves=moves, reserved=True)
+
+    assert writes == [{**{move["source"]: -1 for move in moves}, **{move["target"]: 1 for move in moves}}]

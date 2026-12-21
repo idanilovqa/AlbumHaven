@@ -2,9 +2,11 @@
 
 The user keeps one of the album's folders, as Problematic Files lists them (``folder_sources`` of the album's
 detail, each signed by DuplicateCopyReferenceService like a copy). Every music file of the other folders moves
-into the kept folder under the kept folder's own naming, the library publishes the moves for the album's files
-only, and each other folder that is left empty is removed. Nothing moves when a name is taken, a folder holds a
-CUE sheet, or the album's folders changed since they were listed; a move that fails puts the moved files back.
+into the kept folder under the kept folder's own naming as one recorded relocation (the Edits Queue's
+``relocate_many``, which repoints the files' rows and keeps their old links playing), the moved files' entries are
+published for those files only, and each other folder that is left empty is removed. Nothing moves when a name is
+taken, a folder holds a CUE sheet, or the album's folders changed since they were listed; a move that fails puts
+the moved files back.
 """
 from __future__ import annotations
 
@@ -12,13 +14,18 @@ from collections.abc import Callable, Iterable, Mapping
 import os
 from pathlib import Path
 import re
-import shutil
 
+from music_app.services.musicbrainz_file_steps import FileStepFailed
 from music_app.services.save_tasks import acquire_structural_tag_edit_reservation, structural_tag_edit_resource_keys
 
 _INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 # A kept file's name: its number (with any disc prefix), a separator, then the rest ("07 - Title", "1-07. Title").
 _NUMBERED = re.compile(r"^(?P<number>\d+(?:-\d+)?)(?P<separator>\s*(?:-|\.|_)\s*|\s+)")
+
+
+_TRACK_IDS_SQL = """
+    select private_path, track_id from library.local_track_files where private_path = any(%(paths)s::text[])
+"""
 
 
 class AlbumCombineConflict(ValueError):
@@ -102,7 +109,8 @@ def remove_if_empty(folder: Path, stop: Path) -> bool:
 class AlbumFolderCombineService:
     def __init__(self, config, *, load_detail: Callable[[str], Mapping[str, object] | None], references,
                  publish: Callable[..., Mapping[str, object]], refresh_entries: Callable[[dict[str, str]], dict],
-                 root_for_path: Callable[[str], str | None], reservation_acquirer=None, move=None):
+                 root_for_path: Callable[[str], str | None], relocate: Callable[..., None],
+                 track_ids: Callable[[list[str]], Mapping[str, int]], reservation_acquirer=None):
         self._config = config
         self._load_detail = load_detail
         self._references = references
@@ -110,7 +118,8 @@ class AlbumFolderCombineService:
         self._refresh_entries = refresh_entries
         self._root_for_path = root_for_path
         self._reserve = reservation_acquirer or acquire_structural_tag_edit_reservation
-        self._move = move or shutil.move
+        self._relocate = relocate
+        self._track_ids = track_ids
 
     def _sources(self, library_id: int, album_key: str, keep_ref: object) -> tuple[list, int]:
         detail = self._load_detail(album_key) or {}
@@ -135,23 +144,19 @@ class AlbumFolderCombineService:
             if any(next(folder.glob("*.cue"), None) is not None for folder in others):
                 raise AlbumCombineConflict("A folder holds a CUE sheet; combine it by hand. Nothing was moved.")
             plan = plan_combine(sources, keep)
-            moved: list[tuple[str, str]] = []
+            track_ids = self._track_ids([source for source, _destination in plan])
             try:
-                for source, destination in plan:
-                    self._move(source, destination)
-                    moved.append((source, destination))
-            except OSError as error:
-                for source, destination in reversed(moved):
-                    self._move(destination, source)
-                raise AlbumCombineConflict(f"A file could not be moved ({error.strerror}). Nothing was moved.") from error
-            kept_root = self._root_for_path(str(sources[keep]["folder_path"]))
-            result = self._publish(
-                root_id=kept_root,
-                active_file_entries=self._refresh_entries(dict(plan)),
-                moves=tuple({"source_path": source, "destination_path": destination,
-                             "source_root_id": self._root_for_path(source), "destination_root_id": kept_root,
-                             "is_directory": False} for source, destination in plan),
-            )
+                self._relocate(library_id=library_id, album_key=album_key, reserved=True, moves=[
+                    {"source": source, "target": destination, "track_id": track_ids.get(source)}
+                    for source, destination in plan])
+            except FileStepFailed as error:
+                reason = str(error)
+                raise AlbumCombineConflict(
+                    reason if "nothing was moved" in reason.casefold() else f"{reason} Nothing was moved.") from error
+            # The relocation repointed the rows and released the publication lock; this publishes the moved
+            # files' reread tags and covers only, so it never repoints them again.
+            result = self._publish(root_id=self._root_for_path(str(sources[keep]["folder_path"])),
+                                   active_file_entries=self._refresh_entries(dict(plan)), moves=())
             kept_folders = [str(folder) for folder in others if not remove_if_empty(folder, folder.parent)]
             return {"moved": len(plan), "kept_folders": kept_folders, "publication": dict(result or {})}
         finally:
@@ -160,12 +165,15 @@ class AlbumFolderCombineService:
 
 def album_combine_service(config, auth_policy_config) -> AlbumFolderCombineService:
     """The service as the route runs it: the album's Problematic Files detail read by key, the copy reference
-    signer, the moved-file publication of the album move, and its tag and cover reread of the moved files."""
+    signer, the Edits Queue's recorded relocation, the moved files' track ids read by path, the moved-file
+    publication of the album move, and its tag and cover reread of the moved files."""
     from music_app.services.cache import persist_moved_album_inventory_for_config
     from music_app.services.duplicate_copy_review import DuplicateCopyReferenceService
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
     from music_app.services.library_roots import get_library_roots, root_definition_for_path
     from music_app.services.move_executor import _refresh_cache_after_move
+    from music_app.services.musicbrainz_file_steps import FileStepsPostgres
+    from music_app.services.postgres_connections import leased_connection
 
     roots = get_library_roots(config)
 
@@ -177,6 +185,14 @@ def album_combine_service(config, auth_policy_config) -> AlbumFolderCombineServi
         entries, new_paths = _refresh_cache_after_move(config=config, previous_file_cache={}, track_path_map=moves)
         return {path: entries[path] for path in new_paths}
 
+    def track_ids(paths: list[str]) -> dict[str, int]:
+        """The tracks of these files, one keyed read by path."""
+        if not paths:
+            return {}
+        with leased_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()) as connection:
+            rows = connection.execute(_TRACK_IDS_SQL, {"paths": list(paths)}).fetchall()
+        return {str(row["private_path"]): int(row["track_id"]) for row in rows if row["track_id"] is not None}
+
     return AlbumFolderCombineService(
         config,
         load_detail=PostgresLibraryBrowseRepository(config).build_problematic_file_detail_payload,
@@ -184,4 +200,6 @@ def album_combine_service(config, auth_policy_config) -> AlbumFolderCombineServi
         publish=lambda **values: persist_moved_album_inventory_for_config(config, **values),
         refresh_entries=refresh_entries,
         root_for_path=root_for_path,
+        relocate=FileStepsPostgres(config, roots=roots).relocate_many,
+        track_ids=track_ids,
     )

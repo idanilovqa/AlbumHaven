@@ -876,6 +876,24 @@ def near_title(local: object, remote: object) -> float:
     return share if share >= _NEAR_TITLE_SHARE else 0
 
 
+_ALBUM_VERSION = re.compile(r"\s*[(\[]album version[)\]]\s*$", re.IGNORECASE)
+
+
+def _single_album_version(local_album: dict[str, object], remote_tracks: list[dict[str, object]]) -> set[str]:
+    """{"album_version"} for a one-song album, its song titled as the album, whose song is the release's
+    "<title> (Album Version)" within 3 s or 3 % (matcher 12): a single's other edits are not the album's
+    song, its album version is."""
+    tracks = local_album.get("tracks") or []
+    if len(tracks) != 1 or not local_album.get("title") or fold(tracks[0].get("title")) != fold(local_album["title"]):
+        return set()
+    seconds = float(tracks[0].get("duration_seconds") or 0)
+    return {"album_version"} if seconds and any(
+        _ALBUM_VERSION.search(str(track.get("title") or ""))
+        and fold(_ALBUM_VERSION.sub("", str(track.get("title")))) == fold(local_album["title"])
+        and abs(seconds - float(track.get("length") or 0) / 1000) <= max(3.0, 0.03 * seconds)
+        for track in remote_tracks) else set()
+
+
 def _another_work_in_place(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
     """A classical work at a track's place that is another work, its length otherwise too, or more than a
     quarter of the works in place other works: one mistagged work whose length fits is a tag to correct."""
@@ -901,7 +919,7 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
     """
     remote = {**remote, "tracks": [track for track in remote.get("tracks") or [] if not is_filler(track)]} \
         if remote.get("tracks") else remote
-    signals = _album_signals(local_album, remote)
+    signals = _album_signals(local_album, remote) | _single_album_version(local_album, remote.get("tracks") or [])
     if _another_work_in_place(local_album.get("tracks") or [], remote.get("tracks") or []):
         # A classical work at a track's place that is another work (its opus, number or key) is another
         # recording programme, whatever else agrees (matcher 12).

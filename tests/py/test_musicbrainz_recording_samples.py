@@ -131,3 +131,26 @@ def test_an_album_holding_two_discs_of_a_box_by_their_numbers_is_that_box_its_ot
     moved = _night([1, 2, 2], [("Second Night, Part 1", 4104), ("Second Night, Part 2", 2586), ("Encore", 299)])
     assert "box_set_discs" not in (_release_or_disc(moved, BOX, {"id": BOX["id"], "media": BOX_MEDIA}, "partial")
                                    or {"signals": set()})["signals"]
+
+
+def test_one_song_is_its_singles_album_version_where_album_song_and_release_share_the_title():
+    from music_app.services.musicbrainz_release_identity import _decision
+    album = {"id": 21, "title": "Glass Tide", "year": 2018,
+             "tracks": [{"title": "Glass Tide", "track_number": 1, "disc_number": None, "duration_seconds": 521}]}
+
+    def decided(remote, title="exact"):
+        from music_app.services.musicbrainz_evidence import album_signals
+        tracks = [{"position": n, "title": t, "length": s * 1000} for n, (t, s) in enumerate(remote, 1)]
+        evidence = {"title": title, "group": {"id": "00000000-0000-4000-8000-0000000000a1"},
+                    "release_id": "00000000-0000-4000-8000-0000000000a2", "disc": None, "level": "agree",
+                    "signals": {"track_list"} | album_signals(album, {"tracks": tracks}),
+                    "remote": {"first_release_date": "2023", "tracks": tracks}}
+        return _decision(album, evidence)
+
+    single = [("Glass Tide (Album Version)", 506), ("Glass Tide (Radio Edit)", 222), ("Other Song", 310)]
+    result = decided(single)
+    assert result["state"] == "release" and {"album_version", "incomplete"} <= set(result["signals"])
+    # A single's other edit, a length off by more than 3 %, or another release title decide nothing.
+    assert decided([("Glass Tide (7\" Version)", 512), ("Other Song", 310)])["state"] == "unresolved"
+    assert decided([("Glass Tide (Album Version)", 480), ("Other Song", 310)])["state"] == "unresolved"
+    assert decided(single, title="contains")["state"] != "release"

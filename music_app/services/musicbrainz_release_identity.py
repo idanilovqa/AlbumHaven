@@ -1531,8 +1531,12 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
         return _unresolved(album, "tracks_differ")
     if len(album.get("tracks") or []) == 1 and not _ONE_SONG_SIGNALS <= signals:
         # One song matches only on everything: its title, its length and the year (its credit: see
-        # _one_song_credited_elsewhere).
-        return _unresolved(album, "tracks_differ")
+        # _one_song_credited_elsewhere). Or the album's title song is the single's own album version.
+        # (album_signals' "album_version", for a release titled exactly as the album).
+        if "album_version" not in signals or evidence.get("title") != "exact":
+            return _unresolved(album, "tracks_differ")
+        signals = signals | {"incomplete", "durations"}
+        level = "strong"
     near = evidence.get("title") in _NEAR_TITLES
     if near:
         # A wrong match is worse than none: a title that only contains the album's or is

@@ -118,3 +118,23 @@ test('an edition repeating a title and its length lists those tracks beside your
   assert.match(html, /7 Interlude 2:42 1:40/);
   assert.match(html, /9 Interlude 2:42 —/);
 });
+
+test('an exact edition track several files hold lists each file and their sum, and suggests joining them', () => {
+  const item = { ...gapsItem({}), musicbrainz_edition_gaps: undefined,
+    problem_reasons: ['MBID: Tracks need combining'],
+    musicbrainz_tracks_to_combine: { album_key: 'harbor', release_mbid: RELEASE,
+      musicbrainz_url: `https://musicbrainz.org/release/${RELEASE}`, tracks: [
+        { disc: 1, position: 1, title: 'Harbor Suite', length_s: 900, local_s: 899, files: [
+          { track_number: 1, title: 'Harbor Suite I', length_s: 300 },
+          { track_number: 2, title: 'Harbor Suite II', length_s: 310 },
+          { track_number: 3, title: 'Harbor Suite III', length_s: 289 }] }] } };
+  const html = loadContext().buildMusicBrainzAlbumProblemDetail(item);
+
+  assert.match(html, /MBID: Tracks need combining/);
+  assert.match(text(html), /On MusicBrainz these files are one track\. Join them into one file, or keep them as its parts:/);
+  assert.match(text(html), /Track on MusicBrainz Length Your tracks Together/);
+  assert.match(text(html), /Harbor Suite 15:00 1\. Harbor Suite I · 5:00 2\. Harbor Suite II · 5:10 3\. Harbor Suite III · 4:49 14:59/);
+  assert.match(text(html), /Suggested: join these files into one track/);
+  assert.match(html, new RegExp(`https://musicbrainz.org/release/${RELEASE}`));
+  assert.doesNotMatch(html, /<button[^>]*>[^<]*Join/, 'joining is a suggestion, never a button');
+});

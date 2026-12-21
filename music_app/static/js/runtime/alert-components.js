@@ -78,6 +78,8 @@ function buildAlertLabelHtml(config = {}) {
   const classes = [
     'alert-label',
     `alert-label--${severity}`,
+    // wrap: a label holding a value (a suggested tag) wraps within its cell; a label's own text never does.
+    config.wrap ? 'alert-label--wrap' : '',
     className,
     interactive && pressed ? 'is-active' : '',
   ].filter(Boolean).join(' ');
@@ -128,7 +130,8 @@ function buildOnPageAlertHtml(config = {}) {
 function buildStatusBadgeHtml(config = {}) {
   const variant = config.variant || 'neutral';
   if (!['neutral', 'info', 'warning'].includes(variant)) throw new TypeError('Unknown StatusBadge variant.');
-  if (config.size !== undefined && config.size !== 'small') throw new TypeError('Unknown StatusBadge size.');
+  // small: beside small buttons; compact: sized for a table row's text line.
+  if (config.size !== undefined && config.size !== 'small' && config.size !== 'compact') throw new TypeError('Unknown StatusBadge size.');
   const size = config.size ? ` ui-status-badge--${config.size}` : '';
   const title = String(config.title || '').trim();
   return `<span class="ui-status-badge ui-status-badge--${variant}${size}"${title ? ` title="${escapeAlertHtml(title)}"` : ''}>${escapeAlertHtml(config.label)}</span>`;

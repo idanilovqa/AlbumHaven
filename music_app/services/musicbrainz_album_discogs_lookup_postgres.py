@@ -34,8 +34,8 @@ _UNSURE_ARTIST = """coalesce(matches.decision_source = 'automatic'
 _ASK_AGAIN_AFTER = "30 days"
 
 # How a lookup searches; a not-found answer of an earlier search is asked again once (0438). 2: a free-text
-# search after the fielded ones (matcher 12).
-SEARCH_VERSION = 2
+# search after the fielded ones (matcher 12). 3: a title search, then title and artist, by track count and lengths (G8).
+SEARCH_VERSION = 3
 
 # The artist's albums that are due, each with why it is asked and the signature of what would be
 # searched: a matched band's album MusicBrainz lacks; any other album MusicBrainz left unresolved
@@ -47,12 +47,15 @@ SEARCH_VERSION = 2
 # fallback, and a library owner's choice, of the album's release or the artist's match, is never asked.
 # A found release kept before it was stored whole, or without its pairing, is due again and is
 # fetched by its id (``known_release_id``). A decided release whose files follow no MusicBrainz
-# edition's order (``order_differs``) is asked once for a Discogs version in their order. An artist
+# edition's order (``order_differs``) is asked once for a Discogs version in their order; one missing some of the
+# files' tracks, or listing tracks they lack, is asked for an edition that has them (``musicbrainz_tracks_missing``,
+# G8). An artist
 # MusicBrainz did not find but the artist fallback identified on Discogs has each album the fallback
 # kept no release for asked (``discogs_artist_only``), unless the library owner chose the album's release.
 _DUE_ALBUMS = f"""
     select albums.id, albums.album_key, albums.title, albums.release_year as year, named.local_name,
            remote.canonical_name, asked.reason, asked.order_differs, searched.signature, searched.tracks,
+           decision.state as mb_state,
            case when stored.state = 'found' and stored.searched_signature = searched.signature
                 then stored.discogs_release_id end as known_release_id
     from scope
@@ -68,6 +71,21 @@ _DUE_ALBUMS = f"""
       on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
     left join integration.musicbrainz_artists remote on remote.mbid = coalesce(
       identities.artist_mbid, case when matches.state = 'matched' then matches.artist_mbid end)
+    join lateral (
+      select md5(concat_ws(E'\\x1f', albums.title, named.local_name, remote.canonical_name,
+                           string_agg(concat_ws(E'\\x1e', tracks.disc_number, tracks.track_number, tracks.title,
+                                                tracks.duration_seconds), E'\\x1d'
+                                      order by tracks.disc_number, tracks.track_number, tracks.id))) as signature,
+             json_agg(json_build_object(
+               'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
+               'disc_number', coalesce(nullif(tracks.disc_number, 0), 1), 'track_number', tracks.track_number)
+               order by coalesce(nullif(tracks.disc_number, 0), 1), tracks.track_number, tracks.title) as tracks,
+             count(*) as track_count
+      from library.local_tracks tracks
+      where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+        and {COMPARED_TRACK_SQL}
+      having count(*) > 0
+    ) searched on true
     cross join lateral (
       select case
         when decision.decision_source = 'manual' then null
@@ -88,25 +106,16 @@ _DUE_ALBUMS = f"""
         when artists.id is null then null
         when 'artist_differs' = any(decision.signals) then 'credit_disagrees'
         when remote.mbid is null and {_UNSURE_ARTIST} then 'artist_unsure'
+        when decision.state = 'release' and (decision.no_matching_edition
+               or jsonb_array_length(decision.unpaired_release_positions) > 0
+               or case when jsonb_typeof(decision.track_pairing) = 'array'
+                       then jsonb_array_length(decision.track_pairing) end between 1 and searched.track_count - 1)
+          then 'musicbrainz_tracks_missing'
         when decision.state = 'release' and decision.match_quality = 'reordered' then 'order_differs'
       end as reason,
       decision.decision_source = 'automatic' and artists.id is not null and decision.state = 'release'
         and decision.match_quality = 'reordered' as order_differs
     ) asked
-    join lateral (
-      select md5(concat_ws(E'\\x1f', albums.title, named.local_name, remote.canonical_name,
-                           string_agg(concat_ws(E'\\x1e', tracks.disc_number, tracks.track_number, tracks.title,
-                                                tracks.duration_seconds), E'\\x1d'
-                                      order by tracks.disc_number, tracks.track_number, tracks.id))) as signature,
-             json_agg(json_build_object(
-               'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
-               'disc_number', coalesce(nullif(tracks.disc_number, 0), 1), 'track_number', tracks.track_number)
-               order by coalesce(nullif(tracks.disc_number, 0), 1), tracks.track_number, tracks.title) as tracks
-      from library.local_tracks tracks
-      where tracks.library_id = albums.library_id and tracks.album_id = albums.id
-        and {COMPARED_TRACK_SQL}
-      having count(*) > 0
-    ) searched on true
     left join library.local_album_discogs_lookups stored
       on stored.library_id = albums.library_id and stored.album_key = albums.album_key
     left join integration.discogs_releases stored_release on stored_release.id = stored.discogs_release_id
@@ -181,10 +190,11 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
         return albums
 
     def record(self, *, job_id: int, worker_id: str, album: dict[str, object], found: dict[str, object] | None,
-               observed_at: datetime) -> None:
-        """One album's answer, with why it was asked, the signature of what was searched and, when
-        found, how the local tracks pair with the release and the Discogs release whose track order
-        the files follow (``order_release_id``), which drops the album's reorder proposals."""
+               observed_at: datetime, mb_needs_update: str | None = None) -> None:
+        """One album's answer, with why it was asked, the signature of what was searched, what MusicBrainz lacks
+        (``mb_needs_update``, 0452) and, when found, how the local tracks pair with the release and the Discogs
+        release whose track order the files follow (``order_release_id``), which drops the album's reorder
+        proposals."""
         observed = _aware_utc(observed_at)
         found = found or {}
         params = {**self._job_params(job_id, worker_id), "album_id": _positive_id(album["id"]),
@@ -195,15 +205,16 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
                   "match_quality": found.get("match_quality"),
                   "track_pairing": json.dumps(found.get("track_pairing") or []),
                   "order_release_id": found.get("order_release_id"), "order_checked": bool(album.get("order_differs")),
-                  "search_version": SEARCH_VERSION}
+                  "search_version": SEARCH_VERSION, "mb_needs_update": mb_needs_update}
         sql = _active_library_cte() + f"""
             , scope as ({_LEASED_JOB})
             insert into library.local_album_discogs_lookups (
               library_id, album_key, state, discogs_release_id, reason, searched_signature, observed_at,
-              disc_position, signals, match_quality, track_pairing, order_release_id, order_checked, search_version)
+              disc_position, signals, match_quality, track_pairing, order_release_id, order_checked, search_version,
+              mb_needs_update)
             select albums.library_id, albums.album_key, %(state)s, %(discogs_release_id)s, %(reason)s, %(signature)s,
                    %(observed_at)s, %(disc_position)s, %(signals)s::text[], %(match_quality)s, %(track_pairing)s::jsonb,
-                   %(order_release_id)s, %(order_checked)s, %(search_version)s
+                   %(order_release_id)s, %(order_checked)s, %(search_version)s, %(mb_needs_update)s
             from scope
             join library.local_albums albums
               on albums.library_id = scope.library_id and {_job_albums_sql("scope")} and albums.id = %(album_id)s
@@ -213,7 +224,7 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
                 disc_position = excluded.disc_position, signals = excluded.signals,
                 match_quality = excluded.match_quality, track_pairing = excluded.track_pairing,
                 order_release_id = excluded.order_release_id, order_checked = excluded.order_checked,
-                search_version = excluded.search_version;
+                search_version = excluded.search_version, mb_needs_update = excluded.mb_needs_update;
         """
         with self._connect(self._database_url) as connection:
             with _transaction(connection):

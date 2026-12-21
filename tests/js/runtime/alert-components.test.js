@@ -330,6 +330,10 @@ test('StatusBadge renders a non-interactive label in its neutral, info or warnin
   for (const variant of ['error', 'success', 'constructor']) {
     assert.throws(() => alerts.buildStatusBadgeHtml({ label: 'x', variant }), /Unknown StatusBadge variant/);
   }
+  // A compact badge sits on a table row's text line.
+  assert.equal(alerts.buildStatusBadgeHtml({ label: 'Local only', size: 'compact' }),
+    '<span class="ui-status-badge ui-status-badge--neutral ui-status-badge--compact">Local only</span>');
+  assert.throws(() => alerts.buildStatusBadgeHtml({ label: 'x', size: 'tiny' }), /Unknown StatusBadge size/);
   const context = { window: {} };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app/static/js/runtime/alert-components.js'), 'utf8'), context);
@@ -359,4 +363,23 @@ test('StatusBadge CSS owns its shape and variant colors, with no interactive sta
   // No page-local copy of the badge remains.
   const utilities = fs.readFileSync(path.join(repoRoot, 'music_app/static/css/runtime/utilities.css'), 'utf8');
   assert.doesNotMatch(utilities, /android-settings__channel|ui-status-badge/);
+});
+
+test('an AlertLabel never wraps, so its outline hugs its text; only a label holding a value opts in to wrapping', () => {
+  const context = loadAlertComponents();
+  assert.doesNotMatch(context.buildAlertLabelHtml({ severity: 'error', message: 'MBID: Missing CD' }), /alert-label--wrap/);
+  assert.match(context.buildAlertLabelHtml({ severity: 'info', message: 'Title: a → b', wrap: true }),
+    /^<span class="alert-label alert-label--info alert-label--wrap"/);
+  const read = (file) => fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', file), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
+  const css = read('runtime/alert-components.css');
+  assert.match(css, /\.alert-label\s*\{[^}]*white-space:\s*nowrap/);
+  assert.match(css, /\.alert-label--wrap\s*\{[^}]*white-space:\s*normal[^}]*overflow-wrap:\s*anywhere/);
+  // A phone narrower than a label's text wraps it within its container instead of overflowing.
+  assert.match(css, /@media \(max-width: 720px\) \{\s*\.alert-label \{[^}]*max-width:\s*100%[^}]*white-space:\s*normal/);
+  // No page wraps a label behind the component's back.
+  const utilities = read('runtime/utilities.css');
+  for (const [, selectors, body] of utilities.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+    if (/\.alert-label\b/.test(selectors)) assert.doesNotMatch(body, /white-space|overflow-wrap/, selectors.trim());
+  }
 });

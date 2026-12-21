@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
+from psycopg.rows import tuple_row
+
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
 from music_app.services.musicbrainz_client import VIDEO_FORMATS, artist_url, release_group_url, release_url
 from music_app.services.musicbrainz_corrections import DATA_CORRECTION_LABEL
@@ -37,14 +39,30 @@ MISSING_CD_LABEL = "MBID: Missing CD"
 # The album is the bonus disc of another local album's edition (album_bonus_discs): the Edits Queue item that adds
 # it to that album is waiting.
 BONUS_DISC_LABEL = "MBID: Bonus disc of another album"
+# A track of the exact edition several files hold as its parts (merged pairs).
+TRACKS_NEED_COMBINING_LABEL = "MBID: Tracks need combining"
+# The album's edition is rare: its decided release a bootleg or a pseudo-release, or its Discogs release unofficial.
+RARE_EDITION_LABEL = "MBID: Rare edition"
+# The album's one file holds the whole decided release by length (the matcher's signal): split it into its tracks.
+ONE_FILE_LABEL = "Album in one file: split suggested"
+# The album's Discogs lookup found an edition MusicBrainz lacks: Discogs lists it, or only the files hold it (0452).
+EDITION_MISSING_LABEL = "MBID: Edition missing on MusicBrainz"
+# The album holds a disc (or part) of an edition another album holds the rest of, and no album holds it whole (the
+# matcher's 'release_part_elsewhere' signal on both decisions). Nothing combines them; Combine may.
+EDITION_PART_LABEL = "MBID: Other disc in another album"
+EDITION_PART_SIGNAL = "release_part_elsewhere"
 LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
                     NO_MATCHING_EDITION_LABEL, PARTIAL_ALBUM_LABEL, MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
-                    MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, BONUS_DISC_LABEL})
+                    TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL,
+                    ONE_FILE_LABEL, EDITION_MISSING_LABEL, EDITION_PART_LABEL,
+                    BONUS_DISC_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths",
                  "musicbrainz_artist_undecided", "musicbrainz_unlinked", "musicbrainz_edition_gaps",
-                 "musicbrainz_edition_mapping", "musicbrainz_copied_lengths", "musicbrainz_bonus_disc_of")
+                 "musicbrainz_edition_mapping", "musicbrainz_copied_lengths", "musicbrainz_tracks_to_combine",
+                 "musicbrainz_one_file", "musicbrainz_edition_missing", "musicbrainz_edition_parts",
+                 "musicbrainz_bonus_disc_of")
 _CORRECTION_FIELDS = ("correction_count", "auto_count", "review_count", "review_whole")
 
 # A flagged album's release tracks without a length (its compared disc, or every disc), each with the local track
@@ -117,11 +135,20 @@ _EDITION_GAPS_SQL = f"""
                             where (medium ->> 'position')::integer = decisions.disc_position
                               and btrim(coalesce(medium ->> 'title', '')) <> '')) as own_disc,
                (select count(*) from jsonb_array_elements(coalesce(releases.media, '[]'::jsonb)) media(medium)
-                where not {_VIDEO_MEDIUM_SQL}) as audio_disc_count
+                where not {_VIDEO_MEDIUM_SQL}) as audio_disc_count,
+               -- A box split over albums holding different discs: only the album on the lowest disc lists the CDs
+               -- none holds, a titled disc included.
+               coalesce(bool_or(others.disc_position <> decisions.disc_position), false) as split,
+               not coalesce(bool_or((others.disc_position, others.album_key)
+                                    < (decisions.disc_position, decisions.album_key)), false) as lowest
+        from library.local_album_musicbrainz_releases others
+        where others.release_mbid = decisions.release_mbid and others.library_id = decisions.library_id
+          and others.album_key <> decisions.album_key and others.state = 'release'
       ) matched
       cross join lateral (
         select listed.disc, listed.video,
-               not listed.held and not matched.own_disc and not (
+               not listed.held and (case when matched.split then matched.lowest else not matched.own_disc end)
+               and not (
                  decisions.disc_position is not null
                  and exists (select 1 from library.local_album_musicbrainz_releases others
                              where others.release_mbid = decisions.release_mbid
@@ -173,29 +200,72 @@ _RELEASE_TRACKS_SQL = """
           from jsonb_array_elements(coalesce(releases.media, '[]'::jsonb)) media(medium)
           cross join lateral jsonb_array_elements(coalesce(medium -> 'tracks', '[]'::jsonb)) tracks(track)"""
 
-# An album no edition matches, decided on the closest one (MBID Info's best fit), by key: the release tracks that
-# several local tracks add up to, with the local track numbers and their summed length. 0434 marks it.
-_EDITION_MAPPING_SQL = f"""
+# The release tracks of a decision that several local tracks pair with, by key, with their summed local length. A
+# best fit's (``parts`` false) are any such tracks, with the local track numbers; the exact edition's (``parts``) are
+# its merged pairs held by 2 or more distinct files (by the entry's local_track_id, else its disc and track number
+# in the album) whose lengths add up to the release track's, within 2 s a file, while none alone is as long: copies
+# of a medley at its full length are no parts. Each file is listed once, and "Together" is their own sum.
+_PAIR_FILE_KEY = """coalesce('id:' || (pair ->> 'local_track_id'),
+                   coalesce(nullif((pair ->> 'disc_number')::integer, 0), 1) || ':' || (pair ->> 'track_number'))"""
+
+
+def _joined_tracks_sql(*, parts: bool) -> str:
+    decision = "not decisions.no_matching_edition" if parts else "decisions.no_matching_edition"
+    merged = "where pair ->> 'joined' = 'merged'" if parts else ""
+    held = f"count(distinct {_PAIR_FILE_KEY})" if parts else "count(*)"
+    together = "round(files.seconds, 1)" if parts else "round(listed.seconds + joined.delta, 1)"
+    adds_up = ("\n        and abs(files.seconds - listed.seconds) <= 2 * files.file_count and not files.one_whole"
+               if parts else "")
+    local = (f"jsonb_agg(distinct jsonb_build_object('key', {_PAIR_FILE_KEY}, 'pair', pair)) as entries" if parts else
+             "jsonb_agg((pair ->> 'track_number')::integer order by (pair ->> 'track_number')::integer) as local_tracks")
+    local_field = "'files', files.files" if parts else "'local_tracks', joined.local_tracks"
+    files_join = f"""
+      cross join lateral (
+        select jsonb_agg(jsonb_build_object('track_number', file.track_number, 'title', file.title,
+                                            'length_s', round(file.duration_seconds))
+                         order by file.disc, file.track_number) as files,
+               count(*) as file_count, sum(file.duration_seconds) as seconds,
+               bool_or(abs(file.duration_seconds - listed.seconds) <= 2) as one_whole
+        from (select distinct on (entry ->> 'key') entry -> 'pair' as pair
+              from jsonb_array_elements(joined.entries) entries(entry)) entries
+        join lateral (
+          select tracks.track_number, tracks.title, tracks.duration_seconds,
+                 coalesce(nullif(tracks.disc_number, 0), 1) as disc
+          from library.local_tracks tracks
+          where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+            and case when pair ? 'local_track_id' then tracks.id = (pair ->> 'local_track_id')::bigint
+                     else tracks.track_number = (pair ->> 'track_number')::integer
+                          and coalesce(nullif(tracks.disc_number, 0), 1)
+                              = coalesce(nullif((pair ->> 'disc_number')::integer, 0), 1) end
+          limit 1) file on true) files""" if parts else ""
+    return f"""
       select decisions.release_mbid,
              jsonb_agg(jsonb_build_object('disc', joined.disc, 'position', joined.position, 'title', listed.title,
-                                          'length_s', round(listed.seconds), 'local_tracks', joined.local_tracks,
-                                          'local_s', round(listed.seconds + joined.delta, 1))
+                                          'length_s', round(listed.seconds), {local_field},
+                                          'local_s', {together})
                        order by joined.disc, joined.position) as tracks
       from library.local_album_musicbrainz_releases decisions
       join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
       cross join lateral (
         select (pair ->> 'release_disc')::integer as disc, (pair ->> 'release_position')::integer as position,
-               jsonb_agg((pair ->> 'track_number')::integer order by (pair ->> 'track_number')::integer)
-                 as local_tracks,
-               max((pair ->> 'length_delta_s')::numeric) as delta
+               {local}, max((pair ->> 'length_delta_s')::numeric) as delta
         from jsonb_array_elements(decisions.track_pairing) pairs(pair)
-        group by 1, 2 having count(*) > 1) joined
-      join lateral ({_RELEASE_TRACKS_SQL}) listed on listed.disc = joined.disc and listed.position = joined.position
+        {merged}
+        group by 1, 2 having {held} > 1) joined
+      join lateral ({_RELEASE_TRACKS_SQL}) listed on listed.disc = joined.disc and listed.position = joined.position{files_join}
       where decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
-        and decisions.state = 'release' and decisions.no_matching_edition
-        and listed.seconds > 0 and joined.delta is not null
+        and decisions.state = 'release' and {decision}
+        and listed.seconds > 0 and joined.delta is not null{adds_up}
       group by decisions.release_mbid
 """
+
+
+# An album no edition matches, decided on the closest one (MBID Info's best fit): the release tracks its tracks add
+# up to. 0434 marks it.
+_EDITION_MAPPING_SQL = _joined_tracks_sql(parts=False)
+# The exact edition's tracks several files hold as its parts (merged pairs): the files and their sum are the proof.
+# 0434 marks it.
+_TRACKS_TO_COMBINE_SQL = _joined_tracks_sql(parts=True)
 
 # MusicBrainz's own data, by key: tracks of the decided release sharing one title and one length to the second (a
 # length copied from one track to another), each with its file's length when a file pairs with it. 0434 marks it.
@@ -294,6 +364,76 @@ _BONUS_DISC_OF_SQL = """
 """
 
 # An album's labels, each read by key (0191's flag index, 0288's, 0196's and 0259's primary keys).
+# The album's decided release or its Discogs release (a found lookup, a kept fallback) is a rare edition. Primary-key
+# and per-album lookups only (0450 marks the album when any of them changes).
+_RARE_EDITION_SQL = """
+      select true as rare where exists (
+        select 1 from library.local_album_musicbrainz_releases decisions
+        join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
+        where decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
+          and decisions.state = 'release' and lower(releases.status) in ('bootleg', 'pseudo-release')
+      ) or exists (
+        select 1 from integration.discogs_releases releases
+        where releases.formats @> '[{"descriptions": ["Unofficial Release"]}]'
+          and releases.id in (
+            select lookups.discogs_release_id from library.local_album_discogs_lookups lookups
+            where lookups.library_id = albums.library_id and lookups.album_key = albums.album_key
+              and lookups.state = 'found'
+            union all
+            select kept.discogs_release_id from library.local_album_discogs_releases kept
+            where kept.library_id = albums.library_id and kept.album_key = albums.album_key))
+"""
+
+# An album of one file the matcher found to hold its whole decided release: that release's length and its tracks.
+# The decision's and the release's primary keys; the album's own tracks.
+_ONE_FILE_SQL = """
+      select decisions.release_mbid::text as release_mbid,
+             (select count(*) from jsonb_array_elements(releases.media) media(medium)
+              cross join lateral jsonb_array_elements(coalesce(media.medium -> 'tracks', '[]'::jsonb)) tracks(track)
+             )::integer as track_count,
+             round((select coalesce(sum((tracks.track ->> 'length')::numeric), 0)
+                    from jsonb_array_elements(releases.media) media(medium)
+                    cross join lateral jsonb_array_elements(coalesce(media.medium -> 'tracks', '[]'::jsonb))
+                      tracks(track)) / 1000)::integer as total_seconds
+      from library.local_album_musicbrainz_releases decisions
+      join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
+      where decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
+        and decisions.state = 'release' and 'whole_release_in_one_file' = any(decisions.signals)
+        and (select count(*) from library.local_tracks tracks
+             where tracks.library_id = albums.library_id and tracks.album_id = albums.id) = 1
+"""
+
+# What the album's Discogs lookup says MusicBrainz lacks, with the Discogs release it found. The lookup's primary key.
+_EDITION_MISSING_SQL = """
+      select lookups.mb_needs_update as source,
+             case when lookups.state = 'found' then lookups.discogs_release_id end as discogs_release_id
+      from library.local_album_discogs_lookups lookups
+      where lookups.library_id = albums.library_id and lookups.album_key = albums.album_key
+        and lookups.mb_needs_update is not null
+"""
+
+# The other albums holding a part of the edition this album holds a part of: decided on the same release with the same
+# signal. The decision's primary key, then 0190's index on decisions by release.
+_EDITION_PARTS_SQL = f"""
+      select coalesce(own.disc_position, 1) as disc_number,
+             (select count(*) from integration.musicbrainz_releases releases
+              cross join lateral jsonb_array_elements(releases.media) media(medium)
+              where releases.mbid = own.release_mbid and not {_VIDEO_MEDIUM_SQL})::integer as total_discs,
+             jsonb_agg(jsonb_build_object('album_key', others.album_key, 'title', partners.title,
+                                          'disc_number', coalesce(others.disc_position, 1))
+                       order by coalesce(others.disc_position, 1), others.album_key) as others
+      from library.local_album_musicbrainz_releases own
+      join library.local_album_musicbrainz_releases others
+        on others.library_id = own.library_id and others.release_mbid = own.release_mbid
+       and others.state = 'release' and others.album_key <> own.album_key
+       and '{EDITION_PART_SIGNAL}' = any(others.signals)
+      join library.local_albums partners
+        on partners.library_id = others.library_id and partners.album_key = others.album_key
+      where own.library_id = albums.library_id and own.album_key = albums.album_key
+        and own.state = 'release' and '{EDITION_PART_SIGNAL}' = any(own.signals)
+      group by own.disc_position, own.release_mbid
+"""
+
 _ALBUM_LABELS_ROW_SQL = f"""
     select albums.id as album_id, albums.album_key, albums.title as album_title, albums.release_year as year,
            albums.cover_path, artists.id as local_artist_id, artists.name as artist_name,
@@ -327,6 +467,16 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(edition)s::text, 1 where mapping.tracks is not null
                union
+               select %(combine)s::text, 1 where combined.tracks is not null
+               union
+               select %(rare)s::text, 1 where rare.rare
+               union
+               select %(one_file)s::text, 1 where one_file.release_mbid is not null
+               union
+               select %(edition_missing)s::text, 2 where edition_missing.source is not null
+               union
+               select %(edition_part)s::text, 1 where edition_parts.others is not null
+               union
                select %(remote)s::text, 2 where copied.tracks is not null
                union
                select %(correction)s::text, 3 where unlinked.suggestions is not null
@@ -337,6 +487,13 @@ _ALBUM_LABELS_ROW_SQL = f"""
            gaps.release_mbid as gaps_release_mbid, gaps.missing_tracks, gaps.missing_discs, bonus.main as bonus_disc_of,
            mapping.release_mbid as mapping_release_mbid, mapping.tracks as mapping_tracks,
            copied.release_mbid as copied_release_mbid, copied.tracks as copied_tracks,
+           combined.release_mbid as combined_release_mbid, combined.tracks as combined_tracks,
+           one_file.release_mbid as one_file_release_mbid, one_file.track_count as one_file_track_count,
+           one_file.total_seconds as one_file_total_seconds,
+           edition_missing.source as edition_missing_source,
+           edition_missing.discogs_release_id as edition_missing_discogs_release_id,
+           edition_parts.disc_number as edition_part_disc, edition_parts.total_discs as edition_part_total_discs,
+           edition_parts.others as edition_part_others,
            exists (select 1 from library.local_album_musicbrainz_correction_groups groups
                    where groups.library_id = albums.library_id and groups.album_key = albums.album_key
                      and groups.section = '{NEEDED_SECTION}') as needs_correction,
@@ -353,6 +510,11 @@ _ALBUM_LABELS_ROW_SQL = f"""
     left join lateral ({_EDITION_MAPPING_SQL}) mapping on true
     left join lateral ({_COPIED_LENGTHS_SQL}) copied on true
     left join lateral ({_BONUS_DISC_OF_SQL}) bonus on true
+    left join lateral ({_TRACKS_TO_COMBINE_SQL}) combined on true
+    left join lateral ({_RARE_EDITION_SQL}) rare on true
+    left join lateral ({_ONE_FILE_SQL}) one_file on true
+    left join lateral ({_EDITION_MISSING_SQL}) edition_missing on true
+    left join lateral ({_EDITION_PARTS_SQL}) edition_parts on true
 """
 # For the index backfill (once, with its progress): the albums listed by a label alone.
 LABELLED_ALBUM_IDS_SQL = f"""
@@ -374,7 +536,12 @@ LABELLED_ALBUM_IDS_SQL = f"""
                  where jsonb_array_length(gaps.missing_tracks) + jsonb_array_length(gaps.missing_discs) > 0)
       or exists ({_EDITION_MAPPING_SQL})
       or exists ({_COPIED_LENGTHS_SQL})
-      or exists ({_BONUS_DISC_OF_SQL}))
+      or exists ({_BONUS_DISC_OF_SQL})
+      or exists ({_TRACKS_TO_COMBINE_SQL})
+      or exists ({_RARE_EDITION_SQL})
+      or exists ({_ONE_FILE_SQL})
+      or exists ({_EDITION_MISSING_SQL})
+      or exists ({_EDITION_PARTS_SQL}))
 """
 # The library owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
 # the stored totals, one row per group (0260).
@@ -391,6 +558,8 @@ LABEL_PARAMETERS = {"no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOC
                     "remote": REMOTE_INFO_LABEL, "edition": NO_MATCHING_EDITION_LABEL, "partial": PARTIAL_ALBUM_LABEL,
                     "undecided": MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, "correction": DATA_CORRECTION_LABEL,
                     "missing_tracks": MISSING_TRACKS_LABEL, "missing_cd": MISSING_CD_LABEL,
+                    "combine": TRACKS_NEED_COMBINING_LABEL, "rare": RARE_EDITION_LABEL, "one_file": ONE_FILE_LABEL,
+                    "edition_missing": EDITION_MISSING_LABEL, "edition_part": EDITION_PART_LABEL,
                     "bonus_disc": BONUS_DISC_LABEL}
 
 
@@ -500,19 +669,66 @@ def edition_gaps(album: Mapping[str, object]) -> dict[str, object] | None:
 
 def edition_details(album: Mapping[str, object]) -> dict[str, object]:
     """What the decided edition says about the album's tracklist: its gaps, the tracks a best fit sums local tracks
-    into, and its tracks repeating one title and one length, each with the release's MusicBrainz page; and the
-    album whose edition holds it as a bonus disc."""
+    into, its tracks repeating one title and one length, and its tracks several files hold as parts; each with the
+    release's MusicBrainz page; and the album whose edition holds it as a bonus disc."""
     details: dict[str, object] = {}
     if gaps := edition_gaps(album):
         details["musicbrainz_edition_gaps"] = gaps
-    for field, prefix in (("musicbrainz_edition_mapping", "mapping"), ("musicbrainz_copied_lengths", "copied")):
+    for field, prefix in (("musicbrainz_edition_mapping", "mapping"), ("musicbrainz_copied_lengths", "copied"),
+                          ("musicbrainz_tracks_to_combine", "combined")):
         if tracks := album.get(f"{prefix}_tracks"):
             release = album.get(f"{prefix}_release_mbid")
             details[field] = {"album_key": str(album["album_key"]), "release_mbid": release,
                               "musicbrainz_url": release_url(release), "tracks": list(tracks)}
     if album.get("bonus_disc_of"):
         details["musicbrainz_bonus_disc_of"] = dict(album["bonus_disc_of"])
+    if release := album.get("one_file_release_mbid"):
+        details["musicbrainz_one_file"] = {
+            "album_key": str(album["album_key"]), "release_mbid": release, "musicbrainz_url": release_url(release),
+            "track_count": album.get("one_file_track_count"), "total_seconds": album.get("one_file_total_seconds")}
+    if source := album.get("edition_missing_source"):
+        release = album.get("edition_missing_discogs_release_id")
+        details["musicbrainz_edition_missing"] = {
+            "source": source, "discogs_url": f"https://www.discogs.com/release/{release}" if release else None}
+    if others := album.get("edition_part_others"):
+        details["musicbrainz_edition_parts"] = {"disc_number": album.get("edition_part_disc"),
+                                                 "total_discs": album.get("edition_part_total_discs"),
+                                                 "others": list(others)}
     return details
+
+
+# Every album holding a part of the edition ``album_key`` holds a part of, the album itself included; the edition's
+# title and its audio discs (a video disc is none). Combine's input: read by key, the same rule as the label.
+_EDITION_MEMBERS_SQL = f"""
+    select releases.mbid::text as release_mbid, releases.title,
+           (select count(*) from jsonb_array_elements(releases.media) media(medium)
+            where not {_VIDEO_MEDIUM_SQL})::integer as total_discs,
+           members.album_key, coalesce(members.disc_position, 1) as disc_number
+    from library.local_album_musicbrainz_releases own
+    join integration.musicbrainz_releases releases on releases.mbid = own.release_mbid
+    join library.local_album_musicbrainz_releases members
+      on members.library_id = own.library_id and members.release_mbid = own.release_mbid
+     and members.state = 'release' and %(signal)s = any(members.signals)
+    join library.local_albums albums
+      on albums.library_id = members.library_id and albums.album_key = members.album_key
+    where own.library_id = %(library_id)s and own.album_key = %(album_key)s
+      and own.state = 'release' and %(signal)s = any(own.signals)
+    order by coalesce(members.disc_position, 1), members.album_key
+"""
+
+
+def edition_parts(connection, library_id: object, album_key: str) -> dict[str, object] | None:
+    """The edition ``album_key`` holds part of, as Combine reads it: ``{edition_ref, title, total_discs, discs:
+    [{album_key, disc_number}]}``, every member album in disc order; None when the album holds no part of an edition
+    another album holds the rest of."""
+    with connection.cursor(row_factory=tuple_row) as cursor:
+        rows = cursor.execute(_EDITION_MEMBERS_SQL, {"library_id": library_id, "album_key": album_key,
+                                                     "signal": EDITION_PART_SIGNAL}).fetchall()
+    if len(rows) < 2:
+        return None
+    release_mbid, title, total_discs = rows[0][0], rows[0][1], rows[0][2]
+    return {"edition_ref": {"release_mbid": release_mbid}, "title": title, "total_discs": total_discs,
+            "discs": [{"album_key": row[3], "disc_number": row[4]} for row in rows]}
 
 
 def labelled_items(items: list[tuple[int | None, dict[str, object]]], albums: Mapping[int, Mapping[str, object]],

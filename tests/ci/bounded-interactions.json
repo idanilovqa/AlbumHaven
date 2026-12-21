@@ -10296,6 +10296,28 @@
       "rollback": "Revert the held gallery scroll; a post-save root refresh then still requests one window, but the gallery's scroll offset drops by the height of the artists above it."
     },
     {
+      "id": "js:runtime/utility-list-builders.js#approveProblematicCorrection",
+      "action": "Approve in a Problematic Files album's data correction: its waiting rows, sent to Edits Queue's approve route in pages of at most 500",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-list-builders.js#approveProblematicCorrection:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-list-builders.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/rows/approve"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/utility-loaders-and-cover-lookup.js#cancelAlbumCoverScan",
       "action": "fetch requests installed by cancelAlbumCoverScan",
       "entrypoints": [

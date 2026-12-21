@@ -842,6 +842,25 @@ test('the album details header shows a.k.a. titles dimmed after the title and be
   assert.doesNotMatch(plain, /a\.k\.a\./);
 });
 
+test('the album details header shows another name the artist released the album under, dimmed after the artist', () => {
+  const context = { console, ButtonComponent };
+  vm.createContext(context);
+  for (const file of ['music_app/static/js/runtime/markup-format-helpers.js', 'music_app/static/js/runtime/alert-components.js',
+    'music_app/static/js/runtime/gallery-main-components.js', 'music_app/static/js/runtime/album-details-components.js']) vm.runInContext(read(file), context);
+  const header = (artistAlternatives, layout = 'classic_bar') => context.buildAlbumDetailsHeaderHtml({
+    layout, artist: 'Fixture Band', album: 'Fixture Band', year: '2006', artistAlternatives });
+
+  assert.match(header(['Fixture Singer']),
+    /Fixture Band <span class="album-details-header__aka">\[a\.k\.a\. Fixture Singer\]<\/span> <span aria-hidden="true">•<\/span> Fixture Band/);
+  // Every layout names the artist with it; the album title keeps no artist note.
+  assert.match(header(['Fixture Singer'], 'editorial_canvas'), /Fixture Band <span class="album-details-header__aka">\[a\.k\.a\. Fixture Singer\]/);
+  assert.doesNotMatch(header([]), /a\.k\.a\./);
+  assert.doesNotMatch(header(['', null]), /a\.k\.a\./);
+  // Album Details takes the names from the album's release details, as it takes the title's.
+  assert.match(read('music_app/static/js/runtime/tag-editor-and-optimistic-updates.js'),
+    /artistAlternatives: album\.musicbrainz_release\?\.artist_alternative_names,/);
+});
+
 test('phones list the Edits Queue only for whoever may review MusicBrainz corrections', () => {
   const source = read('music_app/static/js/runtime/mobile-navigation.js');
   const start = source.indexOf('const MOBILE_UTILITY_SECTIONS');

@@ -187,6 +187,28 @@ def test_live_a_disc_another_album_holds_is_not_missing_and_its_change_marks_the
     assert _labels(_by_name(_page(fixture))["Quiet Album"]) == [MISSING_CD]
 
 
+def test_live_a_box_split_over_albums_lacks_the_cds_none_holds_on_its_lowest_disc_alone(labelled_library):
+    fixture = labelled_library
+    quiet, plain = _album(fixture, "Quiet Album"), _album(fixture, "Plain Album")
+    _release(fixture, [_medium(1, ["Opening"], title="Part One"), _medium(2, ["Quiet Album"], title="Part Two"),
+                       _medium(3, ["Plain Album"], title="Part Three"), _medium(4, ["Closing"], title="Part Four"),
+                       _medium(5, ["Film"], medium_format="DVD-Video")])
+    _decide(fixture, plain, pairing=[_pair(3, 1)], unpaired=[], disc_position=3)
+    _decide(fixture, quiet, pairing=[_pair(2, 1)], unpaired=[], disc_position=2)
+
+    page = _by_name(_page(fixture))
+    assert _labels(page["Quiet Album"]) == [MISSING_CD], "a titled disc of a split box still lacks the others"
+    assert page["Quiet Album"]["musicbrainz_edition_gaps"]["missing_discs"] == [
+        {"position": 1, "format": "CD", "title": "Part One", "track_count": 1, "disc_count": 4},
+        {"position": 4, "format": "CD", "title": "Part Four", "track_count": 1, "disc_count": 4}]
+    assert not _labels(page["Plain Album"]), "only the album holding the lowest matched disc says so"
+
+    _clear_marks(fixture)
+    _sql(fixture, "delete from library.local_album_musicbrainz_releases where album_key = %(album_key)s", dict(quiet))
+    assert _marked(fixture, plain)
+    assert not _labels(_by_name(_page(fixture))["Plain Album"]), "one titled disc held alone is a work of its own"
+
+
 def test_live_a_best_fit_edition_lists_no_gap(labelled_library):
     fixture = labelled_library
     plain = _album(fixture, "Plain Album")

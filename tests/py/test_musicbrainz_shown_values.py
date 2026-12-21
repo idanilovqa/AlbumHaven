@@ -119,3 +119,21 @@ def test_album_details_list_a_broken_file_proposed_for_deletion_as_local_only(mo
                                    "tracks": [dict(track) for track in tracks]},
                      [{"field": "file", "disc_number": 1, "track_number": 2, "proposed_value": "delete"}])
     assert [track.get("display_local_only") for track in album["tracks"]] == [None, True]
+
+
+def test_album_details_show_a_change_naming_its_track_on_that_track_alone(monkeypatch):
+    # Two songs at one place: the title row names the first, the renumbering row the second. Each shows on its own
+    # track; a row naming no track shows at its place as before.
+    tracks = [{"key": "first", "disc_number": 1, "track_number": 1, "title": "dawn"},
+              {"key": "second", "disc_number": 1, "track_number": 1, "title": "Night One"},
+              {"key": "third", "disc_number": 1, "track_number": 2, "title": "noon"}]
+    album = _details(monkeypatch, {"name": "Album", "album_artist": "Band", "year": "1976",
+                                   "tracks": [dict(track) for track in tracks]},
+                     [{"field": "title", "disc_number": 1, "track_number": 1, "proposed_value": "Dawn",
+                       "track_key": "first"},
+                      {"field": "track_number", "disc_number": 1, "track_number": 1, "proposed_value": "3",
+                       "track_key": "second"},
+                      {"field": "title", "disc_number": 1, "track_number": 2, "proposed_value": "Noon",
+                       "track_key": None}])
+    shown = [(track.get("display_title"), track.get("display_track_number")) for track in album["tracks"]]
+    assert shown == [("Dawn", None), (None, 3), ("Noon", None)]

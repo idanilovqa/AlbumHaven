@@ -12,7 +12,10 @@ import pytest
 
 from music_app.services.musicbrainz_correction_display import apply_correction_display
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
-from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+from music_app.services.musicbrainz_corrections_postgres import (
+    MusicBrainzCorrectionsPostgresRepository,
+    album_display_rows,
+)
 from music_app.services.musicbrainz_lookup_queue_postgres import MusicBrainzLookupQueuePostgresRepository
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_release_identity_postgres import AMBER, GROUP, NOW, RELEASE, _seed
@@ -825,6 +828,86 @@ def test_an_albums_own_song_numbered_again_follows_the_last_track_on_a_row_namin
     assert named == {("track_number", extra), ("title", first)}
 
 
+def _shown_on_tracks(setup_url, *track_keys):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return {row["track_key"]: (row["corrected_title"], row["corrected_artist"], row["corrected_track_number"])
+                for row in connection.execute(
+                    "select track_key, corrected_title, corrected_artist, corrected_track_number"
+                    " from library.local_tracks where track_key = any(%s)", (list(track_keys),)).fetchall()}
+
+
+def _listened(setup_url, track_id, **tags):
+    from music_app.services.musicbrainz_correction_display import with_corrected_listen_names
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_tracks where id = %s",
+                                        (track_id,)).fetchone()["library_id"]
+    return with_corrected_listen_names(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, {**tags, "canonical_match": {"library_track_id": str(track_id)}},
+        library_id=library_id, connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+
+def test_two_songs_at_one_place_each_show_and_are_listened_to_by_the_changes_naming_them(monkeypatch):
+    # rel-cedar's own song is tagged 1 beside the release's first song: the title row names the release's song,
+    # the renumbering row the album's own. Each change shows on its own track only, in search, the gallery, album
+    # details and listens; undone, the track goes back to its tags.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        extra = connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, metadata) select library_id, album_id, artist_id, 'rel-cedar-extra', 'Night One', 1, 1,"
+            " '{}'::jsonb from library.local_tracks where track_key = 'rel-cedar-1' returning id").fetchone()["id"]
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+
+    assert _shown_on_tracks(setup_url, "rel-cedar-1", "rel-cedar-extra") == {
+        "rel-cedar-1": ("Don’t Wander", None, None), "rel-cedar-extra": (None, None, 3)}
+    with isolatedPostgres._connect(setup_url) as connection:
+        album_id = connection.execute("select id from library.local_albums where album_key = 'rel-cedar'").fetchone()["id"]
+        named = {(row["field"], row["track_key"]) for row in album_display_rows(connection, album_id=album_id)
+                 if row["track_number"] == 1}
+    assert named == {("title", "rel-cedar-1"), ("track_number", "rel-cedar-extra")}, "album details match by track"
+    tags = {"title": "Night One", "artist": "Amberline", "album": "Amber Cedar", "album_artist": "Amberline",
+            "track_number": "1"}
+    assert _listened(setup_url, extra, **tags) == {**tags, "track_number": "3",
+                                                   "canonical_match": {"library_track_id": str(extra)}}
+
+    renumbered = {"album_key": "rel-cedar", "field": "track_number", "disc_number": 1, "track_number": 1,
+                  "current_value": "1", "proposed_value": "3"}
+    assert service.decide_rows(action="undo", section="applied", rows=[renumbered], actor_account_id=None) == 1
+    assert _shown_on_tracks(setup_url, "rel-cedar-extra") == {"rel-cedar-extra": (None, None, None)}
+    assert _listened(setup_url, extra, **tags)["track_number"] == "1", "undone: the tag number"
+
+
+def test_a_waiting_track_number_change_is_listened_to_until_written_and_not_once_undone(monkeypatch):
+    # A waiting renumbering counts as soon as it is queued, and once approved until it is written.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        extra = connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, metadata) select library_id, album_id, artist_id, 'rel-cedar-extra', 'Night One', 1, 1,"
+            " '{}'::jsonb from library.local_tracks where track_key = 'rel-cedar-1' returning id").fetchone()["id"]
+    repository.refresh(observed_at=NOW)
+    renumbered = {"album_key": "rel-cedar", "field": "track_number", "disc_number": 1, "track_number": 1,
+                  "current_value": "1", "proposed_value": "3"}
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    service.decide_rows(action="undo", section="applied", rows=[renumbered], actor_account_id=None)
+    with isolatedPostgres._connect(setup_url) as connection:
+        # The same change, waiting for approval (as a less than perfect match proposes it).
+        connection.execute("delete from library.local_album_musicbrainz_correction_decisions"
+                           " where album_key = 'rel-cedar' and field = 'track_number'")
+        connection.execute("update library.local_album_musicbrainz_correction_rows set mode = 'review'"
+                           " where album_key = 'rel-cedar' and field = 'track_number'")
+        repository._store_derived(connection, ["rel-cedar"])
+    number = lambda: _listened(setup_url, extra, title="Night One", artist="Amberline", track_number="1")["track_number"]
+
+    assert number() == "3", "queued"
+    assert service.decide_rows(action="approve", section="review", rows=[renumbered], actor_account_id=None) == 1
+    assert number() == "3", "approved, not yet written"
+    assert service.decide_rows(action="undo", section="review", rows=[renumbered], actor_account_id=None) == 1
+    assert number() == "1", "undone"
+
+
 def _track_id(setup_url, track_key):
     with isolatedPostgres._connect(setup_url) as connection:
         return connection.execute("select id from library.local_tracks where track_key = %s",
@@ -1412,6 +1495,44 @@ def test_a_confirmed_artist_rename_waits_on_each_album_its_decision_lists_decide
     repository.refresh(observed_at=NOW)
     for key in ("rel-cedar", "rel-ember"):
         assert [row for row in _rows(repository, key) if row[3] == "artist_rename"] == [], key
+
+
+def test_a_waiting_artist_rename_shows_and_is_listened_to_on_each_track_still_under_the_old_name(monkeypatch):
+    # As the writer renames them: a track whose artist is the old name in any case follows the rename; a guest's
+    # track keeps its own artist. Once the rename is gone, every track goes back to its tags.
+    setup_url, repository, ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        for key, name in (("amberline-lower", "amberline"), ("guest-singer", "Guest Singer")):
+            artist = connection.execute(
+                "insert into library.local_artists (library_id, artist_key, name, metadata)"
+                " select library_id, %s, %s, '{}'::jsonb from library.local_artists where id = %s returning id",
+                (key, name, ids["amber"])).fetchone()["id"]
+            connection.execute(
+                "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+                " track_number, metadata) select library_id, album_id, %s, %s, 'Coda', 1, 9, '{}'::jsonb"
+                " from library.local_tracks where track_key = 'rel-cedar-1'", (artist, f"rel-cedar-{key}"))
+        connection.execute(
+            "insert into library.local_artist_musicbrainz_renames (library_id, local_artist_id, local_name,"
+            " credit_name, artist_mbid, confirmed_by_album_key, matcher_version, observed_at)"
+            " select library_id, id, name, 'Amberline Collective', %s, 'rel-cedar', 5, %s"
+            " from library.local_artists where id = %s", (AMBER, NOW, ids["amber"]))
+        connection.execute(
+            "insert into library.local_album_musicbrainz_artist_renames (library_id, album_key, local_artist_id)"
+            " select library_id, 'rel-cedar', id from library.local_artists where id = %s", (ids["amber"],))
+    repository.refresh(observed_at=NOW)
+    keys = ("rel-cedar-1", "rel-cedar-amberline-lower", "rel-cedar-guest-singer")
+
+    assert {key: artist for key, (_title, artist, _number) in _shown_on_tracks(setup_url, *keys).items()} == {
+        "rel-cedar-1": "Amberline Collective", "rel-cedar-amberline-lower": "Amberline Collective",
+        "rel-cedar-guest-singer": None}
+    lower = _track_id(setup_url, "rel-cedar-amberline-lower")
+    heard = _listened(setup_url, lower, title="Coda", artist="amberline", album="Amber Cedar", album_artist="Amberline")
+    assert (heard["artist"], heard["album_artist"]) == ("Amberline Collective", "Amberline Collective")
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_artist_musicbrainz_renames")
+    repository.refresh(observed_at=NOW)
+    assert {artist for _title, artist, _number in _shown_on_tracks(setup_url, *keys).values()} == {None}
 
 
 def test_a_title_and_its_credit_row_are_decided_each_on_its_own(monkeypatch):

@@ -110,7 +110,8 @@ def _release(credit_mbid, track_mbids=()):
 def test_a_release_credited_to_the_artists_band_is_accepted_and_marked_as_its_other_name():
     calls, relations = _Calls(), {}
     found = {"state": "release", "signals": ["artist_differs", "track_list"]}
-    assert credited_elsewhere_accepted(found, _release(BAND), "Ada Vale", SINGER, calls, relations) == {"related_artist"}
+    assert credited_elsewhere_accepted(found, _release(BAND), "Ada Vale", SINGER, calls, relations) == (
+        {"related_artist"}, [{"name": "x", "kind": "member_of", "mbid": BAND}])
     # Its relationships are asked once per job.
     credited_elsewhere_accepted(found, _release(BAND), "Ada Vale", SINGER, calls, relations)
     assert len(calls.urls) == 1
@@ -124,13 +125,13 @@ def test_another_relationship_or_an_unrelated_credit_is_not_accepted():
 def test_a_compilation_listing_the_artist_among_its_track_artists_is_accepted():
     found = {"state": "release", "signals": ["artist_differs", "track_list"]}
     release = _release("89ad4ac3-39f7-470e-963a-56509c546377", [STRANGER, SINGER, STRANGER])
-    assert credited_elsewhere_accepted(found, release, "Ada Vale", SINGER, _Calls(), {}) == {"track_artist"}
+    assert credited_elsewhere_accepted(found, release, "Ada Vale", SINGER, _Calls(), {}) == ({"track_artist"}, [])
 
 
 def test_the_artists_own_release_needs_no_check():
     found = {"state": "release", "signals": ["track_list"]}
     calls = _Calls()
-    assert credited_elsewhere_accepted(found, _release(SINGER), "Ada Vale", SINGER, calls, {}) == set()
+    assert credited_elsewhere_accepted(found, _release(SINGER), "Ada Vale", SINGER, calls, {}) == (set(), [])
     assert calls.urls == []
 
 

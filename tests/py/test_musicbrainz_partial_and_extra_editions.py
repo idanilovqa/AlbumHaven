@@ -127,6 +127,8 @@ def _vela_groups(groups, title="Vela"):
                                                       "artist-credit": credit, "media": [
                                                           {"position": 1, "format": "CD",
                                                            "track-count": len(tracks(group)), "tracks": tracks(group)}]}]}, OK
+        if parsed.path.endswith("/release-group/"):
+            return {"release-groups": []}, OK
         if "/release-group/" in parsed.path:
             group = parsed.path.rsplit("/", 1)[-1]
             return {"id": group, "title": by_id[group][0], "primary-type": "Album", "secondary-types": ["Soundtrack"],
@@ -189,20 +191,24 @@ def test_a_budget_spent_before_the_albums_year_is_reached_decides_no_group_of_an
     casts = [(_group(20 + number), "Vela", 1976 + number, STAGE[3]) for number in range(40)]
     revival = (_group(9), "Vela", 2025, SONGS)
     decided, _browsed = _vela_groups([STAGE, revival, *casts, FILM])
-    assert decided["release_group_mbid"] != revival[0] and decided["release_mbid"] is None
+    # The group decided keeps its closest edition, marked as no matching edition (matcher 12).
+    assert decided["release_group_mbid"] != revival[0]
+    assert decided["release_mbid"] == decided["release_group_mbid"] and decided["edition"]["no_matching_edition"]
 
 
 def test_a_group_joining_the_albums_title_with_others_never_decides_on_an_edition_of_another_count():
     """"Cold Harbour / Night Lights" (two albums in one) holds every file in order among its other songs,
     and "Cold Harbour / Lantern Road" every file but the last two: the files are one of its albums, which
-    shows nothing about which release is the album's own. The group titled as the album stays."""
+    shows nothing about which release is the album's own. The group titled as the album stays, with its
+    closest edition marked as no matching edition (matcher 12)."""
     own = (_group(4), "Cold Harbour", 1976, STAGE[3])
     lights = (_group(5), "Cold Harbour / Night Lights", 1990,
               SONGS + [("Light One", 200), ("Light Two", 210), ("Light Three", 220)])
     road = (_group(6), "Cold Harbour / Lantern Road", 1990, SONGS[:6])
     for joined in (lights, road):
         decided, _browsed = _vela_groups([own, joined], title="Cold Harbour")
-        assert (decided["release_group_mbid"], decided["release_mbid"]) == (own[0], None), joined[1]
+        assert (decided["release_group_mbid"], decided["release_mbid"]) == (own[0], own[0]), joined[1]
+        assert "closest_edition" in decided["signals"] and decided["edition"]["no_matching_edition"]
 
 
 # The less than certain marker ---------------------------------------------------------------------

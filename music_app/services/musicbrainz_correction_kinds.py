@@ -437,6 +437,19 @@ def _suite_titles(album: Mapping[str, object],
     return titles
 
 
+def _richer_discogs_title(album: Mapping[str, object], local: Mapping[str, object],
+                          remote: Mapping[str, object]) -> str | None:
+    """The album's Discogs title at the local track's place (``discogs_titles``, by the Discogs match's pairing)
+    where it begins with the release's whole title and says more, and the files' title does not: the richer
+    title, whichever source holds it (G8). None otherwise."""
+    titles = album.get("discogs_titles") or {}
+    found = titles.get((int(local.get("disc_number") or 1), int(local.get("track_number") or 0)))
+    if not found or richer_title(found, remote.get("title")) is None \
+            or richer_title(local.get("title"), remote.get("title")) is not None:
+        return None
+    return str(found)
+
+
 def _credit_artists(credit: object) -> frozenset[str]:
     return frozenset(str(part.get("artist_mbid") or "").lower() or comparable(part.get("name")).casefold()
                      for part in credit or () if isinstance(part, Mapping))
@@ -656,7 +669,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         if named and _part(_NAMED_PART, remote.get("title")) is None:
             add("title", disc, number, local.get("title"), named, "part_number")
         else:
-            add("title", disc, number, local.get("title"), suite_titles.get(id(local), remote.get("title")),
+            add("title", disc, number, local.get("title"),
+                suite_titles.get(id(local)) or _richer_discogs_title(album, local, remote) or remote.get("title"),
                 remote=remote, local=local, suite=id(local) in suite_titles)
         credit = _track_credit(remote, album.get("release_credit_parts"))
         # The album artist's own MusicBrainz artist names a track tagged with the album artist only.

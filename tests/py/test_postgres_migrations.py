@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-242:] == [
+    assert migration_names[-243:] == [
         "0044_create_tag_edit_intents.sql",
         "0045_add_non_album_candidate_index.sql",
         "0046_add_local_auth_lifecycle.sql",
@@ -720,6 +720,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0438_version_discogs_lookup_searches.sql",
         "0446_add_discogs_release_musicbrainz_releases.sql",
         "0452_record_editions_musicbrainz_lacks.sql",
+        "0455_compare_richer_discogs_titles.sql",
     ]
 
 
@@ -4426,3 +4427,17 @@ def test_editions_musicbrainz_lacks_migration_adds_the_reasons_the_fact_and_queu
     assert "insert into ops.metadata_enrichment_jobs" in sql and "on conflict do nothing;" in sql
     for forbidden in ("update library.", "delete from", "create trigger", "create or replace function"):
         assert forbidden not in sql.casefold(), forbidden
+
+
+def test_richer_discogs_titles_migration_watches_the_match_pairing_and_marks_once():
+    sql = (MIGRATIONS_DIR / "0455_compare_richer_discogs_titles.sql").read_text(encoding="utf-8")
+
+    assert sql.startswith("-- depends on: 0404_compare_discogs_only_albums.sql")
+    assert "after update of discogs_release_id, track_pairing on library.local_album_discogs_releases" in sql
+    assert "after update of state, discogs_release_id, track_pairing on library.local_album_discogs_lookups" in sql
+    assert sql.count("execute function library.mark_discogs_correction_album();") == 2
+    # 0404's function stays as it is; the only write is insert-only refresh marks.
+    assert "create or replace function" not in sql
+    assert sql.count("insert into") == 1 and "insert into library.musicbrainz_correction_refresh_marks" in sql
+    for forbidden in ("update library.", "delete from"):
+        assert forbidden not in sql, forbidden

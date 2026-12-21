@@ -65,8 +65,9 @@ DECISIONS = frozenset({"undone", "approved"})
 # wrapper-only titles only on a release group's consensus, numerals and featured artists kept, and version
 # words only where a track's length agrees: 0407); 9, a Discogs release pairs by position where each track
 # keeps its title or its length in place (0428); 10, an album MusicBrainz decided only to a release group compares
-# its found Discogs release, and a bonus track from another edition takes that edition's title (0437, 0438).
-COMPARE_RULES_VERSION = 10
+# its found Discogs release, and a bonus track from another edition takes that edition's title (0437, 0438); 11, a
+# title the files or a matched Discogs release hold richer than MusicBrainz is kept or proposed (0455).
+COMPARE_RULES_VERSION = 11
 
 _DECISION_MATCH = """
     decision.library_id = correction.library_id and decision.album_key = correction.album_key
@@ -124,6 +125,24 @@ _DISCOGS_RELEASE = f"""left join lateral (
                           and not '{MALFORMED_TRACKLIST_SIGNAL}' = any(musicbrainz.signals))
     ) discogs on true"""
 _COMPARED = "(decision.album_key is not null or discogs.id is not null)"
+# Where an album is compared against its MusicBrainz release and a Discogs release also matched it (the artist
+# fallback's, else a per-album lookup's, as ``discogs_release_id_sql`` orders them): that release's tracks and how
+# the files pair with them, for a title it holds richer than MusicBrainz (G8). Two primary-key reads; 0404's
+# triggers, and 0455's on the pairing, mark these inputs.
+_RICHER_DISCOGS = """left join lateral (
+      select matched.discogs_release_id, matched_release.tracks, matched.track_pairing
+      from (select 1 as rank, fallback.discogs_release_id, fallback.track_pairing
+            from library.local_album_discogs_releases fallback
+            where fallback.library_id = albums.library_id and fallback.album_key = albums.album_key
+            union all
+            select 2, lookup.discogs_release_id, lookup.track_pairing
+            from library.local_album_discogs_lookups lookup
+            where lookup.library_id = albums.library_id and lookup.album_key = albums.album_key
+              and lookup.state = 'found') matched
+      join integration.discogs_releases matched_release on matched_release.id = matched.discogs_release_id
+      where discogs.id is null and decision.state = 'release'
+      order by matched.rank limit 1
+    ) richer on true"""
 
 # The given albums' signatures: everything a comparison reads. A new input needs a mark in 0260's
 # (MusicBrainz) or 0404's (Discogs) triggers. Null parts are skipped, so a MusicBrainz album's holds.
@@ -135,6 +154,8 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              discogs.artists::text,
              releases.refreshed_at, decision.disc_position,
              decision.match_quality, decision.track_pairing::text, albums.title, artists.name,
+             -- Null without a richer Discogs match, so the signatures stored before it hold.
+             'richer:' || richer.discogs_release_id, richer.tracks::text, richer.track_pairing::text,
              (select string_agg(concat_ws(E'\\x1e', tracks.disc_number, tracks.track_number, tracks.title,
                                           track_artists.name, tracks.metadata ->> 'disc_subtitle',
                                           -- A Discogs release pairs on lengths too; null, so MusicBrainz signatures hold.
@@ -161,6 +182,7 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
     join active_library on active_library.library_id = albums.library_id
     {_MUSICBRAINZ_DECISION}
     {_DISCOGS_RELEASE}
+    {_RICHER_DISCOGS}
     left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
     left join library.local_artists artists on artists.id = albums.artist_id
     left join library.local_album_musicbrainz_corrections stored
@@ -188,6 +210,7 @@ _COMPARE_SQL = f"""
            decision.release_mbid::text, decision.match_quality, decision.track_pairing, decision.track_order_differs,
            discogs.id as discogs_release_id, discogs.title as discogs_title, discogs.tracks as discogs_tracks,
            discogs.artists as discogs_artists,
+           richer.tracks as richer_discogs_tracks, richer.track_pairing as richer_discogs_pairing,
            -- Another local album decided as another disc of the same release (a double album split in two),
            -- by the decisions' release index.
            exists (select 1 from library.local_album_musicbrainz_releases sibling
@@ -220,6 +243,7 @@ _COMPARE_SQL = f"""
     from library.local_albums albums
     {_MUSICBRAINZ_DECISION}
     {_DISCOGS_RELEASE}
+    {_RICHER_DISCOGS}
     left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
     left join library.local_artists artists on artists.id = albums.artist_id
     where albums.id = any(%(album_ids)s::bigint[]) and {_COMPARED};
@@ -797,6 +821,20 @@ def _json(value: object) -> object:
     return json.loads(value) if isinstance(value, str) else value
 
 
+def discogs_titles(tracks: list[Mapping[str, object]], pairing: list[Mapping[str, object]]) -> dict[tuple, str]:
+    """An album's Discogs titles by local place, for an album compared against MusicBrainz that a Discogs release
+    also matched (G8): each paired local track's Discogs track, by its disc and place on that disc."""
+    placed: dict[tuple[int, int], str] = {}
+    places: dict[int, int] = {}
+    for track in tracks:
+        disc = int(track.get("disc") or 1)
+        places[disc] = places.get(disc, 0) + 1
+        placed[(disc, places[disc])] = str(track.get("title") or "")
+    return {(int(entry.get("disc_number") or 1), int(entry["track_number"])): title
+            for entry in pairing if entry.get("track_number") is not None and entry.get("release_position") is not None
+            and (title := placed.get((int(entry.get("release_disc") or 1), int(entry["release_position"]))))}
+
+
 def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, str] | None = None,
                          approved: frozenset[tuple] | set[tuple] = frozenset()) -> dict[str, object]:
     """Compare one album as the compare query returns it, with its Tag exceptions and approved
@@ -820,6 +858,8 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         local = {"disc_position": row.get("disc_position"), "other_discs_local": bool(row.get("other_discs_local")),
                  "edition_titles": _json(row.get("edition_titles")) or [],
                  "pairing": parse_track_pairing(row),
+                 "discogs_titles": discogs_titles(_json(row.get("richer_discogs_tracks")) or [],
+                                                  _json(row.get("richer_discogs_pairing")) or []),
                  "proposals": _json(row.get("proposals")) or []}
     release = collapsed_release(remote["release_credit_parts"], remote["media"])
     compared = compare_album({

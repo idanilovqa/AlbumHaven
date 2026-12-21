@@ -86,7 +86,7 @@ class WorkerScanControl:
             row.get("mode") == "worker" and row.get("stopping_at") is None
             and float(row.get("heartbeat_age_seconds") or 0) < STALE_AFTER_SECONDS
             and "scan" in (row.get("roles") or ())
-            for row in WorkerInstances(connection_factory(self.config)).live()
+            for row in WorkerInstances(connection_factory(self.config)).live(fresh_only=True)
         )
 
     def enqueue(self, *, force: bool, scan_mode: str) -> int:

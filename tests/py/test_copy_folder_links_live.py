@@ -229,6 +229,35 @@ def test_live_the_album_a_loose_copy_copies_marks_that_song_in_album_details(wat
     assert len(detail["tracks"]) == len(SONGS)
 
 
+def test_live_an_album_held_twice_at_one_path_under_two_roots_is_a_duplicate(watcher_repair_inventory):
+    """The same folder, at the same path, under two library roots: one album whose every song is held twice. Both
+    copies are its duplicate sources, a song titled "?" included."""
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    fixture = watcher_repair_inventory
+    def copy(root):
+        tracks = _album(fixture, "Garden Artist/2005 - Garden", "Garden", artist="Garden Artist", year=2005,
+                        songs=(("Lantern Path", 230), ("Spiral Flame", 456)), root=root)
+        untitled = fixture.entry("Garden Artist/2005 - Garden/03 - .flac", root=root, album="Garden", artist="Garden Artist")
+        untitled.update(album_artist="Garden Artist", title="?", track_number=3, duration_seconds=281, year=2005)
+        # Tagged without a disc number, as such copies usually are.
+        return [{**track, "disc_number": None} for track in (*tracks, untitled)]
+
+    fixture.seed(*copy(0), *copy(1))
+    repository = PostgresLibraryBrowseRepository(fixture.config)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        keys = [row["album_key"] for row in connection.execute(
+            "select album_key from library.local_albums where title = 'Garden'")]
+    assert len(keys) == 1
+
+    detail = repository.build_album_detail_payload(keys[0])
+    assert detail["has_duplicate_files"] is True
+    assert sorted(source["track_count"] for source in detail["duplicate_sources"]) == [3, 3]
+    problem = repository.build_problematic_file_detail_payload(keys[0])
+    assert "Duplicate files" in problem["problem_reasons"]
+    assert len(problem["duplicate_sources"]) == 2
+
+
 def test_live_a_container_whose_sources_leave_stops_being_one_and_drops_its_links(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     _suites_case(fixture)

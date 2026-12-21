@@ -182,6 +182,8 @@ DIAGNOSTICS = {
     "musicbrainz_tracklist_malformed": "MusicBrainz lists a heading as a track of this release; Discogs is asked.",
     # A release decision's own diagnostic (0439): the album is a bonus disc of another local album's edition.
     "bonus_disc_of_local_album": "A bonus disc of another local album's edition.",
+    # 0442: with disc_position, the box position of the album's first local disc.
+    "boxset_part_of_local_albums": "Some discs of a box set whose other discs are other local albums.",
 }
 
 

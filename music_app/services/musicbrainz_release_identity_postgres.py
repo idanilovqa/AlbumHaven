@@ -322,6 +322,10 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                     "rows": json.dumps([_album_row(album, groups, releases, observed) for album in albums]),
                 }).fetchone()
                 album_ids = [album["local_album_id"] for album in albums if album.get("local_album_id")]
+                boxes = sorted({album["release_mbid"] for album in albums
+                                if "box_set_discs" in (album.get("signals") or ()) and album.get("release_mbid")})
+                if boxes:
+                    connection.execute(_MARK_BOXSET_PARTS, {"job_id": _positive_id(job_id), "boxes": boxes})
                 if album_ids:
                     connection.execute(_FILE_SPLIT_ALBUMS_BY_RELEASE, {
                         "album_ids": album_ids, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION})
@@ -1539,6 +1543,38 @@ _UPSERT_SERIES = """
     set name = excluded.name, series_type = excluded.series_type, disambiguation = excluded.disambiguation,
         refreshed_at = excluded.refreshed_at, updated_at = excluded.updated_at;
 """
+
+# Albums of the job's library decided to one box set on their own disc numbers (matcher 12): two or more
+# holding disjoint discs are its parts, each marked with the box position of its first local disc (0442);
+# otherwise plain release decisions. Read and written by the release index, per box just stored.
+_MARK_BOXSET_PARTS = """
+    with parts as (
+      select decisions.library_id, decisions.album_key, decisions.release_mbid,
+             array(select distinct (entry ->> 'disc_number')::integer
+                   from jsonb_array_elements(decisions.track_pairing) entry
+                   where entry ? 'disc_number') as discs
+      from library.local_album_musicbrainz_releases decisions
+      join ops.metadata_enrichment_jobs jobs on jobs.id = %(job_id)s and jobs.library_id = decisions.library_id
+      where decisions.release_mbid = any(%(boxes)s::uuid[]) and decisions.state = 'release'
+        and decisions.decision_source = 'automatic' and 'box_set_discs' = any(decisions.signals)
+    ), boxes as (
+      select parts.library_id, parts.release_mbid, count(distinct parts.album_key) >= 2
+             and count(disc) = count(distinct disc) as joined
+      from parts cross join unnest(parts.discs) disc
+      group by parts.library_id, parts.release_mbid
+    ), marked as (
+      select parts.library_id, parts.album_key,
+             case when boxes.joined then 'boxset_part_of_local_albums' end as diagnostic,
+             case when boxes.joined then (select min(disc) from unnest(parts.discs) disc) end as disc_position
+      from parts join boxes using (library_id, release_mbid)
+    )
+    update library.local_album_musicbrainz_releases decisions
+    set diagnostic = marked.diagnostic, disc_position = marked.disc_position
+    from marked
+    where decisions.library_id = marked.library_id and decisions.album_key = marked.album_key
+      and (decisions.diagnostic, decisions.disc_position) is distinct from (marked.diagnostic, marked.disc_position)
+"""
+
 
 _UPSERT_RELEASE = """
     insert into integration.musicbrainz_releases (

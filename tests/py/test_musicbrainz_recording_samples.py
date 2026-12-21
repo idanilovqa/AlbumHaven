@@ -154,3 +154,8 @@ def test_one_song_is_its_singles_album_version_where_album_song_and_release_shar
     assert decided([("Glass Tide (7\" Version)", 512), ("Other Song", 310)])["state"] == "unresolved"
     assert decided([("Glass Tide (Album Version)", 480), ("Other Song", 310)])["state"] == "unresolved"
     assert decided(single, title="contains")["state"] != "release"
+
+
+def test_a_boxset_part_is_a_stored_diagnostic():
+    from music_app.services.musicbrainz_release_identity import DIAGNOSTICS
+    assert "boxset_part_of_local_albums" in DIAGNOSTICS, "stored with its decision, not dropped"

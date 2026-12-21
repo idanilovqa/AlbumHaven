@@ -46,7 +46,7 @@ def allowed(actor, action, surface="private_web", library_id=23):
     ("musician", "library.loops.create", True),
     ("musician", "library.loops.media.read", True),
     ("musician", "library.files.edit_tags", False),
-    ("owner", "library.files.move", False),
+    ("owner", "library.files.move", True),
     ("owner", "library.files.edit_tags", False),
     ("owner", "library.files.repair", True),
     ("owner", "accounts.create", False),
@@ -196,5 +196,8 @@ def test_moving_files_is_the_owners_alone_and_the_older_album_move_stays_unavail
         assert not allowed(actor_for(role), "library.files.move", surface)
     assert allowed(owner, "library.files.move", surface) is (surface in {"desktop", "private_web"})
     assert allowed(owner, "capability.move", surface) is (surface in {"desktop", "private_web"})
+    # The owner moves files on the web without the administrator role; editing tags there still needs it.
+    member_owner = actor_for("owner", bootstrap=bootstrap)
+    assert allowed(member_owner, "library.files.move", surface) is (surface in {"desktop", "private_web"})
     # The older album move tool (Move to Library or Hoard) is not complete: refused on its own, even to the owner.
     assert not allowed(owner, "library.albums.move", surface)

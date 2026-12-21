@@ -192,6 +192,7 @@ def client_allows_action(action: str, surface: str, *, administrator: bool) -> b
         return False
     if surface == "tv" and action == "library.album_identity.edit":
         return False
-    if surface in {"private_web", "cloud_web"} and capabilities & {"edit", "move"} and not administrator:
+    # Moving files is the owner preset's alone, on the web and the desktop alike; editing on the web needs administrator.
+    if surface in {"private_web", "cloud_web"} and "edit" in capabilities and not administrator:
         return False
     return True

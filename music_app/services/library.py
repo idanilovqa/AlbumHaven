@@ -20,6 +20,7 @@ from music_app.services.album_note_read_seams import (
     build_album_note_payload,
     build_visible_album_notes_payload,
 )
+from music_app.services.album_title_typos import join_title_typos
 from music_app.services.album_display_metadata import (
     album_display_title,
     album_display_year,
@@ -2123,6 +2124,8 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
             _shared_album_bucket_key(entry, album_container),
             [],
         ).append(entry)
+
+    join_title_typos(grouped_entries, artist_key=_normalize_artist_key, number=safe_int)
 
     classified_buckets: list[
         tuple[

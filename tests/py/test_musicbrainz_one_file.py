@@ -11,14 +11,14 @@ from pathlib import Path
 import pytest
 
 from music_app.services.cue_external_writer import (
-    CueExternalWriteConflict, create_external_cue, remove_external_cue)
+    CueExternalWriteConflict, create_external_cue, remove_external_cue, replace_external_cue)
 from music_app.services.cue_program import decode_cue_text, parse_cue_program
 from music_app.services.musicbrainz_corrections_write import album_updates
 from music_app.services.musicbrainz_evidence import album_level, album_signals
 from music_app.services.musicbrainz_one_file import (
-    CUE_KIND, SPLIT_FORMATS, SPLIT_KIND, cue_path_for, one_file_rows, part_names, render_release_cue,
+    CUE_EXISTS, CUE_KIND, CUE_REPLACE_FIELD, SPLIT_FORMATS, SPLIT_KIND, cue_path_for, one_file_rows, part_names, render_release_cue,
     track_starts)
-from music_app.services.musicbrainz_one_file_steps import CUE_EXISTS, CUE_FAILED, OneFileSteps
+from music_app.services.musicbrainz_one_file_steps import CUE_FAILED, OneFileSteps
 from music_app.services.musicbrainz_release_identity import _decision
 from tests.py.lossless_formats_testing import wrap_in_iso_image, write_tagged_track
 from tests.py.test_musicbrainz_whole_release_one_file import GROUP, RELEASE, TOTAL, _album, _remote
@@ -94,6 +94,25 @@ def test_a_removed_row_stays_removed_and_a_one_track_release_gets_nothing():
     assert one_file_rows({}, source="musicbrainz", exceptions={}) == []
 
 
+def test_a_cue_sheet_already_there_that_the_app_does_not_play_waits_as_its_replacement():
+    rows = one_file_rows({"one_file": {"file_name": "Salt and Cedar.mp3", "track_count": 10, "cue_present": True}},
+                         source="musicbrainz", exceptions={})
+    assert [(row["kind"], row["field"], row["mode"]) for row in rows] == [
+        (CUE_KIND, CUE_REPLACE_FIELD, "review"), (SPLIT_KIND, "split", "review")]
+    # Written over the old sheet, it keeps its field: its Undo puts the old sheet back.
+    written = one_file_rows({"written_cue": {"file_name": "Salt and Cedar.mp3", "track_count": 10, "replaced": True}},
+                            source="musicbrainz", exceptions={})
+    assert [(row["field"], row["mode"]) for row in written] == [(CUE_REPLACE_FIELD, "review"), ("split", "review")]
+
+
+def test_no_cue_sheet_row_when_the_release_lengths_do_not_fit_the_file():
+    rows = one_file_rows({"one_file": {"file_name": "Tidewater Hours.mp3", "track_count": 11, "fits": False}},
+                         source="musicbrainz", exceptions={})
+    assert [row["kind"] for row in rows] == [SPLIT_KIND]
+    assert one_file_rows({"one_file": {"file_name": "Album.flac", "track_count": 11, "fits": False}},
+                         source="musicbrainz", exceptions={}) == []
+
+
 def test_the_rows_write_no_tags():
     rows = one_file_rows({"one_file": {"file_name": "Paper Lanterns.mp3", "track_count": 9}}, source="musicbrainz",
                          exceptions={})
@@ -139,6 +158,32 @@ def test_a_new_cue_sheet_never_replaces_one_and_is_removed_only_as_written(tmp_p
     assert sheet.exists()
     assert remove_external_cue(sheet, expected_source=b"edited") is True
     assert remove_external_cue(sheet, expected_source=b"edited") is False
+
+
+def test_a_replaced_cue_sheet_is_written_over_only_as_read_and_its_read_only_flag_cleared(tmp_path):
+    import os
+    import stat
+
+    sheet = tmp_path / "Album.cue"
+    sheet.write_bytes(b"old")
+    os.chmod(sheet, stat.S_IREAD)  # Windows' read-only flag, as on files copied from a CD.
+    replace_external_cue(sheet, expected_source=b"old", replacement=b"new")
+    assert sheet.read_bytes() == b"new" and os.access(sheet, os.W_OK)
+    with pytest.raises(CueExternalWriteConflict, match="changed"):
+        replace_external_cue(sheet, expected_source=b"old", replacement=b"newer")
+    assert sheet.read_bytes() == b"new"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["Album.cue"]  # No temporary or backup file.
+
+
+def test_a_read_only_cue_sheet_is_removed_as_written(tmp_path):
+    import os
+    import stat
+
+    sheet = tmp_path / "Album.cue"
+    sheet.write_bytes(b"written")
+    os.chmod(sheet, stat.S_IREAD)
+    assert remove_external_cue(sheet, expected_source=b"written") is True
+    assert not sheet.exists()
 
 
 class _Result:
@@ -222,6 +267,67 @@ def test_an_existing_cue_sheet_is_kept_and_the_row_says_why(tmp_path):
     assert (tmp_path / "Tidewater Hours.cue").read_bytes() == b"the user's own"
     assert [(step["state"], step["reason"]) for step in database.steps.values()] == [("failed", CUE_EXISTS)]
     assert database.written is None and reconciled == []
+
+
+def test_an_approved_replacement_keeps_the_old_sheet_in_postgres_and_undo_puts_it_back_byte_for_byte(tmp_path):
+    import os
+    import stat
+
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    old = b"\xef\xbb\xbfFILE \"Another Name.wav\" WAVE\r\n"
+    sheet = tmp_path / "Tidewater Hours.cue"
+    sheet.write_bytes(old)
+    os.chmod(sheet, stat.S_IREAD)
+    database = _Database()
+    steps, reconciled = _steps(database)
+    assert steps.write_cue(_plan(tmp_path), replace=True) is None
+    assert sheet.read_bytes() == database.written["content"] != old
+    assert database.written["previous"] == old
+    assert [step["state"] for step in database.steps.values()] == ["done"]
+    steps._root_of = lambda _path: ("root-1", str(tmp_path))
+    assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
+    assert sheet.read_bytes() == old
+    assert database.written is None
+    assert [row["field"] for row in database.undone()] == [CUE_REPLACE_FIELD]
+    # The old sheet is indexed again as it is, not as a removed one.
+    assert reconciled[-2]["source_path"] == sheet and reconciled[-2]["checked"] is False
+
+
+def test_undo_of_a_replacement_keeps_a_sheet_edited_since(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    sheet = tmp_path / "Tidewater Hours.cue"
+    sheet.write_bytes(b"old")
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    assert steps.write_cue(_plan(tmp_path), replace=True) is None
+    sheet.write_bytes(b"edited by hand")
+    steps._root_of = lambda _path: ("root-1", str(tmp_path))
+    assert "changed since it was written" in steps.undo_cue(album_key="marlow kite|tidewater hours",
+                                                            actor_account_id=3)
+    assert sheet.read_bytes() == b"edited by hand" and database.written is not None
+
+
+def test_a_replacement_the_app_cannot_index_puts_the_old_sheet_back(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    sheet = tmp_path / "Tidewater Hours.cue"
+    sheet.write_bytes(b"old")
+    database = _Database()
+
+    def refuse(**_kwargs):
+        raise CueExternalWriteConflict("The corrected CUE program could not be reconciled.")
+
+    steps, _reconciled = _steps(database, reconcile_cue=refuse)
+    assert steps.write_cue(_plan(tmp_path), replace=True) == CUE_FAILED
+    assert sheet.read_bytes() == b"old" and database.written is None
+
+
+def test_a_replacement_whose_sheet_is_gone_writes_a_new_one(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    assert steps.write_cue(_plan(tmp_path), replace=True) is None
+    assert database.written["previous"] is None
+    assert (tmp_path / "Tidewater Hours.cue").read_bytes() == database.written["content"]
 
 
 def test_a_cue_sheet_that_is_not_indexed_is_removed_again(tmp_path):

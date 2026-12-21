@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
 from music_app.services.musicbrainz_corrections import next_auto_submit_at
-from music_app.services.musicbrainz_one_file import CUE_KIND, SPLIT_KIND
+from music_app.services.musicbrainz_one_file import CUE_KIND, CUE_REPLACE_FIELD, SPLIT_KIND
 from music_app.services.musicbrainz_corrections_write import (
     BONUS_DISC_FIELD, AlbumNotWritable, album_folder_moves, album_updates, broken_files, file_renames, folder_moves,
     row_identity)
@@ -44,6 +44,15 @@ def _file_steps(config):
     from music_app.services.musicbrainz_file_steps import FileStepsPostgres
 
     return FileStepsPostgres(config)
+
+
+def _write_cue_tracks(config, *, library_id: int, account_id: int,
+                      fields_by_track: dict[int, dict[str, object]]) -> str | None:
+    """Corrections on tracks a CUE sheet plays, saved and written as the CUE editor's Edit Tags save does."""
+    from music_app.services.cue_corrections import CueCorrectionService
+
+    return CueCorrectionService(config).apply_track_fields(library_id=library_id, account_id=account_id,
+                                                           fields_by_track=fields_by_track)
 
 
 def _repository(config):
@@ -175,8 +184,9 @@ class MusicBrainzCorrectionsWriter:
             return 0  # Written or undone since the run listed it.
         if self._failed.get(album_key) == attempt:
             return None
+        cue: dict[int, dict[str, object]] = {}
         try:
-            updates, count = album_updates(album, picked)
+            updates, count = album_updates(album, picked, cue=cue)
             renames = await run_in_threadpool(file_renames, album, picked, exists=os.path.lexists)
         except AlbumNotWritable as error:
             _LOGGER.warning("MusicBrainz corrections for one album were not written: %s", error)
@@ -192,11 +202,19 @@ class MusicBrainzCorrectionsWriter:
                        and (wanted is None or row_identity(row) in wanted)]
         one_file = [row for row in album["rows"] if row.get("kind") in (CUE_KIND, SPLIT_KIND)
                     and (wanted is None or row_identity(row) in wanted)]
-        if not updates and not broken and not bonus_items and not relocations and not one_file:
+        if not updates and not cue and not broken and not bonus_items and not relocations and not one_file:
             return 0
         if updates and await self._write_tags(album, album_key, updates, renames, actor_account_id) is False:
             self._failed[album_key] = attempt
             return None
+        # The tracks a CUE sheet plays: their corrections saved as the CUE editor saves them, and the sheet written.
+        if cue:
+            reason = await run_in_threadpool(_write_cue_tracks, self._config, library_id=int(album["library_id"]),
+                                             account_id=actor_account_id, fields_by_track=cue)
+            if reason:
+                _LOGGER.warning("MusicBrainz corrections for one album were not written into its CUE sheet: %s", reason)
+                self._failed[album_key] = attempt
+                return None
         # Approved broken files leave the library once the album's tags are written; one that stays keeps its row
         # waiting, with its reason on its removal step.
         steps, removed, refused = _file_steps(self._config), 0, False
@@ -239,7 +257,7 @@ class MusicBrainzCorrectionsWriter:
             self._failed[album_key] = attempt
             return None
         self._failed.pop(album_key, None)
-        return (count if updates else 0) + removed + applied
+        return (count if updates or cue else 0) + removed + applied
 
     def _write_one_file(self, album, album_key: str, rows) -> str | None:
         from music_app.services.musicbrainz_one_file_steps import OneFileSteps
@@ -248,7 +266,9 @@ class MusicBrainzCorrectionsWriter:
         if plan is None:
             return "The album's file is no longer in the library."
         steps = OneFileSteps(self._config)
-        return steps.split(plan) if any(row["kind"] == SPLIT_KIND for row in rows) else steps.write_cue(plan)
+        if any(row["kind"] == SPLIT_KIND for row in rows):
+            return steps.split(plan)
+        return steps.write_cue(plan, replace=any(row["field"] == CUE_REPLACE_FIELD for row in rows))
 
     async def _write_bonus_disc(self, album, album_key: str, row, actor_account_id: int) -> bool:
         """Apply one approved bonus-disc item: the main album's disc tags, then the bonus album's tags with the moves

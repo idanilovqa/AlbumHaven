@@ -76,10 +76,13 @@ class Connection:
             }])
         if "cue_program_metadata" in sql:
             # Track 42 (the edited one) already holds a title correction; its program has tracks 41 to 43.
-            _library_id, _program_id, whole_sheet, track_id = params
+            _library_id, _program_id, whole_sheet, track_ids = params
             held = {41: None, 42: {"title": "Corrected title"}, 43: None}
             return Cursor(rows=[{"track_id": track, "fields": fields} for track, fields in held.items()
-                                if whole_sheet or track == track_id])
+                                if whole_sheet or track in track_ids])
+        if "cue_programs_of_tracks" in sql:
+            _library_id, track_ids = params
+            return Cursor(rows=[{"track_id": track, "program_id": 7} for track in track_ids if track in (41, 42, 43)])
         if "cue_retire_correction" in sql:
             self.order.append("retire")
             return Cursor()
@@ -309,6 +312,45 @@ def test_a_track_field_correction_keeps_the_tracks_earlier_corrections_and_saves
     assert [params[5].obj["fields"] for _sql, params in connection.writes] == [
         {"title": "Corrected title", "artist": "Track artist"},
     ]
+
+
+def test_corrections_from_outside_the_editor_are_saved_as_the_editor_saves_them_and_the_sheet_written(monkeypatch):
+    # MusicBrainz corrections on an album the app plays from its CUE sheet: each track's own fields, and an album
+    # field (the sheet's) on every track of its program; then the sheet is written once and the album saved.
+    connection = Connection()
+    written, saved = [], []
+
+    class Writer:
+        def write_program(self, *, library_id, program_id):
+            written.append((library_id, program_id))
+            return {"written_to_tags": True, "program_id": program_id}
+
+    service = CueCorrectionService({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"},
+                                   connect=lambda _url: connection, external_writer=Writer(),
+                                   write_enabled=lambda _library_id: True)
+    monkeypatch.setattr(service, "save_sheet_fields_to_image_album",
+                        lambda **options: saved.append(options))
+
+    reason = service.apply_track_fields(library_id=5, account_id=3, fields_by_track={
+        41: {"album": "Harbor Lights", "artist": "Fixture Band"}, 42: {"album": "Harbor Lights", "title": "Lantern Song"}})
+
+    assert reason is None
+    stored = {params[1]: params[5].obj["fields"] for _sql, params in connection.writes}
+    assert stored == {41: {"album": "Harbor Lights", "artist": "Fixture Band"},
+                      42: {"title": "Lantern Song", "album": "Harbor Lights"},
+                      43: {"album": "Harbor Lights"}}
+    assert {params[2] for _sql, params in connection.writes} == {3}  # By the run's actor.
+    assert written == [(5, 7)]
+    assert saved == [{"program_id": 7, "sheet_fields": {"album": "Harbor Lights"}}]
+
+
+def test_outside_corrections_for_a_track_no_sheet_plays_or_with_two_album_values_are_refused():
+    service = CueCorrectionService({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"},
+                                   connect=lambda _url: Connection(), write_enabled=lambda _library_id: False)
+    assert service.apply_track_fields(library_id=5, account_id=3, fields_by_track={99: {"title": "X"}}) \
+        == "A CUE track is unavailable."
+    assert service.apply_track_fields(library_id=5, account_id=3, fields_by_track={
+        41: {"album": "One"}, 42: {"album": "Two"}}) == "Two changes write different values to one CUE sheet's album."
 
 
 def test_write_in_tags_mode_uses_the_same_apply_action_for_external_cue():

@@ -58252,7 +58252,8 @@ const EDITS_QUEUE_ROW_KEYS = ['album_key', 'field', 'disc_number', 'track_number
 const editsQueueRowId = (row) => JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) => row[key]));
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
   disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
-  total_discs: 'Disc total', genre: 'Genre', folder: 'Folder', cue: 'CUE sheet', split: 'File' };
+  total_discs: 'Disc total', genre: 'Genre', folder: 'Folder', cue: 'CUE sheet',
+  cue_replace: 'Replace CUE sheet', split: 'File' };
 
 // A kind's pages, waiting for approval first, and their rows.
 const editsQueueKindPages = (group) => (group.sections || [])

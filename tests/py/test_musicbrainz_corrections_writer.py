@@ -75,13 +75,67 @@ def test_picked_rows_alone_are_written():
 
 @pytest.mark.parametrize("album,reason", [
     ({**ALBUM, "rows": [_row("title", "X", 1, 9)]}, "no disc 1 track 9"),
-    ({**ALBUM, "tracks": [{**_track(None, 1, 1)}, _track("/fixture/a/02.flac", 1, 2)]}, "CUE"),
+    ({**ALBUM, "tracks": [{**_track(None, 1, 1), "cue": True}, _track("/fixture/a/02.flac", 1, 2)]}, "CUE"),
     ({**ALBUM, "rows": [_row("title", "X", 1, 2), _row("title", "Y", 1, 2, "other")]}, "different values"),
     ({**ALBUM, "rows": [_row("genre", "Rock")]}, "cannot be written"),
 ])
 def test_an_album_that_cannot_be_written_as_it_is_is_refused_whole(album, reason):
     with pytest.raises(AlbumNotWritable, match=reason):
         album_updates(album)
+
+
+CUE_ALBUM = {"library_id": 1, "album_id": 5,
+             "rows": [_row("album", "Harbor Lights"), _row("year", "1998"), _row("title", "Lantern Song", 1, 2),
+                      _row("artist", "Fixture Band", 1, 1)],
+             "tracks": [{**_track(None, 1, 1), "cue": True}, {**_track(None, 1, 2), "cue": True}]}
+
+
+def test_a_cue_albums_corrections_are_its_tracks_own_fields_kept_apart_for_its_sheet():
+    cue = {}
+    updates, count = album_updates(CUE_ALBUM, cue=cue)
+    assert (updates, count) == ({}, 4)
+    assert cue == {1: {"album": "Harbor Lights", "year": "1998", "artist": "Fixture Band"},
+                   2: {"album": "Harbor Lights", "year": "1998", "title": "Lantern Song"}}
+
+
+def test_a_track_with_no_file_that_is_not_a_cue_track_and_a_field_a_sheet_cannot_hold_are_refused():
+    with pytest.raises(AlbumNotWritable, match="no file"):
+        album_updates({**CUE_ALBUM, "tracks": [_track(None, 1, 1), {**_track(None, 1, 2), "cue": True}]}, cue={})
+    with pytest.raises(AlbumNotWritable, match="CUE sheet"):
+        album_updates({**CUE_ALBUM, "rows": [_row("disc_subtitle", "Live")]}, cue={})
+
+
+def test_a_cue_albums_corrections_are_written_into_its_sheet_by_the_runs_actor(monkeypatch, saves):
+    repository = Repository({"lumor": CUE_ALBUM})
+    writer = _writer(monkeypatch, repository)
+    written = []
+    monkeypatch.setattr(writer_module, "_write_cue_tracks",
+                        lambda config, **kwargs: written.append(kwargs) or None)
+
+    async def scenario():
+        writer.start_run(actor_account_id=7, total_rows=4)
+        await _finish(writer)
+
+    asyncio.run(scenario())
+    assert saves == []  # No Edit Tags save of files: the sheet holds the tracks.
+    expected = {}
+    album_updates(CUE_ALBUM, cue=expected)
+    assert written == [{"library_id": 1, "account_id": 7, "fields_by_track": expected}]
+    assert repository.refreshed == [[5]]
+    assert {key: writer.progress()[key] for key in ("written", "failed")} == {"written": 4, "failed": 0}
+
+
+def test_a_cue_sheet_that_could_not_be_written_fails_the_album(monkeypatch, saves):
+    repository = Repository({"lumor": CUE_ALBUM})
+    writer = _writer(monkeypatch, repository)
+    monkeypatch.setattr(writer_module, "_write_cue_tracks", lambda config, **kwargs: "The CUE program changed.")
+
+    async def scenario():
+        writer.start_run(actor_account_id=7, total_rows=4)
+        await _finish(writer)
+
+    asyncio.run(scenario())
+    assert writer.progress()["failed"] == 1 and writer.progress()["written"] == 0
 
 
 class Repository:

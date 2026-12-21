@@ -1564,13 +1564,29 @@ test('an album in one file lists its written CUE sheet as applied with Undo, and
 
 test('a CUE sheet that could not be written says why and offers no Undo', async () => {
   const { context, detail } = oneFileQueue({ cue: { ...CUE_ROW, state: 'applied',
-    reason: 'A CUE sheet for this file already exists.' } });
+    reason: 'The CUE sheet could not be written.' } });
   await context.loadUtilityEditsQueue(true);
   const cue = oneFileRow(detail.innerHTML, 'tracks');
 
-  assert.match(text(cue), /A CUE sheet for this file already exists\./);
+  assert.match(text(cue), /The CUE sheet could not be written\./);
   assert.match(cue, /ui-status-badge[^>]*>Not written</);
   assert.doesNotMatch(cue, /data-edits-queue-row-action="undo"/);
+});
+
+test('a CUE sheet already there that the app does not play waits in review as its replacement, with Approve and Undo', async () => {
+  const replace = { ...CUE_ROW, field: 'cue_replace', mode: 'review', state: 'pending' };
+  const { context, detail } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
+      kinds: [...REVIEW.kinds, { kind: 'one_file_cue', albums: 1, rows: 1 }],
+      pages: { ...FIRST_PAGES.review, one_file_cue: { albums: [{ ...ONE_FILE_ALBUM, rows: [replace] }], next_after: null } } } } },
+  { allowed: [MOVE_ACTION, 'library.files.edit_tags'] });
+  await context.loadUtilityEditsQueue(true);
+  const cue = oneFileRow(detail.innerHTML, 'tracks');
+
+  assert.match(text(cue), /Replace CUE sheet/);
+  assert.match(cue, /data-edits-queue-row-action="approve"/);
+  assert.match(cue, /data-edits-queue-row-action="undo"/);
+  assert.doesNotMatch(cue, /Not written/);
 });
 
 test('without moving files allowed a split row offers no Split, and without writing files a written sheet no Undo', async () => {

@@ -21,12 +21,17 @@ WHOLE_RELEASE_SIGNAL = "whole_release_in_one_file"
 CUE_KIND = "one_file_cue"
 SPLIT_KIND = "one_file_split"
 CUE_FIELD = "cue"
+# A CUE sheet already beside the file under its name that the app does not play as the album (another FILE, or
+# broken): written over it only once approved, its old bytes kept so Undo puts it back.
+CUE_REPLACE_FIELD = "cue_replace"
 SPLIT_FIELD = "split"
-FIELDS = frozenset({CUE_FIELD, SPLIT_FIELD})
+FIELDS = frozenset({CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD})
 # The formats a split cuts, by the end of the file name: the one place to extend. Each names how its parts are made
 # (musicbrainz_one_file_steps): an MP3's frames are copied as they are; a disc image wrapping a PCM WavPack stream
 # (".iso.wv") is re-encoded losslessly, each part a plain WavPack file. FLAC, WAV, other WavPack, TTA and APE stay whole.
 SPLIT_FORMATS = {".mp3": "copy", ".iso.wv": "wavpack"}
+# Why a new CUE sheet was not written: one is already there under its name. Its row then waits as a replacement.
+CUE_EXISTS = "A CUE sheet for this file already exists."
 # The file step kinds (0459) of a written CUE sheet and of a split.
 CUE_STEP = "cue"
 SPLIT_STEP = "split"
@@ -53,17 +58,22 @@ def splits(path: str) -> bool:
 
 def one_file_rows(album: Mapping[str, object], *, source: str,
                   exceptions: Mapping[tuple, str]) -> list[dict[str, object]]:
-    """The album's CUE sheet and split rows. ``one_file`` ({file_name, track_count}) is set while the album is one file
-    holding its whole decided release; ``written_cue`` ({file_name, track_count}) while a CUE sheet the app wrote for it
-    is recorded, so its row stays (written) with its Undo, and the file can still be split. A row the user removed
-    from the queue stays removed."""
+    """The album's CUE sheet and split rows. ``one_file`` ({file_name, track_count, fits, cue_present}) is set while the
+    album is one file holding its whole decided release; ``written_cue`` ({file_name, track_count, replaced}) while a
+    CUE sheet the app wrote for it is recorded, so its row stays (written) with its Undo, and the file can still be
+    split. The CUE sheet row applies on its own, or waits for approval when a sheet the app does not play is already
+    there (``cue_present``; written: ``replaced``); there is none when the release's lengths do not fit the file
+    (``fits`` false). A row the user removed from the queue stays removed."""
     found = album.get("written_cue") or album.get("one_file")
     if not isinstance(found, Mapping) or int(found.get("track_count") or 0) < 2:
         return []
     name, count = str(found["file_name"]), str(int(found["track_count"]))
+    replaces = bool(found.get("cue_present") or found.get("replaced"))
+    cue = (CUE_REPLACE_FIELD, CUE_KIND, "review") if replaces else (CUE_FIELD, CUE_KIND, "auto")
     rows = []
-    for field, kind, mode in ((CUE_FIELD, CUE_KIND, "auto"), (SPLIT_FIELD, SPLIT_KIND, "review")):
-        if (field == SPLIT_FIELD and not splits(name)) or (field, 0, 0, name, count) in exceptions:
+    for field, kind, mode in (cue, (SPLIT_FIELD, SPLIT_KIND, "review")):
+        if ((field == SPLIT_FIELD and not splits(name)) or (kind == CUE_KIND and found.get("fits") is False)
+                or (field, 0, 0, name, count) in exceptions):
             continue
         rows.append({"field": field, "disc_number": 0, "track_number": 0, "current_value": name,
                      "proposed_value": count, "kind": kind, "source": source, "extra": False, "mode": mode})

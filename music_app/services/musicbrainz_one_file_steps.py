@@ -22,14 +22,14 @@ from pathlib import Path
 from uuid import uuid4
 
 from music_app.services.cue_external_writer import (
-    CueExternalWriteConflict, create_external_cue, reconcile_external_cue, remove_external_cue)
+    CueExternalWriteConflict, create_external_cue, read_external_cue, reconcile_external_cue, remove_external_cue,
+    replace_external_cue)
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_step, record_step
 from music_app.services.musicbrainz_one_file import (
-    CUE_FIELD, CUE_STEP, SPLIT_STEP, cue_path_for, digest, file_name, part_names, render_release_cue, split_format,
-    track_starts)
+    CUE_FIELD, CUE_REPLACE_FIELD, CUE_STEP, SPLIT_STEP, cue_path_for, digest, file_name, part_names, render_release_cue,
+    split_format, track_starts)
 
-CUE_EXISTS = "A CUE sheet for this file already exists."
 CUE_FAILED = "The CUE sheet could not be written."
 _FRAMES = 75
 _LENGTH_TOLERANCE_SECONDS = 1.0
@@ -38,9 +38,9 @@ _CUT_TIMEOUT_SECONDS = 600
 
 _RECORD_CUE_SQL = """
     insert into library.musicbrainz_written_cue_sheets
-      (library_id, album_key, cue_path, audio_path, content, content_sha256, tracks, written_at)
-    values (%(library_id)s, %(album_key)s, %(cue_path)s, %(audio_path)s, %(content)s, %(sha256)s, %(tracks)s::jsonb,
-            now())
+      (library_id, album_key, cue_path, audio_path, content, content_sha256, previous_content, tracks, written_at)
+    values (%(library_id)s, %(album_key)s, %(cue_path)s, %(audio_path)s, %(content)s, %(sha256)s, %(previous)s,
+            %(tracks)s::jsonb, now())
 """
 # The primary key answers both.
 _WRITTEN_CUE_SQL = """
@@ -49,7 +49,8 @@ _WRITTEN_CUE_SQL = """
 """
 # Undo names the album by its key in the active library.
 _ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + """
-    select written.library_id, written.cue_path, written.audio_path, written.content, written.tracks
+    select written.library_id, written.cue_path, written.audio_path, written.content,
+           written.previous_content as previous, written.tracks
     from library.musicbrainz_written_cue_sheets written
     where written.library_id = (select library_id from active_library) and written.album_key = %(album_key)s
 """
@@ -135,8 +136,9 @@ class OneFileSteps:
 
     # -- The CUE sheet ------------------------------------------------------------------------------------------
 
-    def write_cue(self, plan: Mapping[str, object]) -> str | None:
-        """Write the album's CUE sheet beside its file and index it; the readable reason it was not, or None."""
+    def write_cue(self, plan: Mapping[str, object], *, replace: bool = False) -> str | None:
+        """Write the album's CUE sheet beside its file and index it; the readable reason it was not, or None. Only an
+        approved replacement (``replace``) writes over a sheet already there, keeping its bytes for Undo."""
         library_id, album_key, audio = int(plan["library_id"]), str(plan["album_key"]), str(plan["path"])
         tracks = list(plan["tracks"])
         cue_path = cue_path_for(audio)
@@ -153,9 +155,18 @@ class OneFileSteps:
             return self._failed(step, CUE_FAILED)
         from music_app.services.library_watch_suppression import suppress_library_watch_events
 
+        previous = None
+        if replace:
+            try:
+                previous = read_external_cue(Path(cue_path))
+            except OSError:
+                return self._failed(step, CUE_FAILED)
         with suppress_library_watch_events({cue_path}):
             try:
-                create_external_cue(Path(cue_path), payload)
+                if previous is None:
+                    create_external_cue(Path(cue_path), payload)
+                else:
+                    replace_external_cue(Path(cue_path), expected_source=previous, replacement=payload)
             except CueExternalWriteConflict as error:
                 return self._failed(step, str(error))
             except OSError:
@@ -165,20 +176,24 @@ class OneFileSteps:
                                     source_path=Path(cue_path),
                                     media_durations={audio: float(plan.get("duration_seconds") or 0)})
             except Exception:
-                # Not indexed as the album's tracks: the sheet goes again, as if never written.
+                # Not indexed as the album's tracks: the sheet goes again (the old one back), as if never written.
                 with contextlib.suppress(CueExternalWriteConflict, OSError):
-                    remove_external_cue(Path(cue_path), expected_source=payload)
+                    if previous is None:
+                        remove_external_cue(Path(cue_path), expected_source=payload)
+                    else:
+                        replace_external_cue(Path(cue_path), expected_source=payload, replacement=previous)
                 return self._failed(step, CUE_FAILED)
         with self._connect(self._database_url) as connection:
             connection.execute(_RECORD_CUE_SQL, {
                 "library_id": library_id, "album_key": album_key, "cue_path": cue_path, "audio_path": audio,
-                "content": payload, "sha256": digest(payload), "tracks": json.dumps(tracks)})
+                "content": payload, "sha256": digest(payload), "previous": previous, "tracks": json.dumps(tracks)})
             finish_step(connection, step, "done")
         return None
 
     def undo_cue(self, *, album_key: str, actor_account_id: int | None) -> str | None:
-        """Remove the CUE sheet the app wrote for the album (its key, in the active library), only while it is as
-        written, and index the file alone again; the readable reason it stayed, or None."""
+        """Remove the CUE sheet the app wrote for the album (its key, in the active library), or put back the sheet it
+        replaced, byte for byte, only while it is as written, and index it again; the readable reason it stayed, or
+        None."""
         with self._connect(self._database_url) as connection:
             row = connection.execute(_ACTIVE_WRITTEN_CUE_SQL, {"album_key": album_key}).fetchone()
         if row is None:
@@ -186,25 +201,32 @@ class OneFileSteps:
         written = _mapping(row)
         library_id = int(written["library_id"])
         cue_path, audio = str(written["cue_path"]), str(written["audio_path"])
+        previous = bytes(written["previous"]) if written.get("previous") is not None else None
         tracks = written["tracks"] if isinstance(written["tracks"], list) else json.loads(str(written["tracks"]))
         from music_app.services.library_watch_suppression import suppress_library_watch_events
 
         with suppress_library_watch_events({cue_path}):
             try:
-                remove_external_cue(Path(cue_path), expected_source=bytes(written["content"]))
+                if previous is None:
+                    remove_external_cue(Path(cue_path), expected_source=bytes(written["content"]))
+                else:
+                    replace_external_cue(Path(cue_path), expected_source=bytes(written["content"]),
+                                         replacement=previous)
             except CueExternalWriteConflict as error:
                 return str(error)
             except OSError:
-                return "The CUE sheet could not be removed."
+                return "The CUE sheet could not be removed." if previous is None else "The CUE sheet could not be put back."
             root = self._root_of(cue_path)
             if root is not None:
+                # Indexed as a scan finds it now: gone, or the old sheet back with whatever problems it has.
                 with contextlib.suppress(Exception):
                     self._reconcile_cue(root_path=Path(root[1]), root_id=root[0], source_path=Path(cue_path),
-                                        media_durations={}, removed=True)
+                                        media_durations={}, checked=False)
         with self._connect(self._database_url) as connection:
             connection.execute(_FORGET_CUE_SQL, {"library_id": library_id, "album_key": album_key})
             connection.execute(_UNDONE_CUE_SQL, {"library_id": library_id, "album_key": album_key,
-                                                 "field": CUE_FIELD, "current": file_name(audio),
+                                                 "field": CUE_FIELD if previous is None else CUE_REPLACE_FIELD,
+                                                 "current": file_name(audio),
                                                  "proposed": str(len(tracks)), "actor": actor_account_id})
         self._queue(audio)
         return None

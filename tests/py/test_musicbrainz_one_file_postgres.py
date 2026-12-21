@@ -8,6 +8,7 @@ import hashlib
 import json
 
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
+from music_app.services.musicbrainz_one_file import CUE_EXISTS
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_corrections_postgres import _corrections, _decide, _medium, _store_release, _credit
 from tests.py.test_musicbrainz_release_identity_postgres import NOW
@@ -16,8 +17,9 @@ WHOLE = "00000000-0000-4000-8000-0000000000d3"
 TRACKS = [("Harbor Gate", "Amberline"), ("Low Tide", "Amberline"), ("Copper Morning", "Amberline")]
 
 
-def _one_file_album(monkeypatch, *, name="Amber Cedar.mp3", signals=("durations", "whole_release_in_one_file")):
-    """rel-cedar as one file of a three-track release, decided with the whole-release signal."""
+def _one_file_album(monkeypatch, *, name="Amber Cedar.mp3", signals=("durations", "whole_release_in_one_file"),
+                    length=200_000):
+    """rel-cedar as one file (600 s) of a three-track release, decided with the whole-release signal."""
     setup_url, repository, ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("delete from library.local_album_musicbrainz_releases where album_key = 'rel-cedar'")
@@ -34,7 +36,7 @@ def _one_file_album(monkeypatch, *, name="Amber Cedar.mp3", signals=("durations"
         connection.execute("update library.local_tracks set duration_seconds = 600 where track_key = 'rel-cedar-1'")
         media = [_medium(1, *TRACKS)]
         for track in media[0]["tracks"]:
-            track["length"] = 200_000
+            track["length"] = length
         _store_release(connection, WHOLE, "Amber Cedar", _credit("Amberline"), media)
         _decide(connection, "rel-cedar", release=WHOLE, signals=signals)
     return setup_url, repository, library_id
@@ -118,3 +120,77 @@ def test_a_written_cue_sheet_reads_written_marks_its_album_and_undo_returns_it_t
     rows = dict((row[0], row[-1]) for row in _one_file_rows(repository))
     assert rows == {"one_file_cue": "undone", "one_file_split": "pending"}, \
         "undone, never written again; the split is suggested again"
+
+
+def _album_ids(setup_url):
+    with isolatedPostgres._connect(setup_url) as connection:
+        root_id = connection.execute("select id from library.library_roots where root_path = '/fixture-library'"
+                                     ).fetchone()["id"]
+        album_id = connection.execute("select id from library.local_albums where album_key = 'rel-cedar'"
+                                      ).fetchone()["id"]
+    return root_id, album_id
+
+
+def test_release_lengths_that_do_not_fit_the_file_get_no_cue_sheet_row(monkeypatch):
+    # Three tracks of 300 s: the third would start at the file's end (600 s).
+    _setup_url, repository, _library_id = _one_file_album(monkeypatch, length=300_000)
+    repository.refresh(observed_at=NOW)
+    assert [row[0] for row in _one_file_rows(repository)] == ["one_file_split"]
+
+
+def test_a_sheet_the_scan_indexed_beside_the_file_waits_as_its_replacement(monkeypatch):
+    setup_url, repository, library_id = _one_file_album(monkeypatch)
+    root_id, _album_id = _album_ids(setup_url)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.cue_programs (library_id, library_root_id, source_kind, source_identity,"
+            " source_bytes, revision_sha256, is_valid, is_active, source_status)"
+            " values (%s, %s, 'external', 'Amberline/Amber Cedar/Amber Cedar.cue', %s, %s, false, false, 'invalid')",
+            (library_id, root_id, b"FILE \"Other.wav\" WAVE", "b" * 64))
+    repository.refresh(observed_at=NOW)
+    assert _one_file_rows(repository)[0] == ("one_file_cue", "cue_replace", "Amber Cedar.mp3", "3", "review",
+                                             "pending")
+
+
+def test_a_sheet_found_when_writing_waits_as_its_replacement_without_a_failure_reason(monkeypatch):
+    setup_url, repository, library_id = _one_file_album(monkeypatch)
+    _root_id, album_id = _album_ids(setup_url)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.musicbrainz_file_steps (library_id, album_key, kind, moves, state, reason)"
+            " values (%s, 'rel-cedar', 'cue', '[]', 'failed', %s)", (library_id, CUE_EXISTS))
+    repository.refresh(album_ids=[album_id], observed_at=NOW)
+    rows = [row for row in repository.album_rows(album_key="rel-cedar") if row["kind"] == "one_file_cue"]
+    assert [(row["field"], row["mode"], row["state"], row.get("reason")) for row in rows] == [
+        ("cue_replace", "review", "pending", None)]
+
+
+def test_a_replaced_sheet_reads_written_as_its_replacement(monkeypatch):
+    setup_url, repository, library_id = _one_file_album(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    content = b"FILE \"Amber Cedar.mp3\" MP3\r\n"
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.musicbrainz_written_cue_sheets (library_id, album_key, cue_path, audio_path, content,"
+            " content_sha256, previous_content, tracks) values (%s, 'rel-cedar', %s, %s, %s, %s, %s, '[]')",
+            (library_id, "/fixture-library/Amberline/Amber Cedar/Amber Cedar.cue",
+             "/fixture-library/Amberline/Amber Cedar/Amber Cedar.mp3", content, hashlib.sha256(content).hexdigest(),
+             b"FILE \"Other.wav\" WAVE"))
+    repository.refresh(observed_at=NOW)
+    assert [(row[1], row[-1]) for row in _one_file_rows(repository) if row[0] == "one_file_cue"] == [
+        ("cue_replace", "written")]
+
+
+
+def test_an_undone_replacement_stays_undone_though_the_sheet_put_back_is_not_indexed(monkeypatch):
+    setup_url, repository, library_id = _one_file_album(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field,"
+            " disc_number, track_number, current_value, proposed_value, decision, decided_at)"
+            " values (%s, 'rel-cedar', 'cue_replace', 0, 0, 'Amber Cedar.mp3', '3', 'undone', %s)", (library_id, NOW))
+    repository.refresh(observed_at=NOW)
+    assert [(row[1], row[-1]) for row in _one_file_rows(repository) if row[0] == "one_file_cue"] == [
+        ("cue_replace", "undone")]
+

@@ -12,6 +12,7 @@ import posixpath
 import re
 from collections.abc import Callable, Iterable, Mapping
 
+from music_app.services.cue_corrections import EDITABLE_METADATA_FIELDS as CUE_TRACK_FIELDS
 # An album in one file: its CUE sheet and split rows are file steps of their own (musicbrainz_one_file_steps).
 from music_app.services.musicbrainz_one_file import FIELDS as ONE_FILE_FIELDS
 
@@ -39,13 +40,14 @@ def row_identity(row: Mapping[str, object]) -> tuple[object, ...]:
     return tuple(row.get(name) for name in ROW_IDENTITY)
 
 
-def album_updates(album: Mapping[str, object],
-                  picked: Iterable[Mapping[str, object]] | None = None) -> tuple[dict[str, dict[str, object]], int]:
+def album_updates(album: Mapping[str, object], picked: Iterable[Mapping[str, object]] | None = None, *,
+                  cue: dict[int, dict[str, object]] | None = None) -> tuple[dict[str, dict[str, object]], int]:
     """The tag updates of ``album`` (its rows and compared tracks, as ``album_write`` reads them) by file path,
     and how many rows they write. ``picked`` limits them to those rows. An album row (track 0) applies to every
     track, or with a disc to that disc's tracks; a track row to the track at its place (every copy there, as
     the comparison counts copies at one place as one track), or to the one track it names where two different
-    tracks share the place."""
+    tracks share the place. A track a CUE sheet plays has no file of its own: given ``cue``, its fields go there by
+    its track id, for its sheet (cue_corrections); without it, the album is refused."""
     wanted = None if picked is None else {row_identity(row) for row in picked}
     # A broken file's row writes no tag: the file step removes its file. A bonus disc's item is its own write, and
     # a found track's folder row its own move.
@@ -68,9 +70,16 @@ def album_updates(album: Mapping[str, object],
             if not targets:
                 raise AlbumNotWritable("The album has no tracks to write.")
         for track in targets:
-            if not track.get("path"):
+            if track.get("path"):
+                tags = updates.setdefault(str(track["path"]), {})
+            elif track.get("cue") and cue is not None:
+                if field not in CUE_TRACK_FIELDS:
+                    raise AlbumNotWritable(f"{row['field']} cannot be written to a CUE sheet.")
+                tags = cue.setdefault(int(track["track_id"]), {})
+            elif track.get("cue"):
                 raise AlbumNotWritable("A CUE sheet's track has no file of its own to write.")
-            tags = updates.setdefault(str(track["path"]), {})
+            else:
+                raise AlbumNotWritable("A track has no file to write.")
             # An artist rename also renames the track's own artist where it still holds the old name, in any case:
             # lower(), as the store's shown value matches the same tracks.
             renamed = (row.get("kind") == "artist_rename"

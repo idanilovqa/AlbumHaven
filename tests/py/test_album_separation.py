@@ -191,3 +191,25 @@ def test_sibling_folders_starting_with_a_disc_number_are_parts_of_one_album_fold
     # Under different parents they are different album folders.
     tracks = _tracks("Band/Ten Floors Below/CD1 - Main", ["Alpha"], disc=1) + _tracks("Band/Other/CD2 - Bonus", ["Gamma"], disc=2)
     assert album_in_multiple_folders(tracks) is True
+
+
+def test_sibling_edition_folders_whose_numbers_hold_other_songs_separate_even_sharing_songs():
+    original = _tracks("Composer/1969 - Score/1996 - Original Edition", ["Opening", "Theme", "March", "Finale"])
+    extended = _tracks("Composer/1969 - Score/2001 - Extended Edition",
+                       ["Opening", "Prelude", "Theme (Short)", "Interlude", "March", "Finale"])
+    assert folder_separation_parts(original + extended) == [["Composer/1969 - Score/1996 - Original Edition"],
+                                                            ["Composer/1969 - Score/2001 - Extended Edition"]]
+
+
+def test_sibling_edition_folders_holding_the_same_songs_stay_one_album_for_the_duplicate_check():
+    songs = ["Opening", "Theme", "March"]
+    parts = folder_separation_parts(_tracks("Composer/Score/Original Edition", songs)
+                                    + _tracks("Composer/Score/Remastered Edition", songs))
+    assert parts == [["Composer/Score/Original Edition", "Composer/Score/Remastered Edition"]]
+
+
+def test_edition_folders_under_different_parents_follow_the_shared_song_rule():
+    first = _tracks("Composer/Score/Original Edition", ["Opening", "Theme", "March"])
+    second = _tracks("Incoming/Score/Extended Edition", ["Opening", "Prelude", "Theme"])
+    assert folder_separation_parts(first + second) == [["Composer/Score/Original Edition",
+                                                        "Incoming/Score/Extended Edition"]]

@@ -5,7 +5,9 @@ number holds different songs in them and they share no song title (generic title
 They always stay together when one folder is inside the other, or when their names differ only by a CD, Disc,
 Part, Volume or Bonus marker under the same parent, or both start with a different CD / Disc number there,
 whatever subtitle follows (the parts of one album folder). Interleaving numbers and
-different discs stay one album; the same songs twice stay one album, which the duplicate check then reads.
+different discs stay one album; the same songs twice stay one album, which the duplicate check then reads. Two
+folders of one parent whose names each name an edition ("Original Edition", "Extended Edition") separate when a
+position holds different songs, even when they share song titles: each edition is matched by its own tracks.
 
 Decided from the given tracks alone (folder, disc, track number, title), never from stored choices; the caller
 passes one tag album's tracks and its folder siblings, read by key. One pass over the tracks.
@@ -28,6 +30,9 @@ _FOLDER_MARKER = re.compile(
     re.IGNORECASE)
 # A folder name starting with a CD / Disc / Disk number, whatever follows: "CD2 - Nine Nights After", "Disc 1".
 _LEADING_DISC = re.compile(r"^(?:cd|disc|disk)[\s_.\-]*(\d{1,2})(?!\d)", re.IGNORECASE)
+# A folder name that names an edition: "1996 - Original Edition", "Extended Version", "2011 Remaster".
+_EDITION_FOLDER = re.compile(
+    r"\b(?:edition|version|remaster(?:ed)?|deluxe|expanded|extended|original|reissue|anniversary)\b", re.IGNORECASE)
 
 
 def _title(value: object) -> str:
@@ -81,10 +86,19 @@ class _Folder:
         self.titles: set[str] = set()
 
 
+def _edition_siblings(left: str, right: str) -> bool:
+    """Two folders of one parent whose different names each name an edition: the editions of one album."""
+    (left_parent, left_name), (right_parent, right_name) = _parent_and_name(left), _parent_and_name(right)
+    return (left_parent == right_parent and left_name.casefold() != right_name.casefold()
+            and bool(_EDITION_FOLDER.search(left_name)) and bool(_EDITION_FOLDER.search(right_name)))
+
+
 def _clash(left: list[_Folder], right: list[_Folder]) -> bool:
-    """True when a position holds different songs and no specific song title is shared."""
+    """True when a position holds different songs and no specific song title is shared; for two edition folders
+    of one parent, a shared song title doesn't keep them together."""
     left_titles = set().union(*(folder.titles for folder in left))
-    if any(left_titles & folder.titles for folder in right):
+    editions = any(_edition_siblings(a.path, b.path) for a in left for b in right)
+    if not editions and any(left_titles & folder.titles for folder in right):
         return False
     left_songs: dict[tuple[int, int], set[str]] = defaultdict(set)
     for folder in left:

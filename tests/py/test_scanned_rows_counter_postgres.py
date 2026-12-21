@@ -63,3 +63,20 @@ def test_a_write_is_measured_once_and_applied_once(scratch):
     counts = _measured(scratch, "insert into scanned_rows_probe.copies select id from scanned_rows_probe.items")
     assert counts.scanned_rows >= ROWS
     assert scratch.execute("select count(*) from scanned_rows_probe.copies").fetchone()[0] == ROWS
+
+
+def test_read_by_key_names_a_table_no_index_serves_and_passes_indexed_and_one_page_reads(scratch):
+    from tests.py.bounded_interactions import read_by_key
+
+    # The planner reads all of a table this small whole; with sequential scans off it uses the primary key.
+    indexed = _measured(scratch, "select tag from scanned_rows_probe.items where id between %s and %s", (5, 1500))
+    one_page = _measured(scratch, "select count(*) from scanned_rows_probe.copies")
+    unindexed = _measured(scratch, "select count(*) from scanned_rows_probe.items where tag = %s", ("tag-3",))
+    in_function = _measured(scratch, "select scanned_rows_probe.count_items()")
+
+    assert read_by_key("probe", 20, indexed) == []
+    assert read_by_key("probe", 20, one_page) == []
+    [violation] = read_by_key("probe", 20, unindexed)
+    assert "a read of scanned_rows_probe.items" in violation and "still scans the table" in violation
+    # The named limit: a function's own statements are not planned again; its rows still count.
+    assert read_by_key("probe", 20, in_function) == [] and in_function.scanned_rows >= ROWS

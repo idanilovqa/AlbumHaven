@@ -279,7 +279,11 @@ def _measure(library, interaction_id: str) -> OperationCounts:
 def test_more_routes_read_library_tables_by_key_at_production_library_size(library):
     """Each library size is seeded once and every route measured on it, in name order (the preview opens the
     copy the removal then takes). Each entry's registered contract is this test; it budgets scanned_rows only
-    (owner, 2026-12-10). A route that also has a proof on doubles keeps that proof's own budgets there."""
+    (owner, 2026-12-10). The small library is checked by key reads instead of its row count, since there the
+    planner rightly reads a few-page table whole: each statement, planned again with sequential scans off, may
+    still read whole only a table of at most one page (read_by_key). Statements a function runs are not planned
+    again, so they stay covered only by the production library's scanned_rows budget. A route that also has a
+    proof on doubles keeps that proof's own budgets."""
     entries = {interaction_id: _checked_in_entries()[interaction_id] for interaction_id in REQUESTS}
     sizes = {(entry["cardinalities"]["small"], entry["cardinalities"]["production"]) for entry in entries.values()}
     assert len(sizes) == 1, sizes
@@ -301,6 +305,7 @@ def test_more_routes_read_library_tables_by_key_at_production_library_size(libra
                 run=lambda size, interaction_id=interaction_id: results[size][interaction_id],
                 budgets=entry["budgets"],
                 growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]),
+                small_reads_by_key=True,
             )
         except AssertionError as error:
             failures.append(str(error))

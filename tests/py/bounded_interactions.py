@@ -105,6 +105,11 @@ _COMMENTS_AND_LITERALS = re.compile(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'|\$(\w*)\
 _XACT_ROWS_READ = (
     "select coalesce(sum(seq_tup_read + coalesce(idx_tup_fetch, 0)), 0)::bigint from pg_catalog.pg_stat_xact_user_tables"
 )
+# A table's current size in pages, by its schema and name.
+_TABLE_PAGES = (
+    "select pg_catalog.pg_relation_size(format('%%I.%%I', %s::text, %s::text)::regclass)"
+    " / current_setting('block_size')::bigint"
+)
 
 
 def scanned_rows_treatment(text: str | None) -> str:
@@ -159,7 +164,8 @@ def _count_scanned_rows(connection, counts: OperationCounts, query, params) -> N
     from psycopg import sql
     from psycopg.rows import tuple_row
 
-    explained = sql.SQL("EXPLAIN (ANALYZE, FORMAT JSON) ") + (sql.SQL(text) if isinstance(query, (str, bytes)) else query)
+    explained_statement = sql.SQL(text) if isinstance(query, (str, bytes)) else query
+    explained = sql.SQL("EXPLAIN (ANALYZE, FORMAT JSON) ") + explained_statement
     # The app's connections answer dict rows; these are read by position.
     with connection.transaction(force_rollback=True), connection.cursor(row_factory=tuple_row) as cursor:
         cursor.execute(_XACT_ROWS_READ)
@@ -168,6 +174,14 @@ def _count_scanned_rows(connection, counts: OperationCounts, query, params) -> N
         document = cursor.fetchone()[0]
         cursor.execute(_XACT_ROWS_READ)
         read_in_transaction = cursor.fetchone()[0] - before
+        # The statement planned again with sequential scans off: a table it still reads whole has no index that
+        # serves the read. Recorded with its size for read_by_key; the setting ends with the rolled-back savepoint.
+        cursor.execute("set local enable_seqscan = off")
+        cursor.execute(*_statement(sql.SQL("EXPLAIN (VERBOSE, FORMAT JSON) ") + explained_statement, params))
+        forced = cursor.fetchone()[0]
+        for schema, table in _sequentially_scanned((json.loads(forced) if isinstance(forced, str) else forced)[0]["Plan"]):
+            cursor.execute(_TABLE_PAGES, (schema, table))
+            counts.__dict__.setdefault("sequential_scans", []).append((f"{schema}.{table}", cursor.fetchone()[0]))
     plan = (json.loads(document) if isinstance(document, str) else document)[0]["Plan"]
     rows = max(scanned_table_rows(plan), int(read_in_transaction))
     counts.scanned_rows += rows
@@ -175,6 +189,12 @@ def _count_scanned_rows(connection, counts: OperationCounts, query, params) -> N
     counts.__dict__.setdefault("scanned_by_statement", []).append((rows, _statement_label(text, plan)))
     # Its plan too, with the planner's estimates: a count that changes between runs shows which choice changed.
     counts.__dict__.setdefault("plan_by_statement", []).append((rows, _plan_outline(plan)))
+
+
+def _sequentially_scanned(plan: Mapping[str, object]) -> list[tuple[str, str]]:
+    """The (schema, table) of every table a verbose plan reads with a sequential scan."""
+    own = [(plan["Schema"], plan["Relation Name"])] if plan.get("Node Type") == "Seq Scan" else []
+    return own + [table for child in plan.get("Plans", ()) for table in _sequentially_scanned(child)]
 
 
 def _statement_label(text: str | None, plan: Mapping[str, object]) -> str:
@@ -345,6 +365,20 @@ def _check_budgets(interaction_id: str, label: str, size: int, counts: Operation
     return violations
 
 
+def read_by_key(interaction_id: str, size: int, counts: OperationCounts) -> list[str]:
+    """Planned again with sequential scans off, no counted statement still reads a table of more than one page
+    whole: every such read can go through an index. For a small library, where the planner rightly reads a
+    few-page table whole and an absolute row count says more about the plan than about the code.
+
+    Only the counted statement itself is planned again. A statement it runs inside a function is not, so the
+    function's reads stay covered only by the large cardinality's scanned_rows budget."""
+    return [
+        f"{interaction_id}: with sequential scans off, a read of {table} ({pages} pages) at cardinality {size} "
+        f"still scans the table; a small library's reads go by key or read a table of at most one page"
+        for table, pages in sorted(set(getattr(counts, "sequential_scans", ()))) if pages > 1
+    ]
+
+
 def _thread_breakdown(counts: OperationCounts, metric: str) -> str:
     threads = getattr(counts, "by_thread", {}).get(metric)
     return f" (by thread: {', '.join(f'{name}={count}' for name, count in sorted(threads.items()))})" if threads else ""
@@ -412,8 +446,12 @@ def measure_scale_pair(
     budgets: Mapping[str, float],
     growth: tuple[str, float] | None = None,
     registry: Mapping[str, object] | None = None,
+    small_reads_by_key: bool = False,
 ) -> tuple[OperationCounts, OperationCounts]:
-    """Runs one interaction at two cardinalities; enforces budgets and growth."""
+    """Runs one interaction at two cardinalities; enforces budgets and growth.
+
+    `small_reads_by_key` checks the small cardinality with `read_by_key` instead of its scanned_rows budget; the
+    large cardinality's budgets and the growth bound still apply."""
     if not (0 < small < large):
         raise ValueError(f"{interaction_id}: scale pair needs 0 < small < large")
     actual = {"small": small, "large": large, "budgets": dict(budgets), "growth": None if growth is None else tuple(growth)}
@@ -427,7 +465,10 @@ def measure_scale_pair(
         for size, counts in ((small, small_counts), (large, large_counts))
         if "scanned_rows" in budgets and counts.unmeasured_reads
     ] + [
-        *_check_budgets(interaction_id, "small", small, small_counts, budgets),
+        *(read_by_key(interaction_id, small, small_counts) if small_reads_by_key else ()),
+        *_check_budgets(interaction_id, "small", small, small_counts,
+                        {metric: budget for metric, budget in budgets.items()
+                         if not (small_reads_by_key and metric == "scanned_rows")}),
         *_check_budgets(interaction_id, "large", large, large_counts, budgets),
     ]
     if growth is not None:

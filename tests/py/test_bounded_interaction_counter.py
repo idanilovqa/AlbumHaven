@@ -524,3 +524,24 @@ def test_a_scanned_rows_failure_names_the_statements_that_read_the_most_rows():
     with pytest.raises(AssertionError, match=r"scanned_rows=27 .* exceeds budget 20; largest reads: 22 rows: select album\.id"):
         _self_registered_pair(interaction_id="py:routes/example.py#largest_reads", small=1, large=2,
                               run=lambda _size: counts, budgets={"scanned_rows": 20})
+
+
+def test_a_small_size_read_by_key_replaces_its_scanned_rows_budget_but_the_large_budget_and_growth_stay():
+    # Over the budget at the small size: read_by_key replaces that check there.
+    small = OperationCounts(scanned_rows=150)
+    small.sequential_scans = [("library.local_track_files", 1)]
+    large = OperationCounts(scanned_rows=100)
+
+    _self_registered_pair(interaction_id="py:routes/example.py#read_by_key", small=1, large=2,
+                          run=lambda size: small if size == 1 else large, budgets={"scanned_rows": 120},
+                          growth=("scanned_rows", 120), small_reads_by_key=True)
+
+    small.sequential_scans.append(("library.local_albums", 3))
+    with pytest.raises(AssertionError, match=r"a read of library\.local_albums \(3 pages\) at cardinality 1 still scans"):
+        _self_registered_pair(interaction_id="py:routes/example.py#read_by_key", small=1, large=2,
+                              run=lambda size: small if size == 1 else large, budgets={"scanned_rows": 120},
+                              growth=("scanned_rows", 120), small_reads_by_key=True)
+    with pytest.raises(AssertionError, match=r"scanned_rows=130 at cardinality 2 \(large\) exceeds budget 120"):
+        _self_registered_pair(interaction_id="py:routes/example.py#read_by_key", small=1, large=2,
+                              run=lambda size: OperationCounts() if size == 1 else OperationCounts(scanned_rows=130),
+                              budgets={"scanned_rows": 120}, small_reads_by_key=True)

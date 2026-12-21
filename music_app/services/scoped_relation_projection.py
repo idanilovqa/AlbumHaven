@@ -771,11 +771,6 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
         {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys), 'paths': sorted({variant for path in track_paths for variant in (str(path), str(Path(path)))})}).fetchall()
     ids.update(row['id'] for row in current_albums)
     ids.update(_refresh_stray_duplicate_ownership(connection, library_id, ids))
-    from music_app.services.loose_copy_owners import refresh_loose_copy_owners
-
-    # A loose single track names the album it copies, so that album's duplicate result loads it (keyed).
-    ids.update(refresh_loose_copy_owners(connection, library_id, album_ids=ids, paths={
-        variant for path in track_paths for variant in (str(path), str(Path(path)))}))
     from music_app.services.album_separation_postgres import store_album_separation_parts
     from music_app.services.copy_folder_links import COPY_LINK_CTES
 

@@ -1582,7 +1582,7 @@ test('without moving files allowed a split row offers no Split, and without writ
   assert.match(oneFileRow(detail.innerHTML, 'tracks'), /<button[^>]*disabled[^>]*data-edits-queue-row-action="undo"|data-edits-queue-row-action="undo"[^>]*disabled/);
 });
 
-test('Split opens its own dialog listing the new files; only its Split approves that one row', async () => {
+test('Split opens its dialog: Approve turns the row green, Cancel keeps it as it was, and a green Split offers Unapprove', async () => {
   const plan = { file_name: 'Harbor Lights.mp3', parts: [{ name: '01 - Harbor Gate.mp3', length_seconds: 185 },
     { name: '02 - Low Tide.mp3', length_seconds: 62 }, { name: '03 - Copper Morning.mp3', length_seconds: 240 }] };
   const { context, requests } = oneFileQueue({ extra: { [SPLIT_PLAN_URL]: { status: 200, body: plan } } });
@@ -1590,24 +1590,38 @@ test('Split opens its own dialog listing the new files; only its Split approves 
   let answer = null;
   context.showAppFormDialog = async (options) => { dialogs.push(options); return answer; };
   await context.loadUtilityEditsQueue(true);
-  const row = context.editsQueueShownListedRows().find((entry) => entry.kind === 'one_file_split');
+  const row = () => context.editsQueueShownListedRows().find((entry) => entry.kind === 'one_file_split');
   const press = async () => {
     context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'approve',
-      'data-edits-queue-row-id': row.id }), preventDefault() {} });
+      'data-edits-queue-row-id': row().id }), preventDefault() {} });
     for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
   };
-  const approvals = () => requests.filter(([method, url]) => method === 'POST' && url.endsWith('/rows/approve'));
+  const decisions = () => requests.filter(([method, url]) => method === 'POST' && /\/rows\/(un)?approve$/.test(url))
+    .map(([, url, body]) => [url.split('/').pop(), body.rows.map((entry) => entry.field)]);
 
+  // A suggestion: the dialog offers Approve (primary) beside Cancel; Cancel decides nothing.
   await press();
-  assert.equal(dialogs.length, 1);
-  assert.equal(dialogs[0].submitLabel, 'Split');
+  assert.deepEqual([dialogs[0].submitLabel, dialogs[0].submitVariant], ['Approve', 'primary']);
   assert.match(text(dialogs[0].contentHtml), /01 - Harbor Gate\.mp3 3:05 .*02 - Low Tide\.mp3 1:02 .*03 - Copper Morning\.mp3 4:00/);
-  assert.equal(approvals().length, 0, 'Cancel approves nothing');
+  assert.match(dialogs[0].contentHtml, /data-cdt-frame="none"/, 'no box inside the dialog box');
+  assert.deepEqual(decisions(), [], 'Cancel decides nothing');
+  assert.equal(row().state, 'pending', 'and the row stays a suggestion');
 
+  // Approve: that one row approved, its Split green (pressed).
   answer = true;
   await press();
-  assert.deepEqual(approvals().map(([, , body]) => body), [{ section: 'review',
-    rows: [picked(SPLIT_ROW, 'harbor')] }]);
+  assert.deepEqual(decisions(), [['approve', ['split']]]);
+  assert.equal(row().state, 'approved');
+
+  // The green Split opens the same dialog with Unapprove (tonal); Cancel keeps it approved, Unapprove returns it.
+  answer = null;
+  await press();
+  assert.deepEqual([dialogs[2].submitLabel, dialogs[2].submitVariant], ['Unapprove', 'tonal']);
+  assert.equal(row().state, 'approved');
+  answer = true;
+  await press();
+  assert.deepEqual(decisions(), [['approve', ['split']], ['unapprove', ['split']]]);
+  assert.equal(row().state, 'pending', 'a suggestion again, still listed');
 });
 
 test('Undo of a written CUE sheet asks the app to remove it; a refusal is shown as its reason', async () => {

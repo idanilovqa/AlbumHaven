@@ -226,3 +226,17 @@ test('the sheet look belongs to the shared dialog stylesheet and reuses the bott
   assert.match(css, /#app-form-modal\.app-form-sheet\.is-sheet-closing \.confirm-modal-dialog\s*\{[^}]*animation:\s*bottom-sheet-exit/s);
   assert.doesNotMatch(css, /@keyframes bottom-sheet-(?:enter|exit)/, 'the motion stays defined once, beside the other sheets');
 });
+
+test('a tonal submit (an undoing choice such as Unapprove) is drawn tonal, and the next dialog is primary again', async () => {
+  const h = setup();
+  const classes = new Set(['button', 'ui-button', 'ui-button--primary', 'ui-button--medium']);
+  h.nodes.get('app-form-submit').classList = { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)),
+    remove: (...names) => names.forEach((name) => classes.delete(name)), add: (name) => classes.add(name) };
+  const tonal = h.context.showAppFormDialog({ submitLabel: 'Unapprove', submitVariant: 'tonal' });
+  assert.ok(classes.has('ui-button--tonal') && !classes.has('ui-button--primary'));
+  h.fire('app-form-cancel', 'click'); await tonal;
+  assert.ok(classes.has('ui-button--primary') && !classes.has('ui-button--tonal'), 'closing restores the primary');
+  const plain = h.context.showAppFormDialog({ submitLabel: 'Approve' });
+  assert.ok(classes.has('ui-button--primary') && !classes.has('ui-button--tonal'));
+  h.fire('app-form-cancel', 'click'); await plain;
+});

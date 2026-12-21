@@ -2278,6 +2278,10 @@
 .edits-queue-row-field { margin: 2px 0 4px; color: var(--muted); }
 .edits-queue-row-line { padding-right: 12px; }
 .edits-queue-row-source { margin-top: 6px; }
+/* A Move to row's change line on a phone: its source icon first, the change beside it wrapping within its own room. */
+.edits-queue-row-line.edits-queue-row-change { display: flex; align-items: flex-start; gap: 8px; margin-top: 4px; }
+.edits-queue-row-change__text { flex: 1 1 0; min-width: 0; }
+.edits-queue-row-line > .edits-queue-row-field { margin: 0; }
 .edits-queue-change { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; max-width: 100%; }
 .edits-queue-row--undone { opacity: .6; }
 /* A found track's "New folder" line (an attached row): its label, then the shared PathInput. */

@@ -329,10 +329,10 @@ def test_a_manual_decision_keeps_its_choice_and_gets_its_own_groups_years(monkey
         row = connection.execute(
             "select state, release_group_mbid::text, release_mbid::text, decision_source, original_year, edition_year,"
             " edition_kind from library.local_album_musicbrainz_releases where album_key = 'rel-cedar'").fetchone()
-    # The library owner's choice stands; only its years fill in, from the chosen group and the album's own title.
+    # The manual choice stands; only its original year fills in, from the chosen group. No edition is chosen.
     assert (row["state"], row["release_group_mbid"], row["release_mbid"], row["decision_source"]) == (
         "release_group", chosen, None, "manual")
-    assert (row["original_year"], row["edition_year"], row["edition_kind"]) == (1977, 2011, "remaster")
+    assert (row["original_year"], row["edition_year"], row["edition_kind"]) == (1977, None, None)
 
 
 def test_an_automatic_decision_stores_its_groups_first_year(monkeypatch):

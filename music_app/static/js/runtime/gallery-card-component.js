@@ -23,7 +23,7 @@ function setAlbumCardSurface(surface, cardKey = '') {
 }
 
 // The year an album shows: its original year (a MusicBrainz correction, else the tag), then a
-// remaster or remix year in parentheses, "1976 (2001)". Display only; cards and Album Details.
+// remix's own year in parentheses, "1976 (2001)". Display only; cards and Album Details.
 function albumShownYear(album) {
   const year = String(album?.display_year || album?.year || '');
   return year && album?.display_edition_year ? `${year} (${album.display_edition_year})` : year;

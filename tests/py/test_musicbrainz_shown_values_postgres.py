@@ -1,5 +1,5 @@
 """The second year on real Postgres: one keyed read gives cards and Album Details the
-remaster or remix year beside the original year, for a release or a release group decision."""
+remix's own year beside the original year, for a release or a release group decision."""
 from __future__ import annotations
 
 from music_app.services.library_browse_postgres import _album_musicbrainz_release
@@ -10,7 +10,7 @@ from tests.py.test_musicbrainz_corrections_postgres import _corrections
 
 def _years(connection, album_key, original, edition):
     connection.execute("update library.local_album_musicbrainz_releases set original_year = %s, edition_year = %s,"
-                       " edition_kind = 'remaster' where album_key = %s", (original, edition, album_key))
+                       " edition_kind = 'remix' where album_key = %s", (original, edition, album_key))
 
 
 def test_cards_and_album_details_show_the_second_year_beside_the_original_year(monkeypatch):

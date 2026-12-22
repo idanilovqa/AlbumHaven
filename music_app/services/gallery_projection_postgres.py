@@ -353,14 +353,16 @@ def gallery_projection_context(connection):
     incremental membership flag is still probed, inline."""
     return _first(connection.execute("""
         select state.library_id, state.generation, state.publication_revision,
-          state.header_builder_version, state.header_generation,
+          (select marker.lowest_generation from library.gallery_header_generations marker
+            where marker.library_id = state.library_id and marker.builder_version = %(builder_version)s
+          ) as header_generation,
           to_regclass('library.gallery_membership_headers') is not null as incremental_membership
         from app.bootstrap_owners owner
         join library.libraries library on library.owner_account_id = owner.account_id
           and library.name = 'Local Library' and library.library_kind = 'local'
         join library.gallery_projection_state state on state.library_id = library.id
         where owner.owner_key = 'local-bootstrap-owner'
-    """))
+    """, {"builder_version": BUILDER_VERSION}))
 
 
 def gallery_tree_revision(connection, context):
@@ -370,13 +372,12 @@ def gallery_tree_revision(connection, context):
     behind (the tree then serves the last published list), and once when the catch-up or the full relation
     publication brings the last of them up to date, never per catch-up batch (owner, 2026-12-08 and 2026-12-17).
 
-    The lag comes from the context's state row, where the header triggers (0461) keep the lowest source generation
-    of the last written builder version's headers. Only the catch-up cursor is read here, by its key (0344)."""
+    The lag comes with the context: the lowest source generation of the running builder's headers, which the
+    header triggers keep by key (0461). Only the catch-up cursor is read here, by its key (0344)."""
     if not context.get("incremental_membership"):
         return str(context["generation"])
     lowest = context.get("header_generation")
-    behind = (context.get("header_builder_version") == BUILDER_VERSION and lowest is not None
-              and lowest < context["generation"])
+    behind = lowest is not None and lowest < context["generation"]
     if not behind:
         behind = _first(connection.execute(
             "select 1 as behind from library.gallery_membership_catch_up where library_id = %(library_id)s",
@@ -860,7 +861,13 @@ def _publish_gallery_projection_on_connection(
         """, {**context, "scope_key": gallery_projection_scope_key(view_state),
                 "builder_version": BUILDER_VERSION, "revision": snapshot["revision"],
                 "view_state": Jsonb(state), "rows": Jsonb(membership_rows(snapshot))}))
-        return bool(row and row.get("published"))
+        if not (row and row.get("published")):
+            return False
+        # The running builder's full seed retires the headers earlier builders published, with their rows (0461):
+        # after a builder bump they serve nothing, and a library keeps one set of headers.
+        connection.execute("select library.retire_other_gallery_builders(%(library_id)s, %(builder_version)s)",
+                           {"library_id": context["library_id"], "builder_version": BUILDER_VERSION})
+        return True
     row = _first(connection.execute("""
         select library.replace_gallery_projection(
             %(library_id)s, %(scope_key)s, %(generation)s, %(builder_version)s,

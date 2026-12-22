@@ -1363,6 +1363,19 @@ async function loadDeferredRootArtistTree() {
     if (state.ui.preSearchView) Object.assign(state.ui.preSearchView, tree);
     return;
   }
+  // The tree's first window: an artist selected deeper in the tree arrived with its own window around it
+  // (FTC-GALLERY-NAV-038), which stays shown while the window around that artist is read again at this
+  // publication; an artist the publication removed answers with the first window.
+  const selected = String(state.view?.selected_artist || '').trim();
+  const holdsSelected = rows => Array.isArray(rows) && rows.some(item => item?.artist === selected);
+  if (selected && holdsSelected(state.view.artists_sidebar) && !holdsSelected(tree.artists_sidebar)
+    && Number.isSafeInteger(tree.artists_sidebar_start)) {
+    state.view.artist_count = tree.artist_count;
+    state.ui.sidebarArtistWindowAnswered = null;
+    renderSidebar();
+    await loadSidebarArtistWindow(0, 0, { artist: selected });
+    return;
+  }
   Object.assign(state.view, tree);
   renderSidebar();
 }

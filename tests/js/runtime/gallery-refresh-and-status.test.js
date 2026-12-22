@@ -9513,6 +9513,65 @@ test('a published tree window replaces the preview rows an opened artist kept, a
   assert.equal(context.state.view.selected_artist, 'Northlight');
 });
 
+// A publication of the root tree arrives while an artist deep in it is selected (FTC-GALLERY-NAV-038): the
+// window around that artist stays shown and is read again at the new publication, so a change inside it, an
+// artist added above it, or the selected artist removed all show; the first window never replaces it.
+async function deferredTreeWithDeepSelection(answerWindow) {
+  const { context, calls, pendingRequests } = createContext();
+  vm.runInContext(navigationTreeSource, context);
+  context.applyPendingArtistTreeEditsToView = view => view;
+  context.scheduleBrowserTimeout = () => {};
+  context.buildApiUrl = (view, options = {}) => `/view-data?artist=${view.selected_artist || ''}&payload_tier=${options.payloadTier || ''}`;
+  const shown = treeRows(4993, 200);
+  Object.assign(context.state.view, {
+    query: '', selected_artist: 'Artist 5093', artists_sidebar: shown, artists_sidebar_start: 4993,
+    artist_count: 6344, artists_sidebar_deferred: true, gallery_scope: 'all', visible_library_categories: ['main_library'],
+  });
+  context.state.gallery = { ...context.state.gallery, sidebarArtistsOverride: [{ artist: 'Artist 5093' }] };
+  context.state.ui.rootArtistTreeDeferred = true;
+  const read = context.loadDeferredRootArtistTree();
+  for (let attempt = 0; attempt < 10 && !pendingRequests.length; attempt += 1) await flushMicrotasks();
+  pendingRequests[0].resolveWith({ artists_sidebar: treeRows(0, 200), artists_sidebar_start: 0, artist_count: 6345 });
+  for (let attempt = 0; attempt < 10 && pendingRequests.length < 2; attempt += 1) await flushMicrotasks();
+  assert.equal(pendingRequests[1]?.url,
+    '/library/artist-tree?artist=Artist+5093&before=100&size=200&gallery_scope=all&category=main_library',
+    'the window around the selected artist is read again');
+  assert.equal(context.state.view.artists_sidebar, shown, 'the shown window stays while it is read');
+  assert.equal(context.state.gallery.sidebarArtistsOverride, null);
+  assert.equal(context.state.view.artists_sidebar_deferred, false);
+  pendingRequests[1].resolveWith(answerWindow);
+  await read;
+  assert.equal(pendingRequests.length, 2);
+  assert.equal(context.state.view.selected_artist, 'Artist 5093');
+  return { context, calls };
+}
+
+test('a publication changing a row inside the selected deep artist window shows it in place', async () => {
+  const changed = treeRows(4993, 200).map(row => (row.artist === 'Artist 5000' ? { ...row, count: 7 } : row));
+  const { context } = await deferredTreeWithDeepSelection(
+    { artists: changed, start: 4993, artist_count: 6344, artist_rank: 5093 });
+  assert.equal(context.state.view.artists_sidebar_start, 4993);
+  assert.equal(context.state.view.artists_sidebar.find(row => row.artist === 'Artist 5000').count, 7);
+});
+
+test('a publication adding an artist above the selected deep artist moves its window by that rank', async () => {
+  const window = [...treeRows(4994, 99), { artist: 'Added Above', count: 1 }, ...treeRows(5093, 100)];
+  const { context } = await deferredTreeWithDeepSelection(
+    { artists: window, start: 4994, artist_count: 6345, artist_rank: 5094 });
+  assert.equal(context.state.view.artists_sidebar_start, 4994);
+  assert.equal(context.state.view.artist_count, 6345);
+  assert.ok(context.state.view.artists_sidebar.some(row => row.artist === 'Added Above'));
+  assert.ok(context.state.view.artists_sidebar.some(row => row.artist === 'Artist 5093'));
+});
+
+test('a publication removing the selected deep artist shows the first window, as for any unknown artist', async () => {
+  const { context } = await deferredTreeWithDeepSelection(
+    { artists: treeRows(0, 200), start: 0, artist_count: 6343, artist_rank: null });
+  assert.equal(context.state.view.artists_sidebar_start, 0);
+  assert.equal(context.state.view.artist_count, 6343);
+  assert.equal(context.state.view.artists_sidebar[0].artist, 'Artist 0');
+});
+
 test('pollStatus reads a pending artist tree again only in the poll that reports a later publication', async () => {
   const { context, calls, pendingRequests } = createContext();
   context.scheduleBrowserTimeout = () => {};

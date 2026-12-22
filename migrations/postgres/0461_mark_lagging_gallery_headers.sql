@@ -1,98 +1,134 @@
 -- depends on: 0374_page_gallery_artist_tree.sql
 -- 0461_mark_lagging_gallery_headers.sql
--- /status asks whether a published artist tree lags the gallery generation. It used to read every membership
--- header of the library to find one of the current builder behind the generation, and nothing removed the headers
--- of an earlier builder version, so that read grew with each builder bump. The answer now sits on the library's
--- gallery_projection_state row, which /status already reads by key:
+-- /status asks whether a published artist tree lags the gallery generation: whether a membership header of the
+-- running builder has a source_generation below the library's generation. It used to read every header of the
+-- library to find out, and nothing removed the headers of an earlier builder version, so that read grew with each
+-- builder bump. The answer is now one row read by key:
 --
--- - header_builder_version: the builder version of the last header written.
--- - header_generation: the lowest source_generation among that version's headers; null while it has none.
+-- library.gallery_header_generations holds, per library and builder version, the lowest source_generation among
+-- that version's headers. /status reads the running builder's row (library_id, builder_version) and compares it
+-- with the generation on the state row it already reads; a version with no header has no row.
 --
--- A header of the current builder lags exactly when header_builder_version is the running builder and
--- header_generation < generation. The generation still moves on its own (0321); only the headers keep the marker.
+-- Row triggers on the headers keep it current. Every insert, delete, or source_generation or builder_version
+-- update re-reads the lowest generation of the written header's version through
+-- gallery_membership_header_generation_idx, one index row, and writes or removes that version's row. A header of
+-- another version never touches the running builder's row. Every header writer (patch_gallery_membership)
+-- already holds the library's gallery_projection_state row FOR UPDATE, so writers of one library are serialized
+-- and the triggers take no new lock; they lock the row themselves anyway, in a statement before the read, so a
+-- writer that did not hold it still reads the headers committed before it.
 --
--- Row triggers on the headers keep it current: an insert or a source_generation or builder_version update takes
--- the written header's version and reads that version's lowest generation through
--- gallery_membership_header_generation_idx, one index row; a delete reads the marker's version again the same way.
--- Every header writer (patch_gallery_membership) already holds the library's state row FOR UPDATE, so writers of
--- one library are serialized and the triggers take no new lock. The triggers lock the row themselves anyway, in a
--- statement before the read, so a writer that did not hold it still reads the headers committed before it.
---
--- Publishing a header of a builder version deletes the library's headers of every other version; their entries,
--- artists and tree blocks go with them (on delete cascade). A builder bump is followed by full seeds, so the
--- first seed under the new version removes the old version's headers, and the headers stay one set per version.
--- This migration removes the headers left by earlier bumps once: a library keeps the version of its most recently
--- published header (the highest source_generation, a later bump seeding at a generation at least as high); a
--- version tied with it stays until the next seed. No other row changes.
+-- The headers of builder versions other than the running one are removed by the running builder: its full seed of
+-- a scope calls library.retire_other_gallery_builders, which deletes the library's headers of every other version,
+-- with their entries, artists and tree blocks (on delete cascade). This migration removes the headers earlier bumps left once: a
+-- library keeps the version of its most recently published header (the highest source_generation, a later bump
+-- seeding at a generation at least as high); a version tied with it stays until the next seed. It then writes
+-- every remaining version's row. No other row changes.
 -- Rollback:
---   drop trigger gallery_membership_headers_mark_inserted on library.gallery_membership_headers;
+--   drop trigger gallery_membership_headers_mark_written on library.gallery_membership_headers;
 --   drop trigger gallery_membership_headers_mark_updated on library.gallery_membership_headers;
 --   drop trigger gallery_membership_headers_mark_deleted on library.gallery_membership_headers;
---   drop function library.mark_gallery_header_inserted();
---   drop function library.mark_gallery_header_changed();
+--   drop function library.mark_gallery_header_written();
+--   drop function library.retire_other_gallery_builders(bigint, text);
 --   drop function library.mark_gallery_header_generation(bigint, text);
+--   drop table library.gallery_header_generations;
 --   drop index library.gallery_membership_header_generation_idx;
---   alter table library.gallery_projection_state drop column header_builder_version,
---     drop column header_generation;
-alter table library.gallery_projection_state
-  add column if not exists header_builder_version text,
-  add column if not exists header_generation bigint check (header_generation >= 0);
+create table if not exists library.gallery_header_generations (
+  library_id bigint not null references library.gallery_projection_state(library_id) on delete cascade,
+  builder_version text not null,
+  lowest_generation bigint not null check (lowest_generation >= 0),
+  primary key (library_id, builder_version)
+);
+-- The running builder's full seed of a scope retires the library's headers of every other version (their rows
+-- cascade). The app writes headers only through security definer functions, so this is one too.
+create or replace function library.retire_other_gallery_builders(target_library_id bigint, running_version text)
+returns bigint language plpgsql security definer set search_path = pg_catalog as $$
+declare
+  retired bigint;
+begin
+  perform 1 from library.gallery_projection_state where library_id = target_library_id for update;
+  delete from library.gallery_membership_headers
+  where library_id = target_library_id and builder_version <> running_version;
+  get diagnostics retired = row_count;
+  return retired;
+end $$;
+revoke all on function library.retire_other_gallery_builders(bigint, text) from public;
+
+do $grant$
+begin
+  if exists (select 1 from pg_roles where rolname = 'album_haven_app') then
+    revoke all on library.gallery_header_generations from album_haven_app;
+    grant select on library.gallery_header_generations to album_haven_app;
+    grant execute on function library.retire_other_gallery_builders(bigint, text) to album_haven_app;
+  end if;
+  if exists (select 1 from pg_roles where rolname = 'album_haven_readonly') then
+    revoke all on library.gallery_header_generations from album_haven_readonly;
+    grant select on library.gallery_header_generations to album_haven_readonly;
+  end if;
+  if exists (select 1 from pg_roles where rolname = 'album_haven_migrator') then
+    grant all on library.gallery_header_generations to album_haven_migrator;
+    grant execute on function library.retire_other_gallery_builders(bigint, text) to album_haven_migrator;
+  end if;
+end $grant$;
 
 create index if not exists gallery_membership_header_generation_idx on library.gallery_membership_headers
   (library_id, builder_version, source_generation);
 
 create or replace function library.mark_gallery_header_generation(target_library_id bigint, target_version text)
 returns void language plpgsql security definer set search_path = pg_catalog as $$
+declare
+  lowest bigint;
 begin
   perform 1 from library.gallery_projection_state where library_id = target_library_id for update;
-  update library.gallery_projection_state
-  set header_builder_version = target_version,
-    header_generation = (
-      select header.source_generation from library.gallery_membership_headers header
-      where header.library_id = target_library_id and header.builder_version = target_version
-      order by header.source_generation limit 1)
-  where library_id = target_library_id;
+  if not found then return; end if;
+  select header.source_generation into lowest from library.gallery_membership_headers header
+  where header.library_id = target_library_id and header.builder_version = target_version
+  order by header.source_generation limit 1;
+  if lowest is null then
+    delete from library.gallery_header_generations
+    where library_id = target_library_id and builder_version = target_version;
+  else
+    insert into library.gallery_header_generations (library_id, builder_version, lowest_generation)
+    values (target_library_id, target_version, lowest)
+    on conflict (library_id, builder_version) do update set lowest_generation = excluded.lowest_generation
+    where library.gallery_header_generations.lowest_generation is distinct from excluded.lowest_generation;
+  end if;
 end $$;
 revoke all on function library.mark_gallery_header_generation(bigint, text) from public;
 
-create or replace function library.mark_gallery_header_inserted()
+create or replace function library.mark_gallery_header_written()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
 begin
-  delete from library.gallery_membership_headers
-  where library_id = new.library_id and builder_version <> new.builder_version;
-  perform library.mark_gallery_header_generation(new.library_id, new.builder_version);
-  return null;
-end $$;
-revoke all on function library.mark_gallery_header_inserted() from public;
-
-create or replace function library.mark_gallery_header_changed()
-returns trigger language plpgsql security definer set search_path = pg_catalog as $$
-begin
-  if tg_op = 'UPDATE' then
+  -- Other columns change on every publication; only a header's generation, version or library moves a row.
+  if tg_op = 'UPDATE' and new.source_generation is not distinct from old.source_generation
+     and new.builder_version is not distinct from old.builder_version
+     and new.library_id is not distinct from old.library_id then
+    return null;
+  end if;
+  if tg_op in ('UPDATE', 'DELETE') then
+    perform library.mark_gallery_header_generation(old.library_id, old.builder_version);
+  end if;
+  if tg_op in ('INSERT', 'UPDATE')
+     and (tg_op = 'INSERT' or new.builder_version is distinct from old.builder_version
+          or new.library_id is distinct from old.library_id) then
     perform library.mark_gallery_header_generation(new.library_id, new.builder_version);
-  else
-    perform library.mark_gallery_header_generation(old.library_id, state.header_builder_version)
-    from library.gallery_projection_state state
-    where state.library_id = old.library_id and state.header_builder_version is not null;
   end if;
   return null;
 end $$;
-revoke all on function library.mark_gallery_header_changed() from public;
+revoke all on function library.mark_gallery_header_written() from public;
 
-drop trigger if exists gallery_membership_headers_mark_inserted on library.gallery_membership_headers;
-create trigger gallery_membership_headers_mark_inserted after insert on library.gallery_membership_headers
-  for each row execute function library.mark_gallery_header_inserted();
+drop trigger if exists gallery_membership_headers_mark_written on library.gallery_membership_headers;
+create trigger gallery_membership_headers_mark_written after insert on library.gallery_membership_headers
+  for each row execute function library.mark_gallery_header_written();
 drop trigger if exists gallery_membership_headers_mark_updated on library.gallery_membership_headers;
-create trigger gallery_membership_headers_mark_updated
-  after update of source_generation, builder_version on library.gallery_membership_headers
-  for each row when (old.source_generation is distinct from new.source_generation
-    or old.builder_version is distinct from new.builder_version)
-  execute function library.mark_gallery_header_changed();
+-- No column list and no WHEN clause: a trigger that names a column pins its type (the isolated test baseline
+-- resets planner statistics by altering each column to its own type).
+create trigger gallery_membership_headers_mark_updated after update on library.gallery_membership_headers
+  for each row execute function library.mark_gallery_header_written();
 drop trigger if exists gallery_membership_headers_mark_deleted on library.gallery_membership_headers;
 create trigger gallery_membership_headers_mark_deleted after delete on library.gallery_membership_headers
-  for each row execute function library.mark_gallery_header_changed();
+  for each row execute function library.mark_gallery_header_written();
 
--- One-time: remove the headers earlier builder bumps left, then mark each library from what remains.
+-- One-time: remove the headers earlier bumps left, then write each remaining version's row.
 delete from library.gallery_membership_headers stale
 using (
   select library_id, max(source_generation) as latest
@@ -103,13 +139,9 @@ where stale.library_id = published.library_id
     select header.builder_version from library.gallery_membership_headers header
     where header.library_id = published.library_id and header.source_generation = published.latest);
 
-update library.gallery_projection_state state
-set header_builder_version = latest.builder_version,
-  header_generation = latest.lowest
-from (
-  select distinct on (library_id) library_id, builder_version,
-    min(source_generation) over (partition by library_id, builder_version) as lowest
-  from library.gallery_membership_headers
-  order by library_id, source_generation desc, builder_version desc
-) latest
-where state.library_id = latest.library_id;
+insert into library.gallery_header_generations (library_id, builder_version, lowest_generation)
+select header.library_id, header.builder_version, min(header.source_generation)
+from library.gallery_membership_headers header
+join library.gallery_projection_state state on state.library_id = header.library_id
+group by header.library_id, header.builder_version
+on conflict (library_id, builder_version) do update set lowest_generation = excluded.lowest_generation;

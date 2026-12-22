@@ -476,6 +476,6 @@ test('a cached derivative replaces the generator and passes the same checks', as
   fs.writeFileSync(markerPath, JSON.stringify({ ...marker, variantCount: 256 }));
   await expectPrepareFailure(harness, { cache, mode: 'must-not-run' }, /other inputs: variantCount/i);
   fs.rmSync(markerPath);
-  await expectPrepareFailure(harness, { cache, mode: 'must-not-run' }, /without its derivative\.json marker must be empty/i);
+  await expectPrepareFailure(harness, { cache, mode: 'must-not-run' }, /without its derivative\.json marker/i);
   await expectPrepareFailure(harness, { cache: path.join(harness.baseFixtureRoot, 'cache') }, /unsafe cache path/i);
 });

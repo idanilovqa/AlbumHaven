@@ -130,8 +130,8 @@ function discoverFunctionalCases(options = {}) {
       },
     );
     if (result.error || result.signal || result.status !== 0) {
-      const detail = String(result.stderr || result.stdout || result.error?.message || '').trim();
-      throw new Error(`Playwright discovery failed for ${config}${detail ? `: ${detail}` : '.'}`);
+      const detail = [result.stderr, result.stdout, result.error?.message].filter(Boolean).join('\n').trim();
+      throw new Error(`Playwright discovery failed for ${config} (status ${result.status}${result.signal ? `, ${result.signal}` : ''})${detail ? `: ${detail}` : '.'}`);
     }
     discovered.push(...parseListOutput(result.stdout, config));
   }

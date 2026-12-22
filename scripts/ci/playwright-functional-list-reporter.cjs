@@ -19,6 +19,11 @@ class FunctionalListReporter {
     // listing must fail discovery, never drop a case.
     process.stdout.write(`ALBUM_HAVEN_FUNCTIONAL_LIST_END=${JSON.stringify({ count: suite.allTests().length })}\n`);
   }
+
+  // A test file that fails to load reaches only the reporter: without this, discovery saw no cases and no reason.
+  onError(error) {
+    process.stderr.write(`Playwright listing error: ${error.stack || error.message || String(error)}\n`);
+  }
 }
 
 module.exports = FunctionalListReporter;

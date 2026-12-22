@@ -342,6 +342,29 @@ test('FTC-GALLERY-STARTUP-006M mobile native scrolling prefetches before and adv
   });
 });
 
+// FTC-GALLERY-NAV-031 diagnosis only (no assertion reads it): the drift sampler runs until this long after the
+// prepend grows artist_groups (the drift poll's 10 s plus a margin), or at most the hard cap.
+const PREPEND_DRIFT_SAMPLE_AFTER_PREPEND_MS = 11_000;
+const PREPEND_DRIFT_SAMPLE_CAP_MS = 45_000;
+const PREPEND_DRIFT_MAX_SAMPLES = 1200;
+
+// The frames where the topmost card, its top, the render generation or artist_groups changed.
+function prependDriftTransitions(samples) {
+  const transitions = [];
+  let previous = null;
+  for (const sample of samples || []) {
+    if (!previous
+      || sample.renderGeneration !== previous.renderGeneration
+      || sample.artistGroups !== previous.artistGroups
+      || sample.topmost?.cardKey !== previous.topmost?.cardKey
+      || Math.abs(Number(sample.topmost?.top ?? 0) - Number(previous.topmost?.top ?? 0)) > 2) {
+      transitions.push(sample);
+    }
+    previous = sample;
+  }
+  return transitions;
+}
+
 async function openArtistTreeContextMenu(ui, artist) {
   const rows = ui.sidebarArtists;
   // parity-check: allow-read-only-measurement-evaluate -- find the owned Artist Tree locator index
@@ -560,6 +583,11 @@ test('FTC-GALLERY-NAV-031 Artist Tree jump stays local when mounted and supports
       rejectPrependAnchor(new Error('Timed out waiting for a previous-page request'));
     }, 20_000);
     let retainedAnchor;
+    let prependDriftSampling = Promise.resolve(null);
+    // The sampler is page work inside the drift check, so it runs only on a diagnostic rerun: the functional
+    // harness's once-only retry of a failed case (ALBUM_HAVEN_E2E_TRACE_RERUN, which never clears the failure)
+    // or a Playwright retry. A first attempt measures exactly as it did without it.
+    const samplePrependDrift = process.env.ALBUM_HAVEN_E2E_TRACE_RERUN === '1' || test.info().retry > 0;
     try {
       const previousResponse = page.waitForResponse(response => {
       const url = new URL(response.url());
@@ -567,6 +595,64 @@ test('FTC-GALLERY-NAV-031 Artist Tree jump stays local when mounted and supports
         && url.searchParams.get('gallery_page_direction') === 'previous'
         && response.ok();
     }, { timeout: 20_000 });
+    // FTC-GALLERY-NAV-031 diagnosis only, on a diagnostic rerun: from the prepend wheels through the drift poll,
+    // read the topmost visible card, the latest completed render generation and artist_groups once per frame. It
+    // keeps its samples in its own closure and resolves on its own; only a failed drift poll awaits it.
+    // parity-check: allow-read-only-measurement-evaluate -- per-frame read of the topmost card and render generation
+    if (samplePrependDrift) prependDriftSampling = page.evaluate(({ scrollSelector, cardSelector, afterPrependMs, capMs, maxSamples }) => (
+      new Promise(resolve => {
+        const samples = [];
+        let dropped = 0;
+        let startGroups = null;
+        let prependAt = null;
+        const startedAt = performance.now();
+        const sample = () => {
+          const now = performance.now();
+          const scroll = document.querySelector(scrollSelector);
+          const groups = typeof state === 'undefined' ? null : (state.view?.artist_groups?.length ?? null);
+          startGroups ??= groups;
+          if (prependAt === null && groups !== null && startGroups !== null && groups > startGroups) prependAt = now;
+          if (scroll) {
+            const viewTop = scroll.getBoundingClientRect().top;
+            let topmost = null;
+            for (const card of document.querySelectorAll(cardSelector)) {
+              const cardKey = card.getAttribute('data-gallery-card-key');
+              const sectionKey = card.closest('[data-virtual-section-key]')
+                ?.getAttribute('data-virtual-section-key') || '';
+              const rect = card.getBoundingClientRect();
+              const top = rect.top - viewTop;
+              if (cardKey && sectionKey && rect.bottom - viewTop > 0 && top < scroll.clientHeight
+                && (!topmost || top < topmost.top)) {
+                topmost = { cardKey, sectionKey, top };
+              }
+            }
+            samples.push({
+              t: Math.round(now - startedAt),
+              scrollTop: scroll.scrollTop,
+              renderGeneration: globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__?.latestRender?.renderGeneration ?? null,
+              artistGroups: groups,
+              topmost,
+            });
+            if (samples.length > maxSamples) {
+              samples.shift();
+              dropped += 1;
+            }
+          }
+          if (now - startedAt >= capMs || (prependAt !== null && now - prependAt >= afterPrependMs)) {
+            resolve({ startGroups, prependAtMs: prependAt === null ? null : Math.round(prependAt - startedAt), dropped, samples });
+            return;
+          }
+          requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      })
+    ), {
+      scrollSelector: '#albums-scroll',
+      cardSelector: '.album-card[data-gallery-card-key]',
+      afterPrependMs: PREPEND_DRIFT_SAMPLE_AFTER_PREPEND_MS,
+      capMs: PREPEND_DRIFT_SAMPLE_CAP_MS,
+      maxSamples: PREPEND_DRIFT_MAX_SAMPLES,
+    }).catch(error => ({ samplerError: String(error?.message || error) }));
     for (let attempt = 0; attempt < 40; attempt += 1) {
       const box = await ui.galleryScroll.boundingBox();
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -587,32 +673,65 @@ test('FTC-GALLERY-NAV-031 Artist Tree jump stays local when mounted and supports
     }
     expect(retainedAnchor?.cardKey, 'Previous-page request must retain a visible album anchor').toBeTruthy();
     expect(retainedAnchor?.sectionKey, 'Previous-page anchor must identify its exact artist occurrence').toBeTruthy();
-    await expect.poll(() => {
-      // parity-check: allow-read-only-measurement-evaluate -- prepend must not visibly jump the retained album
-      return page.evaluate(({
-        cardKey,
-        sectionKey,
-        expectedTop,
-        scrollSelector,
-        cardSelector,
-      }) => {
-        const scroll = document.querySelector(scrollSelector);
-        const card = [...document.querySelectorAll(cardSelector)].find(item => (
-          item.getAttribute('data-gallery-card-key') === cardKey
-          && item.closest('[data-virtual-section-key]')
-            ?.getAttribute('data-virtual-section-key') === sectionKey
-        ));
-        if (!card) return 9999;
-        const currentTop = card.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
-        return Math.abs(currentTop - expectedTop);
-      }, {
-        cardKey: retainedAnchor.cardKey,
-        sectionKey: retainedAnchor.sectionKey,
-        expectedTop: retainedAnchor.top,
-        scrollSelector: '#albums-scroll',
-        cardSelector: '.album-card[data-gallery-card-key]',
+    let prependDriftFailure = null;
+    try {
+      await expect.poll(() => {
+        // parity-check: allow-read-only-measurement-evaluate -- prepend must not visibly jump the retained album
+        return page.evaluate(({
+          cardKey,
+          sectionKey,
+          expectedTop,
+          scrollSelector,
+          cardSelector,
+        }) => {
+          const scroll = document.querySelector(scrollSelector);
+          const card = [...document.querySelectorAll(cardSelector)].find(item => (
+            item.getAttribute('data-gallery-card-key') === cardKey
+            && item.closest('[data-virtual-section-key]')
+              ?.getAttribute('data-virtual-section-key') === sectionKey
+          ));
+          if (!card) return 9999;
+          const currentTop = card.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+          return Math.abs(currentTop - expectedTop);
+        }, {
+          cardKey: retainedAnchor.cardKey,
+          sectionKey: retainedAnchor.sectionKey,
+          expectedTop: retainedAnchor.top,
+          scrollSelector: '#albums-scroll',
+          cardSelector: '.album-card[data-gallery-card-key]',
+        });
+      }).toBeLessThanOrEqual(2);
+    } catch (error) {
+      prependDriftFailure = error;
+    }
+    if (prependDriftFailure) {
+      const prependDrift = await prependDriftSampling;
+      const gridDiagnostics = await galleryActions.readVirtualGridDiagnostics();
+      const transitions = prependDriftTransitions(prependDrift?.samples);
+      testArtifacts.queueJsonAttachment('nav-031-prepend-drift.json', {
+        retainedAnchor,
+        samplerRan: samplePrependDrift,
+        sampler: prependDrift,
+        transitions,
+        virtualGridDiagnostics: gridDiagnostics,
       });
-    }).toBeLessThanOrEqual(2);
+      console.log(`[FTC-GALLERY-NAV-031 prepend drift] ${JSON.stringify({
+        retainedAnchor,
+        sampleCount: prependDrift?.samples?.length ?? 0,
+        droppedSamples: prependDrift?.dropped ?? 0,
+        prependAtMs: prependDrift?.prependAtMs ?? null,
+        samplerError: prependDrift?.samplerError,
+        transitions: transitions.slice(-80),
+        virtualGridEvents: (gridDiagnostics?.events || []).slice(-40).map(event => ({
+          type: event.type,
+          sequence: event.sequence,
+          renderGeneration: event.renderGeneration,
+          scrollTop: event.scrollTop,
+          viewportTop: event.viewportTop,
+        })),
+      })}`);
+      throw prependDriftFailure;
+    }
 
     await expect.poll(() => {
       // parity-check: allow-read-only-measurement-evaluate -- wait for complete prepended leading artist data

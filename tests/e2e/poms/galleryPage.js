@@ -73,6 +73,11 @@ export function readAppliedGalleryProjectionSnapshot(target = {}) {
   };
 }
 
+// True once the requested movement from priorPosition has settled in a committed render. With a finite
+// priorRenderGeneration (the latest completed render's generation when priorPosition was read), it returns
+// 'superseded' instead of waiting forever when a committed render of another generation (a data re-render such as a
+// post-save gallery refresh) has moved the gallery on its own so the movement from the stale priorPosition is not
+// met: the caller measures again from the committed position. The settled criteria are the same either way.
 export function hasSettledVirtualGalleryRender(args = {}) {
   const gallery = document.querySelector(args.galleryScrollSelector);
   if (!(gallery instanceof HTMLElement)) return false;
@@ -81,9 +86,10 @@ export function hasSettledVirtualGalleryRender(args = {}) {
   const movement = gallery.scrollTop - priorPosition;
   const hasRequestedMovement = expectedDirection > 0 ? movement > 1 : movement < -1;
   const maxScrollTop = Math.max(0, gallery.scrollHeight - gallery.clientHeight);
+  let movementMet = true;
   if (Number.isFinite(args.targetScrollTop)) {
     const target = Math.max(0, Math.min(maxScrollTop, args.targetScrollTop));
-    if (expectedDirection > 0 ? gallery.scrollTop < target : gallery.scrollTop > target) return false;
+    if (expectedDirection > 0 ? gallery.scrollTop < target : gallery.scrollTop > target) movementMet = false;
   }
   const reachedRequestedBoundary = expectedDirection > 0
     ? gallery.scrollTop >= maxScrollTop - 2
@@ -93,18 +99,23 @@ export function hasSettledVirtualGalleryRender(args = {}) {
     && Number.isFinite(args.previousMaxScrollTop)
     && maxScrollTop > args.previousMaxScrollTop + 2
     && Math.abs(movement) <= 1;
-  if (!hasRequestedMovement && !reachedRequestedBoundary && !hasCommittedExtentGrowth) return false;
+  if (!hasRequestedMovement && !reachedRequestedBoundary && !hasCommittedExtentGrowth) movementMet = false;
   const diagnostics = globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__;
   const latestScroll = diagnostics?.latestScroll;
   const latestRender = diagnostics?.latestRender;
   const scrollRenderOwner = Number(latestScroll?.renderRafOwner || 0);
   const completedRenderOwner = Number(latestRender?.renderRafOwner || 0);
-  return scrollRenderOwner > 0
+  const renderGeneration = Number(latestRender?.renderGeneration || 0);
+  const renderCommitted = scrollRenderOwner > 0
     && completedRenderOwner === scrollRenderOwner
-    && Number(latestRender?.renderGeneration || 0)
-      === Number(latestScroll?.renderGeneration || 0)
+    && renderGeneration === Number(latestScroll?.renderGeneration || 0)
     && Math.abs(Number(latestScroll?.scrollTop || 0) - gallery.scrollTop) <= 2
     && Math.abs(Number(latestRender?.viewportTop || 0) - gallery.scrollTop) <= 2;
+  if (!renderCommitted) return false;
+  if (movementMet) return true;
+  return Number.isFinite(args.priorRenderGeneration) && renderGeneration !== args.priorRenderGeneration
+    ? 'superseded'
+    : false;
 }
 
 export function hasSettledVirtualGalleryMeasurement(args = {}) {
@@ -1804,20 +1815,30 @@ export class GalleryPage extends BasePage {
     const deadline = options.deadline ?? Date.now() + (options.timeout || 5000);
     let previousMaxScrollTop = options.previousMaxScrollTop;
     const allowExtentExpansion = typeof options.onExtentExpanded === 'function';
+    const detectsSupersedingRender = Number.isFinite(options.priorRenderGeneration);
+    let priorRenderGeneration = options.priorRenderGeneration;
     while (true) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw new Error('Gallery scroll movement exceeded its original deadline.');
+      const settleArgs = {
+        expectedDirection: Number(direction || 1),
+        galleryScrollSelector: this.galleryScrollSelector,
+        priorPosition: Number(previousScrollTop || 0),
+        targetScrollTop: options.targetScrollTop,
+        previousMaxScrollTop,
+        allowExtentExpansion,
+        priorRenderGeneration: detectsSupersedingRender ? priorRenderGeneration : undefined,
+      };
       try {
-        await this.waitForPageCondition(hasSettledVirtualGalleryRender, {
-          timeout: remaining,
-        }, {
-          expectedDirection: Number(direction || 1),
-          galleryScrollSelector: this.galleryScrollSelector,
-          priorPosition: Number(previousScrollTop || 0),
-          targetScrollTop: options.targetScrollTop,
-          previousMaxScrollTop,
-          allowExtentExpansion,
-        });
+        if (detectsSupersedingRender) {
+          // The settled-or-superseded outcome is read from the waited predicate's own value.
+          const outcome = await this.page.waitForFunction(hasSettledVirtualGalleryRender, settleArgs, { timeout: remaining });
+          const value = await outcome.jsonValue();
+          await outcome.dispose();
+          if (value === 'superseded') return 'superseded';
+        } else {
+          await this.waitForPageCondition(hasSettledVirtualGalleryRender, { timeout: remaining }, settleArgs);
+        }
       } catch (error) {
         if (error?.name !== 'TimeoutError') throw error;
         // FTC-GALLERY-NAV-036 diagnosis: name what moved the gallery, or what kept it from settling.
@@ -1829,12 +1850,17 @@ export class GalleryPage extends BasePage {
       const geometry = await this.galleryScroll.evaluate(element => ({
         scrollTop: element.scrollTop,
         maxScrollTop: Math.max(0, element.scrollHeight - element.clientHeight),
+        renderGeneration: globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__?.latestRender?.renderGeneration ?? null,
       }));
       if (Number(direction || 1) <= 0
         || Math.abs(geometry.scrollTop - previousScrollTop) > 1
         || geometry.maxScrollTop <= previousMaxScrollTop + 2
         || geometry.scrollTop >= geometry.maxScrollTop - 2) return;
       previousMaxScrollTop = geometry.maxScrollTop;
+      // The committed extent growth is this traversal's own render: the next wheel is measured against it.
+      if (detectsSupersedingRender && Number.isFinite(geometry.renderGeneration)) {
+        priorRenderGeneration = geometry.renderGeneration;
+      }
       if (Date.now() >= deadline) throw new Error('Gallery scroll movement exceeded its original deadline.');
       await options.onExtentExpanded();
     }

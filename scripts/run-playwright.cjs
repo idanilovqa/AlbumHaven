@@ -1739,8 +1739,8 @@ function survivingManagedIsolatedAppProcesses(child, exitedAtMs, options = {}) {
   }).map((identity) => ({ ...identity, parentProcessName: imageByPid.get(identity.parentPid) }));
 }
 
-// Which process refused its kill, and under what parent: image names only, never a command line or path.
-function refusedKillDetail(survivor) {
+// Which survivor was stopped or refused its kill, and under what parent: image names only, never a command line or path.
+function survivorDetail(survivor) {
   const image = (value) => (/^[\w.-]{1,64}$/.test(String(value || '')) ? String(value) : 'unknown');
   return {
     pid: survivor.pid,
@@ -1778,10 +1778,16 @@ async function stopManagedIsolatedApp(child, ports, options = {}) {
       const refused = [];
       for (const survivor of survivors) {
         try {
-          stopProcessTreeFn(survivor.pid, { expectedCreationIdentity: survivor.creationIdentity });
+          const killedPids = stopProcessTreeFn(survivor.pid, { expectedCreationIdentity: survivor.creationIdentity });
+          // The PIDs this lane really killed for each survivor (none when its PID was reused), so a kill reaching
+          // another lane's process can be proven or ruled out.
+          stopLogFn(`[managed-app-stop-killed] ${JSON.stringify({
+            ...survivorDetail(survivor),
+            killedPids: killedPids ?? [],
+          })}\n`);
         } catch (error) {
           if (error?.code !== 'EPERM') throw error;
-          const detail = refusedKillDetail(survivor);
+          const detail = survivorDetail(survivor);
           refused.push(detail);
           stopLogFn(`[managed-app-stop-refused] ${JSON.stringify(detail)}\n`);
         }
@@ -1902,13 +1908,24 @@ function watcherCleanupFailureKind(result) {
   const lastLine = String(result.stderr || '').trim().split(/\r?\n/u).pop() || '';
   let reported = {};
   try { reported = JSON.parse(lastLine); } catch (_error) { /* not the module's own report */ }
+  const counts = watcherCleanupCounts(reported?.counts);
   return {
     status: Number.isInteger(result.status) ? result.status : null,
     signal: result.signal ? String(result.signal) : null,
     spawnError: result.error?.code ? String(result.error.code) : null,
     error: /^\w{1,64}$/u.test(String(reported?.error || '')) ? reported.error : null,
     sqlstate: /^\w{5}$/u.test(String(reported?.sqlstate || '')) ? reported.sqlstate : null,
+    // A refused check's counts (watcherFixture.WatcherCleanupRefused): short names and integers only.
+    ...(counts ? { counts } : {}),
   };
+}
+
+function watcherCleanupCounts(counts) {
+  if (!counts || typeof counts !== 'object' || Array.isArray(counts)) return null;
+  const entries = Object.entries(counts)
+    .filter(([name, value]) => /^[a-z_]{1,40}$/u.test(name) && (value === null || Number.isInteger(value)))
+    .slice(0, 8);
+  return entries.length ? Object.fromEntries(entries) : null;
 }
 
 function createManagedIsolatedAppRestartController(options = {}) {
@@ -3137,12 +3154,13 @@ function stopProcessTree(pid, options = {}) {
       processIdentity.pid === pid && processIdentity.depth === 0
     ));
     if (rootIdentity?.creationIdentity !== expectedCreationIdentity) {
-      return;
+      return [];
     }
   }
 
   const orderedProcessTree = [...processTree].sort((left, right) => right.depth - left.depth);
   const errors = [];
+  const killedPids = [];
   let refusedKills = 0;
   let currentIdentities;
   try {
@@ -3158,6 +3176,7 @@ function stopProcessTree(pid, options = {}) {
     }
     try {
       processKillFn(processIdentity.pid, 'SIGKILL');
+      killedPids.push(processIdentity.pid);
     } catch (killError) {
       if (killError?.code === 'EPERM') refusedKills += 1;
       if (killError?.code !== 'ESRCH') {
@@ -3172,6 +3191,7 @@ function stopProcessTree(pid, options = {}) {
     if (refusedKills === errors.length) error.code = 'EPERM';
     throw error;
   }
+  return killedPids;
 }
 
 function parseProcessIdentityRecords(stdout) {
@@ -4151,7 +4171,13 @@ async function runManagedPlaywrightAttempt(options = {}) {
   }
 }
 
+// First line of every wrapper run: a wrapper that ends before its final decision is still placed in time.
+function wrapperStartedLine(pid = process.pid, now = new Date()) {
+  return `[playwright-wrapper-started] ${JSON.stringify({ pid, startedAt: now.toISOString() })}\n`;
+}
+
 async function main() {
+  process.stdout.write(wrapperStartedLine());
   let childEnv = loadDotEnvFile({
     ...process.env,
   });
@@ -4290,6 +4316,7 @@ async function main() {
 
 module.exports = {
   _private: {
+    wrapperStartedLine,
     safeCleanupFailureDetail,
     ISOLATED_E2E_TEMP_PREFIX,
     ISOLATED_E2E_TEMP_LEASE,

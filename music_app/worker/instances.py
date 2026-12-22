@@ -12,6 +12,9 @@ from music_app.worker.jobs import Connect
 from music_app.worker.process_identity import current_process_started_at, same_process
 
 STALE_AFTER_SECONDS = 90.0
+# A pid probe counts only once a row has missed two 15 s heartbeats: a row that still heartbeats is alive, whatever
+# the probe says (another machine with this host name, another pid namespace).
+PROBE_AFTER_SECONDS = 30.0
 PRUNE_AFTER_SECONDS = 24 * 3600.0
 # Rows one unclean-stop check examines; the next maintenance pass takes the rest.
 UNCLEAN_STOP_CHECK_LIMIT = 32
@@ -41,7 +44,8 @@ class WorkerInstances:
         self._update(instance_id, "ready_at = coalesce(ready_at, now()), heartbeat_at = now(), lanes = %s::jsonb", lanes)
 
     def heartbeat(self, instance_id: str, lanes: Mapping[str, object]) -> None:
-        self._update(instance_id, "heartbeat_at = now(), lanes = %s::jsonb", lanes)
+        # A worker that heartbeats is running: a mark left while it was stalled (sleep, a pause) no longer holds.
+        self._update(instance_id, "heartbeat_at = now(), unclean_stop_at = null, lanes = %s::jsonb", lanes)
 
     def _update(self, instance_id: str, assignments: str, lanes: Mapping[str, object]) -> None:
         with self._connect() as connection:
@@ -95,11 +99,13 @@ class WorkerInstances:
         return [dict(row) for row in rows]
 
     def mark_unclean_stops(self, own_instance_id: str, *, limit: int = UNCLEAN_STOP_CHECK_LIMIT) -> list[str]:
-        """Marks the rows whose process stopped without its graceful stop and makes their running jobs' leases
-        expire now, so the next `recover_expired_leases` queues them again (owner Q57, 2026-12-21). A row of this
-        host is stopped when its pid is gone or belongs to a process with another OS start time; a row of any host
-        when its heartbeat is older than `STALE_AFTER_SECONDS`. Bounded: at most `limit` rows, by the open-row
-        heartbeat index, one pid probe each."""
+        """Marks the rows whose process stopped without its graceful stop (owner Q57, 2026-12-21), so readers no
+        longer count them. A row of this host that has missed two heartbeats is gone when its pid is gone or
+        belongs to a process with another OS start time: its running jobs' leases end now, and the next
+        `recover_expired_leases` queues them again. A row of any host whose heartbeat is older than
+        `STALE_AFTER_SECONDS` may only be stalled: it is marked, but its leases run out on their own, and its next
+        heartbeat clears the mark. Bounded: at most `limit` rows, by the open-row heartbeat index, one pid probe
+        each."""
         host = _host()
         with self._connect() as connection:
             rows = connection.execute(
@@ -108,17 +114,18 @@ class WorkerInstances:
                        heartbeat_at < now() - make_interval(secs => %s) as heartbeat_stale
                 from ops.worker_instances
                 where unclean_stop_at is null and instance_id <> %s
+                  and heartbeat_at < now() - make_interval(secs => %s)
                   and (host = %s or heartbeat_at < now() - make_interval(secs => %s))
                 order by heartbeat_at
                 limit %s
                 """,
-                (STALE_AFTER_SECONDS, own_instance_id, host, STALE_AFTER_SECONDS, int(limit)),
+                (STALE_AFTER_SECONDS, own_instance_id, PROBE_AFTER_SECONDS, host, STALE_AFTER_SECONDS, int(limit)),
             ).fetchall()
-            stopped = [
+            gone = {
                 str(row["instance_id"]) for row in rows
-                if row["heartbeat_stale"]
-                or (row["host"] == host and not same_process(int(row["pid"]), row["process_started_at"]))
-            ]
+                if row["host"] == host and not same_process(int(row["pid"]), row["process_started_at"])
+            }
+            stopped = [str(row["instance_id"]) for row in rows if row["heartbeat_stale"] or str(row["instance_id"]) in gone]
             if not stopped:
                 return []
             marked = connection.execute(
@@ -130,13 +137,15 @@ class WorkerInstances:
                 (stopped,),
             ).fetchall()
             marked_ids = [str(row["instance_id"]) for row in marked]
-            connection.execute(
-                """
-                update ops.background_jobs set lease_expires_at = now() - interval '1 millisecond', updated_at = now()
-                where state = 'running' and lease_owner = any(%s)
-                """,
-                (marked_ids,),
-            )
+            ended = [instance_id for instance_id in marked_ids if instance_id in gone]
+            if ended:
+                connection.execute(
+                    """
+                    update ops.background_jobs set lease_expires_at = now() - interval '1 millisecond', updated_at = now()
+                    where state = 'running' and lease_owner = any(%s)
+                    """,
+                    (ended,),
+                )
             connection.commit()
         return marked_ids
 

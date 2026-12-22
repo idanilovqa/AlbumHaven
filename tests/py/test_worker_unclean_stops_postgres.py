@@ -1,5 +1,7 @@
 """A process that died without its graceful stop is found and its jobs queued again (migration 0460, owner Q57,
-2026-12-21): on its own host by pid and OS start time, on any host by a heartbeat older than 90 s.
+2026-12-21): on its own host by pid and OS start time once two heartbeats are missed, on any host by a heartbeat
+older than 90 s. Only a process proven gone has its leases ended early; a stalled one keeps them until they run
+out, and a stale attempt can no longer change its job once the job is leased again.
 
 Each test owns its instance ids and job kinds (a unique prefix) and asserts only on its own rows.
 """
@@ -71,7 +73,7 @@ def test_a_process_gone_from_this_host_is_marked_at_once_and_its_jobs_are_queued
     instances, store, connect, prefix,
 ):
     dead = f"worker-{prefix}-dead"
-    _insert(connect, dead, pid=_exited_pid(), started_at=LONG_AGO, heartbeat_age_seconds=5)
+    _insert(connect, dead, pid=_exited_pid(), started_at=LONG_AGO, heartbeat_age_seconds=35)
     job_id = store.enqueue(f"{prefix}.leased")
     job = store.claim([f"{prefix}.leased"], dead)
     assert job is not None and job.id == job_id
@@ -92,7 +94,8 @@ def test_a_reused_pid_is_not_the_process_that_registered(instances, connect, pre
     from music_app.worker.process_identity import current_process_started_at
 
     reused = f"worker-{prefix}-reused"
-    _insert(connect, reused, pid=os.getpid(), started_at=current_process_started_at() - timedelta(minutes=10))
+    _insert(connect, reused, pid=os.getpid(), started_at=current_process_started_at() - timedelta(minutes=10),
+            heartbeat_age_seconds=35)
 
     assert reused in instances.mark_unclean_stops(f"worker-{prefix}-me")
 
@@ -104,7 +107,8 @@ def test_a_live_process_and_the_caller_itself_are_left_alone(instances, connect,
 
     live = f"web-{prefix}-live"
     me = f"worker-{prefix}-me"
-    _insert(connect, live, pid=os.getpid(), started_at=current_process_started_at(), mode="web")
+    _insert(connect, live, pid=os.getpid(), started_at=current_process_started_at(), mode="web",
+            heartbeat_age_seconds=35)
     _insert(connect, me, pid=_exited_pid(), started_at=None)
 
     marked = instances.mark_unclean_stops(me)
@@ -140,3 +144,66 @@ def test_a_marked_row_is_not_marked_again_and_the_check_is_bounded(instances, co
             break
 
     assert set(rows) <= marked
+
+
+def test_a_gone_pid_with_a_fresh_heartbeat_is_left_alone(instances, connect, prefix):
+    """Another machine with this host name, or another pid namespace, still heartbeats: the pid probe alone
+    never marks it."""
+    beating = f"worker-{prefix}-beating"
+    _insert(connect, beating, pid=_exited_pid(), started_at=LONG_AGO, heartbeat_age_seconds=5)
+
+    assert beating not in instances.mark_unclean_stops(f"worker-{prefix}-me")
+    assert _unclean_at(connect, beating) is None
+
+
+def test_a_stalled_row_is_marked_but_its_leases_run_out_on_their_own(instances, store, connect, prefix):
+    stalled = f"worker-{prefix}-stalled"
+    _insert(connect, stalled, pid=_exited_pid(), started_at=LONG_AGO, host=f"elsewhere-{prefix}",
+            heartbeat_age_seconds=120)
+    job = store.claim([f"{prefix}.stalled"], stalled) if store.enqueue(f"{prefix}.stalled") else None
+    assert job is not None
+
+    assert stalled in instances.mark_unclean_stops(f"worker-{prefix}-me")
+
+    store.recover_expired_leases()
+    with connect() as connection:
+        row = connection.execute(
+            "select state, lease_owner, lease_expires_at > now() as leased from ops.background_jobs where id = %s",
+            (job.id,),
+        ).fetchone()
+    assert row["state"] == "running" and row["lease_owner"] == stalled and row["leased"]
+
+
+def test_a_worker_that_wakes_clears_its_mark_with_its_next_heartbeat(instances, connect, prefix):
+    woken = f"worker-{prefix}-woken"
+    _insert(connect, woken, pid=_exited_pid(), started_at=LONG_AGO, host=f"elsewhere-{prefix}",
+            heartbeat_age_seconds=120)
+    assert woken in instances.mark_unclean_stops(f"worker-{prefix}-me")
+
+    instances.heartbeat(woken, {})
+
+    assert _unclean_at(connect, woken) is None
+    assert woken in {row["instance_id"] for row in instances.live(fresh_only=True)}
+
+
+def test_a_stale_attempt_cannot_change_its_job_once_its_owner_leases_it_again(store, connect, prefix):
+    from music_app.worker.jobs import LeaseLost
+
+    owner = f"worker-{prefix}-owner"
+    store.enqueue(f"{prefix}.again")
+    stale = store.claim([f"{prefix}.again"], owner)
+    with connect() as connection:
+        connection.execute(
+            "update ops.background_jobs set lease_expires_at = now() - interval '1 second' where id = %s", (stale.id,),
+        )
+        connection.commit()
+    assert store.recover_expired_leases() >= 1
+    current = store.claim([f"{prefix}.again"], owner)
+    assert current is not None and current.id == stale.id and current.attempts == stale.attempts + 1
+
+    with pytest.raises(LeaseLost):
+        store.heartbeat(stale)
+    assert store.succeed(stale) is False
+    assert store.fail(stale, "late", retry_delay_seconds=0) is None
+    assert store.release(stale) is False
+    assert store.succeed(current) is True

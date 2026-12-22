@@ -245,11 +245,12 @@ class WorkerSupervisor:
 
     def _restart_worker(self) -> bool:
         """Stops the running worker (CTRL_BREAK, then a kill after the grace) for the loop to start a new one;
-        False, without touching it, when its pid no longer shows the command line and start time it started with."""
+        False, without touching it, when its pid no longer shows the command line and start time it started with,
+        or once a stop has begun (a deploy or service stop owns the worker from then on)."""
         from music_app.worker.process_identity import process_identity, same_process
 
         process = self._process
-        if process is None or process.poll() is not None:
+        if self._stop.is_set() or process is None or process.poll() is not None:
             return False
         identity = process_identity(process.pid)
         if (

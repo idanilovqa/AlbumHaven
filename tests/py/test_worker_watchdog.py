@@ -133,6 +133,28 @@ def test_the_supervisor_never_signals_a_pid_that_is_no_longer_its_worker(tmp_pat
         supervisor.stop(timeout_seconds=10)
 
 
+def test_a_stop_that_has_begun_suspends_the_watchdog(tmp_path, monkeypatch):
+    """Once a deploy or service stop has begun, a watchdog restart sends no signal of its own; the stop owns the
+    worker from then on and the loop starts no new one."""
+    pids = tmp_path / "pids"
+    signals = []
+    supervisor = WorkerSupervisor(
+        source=REPO_ROOT, command=[sys.executable, "-c", _CHILD, str(pids), "120"],
+        identity_marker=str(pids), needs_restart=lambda _pid: None,
+    ).start()
+    try:
+        assert _wait(lambda: supervisor.pid is not None and len(_pids(pids)) == 1, timeout=30)
+        monkeypatch.setattr(WorkerSupervisor, "_signal_stop", lambda self, process, *args: signals.append(process.pid))
+        supervisor._stop.set()
+
+        assert supervisor._restart_worker() is False
+        assert signals == []
+    finally:
+        monkeypatch.undo()
+        supervisor.stop(timeout_seconds=10)
+    assert supervisor.starts == 1
+
+
 def test_health_leaves_a_stuck_worker_watcher_to_the_watchdog_until_it_gives_up(monkeypatch):
     from music_app.worker.status import worker_problem
     from tests.py.test_library_watch_worker import _live_rows, _worker_row

@@ -162,9 +162,9 @@ jobs:
           - { job: api29-playback, title: API 29 playback, api: 29 }
           - { job: api29-network-downloads, title: API 29 network and downloads, api: 29 }
           - { job: api36-shell, title: API 36 shell, api: 36 }
-          - { job: api36-battery, title: API 36 battery, api: 36 }
-          - { job: api36-update-real-server, title: API 36 update and real server, api: 36 }
-    # The real server the update and real-server leg's cases play from, with a synthetic library.
+          - { job: api36-battery-update, title: API 36 battery and update, api: 36 }
+          - { job: api36-real-server, title: API 36 real server, api: 36 }
+    # The real server the real-server leg's cases play from, with a synthetic library.
     services:
       postgres:
         image: postgres:17
@@ -177,7 +177,8 @@ jobs:
     env:
       ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL: postgresql://album_haven_migrator@127.0.0.1:5432/album_haven_fake_e2e
       ALBUM_HAVEN_FAKE_E2E_DATABASE_URL: postgresql://album_haven_app@127.0.0.1:5432/album_haven_fake_e2e
-      REAL_SERVER_LEG: ${{ matrix.job == 'api36-update-real-server' }}
+      REAL_SERVER_LEG: ${{ matrix.job == 'api36-real-server' }}
+      UPDATE_LEG: ${{ matrix.job == 'api36-battery-update' }}
     steps:
       # The head commit android-promote builds, as in test_android.
       - name: Checkout the pull request head
@@ -194,6 +195,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+
+      # Debug builds compile the debug key's certificate in as their update certificate when Gradle
+      # configures. On a fresh runner that key exists only once a build has made it, so the first build
+      # had none, no updater and no "Check for update" (ShellSmokeTest#incompatibleWebShowsUpdateRequired).
+      - name: Create the debug signing key before Gradle reads it
+        run: |
+          mkdir -p "$HOME/.android"
+          test -f "$HOME/.android/debug.keystore" || keytool -genkeypair -keystore "$HOME/.android/debug.keystore" -storepass android -alias AndroidDebugKey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
@@ -227,7 +236,19 @@ jobs:
             bash ../../scripts/ci/android-emulator-heap.sh 512m
             python3 ../../scripts/ci/android_connected_job.py run --job ${{ matrix.job }} --reports "$RUNNER_TEMP/reports/${{ matrix.job }}"
 
+      # The in-app update replaces this debug build with the same build at a higher version code.
+      - name: Build the in-app update's installed and offered APKs
+        if: ${{ env.UPDATE_LEG == 'true' }}
+        working-directory: apps/android-shell
+        run: |
+          mkdir -p "$RUNNER_TEMP/update-e2e"
+          ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765
+          cp app/build/outputs/apk/stable/debug/app-stable-debug.apk "$RUNNER_TEMP/update-e2e/installed.apk"
+          ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765 -PalbumHavenVersionCode=2 -PalbumHavenVersionName=0.10.1
+          cp app/build/outputs/apk/stable/debug/app-stable-debug.apk "$RUNNER_TEMP/update-e2e/offered.apk"
+
       # The API 29 image's WebView predates the bridge, so the cases that need the page run on API 36.
+      # The battery leg then runs the in-app update with Android's real package replacement.
       - name: The leg's cases on an API 36 emulator
         if: ${{ matrix.api == 36 && env.REAL_SERVER_LEG != 'true' }}
         uses: reactivecircus/android-emulator-runner@v2
@@ -243,18 +264,10 @@ jobs:
           # A slow software-rendered System UI must not cover the app with "isn't responding".
           script: |
             adb shell settings put global hide_error_dialogs 1
-            python3 ../../scripts/ci/android_connected_job.py run --job ${{ matrix.job }} --reports "$RUNNER_TEMP/reports/${{ matrix.job }}"
-
-      # The in-app update replaces this debug build with the same build at a higher version code.
-      - name: Build the in-app update's installed and offered APKs
-        if: ${{ env.REAL_SERVER_LEG == 'true' }}
-        working-directory: apps/android-shell
-        run: |
-          mkdir -p "$RUNNER_TEMP/update-e2e"
-          ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765
-          cp app/build/outputs/apk/stable/debug/app-stable-debug.apk "$RUNNER_TEMP/update-e2e/installed.apk"
-          ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765 -PalbumHavenVersionCode=2 -PalbumHavenVersionName=0.10.1
-          cp app/build/outputs/apk/stable/debug/app-stable-debug.apk "$RUNNER_TEMP/update-e2e/offered.apk"
+            status=0; python3 ../../scripts/ci/android_connected_job.py run --job ${{ matrix.job }} --reports "$RUNNER_TEMP/reports/${{ matrix.job }}" || status=$?; if [ "$UPDATE_LEG" = true ]; then python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk" || status=1; fi; exit "$status"
+        env:
+          # A failed update case keeps its full logs and job state here.
+          UPDATE_E2E_REPORTS: ${{ runner.temp }}/reports/api-36-update
 
       - name: Set up Python for the real server
         if: ${{ env.REAL_SERVER_LEG == 'true' }}
@@ -325,9 +338,9 @@ jobs:
         if: ${{ env.REAL_SERVER_LEG == 'true' }}
         run: command -v strace || sudo apt-get install -y --no-install-recommends strace
 
-      # The in-app update with Android's real package replacement, then the real-server cases, one class
-      # per Gradle run (scripts/ci/android-real-server-e2e.sh); the guard reads every class's results.
-      - name: In-app update and real-server cases on an API 36 emulator
+      # The real-server cases, one class per Gradle run (scripts/ci/android-real-server-e2e.sh); the guard
+      # reads every class's results.
+      - name: Real-server cases on an API 36 emulator
         if: ${{ env.REAL_SERVER_LEG == 'true' }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -339,13 +352,10 @@ jobs:
           working-directory: apps/android-shell
           script: |
             adb shell settings put global hide_error_dialogs 1
-            python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk"
             status=0; bash ../../scripts/ci/android-real-server-e2e.sh 18765 "$RUNNER_TEMP/reports/api-36-real-server" "$RUNNER_TEMP/test-server-tls/ca.pem" || status=$?; python3 ../../scripts/ci/android_connected_job.py verify --job ${{ matrix.job }} --results "app=$RUNNER_TEMP/reports/api-36-real-server" && exit "$status"
         env:
           PLAYWRIGHT_BROWSER: chrome
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.handover_chrome.outputs.chrome-path }}
-          # A failed update case keeps its full logs and job state here.
-          UPDATE_E2E_REPORTS: ${{ runner.temp }}/reports/api-36-update
 
       # An emulator that ends mid-run leaves its own crash reports; its output is in the step's log, and
       # how its process ended (a signal, a crash, a kill) is in the runner's kernel log and journal.

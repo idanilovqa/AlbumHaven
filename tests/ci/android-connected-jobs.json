@@ -36,14 +36,14 @@
       "runs": [{ "module": "app", "annotation": "ShellJob", "flavors": ["stable", "sandbox"] }]
     },
     {
-      "id": "api36-battery",
-      "title": "API 36 battery",
+      "id": "api36-battery-update",
+      "title": "API 36 battery and update",
       "api": 36,
       "runs": [{ "module": "app", "annotation": "BatteryJob", "flavors": ["stable", "sandbox"] }]
     },
     {
-      "id": "api36-update-real-server",
-      "title": "API 36 update and real server",
+      "id": "api36-real-server",
+      "title": "API 36 real server",
       "api": 36,
       "runs": [
         {

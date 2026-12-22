@@ -8,12 +8,12 @@ package org.albumhaven.shell
  * (scripts/ci/android_connected_job.py).
  */
 
-/** API 29: playback notifications. */
+/** API 29: playback notifications, but for the two paused-card cases that outlive the app. */
 @Retention(AnnotationRetention.RUNTIME)
 @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
 annotation class PlaybackJob
 
-/** API 29: network changes, downloads, and the cases that need API 29's WebView or battery question. */
+/** API 29: network changes, downloads, the paused cards that outlive the app, and the cases that need API 29's WebView or battery question. */
 @Retention(AnnotationRetention.RUNTIME)
 @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
 annotation class NetworkDownloadsJob
@@ -23,7 +23,7 @@ annotation class NetworkDownloadsJob
 @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
 annotation class ShellJob
 
-/** API 36: the battery prompt. */
+/** API 36: the battery prompt; the in-app update runs after it on the same emulator. */
 @Retention(AnnotationRetention.RUNTIME)
 @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
 annotation class BatteryJob

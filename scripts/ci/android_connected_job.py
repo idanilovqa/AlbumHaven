@@ -162,7 +162,8 @@ def coverage(config: dict) -> list[str]:
 def gradle(config: dict, run: dict) -> list[str]:
     task = config["modules"][run["module"]]["task"]
     tasks = [task.format(Flavor=flavor[:1].upper() + flavor[1:]) for flavor in run["flavors"]] if "{Flavor}" in task else [task]
-    command = ["./gradlew", "--no-daemon", "--console=plain", *tasks, f"-PalbumHavenDevOrigin={DEV_ORIGIN}"]
+    # --continue: a failure in one flavor's task still runs the other's.
+    command = ["./gradlew", "--no-daemon", "--console=plain", "--continue", *tasks, f"-PalbumHavenDevOrigin={DEV_ORIGIN}"]
     if run.get("annotation"):
         command.append(f"-Pandroid.testInstrumentationRunnerArguments.annotation={config['annotationPackage']}.{run['annotation']}")
     return command

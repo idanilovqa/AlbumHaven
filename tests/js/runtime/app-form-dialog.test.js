@@ -240,3 +240,20 @@ test('a tonal submit (an undoing choice such as Unapprove) is drawn tonal, and t
   assert.ok(classes.has('ui-button--primary') && !classes.has('ui-button--tonal'));
   h.fire('app-form-cancel', 'click'); await plain;
 });
+
+test('small actions (beside a surface whose own buttons are small) are drawn small, and the next dialog is medium again', async () => {
+  const h = setup();
+  const sets = ['app-form-cancel', 'app-form-submit'].map((id) => {
+    const classes = new Set(['button', 'ui-button', 'ui-button--medium']);
+    h.nodes.get(id).classList = { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)),
+      remove: (...names) => names.forEach((name) => classes.delete(name)), add: (name) => classes.add(name) };
+    return classes;
+  });
+  const small = h.context.showAppFormDialog({ submitLabel: 'Approve', buttonSize: 'small' });
+  for (const classes of sets) assert.ok(classes.has('ui-button--small') && !classes.has('ui-button--medium'));
+  h.fire('app-form-cancel', 'click'); await small;
+  for (const classes of sets) assert.ok(classes.has('ui-button--medium') && !classes.has('ui-button--small'), 'closing restores medium');
+  const plain = h.context.showAppFormDialog({ submitLabel: 'Apply' });
+  for (const classes of sets) assert.ok(classes.has('ui-button--medium') && !classes.has('ui-button--small'));
+  h.fire('app-form-cancel', 'click'); await plain;
+});

@@ -1688,7 +1688,7 @@ test('Split opens its dialog: Approve turns the row green, Cancel keeps it as it
 
   // A suggestion: the dialog offers Approve (primary) beside Cancel; Cancel decides nothing.
   await press();
-  assert.deepEqual([dialogs[0].submitLabel, dialogs[0].submitVariant], ['Approve', 'primary']);
+  assert.deepEqual([dialogs[0].submitLabel, dialogs[0].submitVariant, dialogs[0].buttonSize], ['Approve', 'primary', 'small']);
   assert.match(text(dialogs[0].contentHtml), /01 - Harbor Gate\.mp3 3:05 .*02 - Low Tide\.mp3 1:02 .*03 - Copper Morning\.mp3 4:00/);
   assert.match(dialogs[0].contentHtml, /data-cdt-frame="none"/, 'no box inside the dialog box');
   assert.deepEqual(decisions(), [], 'Cancel decides nothing');

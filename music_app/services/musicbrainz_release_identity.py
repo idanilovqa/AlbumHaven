@@ -53,6 +53,7 @@ from music_app.services.musicbrainz_enrichment import (
     _Mirror,
     _ProviderFailure,
     _compare_tracks,
+    _date_order,
     _fetch_tracks,
     _gather_album_evidence,
     _match_box_set_discs,
@@ -753,13 +754,6 @@ def _ask_once(asked: dict[tuple[str, str], object], mirror: _Mirror, method: str
             return None
         asked[(method, mbid)] = found
     return asked[(method, mbid)]
-
-
-def _date_order(date: object) -> int:
-    """A release date's order, earliest lowest: "1998" after "1998-07-09"; an unknown part ("1998-??-09") as if
-    missing; an undated release last."""
-    parts = (str(date or "").split("-") + ["", ""])[:3]
-    return int("".join(part.zfill(width) if part.isdigit() else "9" * width for part, width in zip(parts, (4, 2, 2))))
 
 
 _COMBINED = re.compile(r"\s(?:/|\+|&)\s")

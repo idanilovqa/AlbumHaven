@@ -377,6 +377,10 @@ test('Write to files writes all as a background run: the button counts it, its c
   const done = JSON.parse(context.buildMusicBrainzWriteCardHtml(context.getMusicBrainzWriteRuns()[0]));
   assert.equal(done.statusLabel, 'Written');
   assert.match(done.actionsHtml, /data-dismiss-musicbrainz-write-run="r1"/);
+  const partly = JSON.parse(context.buildMusicBrainzWriteCardHtml({ ...context.getMusicBrainzWriteRuns()[0], written: 13,
+    rows: 14, failed: 1 }));
+  assert.deepEqual([partly.statusLabel, partly.byline], ['Partly written', '1 album not written, 13 of 14 changes written'],
+    'a failure leads the line, so a narrow drawer still shows it');
 });
 
 test('bounded interaction: a poll while files are written reads the run once, keeps one timer and repaints only the button, however many rows are listed', async () => {

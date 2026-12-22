@@ -335,6 +335,103 @@ def test_an_undone_album_stays_in_problematic_files_until_its_tags_match_the_rel
     assert listed() == ([], 0), "the tags match the release: nothing left to correct"
 
 
+def test_an_undo_from_log_history_sticks_through_the_next_comparison_and_write(monkeypatch):
+    # A write of an automatic change, then its undo from Log History: the file holds the old value again, and the
+    # next lookup and Write to files leave it, as after the Edits Queue's own Undo.
+    from music_app.services.musicbrainz_history_undo import record_write_rows
+
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_group(connection)
+        connection.execute("update library.local_tracks set title = 'don''t wander' where track_key = 'rel-cedar-1'")
+        second = connection.execute("select title from library.local_tracks where track_key = 'rel-cedar-2'").fetchone()
+        album = connection.execute("select title from library.local_albums where album_key = 'rel-cedar'").fetchone()
+        _store_release(connection, RELEASE, album["title"], _credit("Amberline"),
+                       [_medium(1, ("Don’t Wander", "Amberline"), (second["title"], "Amberline"))])
+        _decide(connection, "rel-cedar")
+        library_id = connection.execute("select library_id from library.local_albums where album_key = 'rel-cedar'"
+                                        ).fetchone()["library_id"]
+        connection.execute("insert into library.local_track_files (track_id, private_path, metadata)"
+                           " select id, 'C:/Music/' || track_key || '.flac', '{\"scan_cache\": {\"stale\": false}}'::jsonb"
+                           " from library.local_tracks")
+    library_writes_tags(setup_url, True)  # "Write in tags": automatic changes are written.
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}
+    repository = MusicBrainzCorrectionsPostgresRepository(config, connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+    def set_title(title):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("update library.local_tracks set title = %s where track_key = 'rel-cedar-1'", (title,))
+            connection.execute("update library.local_album_musicbrainz_corrections set signature = 'stale'")
+        repository.refresh(observed_at=NOW)
+
+    def writes():
+        return [(row["field"], row["track_number"]) for row in repository.album_write(album_key="rel-cedar")["rows"]]
+
+    repository.refresh(observed_at=NOW)
+    [written] = [row for row in repository.album_rows(album_key="rel-cedar") if row["mode"] == "auto"]
+    record_write_rows(config, library_id=library_id, undo_ref="tags:1", rows=[written], album_key="rel-cedar",
+                      connect=lambda _url: isolatedPostgres._connect(setup_url))
+    set_title(written["proposed_value"])  # Written to the file.
+    set_title(written["current_value"])  # Put back by the undo's Edit Tags save.
+    assert writes() == [("title", 1)], "without its decision the next Write to files writes the value again"
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        rows = [dict(row) for row in connection.execute(
+            "select album_key, field, disc_number, track_number, current_value, proposed_value"
+            " from library.musicbrainz_write_rows where undo_ref = 'tags:1'").fetchall()]
+    assert repository.undo_written(library_id=library_id, rows=rows, actor_account_id=None, observed_at=NOW) == 1
+    set_title(written["current_value"])  # The next lookup compares the album again.
+    assert [row[-1] for row in _rows(repository, "rel-cedar")] == ["undone"]
+    assert writes() == [], "the next Write to files leaves the old value"
+    assert repository.undo_written(library_id=library_id, rows=rows, actor_account_id=None, observed_at=NOW) == 1, \
+        "a second undo (its record failed) records the same decision again"
+
+
+def test_an_undone_album_field_of_a_cue_sheet_write_sticks_through_the_next_comparison_and_write(monkeypatch):
+    # Corrections written into a CUE sheet also save the album's own fields to its album; once the undo puts them
+    # back, the next lookup and Write to files leave the old album title.
+    from music_app.services.musicbrainz_history_undo import record_write_rows
+
+    setup_url, _repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where album_key = 'rel-cedar'"
+                                        ).fetchone()["library_id"]
+        connection.execute("insert into library.local_track_files (track_id, private_path, metadata)"
+                           " select id, 'C:/Music/' || track_key || '.flac', '{\"scan_cache\": {\"stale\": false}}'::jsonb"
+                           " from library.local_tracks")
+    library_writes_tags(setup_url, True)
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}
+    repository = MusicBrainzCorrectionsPostgresRepository(config, connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+    def set_album(title):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("update library.local_albums set title = %s where album_key = 'rel-cedar'", (title,))
+            connection.execute("update library.local_album_musicbrainz_corrections set signature = 'stale'")
+        repository.refresh(observed_at=NOW)
+
+    def written_fields():
+        return {row["field"] for row in repository.album_write(album_key="rel-cedar")["rows"]}
+
+    set_album("amber cedar")
+    [written] = [row for row in repository.album_rows(album_key="rel-cedar") if row["field"] == "album"]
+    MusicBrainzCorrectionService(repository, now=lambda: NOW).decide_rows(
+        action="approve", section="review", rows=None, actor_account_id=None)
+    record_write_rows(config, library_id=library_id, undo_ref="cue_tags:1", rows=[written], album_key="rel-cedar",
+                      connect=lambda _url: isolatedPostgres._connect(setup_url))
+    set_album(written["proposed_value"])  # Saved to the image's album with the sheet.
+    set_album(written["current_value"])  # Put back by the undo.
+    assert "album" in written_fields(), "without its decision the next Write to files writes the value again"
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        rows = [dict(row) for row in connection.execute(
+            "select album_key, field, disc_number, track_number, current_value, proposed_value"
+            " from library.musicbrainz_write_rows where undo_ref = 'cue_tags:1'").fetchall()]
+    assert repository.undo_written(library_id=library_id, rows=rows, actor_account_id=None, observed_at=NOW) == 1
+    set_album(written["current_value"])  # The next lookup compares the album again.
+    assert [row[-1] for row in _rows(repository, "rel-cedar") if row[0] == "album"] == ["undone"]
+    assert "album" not in written_fields(), "the next Write to files leaves the old album title"
+
+
 def _rows(repository, album_key):
     return [(row["field"], row["current_value"], row["proposed_value"], row["kind"], row["mode"], row["state"])
             for row in repository.album_rows(album_key=album_key)]

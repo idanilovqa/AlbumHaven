@@ -66,6 +66,12 @@ create table if not exists library.musicbrainz_cue_sheet_writes (
   cue_path text not null check (char_length(cue_path) between 1 and 4096),
   previous_content bytea not null check (octet_length(previous_content) between 1 and 1048576),
   content bytea not null check (octet_length(content) between 1 and 1048576),
+  -- The audio files the sheet plays, whose album took its album fields, and each album field the write changed
+  -- there as {field: {old, new}}: Undo puts the old values back as the write saved the new ones.
+  images text[] not null default '{}' check (cardinality(images) <= 100),
+  -- jsonb-bound: per CUE sheet write (its four album fields at most: album, album artist, year, genre)
+  album_fields jsonb not null default '{}'::jsonb check (jsonb_typeof(album_fields) = 'object'
+                                                          and octet_length(album_fields::text) <= 16384),
   written_at timestamptz not null,
   undone_at timestamptz
 );
@@ -101,6 +107,20 @@ create table if not exists library.musicbrainz_undone_writes (
   undone_at timestamptz not null,
   undone_by_account_id bigint references app.accounts(id) on delete set null,
   primary key (library_id, undo_ref)
+);
+
+-- The Edits Queue rows each write wrote, named by its entry's reference: an undo records them undone, as the queue's
+-- own Undo does, so the next comparison and the next Write to files leave the old values. Read by the reference.
+create table if not exists library.musicbrainz_write_rows (
+  library_id bigint not null references library.libraries(id) on delete cascade,
+  undo_ref text not null check (undo_ref ~ '^(tags|steps|cue_sheet|cue_tags):[0-9]{1,19}(,[0-9]{1,19}){0,99}$'),
+  album_key text not null,
+  field text not null,
+  disc_number integer not null,
+  track_number integer not null,
+  current_value text not null check (char_length(current_value) <= 4096),
+  proposed_value text not null check (char_length(proposed_value) <= 4096),
+  primary key (library_id, undo_ref, album_key, field, disc_number, track_number, current_value, proposed_value)
 );
 
 -- "Clear applied": an applied, written or undone row the library owner cleared from the Edits Queue, named by its

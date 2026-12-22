@@ -86,10 +86,11 @@ def test_approve_all_never_approves_a_one_file_row_and_it_is_approved_alone(monk
     service.decide_rows(action="approve", section="review", rows=[split, title], actor_account_id=None)
     assert dict((row[0], row[-1]) for row in _one_file_rows(repository))[kind] == "pending", \
         "a selection of several rows never approves it"
+    # Album details read an approved row "applied" (the queue's own listing reads it "approved").
     assert service.decide_rows(action="approve", section="review", rows=[split], actor_account_id=None) == 1
-    assert dict((row[0], row[-1]) for row in _one_file_rows(repository))[kind] == "approved"
+    assert dict((row[0], row[-1]) for row in _one_file_rows(repository))[kind] == "applied"
     service.decide_rows(action="unapprove", section="review", rows=None, actor_account_id=None)
-    assert dict((row[0], row[-1]) for row in _one_file_rows(repository))[kind] == "approved", \
+    assert dict((row[0], row[-1]) for row in _one_file_rows(repository))[kind] == "applied", \
         "nor does Approve all's unapprove clear it"
 
 
@@ -103,7 +104,7 @@ def test_a_written_cue_sheet_reads_written_marks_its_album_and_undo_returns_it_t
         connection.execute("delete from library.musicbrainz_correction_refresh_marks")
         connection.execute(
             "insert into library.musicbrainz_written_cue_sheets (library_id, album_key, cue_path, audio_path, content,"
-            " content_sha256, tracks) values (%s, 'rel-cedar', %s, %s, %s, %s, %s)",
+            " content_sha256, tracks, written_at) values (%s, 'rel-cedar', %s, %s, %s, %s, %s, now())",
             (library_id, "/fixture-library/Amberline/Amber Cedar/Amber Cedar.cue",
              f"/fixture-library/Amberline/Amber Cedar/{FLAC}", content, hashlib.sha256(content).hexdigest(),
              json.dumps(tracks)))
@@ -140,7 +141,8 @@ def test_the_row_undone_and_its_log_history_entry_commit_in_one_statement(monkey
                            scope=history.scope(library_id=library_id, account_id=None))
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute(_UNDONE_CUE_SQL, {"library_id": library_id, "album_key": "rel-cedar", "field": "cue",
-                                             "current": FLAC, "proposed": "3", "actor": None, **logged})
+                                             "current": FLAC, "proposed": "3", "actor": None,
+                                             "undo_ref": "cue_sheet:1", **logged})
         decision = connection.execute(
             "select decision from library.local_album_musicbrainz_correction_decisions"
             " where library_id = %s and album_key = 'rel-cedar' and field = 'cue'", (library_id,)).fetchone()
@@ -201,7 +203,8 @@ def test_a_replaced_sheet_reads_written_as_its_replacement(monkeypatch):
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute(
             "insert into library.musicbrainz_written_cue_sheets (library_id, album_key, cue_path, audio_path, content,"
-            " content_sha256, previous_content, tracks) values (%s, 'rel-cedar', %s, %s, %s, %s, %s, '[]')",
+            " content_sha256, previous_content, tracks, written_at) values (%s, 'rel-cedar', %s, %s, %s, %s, %s, '[]',"
+            " now())",
             (library_id, "/fixture-library/Amberline/Amber Cedar/Amber Cedar.cue",
              f"/fixture-library/Amberline/Amber Cedar/{FLAC}", content, hashlib.sha256(content).hexdigest(),
              b"FILE \"Other.wav\" WAVE"))

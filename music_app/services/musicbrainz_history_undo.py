@@ -10,36 +10,48 @@ changed, read from that write's record by its id:
   edits came later. A file renamed or moved again since (its track's file is elsewhere) goes back only once asked.
 - CUE sheets (``cue_sheet:<id>`` written by the app; ``cue_tags:<ids>``, corrections written into a sheet): the sheet
   as it was before, byte for byte (removed when there was none). A sheet edited since goes back only once asked, as
-  the later edits are lost.
+  the later edits are lost. The album fields a corrections write saved to its images' album go back as tags do: each
+  still holding the written value goes back, one changed again since only once asked, an empty one to empty.
 
-Undo is refused only when it cannot be done: a file gone or not found, or its old name taken by another file, which
-is never replaced. The reason says which. Every check runs again at the click, under the album's lock: an answer
-given to values that changed since is asked again (its ``token`` no longer matches). An undo writes one Log History
-entry and its undone mark in one statement. Splits and removed broken files name no write: they have no Undo.
+Only what cannot be done is left out: a file gone or not found, or a file whose old name another file took (never
+replaced). The others go back once the user is asked, naming what stays; Undo is refused only when nothing can go
+back, or when files that swapped names depend on one that cannot. Every check runs again at the click, under the
+album's lock: an answer given to values that changed since is asked again (its ``token`` no longer matches).
 
-Bounded: one keyed read of the write's record, the write's own files read or moved, one statement recording it.
+An undo ends as the Edits Queue's own Undo does: the rows the write wrote (``musicbrainz_write_rows``) are recorded
+undone by their change, so the next comparison and Write to files leave the old values.
+Then one Log History entry and the write's undone mark are written in one statement. Should that fail after the files
+went back, a second Undo finds them already as before, writes nothing to them, and records the undo. Splits and
+removed broken files name no write: they have no Undo.
+
+Bounded: keyed reads of the write's record and rows, the write's own files read or moved, one statement recording the
+rows undone and one recording the undo.
 """
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
+import logging
 import ntpath
 import os
 import re
 import weakref
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import datetime, timezone
 from pathlib import Path
 
 from music_app.services import musicbrainz_history as history
 from music_app.services.log_history_postgres import APPEND_CTE, append_params
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 
+_LOGGER = logging.getLogger(__name__)
+
 _REF = re.compile(r"^(tags|steps|cue_sheet|cue_tags):([0-9]{1,19}(?:,[0-9]{1,19}){0,99})$")
 # The Edit Tags fields a tag write records, as Log History names them.
 _FIELD_LABELS = {"album": "Album", "album_artist": "Album artist", "title": "Title", "artist": "Artist", "year": "Year",
                  "track_number": "Track number", "disc_number": "Disc number", "total_discs": "Disc total",
-                 "disc_subtitle": "Disc subtitle"}
+                 "disc_subtitle": "Disc subtitle", "genre": "Genre"}
 # File steps whose files go back by name (a track order's renames, a bonus disc's moves into disc folders), and the
 # found tracks' relocations, which may cross drives.
 _RENAMED = frozenset({"rename", "move"})
@@ -147,8 +159,40 @@ def record_tag_write(config: Mapping[str, object], *, library_id: int, album_key
                                                              "album_key": str(album_key),
                                                              "fields": json.dumps(list(fields))}).fetchone()
     except Exception:
+        _LOGGER.exception("A MusicBrainz tag write was not recorded for its Undo.")
         return None
     return ref("tags", [_mapping(row)["id"]])
+
+
+_RECORD_WRITE_ROWS_SQL = """
+    insert into library.musicbrainz_write_rows
+      (library_id, undo_ref, album_key, field, disc_number, track_number, current_value, proposed_value)
+    select %(library_id)s, %(undo_ref)s, written.album_key, written.field, written.disc_number, written.track_number,
+           written.current_value, written.proposed_value
+    from jsonb_to_recordset(%(rows)s::jsonb) as written(
+      album_key text, field text, disc_number integer, track_number integer, current_value text, proposed_value text)
+    on conflict do nothing
+"""
+_ROW_KEYS = ("album_key", "field", "disc_number", "track_number", "current_value", "proposed_value")
+
+
+def record_write_rows(config: Mapping[str, object], *, library_id: int, undo_ref: str | None,
+                      rows, album_key: str, connect=None) -> None:
+    """Record the Edits Queue rows a write wrote (each named by its change), under its entry's reference, so its
+    undo records them undone; one statement, never raises."""
+    rows = [{**{key: row.get(key) for key in _ROW_KEYS}, "album_key": str(row.get("album_key") or album_key),
+             "disc_number": int(row.get("disc_number") or 0), "track_number": int(row.get("track_number") or 0)}
+            for row in rows or ()]
+    if not undo_ref or not rows:
+        return
+    from music_app.services.postgres_connections import leased_connection
+
+    try:
+        with (connect or leased_connection)(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
+            connection.execute(_RECORD_WRITE_ROWS_SQL, {"library_id": int(library_id), "undo_ref": undo_ref,
+                                                        "rows": json.dumps(rows)})
+    except Exception:
+        _LOGGER.exception("The rows of a MusicBrainz write were not recorded for its Undo.")
 
 
 # -- Reading a write's record ----------------------------------------------------------------------------------------
@@ -185,6 +229,13 @@ _STEPS_SQL = _active_library_cte() + f"""
     where step.id = any(%(ids)s::bigint[])
     order by step.id
 """
+# The rows the write wrote, by their change (recorded undone after the undo).
+_WRITE_ROWS_SQL = """
+    select written.album_key, written.field, written.disc_number, written.track_number, written.current_value,
+           written.proposed_value
+    from library.musicbrainz_write_rows written
+    where written.library_id = %(library_id)s and written.undo_ref = %(undo_ref)s
+"""
 # A moved file found again by its track.
 _TRACK_PATHS_SQL = """
     select distinct on (files.track_id) files.track_id, files.private_path
@@ -201,7 +252,7 @@ _CUE_SHEET_SQL = _active_library_cte() + f"""
 """
 _CUE_TAGS_SQL = _active_library_cte() + f"""
     select sheet.id, sheet.library_id, sheet.album_key, sheet.cue_path, sheet.previous_content as previous,
-           sheet.content, {_album_sql("sheet")}
+           sheet.content, sheet.images, sheet.album_fields, {_album_sql("sheet")}
     from library.musicbrainz_cue_sheet_writes sheet
     join active_library on active_library.library_id = sheet.library_id
     where sheet.id = any(%(ids)s::bigint[])
@@ -250,8 +301,9 @@ class HistoryUndo:
     Tags pipeline (the corrections writer's own save); the other collaborators default to the app's."""
 
     def __init__(self, config: Mapping[str, object], *, connect=None, read=None, exists=os.path.lexists,
-                 file_steps=None, one_file=None,
-                 write_tags: Callable[..., Awaitable[bool]] | None = None) -> None:
+                 identity=None, file_steps=None, one_file=None, repository=None, cue=None,
+                 write_tags: Callable[..., Awaitable[bool]] | None = None,
+                 now: Callable[[], datetime] | None = None) -> None:
         from music_app.services.postgres_connections import leased_connection
 
         self._config = config
@@ -259,14 +311,18 @@ class HistoryUndo:
         self._connect = connect or leased_connection
         self._read = read
         self._exists = exists
+        self._identity = identity or _file_identity
         self._file_steps = file_steps
         self._one_file = one_file
+        self._repository = repository
+        self._cue_service = cue
         self._write_tags = write_tags
+        self._now = now or (lambda: datetime.now(timezone.utc))
 
     # -- What an undo would do -----------------------------------------------------------------------------------
 
     def load(self, undo_ref: str) -> dict[str, object] | None:
-        """The write's record (one keyed read, two for moved files), or None when the entry names none."""
+        """The write's record and the rows it wrote (keyed reads), or None when the entry names none."""
         parsed = parse_ref(undo_ref)
         if parsed is None:
             return None
@@ -287,11 +343,13 @@ class HistoryUndo:
                     for move in row["moves"]:
                         if move.get("track_id") is not None:
                             move["current"] = found.get(int(move["track_id"]))
+            written = [dict(_mapping(row)) for row in connection.execute(_WRITE_ROWS_SQL, {
+                "library_id": int(rows[0]["library_id"]), "undo_ref": undo_ref}).fetchall()] if rows else []
         if not rows or (kind != "tags" and len(rows) != len(ids)):
             return {"kind": kind, "ids": ids, "undo_ref": undo_ref, "rows": [], "album_key": None}
         first = rows[0]
         return {"kind": kind, "ids": ids, "undo_ref": undo_ref, "rows": rows, "library_id": int(first["library_id"]),
-                "album_key": str(first["album_key"]), "undone": bool(first["undone"]),
+                "album_key": str(first["album_key"]), "undone": bool(first["undone"]), "written_rows": written,
                 "album": {"album_title": first.get("album_title"), "artist_name": first.get("artist_name")}}
 
     def plan(self, record: Mapping[str, object]) -> dict[str, object]:
@@ -301,7 +359,7 @@ class HistoryUndo:
             return {"state": "undone"}
         if not record["rows"]:
             return {"state": "refused", "reason": NOT_RECORDED}
-        planner = {"tags": self._plan_tags, "steps": self._plan_steps, "cue_sheet": self._plan_sheets,
+        planner = {"tags": self._plan_tags, "steps": self._plan_steps, "cue_sheet": self._plan_sheet,
                    "cue_tags": self._plan_sheets}[str(record["kind"])]
         plan = planner(record)
         if plan["state"] == "ready":
@@ -313,20 +371,23 @@ class HistoryUndo:
 
         read = self._read or read_editable_tag_values
         by_file: dict[str, list[Mapping[str, object]]] = {}
+        missing: list[str] = []
         for row in record["rows"]:
             current = row.get("current_path")
             if not current or not self._exists(str(current)):
-                return {"state": "refused",
-                        "reason": f"{_name(row['path'])} is no longer in the library, so no tags were put back."}
+                if _name(row["path"]) not in missing:
+                    missing.append(_name(row["path"]))
+                continue
             by_file.setdefault(str(current), []).append(row)
-        several = len(by_file) > 1
+        several = len(by_file) + len(missing) > 1
         updates: dict[str, dict[str, str]] = {}
         questions, changes = [], []
         for path, rows in by_file.items():
             try:
                 now = read(Path(path), {str(row["field"]) for row in rows})
             except Exception:
-                return {"state": "refused", "reason": f"{_name(path)} could not be read, so no tags were put back."}
+                missing.append(_name(path))
+                continue
             for row in rows:
                 field, old, new = str(row["field"]), str(row["old_value"]), str(row["new_value"])
                 value = str(now.get(field) or "")
@@ -337,9 +398,13 @@ class HistoryUndo:
                     label = f"{_name(path)}: {label}"
                 if value != new:
                     questions.append({"label": label, "current": value, "old": old,
-                                      "message": f"{label} was changed to '{value}' after this. Put back '{old}'?"})
+                                      "message": _changed_again(label, value, old)})
                 updates.setdefault(path, {})[field] = old
-                changes.append(f"{label}: {value} → {old}")
+                changes.append(f"{label}: {_shown_value(value)} → {_shown_value(old)}")
+        if missing and not by_file:
+            return {"state": "refused", "reason": _none_left(missing, "no tags were put back")}
+        questions = [_left_out(name, "its tags stay as they are", "Put back the other files' tags?")
+                     for name in missing] + questions
         return {"state": "ready", "questions": questions,
                 "work": {"updates": updates, "changes": changes}}
 
@@ -349,41 +414,96 @@ class HistoryUndo:
                 or any(row["state"] != "done" for row in record["rows"]):
             return {"state": "refused", "reason": "These files were not moved by a finished step, so they cannot be "
                                                   "moved back."}
-        moves, questions = [], []
+        moves, questions, left = [], [], []
         for row in record["rows"]:
             for move in row["moves"]:
                 source, target = str(move["source"]), str(move["target"])
-                current = move.get("current") if "current" in move else (target if self._exists(target) else None)
+                if "current" in move:
+                    current = move["current"]
+                elif self._exists(target):
+                    current = target
+                else:
+                    # No track to find it by: a file at its old name that is this file is already back.
+                    current = source if self._exists(source) and move.get("volume_id") is not None and \
+                        self._identity(source) == (move["volume_id"], move["object_id"]) else None
+                if current and str(current) == source:
+                    continue  # Already back (an earlier undo whose record failed).
                 if not current or not self._exists(str(current)):
-                    return {"state": "refused",
-                            "reason": f"{_name(target)} can no longer be found, so nothing was moved back."}
+                    left.append((_name(target), None))
+                    continue
                 if str(current) != target:
                     questions.append({"label": _name(source), "current": str(current), "old": source,
                                       "message": f"{_name(source)} was moved or renamed again after this, to "
                                                  f"{_folder(current)}. Move it back from there?"})
-                moves.append({"source": str(current), "target": source,
-                              "track_id": move.get("track_id")})
-        leaving = {move["source"] for move in moves}
-        for move in moves:
-            if move["target"] not in leaving and self._exists(move["target"]):
-                return {"state": "refused", "reason": f"Another file is already named {_name(move['target'])}, so "
-                                                      "nothing was moved back."}
+                moves.append({"source": str(current), "target": source, "track_id": move.get("track_id")})
+        # A file whose old name is taken stays, and so does a file whose old name only it would have freed (a swap).
+        while True:
+            leaving = {move["source"] for move in moves}
+            blocked = [move for move in moves if move["target"] not in leaving and self._exists(move["target"])]
+            if not blocked:
+                break
+            for move in blocked:
+                moves.remove(move)
+                left.append((_name(move["source"]), _name(move["target"])))
+        if left and not moves:
+            name, taken = left[0]
+            return {"state": "refused", "reason": f"Another file is already named {taken}, so nothing was moved back."
+                    if taken else f"{name} can no longer be found, so nothing was moved back."}
+        questions = [{"label": name, "current": taken or "missing", "old": "",
+                      "message": f"{name} stays where it is, as another file is already named {taken}. Move the "
+                                 "other files back?" if taken else
+                                 f"{name} can no longer be found. Move the other files back?"}
+                     for name, taken in left] + questions
         return {"state": "ready", "questions": questions,
                 "work": {"moves": moves, "relocated": kinds == {_RELOCATED}}}
 
+    def _plan_sheet(self, record) -> dict[str, object]:
+        """The CUE sheet the app wrote: removed (or the one it replaced put back)."""
+        [row] = record["rows"]
+        path, previous = str(row["cue_path"]), row.get("previous")
+        current = _read_bytes(path)
+        if current == (bytes(previous) if previous is not None else None):
+            return {"state": "ready", "questions": [], "work": {"sheets": [{**row, "expected": None}]}}
+        if current is None:
+            return {"state": "refused", "reason": f"{_name(path)} is no longer there, so it was not put back."}
+        questions = [] if current == bytes(row["content"]) else [_edited(path, current)]
+        return {"state": "ready", "questions": questions, "work": {"sheets": [{**row, "expected": current}]}}
+
     def _plan_sheets(self, record) -> dict[str, object]:
-        sheets, questions = [], []
+        """The CUE sheets corrections were written into: each back to its bytes from before, and the album fields the
+        write saved to its images' album back to their old values."""
+        sheets, albums, questions, missing, changes = [], [], [], [], []
+        images = sorted({str(image) for row in record["rows"] for image in row.get("images") or []})
+        now = self._cue().image_sheet_fields(images) if images else {}
         for row in record["rows"]:
             path = str(row["cue_path"])
             current = _read_bytes(path)
             if current is None:
-                return {"state": "refused", "reason": f"{_name(path)} is no longer there, so it was not put back."}
-            if current != bytes(row["content"]):
-                questions.append({"label": _name(path), "current": hashlib.sha256(current).hexdigest(), "old": "",
-                                  "message": f"{_name(path)} was edited after this. Putting it back loses those "
-                                             "edits."})
-            sheets.append({**row, "expected": current})
-        return {"state": "ready", "questions": questions, "work": {"sheets": sheets}}
+                missing.append(_name(path))
+                continue
+            if current != bytes(row["previous"]):  # Else already back.
+                if current != bytes(row["content"]):
+                    questions.append(_edited(path, current))
+                sheets.append({**row, "expected": current})
+            fields = _album_fields_back(row, now, questions, changes)
+            if fields:
+                albums.append({"images": list(row.get("images") or []), "fields": fields})
+        if missing and not sheets and not albums:
+            return {"state": "refused", "reason": f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'} no "
+                                                  f"longer there, so {'it was' if len(missing) == 1 else 'they were'} "
+                                                  "not put back."}
+        questions = [{"label": name, "current": "missing", "old": "",
+                      "message": f"{name} is no longer there. Put back the other CUE sheets?"}
+                     for name in missing] + questions
+        return {"state": "ready", "questions": questions,
+                "work": {"sheets": sheets, "albums": albums, "changes": changes}}
+
+    def _cue(self):
+        if self._cue_service is None:
+            from music_app.services.cue_corrections import CueCorrectionService
+
+            self._cue_service = CueCorrectionService(self._config)
+        return self._cue_service
 
     def assess(self, undo_ref: str) -> dict[str, object] | None:
         """The entry's Undo as the browser shows it on select, or None when it has none."""
@@ -415,80 +535,167 @@ class HistoryUndo:
                 return {"ask": _shown(plan)}
             kind = record["kind"]
             if kind == "tags":
-                reason = await self._undo_tags(record, plan["work"], actor_account_id)
+                reason = await self._put_back_tags(record, plan["work"], actor_account_id)
             elif kind == "steps":
-                reason = await run(self._undo_steps, record, plan["work"], actor_account_id)
+                reason = await run(self._move_back, record, plan["work"])
             else:
-                reason = await run(self._undo_sheets, record, plan["work"], actor_account_id)
-        return {"refused": reason} if reason else {"undone": True}
+                reason = await run(self._put_back_sheets, record, plan["work"], actor_account_id)
+            if reason:
+                return {"refused": reason}
+            # As the queue's own Undo ends: the written rows recorded undone; then the entry and its mark.
+            await run(self._settle, record, actor_account_id)
+            if kind != "cue_sheet":
+                await run(self._mark, record, actor_account_id, *_entry(kind, record, plan["work"]))
+        return {"undone": True}
 
-    def _mark(self, record, actor_account_id, event_type: str, *, files, message: str) -> None:
+    def _settle(self, record, actor_account_id) -> None:
+        rows = record.get("written_rows") or []
+        if not rows:
+            return
+        repository = self._repository
+        if repository is None:
+            from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+
+            repository = MusicBrainzCorrectionsPostgresRepository(self._config)
+        repository.undo_written(library_id=int(record["library_id"]), actor_account_id=actor_account_id,
+                                observed_at=self._now(), rows=[{key: row[key] for key in _ROW_KEYS} for row in rows])
+
+    def _mark(self, record, actor_account_id, event_type: str, files, message: str) -> None:
         logged = append_params(history.entry(event_type, album=record["album"], files=files, message=message),
                                scope=history.scope(library_id=int(record["library_id"]), account_id=actor_account_id))
         with self._connect(self._database_url) as connection:
             connection.execute(_UNDONE_SQL, {"library_id": int(record["library_id"]), "undo_ref": record["undo_ref"],
                                              "actor": actor_account_id, **logged})
 
-    async def _undo_tags(self, record, work, actor_account_id) -> str | None:
-        from starlette.concurrency import run_in_threadpool
-
+    async def _put_back_tags(self, record, work, actor_account_id) -> str | None:
         updates = work["updates"]
-        if updates:
-            if self._write_tags is None:
-                return "Writing to files is turned off on this server."
-            album = {**record["album"], "library_id": record["library_id"]}
-            if not await self._write_tags(album, record["album_key"], updates, actor_account_id):
-                return "The tags could not be put back."
-        await run_in_threadpool(self._mark, record, actor_account_id, "musicbrainz_correction_undo",
-                                files=list(updates), message="; ".join(work["changes"]))
+        if not updates:
+            return None  # Already as before.
+        if self._write_tags is None:
+            return "Writing to files is turned off on this server."
+        album = {**record["album"], "library_id": record["library_id"]}
+        if not await self._write_tags(album, record["album_key"], updates, actor_account_id):
+            return "The tags could not be put back."
         return None
 
-    def _undo_steps(self, record, work, actor_account_id) -> str | None:
+    def _move_back(self, record, work) -> str | None:
         from music_app.services.musicbrainz_file_steps import UNDO_RENAME, FileStepFailed, plan_moves
 
+        moves = work["moves"]
+        if not moves:
+            return None  # Already back.
         steps = self._file_steps
         if steps is None:
             from music_app.services.musicbrainz_file_steps import FileStepsPostgres
 
             steps = FileStepsPostgres(self._config)
-        moves = work["moves"]
         library_id, album_key = int(record["library_id"]), str(record["album_key"])
         if work["relocated"]:
             try:
                 steps.relocate_many(library_id=library_id, album_key=album_key, moves=moves)
             except FileStepFailed as error:
                 return str(error)
-            event = "file_move_undo"
-        else:
-            planned = plan_moves([(move["source"], move["target"]) for move in moves])
-            for move, plan in zip(moves, planned):
-                plan["track_id"] = move.get("track_id")
-            step = steps.record(library_id=library_id, album_key=album_key, kind=UNDO_RENAME, moves=planned,
-                                request_id=None)
-            reason = steps.rename(step, planned)
-            if reason:
-                return reason
-            event = "file_move_undo" if {row["kind"] for row in record["rows"]} == {"move"} else "file_rename_undo"
-        self._mark(record, actor_account_id, event, files=[move["target"] for move in moves],
-                   message="; ".join(f"{_name(move['source'])} → {_name(move['target'])}" for move in moves))
-        return None
+            return None
+        planned = plan_moves([(move["source"], move["target"]) for move in moves])
+        for move, plan in zip(moves, planned):
+            plan["track_id"] = move.get("track_id")
+        step = steps.record(library_id=library_id, album_key=album_key, kind=UNDO_RENAME, moves=planned,
+                            request_id=None)
+        return steps.rename(step, planned)
 
-    def _undo_sheets(self, record, work, actor_account_id) -> str | None:
+    def _put_back_sheets(self, record, work, actor_account_id) -> str | None:
         steps = self._one_file
         if steps is None:
             from music_app.services.musicbrainz_one_file_steps import OneFileSteps
 
             steps = OneFileSteps(self._config)
         if record["kind"] == "cue_sheet":
+            # Its entry, the row undone and the undone mark are one statement of its own.
             [sheet] = work["sheets"]
             return steps.undo_cue_write(sheet, actor_account_id=actor_account_id, undo_ref=record["undo_ref"])
-        reason = steps.put_back_sheets(work["sheets"])
+        reason = steps.put_back_sheets(work["sheets"]) if work["sheets"] else None
         if reason:
             return reason
-        self._mark(record, actor_account_id, "musicbrainz_correction_undo",
-                   files=[sheet["cue_path"] for sheet in work["sheets"]],
-                   message="; ".join(f"{_name(sheet['cue_path'])} put back" for sheet in work["sheets"]))
+        for album in work["albums"]:
+            try:
+                self._cue().put_back_sheet_fields(library_id=int(record["library_id"]), images=album["images"],
+                                                  sheet_fields=album["fields"])
+            except Exception:
+                _LOGGER.exception("Undo %s: the album fields were not put back.", record["undo_ref"])
+                return "The CUE sheet was put back, but its album fields could not be."
         return None
+
+
+def _album_fields_back(row, now, questions, changes) -> dict[str, str]:
+    """The album fields of one sheet's write to put back, given what the indexed images' albums hold ``now``: each not
+    already holding its old value, asked first when it holds neither the written value nor the old (``questions``,
+    ``changes``). Its images' album no longer indexed: only the sheet goes back."""
+    album_fields = row.get("album_fields") or {}
+    if isinstance(album_fields, str):
+        album_fields = json.loads(album_fields)
+    held = next((now[str(image)] for image in sorted(row.get("images") or []) if str(image) in now), None)
+    if not album_fields or held is None:
+        return {}
+    back = {}
+    for field, written in album_fields.items():
+        old, new, value = str(written["old"]), str(written["new"]), str(held.get(field) or "")
+        if value == old:
+            continue  # Already as before the write.
+        label = _FIELD_LABELS[field]
+        if value != new:
+            questions.append({"label": label, "current": value, "old": old,
+                              "message": _changed_again(label, value, old)})
+        back[field] = old
+        changes.append(f"{label}: {_shown_value(value)} → {_shown_value(old)}")
+    return back
+
+
+def _file_identity(path: str):
+    from music_app.services.musicbrainz_file_steps import _identity
+
+    return _identity(path)
+
+
+def _shown_value(value: str) -> str:
+    return value if value else history.EMPTY
+
+
+def _changed_again(label: str, value: str, old: str) -> str:
+    if not value:
+        return f"{label} was cleared after this. Put back '{old}'?"
+    if not old:
+        return f"{label} was changed to '{value}' after this. Put it back to empty?"
+    return f"{label} was changed to '{value}' after this. Put back '{old}'?"
+
+
+def _edited(path: str, current: bytes) -> dict[str, object]:
+    return {"label": _name(path), "current": hashlib.sha256(current).hexdigest(), "old": "",
+            "message": f"{_name(path)} was edited after this. Putting it back loses those edits."}
+
+
+def _left_out(name: str, what: str, rest: str) -> dict[str, object]:
+    return {"label": name, "current": "missing", "old": "",
+            "message": f"{name} is no longer in the library, so {what}. {rest}"}
+
+
+def _none_left(names: list[str], what: str) -> str:
+    return f"{names[0]} is no longer in the library, so {what}." if len(names) == 1 else \
+        f"{', '.join(names)} are no longer in the library, so {what}."
+
+
+def _entry(kind: str, record, work) -> tuple[str, list[str], str]:
+    """The undo's Log History entry: its type, its files and its message."""
+    if kind == "tags":
+        return "musicbrainz_correction_undo", list(work["updates"]), "; ".join(work["changes"])
+    if kind == "steps":
+        moves = work["moves"]
+        event = "file_move_undo" if work["relocated"] or {row["kind"] for row in record["rows"]} == {"move"} \
+            else "file_rename_undo"
+        return event, [move["target"] for move in moves], "; ".join(
+            f"{_name(move['source'])} → {_name(move['target'])}" for move in moves)
+    sheets = work["sheets"] or record["rows"]
+    return "musicbrainz_correction_undo", [sheet["cue_path"] for sheet in sheets], "; ".join(
+        [f"{_name(sheet['cue_path'])} put back" for sheet in sheets] + work.get("changes", []))
 
 
 def _shown(plan: Mapping[str, object]) -> dict[str, object]:

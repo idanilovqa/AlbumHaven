@@ -65,6 +65,13 @@ def _with_sheet_fields(entry: Mapping[str, object], sheet_fields: Mapping[str, s
     return updated
 
 
+def sheet_field_values(entry: Mapping[str, object]) -> dict[str, str]:
+    """An image's scan entry's album fields as a sheet holds them (``_with_sheet_fields`` reversed); empty when unset."""
+    values = {field: str(entry.get(field) or "") for field in _SHEET_FIELDS}
+    values["year"] = str(entry.get("release_date") or entry.get("year") or "")
+    return values
+
+
 def save_sheet_fields_in_background(service: "CueCorrectionService", *, program_id: int,
                                     sheet_fields: Mapping[str, str]) -> None:
     """The structural save of a sheet's album fields, off the request like an Edit Tags save's finalize."""
@@ -351,8 +358,11 @@ class CueCorrectionService:
         writer = self._external_writer or CueExternalWriteService(self._config)
         writes = []
         for program_id in by_program:
-            if sheets[program_id]:
-                self.save_sheet_fields_to_image_album(program_id=program_id, sheet_fields=sheets[program_id])
+            saved = self.save_sheet_fields_to_image_album(program_id=program_id, sheet_fields=sheets[program_id]) \
+                if sheets[program_id] else None
+            images, before = (saved or {}).get("images") or [], (saved or {}).get("before") or {}
+            album_fields = {field: {"old": old, "new": sheets[program_id][field].strip()}
+                            for field, old in before.items()}
             if not self._write_enabled(library_id):
                 continue
             try:
@@ -364,13 +374,16 @@ class CueCorrectionService:
                     writes.append(connection.execute(
                         """/* cue_record_sheet_write */
                         insert into library.musicbrainz_cue_sheet_writes
-                          (library_id, album_key, cue_path, previous_content, content, written_at)
-                        values (%s, %s, %s, %s, %s, now()) returning id""",
-                        (library_id, album_key, written["path"], written["previous"], written["content"]),
+                          (library_id, album_key, cue_path, previous_content, content, images, album_fields,
+                           written_at)
+                        values (%s, %s, %s, %s, %s, %s, %s, now()) returning id""",
+                        (library_id, album_key, written["path"], written["previous"], written["content"], images,
+                         Jsonb(album_fields)),
                     ).fetchone()["id"])
         return writes
 
-    def save_sheet_fields_to_image_album(self, *, program_id: int, sheet_fields: Mapping[str, str]) -> None:
+    def save_sheet_fields_to_image_album(self, *, program_id: int | None, sheet_fields: Mapping[str, str],
+                                         images: list[str] | None = None) -> dict[str, object]:
         """Save a sheet's album fields as an Edit Tags save of its image would, so the change shows on the card,
         in Album Details, search and the artist tree (owner, Sandbox1 2026-12-07: "Any tag change should be
         immediately seen in the app, regardless of the format"). The editor shows it at once optimistically.
@@ -378,28 +391,37 @@ class CueCorrectionService:
         A CUE track belongs to the album of the image it plays (`_write_cue_program_revision`), so the image's
         entry takes the fields and the inventory's structural edit moves or renames that album; the sheet's tracks
         follow the image in the same transaction. Work is bounded by the program's images and tracks.
+
+        ``images`` names the images when known (an Undo putting back the fields it changed); without a program only
+        the images' album is saved. Returns the images and, per field it changed, the value it held before
+        (``sheet_field_values``): nothing changed, nothing saved.
         """
         from music_app.services.cache import persist_structural_tag_edit_for_config
         from music_app.services.empty_local_album_retirement import retire_vacated_local_albums
         from music_app.services.scan_cache_persistence import select_scan_cache_adapter
 
-        with self._connect(self._database_url) as connection:
-            images = [str(row["private_path"]) for row in connection.execute(
-                """/* cue_program_images */
-                select distinct media.private_path
-                from library.cue_track_segments s
-                join library.cue_media_sources media on media.id = s.media_source_id
-                where s.program_id = %s""",
-                (program_id,),
-            ).fetchall()]
+        if images is None:
+            with self._connect(self._database_url) as connection:
+                images = sorted(str(row["private_path"]) for row in connection.execute(
+                    """/* cue_program_images */
+                    select distinct media.private_path
+                    from library.cue_track_segments s
+                    join library.cue_media_sources media on media.id = s.media_source_id
+                    where s.program_id = %s""",
+                    (program_id,),
+                ).fetchall())
         previous = select_scan_cache_adapter(self._config).load_file_entries(set(images))
         updated = {path: _with_sheet_fields(entry, sheet_fields) for path, entry in previous.items()}
         changed = {field for path, entry in updated.items() for field in _SHEET_FIELDS
                    if entry.get(field) != previous[path].get(field)}
         if not changed:
-            return
+            return {"images": images, "before": {}}
+        held = sheet_field_values(previous[min(previous)])
+        before = {field: held[field] for field in sheet_fields if field in changed}
 
         def sheet_tracks_follow_their_image(connection) -> None:
+            if program_id is None:
+                return
             moves = connection.execute(
                 """/* cue_tracks_follow_image_album */
                 with moved as (
@@ -427,6 +449,31 @@ class CueCorrectionService:
             changed_field_names=changed,
             before_commit=sheet_tracks_follow_their_image,
         )
+        return {"images": images, "before": before}
+
+    def image_sheet_fields(self, images: list[str]) -> dict[str, dict[str, str]]:
+        """The album fields each indexed image's album holds now, by path (one keyed read of their scan entries)."""
+        from music_app.services.scan_cache_persistence import select_scan_cache_adapter
+
+        entries = select_scan_cache_adapter(self._config).load_file_entries(set(images))
+        return {path: sheet_field_values(entry) for path, entry in entries.items()}
+
+    def put_back_sheet_fields(self, *, library_id: int, images: list[str], sheet_fields: Mapping[str, str]) -> None:
+        """Save album fields back to the images' album as the write saved them, the sheet's tracks following the
+        program that plays the images now (the put-back sheet's, indexed again). A field already back saves nothing."""
+        with self._connect(self._database_url) as connection:
+            row = connection.execute(
+                """/* cue_program_of_images */
+                select s.program_id
+                from library.cue_media_sources media
+                join library.cue_track_segments s on s.media_source_id = media.id
+                join library.cue_programs p on p.id = s.program_id
+                where media.library_id = %s and media.private_path = any(%s) and p.is_active and p.is_valid
+                order by s.program_id desc limit 1""",
+                (library_id, list(images)),
+            ).fetchone()
+        self.save_sheet_fields_to_image_album(program_id=row["program_id"] if row else None,
+                                              sheet_fields=sheet_fields, images=list(images))
 
     def load_editor(self, *, actor: object, cue_segment_ref: object) -> dict[str, object]:
         _account_id, library_id = self._scope(actor)

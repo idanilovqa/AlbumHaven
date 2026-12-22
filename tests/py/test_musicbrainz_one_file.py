@@ -85,6 +85,12 @@ def test_a_written_cue_sheet_keeps_its_row_while_the_album_shows_as_its_tracks()
     assert [(row["kind"], row["proposed_value"], row["mode"]) for row in rows] == [(CUE_KIND, "12", "review")]
 
 
+def test_a_written_cue_sheet_is_listed_with_its_undo_whatever_its_recorded_track_count():
+    rows = one_file_rows({"written_cue": {"file_name": "Northbound Static.flac", "track_count": 0, "replaced": True}},
+                         source="musicbrainz", exceptions={})
+    assert [(row["kind"], row["field"]) for row in rows] == [(CUE_KIND, CUE_REPLACE_FIELD)]
+
+
 def test_a_removed_row_stays_removed_and_a_one_track_release_gets_nothing():
     album = {"one_file": {"file_name": "Salt and Cedar.flac", "track_count": 10}}
     assert one_file_rows(

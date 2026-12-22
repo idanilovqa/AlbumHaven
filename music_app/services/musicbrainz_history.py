@@ -37,15 +37,19 @@ _FIELD_LABELS = {"album": "Album", "album_artist": "Album artist", "title": "Tit
 _MAX_MESSAGE = 4000
 
 
+EMPTY = "(empty)"
+
+
 def change_text(rows: Iterable[Mapping[str, object]]) -> str:
-    """Each row's change as "Field: old → new", a track's with its place ("Disc 1 track 2 title: …")."""
+    """Each row's change as "Field: old → new", a track's with its place ("Disc 1 track 2 title: …"); an empty
+    value reads "(empty)"."""
     parts = []
     for row in rows:
         label = _FIELD_LABELS.get(str(row.get("field")), str(row.get("field")).replace("_", " ").capitalize())
         track = int(row.get("track_number") or 0)
         if track:
             label = f"Disc {int(row.get('disc_number') or 1)} track {track} {label.lower()}"
-        parts.append(f"{label}: {row.get('current_value') or ''} → {row.get('proposed_value') or ''}")
+        parts.append(f"{label}: {row.get('current_value') or EMPTY} → {row.get('proposed_value') or EMPTY}")
     text = "; ".join(parts)
     return text if len(text) <= _MAX_MESSAGE else f"{text[:_MAX_MESSAGE - 1]}…"
 

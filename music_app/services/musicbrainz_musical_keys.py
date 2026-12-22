@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from functools import lru_cache
 
 Key = tuple[str, str, "str | None"]
 
@@ -122,7 +123,12 @@ def _find_key(tokens: list[str]) -> tuple[Key, int, int] | None:
 
 def musical_key(title: object) -> Key | None:
     """The title's key: (tonic a-g, "", "sharp" or "flat", "major", "minor" or None); None without one."""
-    japanese = _JAPANESE.search(str(title or ""))
+    return _musical_key(str(title or ""))
+
+
+@lru_cache(maxsize=8192)
+def _musical_key(title: str) -> Key | None:
+    japanese = _JAPANESE.search(title)
     if japanese:
         accidental = {"嬰": "sharp", "変": "flat"}.get(japanese.group(1), "")
         return _JAPANESE_TONICS[japanese.group(2)], accidental, "major" if japanese.group(3) == "長" else "minor"

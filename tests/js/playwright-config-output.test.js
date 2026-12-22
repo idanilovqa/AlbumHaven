@@ -91,6 +91,8 @@ function loadConfigHeadless(configPath, { headed = false } = {}) {
   return JSON.parse(result.stdout);
 }
 
+const loadedConfigs = new Map();
+
 function loadConfigBrowser(configPath, browser = '', options = {}) {
   const repoRoot = path.join(__dirname, '..', '..');
   const browserArg = browser ? `, '--browser=${browser}'` : '';
@@ -121,14 +123,18 @@ function loadConfigBrowser(configPath, browser = '', options = {}) {
   delete env.PLAYWRIGHT_CHROME_EXECUTABLE;
   delete env.PLAYWRIGHT_SERVE_REAL_APP;
   env.ALBUM_HAVEN_PLAYWRIGHT_INVENTORY_DISCOVERY = '1';
-  const result = spawnSync(process.execPath, ['-e', script], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    env,
-    windowsHide: true,
-  });
-  assert.equal(result.status, 0, `${configPath} (${browser || 'default'}): ${result.stderr}`);
-  return JSON.parse(result.stdout);
+  // Two tests read the same config and browser; each combination starts one process.
+  if (!loadedConfigs.has(script)) {
+    const result = spawnSync(process.execPath, ['-e', script], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      env,
+      windowsHide: true,
+    });
+    assert.equal(result.status, 0, `${configPath} (${browser || 'default'}): ${result.stderr}`);
+    loadedConfigs.set(script, result.stdout);
+  }
+  return JSON.parse(loadedConfigs.get(script));
 }
 
 const browserContractConfigs = [

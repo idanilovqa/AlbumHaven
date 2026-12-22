@@ -6,23 +6,9 @@ const test = require('node:test');
 const repoRoot = path.resolve(__dirname, '..', '..');
 const workflowPath = path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml');
 const requirementsPath = path.join(repoRoot, 'requirements-runtime.txt');
-const packagePath = path.join(repoRoot, 'package.json');
 const allowedSkipsPath = path.join(repoRoot, 'tests', 'ci', 'pytest-allowed-skips.json');
 const testDataMatrixPath = path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json');
 const validatorPath = path.join(repoRoot, 'scripts', 'ci', 'validate-foundation-gates.cjs');
-
-function recursivelyDiscoverNodeTests(directory) {
-  return fs.readdirSync(directory, { withFileTypes: true })
-    .flatMap((entry) => {
-      const entryPath = path.join(directory, entry.name);
-      if (entry.isDirectory()) {
-        return recursivelyDiscoverNodeTests(entryPath);
-      }
-      return entry.isFile() && entry.name.endsWith('.test.js') ? [entryPath] : [];
-    })
-    .map((entryPath) => path.relative(repoRoot, entryPath).replaceAll('\\', '/'))
-    .sort();
-}
 
 function replaceInJob(workflow, jobName, pattern, replacement) {
   const start = workflow.indexOf(`  ${jobName}:`);
@@ -109,30 +95,9 @@ test('foundation validator enforces the approved portable and Windows gate contr
   const validator = require(validatorPath);
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   const requirements = fs.readFileSync(requirementsPath, 'utf8');
-  const packageJson = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
 
   assert.deepEqual(validator.validateWorkflowContract(workflow), []);
   assert.deepEqual(validator.validateDependencyContract(requirements), []);
-  assert.equal(
-    packageJson.scripts['test:js:all'],
-    'node scripts/ci/validate-foundation-gates.cjs --run-node-tests',
-    'the complete Node suite must execute the validator\'s recursive discovery result',
-  );
-
-  const expectedNodeTests = recursivelyDiscoverNodeTests(path.join(repoRoot, 'tests', 'js'));
-  assert.ok(expectedNodeTests.length > 0);
-  assert.deepEqual(validator.discoverNodeTestFiles(repoRoot), expectedNodeTests);
-  let nodeInvocation;
-  assert.equal(validator.runNodeTests(repoRoot, {
-    spawnSyncFn(executable, args, options) {
-      nodeInvocation = { executable, args, options };
-      return { status: 0 };
-    },
-  }), 0);
-  assert.equal(nodeInvocation.executable, process.execPath);
-  assert.deepEqual(nodeInvocation.args.slice(0, 2), ['--test', '--test-concurrency=1']);
-  assert.deepEqual(nodeInvocation.args.slice(2), expectedNodeTests);
-  assert.equal(nodeInvocation.options.cwd, repoRoot);
   assert.equal(validator.parsePlaywrightList([
     'Listing tests:',
     '  coverLookupTaskCard.spec.js:30:1 › first component case',

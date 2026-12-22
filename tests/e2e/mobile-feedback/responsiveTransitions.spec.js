@@ -9,7 +9,7 @@ import { resizeViewport } from '../helpers/viewportResize.js';
 test.use({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/151.0.0.0 Safari/537.36', isMobile: false });
 
 for (const palette of ['black', 'parchment-pine']) {
-  test(`appearance drafts and page navigation survive phone/desktop transitions in ${palette}`, async ({ page, app, snapshot }) => {
+  test(`FTC-PHONE-FEEDBACK-052 appearance drafts and page navigation survive phone/desktop transitions in ${palette}`, async ({ page, app, snapshot }) => {
     const appearance = new UtilityAppearanceTab(page);
     const settings = new SettingsModalAppBar(page);
     const album = new TrackModal(page);

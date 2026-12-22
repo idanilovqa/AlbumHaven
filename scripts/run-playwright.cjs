@@ -90,6 +90,11 @@ const MANAGED_ISOLATED_APP_ENV = 'PLAYWRIGHT_MANAGED_APP';
 // Set by the functional shard runner only: start the managed app exactly as a test run would (sign-in,
 // prewarm, background idle), run no tests, then stop it. The golden image freezes the settled result.
 const SETTLE_ONLY_ENV = 'ALBUM_HAVEN_E2E_SETTLE_ONLY';
+// Set with it, to `full`, by the shard runner's once-per-run proving start (P9-CI-033): once background work
+// is idle, a Full Rescan through the app's own route, so the run reports what a rescan writes on top.
+const SETTLE_SCAN_ENV = 'ALBUM_HAVEN_E2E_SETTLE_SCAN';
+const SETTLE_SCAN_MODES = Object.freeze(['full']);
+const MANAGED_SETTLE_SCAN_TIMEOUT_MS = 10 * 60 * 1000;
 const MANAGED_ISOLATED_RESTART_CONTROL_DIR_ENV = 'ALBUM_HAVEN_E2E_RESTART_CONTROL_DIR';
 const MANAGED_ISOLATED_PRESERVE_ON_SHUTDOWN_ENV = 'ALBUM_HAVEN_E2E_PRESERVE_ON_SHUTDOWN';
 const MANAGED_ISOLATED_REUSE_STATE_ENV = 'ALBUM_HAVEN_E2E_REUSE_STATE';
@@ -1432,6 +1437,74 @@ async function prewarmFunctionalFixture(port, options = {}) {
   return true;
 }
 
+// Starts a Full Rescan as the app bar does (POST /refresh-api, the session's CSRF token from a read) and waits
+// until it has finished and every background owner is idle again.
+async function settleScanFunctionalFixture(child, port, options = {}) {
+  const fetchHttpResponseCompleteFn = options.fetchHttpResponseCompleteFn || fetchHttpResponseComplete;
+  const sleepFn = options.sleepFn || sleep;
+  const nowFn = options.nowFn || Date.now;
+  const timeoutMs = Number(options.timeoutMs || MANAGED_SETTLE_SCAN_TIMEOUT_MS);
+  const scanName = 'Full Rescan';
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const requestHeaders = options.requestHeaders || {};
+  const readStatus = async () => {
+    const response = await fetchHttpResponseCompleteFn(`${baseUrl}/status`, {
+      requestTimeoutMs: 5000, headers: requestHeaders,
+    });
+    let status = null;
+    try {
+      status = response?.ok ? JSON.parse(String(response.body || '')) : null;
+    } catch {
+      status = null;
+    }
+    return { response, status };
+  };
+  const before = await readStatus();
+  const csrfPair = cookiePair(before.response?.setCookieHeaders, '__Host-album_haven_csrf');
+  if (!before.status || !csrfPair) {
+    throw new Error(`Managed functional fixture could not read its status and CSRF token before its ${scanName}.`);
+  }
+  const startedGeneration = Number(before.status.scan_generation || 0);
+  const refresh = await fetchHttpResponseCompleteFn(`${baseUrl}/refresh-api`, {
+    method: 'POST',
+    requestTimeoutMs: 30000,
+    headers: {
+      ...requestHeaders,
+      Cookie: [requestHeaders.Cookie, csrfPair].filter(Boolean).join('; '),
+      'Content-Type': 'application/json',
+      Origin: baseUrl,
+      'x-album-haven-csrf': csrfPair.slice(csrfPair.indexOf('=') + 1),
+    },
+    body: JSON.stringify({ full_rescan: true }),
+  });
+  if (!refresh?.ok) {
+    throw new Error(`Managed functional fixture ${scanName} was refused with HTTP ${Number(refresh?.statusCode || 0)}.`);
+  }
+  const deadline = nowFn() + timeoutMs;
+  let last = before.status;
+  while (nowFn() <= deadline) {
+    if (child.exitCode !== null && child.exitCode !== undefined) {
+      throw new Error(`Managed functional fixture app exited during its ${scanName} with code ${String(child.exitCode)}.`);
+    }
+    last = (await readStatus()).status || last;
+    if (Number(last?.scan_generation || 0) > startedGeneration && last?.scan_in_progress === false) {
+      if (last.scan_outcome !== 'completed') {
+        throw new Error(`Managed functional fixture ${scanName} ended ${String(last.scan_outcome)}.`);
+      }
+      return (options.waitForFunctionalFixtureBackgroundIdleFn || waitForFunctionalFixtureBackgroundIdle)(child, port, {
+        fetchHttpResponseCompleteFn,
+        requestHeaders,
+        sleepFn,
+        nowFn,
+        timeoutMs,
+      });
+    }
+    await sleepFn(500);
+  }
+  throw new Error(`Timed out after ${timeoutMs} ms waiting for the managed functional fixture ${scanName}. `
+    + `Last status: ${JSON.stringify(last)}`);
+}
+
 async function waitForFunctionalFixtureBackgroundIdle(child, port, options = {}) {
   const timeoutMs = Number(options.timeoutMs || MANAGED_FUNCTIONAL_FIXTURE_WARMUP_TIMEOUT_MS);
   const pollIntervalMs = Number(options.pollIntervalMs || 250);
@@ -1468,6 +1541,12 @@ async function waitForFunctionalFixtureBackgroundIdle(child, port, options = {})
       && lastStatus.pending_cover_refresh_after_scan === false
       // Absent on an app without the Problematic Files index (older fixtures).
       && lastStatus.problematic_index_in_progress !== true
+      // The one-time file identity backfill (migration 0358) stats every file after start-up, and the folder
+      // file count backfill (migration 0362) walks every root; the started image keeps both completions, so
+      // no case pays for them. Absent on an app without them; the shard runner checks their persisted
+      // completion (functional-golden-image.py backfills), so a backfill not yet started never reads as done.
+      && lastStatus.file_identity_backfill_in_progress !== true
+      && (lastStatus.folder_file_counts_backfill === null || lastStatus.folder_file_counts_backfill === undefined)
     );
     consecutiveIdlePolls = idle ? consecutiveIdlePolls + 1 : 0;
     if (consecutiveIdlePolls >= stablePollCount) return;
@@ -1659,6 +1738,17 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
         fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
         requestHeaders,
       });
+      const settleScan = String(childEnv[SETTLE_SCAN_ENV] || '').trim();
+      if (settleScan && !SETTLE_SCAN_MODES.includes(settleScan)) {
+        throw new Error(`${SETTLE_SCAN_ENV} must be one of ${SETTLE_SCAN_MODES.join(', ')}, not ${settleScan}.`);
+      }
+      if (String(childEnv[SETTLE_ONLY_ENV] || '').trim() === '1' && settleScan) {
+        await (options.settleScanFunctionalFixtureFn || settleScanFunctionalFixture)(child, port, {
+          fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
+          waitForFunctionalFixtureBackgroundIdleFn,
+          requestHeaders,
+        });
+      }
     } else if (options.waitForProblematicIndex !== false && childEnv.ALBUM_HAVEN_FIXTURE_PROFILE) {
       // Every fixture profile provisions the fixture login (isolatedLibraryApp.py) and has a Problematic Files
       // index, so a failed sign-in fails startup instead of skipping the wait.
@@ -4410,6 +4500,7 @@ module.exports = {
     collectLocalCoverPreviewUrls,
     prewarmFunctionalFixture,
     waitForFunctionalFixtureBackgroundIdle,
+    settleScanFunctionalFixture,
     MANAGED_FUNCTIONAL_FIXTURE_WARMUP_TIMEOUT_MS,
     waitForManagedIsolatedAppReady,
     waitForDirectChildExit,

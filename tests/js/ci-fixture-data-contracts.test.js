@@ -536,7 +536,7 @@ test('functional shard contract owns every browser-functional case exactly once'
   const errors = validateFunctionalShards(contract, expectedCases);
 
   assert.deepEqual(errors, []);
-  assert.equal(contract.shards.length, 40);
+  assert.equal(contract.shards.length, 38);
   assert.equal(contract.shards.every((shard) => shard.invocations.length > 0), true);
   assert.equal(contract.workersPerInvocation, 1);
 });

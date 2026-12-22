@@ -1,7 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const { pipelineTriggerErrors } = require('./pipeline-change-class.cjs');
+const { listPlaywrightTests } = require('./playwright-list.cjs');
+const { discoverNodeTestFiles } = require('./run-node-tests.cjs');
 
 const MINIMUM_PYTEST_CASES = 3037;
 const MINIMUM_PYTEST_MODULES = 147;
@@ -15,64 +16,14 @@ function jobSource(workflow, jobName, nextJobName) {
   return workflow.slice(start, end);
 }
 
-function discoverNodeTestFiles(repoRoot) {
-  const testRoot = path.join(repoRoot, 'tests', 'js');
-  const visit = (directory) => fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    const entryPath = path.join(directory, entry.name);
-    if (entry.isDirectory()) return visit(entryPath);
-    return entry.isFile() && entry.name.endsWith('.test.js') ? [entryPath] : [];
-  });
-  return visit(testRoot)
-    .map((filePath) => path.relative(repoRoot, filePath).replaceAll('\\', '/'))
-    .sort();
-}
-
-function runNodeTests(repoRoot, options = {}) {
-  const spawnSyncFn = options.spawnSyncFn || spawnSync;
-  const testFiles = discoverNodeTestFiles(repoRoot);
-  if (testFiles.length === 0) throw new Error('Node test discovery is empty');
-  const result = spawnSyncFn(process.execPath, [
-    '--test',
-    '--test-concurrency=1',
-    ...testFiles,
-  ], {
-    cwd: repoRoot,
-    env: process.env,
-    stdio: 'inherit',
-    windowsHide: true,
-  });
-  if (result.error) throw result.error;
-  if (result.signal) throw new Error(`Node test process terminated by ${result.signal}`);
-  return Number(result.status || 0);
-}
-
 function parsePlaywrightList(output) {
   return String(output || '').split(/\r?\n/).filter(
     (line) => /^\s*(?:\[[^\]]+\]\s+›\s+)?[^:]+:\d+:\d+\s+›\s+.+/.test(line),
   );
 }
 
-function discoverComponentCases(repoRoot, options = {}) {
-  const spawnSyncFn = options.spawnSyncFn || spawnSync;
-  const cliPath = path.join(repoRoot, 'node_modules', '@playwright', 'test', 'cli.js');
-  const result = spawnSyncFn(process.execPath, [
-    cliPath,
-    'test',
-    '--list',
-    '--reporter=line',
-    `--config=${COMPONENT_CONFIG}`,
-  ], {
-    cwd: repoRoot,
-    env: { ...process.env, ALBUM_HAVEN_PLAYWRIGHT_INVENTORY_DISCOVERY: '1' },
-    encoding: 'utf8',
-    stdio: 'pipe',
-    windowsHide: true,
-  });
-  if (result.error || result.signal || result.status !== 0) {
-    const detail = String(result.stderr || result.stdout || result.error?.message || '').trim();
-    throw new Error(`Playwright component discovery failed${detail ? `: ${detail}` : ''}`);
-  }
-  return parsePlaywrightList(result.stdout);
+function discoverComponentCases(repoRoot) {
+  return parsePlaywrightList(listPlaywrightTests(repoRoot, COMPONENT_CONFIG));
 }
 
 // The test-data matrix contract checks case names; this count stops the
@@ -147,12 +98,15 @@ function validateWorkflowContract(workflow) {
   ], 'foundation workflow', errors);
 
   const jobs = {
+    // The performance shards' shared library image (P9-CI-047); validate-performance-matrix.cjs owns its steps.
+    libraryImage: jobSource(workflow, 'e2e_performance_library_image', 'test_android'),
     portable: jobSource(workflow, 'test_js', 'test_components'),
     components: jobSource(workflow, 'test_components', 'test_node_windows'),
     windowsNode: jobSource(workflow, 'test_node_windows', 'test_python'),
     python: jobSource(workflow, 'test_python', 'e2e_production_parity'),
     parity: jobSource(workflow, 'e2e_production_parity', 'e2e_phase7'),
-    phase7: jobSource(workflow, 'e2e_phase7', 'e2e_mobile'),
+    phase7: jobSource(workflow, 'e2e_phase7', 'e2e_phase7_boundary'),
+    phase7Boundary: jobSource(workflow, 'e2e_phase7_boundary', 'e2e_mobile'),
     mobile: jobSource(workflow, 'e2e_mobile', 'e2e_functional'),
     functional: jobSource(workflow, 'e2e_functional', 'e2e_performance_ci'),
     performance: jobSource(workflow, 'e2e_performance_ci', 'review_scope'),
@@ -191,6 +145,11 @@ function validateWorkflowContract(workflow) {
       errors.push('components job must remain available to forks without secrets');
     }
     if (/secrets\./.test(jobs.components)) errors.push('components job must not receive secrets');
+  }
+
+  if (jobs.libraryImage && (!/runs-on:\s*windows-2025/.test(jobs.libraryImage)
+    || !/github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository/.test(jobs.libraryImage))) {
+    errors.push('performance library image job must run on windows-2025 and be limited to a same-repository pull request');
   }
 
   for (const [name, source] of [['windows Node', jobs.windowsNode], ['Windows Python', jobs.python]]) {
@@ -254,6 +213,7 @@ function validateWorkflowContract(workflow) {
   for (const [name, source, command] of [
     ['Phase 7 auth', jobs.phase7, 'npm run test:e2e:phase7:auth'],
     ['Phase 7 admin', jobs.phase7, 'npm run test:e2e:phase7:admin'],
+    ['Phase 7 admin capability boundary', jobs.phase7Boundary, 'npm run test:e2e:phase7:admin'],
     ['Phone layout', jobs.mobile, 'npm run test:e2e:mobile:layout'],
     ['Phone feedback', jobs.mobile, 'npm run test:e2e:mobile:feedback'],
   ]) {
@@ -288,10 +248,22 @@ function validateWorkflowContract(workflow) {
     if (!jobs.phase7.includes(`${suite}_result: \${{ steps.phase7_results.outputs.${suite}_result }}`)) {
       errors.push(`Phase 7 job must output the ${suite} suite's own result`);
     }
-    if (workflow.split(`\${{ needs.e2e_phase7.outputs.${suite}_result || 'skipped' }}`).length - 1 !== 2
-      || !workflow.includes(`e2e_phase7_${suite}: needs.e2e_phase7.outputs.${suite}_result || "skipped",`)) {
-      errors.push(`every verification gate must read the Phase 7 ${suite} suite's own result`);
-    }
+  }
+  if (!jobs.phase7Boundary.includes('admin_result: ${{ steps.phase7_results.outputs.admin_result }}')) {
+    errors.push("Phase 7 capability-boundary job must output its admin shard's own result");
+  }
+  // Question 41: the admin suite runs as two shards (e2e_phase7 and e2e_phase7_boundary); every gate
+  // reads auth from e2e_phase7 and admin as both shards' joined result (scripts/ci/join-shard-results.cjs).
+  const count = (needle) => workflow.split(needle).length - 1;
+  if (count("${{ needs.e2e_phase7.outputs.auth_result || 'skipped' }}") !== 2
+    || !workflow.includes('e2e_phase7_auth: needs.e2e_phase7.outputs.auth_result || "skipped",')) {
+    errors.push("every verification gate must read the Phase 7 auth suite's own result");
+  }
+  if (count("${{ needs.e2e_phase7.outputs.admin_result || 'skipped' }}") !== 2
+    || count("${{ needs.e2e_phase7_boundary.outputs.admin_result || 'skipped' }}") !== 2
+    || count('e2e_phase7_admin = [string](node scripts/ci/join-shard-results.cjs $env:PHASE7_ADMIN_RESULT $env:PHASE7_ADMIN_BOUNDARY_RESULT)') !== 2
+    || !/e2e_phase7_admin: require\("\.\/scripts\/ci\/join-shard-results\.cjs"\)\.joinShardResults\(\[\s*needs\.e2e_phase7\.outputs\.admin_result \|\| "skipped",\s*needs\.e2e_phase7_boundary\.outputs\.admin_result \|\| "skipped",/.test(workflow)) {
+    errors.push("every verification gate must read the Phase 7 admin suite as both shards' joined result");
   }
 
   for (const source of [jobs.functional, jobs.performance]) {
@@ -358,11 +330,9 @@ function parsePytestJunit(xml) {
 
 module.exports = {
   discoverComponentCases,
-  discoverNodeTestFiles,
   parsePlaywrightList,
   parsePytestCollectionOutput,
   parsePytestJunit,
-  runNodeTests,
   validateComponentDiscovery,
   validateDependencyContract,
   validatePytestCollection,
@@ -386,10 +356,6 @@ if (require.main === module) {
         JSON.parse(fs.readFileSync(path.join(repoRoot, TEST_DATA_MATRIX), 'utf8')),
       ));
     }
-    if (process.argv.includes('--run-node-tests')) {
-      const status = runNodeTests(repoRoot);
-      if (status !== 0) process.exitCode = status;
-    }
     const collectionArg = process.argv.find((arg) => arg.startsWith('--pytest-collection='));
     if (collectionArg) {
       const collectionPath = collectionArg.slice('--pytest-collection='.length);
@@ -412,7 +378,7 @@ if (require.main === module) {
     if (errors.length > 0) {
       for (const error of errors) process.stderr.write(`${error}\n`);
       process.exitCode = 1;
-    } else if (!process.argv.includes('--run-node-tests')) {
+    } else {
       process.stdout.write('foundation gates validated\n');
     }
   } catch (error) {

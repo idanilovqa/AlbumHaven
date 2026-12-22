@@ -2,7 +2,7 @@ import { test, expect } from '../fixtures/mobileFeedbackTest.js';
 import { MobileHeaderPage } from '../poms/mobileHeaderPage.js';
 
 for (const palette of ['black', 'parchment-pine']) {
-  test(`mobile Home tabs and long Gallery headers use compact aligned rows in ${palette}`, async ({ page, app, snapshot }) => {
+  test(`FTC-PHONE-FEEDBACK-030 mobile Home tabs and long Gallery headers use compact aligned rows in ${palette}`, async ({ page, app, snapshot }) => {
     const header = new MobileHeaderPage(page);
     await header.usePalette(palette);
     await header.expectHomeTabsTogether();

@@ -540,3 +540,40 @@ def test_breach_checker_errors_are_generic_and_do_not_disclose_passwords(passwor
 
     assert candidate not in str(captured.value)
     assert candidate not in repr(captured.value)
+
+
+@pytest.mark.parametrize(("failure", "reason"), [
+    (lambda: __import__("music_app.services.auth_breached_passwords", fromlist=["x"]).BreachedPasswordCheckError(
+        "Breached-password screening unavailable.", timed_out=True), "screening-timeout"),
+    (lambda: RuntimeError("connection refused"), "screening-error"),
+])
+def test_screening_that_cannot_finish_is_unavailable_not_a_rejected_password(passwords, caplog, failure, reason):
+    """FTC-PATH-VIS-002: screening that ran out of time said "choose a different password"; it is its own error,
+    still a policy error for every existing caller, and its reason code is logged without the password."""
+    raw = "Cobalt Orchard 47! Glass River"
+
+    def checker(_candidate):
+        raise failure()
+
+    with caplog.at_level("WARNING", logger=passwords.__name__):
+        with pytest.raises(passwords.PasswordScreeningUnavailable) as raised:
+            _validate(passwords, raw, breached_checker=checker)
+    assert isinstance(raised.value, passwords.PasswordPolicyError)
+    assert raised.value.reason == reason
+    assert [record.getMessage() for record in caplog.records] == [f"Password not accepted: reason={reason}"]
+    assert raw not in caplog.text
+
+
+@pytest.mark.parametrize(("raw", "checker", "reason"), [
+    ("short", lambda _candidate: False, "length"),
+    ("passwordpassword", lambda _candidate: False, "policy-rule"),
+    ("a long enough private phrase", lambda _candidate: True, "breached"),
+])
+def test_each_rejected_password_logs_its_reason_code_and_never_the_password(passwords, caplog, raw, checker, reason):
+    with caplog.at_level("WARNING", logger=passwords.__name__):
+        with pytest.raises(passwords.PasswordPolicyError) as raised:
+            _validate(passwords, raw, breached_checker=checker)
+    assert not isinstance(raised.value, passwords.PasswordScreeningUnavailable)
+    assert raised.value.reason == reason
+    assert [record.getMessage() for record in caplog.records] == [f"Password not accepted: reason={reason}"]
+    assert raw not in caplog.text

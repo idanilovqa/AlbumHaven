@@ -100,7 +100,8 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     private val updateEvents: (UpdateState) -> Unit = { state ->
         // Settings and Update required show one failure message; the details are only logged.
         if (state is UpdateState.Failed) Log.w(TAG, "Update failed: ${state.error.wireName} (${state.reason ?: "no reason"})")
-        bridge.emit(state)
+        val notSent = bridge.emit(state)
+        traceUpdates("updates.state ${state.toJson().getString("state")}: ${notSent?.let { "not sent, $it" } ?: "sent"}")
         installingCode?.let { code -> continueChosenInstall(code, state) }
         updateRequired?.let { flow ->
             flow.onState(state)
@@ -142,6 +143,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
                 },
                 picker?.let { ShellBuildPort(it) },
             )
+            traceUpdates(if (updater == null) "bridge without updates.manual.v1" else "bridge offers updates.manual.v1")
             service.attachEventListener(playbackEvents)
             updater?.addListener(updateEvents)
             picker?.addListener(pickerEvents)
@@ -219,10 +221,17 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         copies = AppCopies(preferences)
         val origin = sandboxes.origin
         updater = Updates.get(this)
+        traceUpdates(
+            if (updater == null) {
+                "no updater: this build has no compiled update certificate, so pages get no updates.state"
+            } else {
+                "updater on: ${updater?.state?.toJson()}"
+            },
+        )
         picker = Updates.picker(this)
         // Once per process: a cold launch checks when the last successful check is six hours old.
         // Before a sandbox is chosen there is no origin to check.
-        if (origin != null) updater?.passiveCheckIfDue()
+        if (origin != null) updater?.passiveCheckIfDue()?.let(::traceUpdates)
         // The Update row names the sandbox builds waiting; reading the index installs nothing.
         if (origin != null) picker?.refresh()
         recovery = RecoveryPanel(findViewById(R.id.recovery_root))
@@ -746,9 +755,13 @@ class ShellActivity : ComponentActivity(), BridgeHost {
      * [FOREGROUND_TIMEOUT_MS] loads again under the same picture ([probeForegroundDocument]).
      */
     private fun coverUntilFirstFrame() {
-        val url = page.url ?: return
-        if (recovery.showing || lastScreenView.isVisible || webView.visibility != View.VISIBLE) return
-        val picture = lastScreen.load(siteOrigin, url, resources.configuration.orientation) ?: return
+        val url = page.url ?: return traceCover("skipped: no page")
+        if (recovery.showing) return traceCover("skipped: recovery showing")
+        if (lastScreenView.isVisible) return traceCover("skipped: already covered")
+        if (webView.visibility != View.VISIBLE) return traceCover("skipped: page hidden")
+        val picture = lastScreen.load(siteOrigin, url, resources.configuration.orientation)
+            ?: return traceCover("skipped: no picture of this page")
+        traceCover("shown")
         val cover = ++returnCover
         lastScreenView.setImageBitmap(picture)
         lastScreenView.isClickable = false
@@ -757,13 +770,28 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         view.postVisualStateCallback(cover, object : WebView.VisualStateCallback() {
             // Taken down in the frame that draws the page.
             override fun onComplete(requestId: Long) {
-                view.postOnAnimation { if (returnCover == cover && !lastScreenView.isClickable) hideLastScreen() }
+                view.postOnAnimation {
+                    if (returnCover == cover && !lastScreenView.isClickable) {
+                        traceCover("taken down: the page drew")
+                        hideLastScreen()
+                    }
+                }
             }
         })
         mainHandler.postDelayed(returnCoverTimeout, RETURN_COVER_MAX_MS)
     }
 
-    private val returnCoverTimeout = Runnable { if (!lastScreenView.isClickable) hideLastScreen() }
+    private val returnCoverTimeout = Runnable {
+        if (!lastScreenView.isClickable) {
+            traceCover("taken down: time limit")
+            hideLastScreen()
+        }
+    }
+
+    /** Debug builds say why a return was covered or not: CI's return cases read it from logcat. */
+    private fun traceCover(decision: String) {
+        if (BuildConfig.DEBUG) Log.i(COVER_TAG, "Return cover $decision")
+    }
 
     /**
      * A WebView whose renderer is gone must not be used again. Only the WebView is replaced; the
@@ -1056,8 +1084,14 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         }
     }
 
+    /** The updater's decisions to send updates.state or not, with their reasons; debug builds only. */
+    private fun traceUpdates(decision: String) {
+        if (BuildConfig.DEBUG) Log.i(UPDATES_TRACE, decision)
+    }
+
     private companion object {
         const val TAG = "AlbumHavenShell"
+        const val UPDATES_TRACE = "AlbumHavenUpdates"
         const val PLAYBACK_TRACE = "[playback-stop]"
         const val BRIDGE_OBJECT = "AlbumHavenBridge"
         const val STATE_ORIGIN = "shell_origin"
@@ -1083,6 +1117,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
          * foreground watchdog, which loads a page that never woke again under its own picture.
          */
         const val RETURN_COVER_MAX_MS = FOREGROUND_TIMEOUT_MS + 1_000L
+        private const val COVER_TAG = "AlbumHavenReturnCover"
 
         /** How long a sandbox switch waits for the page it leaves to delete its copy. */
         const val COPY_FORGET_TIMEOUT_MS = 1_500L

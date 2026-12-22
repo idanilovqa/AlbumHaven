@@ -1,10 +1,9 @@
-const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { listPlaywrightTests } = require('./playwright-list.cjs');
 const { discoverFunctionalCases } = require('./validate-functional-shards.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
-const playwrightCli = path.join(repoRoot, 'node_modules', '@playwright', 'test', 'cli.js');
 
 const surfaces = [
   { config: 'playwright.mobile-layout.config.js', category: 'mobile', testDirectory: 'tests/e2e/mobile-layout' },
@@ -26,29 +25,10 @@ function readJson(relativePath) {
 }
 
 function listSurface(surface) {
-  const result = spawnSync(
-    process.execPath,
-    [playwrightCli, 'test', '--list', '--reporter=line', `--config=${surface.config}`],
-    {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        PLAYWRIGHT_MANAGED_APP: '1',
-        PLAYWRIGHT_MANAGED_SCAN_APP: '1',
-        ALBUM_HAVEN_PLAYWRIGHT_INVENTORY_DISCOVERY: '1',
-      },
-      windowsHide: true,
-    },
-  );
-  if (result.status !== 0) {
-    const detail = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
-    throw new Error(`Playwright discovery failed for ${surface.config}: ${detail}`);
-  }
-
-  const totalMatch = result.stdout.match(/Total:\s+(\d+)\s+tests?/);
+  const stdout = listPlaywrightTests(repoRoot, surface.config, { PLAYWRIGHT_MANAGED_APP: '1', PLAYWRIGHT_MANAGED_SCAN_APP: '1' });
+  const totalMatch = stdout.match(/Total:\s+(\d+)\s+tests?/);
   if (!totalMatch) throw new Error(`Playwright discovery did not report a total for ${surface.config}`);
-  const identities = [...result.stdout.matchAll(/^\s*(?:\[([^\]]*)\]\s*›\s*)?(.+?):\d+:\d+\s*›\s*(.+)$/gm)].map(match => {
+  const identities = [...stdout.matchAll(/^\s*(?:\[([^\]]*)\]\s*›\s*)?(.+?):\d+:\d+\s*›\s*(.+)$/gm)].map(match => {
     const listedPath = match[2].replaceAll('\\', '/');
     return {
       config: surface.config,

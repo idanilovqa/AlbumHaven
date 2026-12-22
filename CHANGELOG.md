@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.12.205 - 2026-12-22
+
+- CI and tests only, no change to the app: the functional E2E golden image is now frozen only once the app's one-time start-up backfills (file identity and folder file counts) are complete, read from their own rows in the database, so no case pays for them and a backfill that has not started yet never counts as done. The settled start must also mark no track file missing. The settle runs no scan: a quick scan marked all 6,083 seeded tracks without a file missing and dropped 336 albums from the projection (run 50984334316). On the one shard that proves the image settled, a second start must write nothing new, and a third start's Full Rescan lists, table by table, what only a Full Rescan writes, once per run, and reports how that list differs from the measured one in tests/ci/functional-full-rescan-writes.json. The playback-cache preparation reads a file's folder from its private path, as the app's own readers do. Each image is vacuumed and analyzed before it is cloned: a clone copies the dead rows but not the counters autovacuum reads. A media restore reads the writable tree once, reuses the source's stored hashes while the source is unchanged, and checks only the paths it changed. A start report names at most three folders per write. The functional fixture stays fixtures-v1.0.30. No assertion, budget or timeout changed.
+
+## 0.12.204 - 2026-12-22
+
+- Tests and CI, plus log lines that only debug builds of the Android app write; the app itself does not change. No budget, ceiling or assertion was relaxed.
+  - Flaky browser tests fixed at their cause: the gallery's previous-page check keeps one wheel outstanding and follows the card the app anchors on (FTC-GALLERY-NAV-031; its 25.8125 px failure stays open), the album search after a scan goes toward the album (FTC-TAGS-013), the phone track-table pinch waits for the scroll to rest, Settings contrast is measured again when its panel redraws, and Album Details reads both cover states at one moment (FTC-COVERS-046). Watcher fixtures stop the app before deleting its media.
+  - New coverage: notifications on a cold load and a watcher album appearing in the open gallery (FTC-COVERS-035, FTC-COVERS-018), and the gallery's anchor rule. The 82 phone, admin and sign-in browser tests that had no case id now have one.
+  - The Node tests run once with a report per test, JavaScript coverage is reported without a threshold, and a focused heavy-gate case id runs every test that carries it. Python tests share costly datasets and no longer wait out long real timers; a guard names any test that replays every migration without need.
+  - The phone and Phase 7 browser suites restore their fixture between tests instead of seeding it again, one reset at a time.
+  - Diagnostics: performance targets that passed only on a recovery run, how a test's Chrome exited, the slowest journal-replay batch, and, on the CI database server, lock waits over 200 ms and statements over 500 ms, never with their values. That server also looks for deadlocks after 200 ms instead of 1 s.
+  - No uploaded Playwright report can carry the web server environment, and a test keeps repository secrets off workflow and job level and off steps that run tests.
+  - Cover lookup tests end their preview downloads with the test, and the bounded-interaction check reports the same path on every run.
+  - CI only: Android instrumentation runs as five parallel jobs (API 29 playback, API 29 network and downloads, API 36 shell and update, API 36 battery, API 36 real server), each selecting its tests by a `CiJobs.kt` annotation; a guard fails a job when a test it selects reports no result in a flavor, and fails the workflow when a test belongs to no job. The in-app update cases run first on their job's fresh emulator: one `ANDROID_USER_HOME` now serves keytool, Gradle and the emulator, and promotion now refuses a release APK whose compiled update certificate isn't the channel's.
+  - Android: debug builds log why a return was or was not covered by the saved picture, and why an update state was or was not sent to the page; the return tests watch for black pixels, and one owner holds the test port.
+
+## 0.12.203 - 2026-12-22
+
+- Covers: a library scan no longer erases a cover saved while it runs. The cover lookup runs during scans and saves its choice to Postgres only. A progressive scan batch, published while the scan was still walking, wrote back the album's cover as the walk had read it before that save, often none, and the album lost its new cover (seen as FTC-COVERS-027 failures when the fetch landed inside the scan). The batch now takes, under the inventory lock, every cover saved after the scan began, as the full scan save already did. A cover not changed during the scan is written as before. No case, budget, timeout or assertion changed.
+
+## 0.12.201 - 2026-12-22
+
+- CI only, no change to the app (owner questions 40, 41, 47, 55 and 59). The functional E2E cases run as 38 packs on 22 runners. The 53 cases that check a time budget or load the CPU run alone, each on its own runner, and a scan fails any such case left untagged. Components, Phone and Phase 7 run in shards. The production-calibration performance shards restore a cached, prepared synthetic library on a cache hit, and build it on a miss without waiting for any other job. No case, budget, ceiling, timeout or assertion changed; every case still runs exactly once.
+
+## 0.12.200 - 2026-12-21
+
+- Password screening that can't finish no longer reads as a rejected password. When the breached-password check times out or fails, account invitations, password reset and the account password form now answer 503 with a warning: "Password screening is temporarily unavailable, so the password was not saved. Try the same password again in a moment." The form stays on screen. Before, these pages said to choose a different password, though the password was never judged (FTC-PATH-VIS-002). Each password the policy doesn't accept now logs a WARNING with only a reason code (`length`, `policy-rule`, `breached`, `screening-timeout`, `screening-error`), never the password or its digest. The 3 s screening deadline is unchanged.
+- The cover and track reference boundary no longer decodes and scans large bodies on the event loop. A response or request body of 200 KB or more is decoded, scanned, rewritten and re-encoded in the threadpool; smaller bodies are handled as before. On a 2.9 MB poll answer the scans had held the loop for 256 ms on a loaded runner.
+- A local cover delete that the file system refuses still answers 503, and now logs the error's type, `errno` and Windows error code (32 is a file still open elsewhere), never the cover's path (FTC-COVERS-037).
+- Test harness: a start-up progress sample taken while the page is still being parsed, before the overlay's bar and label exist, now counts as no overlay yet instead of failing the read (FTC-GALLERY-STARTUP-009). No assertion changed.
+
 ## 0.12.199 - 2026-12-21
 
 - CI and test harness only, no change to the app (owner-approved triage, question 32). No case, budget, ceiling, timeout or assertion changed, and no test measures anywhere new.

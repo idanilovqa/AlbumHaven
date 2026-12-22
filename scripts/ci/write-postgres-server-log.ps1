@@ -42,10 +42,12 @@ try {
     $files | Sort-Object LastWriteTime | ForEach-Object {
         Write-Host "== $($_.Name)"
         # "server process (PID n) was terminated / exited", "terminating any other active server processes",
-        # "all server processes terminated; reinitializing" and "database system was interrupted" are LOG lines.
+        # "all server processes terminated; reinitializing" and "database system was interrupted" are LOG lines. A lock
+        # wait is "still waiting for" then "acquired ... after n ms", with who held the lock in a "Process holding" DETAIL.
+        # A slow statement is "duration: n ms", cut short here: its start names it.
         Get-Content -LiteralPath $_.FullName |
-            Select-String -Pattern 'checkpoint|still waiting|deadlock|server process|terminat|reinitializ|database system was|WARNING|ERROR|FATAL|PANIC' |
-            Select-Object -Last 400 | ForEach-Object { Write-Host $_.Line }
+            Select-String -Pattern 'checkpoint|still waiting|acquired \w+Lock|Process(es)? holding the lock|LOG:\s+duration: |deadlock|server process|terminat|reinitializ|database system was|WARNING|ERROR|FATAL|PANIC' |
+            Select-Object -Last 400 | ForEach-Object { Write-Host $_.Line.Substring(0, [Math]::Min(400, $_.Line.Length)) }
     }
 } catch {
     Write-Host "Postgres server log unreadable: $($_.Exception.GetType().Name)"

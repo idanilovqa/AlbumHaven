@@ -194,6 +194,7 @@ test(`watcher cleanup accepts the separately owned ${ownedDirectoryName} directo
     ...paths,
     context: { async close() {} },
     managedAppLifecycle: {
+      async stop() {},
       async cleanupWatcherFixture(ownedDirectoryName) {
         cleanupOwners.push(ownedDirectoryName);
       },
@@ -217,6 +218,7 @@ test('watcher cleanup rejects an unknown case directory before filesystem mutati
       ...paths,
       context: { async close() { contextClosed = true; } },
       managedAppLifecycle: {
+        async stop() { lifecycleCalled = true; },
         async cleanupWatcherFixture() { lifecycleCalled = true; },
       },
     }),
@@ -228,7 +230,7 @@ test('watcher cleanup rejects an unknown case directory before filesystem mutati
   assert.equal(fs.existsSync(path.join(paths.ownedRoot, 'owned.mp3')), true);
 });
 
-test('watcher cleanup drains writers before deleting only its scoped inventory', async (t) => {
+test('watcher cleanup stops the app before deleting its media, then removes only its scoped inventory', async (t) => {
   const { cleanupWatchedAlbumFixture } = await load();
   assert.equal(typeof cleanupWatchedAlbumFixture, 'function');
   const paths = fixture(t);
@@ -237,15 +239,40 @@ test('watcher cleanup drains writers before deleting only its scoped inventory',
   const stopped = new Promise((resolve) => { release = resolve; });
   const cleanup = cleanupWatchedAlbumFixture({ ...paths,
     context: { async close() { calls.push('context'); } },
-    managedAppLifecycle: { async cleanupWatcherFixture() { calls.push('restart'); await stopped; calls.push('drained'); calls.push('inventory'); } },
+    managedAppLifecycle: {
+      // Q48 (owner, 2026-12-21): no running watcher may see the media go, or it starts a reconciliation
+      // that the cleanup's own stop then cuts off.
+      async stop() { calls.push('stop'); await stopped; calls.push('stopped'); },
+      async cleanupWatcherFixture() {
+        calls.push(fs.existsSync(paths.ownedRoot) ? 'inventory-before-delete' : 'inventory');
+      },
+    },
   });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(fs.existsSync(paths.ownedRoot), false);
-  assert.deepEqual(calls, ['context', 'restart']);
+  assert.deepEqual(calls, ['context', 'stop']);
+  assert.equal(fs.existsSync(paths.ownedRoot), true, 'the media stays until the app has stopped');
   release();
   await cleanup;
-  assert.deepEqual(calls, ['context', 'restart', 'drained', 'inventory']);
+  assert.deepEqual(calls, ['context', 'stop', 'stopped', 'inventory']);
+  assert.equal(fs.existsSync(paths.ownedRoot), false);
   assert.equal(fs.readFileSync(path.join(paths.mediaRoot, 'unrelated.mp3'), 'utf8'), 'untouched');
+});
+
+test('watcher cleanup still removes media and inventory when the stop fails, and reports the stop', async (t) => {
+  const { cleanupWatchedAlbumFixture } = await load();
+  const paths = fixture(t);
+  const stopFailure = new Error('app did not stop');
+  const calls = [];
+  await assert.rejects(cleanupWatchedAlbumFixture({ ...paths,
+    context: { async close() {} },
+    managedAppLifecycle: {
+      async stop() { throw stopFailure; },
+      async cleanupWatcherFixture() { calls.push('inventory'); },
+      async reportFailure() { calls.push('reported'); },
+    },
+  }), (error) => error === stopFailure);
+  assert.equal(fs.existsSync(paths.ownedRoot), false);
+  assert.deepEqual(calls, ['inventory', 'reported']);
 });
 
 test('watcher cleanup removes scoped files and inventory when browser close fails', async (t) => {
@@ -258,6 +285,7 @@ test('watcher cleanup removes scoped files and inventory when browser close fail
     ...paths,
     context: { async close() { throw closeFailure; } },
     managedAppLifecycle: {
+      async stop() {},
       async cleanupWatcherFixture() { calls.push('inventory'); },
       async reportFailure() { calls.push('reported'); },
     },
@@ -277,7 +305,7 @@ test('watcher cleanup preserves original failure and refuses database mutation a
   let reported = 0;
   await assert.rejects(cleanupWatchedAlbumFixture({ ...paths, originalFailure: original,
     context: { async close() {} },
-    managedAppLifecycle: { async cleanupWatcherFixture() { throw drain; }, async reportFailure() { reported += 1; } },
+    managedAppLifecycle: { async stop() {}, async cleanupWatcherFixture() { throw drain; }, async reportFailure() { reported += 1; } },
   }),
   (error) => error instanceof AggregateError && error.errors[0] === original && error.errors[1] === drain);
   assert.equal(reported, 1);
@@ -291,6 +319,7 @@ test('watcher cleanup retains all reporting failures and rejects ownership prefi
   const reportError = new Error('terminal acknowledgment failed');
   await assert.rejects(cleanupWatchedAlbumFixture({ ...paths,
     context: { async close() {} }, managedAppLifecycle: {
+      async stop() {},
       async cleanupWatcherFixture() { throw cleanupError; }, async reportFailure() { throw reportError; },
     },
   }),
@@ -348,10 +377,13 @@ test('watcher fixture creation failure cleans partial ownership before returning
   const calls = [];
   await assert.rejects(createWatchedAlbumFixture({
     context: { async close() { calls.push('context'); } },
-    managedAppLifecycle: { async cleanupWatcherFixture() { calls.push('drained'); calls.push('inventory'); } },
+    managedAppLifecycle: {
+      async stop() { calls.push('stopped'); },
+      async cleanupWatcherFixture() { calls.push('inventory'); },
+    },
   }), (error) => error === originalFailure);
   assert.equal(fs.existsSync(path.join(temp, 'media', 'cases', 'watcher-reconciliation')), false);
-  assert.deepEqual(calls, ['context', 'drained', 'inventory']);
+  assert.deepEqual(calls, ['context', 'stopped', 'inventory']);
 });
 
 test('the stale-source helper refuses the installed Postgres before it starts Python', async () => {

@@ -35,7 +35,7 @@ on:
         default: '["search"]'
         type: string
       cases:
-        description: "focused only: comma-separated functional cases (FTC ids or exact approved titles)"
+        description: "focused only: comma-separated functional cases (an FTC id selects every title carrying it; or an exact approved title without commas)"
         required: false
         default: ""
         type: string

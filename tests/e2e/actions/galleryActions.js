@@ -1350,13 +1350,14 @@ export class GalleryActions {
     const maxScrollActions = options.maxAttempts === undefined
       ? null
       : Math.max(1, Math.floor(Number(options.maxAttempts) || 1));
+    const year = String(options.year || '').trim();
     let direction = Number(options.direction || 1) < 0 ? -1 : 1;
+    let directionChosen = options.direction !== undefined;
     let lastViewportState = null;
     let scrollActions = 0;
     let waitedAtBoundary = false;
     let reversedAtBoundary = false;
     let initialScrollTop = null;
-    const year = String(options.year || '').trim();
     const scrollAndWait = async (scrollState, scrollDirection) => {
       const deadline = Math.min(traversalDeadline, Date.now() + 5000);
       const wheel = async () => {
@@ -1447,6 +1448,12 @@ export class GalleryActions {
           if (lastViewportState.attached && lastViewportState.intersects) return;
           continue;
         }
+      }
+      if (!directionChosen) {
+        // Without a caller's direction, search toward the row the gallery's layout places the album in: a
+        // search that starts just below it would cross the whole gallery and back first (FTC-TAGS-013).
+        directionChosen = true;
+        direction = (await this.galleryPage.readModeledAlbumDirection(artistName, albumName, year)) || direction;
       }
       const scrollState = await this.readGalleryScrollState();
       initialScrollTop ??= scrollState.scrollTop;

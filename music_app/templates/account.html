@@ -42,11 +42,12 @@
       {% set account_error %}
         {% if error == "current_password" %}The current password was not accepted.
         {% elif error == "password_policy" %}Choose a long, unique password that is not breached or based on your account details.
+        {% elif error == "screening_unavailable" %}Password screening is temporarily unavailable, so the password was not saved. Try the same password again in a moment.
         {% elif error == "stale" %}Your account changed during this request. Refresh and try again.
         {% elif error == "unavailable" %}Account settings are temporarily unavailable. Try again shortly.
         {% else %}The request could not be completed. Refresh and try again.{% endif %}
       {% endset %}
-      {{ on_page_alert(account_error, severity='error', class_name='account-notice') }}
+      {{ on_page_alert(account_error, severity='warning' if error == "screening_unavailable" else 'error', class_name='account-notice') }}
       {% endif %}
 
       {% if profile.administrator_set_suggestion %}

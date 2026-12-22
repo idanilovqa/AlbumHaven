@@ -18,11 +18,8 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.PrintWriter
-import java.net.InetSocketAddress
-import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import kotlin.concurrent.thread
 
 private const val PORT = 18765
 private const val HANDSHAKE_PAGE = """<!doctype html><title>Smoke</title>
@@ -48,29 +45,24 @@ if (window.AlbumHavenBridge) {
 /** Runs against the debug dev origin: -PalbumHavenDevOrigin=http://127.0.0.1:18765. */
 @RunWith(AndroidJUnit4::class)
 class ShellSmokeTest {
-    private var server: ServerSocket? = null
+    private var server: PortListener? = null
 
+    /** The test's one page server on the debug build's port; it is free again once [stopServer] returns. */
     private fun serve(protocolMin: Int = 1, protocolMax: Int = 1) {
-        val socket = ServerSocket()
-        socket.reuseAddress = true
-        socket.bind(InetSocketAddress("127.0.0.1", PORT))
-        server = socket
+        check(server == null) { "A second server would leave the first holding $PORT" }
         val body = HANDSHAKE_PAGE
             .replace("PROTOCOL_MIN", protocolMin.toString())
             .replace("PROTOCOL_MAX", protocolMax.toString())
-        thread(isDaemon = true) {
-            while (!socket.isClosed) {
-                val client = try {
-                    socket.accept()
-                } catch (_: java.io.IOException) {
-                    break
-                }
-                client.use {
-                    val reader = it.getInputStream().bufferedReader()
-                    while (!reader.readLine().isNullOrEmpty()) { /* Drain request headers. */ }
-                    PrintWriter(it.getOutputStream()).apply {
-                        print("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n$body")
-                        flush()
+        server = PortListener("ShellSmokeTest page").apply {
+            start(PORT) { client ->
+                runCatching {
+                    client.use {
+                        val reader = it.getInputStream().bufferedReader()
+                        while (!reader.readLine().isNullOrEmpty()) { /* Drain request headers. */ }
+                        PrintWriter(it.getOutputStream()).apply {
+                            print("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n$body")
+                            flush()
+                        }
                     }
                 }
             }
@@ -78,8 +70,11 @@ class ShellSmokeTest {
     }
 
     private fun stopServer() {
-        server?.close()
-        server = null
+        try {
+            server?.close()
+        } finally {
+            server = null
+        }
     }
 
     @After
@@ -135,6 +130,7 @@ class ShellSmokeTest {
     }
 
     @Test
+    @NetworkDownloadsJob
     fun outdatedWebViewFailsClosedWithoutLoadingTheSite() {
         assumeTrue(!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))
         ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
@@ -145,6 +141,7 @@ class ShellSmokeTest {
     }
 
     @Test
+    @ShellJob
     fun handshakeNegotiatesOverRealBridge() {
         requireBridgeSupport()
         serve()
@@ -162,6 +159,7 @@ class ShellSmokeTest {
     }
 
     @Test
+    @ShellJob
     fun incompatibleWebShowsUpdateRequired() {
         requireBridgeSupport()
         serve(protocolMin = 9, protocolMax = 9)
@@ -173,6 +171,7 @@ class ShellSmokeTest {
     }
 
     @Test
+    @ShellJob
     fun connectionFailureRecoversThroughRetry() {
         requireBridgeSupport()
         ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
@@ -184,6 +183,7 @@ class ShellSmokeTest {
     }
 
     @Test
+    @ShellJob
     fun activityRecreationKeepsThePageAndRenegotiates() {
         requireBridgeSupport()
         serve()
@@ -196,6 +196,7 @@ class ShellSmokeTest {
     }
 
     @Test
+    @ShellJob
     fun savedStateStaysSmallAfterALongHistory() {
         requireBridgeSupport()
         serve()
@@ -219,6 +220,7 @@ class ShellSmokeTest {
     }
 
     @Test
+    @ShellJob
     fun externalNavigationLeavesTheWebViewOnItsOrigin() {
         requireBridgeSupport()
         serve()

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import faulthandler
+import gc
 import importlib
 import importlib.metadata
 import os
@@ -13,12 +16,30 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.py import slow_test_report
 from tests.py.asgi_testing import (
     EVENT_LOOP_STALL_LIMIT_SECONDS,
     EventLoopStall,
     run_asgi_request,
     run_asgi_request_async,
 )
+
+
+# Each test here takes about a second.
+HANG_SECONDS = 90.0
+
+
+@pytest.fixture(autouse=True)
+def _a_hang_names_its_stacks_and_ends():
+    """These tests block the loop thread and hold the interpreter, so one that hangs could use up its job's time.
+    A C timer dumps every thread's stack to the run's own stderr and ends the process, which pytest-xdist reports
+    as that test's failure. Such a dump can itself crash a running process (`slow_test_report`); this one ends it
+    anyway, and a test that finishes never reaches it."""
+    faulthandler.dump_traceback_later(HANG_SECONDS, exit=True, file=slow_test_report._output_fd)
+    try:
+        yield
+    finally:
+        faulthandler.cancel_dump_traceback_later()
 
 
 async def _respond(send) -> None:
@@ -38,6 +59,7 @@ def test_a_request_that_blocks_the_event_loop_fails_with_the_blocking_stack():
     assert "blocked the event loop for" in message
     assert "in blocking_app" in message
     assert "time.sleep(0.4)" in message
+    assert "loop thread CPU" in message and "request work" in message
 
 
 def test_a_request_that_awaits_keeps_the_event_loop_free():
@@ -194,46 +216,65 @@ def test_reading_package_metadata_is_request_work_not_import_machinery():
     assert not _importing(captured["frame"])
 
 
-@pytest.fixture
-def slow_collection_graph():
-    """A heap large enough that one full collection takes over 0.35 s here:
-    a collector pause sized by the test process, not by request code."""
-    import gc
+COLLECTION_SECONDS = 0.35
 
-    graph: list[list] = []
-    while True:
-        graph.extend([] for _ in range(500_000))
+
+def _hold_the_interpreter(seconds: float) -> None:
+    """Block the calling thread without letting another run Python: a `PyDLL` call keeps the GIL."""
+    if sys.platform == "win32":
+        ctypes.PyDLL("kernel32").Sleep(int(seconds * 1000))
+    else:
+        ctypes.PyDLL(None).usleep(int(seconds * 1_000_000))
+
+
+@pytest.fixture
+def long_collection():
+    """Runs a full collection that lasts over ``COLLECTION_SECONDS`` on the calling thread, and returns its
+    seconds. How long a heap takes to collect depends on the machine (a graph built to take 0.35 s took under the
+    limit when it was collected again), so a callback inside the collector holds the interpreter for that time, as
+    a large heap would. The watchdog's callback is registered first, so its measurement covers the wait."""
+    collecting_threads = set()
+
+    def last_longer(phase, _info):
+        if phase == "start" and threading.get_ident() in collecting_threads:
+            collecting_threads.discard(threading.get_ident())
+            _hold_the_interpreter(COLLECTION_SECONDS)
+
+    def collect() -> float:
+        collecting_threads.add(threading.get_ident())
         started = time.perf_counter()
         gc.collect()
-        if time.perf_counter() - started > 0.35 or len(graph) >= 16_000_000:
-            break
-    yield graph
-    graph.clear()
-    gc.collect()
+        return time.perf_counter() - started
+
+    gc.callbacks.append(last_longer)
+    try:
+        yield collect
+    finally:
+        gc.callbacks.remove(last_longer)
 
 
-def _timed_collection() -> float:
-    import gc
+def test_a_long_garbage_collection_on_the_loop_thread_is_not_request_work(long_collection):
+    from tests.py.asgi_testing import _LOOP_COLLECTIONS
 
-    started = time.perf_counter()
-    gc.collect()
-    return time.perf_counter() - started
-
-
-def test_a_long_garbage_collection_on_the_loop_thread_is_not_request_work(slow_collection_graph):
-    collected = []
+    collected, measured = [], []
 
     async def collecting_app(_scope, _receive, send):
-        collected.append(_timed_collection())
+        before, _cpu = _LOOP_COLLECTIONS.totals(threading.get_ident())
+        collected.append(long_collection())
+        measured.append(_LOOP_COLLECTIONS.totals(threading.get_ident())[0] - before)
+        # The sampler catches the request's own code in the same stall, so only taking the collection out of the
+        # stall, never a lack of samples, can excuse it.
+        time.sleep(0.06)
         await _respond(send)
 
     status, _headers, _body = run_asgi_request(collecting_app, "GET", "/collecting")
 
     assert collected[0] > EVENT_LOOP_STALL_LIMIT_SECONDS
+    assert measured[0] > EVENT_LOOP_STALL_LIMIT_SECONDS, "the watchdog measured it as a collection"
     assert status == 204
 
 
-def test_a_long_garbage_collection_on_another_thread_is_not_request_work(slow_collection_graph, monkeypatch):
+def test_a_long_garbage_collection_on_another_thread_is_not_request_work(long_collection, monkeypatch):
     """A collection holds the GIL on whichever thread allocated, and the loop thread waits for it as long. The
     watchdog's own sampler allocates as it formats the stack it caught: hosted Python Tests 1/3, run
     46829023508 (396 ms) and on #171 (458 ms), failed test_many_waiting_media_edits_do_not_starve_disjoint_edit
@@ -249,7 +290,7 @@ def test_a_long_garbage_collection_on_another_thread_is_not_request_work(slow_co
     def frames_then_a_collection():
         frames = current_frames()
         if not collected and threading.current_thread().name == asgi_testing.WATCHDOG_SAMPLER_THREAD_NAME:
-            collected.append(_timed_collection())
+            collected.append(long_collection())
         return frames
 
     monkeypatch.setattr(asgi_testing.sys, "_current_frames", frames_then_a_collection)
@@ -273,14 +314,14 @@ def _burn_holding_the_gil(seconds: float, until: Callable[[], bool] = lambda: Fa
 
 
 @pytest.mark.parametrize("block", ["sleep", "gil_cpu"])
-def test_blocking_beside_a_garbage_collection_still_fails_and_reports_the_collection(slow_collection_graph, block):
+def test_blocking_beside_a_garbage_collection_still_fails_and_reports_the_collection(long_collection, block):
     """Only the collection is taken out: 0.3 s of the request's own blocking,
     sampled or holding the GIL, still fails, and the failure says how much
     collection time was not counted."""
     collected = []
 
     async def collecting_then_blocking_app(_scope, _receive, send):
-        collected.append(_timed_collection())
+        collected.append(long_collection())
         if block == "sleep":
             time.sleep(0.3)
         else:

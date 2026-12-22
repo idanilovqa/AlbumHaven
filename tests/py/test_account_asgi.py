@@ -38,6 +38,9 @@ class Service:
 
     def change_password(self, **kwargs):
         self.password_calls.append(kwargs)
+        if getattr(self, "screening_unavailable", False):
+            from music_app.services.auth_passwords import PasswordScreeningUnavailable
+            raise PasswordScreeningUnavailable("private screening detail", reason="screening-error")
         return ProfilePasswordOutcome.SUCCESS
 
     def dismiss_suggestion(self, **kwargs):
@@ -305,3 +308,22 @@ def test_server_settings_offers_the_library_watcher_recovery_switch_to_the_owner
             f'<h2 class="utility-section-heading" id="{title_id}"><span class="utility-detail-section-title">{title}'
             '</span><span class="gallery-divider__line" aria-hidden="true"></span></h2>'
         ) in body
+
+
+def test_account_password_screening_unavailable_says_so_instead_of_rejecting_the_password():
+    app, service = _app()
+    service.screening_unavailable = True
+    session = _session()
+    csrf = issue_session_csrf(session, app.state.auth_policy_config)
+
+    status, _headers, body = _request(app, "POST", "/account/password", session=session, data={
+        "current_password": "current secret", "new_password": "new private passphrase",
+        "confirm_password": "new private passphrase", "csrf_token": csrf,
+    })
+
+    assert status == 503
+    assert ("Password screening is temporarily unavailable, so the password was not saved. "
+            "Try the same password again in a moment.") in body
+    assert "Choose a long, unique password" not in body
+    assert 'data-on-page-alert="warning"' in body
+    assert "private screening detail" not in body and "new private passphrase" not in body

@@ -243,6 +243,40 @@ test('a functional rerun blob reaches the report beside its failed attempt, and 
   assert.match(markdown, /\| playwright: albumTagRename\.spec\.js › Rename › keeps the destination \| 1 \| none \| no \| no \|/u);
 });
 
+test('a hard-ceiling failure that passed on a recovery run is named, with every ceiling it broke', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flake-report-recovery-'));
+  const artifact = 'performance-result-cover-lookup-1';
+  const attempt = (attemptNumber, outcome) => ({
+    attemptNumber, outcome, failureCategory: outcome === 'passed' ? null : 'timing-hard-ceiling', metricsPath: `history/${attemptNumber}.json`,
+  });
+  const writePolicy = (finalStatus, attemptRecords) => write(root, `${artifact}/policy-result.json`, JSON.stringify({
+    target: 'cover-lookup', finalStatus, recoveryUsed: true, attemptCount: attemptRecords.length, attemptRecords,
+  }));
+  for (const [number, actual] of [[1, 348.4], [2, 301]]) {
+    write(root, `${artifact}/history/${number}.json`, JSON.stringify({ rawMetrics: { benchmarkValidation: { results: [
+      { key: 'modalVisibleMs', actual: 130, hardCeiling: 1400, performanceStatus: 'target-met' },
+      { key: 'reopenAllCardsShownMs', actual, hardCeiling: 300, performanceStatus: 'hard-fail' },
+    ] } } }));
+  }
+  write(root, `${artifact}/attempt-1/case/error-context.md`, '- Name: coverLookup.spec.js >> opens\n');
+  const read = () => buildReport(collectRunResults(root), { tests: {} }, { runId: '9', branch: 'mine' });
+
+  writePolicy('passed', [attempt(1, 'hard-fail'), attempt(2, 'hard-fail'), attempt(3, 'passed')]);
+  const recovered = read();
+  assert.deepEqual(recovered.failing.map((entry) => [entry.identity, entry.passedOnRecovery]), [
+    ['performance: cover-lookup', true], ['playwright: coverLookup.spec.js › opens', true],
+  ]);
+  const markdown = toMarkdown(recovered);
+  assert.match(markdown, /that passed on a recovery run: 1\.\*\*/u);
+  assert.match(markdown, /- cover-lookup \(attempt 1\): reopenAllCardsShownMs 348 ms over its 300 ms hard ceiling; then reopenAllCardsShownMs 301 ms/u);
+
+  // A target its recovery runs did not save is an ordinary failure.
+  writePolicy('failed', [attempt(1, 'hard-fail'), attempt(2, 'hard-fail')]);
+  const failed = read();
+  assert.deepEqual(failed.failing.map((entry) => entry.passedOnRecovery), [false, false]);
+  assert.doesNotMatch(toMarkdown(failed), /passed on a recovery run/u);
+});
+
 test('writes the report files and the step summary without failing on test failures', () => {
   const root = fixtureRun();
   const output = fs.mkdtempSync(path.join(os.tmpdir(), 'flake-report-out-'));
@@ -307,4 +341,22 @@ test('builds the history and a ranked inventory from many runs', () => {
   const written = fs.readFileSync(historyPath, 'utf8');
   assert.deepEqual(JSON.parse(written), history);
   assert.equal(written.split('\n').filter((line) => line.includes('"runId"')).length, 1, 'one line per test');
+});
+
+test('Node and phone JUnit reports name each test by its file, as its own suite does', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flake-report-junit-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  write(root, 'node-tests-windows-2/node-tests-shared.xml', `<testsuites>
+    <testcase classname="tests/js/a.test.js" name="parent &gt; child" time="0.1"><failure message="1 == 2&#10;more">stack</failure></testcase>
+    <testcase classname="tests/js/a.test.js" name="other" time="0.1"/>
+  </testsuites>`);
+  write(root, 'mobile-results-1/mobile-feedback-results.xml', `<testsuites><testsuite name="ownerFeedback.spec.js">
+    <testcase name="Drawer › FTC-X-001 opens" classname="ownerFeedback.spec.js" time="1"><failure message="locator timed out" type="FAILURE"><![CDATA[ trace ]]></failure></testcase>
+  </testsuite></testsuites>`);
+  const { results } = collectRunResults(root);
+  assert.deepEqual(results.map(({ identity, status, errorSignature, attempt }) => [identity, status, errorSignature, attempt]), [
+    ['playwright: ownerFeedback.spec.js › Drawer › FTC-X-001 opens', 'failed', 'locator timed out', 1],
+    ['node: tests/js/a.test.js::parent > child', 'failed', '1 == 2', 2],
+    ['node: tests/js/a.test.js::other', 'passed', '', 2],
+  ]);
 });

@@ -1,0 +1,4 @@
+# Only the weekly coverage report installs this; no gating job does. Python 3.11 has no usable
+# line-coverage tool of its own.
+-r requirements.txt
+coverage==7.16.2

@@ -664,6 +664,9 @@ def _library_image_restore(monkeypatch, tmp_path, *, live=None, key=KEY, restore
     # The image stores this runner's media root unless a test says otherwise (preloadedFixturePaths).
     stored = (tmp_path / "media").resolve(strict=False) if media_root is None else media_root
     monkeypatch.setattr(image, "stored_media_root", lambda connection: stored)
+    # The live advance is proven on a real server (test_functional_golden_image_xids_postgres.py).
+    monkeypatch.setattr(image, "advance_server_past_image_xids", lambda connection, variant: (
+        calls.setdefault("advanced", []).append(variant) or {"xid_gap": 7, "xids_used": 8, "advance_ms": 1}))
 
     def run_tool(arguments):
         calls["tools"].append(arguments)
@@ -692,6 +695,10 @@ def _library_image_restore(monkeypatch, tmp_path, *, live=None, key=KEY, restore
 def test_a_shard_restores_the_library_image_and_freezes_it_as_its_ready_image(monkeypatch, tmp_path):
     server, calls, result, error = _library_image_restore(monkeypatch, tmp_path)
     assert error is None
+    # The restore moves this server past the image's stamped transaction ids and says by how much.
+    assert calls["advanced"] == ["ready"]
+    assert {key: result["variants"]["ready"][key] for key in ("xid_gap", "xids_used", "advance_ms")} == {
+        "xid_gap": 7, "xids_used": 8, "advance_ms": 1}
     cloner = [text for url, text in server.statements if url == CLONER_URL]
     assert 'drop database "album_haven_ci_f_1"' in cloner
     assert 'create database "album_haven_ci_f_1" owner "album_haven_migrator_f_1" template template0' in cloner

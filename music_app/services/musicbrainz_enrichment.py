@@ -1004,7 +1004,7 @@ def _gather_album_evidence(candidate, albums, local_name, mirror, *, pages: int 
         signals = album_signals(album, remote) if best_title else set()
         candidate["albums"].append({"title": best_title, "group": best, "remote": remote, "signals": signals,
                                     "level": album_level(best_title, signals), "release_id": release.get("id"),
-                                    "disc": None, "alternatives": [
+                                    "disc": None, "titled": ranked, "alternatives": [
                                         match for match in ranked if match[0].get("id") != (best or {}).get("id")
                                     ][:candidate["alternative_groups"]]})
     _compare_tracks(candidate, albums, mirror)
@@ -1503,9 +1503,6 @@ def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror)
         best = chosen or best
     if best is None:
         return None if tracks is None else True
-    if _CERTAIN_SIGNALS <= best["signals"] and "incomplete" not in best["signals"]:
-        others = [(trial["group"], trial["title"]) for trial in compared] + list(evidence.get("alternatives") or [])
-        best = _better_fitting_group(album, best, others, mirror) or best
     evidence.update({key: best[key] for key in ("title", "group", "remote", "signals", "level", "release_id")})
     if best.get("disc"):
         evidence["disc"] = best["disc"]

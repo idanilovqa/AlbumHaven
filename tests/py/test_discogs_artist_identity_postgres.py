@@ -4,15 +4,10 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 
-import pytest
-
 from music_app.services.discogs_artist_identity import DiscogsArtistIdentityProcessor
 from music_app.services.discogs_artist_identity_postgres import DiscogsArtistIdentityPostgresRepository
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_album_discogs_lookup_postgres import BAND, NOW, seeded  # noqa: F401
-from tests.py.test_musicbrainz_artist_migration_postgres import leave_setup_database_migrated  # noqa: F401
-
-pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
 
 
 class _Discogs:

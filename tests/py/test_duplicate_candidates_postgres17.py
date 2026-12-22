@@ -382,7 +382,8 @@ def _source_rows_read(fixture, albums: int, candidates: int) -> int:
     import music_app.services.library_browse_postgres as browse
 
     fixture.seed(*(fixture.entry(f"Size{albums}/Artist {index:04d}/Album/01.flac", artist=f"Artist {index:04d}",
-                                 album=f"Album {index:04d}") for index in range(albums)))
+                                 album=f"Album {index:04d}") for index in range(albums)),
+                 startup_baseline=False)  # the read uses the inventory tables only, no relation or gallery projection
     with psycopg.connect(fixture.runtime_url) as connection:
         connection.execute("analyze")
         ids = [row[0] for row in connection.execute(

@@ -273,10 +273,10 @@ def test_gallery_queries_select_the_card_genres_once_per_album_row(query_factory
     assert "genre_match.local_artist_id = genre_album.artist_id" in sql
 
 
-def test_root_startup_rows_carry_the_card_genre():
+def test_root_startup_preview_rows_carry_the_card_genre():
     from music_app.services import library_browse_postgres as browse
 
-    assert _normalized(browse._root_startup_payload_sql(10)).count("as album_genres") == 1
+    assert _normalized(browse._selected_artist_preview_sql(10, balance_across_artists=True)).count("as album_genres") == 1
 
 
 def test_album_payloads_carry_the_card_genres_only_when_there_are_some():

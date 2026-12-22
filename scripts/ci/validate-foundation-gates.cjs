@@ -1,49 +1,87 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const { pipelineTriggerErrors } = require('./pipeline-change-class.cjs');
+const { listPlaywrightTests } = require('./playwright-list.cjs');
+const { discoverNodeTestFiles } = require('./run-node-tests.cjs');
 
 const MINIMUM_PYTEST_CASES = 3037;
 const MINIMUM_PYTEST_MODULES = 147;
 const COMPONENT_CONFIG = 'playwright.component.config.js';
 const TEST_DATA_MATRIX = 'tests/ci/test-data-matrix.json';
 
-function jobSource(workflow, jobName, nextJobName) {
-  const start = workflow.indexOf(`  ${jobName}:`);
-  const end = workflow.indexOf(`\n  ${nextJobName}:`, start);
-  if (start === -1 || end === -1) return '';
-  return workflow.slice(start, end);
+// A job's source, found by its name: from its key to the next job key at the same indentation. Jobs may be
+// reordered, so no rule may depend on which job follows another.
+function jobSource(workflow, jobName) {
+  const text = workflow.replace(/\r\n/g, '\n');
+  const header = new RegExp(`^  ${jobName}:\\n`, 'm').exec(text);
+  if (!header) return '';
+  const rest = text.slice(header.index + header[0].length);
+  const next = /^  [A-Za-z0-9_-]+:\n/m.exec(rest);
+  return text.slice(header.index, header.index + header[0].length + (next ? next.index : rest.length));
 }
 
-function discoverNodeTestFiles(repoRoot) {
-  const testRoot = path.join(repoRoot, 'tests', 'js');
-  const visit = (directory) => fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    const entryPath = path.join(directory, entry.name);
-    if (entry.isDirectory()) return visit(entryPath);
-    return entry.isFile() && entry.name.endsWith('.test.js') ? [entryPath] : [];
-  });
-  return visit(testRoot)
-    .map((filePath) => path.relative(repoRoot, filePath).replaceAll('\\', '/'))
-    .sort();
+// Start order (P9 CI follow-up): GitHub has no job priority, so the short jobs wait for start_wave_two and are
+// created about a minute after the long ones, which take the first of the account's 40 slots.
+// The gate requires start_wave_two whenever one of them runs (validate-cloud-verification-gate.cjs).
+const { WAVE_TWO_JOBS: WAVE_TWO } = require('./validate-cloud-verification-gate.cjs');
+const WAVE_ONE = Object.freeze([
+  'e2e_functional', 'e2e_performance_ci', 'e2e_performance_library_image', 'e2e_phase7', 'e2e_phase7_boundary',
+  'test_android', 'test_android_instrumentation',
+]);
+
+function needsOf(source) {
+  const block = /^    needs:\n((?:      - [A-Za-z0-9_-]+\n)+)/m.exec(source);
+  return block ? [...block[1].matchAll(/- ([A-Za-z0-9_-]+)/g)].map((match) => match[1]) : [];
 }
 
-function runNodeTests(repoRoot, options = {}) {
-  const spawnSyncFn = options.spawnSyncFn || spawnSync;
-  const testFiles = discoverNodeTestFiles(repoRoot);
-  if (testFiles.length === 0) throw new Error('Node test discovery is empty');
-  const result = spawnSyncFn(process.execPath, [
-    '--test',
-    '--test-concurrency=1',
-    ...testFiles,
-  ], {
-    cwd: repoRoot,
-    env: process.env,
-    stdio: 'inherit',
-    windowsHide: true,
-  });
-  if (result.error) throw result.error;
-  if (result.signal) throw new Error(`Node test process terminated by ${result.signal}`);
-  return Number(result.status || 0);
+// The run's one ownership check (ci_ownership): both contracts list their tests once, on the platform the jobs run
+// on, and in no other job.
+const OWNERSHIP_COMMANDS = Object.freeze([
+  'node scripts/ci/validate-functional-shards.cjs --list',
+  'node scripts/ci/validate-performance-matrix.cjs --list',
+]);
+
+function ownershipErrors(workflow) {
+  const job = jobSource(workflow, 'ci_ownership');
+  if (!job) return ['foundation workflow must keep the ci_ownership job'];
+  const errors = [];
+  if (!/runs-on: windows-2025\n/.test(job)) errors.push('ci_ownership must list the tests on windows-2025, as the jobs run them');
+  if (!/needs\.review_scope\.outputs\.run_functional == 'true' \|\| needs\.review_scope\.outputs\.run_performance == 'true'/.test(job)) {
+    errors.push('ci_ownership must run whenever functional or performance runs');
+  }
+  for (const command of OWNERSHIP_COMMANDS) {
+    const runs = workflow.split(command).length - 1;
+    if (!job.includes(`run: ${command}\n`) || runs !== 1) errors.push(`only ci_ownership runs ${command}, once`);
+  }
+  if (/\n  [A-Za-z0-9_-]+:\n(?:    .*\n|\n)*?      - ci_ownership\n/.test(workflow.replace(/\r\n/g, '\n').replace(jobSource(workflow, 'cloud_verification_gate'), ''))) {
+    errors.push('no job but the Cloud Verification Gate may wait for ci_ownership');
+  }
+  return errors;
+}
+
+function startOrderErrors(workflow) {
+  const errors = [];
+  const wave = jobSource(workflow, 'start_wave_two');
+  if (!wave) return ['foundation workflow must keep the start_wave_two job that orders the short jobs after the long ones'];
+  if (needsOf(wave).join(',') !== 'review_scope,review_prerequisites') {
+    errors.push('start_wave_two must need only review_scope and review_prerequisites');
+  }
+  if (!/runs-on: ubuntu-latest/.test(wave) || !/run: sleep \d+\n/.test(wave)) {
+    errors.push('start_wave_two must only wait, on ubuntu-latest');
+  }
+  for (const job of WAVE_TWO) {
+    const source = jobSource(workflow, job);
+    if (!needsOf(source).includes('start_wave_two')
+        || !source.includes("needs.start_wave_two.result == 'success'")) {
+      errors.push(`${job} must start in wave two: it needs start_wave_two and runs only after it succeeded`);
+    }
+  }
+  for (const job of WAVE_ONE) {
+    if (needsOf(jobSource(workflow, job)).includes('start_wave_two')) {
+      errors.push(`${job} is a long job and must not wait for start_wave_two`);
+    }
+  }
+  return errors;
 }
 
 function parsePlaywrightList(output) {
@@ -52,27 +90,8 @@ function parsePlaywrightList(output) {
   );
 }
 
-function discoverComponentCases(repoRoot, options = {}) {
-  const spawnSyncFn = options.spawnSyncFn || spawnSync;
-  const cliPath = path.join(repoRoot, 'node_modules', '@playwright', 'test', 'cli.js');
-  const result = spawnSyncFn(process.execPath, [
-    cliPath,
-    'test',
-    '--list',
-    '--reporter=line',
-    `--config=${COMPONENT_CONFIG}`,
-  ], {
-    cwd: repoRoot,
-    env: { ...process.env, ALBUM_HAVEN_PLAYWRIGHT_INVENTORY_DISCOVERY: '1' },
-    encoding: 'utf8',
-    stdio: 'pipe',
-    windowsHide: true,
-  });
-  if (result.error || result.signal || result.status !== 0) {
-    const detail = String(result.stderr || result.stdout || result.error?.message || '').trim();
-    throw new Error(`Playwright component discovery failed${detail ? `: ${detail}` : ''}`);
-  }
-  return parsePlaywrightList(result.stdout);
+function discoverComponentCases(repoRoot) {
+  return parsePlaywrightList(listPlaywrightTests(repoRoot, COMPONENT_CONFIG));
 }
 
 // The test-data matrix contract checks case names; this count stops the
@@ -138,7 +157,7 @@ function requirePatterns(source, patterns, label, errors) {
 }
 
 function validateWorkflowContract(workflow) {
-  const errors = [...pipelineTriggerErrors(workflow)];
+  const errors = [...pipelineTriggerErrors(workflow), ...startOrderErrors(workflow), ...ownershipErrors(workflow)];
   // GitHub rejects the whole workflow file when a step keeps a `with:` whose last input was removed.
   if (/^( +)with:[ \t]*\r?\n(?!\1 +\S)/m.test(workflow)) errors.push('foundation workflow has an empty with: block');
   requirePatterns(workflow, [
@@ -147,15 +166,18 @@ function validateWorkflowContract(workflow) {
   ], 'foundation workflow', errors);
 
   const jobs = {
-    portable: jobSource(workflow, 'test_js', 'test_components'),
-    components: jobSource(workflow, 'test_components', 'test_node_windows'),
-    windowsNode: jobSource(workflow, 'test_node_windows', 'test_python'),
-    python: jobSource(workflow, 'test_python', 'e2e_production_parity'),
-    parity: jobSource(workflow, 'e2e_production_parity', 'e2e_phase7'),
-    phase7: jobSource(workflow, 'e2e_phase7', 'e2e_mobile'),
-    mobile: jobSource(workflow, 'e2e_mobile', 'e2e_functional'),
-    functional: jobSource(workflow, 'e2e_functional', 'e2e_performance_ci'),
-    performance: jobSource(workflow, 'e2e_performance_ci', 'review_scope'),
+    // The performance shards' shared library image (P9-CI-047); validate-performance-matrix.cjs owns its steps.
+    libraryImage: jobSource(workflow, 'e2e_performance_library_image'),
+    portable: jobSource(workflow, 'test_js'),
+    components: jobSource(workflow, 'test_components'),
+    windowsNode: jobSource(workflow, 'test_node_windows'),
+    python: jobSource(workflow, 'test_python'),
+    parity: jobSource(workflow, 'e2e_production_parity'),
+    phase7: jobSource(workflow, 'e2e_phase7'),
+    phase7Boundary: jobSource(workflow, 'e2e_phase7_boundary'),
+    mobile: jobSource(workflow, 'e2e_mobile'),
+    functional: jobSource(workflow, 'e2e_functional'),
+    performance: jobSource(workflow, 'e2e_performance_ci'),
   };
   if (!jobs.functional) errors.push('foundation workflow must preserve the functional job');
   if (!jobs.performance) errors.push('foundation workflow must preserve the performance job');
@@ -193,6 +215,11 @@ function validateWorkflowContract(workflow) {
     if (/secrets\./.test(jobs.components)) errors.push('components job must not receive secrets');
   }
 
+  if (jobs.libraryImage && (!/runs-on:\s*windows-2025/.test(jobs.libraryImage)
+    || !/github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository/.test(jobs.libraryImage))) {
+    errors.push('performance library image job must run on windows-2025 and be limited to a same-repository pull request');
+  }
+
   for (const [name, source] of [['windows Node', jobs.windowsNode], ['Windows Python', jobs.python]]) {
     if (!source) continue;
     if (!/runs-on:\s*windows-2025/.test(source)) errors.push(`${name} job must run on windows-2025`);
@@ -221,9 +248,9 @@ function validateWorkflowContract(workflow) {
     [/cache-dependency-path:\s*package-lock\.json/, 'package-lock.json cache dependency path'],
     PINNED_UV,
     uvInstall('requirements-runtime.txt'),
-    [/npm run test:js:all/, 'complete glob-discovered Node suite'],
+    [/npm run test:js:all -- --reports="\$RUNNER_TEMP\/node-tests"\s*$/m, 'complete glob-discovered Node suite with reports'],
     [/run: node scripts\/ci\/validate-bounded-interactions\.cjs\s*$/m, 'complete bounded interaction inventory validation'],
-    [/run: node scripts\/run-bounded-interactions\.cjs --node-only\s*$/m, 'skip-free bounded interaction JavaScript contracts'],
+    [/run: node scripts\/run-bounded-interactions\.cjs --node-evidence "\$RUNNER_TEMP\/node-tests"\s*$/m, 'skip-free bounded interaction JavaScript contracts'],
     [/timeout-minutes:\s*45/, 'bounded timeout'],
     [/write-foundation-version-manifest\.cjs\s+--profile=component/, 'version manifest validation'],
     [/version-manifest/, 'version manifest artifact'],
@@ -237,7 +264,7 @@ function validateWorkflowContract(workflow) {
     [/write-foundation-version-manifest\.cjs\s+--profile=component/, 'component version manifest'],
   ], 'component job', errors);
   requirePatterns(jobs.windowsNode, [
-    [/npm run test:js:all/, 'complete Windows Node contract suite'],
+    [/node scripts\/ci\/run-node-tests\.cjs --windows "--reports=\$env:RUNNER_TEMP\\node-tests"\s*$/m, 'Windows-dependent Node tests with reports'],
   ], 'Windows Node job', errors);
   requirePatterns(jobs.python, [
     [/pytest\s+--collect-only\s+-q/, 'pytest collection inventory'],
@@ -254,6 +281,7 @@ function validateWorkflowContract(workflow) {
   for (const [name, source, command] of [
     ['Phase 7 auth', jobs.phase7, 'npm run test:e2e:phase7:auth'],
     ['Phase 7 admin', jobs.phase7, 'npm run test:e2e:phase7:admin'],
+    ['Phase 7 admin capability boundary', jobs.phase7Boundary, 'npm run test:e2e:phase7:admin'],
     ['Phone layout', jobs.mobile, 'npm run test:e2e:mobile:layout'],
     ['Phone feedback', jobs.mobile, 'npm run test:e2e:mobile:feedback'],
   ]) {
@@ -288,10 +316,22 @@ function validateWorkflowContract(workflow) {
     if (!jobs.phase7.includes(`${suite}_result: \${{ steps.phase7_results.outputs.${suite}_result }}`)) {
       errors.push(`Phase 7 job must output the ${suite} suite's own result`);
     }
-    if (workflow.split(`\${{ needs.e2e_phase7.outputs.${suite}_result || 'skipped' }}`).length - 1 !== 2
-      || !workflow.includes(`e2e_phase7_${suite}: needs.e2e_phase7.outputs.${suite}_result || "skipped",`)) {
-      errors.push(`every verification gate must read the Phase 7 ${suite} suite's own result`);
-    }
+  }
+  if (!jobs.phase7Boundary.includes('admin_result: ${{ steps.phase7_results.outputs.admin_result }}')) {
+    errors.push("Phase 7 capability-boundary job must output its admin shard's own result");
+  }
+  // Question 41: the admin suite runs as two shards (e2e_phase7 and e2e_phase7_boundary); every gate
+  // reads auth from e2e_phase7 and admin as both shards' joined result (scripts/ci/join-shard-results.cjs).
+  const count = (needle) => workflow.split(needle).length - 1;
+  if (count("${{ needs.e2e_phase7.outputs.auth_result || 'skipped' }}") !== 2
+    || !workflow.includes('e2e_phase7_auth: needs.e2e_phase7.outputs.auth_result || "skipped",')) {
+    errors.push("every verification gate must read the Phase 7 auth suite's own result");
+  }
+  if (count("${{ needs.e2e_phase7.outputs.admin_result || 'skipped' }}") !== 2
+    || count("${{ needs.e2e_phase7_boundary.outputs.admin_result || 'skipped' }}") !== 2
+    || count('e2e_phase7_admin = [string](node scripts/ci/join-shard-results.cjs $env:PHASE7_ADMIN_RESULT $env:PHASE7_ADMIN_BOUNDARY_RESULT)') !== 2
+    || !/e2e_phase7_admin: require\("\.\/scripts\/ci\/join-shard-results\.cjs"\)\.joinShardResults\(\[\s*needs\.e2e_phase7\.outputs\.admin_result \|\| "skipped",\s*needs\.e2e_phase7_boundary\.outputs\.admin_result \|\| "skipped",/.test(workflow)) {
+    errors.push("every verification gate must read the Phase 7 admin suite as both shards' joined result");
   }
 
   for (const source of [jobs.functional, jobs.performance]) {
@@ -302,7 +342,9 @@ function validateWorkflowContract(workflow) {
       }
     }
   }
-  requirePatterns(jobs.functional, [
+  // Each functional lane writes its own manifest (P9-CI-041), so the lane script is part of the job.
+  const functionalLane = jobs.functional && fs.readFileSync(path.join(__dirname, 'run-functional-lane.ps1'), 'utf8');
+  requirePatterns(jobs.functional && `${jobs.functional}\n${functionalLane}`, [
     [/\$env:PGPASSWORD\s*=\s*\$null[\s\S]*write-foundation-version-manifest\.cjs\s+--profile=windows/, 'clear inherited PostgreSQL admin password before version manifest'],
     [/write-foundation-version-manifest\.cjs\s+--profile=windows/, 'Windows version manifest validation'],
     [/foundation-versions-[^\r\n]*github\.run_attempt/, 'run-attempt version manifest artifact'],
@@ -356,11 +398,9 @@ function parsePytestJunit(xml) {
 
 module.exports = {
   discoverComponentCases,
-  discoverNodeTestFiles,
   parsePlaywrightList,
   parsePytestCollectionOutput,
   parsePytestJunit,
-  runNodeTests,
   validateComponentDiscovery,
   validateDependencyContract,
   validatePytestCollection,
@@ -384,10 +424,6 @@ if (require.main === module) {
         JSON.parse(fs.readFileSync(path.join(repoRoot, TEST_DATA_MATRIX), 'utf8')),
       ));
     }
-    if (process.argv.includes('--run-node-tests')) {
-      const status = runNodeTests(repoRoot);
-      if (status !== 0) process.exitCode = status;
-    }
     const collectionArg = process.argv.find((arg) => arg.startsWith('--pytest-collection='));
     if (collectionArg) {
       const collectionPath = collectionArg.slice('--pytest-collection='.length);
@@ -410,7 +446,7 @@ if (require.main === module) {
     if (errors.length > 0) {
       for (const error of errors) process.stderr.write(`${error}\n`);
       process.exitCode = 1;
-    } else if (!process.argv.includes('--run-node-tests')) {
+    } else {
       process.stdout.write('foundation gates validated\n');
     }
   } catch (error) {

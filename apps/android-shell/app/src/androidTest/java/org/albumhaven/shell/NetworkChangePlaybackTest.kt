@@ -44,6 +44,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * against a local streaming server whose connections are cut mid-song, and the output is a
  * real-time audio clock that keeps every frame it will play.
  */
+@NetworkDownloadsJob
 @RunWith(AndroidJUnit4::class)
 class NetworkChangePlaybackTest {
     /** The fake codec is 384 KB/s, so two minutes ahead is more than the engine's 16 MiB cap: this song keeps arriving. */

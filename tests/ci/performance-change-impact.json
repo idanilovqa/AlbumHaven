@@ -111,7 +111,6 @@
     "music_app/services/cover_state.py",
     "music_app/services/move_executor.py",
     "music_app/services/save_tasks.py",
-    "music_app/services/edit_state.py",
     "music_app/services/state.py",
     "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js",
     "music_app/static/js/runtime/problematic-files-virtual-list.js",
@@ -146,8 +145,8 @@
     "music_app/services/cover_references.py",
     "migrations/postgres/0200_create_cover_references.sql",
     "migrations/postgres/0201_backfill_cover_references.sql",
-    "music_app/static/js/runtime/modal-and-overlay-helpers.js",
     "scripts/ci/load-fixture-profile.py",
+    "scripts/ci/functional-golden-image.py",
     "tests/e2e/helpers/postgresProjectionFixture.js",
     "migrations/postgres/0300_key_loose_track_rows_by_artist.sql",
     "migrations/postgres/0311_index_album_cover_min_edge.sql",
@@ -777,6 +776,26 @@
       ],
       "targets": [
         "series-tree-navigation"
+      ]
+    },
+    {
+      "paths": [
+        "scripts/ci/functional-golden-image.py"
+      ],
+      "targets": [
+        "selected-artist",
+        "edit-tags-post-edit",
+        "cover-lookup",
+        "search-browse",
+        "search-all-artists",
+        "artist-family",
+        "artist-tree-scroll-navigation",
+        "notification-history",
+        "edit-tags-split-merge",
+        "edit-tags-api-consecutive",
+        "cold-start",
+        "loose-tracks-open",
+        "search-during-scan"
       ]
     }
   ]

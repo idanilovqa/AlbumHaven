@@ -261,7 +261,7 @@ test('the JavaScript job classifies every pull request straight after checkout a
   assert.match(step, /run: node scripts\/ci\/android-release-compatibility\.cjs$/);
   // The tests still run after a failed classification; the job fails once they finish.
   const enforceAt = job.indexOf('- name: Enforce Android release order\n');
-  assert.ok(job.indexOf('npm run test:js:all') < enforceAt && job.indexOf('run-bounded-interactions.cjs --node-only') < enforceAt);
+  assert.ok(job.indexOf('npm run test:js:all') < enforceAt && job.indexOf('run-bounded-interactions.cjs --node-evidence') < enforceAt);
   assert.match(job.slice(enforceAt), /^- name: Enforce Android release order\n {8}if: \$\{\{ !cancelled\(\) && steps\.android_release\.outcome == 'failure' \}\}\n {8}run: \|\n[^\n]*\n {10}exit 1\n/);
 });
 

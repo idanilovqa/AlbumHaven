@@ -7,15 +7,7 @@ from datetime import datetime, timezone
 import pytest
 
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_artist_migration_postgres import (
-    _apply_pre_delivery_migrations,
-    _dedicated_database_urls_or_skip,
-    _drop_application_schemas,
-    apply_delivery_migrations,
-    leave_setup_database_migrated,
-)
-
-pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
+from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
 
 NOW = datetime(2026, 11, 22, 8, 0, tzinfo=timezone.utc)
 BAND = "b5c6e1ad-4f5a-4b1a-9a1e-0123456789ab"
@@ -27,12 +19,9 @@ RELEASE = "d7e8f9a0-1b2c-4d3e-8f4a-0123456789ab"
 def album_pair(monkeypatch):
     """Two matched albums of one band, each with a match, an identity, an exception and an
     applied correction."""
-    setup_url, _runtime = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    _apply_pre_delivery_migrations(setup_url)
-    isolatedPostgres.seed_bootstrap_owner_and_library(setup_url)
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     with isolatedPostgres._connect(setup_url) as connection:
-        apply_delivery_migrations(connection)
         library_id = connection.execute(
             "select library.libraries.id from app.bootstrap_owners join library.libraries"
             " on library.libraries.owner_account_id = app.bootstrap_owners.account_id"

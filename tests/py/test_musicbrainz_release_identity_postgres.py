@@ -1,13 +1,11 @@
 """Album release identity on real isolated PostgreSQL (Delivery 2, S1), rule by rule.
 
-Each test owns a freshly migrated isolated database (schemas dropped and re-applied).
+Each test owns an isolated database reset to the prepared baseline.
 """
 from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
-
-import pytest
 
 from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
 from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumReleaseProcessor
@@ -16,15 +14,7 @@ from music_app.services.musicbrainz_release_identity_postgres import (
     MusicBrainzReleaseIdentityPostgresRepository,
 )
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_artist_migration_postgres import (
-    _apply_pre_delivery_migrations,
-    _dedicated_database_urls_or_skip,
-    _drop_application_schemas,
-    apply_delivery_migrations,
-    leave_setup_database_migrated,
-)
-
-pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
+from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
 
 NOW = datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)
 AMBER = "00000000-0000-4000-8000-0000000000a1"
@@ -44,12 +34,9 @@ def _album_labels(connection, library_id, album_id):
 
 
 def _seed(monkeypatch):
-    setup_url, _runtime = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    _apply_pre_delivery_migrations(setup_url)
-    isolatedPostgres.seed_bootstrap_owner_and_library(setup_url)
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     with isolatedPostgres._connect(setup_url) as connection:
-        apply_delivery_migrations(connection)
         library_id = connection.execute(
             "select library.libraries.id from app.bootstrap_owners join library.libraries"
             " on library.libraries.owner_account_id = app.bootstrap_owners.account_id"

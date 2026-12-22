@@ -93,11 +93,12 @@ test('interactive summary returns one coherent ready snapshot for the expected a
   assert.equal(reads, snapshots.length);
 });
 
-test('TrackModalActions exposes the changed-album journey instead of a split chooser', async () => {
+test('TrackModalActions exposes the regrouped-album chooser journey instead of the changed-album notice', async () => {
   const { TrackModalActions } = await import('../e2e/actions/trackModalActions.js');
 
-  assert.equal(typeof TrackModalActions.prototype.watchForChangedAlbumNotice, 'function');
-  assert.equal(typeof TrackModalActions.prototype.waitForChangedAlbumNotice, 'function');
+  assert.equal(typeof TrackModalActions.prototype.chooseRegroupedAlbum, 'function');
+  assert.equal(TrackModalActions.prototype.watchForChangedAlbumNotice, undefined);
+  assert.equal(TrackModalActions.prototype.waitForChangedAlbumNotice, undefined);
   assert.equal(TrackModalActions.prototype.waitForIdentitySplitChoices, undefined);
   assert.equal(TrackModalActions.prototype.chooseCurrentRelease, undefined);
 });
@@ -158,14 +159,64 @@ function createLocator({ text = '', visible = true, count = 0, evaluateAll = nul
   };
 }
 
-function createTrackModalStub({ coverLoaded, noCover = false, coverCheckpoint = null, sharedEmptyArtbox = false }) {
+// The Album Details cover area as a page: `cover` is the front picture, `artbox` a cover box in one state. Every
+// way of reading it sees it as it is at that moment, and `afterRead` can change it once a read has finished.
+function createCoverArea({ cover = null, artbox = null, afterRead = () => {} } = {}) {
+  class HTMLImageElement {}
+  const area = { cover, artbox, reads: [] };
+  const element = (fields, Type = Object) => Object.assign(new Type(), { size: 280, visibility: 'visible' }, fields, {
+    getBoundingClientRect() { return { width: this.size, height: this.size }; },
+  });
+  const matching = selectorList => selectorList.split(',').flatMap((selector) => {
+    if (selector.includes('.track-modal-cover-visual > img')) {
+      return area.cover ? [element({ complete: true, naturalWidth: 480, ...area.cover }, HTMLImageElement)] : [];
+    }
+    const [, state] = selector.match(/data-album-artbox-state="(\w+)"/) || [];
+    return state && area.artbox?.state === state && (area.artbox.ownClass !== false || !selector.includes('.album-artbox['))
+      ? [element(area.artbox)] : [];
+  });
+  const context = {
+    HTMLImageElement,
+    document: { querySelectorAll: matching, querySelector: selector => matching(selector)[0] || null },
+    getComputedStyle: node => ({ visibility: node.visibility }),
+  };
+  const read = (kind, callback) => {
+    const result = callback();
+    area.reads.push(kind);
+    afterRead(area);
+    return result;
+  };
+  const run = (callback, argument) => vm.runInNewContext(`(${callback})(argument)`, { ...context, argument });
+  area.page = { evaluate: async (callback, argument) => read('page', () => run(callback, argument)) };
+  area.locator = selector => ({
+    page: () => area.page,
+    evaluateAll: async callback => read(selector, () => run(callback, matching(selector))),
+    isVisible: async () => read(selector, () => matching(selector).some(node => node.size > 0 && node.visibility !== 'hidden')),
+    getAttribute: async () => read(selector, () => matching(selector)[0]?.state ?? null),
+  });
+  return area;
+}
+
+const COVER_IMAGE = '#track-modal-cover .track-modal-cover-visual > img';
+const EMPTY_ARTBOX = '#track-modal-cover .album-artbox[data-album-artbox-state="empty"]';
+const MISSING_ARTBOX = '#track-modal-cover [data-album-artbox-state="empty"], #track-modal-cover [data-album-artbox-state="missing"]';
+
+function createTrackModalStub({
+  coverLoaded, noCover = false, coverCheckpoint = null, sharedEmptyArtbox = false,
+  coverArea = createCoverArea({
+    cover: coverLoaded ? {} : null,
+    // The shared box carries its state without the artbox's own class.
+    artbox: noCover ? { state: 'empty' } : sharedEmptyArtbox ? { state: 'empty', ownClass: false } : null,
+  }),
+}) {
   const waitCalls = [];
-  const albumCoverImage = createLocator({ evaluateAll: coverLoaded });
+  const albumCoverImage = coverArea.locator(COVER_IMAGE);
   return {
     waitCalls,
     trackModal: {
-      coverPlaceholderSelector: '#track-modal-cover .album-artbox[data-album-artbox-state="empty"]',
-      detailedCoverImageSelector: '#track-modal-cover .track-modal-cover-visual > img',
+      coverPlaceholderSelector: EMPTY_ARTBOX,
+      missingArtboxSelector: MISSING_ARTBOX,
+      detailedCoverImageSelector: COVER_IMAGE,
       dialogSelector: '#track-modal',
       loadingRowSelector: '#track-modal .track-modal-loading-row',
       trackRowSelector: '#track-modal [data-track-row-path]',
@@ -187,18 +238,55 @@ function createTrackModalStub({ coverLoaded, noCover = false, coverCheckpoint = 
       },
       playButtons: createLocator({ count: 4 }),
       trackRows: createLocator({ count: 12 }),
-      coverPlaceholder: createLocator({
-        text: '',
-        visible: noCover,
-        attributes: noCover ? { 'data-album-artbox-state': 'empty' } : {},
-      }),
-      missingArtbox: createLocator({ visible: sharedEmptyArtbox }),
+      coverPlaceholder: coverArea.locator(EMPTY_ARTBOX),
+      missingArtbox: coverArea.locator(MISSING_ARTBOX),
       async readDetailedCoverImageCheckpoint() {
         return coverCheckpoint;
       },
     },
   };
 }
+
+test('the cover-area stub uses the selectors of the real TrackModal', async () => {
+  const { TrackModal } = await import('../e2e/poms/trackModal.js');
+  const modal = Object.create(TrackModal.prototype);
+  assert.deepEqual(
+    [modal.detailedCoverImageSelector, modal.coverPlaceholderSelector, modal.missingArtboxSelector],
+    [COVER_IMAGE, EMPTY_ARTBOX, MISSING_ARTBOX],
+  );
+});
+
+for (const [name, area, expected] of [
+  ['a decoded visible cover', { cover: {} }, { coverLoaded: true, coverPlaceholderVisible: false, coverReady: true }],
+  ['an empty box', { artbox: { state: 'empty' } }, { coverLoaded: false, coverPlaceholderVisible: true, coverReady: true }],
+  ['a missing box', { artbox: { state: 'missing' } }, { coverLoaded: false, coverPlaceholderVisible: true, coverReady: true }],
+  ['a loading box', { artbox: { state: 'loading' } }, { coverLoaded: false, coverPlaceholderVisible: false, coverReady: false }],
+  ['a hidden empty box', { artbox: { state: 'empty', visibility: 'hidden' } }, { coverLoaded: false, coverPlaceholderVisible: false, coverReady: false }],
+  ['a collapsed missing box', { artbox: { state: 'missing', size: 0 } }, { coverLoaded: false, coverPlaceholderVisible: false, coverReady: false }],
+  ['a cover still downloading', { cover: { complete: false, naturalWidth: 0 } }, { coverLoaded: false, coverPlaceholderVisible: false, coverReady: false }],
+  ['a collapsed cover', { cover: { size: 0 } }, { coverLoaded: false, coverPlaceholderVisible: false, coverReady: false }],
+]) {
+  test(`TrackModalActions.readSummary reports ${name}`, async () => {
+    const { TrackModalActions } = await import('../e2e/actions/trackModalActions.js');
+    const { trackModal } = createTrackModalStub({ coverArea: createCoverArea(area) });
+    const { coverLoaded, coverPlaceholderVisible, coverReady } = await new TrackModalActions(trackModal).readSummary();
+    assert.deepEqual({ coverLoaded, coverPlaceholderVisible, coverReady }, expected);
+  });
+}
+
+// FTC-COVERS-046: the cover replaced the empty box between two reads, so each read missed the state it asked for.
+test('TrackModalActions.readSummary reads a cover that replaces the empty box as one moment', async () => {
+  const { TrackModalActions } = await import('../e2e/actions/trackModalActions.js');
+  const coverArea = createCoverArea({
+    artbox: { state: 'empty' },
+    afterRead: (area) => { area.cover = {}; area.artbox = null; },
+  });
+  const { trackModal } = createTrackModalStub({ coverArea });
+  const { coverLoaded, coverPlaceholderVisible, coverReady } = await new TrackModalActions(trackModal).readSummary();
+  assert.deepEqual({ coverLoaded, coverPlaceholderVisible, coverReady },
+    { coverLoaded: false, coverPlaceholderVisible: true, coverReady: true });
+  assert.deepEqual(coverArea.reads, ['page'], 'both cover states come from one page read');
+});
 
 test('TrackModalActions recognizes a visible empty shared Artbox without placeholder text', async () => {
   const { TrackModalActions } = await import('../e2e/actions/trackModalActions.js');

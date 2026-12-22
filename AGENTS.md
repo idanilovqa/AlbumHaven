@@ -71,6 +71,14 @@ operate, or contribute to the application.
   projection but never replace it. A new surface adds its projection, journal
   marks and backfill in the same change. The Problematic Files index
   (`music_app/services/problematic_index.py`, migration 0188) is the reference.
+- Release bump on every merge to main (owner rule): every merge to main,
+  admin and forced merges included, raises the patch version unless the owner
+  says otherwise. No bump, no merge. Run `scripts/prepare_release.py <version>`
+  on the head being merged. The version must be above main's when the merge
+  happens. PRs merge in version order, and a PR that merges out of order takes
+  the next free number through a version-only update. Ask the owner's
+  pipelines orchestrator for the next free number and merge slot before
+  merging.
 - Postgres migrations (owner rule, 2026-11-10): every file in `migrations/postgres`
   has a unique four-digit number. Numbers may leave gaps and may be applied out
   of order, but a new migration never reuses a number that main or any open pull
@@ -289,7 +297,7 @@ This rule outranks convenience and applies to every agent, chat, and change.
   `heavy-gate-<gate>` artifact. Locally, `scripts/run-regression-gate.ps1
   -Gate <gate>` runs the same stages.
 - Start heavy gates sparingly (owner rule, 2026-12-05). The account runs at
-  most 20 GitHub-hosted jobs at once, counted per job across every workflow,
+  most 40 GitHub-hosted jobs at once (GitHub Pro), counted per job across every workflow,
   and each gate is a `windows-2025` job that holds a slot for up to hours.
   Start one run per commit, passing every gate, case and target it needs to
   one helper call; never start one run per gate or per case. Each run title
@@ -324,6 +332,10 @@ This rule outranks convenience and applies to every agent, chat, and change.
   again, and never check more often than every 5 minutes. `gh run watch`
   always takes `--interval 300` or more. Check `gh api rate_limit` (it is
   free) before starting several runs or watchers.
+- The account runs at most 40 hosted jobs at once, across every pull request
+  and heavy run; more than that queue. `gh run view --log` truncates after very
+  long lines: read a job's complete log with
+  `gh api repos/<owner>/<repo>/actions/jobs/<id>/logs`.
 - A hosted run satisfies a gate only when that gate's job succeeded on the
   commit being handed off. It uses isolated PostgreSQL 17, released synthetic
   fixtures, and the `local` timing contract. It is not the pull-request

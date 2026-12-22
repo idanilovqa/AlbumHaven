@@ -18,14 +18,17 @@ const MUSICBRAINZ_FIXTURE_CASE = 'FTC-MBID-003 an Unconfirmed match and its filt
 const { FUNCTIONAL_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
 
 const {
+  LANES_PER_JOB,
   contractCases,
   packIncrementally,
+  pairShardsIntoJobs,
+  predictShardSeconds,
   rebalanceShards,
   summarize,
 } = require('../../scripts/ci/pack-functional-shards.cjs');
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 165],
+  ['gallery-search-visual', 167],
   ['cover-providers', 73],
   ['metadata-mutations', 78],
   ['playback-utilities', 128],
@@ -51,6 +54,16 @@ function mediaReport(changed = []) {
 
 function writesReport(writes = []) {
   return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'writes', writes, catalog_problems: [] })}\n` };
+}
+
+// What functional-golden-image.py backfills reports: every one-time backfill complete, the seeded tracks
+// without a file as the fixture marks them.
+function backfillsReport(state = {}) {
+  const report = {
+    golden_image: 'backfills', complete: true, file_identity: 'completed', folder_file_counts: true,
+    empty_album_retirement: true, missing_track_files: 0, ...state,
+  };
+  return { status: 0, signal: null, stdout: `${JSON.stringify(report)}\n` };
 }
 
 function touchedReport(tables = {}) {
@@ -173,7 +186,10 @@ function functionalJobSource() {
   const end = workflow.indexOf('\n  e2e_performance_ci:', start);
   assert.notEqual(start, -1, 'pr-gates.yml must define e2e_functional');
   assert.notEqual(end, -1, 'e2e_functional must remain independently bounded');
-  return { workflow, job: workflow.slice(start, end) };
+  // P9-CI-041: the job runs its shards as lanes; each lane prepares, provisions, runs and tears down its shard.
+  const jobScript = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'run-functional-job.ps1'), 'utf8');
+  const lane = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'run-functional-lane.ps1'), 'utf8');
+  return { workflow, job: workflow.slice(start, end), jobScript, lane };
 }
 
 function packingInputs() {
@@ -191,7 +207,7 @@ function shardOfEachCase(shards) {
   ))));
 }
 
-test('functional shard contract is the stable packer assignment of all 444 cases', () => {
+test('functional shard contract is the stable packer assignment of all 446 cases', () => {
   const { contract, matrix, weights } = packingInputs();
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -211,7 +227,7 @@ test('functional shard contract is the stable packer assignment of all 444 cases
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 444);
+  assert.equal(cases.length, 446);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -234,6 +250,75 @@ test('functional shard contract is the stable packer assignment of all 444 cases
   assert.equal(autoplayInvocation.workers, 1);
   assert.equal(autoplayInvocation.cases.length, 1);
   assert.equal(autoplayInvocation.cases[0].suite, 'playback-utilities');
+});
+
+// Owner questions 40 and 55, re-packed for 10.5-min jobs (P9 CI follow-up): 56 shards on 33 runners, 46 shared two
+// to a job and 10 runner-exclusive one to a job.
+test('functional jobs pair the longest shard with the shortest, two lanes to a runner', () => {
+  const contract = readJson(shardContractPath);
+  assert.equal(contract.assignment.lanesPerJob, LANES_PER_JOB);
+  assert.equal(LANES_PER_JOB, 2);
+  assert.equal(contract.shards.length, 56);
+  assert.equal(contract.assignment.runnerExclusiveShardCount, 10);
+  assert.equal(contract.jobs.length, 33);
+  // The pairing is the approved assignment: an incremental pack keeps it while shard predictions drift.
+  assert.ok(contract.jobs.slice(0, 23).every((job) => job.lanes.length === LANES_PER_JOB));
+  assert.deepEqual(contract.jobs[0], { name: 'functional-job-1', lanes: ['functional-1', 'functional-46'] });
+  assert.deepEqual(contract.jobs[22], { name: 'functional-job-23', lanes: ['functional-23', 'functional-24'] });
+  // Question 27: each runner-exclusive pack runs alone on its runner.
+  assert.deepEqual(contract.jobs.slice(23), [47, 48, 49, 50, 51, 52, 53, 54, 55, 56].map((shard, index) => (
+    { name: `functional-job-${24 + index}`, lanes: [`functional-${shard}`] })));
+  assert.deepEqual(loadValidator().validateFunctionalShardContract(contract, null).filter((error) => /job|lane/.test(error)), []);
+
+  const odd = pairShardsIntoJobs([
+    { name: 'functional-1', predictedSeconds: 30 }, { name: 'functional-2', predictedSeconds: 20 },
+    { name: 'functional-3', predictedSeconds: 10 },
+  ]);
+  assert.deepEqual(odd, [
+    { name: 'functional-job-1', lanes: ['functional-1', 'functional-3'] },
+    { name: 'functional-job-2', lanes: ['functional-2'] },
+  ], 'an odd shard out runs alone');
+
+  const withCases = (name, predictedSeconds, runnerExclusive) => ({
+    name, predictedSeconds, invocations: [{ cases: [{ case: `${name} case`, runnerExclusive }] }],
+  });
+  assert.deepEqual(pairShardsIntoJobs([
+    withCases('functional-1', 40, false), withCases('functional-2', 30, false), withCases('functional-3', 20, false),
+    withCases('functional-4', 10, false), withCases('functional-5', 50, true), withCases('functional-6', 45, true),
+  ]), [
+    { name: 'functional-job-1', lanes: ['functional-1', 'functional-4'] },
+    { name: 'functional-job-2', lanes: ['functional-2', 'functional-3'] },
+    { name: 'functional-job-3', lanes: ['functional-5'] },
+    { name: 'functional-job-4', lanes: ['functional-6'] },
+  ], 'runner-exclusive shards never pair and follow the shared jobs');
+});
+
+test('functional job validation rejects a shard run twice, a missing shard, an unknown lane and too many lanes', () => {
+  const { validateFunctionalShardContract } = loadValidator();
+  const jobErrors = (mutate) => {
+    const contract = readJson(shardContractPath);
+    mutate(contract);
+    return validateFunctionalShardContract(contract, null).filter((error) => /job|lane/.test(error));
+  };
+  assert.match(jobErrors((contract) => { contract.jobs[1].lanes[1] = 'functional-1'; }).join('\n'),
+    /functional-1 runs in both functional-job-1 and functional-job-2[\s\S]*functional-45 must run in a functional job/);
+  assert.match(jobErrors((contract) => { contract.jobs[0].lanes.push('functional-61'); }).join('\n'),
+    /functional-job-1 must run 1 through 2 lanes[\s\S]*unknown shard functional-61/);
+  assert.match(jobErrors((contract) => { contract.jobs[0].name = 'functional-1'; }).join('\n'),
+    /named functional-job-1 through functional-job-N/);
+  assert.match(jobErrors((contract) => { delete contract.assignment.lanesPerJob; }).join('\n'), /must state lanesPerJob/);
+});
+
+test('a focused selection runs only the jobs of its shards, each with only its selected lanes', () => {
+  const { functionalJobsForShards } = loadValidator();
+  const contract = readJson(shardContractPath);
+  assert.deepEqual(functionalJobsForShards(contract, ['functional-46', 'functional-2', 'functional-45', 'functional-49']), [
+    { name: 'functional-job-1', lanes: ['functional-46'] },
+    { name: 'functional-job-2', lanes: ['functional-2', 'functional-45'] },
+    { name: 'functional-job-26', lanes: ['functional-49'] },
+  ]);
+  assert.deepEqual(functionalJobsForShards(contract, []), []);
+  assert.deepEqual(functionalJobsForShards(contract, contract.shards.map((shard) => shard.name)), contract.jobs);
 });
 
 test('removing or adding one functional case moves no other case and keeps every shard name', () => {
@@ -274,7 +359,9 @@ test('removing or adding one functional case moves no other case and keeps every
 
 test('a requested rebalance moves only the cases it reports and lowers the critical path', () => {
   const { contract, matrix, weights } = packingInputs();
-  const before = summarize(contract, matrix, weights).criticalPathMinutes;
+  // Unrounded seconds: criticalPathMinutes rounds to 0.1 min, which hides a move that saves a few seconds.
+  const peakSeconds = (shards) => Math.max(...shards.map((shard) => predictShardSeconds(shard, matrix, weights)));
+  const before = peakSeconds(contract.shards);
   const { shards, moved } = rebalanceShards({
     shards: contract.shards, matrixRows: matrix, weights, maxMoves: 2, suitePrerequisites: contract.suitePrerequisites,
   });
@@ -282,7 +369,7 @@ test('a requested rebalance moves only the cases it reports and lowers the criti
     assert.equal(shards, contract.shards);
     return;
   }
-  assert.ok(summarize({ ...contract, shards }, matrix, weights).criticalPathMinutes < before);
+  assert.ok(peakSeconds(shards) < before);
   const after = shardOfEachCase(shards);
   const changed = [...shardOfEachCase(contract.shards)].filter(([key, shard]) => after.get(key) !== shard);
   assert.deepEqual(changed.map(([key]) => key.split('|').pop()).sort(), [...moved].sort());
@@ -497,6 +584,7 @@ validatorTest(name, () => {
       },
       spawnSyncFn(executable, args, options) {
         if (args.includes('--mode=writes')) return writesReport();
+        if (args.includes('--mode=backfills')) return backfillsReport();
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport();
@@ -678,6 +766,7 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
       },
       spawnSyncFn(executable, args, options) {
         if (args.includes('--mode=writes')) return writesReport();
+        if (args.includes('--mode=backfills')) return backfillsReport();
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport();
@@ -727,6 +816,13 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
       [path.join(sourceFixtureRoot, 'media'), startedMedia].includes(sourceOf(call))
       && call.args.includes(`--writable-media-root=${path.join(fixtureRoot, 'media')}`)
     )));
+    // Each restore keeps its source's hashes under the job's work root, one inventory per source (P9-CI-033).
+    const inventoryOf = (call) => call.args.find((arg) => arg.startsWith('--source-inventory='))?.split('=').slice(1).join('=');
+    for (const call of mediaCalls) {
+      const expected = sourceOf(call) === startedMedia ? 'started.json' : 'ready.json';
+      assert.equal(inventoryOf(call), call.args.includes('--mode=restore')
+        ? path.join(runnerTemp, 'fixture-work', 'media-inventory', expected) : undefined);
+    }
     // The job ends on the fixture's own media.
     assert.equal(sourceOf(mediaCalls.at(-2)), path.join(sourceFixtureRoot, 'media'));
     assert.equal(sourceOf(mediaCalls.at(-1)), path.join(sourceFixtureRoot, 'media'));
@@ -786,7 +882,35 @@ test('native functional discovery preserves nested leaf titles and area tags', (
   }] });
   assert.deepEqual(loadValidator().parseListOutput(output, 'playwright.config.js'), [{
     config: 'playwright.config.js', project: 'functional', test: file, case: title, areas: ['album-details'],
+    runnerExclusive: false,
   }]);
+});
+
+validatorTest('a runner-exclusive case runs only in a one-lane job and agrees with its native tag', () => {
+  const validator = loadValidator();
+  const contract = readJson(shardContractPath);
+  const exclusive = ownedCases(contract).find((ownedCase) => ownedCase.runnerExclusive === true);
+  const shared = ownedCases(contract).find((ownedCase) => ownedCase.runnerExclusive !== true);
+  assert.ok(exclusive && shared);
+  const discovered = ownedCases(contract).map((ownedCase) => ({
+    ...ownedCase, areas: [ownedCase.area, ...(ownedCase.relatedAreas || [])], runnerExclusive: ownedCase.runnerExclusive === true,
+  }));
+  assert.deepEqual(validator.validateFunctionalShardContract(contract, discovered)
+    .filter((error) => /runner-exclusive|runnerExclusive/.test(error)), []);
+
+  const untagged = discovered.map((entry) => (entry.case === exclusive.case ? { ...entry, runnerExclusive: false } : entry));
+  assert.match(errorText(validator.validateFunctionalShardContract(contract, untagged)),
+    /runnerExclusive in the contract but has no @runner-exclusive tag/);
+  const tagged = discovered.map((entry) => (entry.case === shared.case ? { ...entry, runnerExclusive: true } : entry));
+  assert.match(errorText(validator.validateFunctionalShardContract(contract, tagged)),
+    /tagged @runner-exclusive but its contract entry is not runnerExclusive/);
+
+  const paired = readJson(shardContractPath);
+  for (const ownedCase of paired.shards.flatMap((shard) => shard.invocations.flatMap((invocation) => invocation.cases))) {
+    if (ownedCase.case === shared.case) ownedCase.runnerExclusive = true;
+  }
+  assert.match(errorText(validator.validateFunctionalShardContract(paired, null)),
+    /runner-exclusive case runs in two-lane job functional-job-\d+/);
 });
 
 validatorTest('validator rejects a contract area missing from native Playwright tags', () => {
@@ -1362,6 +1486,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
       },
       spawnSyncFn(executable, args, options) {
         if (args.includes('--mode=writes')) return writesReport();
+        if (args.includes('--mode=backfills')) return backfillsReport();
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport();
@@ -1412,7 +1537,8 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
 function runImageVariantShard(validator, {
   buildResult = goldenImageBuilt(), mediaChanged = () => [], writeAllowlist, touchedTables = {}, rowAudit,
   firstStartCases, settleResult = { status: 0, signal: null }, startWrites = () => [], provesSettledStart,
-  writeDetail = true,
+  expectedFullRescanWrites = [],
+  writeDetail = true, backfills = () => ({}),
   playwright = () => ({ status: 0, signal: null }),
 } = {}) {
   const { shard, matrix } = invocationIsolationFixture();
@@ -1431,6 +1557,7 @@ function runImageVariantShard(validator, {
   const calls = [];
   const touchedCalls = [];
   const writesCalls = [];
+  const backfillsCalls = [];
   const output = [];
   const write = process.stdout.write;
   process.stdout.write = (chunk) => { output.push(String(chunk)); return true; };
@@ -1441,6 +1568,7 @@ function runImageVariantShard(validator, {
       ...(writeAllowlist ? { writeAllowlist } : {}),
       ...(firstStartCases ? { firstStartCases } : {}),
       ...(provesSettledStart === undefined ? {} : { provesSettledStart }),
+      expectedFullRescanWrites,
       env: {
         RUNNER_TEMP: runnerTemp,
         ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT: path.join(runnerTemp, 'output'),
@@ -1463,6 +1591,10 @@ function runImageVariantShard(validator, {
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport(touchedTables);
+        }
+        if (args.includes('--mode=backfills')) {
+          backfillsCalls.push(args);
+          return backfillsReport(backfills(backfillsCalls.length));
         }
         calls.push({ executable, args, options });
         if (args.includes('--mode=build')) return buildResult;
@@ -1495,23 +1627,84 @@ validatorTest('a settle-only start runs the default functional start with no cas
   });
   assert.deepEqual(result, { exitCode: 0, signal: null });
   const settles = calls.filter((call) => call.args[0].endsWith('run-playwright.cjs') && !isTestInvocation(call));
-  assert.equal(settles.length, 2);
+  assert.equal(settles.length, 3);
   for (const settle of settles) {
     assert.equal(settle.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY, '1');
     assert.ok(settle.args.includes('--config=playwright.config.js') && settle.args.includes('--project=functional'));
     assert.ok(!settle.args.some((arg) => arg.startsWith('tests/')), 'a settle-only start selects no spec');
     assert.equal(settle.options.env.DATABASE_IMAGE_CLONER_URL, undefined);
   }
-  assert.ok(calls.filter(isTestInvocation).every((call) => call.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY === undefined));
-  // The two start reports come first; the invocations' own reports (with detail too) follow.
+  // No settle start scans (a quick scan marked the fixture's seeded tracks without a file missing, P9-CI-033
+  // run 50984334316) except the proving shard's third, the run's one Full Rescan. Cases never scan from the runner.
+  assert.deepEqual(settles.map((settle) => settle.options.env.ALBUM_HAVEN_E2E_SETTLE_SCAN), [undefined, undefined, 'full']);
+  assert.ok(calls.filter(isTestInvocation).every((call) => call.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY === undefined
+    && call.options.env.ALBUM_HAVEN_E2E_SETTLE_SCAN === undefined));
+  // The three start reports come first; the invocations' own reports (with detail too) follow.
   const detailed = writesCalls.filter((args) => args.includes('--detail'));
-  assert.deepEqual(detailed.slice(0, 2).map((args) => args.find((arg) => arg.startsWith('--variant='))),
-    ['--variant=ready', '--variant=started']);
+  assert.deepEqual(detailed.slice(0, 3).map((args) => args.find((arg) => arg.startsWith('--variant='))),
+    ['--variant=ready', '--variant=started', '--variant=started']);
   const reports = output.split('\n').filter((line) => line.startsWith('[functional-shard-start-writes] '))
     .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
   assert.deepEqual(reports.map(({ start, variant, writes }) => [start, variant, writes.length]),
-    [[1, 'ready', 1], [2, 'started', 0]]);
-  assert.match(output, /\[functional-shard-settled-start\] \{"shard":"invocation-isolation","settledInvocations":2,"secondStartWrites":0\}/);
+    [[1, 'ready', 1], [2, 'started', 0], [3, 'started', 0]]);
+  assert.match(output, /\[functional-shard-settled-start\] \{"shard":"invocation-isolation","settledInvocations":2,"secondStartWrites":0,"secondStartTables":\[\],"fullRescanWrites":0,"fullRescanTables":\[\],"fullRescanChange":\{"added":\[\],"removed":\[\]\}\}/);
+  // The backfills are read on the ready image and after the settled start.
+  const backfills = output.split('\n').filter((line) => line.startsWith('[functional-shard-backfills] '))
+    .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
+  assert.deepEqual(backfills.map(({ phase, complete }) => [phase, complete]), [['ready', true], ['settled', true]]);
+});
+
+validatorTest('the settled-start line names how the Full Rescan\'s writes differ from the expected list', () => {
+  const validator = loadValidator();
+  const { result, output } = runImageVariantShard(validator, {
+    expectedFullRescanWrites: ['library.local_albums:update', 'library.local_tracks:update'],
+    startWrites: (args) => (args.includes('--variant=started') ? [
+      { table: 'library.local_tracks', op: 'update', rows: 2, owner: { kind: 'aggregate' }, samples: ['1'] },
+      { table: 'library.libraries', op: 'update', rows: 1, owner: { kind: 'global' }, samples: ['1'] },
+    ] : []),
+  });
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+  const line = output.split('\n').find((entry) => entry.startsWith('[functional-shard-settled-start] '));
+  assert.deepEqual(JSON.parse(line.slice(line.indexOf('{'))).fullRescanChange,
+    { added: ['library.libraries:update'], removed: ['library.local_albums:update'] });
+});
+
+validatorTest('a settled start that leaves a backfill unfinished or marks a track file missing builds no started image', () => {
+  const validator = loadValidator();
+  for (const settled of [
+    { complete: false, file_identity: 'running' },
+    { complete: false, file_identity: null },
+    { complete: false, folder_file_counts: false },
+    { complete: false, empty_album_retirement: false },
+    { missing_track_files: 6083 },
+  ]) {
+    const { result, calls, output } = runImageVariantShard(validator, {
+      backfills: (call) => (call === 1 ? {} : settled),
+    });
+    assert.deepEqual(result, { exitCode: 1, signal: null }, JSON.stringify(settled));
+    assert.ok(!imageSequence(calls).includes('--mode=freeze'), JSON.stringify(settled));
+    assert.match(output, /\[functional-shard-backfills\] \{"shard":"invocation-isolation","phase":"settled"/);
+  }
+});
+
+validatorTest('a start report names at most three folders per write, the busiest, with how many it left out', () => {
+  const validator = loadValidator();
+  // A scan can write every seeded folder (P9-CI-033): one line per start stays readable in a job log.
+  const folders = Object.fromEntries(Array.from({ length: 600 }, (_, index) => [`Artist ${index}/Album`, index + 1]));
+  const { result, output } = runImageVariantShard(validator, {
+    startWrites: (args) => (args.includes('--variant=started') ? [] : [{
+      table: 'library.local_tracks', op: 'update', rows: 7200, owner: { folders, match: 'prefix' }, samples: ['1'],
+    }]),
+  });
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+  const line = output.split('\n').find((entry) => entry.startsWith('[functional-shard-start-writes] '));
+  assert.ok(line.length < 2000, `start report is ${line.length} characters`);
+  const [write] = JSON.parse(line.slice(line.indexOf('{'))).writes;
+  assert.deepEqual(write.owner, {
+    folders: Object.fromEntries(Array.from({ length: 3 }, (_, index) => [`Artist ${599 - index}/Album`, 600 - index])),
+    foldersOmitted: 597,
+    match: 'prefix',
+  });
 });
 
 validatorTest('a shard that does not prove the settled start makes one settle-only start and keeps its media', () => {
@@ -1605,11 +1798,13 @@ validatorTest('start-up rebuild cases start on the missing-projection image and 
   assert.deepEqual(sequence, [
     'image:--mode=build',
     // One settled start on ready, its playback caches built, frozen as started with the media it wrote;
-    // this proving shard then makes a second start that must write nothing, and puts the started media back.
+    // this proving shard then makes a second start that must write nothing and a third whose Full Rescan
+    // is reported, and puts the started media back.
     'settle:1',
     'image:--mode=prepare',
     'media:--mode=capture',
     'image:--mode=freeze',
+    'settle:1',
     'settle:1',
     'media:--mode=restore:started',
     // The isolated before-shared rebuild case runs first, on the image taken before preparation and
@@ -1686,19 +1881,24 @@ validatorTest('shard runner rejects missing or root-level output ownership', () 
   );
 });
 
-test('functional workflow runs every generated shard at once on Windows with isolated names and ports', () => {
-  const { workflow, job } = functionalJobSource();
+test('functional workflow runs every generated job at once on Windows, each shard a lane with isolated names and ports', () => {
+  const { workflow, job, jobScript, lane } = functionalJobSource();
   const contract = readJson(shardContractPath);
-  assert.match(job, /name:\s*["']E2E:\s*\$\{\{\s*matrix\.shard\s*\}\}["']/);
+  assert.match(job, /name:\s*["']E2E:\s*\$\{\{\s*matrix\.job\.name\s*\}\}["']/);
   assert.match(workflow, /e2e_production_parity:\s*\r?\n\s+name:\s*["']E2E:\s*Production Parity["']/);
   assert.match(job, /runs-on:\s*windows-2025/);
   assert.match(job, /fail-fast:\s*false/);
-  assert.match(job, new RegExp(`max-parallel:\\s*${contract.shards.length}\\b`), 'every shard takes a runner at once');
+  assert.match(job, new RegExp(`max-parallel:\\s*${contract.jobs.length}\\b`), 'every job takes a runner at once');
   assert.doesNotMatch(job, /--browser(?:=|\s+)edge\b/i);
   assert.doesNotMatch(job, /if:\s*\$\{\{\s*false\s*\}\}|if:\s*false/);
 
-  assert.match(job, /shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.functional_shards_json\)\s*\}\}/);
-  assert.match(job, /resolve-ci-shard\.cjs functional \$\{\{\s*matrix\.shard\s*\}\}/);
+  assert.match(job, /job:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.functional_jobs_json\)\s*\}\}/);
+  assert.match(job, /LANES_JSON:\s*\$\{\{\s*toJSON\(matrix\.job\.lanes\)\s*\}\}/);
+  assert.match(job, /run-functional-job\.ps1[\s\S]*?-Lanes @\(\$env:LANES_JSON \| ConvertFrom-Json\)/);
+  assert.match(jobScript, /run-functional-lane\.ps1/);
+  assert.match(jobScript, /Start-Process -FilePath 'pwsh'[\s\S]*?-RedirectStandardOutput \$log/, 'every lane runs in its own process');
+  assert.match(lane, /resolve-ci-shard\.cjs functional \$Shard/);
+  assert.match(lane, /\$env:RUNNER_TEMP = \$laneTemp/, 'every lane has its own RUNNER_TEMP');
   const matrix = Object.entries(FUNCTIONAL_SHARDS).map(([shard, value]) => ({ shard, ...value }));
   assert.deepEqual(matrix.map((entry) => entry.shard), contract.shards.map((shard) => shard.name));
   assert.deepEqual(
@@ -1711,12 +1911,65 @@ test('functional workflow runs every generated shard at once on Windows with iso
     assert.equal(new Set(values).size, contract.shards.length, `${field} must be unique per functional shard`);
   }
   assert.ok(matrix.every((entry) => Number(entry.portBase) > 1024));
-  assert.match(job, /\$arguments = @\("--run-shard=\$\{\{\s*matrix\.shard\s*\}\}"\)/);
-  assert.match(job, /validate-functional-shards\.cjs @arguments/);
-  assert.match(job, /ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT/);
-  assert.match(job, /album-haven-e2e-functional-fixtures-/);
+  // Run 50479496018: functional-17's base reached 6000, which Chrome refuses (ERR_UNSAFE_PORT), and all its cases failed.
+  const { isKnownUnsafeBrowserPort } = require('../../scripts/unsafe-browser-ports.cjs');
+  for (const entry of matrix) {
+    const block = Array.from({ length: 50 }, (_, offset) => entry.portBase + offset);
+    assert.deepEqual(block.filter(isKnownUnsafeBrowserPort), [], `${entry.shard} port block ${entry.portBase}`);
+  }
+  assert.ok(matrix.every((entry, index) => index === 0 || entry.portBase >= matrix[index - 1].portBase + 50), 'port blocks never overlap');
+  assert.match(lane, /validate-functional-shards\.cjs "--run-shard=\$Shard" @runArguments/);
+  assert.match(lane, /ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT/);
+  assert.match(lane, /album-haven-e2e-functional-fixtures-/);
   assert.match(job, /FOCUSED_SUITES_JSON: \$\{\{\s*needs\.review_scope\.outputs\.focused_suites_json\s*\}\}/);
   assert.match(job, /\$arguments \+= "--run-suite=\$_"/);
+});
+
+// As measured in run 50425719251: a base backup of the service taken over 127.0.0.1 before any lane
+// provisions, served on localhost (a refused ::1 costs about 2 s, more than the app's 1 s pool timeout).
+test('functional lanes after the first get a bounded base-backup server on localhost, and nothing is retried', () => {
+  const { job, jobScript, lane } = functionalJobSource();
+  assert.match(jobScript, /pg_basebackup\.exe'\) `\s*@\('-h', '127\.0\.0\.1', '-p', '5432', '-U', 'postgres', '-w'/);
+  assert.match(jobScript, /listen_addresses=localhost/);
+  assert.match(jobScript, /Port = 9430 \+ \$lane/, 'a lane port below the expanded dynamic range');
+  for (const step of ['basebackup', 'grant', 'start', 'stop']) {
+    assert.match(jobScript, new RegExp(`Invoke-BoundedStep "lane-\\$lane-${step}"[^\\n]*(?:\\n[^\\n]*?)?\\) \\d+\\r?\\n`), step);
+  }
+  assert.ok(jobScript.indexOf('lane-$lane-basebackup') < jobScript.indexOf('$laneScript = '), 'servers start before any lane provisions');
+  // A runner's service is disabled and stopped until a provision enables and starts it. Before the base backups
+  // the job runs only the bootstrap's own preflight for that, and never a copy of it.
+  assert.match(jobScript, /Invoke-BoundedStep 'service-ready' 'pwsh' [\s\S]*?bootstrap-windows-postgres\.ps1[\s\S]*?'-Mode', 'Ready'/);
+  assert.ok(jobScript.indexOf("Invoke-BoundedStep 'service-ready'") < jobScript.indexOf('lane-$lane-basebackup'));
+  assert.doesNotMatch(jobScript, /sc\.exe|pg_isready|Start-Service|Set-Service|Get-Service/i, 'the bootstrap alone starts and waits for the service');
+  const bootstrap = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'bootstrap-windows-postgres.ps1'), 'utf8');
+  assert.match(bootstrap, /ValidateSet\('Contract', 'Ready', 'Provision', 'Teardown'\)/);
+  assert.match(bootstrap, /'Ready' \{ Wait-ServiceReady \$contract \}/);
+  assert.match(bootstrap, /function Assert-ProvisionPreflight\(\[object\]\$Contract\) \{\r?\n\s+Wait-ServiceReady \$Contract/, 'Provision waits through the same function');
+  assert.doesNotMatch(jobScript, /\|\s*Out-Null[^\n]*pg_ctl|pg_ctl[^\n]*\|/, 'pg_ctl never runs through a pipe');
+  assert.match(lane, /ExpectedDataDirectory = \$ExpectedDataDirectory/);
+  for (const source of [job, jobScript, lane]) assert.doesNotMatch(source, /retr(?:y|ies)\b/i);
+  assert.match(jobScript, /Write-Host "::group::Lane/, 'every lane log is printed into the step log');
+  assert.match(jobScript, /if \(\$processes\.Count -ne \$Lanes\.Count -or \$failed\.Count -gt 0\) \{ exit 1 \}/);
+  // A lane's time is its own process's, not when the job's in-order wait reached it.
+  assert.match(jobScript, /\$ended = if \(\$entry\.Process\.HasExited\) \{ \$entry\.Process\.ExitTime \}/);
+  assert.match(jobScript, /after \$\(\[math\]::Round\(\(\$ended - \$entry\.Started\)\.TotalSeconds\)\) s/);
+  // Item 10: wall-clock bounds, so the two lanes line up.
+  assert.match(jobScript, /\$entry\.Started\.ToUniversalTime\(\)\.ToString\('o'\)\) to \$\(\$ended\.ToUniversalTime\(\)\.ToString\('o'\)\)/);
+});
+
+// Item 2 (FTC-COVERS-028): a server process killed under a lane shows in its app log only as "recovery mode".
+test('every functional lane prints its own Postgres server log, before any server stop can throw', () => {
+  const { jobScript } = functionalJobSource();
+  const finallyBlock = jobScript.slice(jobScript.indexOf('} finally {'));
+  const printed = finallyBlock.indexOf('& $serverLog');
+  assert.ok(printed >= 0 && printed < finallyBlock.indexOf('lane-$lane-stop'), 'printed before the lane servers stop');
+  assert.match(finallyBlock, /for \(\$lane = 1; \$lane -le \$Lanes\.Count; \$lane\+\+\) \{\r?\n\s+\$data = \$servers\[\$lane - 1\]\.DataDirectory\r?\n\s+if \(-not \$data\) \{ & \$serverLog -Label /);
+  assert.match(finallyBlock, /& \$serverLog -Label "lane \$lane, port [^"]+" -DataDirectory \$data `\r?\n\s+-ServerLogFile \(Join-Path \(Split-Path -Parent \$data\) 'server\.log'\)/);
+  assert.match(jobScript, /'-l', "`"\$root\\server\.log`""/, 'the pg_ctl log it reads is the one each lane server writes');
+  const serverLog = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'write-postgres-server-log.ps1'), 'utf8');
+  assert.match(serverLog, /\[string\]\$DataDirectory = ''/);
+  assert.match(serverLog, /Select-String -Pattern '[^']*\|server process\|terminat\|[^']*FATAL\|PANIC'/, 'crash lines, not only errors');
+  assert.doesNotMatch(serverLog, /Write-Host[^\n]*FullName/, 'file names only, never paths');
 });
 
 test('PR gates run for pull requests and the merged head only and never expose heavy jobs to forked code', () => {
@@ -1730,14 +1983,15 @@ test('PR gates run for pull requests and the merged head only and never expose h
 });
 
 test('functional workflow pins fixture and toolchain safety before one-worker execution', () => {
-  const { workflow, job } = functionalJobSource();
+  const { workflow, job: jobStep, lane } = functionalJobSource();
+  const job = `${jobStep}\n${lane}`;
   assert.match(job, new RegExp(FIXTURE_RELEASE.replaceAll('.', '\\.')));
   assert.match(job, new RegExp(FIXTURE_MANIFEST_SHA256));
-  assert.match(job, /ExpectedMajorVersion(?:\s+|:\s*)17\b/);
+  assert.match(job, /ExpectedMajorVersion(?:\s+|:\s*|\s*=\s*')17\b/);
   assert.match(job, /bootstrap-windows-postgres\.ps1[\s\S]*?(?:Provision|-Mode\s+Provision)/i);
   assert.match(
     job,
-    /PLAYWRIGHT_PROVIDER_PORT[\s\S]*?steps\.shard\.outputs\.port_base[\s\S]*?\+\s*2[\s\S]*?bootstrap-windows-postgres\.ps1/i,
+    /PLAYWRIGHT_PROVIDER_PORT[\s\S]*?\$portBase[\s\S]*?\+\s*2[\s\S]*?bootstrap-windows-postgres\.ps1/i,
     'fixture loading must bind provider snapshot URLs to the job-owned provider port',
   );
   assert.match(job, /load-fixture-profile\.py/);
@@ -1747,6 +2001,8 @@ test('functional workflow pins fixture and toolchain safety before one-worker ex
   assert.match(job, /chrome-version:\s*["']151\.0\.7922\.138["']/);
   assert.match(job, /steps\.setup_functional_chrome\.outputs\.chrome-path/);
   assert.match(job, /PLAYWRIGHT_CHROME_EXECUTABLE/);
+  assert.match(lane, /write-foundation-version-manifest\.cjs --profile=windows "--output=\$\(Join-Path \$JobRunnerTemp "foundation-version-manifest-functional-\$Shard\.json"\)"/);
+  assert.match(jobStep, /path: \$\{\{ runner\.temp \}\}\\foundation-version-manifest-functional-\*\.json/);
   assert.doesNotMatch(workflow, /pull_request_target/);
 });
 
@@ -1760,26 +2016,28 @@ test('functional workflow expands the Windows IPv4 dynamic port range before exe
     portRangeStep,
     /netsh\s+interface\s+ipv4\s+set\s+dynamicport\s+tcp\s+start=10000\s+num=55535/i,
   );
-  assert.ok(job.indexOf(portRangeStep) < job.indexOf('- name: Run functional shard'));
+  assert.ok(job.indexOf(portRangeStep) < job.indexOf('- name: Run functional lanes'));
 });
 
-test('functional workflow prepares one writable shared fixture before PostgreSQL projection', () => {
-  const { job } = functionalJobSource();
-  const prepareStep = job.match(
-    /- name:\s*Prepare writable functional fixture[\s\S]*?(?=\n\s+- name:)/i,
-  )?.[0] || '';
-  assert.ok(prepareStep, 'writable fixture preparation step is required');
-  assert.ok(job.indexOf(prepareStep) < job.indexOf('- name: Provision functional PostgreSQL'));
-  assert.match(prepareStep, /ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT/);
-  assert.match(prepareStep, /ALBUM_HAVEN_FUNCTIONAL_SOURCE_FIXTURE_ROOT=\$sourceRoot/);
-  assert.match(prepareStep, /Join-Path\s+\$workRoot\s+["']shared["']/);
-  assert.match(prepareStep, /Copy-Item[\s\S]*?-Recurse/);
-  assert.match(prepareStep, /manifest\.json/);
-  assert.match(prepareStep, /Join-Path\s+\$(?:sourceRoot|sharedRoot)\s+["']database["']/);
-  assert.match(prepareStep, /Join-Path\s+\$(?:sourceRoot|sharedRoot)\s+["']media["']/);
-  assert.match(prepareStep, /ALBUM_HAVEN_FIXTURE_ROOT=/);
-  assert.match(prepareStep, /ALBUM_HAVEN_MEDIA_ROOT=/);
-  assert.equal((job.match(/Prepare writable functional fixture/g) || []).length, 1);
+test('every functional lane prepares its own immutable and writable fixture before PostgreSQL projection', () => {
+  const { lane } = functionalJobSource();
+  const provision = lane.indexOf('-Mode Provision');
+  const prepare = lane.slice(0, provision);
+  assert.ok(provision > 0, 'the lane provisions PostgreSQL after preparing its fixture');
+  assert.match(prepare, /Join-Path \$JobRunnerTemp "functional-lane-\$Shard"/);
+  assert.match(prepare, /\$immutableRoot = Join-Path \$laneTemp 'source-fixture'/);
+  assert.match(prepare, /\$workRoot = Join-Path \$laneTemp "album-haven-e2e-functional-fixtures-\$Shard"/);
+  assert.match(prepare, /\$sharedRoot = Join-Path \$workRoot 'shared'/);
+  assert.match(prepare, /Copy-Item -LiteralPath \$SourceFixtureRoot -Destination \$immutableRoot -Recurse/);
+  assert.match(prepare, /Copy-Item -LiteralPath \$SourceFixtureRoot -Destination \$sharedRoot -Recurse/);
+  assert.match(prepare, /manifest\.json/);
+  assert.match(prepare, /Join-Path \$Root 'database'/);
+  assert.match(prepare, /Join-Path \$Root 'media'/);
+  for (const root of ['Downloaded', 'Immutable', 'Writable']) assert.match(prepare, new RegExp(`Assert-Fixture \\$\\w+ '${root}'`));
+  assert.match(prepare, /\$env:ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT = \$workRoot/);
+  assert.match(prepare, /\$env:ALBUM_HAVEN_FUNCTIONAL_SOURCE_FIXTURE_ROOT = \$immutableRoot/);
+  assert.match(prepare, /\$env:ALBUM_HAVEN_FIXTURE_ROOT = \$sharedRoot/);
+  assert.match(prepare, /\$env:ALBUM_HAVEN_MEDIA_ROOT = Join-Path \$sharedRoot 'media'/);
 });
 
 test('functional workflow fetches the exact read-only fixture through a trusted base-revision downloader', () => {
@@ -1803,19 +2061,17 @@ test('functional workflow fetches the exact read-only fixture through a trusted 
   assert.match(fetchStep, new RegExp(`-ManifestSha256\\s+['"]?${FIXTURE_MANIFEST_SHA256}['"]?`));
   assert.doesNotMatch(fetchStep, /(?:Invoke-RestMethod|gh\s+api)[^\r\n]*(?:-Method|--method)\s+(?:POST|PUT|PATCH|DELETE)/i);
   assert.ok(job.indexOf('Fetch functional fixture') < job.indexOf('Install Node dependencies'));
-  assert.ok(job.indexOf('Fetch functional fixture') < job.indexOf('Resolve functional shard configuration'));
+  assert.ok(job.indexOf('Fetch functional fixture') < job.indexOf('Run functional lanes'));
   assert.doesNotMatch(job.slice(job.indexOf(fetchStep) + fetchStep.length), /ALBUM_HAVEN_FIXTURES_TOKEN/);
 });
 
-test('functional workflow teardown consumes the exact provision receipt for its shard', () => {
-  const { job } = functionalJobSource();
-  const statePaths = [...job.matchAll(/-StatePath\s+([^\r\n]+)/g)].map((match) => match[1].trim());
-  assert.equal(statePaths.length, 2, 'Provision and Teardown must each receive the state receipt');
-  assert.equal(statePaths[0], statePaths[1]);
-  assert.match(statePaths[0], /runner\.temp/);
-  assert.match(statePaths[0], /matrix\.shard/);
-  assert.match(job, /-Mode\s+Provision[\s\S]*?-StatePath/);
-  assert.match(job, /-Mode\s+Teardown[\s\S]*?-StatePath/);
+test('functional lane teardown consumes the exact provision receipt for its shard', () => {
+  const { job, lane } = functionalJobSource();
+  assert.doesNotMatch(job, /bootstrap-windows-postgres/, 'only the lanes provision and tear down');
+  assert.match(lane, /\$statePath = Join-Path \$laneTemp 'postgres\.state\.json'/);
+  assert.match(lane, /StatePath = \$statePath/);
+  assert.equal((lane.match(/bootstrap-windows-postgres\.ps1 -Mode (?:Provision|Teardown) @bootstrapCommon/g) || []).length, 2);
+  assert.match(lane, /finally \{\s*if \(Test-Path -LiteralPath \$statePath -PathType Leaf\) \{\s*& scripts\/ci\/bootstrap-windows-postgres\.ps1 -Mode Teardown @bootstrapCommon/);
 });
 
 test('all functional configs route functional-core through the preloaded preserved baseline', () => {
@@ -1855,20 +2111,25 @@ test('allowed-autoplay functional config selects installed Chrome rather than bu
   assert.match(source, /\.\.\.baseProject\.use\.launchOptions/);
 });
 
-test('functional workflow retains blobs always and debug evidence only for failed runners', () => {
+test('functional workflow retains every lane blob always and its debug evidence only for failed runners', () => {
   const { job } = functionalJobSource();
-  const uploads = [...job.matchAll(/- name:\s*Upload functional (blob|debug)[\s\S]*?(?=\n\s+- name:|$)/gi)];
-  assert.equal(uploads.length, 2);
-  const byKind = Object.fromEntries(uploads.map((match) => [match[1].toLowerCase(), match[0]]));
-  for (const source of Object.values(byKind)) {
+  const contract = readJson(shardContractPath);
+  const uploads = [...job.matchAll(/- name:\s*Upload functional (blob|debug) \(lane (\d)\)[\s\S]*?(?=\n\s+- name:|$)/gi)];
+  assert.equal(uploads.length, 2 * contract.assignment.lanesPerJob);
+  for (const [source, kind, laneNumber] of uploads) {
+    const lane = `matrix\\.job\\.lanes\\[${Number(laneNumber) - 1}\\]`;
     assert.match(source, /uses:\s*actions\/upload-artifact@v4/);
     assert.match(source, /if-no-files-found:\s*error/);
-    assert.match(source, /\$\{\{\s*matrix\.blobName\s*\}\}|\$\{\{\s*matrix\.shard\s*\}\}/);
+    assert.match(source, new RegExp(`name: functional-${kind.toLowerCase()}-\\$\\{\\{ ${lane} \\}\\}-\\$\\{\\{ github\\.run_attempt \\}\\}`));
+    assert.match(source, new RegExp(`path: \\$\\{\\{ runner\\.temp \\}\\}\\\\functional-lane-\\$\\{\\{ ${lane} \\}\\}\\\\`));
+    if (kind.toLowerCase() === 'blob') {
+      assert.match(source, new RegExp(`if:\\s*\\$\\{\\{\\s*!cancelled\\(\\)${laneNumber === '1' ? '' : ` && ${lane}`}\\s*\\}\\}`));
+      assert.match(source, /retention-days:\s*14\b/);
+    } else {
+      assert.match(source, new RegExp(`if:\\s*\\$\\{\\{\\s*failure\\(\\)\\s*&&\\s*!cancelled\\(\\)${laneNumber === '1' ? '' : ` && ${lane}`}\\s*\\}\\}`));
+      assert.match(source, /retention-days:\s*7\b/);
+    }
   }
-  assert.match(byKind.blob, /if:\s*\$\{\{\s*!cancelled\(\)\s*\}\}/);
-  assert.match(byKind.debug, /if:\s*\$\{\{\s*failure\(\)\s*&&\s*!cancelled\(\)\s*\}\}/);
-  assert.match(byKind.blob, /retention-days:\s*14\b/);
-  assert.match(byKind.debug, /retention-days:\s*7\b/);
 });
 
 // A shard that owns neither FTC-UTIL-PROBLEMS-007 nor any case of one product area.
@@ -1913,18 +2174,25 @@ for (const selector of [
     };
     const discoveryCalls = [];
     const spawnCalls = [];
-    const localRequire = (name) => name === 'node:child_process' ? {
-      spawnSync(_executable, args) {
-        if (args.includes('--list')) {
-          discoveryCalls.push(args);
-          const config = args.find((arg) => arg.startsWith('--config=')).slice(9);
-          const cases = ownedCases(contract).filter((ownedCase) => ownedCase.config === config);
-          return { status: 0, stdout: cases.map((ownedCase) => `ALBUM_HAVEN_FUNCTIONAL_CASE=${JSON.stringify(ownedCase)}`).join('\n') };
-        }
-        spawnCalls.push(args);
-        throw new Error('Unexpected fixture or test subprocess');
-      },
-    } : nativeRequire(name);
+    const spawnSync = (_executable, args) => {
+      if (args.includes('--list')) {
+        discoveryCalls.push(args);
+        const config = args.find((arg) => arg.startsWith('--config=')).slice(9);
+        const cases = ownedCases(contract).filter((ownedCase) => ownedCase.config === config);
+        return { status: 0, stdout: [
+          ...cases.map((ownedCase) => `ALBUM_HAVEN_FUNCTIONAL_CASE=${JSON.stringify(ownedCase)}`),
+          `ALBUM_HAVEN_FUNCTIONAL_LIST_END=${JSON.stringify({ count: cases.length })}`,
+        ].join('\n') };
+      }
+      spawnCalls.push(args);
+      throw new Error('Unexpected fixture or test subprocess');
+    };
+    // Discovery lists through playwright-list.cjs's file-backed spawn; every other subprocess uses child_process.
+    const localRequire = (name) => {
+      if (name === 'node:child_process') return { spawnSync };
+      if (name === './playwright-list.cjs') return { spawnSyncWithFileStdout: spawnSync };
+      return nativeRequire(name);
+    };
     localRequire.main = moduleObject;
     const output = { write() {} };
     try {
@@ -1942,6 +2210,30 @@ for (const selector of [
     }
   });
 }
+
+validatorTest('discovery refuses a functional listing that was cut off or lost its end-of-list line', () => {
+  const line = (title) => `ALBUM_HAVEN_FUNCTIONAL_CASE=${JSON.stringify({ project: 'functional', test: 'tests/e2e/specs/a.spec.js', case: title })}`;
+  const discover = (stdout) => loadValidator().discoverFunctionalCases({
+    repoRoot,
+    spawnSyncFn: () => ({ status: 0, stdout, stderr: '' }),
+  });
+  assert.throws(() => discover(`${line('FTC-A one')}\n${line('FTC-B two')}\n`), /incomplete: listed 2 cases, without the end-of-list line/);
+  assert.throws(() => discover(`${line('FTC-A one')}\nALBUM_HAVEN_FUNCTIONAL_LIST_END={"count":2}\n`),
+    /incomplete: listed 1 cases, but the reporter ended at 2/);
+  const complete = discover(`${line('FTC-A one')}\nALBUM_HAVEN_FUNCTIONAL_LIST_END={"count":1}\n`);
+  assert.equal(complete.length, EXPECTED_FUNCTIONAL_CONFIGS.length);
+});
+
+test('the file-backed spawn returns everything a child wrote before it exited', () => {
+  const { spawnSyncWithFileStdout } = require('../../scripts/ci/playwright-list.cjs');
+  const lines = 20000;
+  const result = spawnSyncWithFileStdout(process.execPath, ['-e',
+    `for (let i = 0; i < ${lines}; i += 1) process.stdout.write('line ' + i + '\\n'); process.exit(0);`]);
+  assert.equal(result.status, 0);
+  const written = result.stdout.trimEnd().split('\n');
+  assert.equal(written.length, lines);
+  assert.equal(written.at(-1), `line ${lines - 1}`);
+});
 
 validatorTest('the row guard names writes outside declared ownership and enforces only fully verified invocations', () => {
   const validator = loadValidator();
@@ -2102,18 +2394,17 @@ validatorTest('the worker session is removed when the shard ends, however it end
 });
 
 validatorTest('the worker session root is outside every path the functional job uploads', () => {
-  const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml'), 'utf8');
-  const from = workflow.indexOf('album-haven-e2e-functional-fixtures-${{ matrix.shard }}');
-  const debug = workflow.indexOf('name: Upload functional debug', from);
-  const job = workflow.slice(from, workflow.indexOf('path:', debug) + 200);
-  const uploads = [...job.matchAll(/uses: actions\/upload-artifact@\S+\s+(?:[^\n]*\n\s+)*?path: ([^\n]+)/g)]
+  const { job } = functionalJobSource();
+  const uploads = [...job.slice(job.indexOf('name: Run functional lanes'))
+    .matchAll(/uses: actions\/upload-artifact@\S+\s+(?:[^\n]*\n\s+)*?path: ([^\n]+)/g)]
     .map((match) => match[1].trim());
-  assert.equal(uploads.length, 3, 'the functional job uploads its manifest, blobs and debug output');
+  assert.equal(uploads.length, 5, 'the functional job uploads its manifests and the blobs and debug output of each lane');
   const shardPath = (value) => value.replace(/\$\{\{ runner\.temp \}\}[\\/]?/, 'TEMP/').replace(/\\/g, '/')
-    .replace(/\$\{\{ matrix\.shard \}\}/g, 'functional-1');
-  const sessionRoot = 'TEMP/album-haven-e2e-functional-fixtures-functional-1/worker-session';
+    .replace(/\$\{\{ matrix\.job\.lanes\[\d\] \}\}/g, 'functional-1');
+  // A lane's RUNNER_TEMP is TEMP/functional-lane-<shard> (scripts/ci/run-functional-lane.ps1).
+  const sessionRoot = 'TEMP/functional-lane-functional-1/album-haven-e2e-functional-fixtures-functional-1/worker-session';
   for (const upload of uploads.map(shardPath)) {
-    if (upload.includes('steps.shard.outputs.output_dir')) continue; // the output root, which the runner checks
+    if (upload.endsWith('/functional-output-functional-1')) continue; // the output root, which the runner checks
     assert.ok(upload.startsWith('TEMP/') && !sessionRoot.startsWith(upload) && !upload.startsWith(sessionRoot), upload);
   }
   // The runner refuses a session root inside (or holding) the output or blob roots.
@@ -2224,14 +2515,18 @@ validatorTest('only the cases whose final result failed are named for the rerun'
     ]));
     const cases = ['FTC-A one', 'FTC-B two', 'FTC-C three', 'FTC-D four', 'FTC-E five', 'FTC-F not run']
       .map((title) => ({ case: title, test: 'tests/e2e/specs/spec.js' }));
-    assert.deepEqual(validator.failedFunctionalCases(blobFile, cases).map((ownedCase) => ownedCase.case), [
-      'FTC-A one',
-      'FTC-B two',
-    ]);
-    // No report (the run stopped before writing it) names nothing: only a recorded failure reruns.
-    assert.deepEqual(validator.failedFunctionalCases(path.join(directory, 'missing.zip'), cases), []);
+    const names = (owned) => owned.map((ownedCase) => ownedCase.case);
+    const reported = validator.functionalCaseResults(blobFile, cases);
+    assert.equal(reported.reportPresent, true);
+    assert.deepEqual(names(reported.failed), ['FTC-A one', 'FTC-B two']);
+    assert.deepEqual(names(reported.withoutResult), ['FTC-F not run'], 'a case the run never ended has no result');
+    // No report (the run stopped before writing it) fails nothing to rerun: every case is without a result.
     fs.writeFileSync(path.join(directory, 'broken.zip'), 'not a zip');
-    assert.deepEqual(validator.failedFunctionalCases(path.join(directory, 'broken.zip'), cases), []);
+    for (const unreadable of ['missing.zip', 'broken.zip']) {
+      assert.deepEqual(validator.functionalCaseResults(path.join(directory, unreadable), cases), {
+        reportPresent: false, failed: [], withoutResult: cases,
+      }, unreadable);
+    }
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -2342,6 +2637,91 @@ validatorTest('a passing case and a failure without a report never rerun', () =>
   });
   assert.deepEqual(unreported.result, { exitCode: 1, signal: null });
   assert.equal(unreported.calls.filter((call) => tracedRerun(call.options)).length, 0);
+});
+
+// Item 10 (run 50587190619): a wrapper that ended before Playwright's onBegin left no blob, no output and no
+// line naming its exit; the lane failed with `cases: []`.
+validatorTest('every invocation names its exit, its blob and its cases, and a case without a result fails by name', () => {
+  const validator = loadValidator();
+  const errors = [];
+  const writeError = process.stderr.write;
+  process.stderr.write = (chunk) => { errors.push(String(chunk)); return true; };
+  let run;
+  try {
+    run = runImageVariantShard(validator, {
+      playwright(args) {
+        // A native crash (STATUS_ACCESS_VIOLATION) before any report was written.
+        return { status: args.join(' ').includes('mutates baseline A') ? 0xC0000005 : 0, signal: null };
+      },
+    });
+  } finally {
+    process.stderr.write = writeError;
+  }
+  assert.deepEqual(run.result, { exitCode: 1, signal: null });
+  assert.equal(run.calls.filter((call) => tracedRerun(call.options)).length, 0, 'a case without a result is not rerun');
+  const results = reportLines(run.output, 'functional-shard-invocation-result');
+  const invocations = reportLines(run.output, 'functional-shard-timing').filter((line) => line.phase === 'invocation');
+  assert.deepEqual(results.map((line) => line.invocation), invocations.map((line) => line.invocation), 'one per invocation');
+  const crashed = results.find((line) => line.status !== 0);
+  assert.deepEqual(crashed, {
+    shard: crashed.shard,
+    invocation: crashed.invocation,
+    status: 0xC0000005,
+    statusHex: '0xC0000005',
+    signal: null,
+    errorCode: null,
+    blobPresent: false,
+    cases: 1,
+    casesWithResult: 0,
+    casesWithoutResult: 1,
+  });
+  const reason = 'no-result: no blob report, invocation exited 3221225477 (0xC0000005)';
+  assert.deepEqual(reportLines(run.output, 'functional-shard-rerun'), [{
+    shard: crashed.shard, invocation: crashed.invocation, cases: [], noResult: [{ case: 'mutates baseline A', reason }],
+  }]);
+  assert.deepEqual(errors.filter((line) => line.includes('no-result')), [`functional-shards: mutates baseline A: ${reason}\n`]);
+});
+
+validatorTest('a case its run never ended is named without a result even when the blob has the others', () => {
+  const validator = loadValidator();
+  const errors = [];
+  const writeError = process.stderr.write;
+  process.stderr.write = (chunk) => { errors.push(String(chunk)); return true; };
+  let run;
+  try {
+    run = runImageVariantShard(validator, {
+      playwright(args, options) {
+        if (!args.join(' ').includes('mutates baseline A')) return { status: 0, signal: null };
+        fs.mkdirSync(path.dirname(options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE), { recursive: true });
+        fs.writeFileSync(options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE, blobReport([]));
+        return { status: 1, signal: null };
+      },
+    });
+  } finally {
+    process.stderr.write = writeError;
+  }
+  const crashed = reportLines(run.output, 'functional-shard-invocation-result').find((line) => line.status === 1);
+  assert.equal(crashed.blobPresent, true);
+  assert.equal(crashed.casesWithoutResult, 1);
+  assert.deepEqual(reportLines(run.output, 'functional-shard-rerun')[0].noResult, [
+    { case: 'mutates baseline A', reason: 'no-result: no test end, invocation exited 1 (0x1)' },
+  ]);
+});
+
+validatorTest('lane timing lines carry wall-clock start and end so two lanes line up', () => {
+  const validator = loadValidator();
+  const before = Date.now();
+  const { output } = runImageVariantShard(validator);
+  const after = Date.now();
+  const lines = reportLines(output, 'functional-shard-timing');
+  assert.ok(lines.length > 0);
+  for (const line of lines) {
+    const started = Date.parse(line.startedAt);
+    const ended = Date.parse(line.endedAt);
+    assert.equal(new Date(ended).toISOString(), line.endedAt, `${line.phase} ends in ISO form`);
+    assert.ok(before - 1 <= started && started <= ended && ended <= after, `${line.phase} within the run`);
+    assert.ok(Math.abs(ended - started - line.ms) <= 1, `${line.phase} bounds match its ms`);
+  }
 });
 
 // Fails each named case's first attempt (its blob names it failed) and passes its rerun; the media

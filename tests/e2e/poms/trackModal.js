@@ -818,6 +818,9 @@ export class TrackModal extends BasePage {
   }
 
   // The search-matched CD and its first matched rows: where they sit, and what is painted over them.
+  // Before layout has given the CD a scrollable ancestor and a heading, the read returns NaN positions
+  // instead of throwing: NaN never compares equal, so a settle poll that compares two reads keeps waiting
+  // rather than aborting on a thrown callback.
   async readSearchMatchDiscPlacement({ rows = 2 } = {}) {
     // parity-check: allow-read-only-measurement-evaluate -- read-only layout geometry and hit-testing of the matched CD
     return this.searchMatchDisc.evaluate((disc, rowCount) => {
@@ -826,6 +829,7 @@ export class TrackModal extends BasePage {
         scroller = scroller.parentElement;
       }
       const heading = disc.querySelector('.album-track-table__disc-heading');
+      if (!scroller || !heading) return { scrollTop: Number.NaN, headingTop: Number.NaN };
       const box = node => node.getBoundingClientRect();
       const uncovered = (node) => {
         const rect = box(node);

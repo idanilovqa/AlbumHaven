@@ -169,7 +169,7 @@ test('FTC-DUPES-006 a duplicate-copy delete the server refuses keeps the entry s
   });
 });
 
-test('FTC-DUPES-007 Album Details of a release copied under a band and under a member\'s solo name opens from either card on that card\'s copy, drawing its tracks and both copy tabs once within the Album Details opening budget', { tag: '@area:album-details' }, async ({
+test('FTC-DUPES-007 Album Details of a release copied under a band and under a member\'s solo name opens from either card on that card\'s copy, drawing its tracks and both copy tabs once within the Album Details opening budget', { tag: ['@area:album-details', '@runner-exclusive'] }, async ({
   page, galleryActions, trackModalActions, stepLogger,
 }) => {
   // DDT-DUPES-01 (owner, 2026-12-07): "Прекрасная Любовь, especially opened from Юрий Шевчук card opens extremely

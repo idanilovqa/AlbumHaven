@@ -2,16 +2,13 @@
 
 The tree reads stored
 counts per library, kept current album by album through journal marks, after a one-time keyed
-backfill with visible progress. Each test owns a freshly migrated isolated database.
+backfill with visible progress. Each test owns an isolated database reset to the prepared baseline.
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
 
-import pytest
-
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_artist_migration_postgres import leave_setup_database_migrated  # noqa: F401
 from tests.py.test_musicbrainz_series_postgres import (
     CENDREL,
     CORVA,
@@ -21,8 +18,6 @@ from tests.py.test_musicbrainz_series_postgres import (
     _browse,
     _seed_library,
 )
-
-pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
 
 ALL = {"category": ["main_library", "hoard", "new_arrivals"]}
 

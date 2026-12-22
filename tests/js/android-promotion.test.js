@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -84,6 +85,55 @@ test('only stable APK sources under the Android project call for a new stable AP
   assert.deepEqual(promotion.stableApkSources(other), []);
 });
 
+function gitRepository() {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'android-promotion-git-'));
+  temporaryDirectories.push(cwd);
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'user.name', 'Test');
+  const commit = (files, message) => {
+    for (const [name, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(cwd, name)), { recursive: true });
+      fs.writeFileSync(path.join(cwd, name), text);
+    }
+    git('add', '-A');
+    git('commit', '-q', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+  return { cwd, git, commit };
+}
+
+test('stable APK changes come from the clone: every changed path since the stable tag, with no cap', () => {
+  const { cwd, git, commit } = gitRepository();
+  commit({ 'apps/android-shell/app/src/main/java/Shell.kt': 'v1', 'apps/android-shell/app/src/main/java/Old.kt': 'old' }, 'stable');
+  git('tag', '-a', 'android/stable/27', '-m', 'stable 27');
+  // More changed paths than GitHub's compare API ever lists (300).
+  commit(Object.fromEntries(Array.from({ length: 320 }, (_, index) => [`music_app/file_${index}.py`, 'x'])), 'web');
+  const head = commit({ 'apps/android-shell/app/src/androidTest/java/ShellSmokeTest.kt': 'test' }, 'device test');
+
+  const stable = promotion.commitOf('refs/tags/android/stable/27', { cwd });
+  assert.equal(stable, git('rev-parse', 'android/stable/27^{commit}'), 'an annotated tag resolves to its commit');
+  const changed = promotion.changedPaths(stable, head, { cwd });
+  assert.equal(changed.length, 321);
+  assert.deepEqual(promotion.stableApkSources(changed), []);
+
+  git('mv', 'apps/android-shell/app/src/main/java/Old.kt', 'apps/android-shell/app/src/main/java/New.kt');
+  git('commit', '-q', '-m', 'rename');
+  const renamed = git('rev-parse', 'HEAD');
+  assert.deepEqual(promotion.stableApkSources(promotion.changedPaths(stable, renamed, { cwd })), [
+    'apps/android-shell/app/src/main/java/New.kt',
+    'apps/android-shell/app/src/main/java/Old.kt',
+  ], 'a rename names both its old and new path');
+});
+
+test('stable APK changes fail loudly when the clone cannot compare them', () => {
+  const { cwd, commit } = gitRepository();
+  const head = commit({ 'version.py': '1' }, 'only');
+  assert.throws(() => promotion.commitOf('refs/tags/android/stable/27', { cwd }), /refs\/tags\/android\/stable\/27 is not a commit in this clone/);
+  assert.throws(() => promotion.changedPaths(head, 'f'.repeat(40), { cwd }), /f{40} is not a commit in this clone/);
+});
+
 test('the latest version tag is the channel tag with the highest version code', () => {
   const tags = ['android/stable/9', 'android/stable/15', 'android/sandbox/40', 'android/stable/x'];
   assert.equal(promotion.latestVersionTag(tags, 'stable'), 'android/stable/15');
@@ -132,7 +182,9 @@ function pipelineRun(overrides = {}) {
   };
 }
 
-const PIPELINE_JOBS = ['Cloud Verification Gate', 'Android Build, Lint and Unit Tests', 'Android Instrumentation (API 29)'];
+const LEGS = [...promotion.INSTRUMENTATION_JOB_SETS[0]];
+const BUILD_LEGS = [...promotion.BUILD_JOB_SETS[0]];
+const PIPELINE_JOBS = ['Cloud Verification Gate', ...BUILD_LEGS, ...LEGS];
 
 function pipelineJobs(conclusions = {}) {
   return PIPELINE_JOBS.map((name) => ({ name, conclusion: Object.hasOwn(conclusions, name) ? conclusions[name] : 'success' }));
@@ -166,9 +218,19 @@ test('promotion requires a successful complete PR Gates pipeline for exactly tha
     assert.equal((await findPipeline([pipelineRun()], () => jobs)).found, null, JSON.stringify(jobs));
   }
   const { found, asked } = await findPipeline([pipelineRun({ id: 5 }), pipelineRun({ id: 9 })],
-    (run) => pipelineJobs(run.id === 5 ? {} : { 'Android Instrumentation (API 29)': 'skipped' }));
+    (run) => pipelineJobs(run.id === 5 ? {} : { [LEGS[2]]: 'skipped' }));
   assert.equal(found.runId, 5);
   assert.deepEqual(asked, [[9, 2], [5, 2]], 'newest runs are checked first');
+  // A run from before the legs were split had one instrumentation job; a mix of the two never counts.
+  const before = pipelineJobs().filter((job) => !LEGS.includes(job.name)).concat({ name: 'Android Instrumentation (API 29)', conclusion: 'success' });
+  assert.equal((await findPipeline([pipelineRun()], () => before)).found.runId, 100);
+  const mixed = before.concat(pipelineJobs().filter((job) => LEGS.slice(1).includes(job.name)));
+  assert.equal((await findPipeline([pipelineRun()], () => mixed.filter((job) => job.name !== 'Android Instrumentation (API 29)'))).found, null);
+  // A run from before the sandbox unit tests ran apart had one build job; a mix of the two never counts.
+  const oneBuild = pipelineJobs().filter((job) => !BUILD_LEGS.includes(job.name)).concat({ name: 'Android Build, Lint and Unit Tests', conclusion: 'success' });
+  assert.equal((await findPipeline([pipelineRun()], () => oneBuild)).found.runId, 100);
+  assert.equal((await findPipeline([pipelineRun()], () => oneBuild.concat({ name: BUILD_LEGS[1], conclusion: 'success' })
+    .filter((job) => job.name !== 'Android Build, Lint and Unit Tests'))).found, null);
   await assert.rejects(promotion.findCompletePipelineRun({ repository: REPOSITORY, commit: 'abc', listRuns: async () => [], listJobs: async () => [] }), /40 lowercase/);
 });
 
@@ -255,6 +317,22 @@ test('badging and signer output are parsed strictly', () => {
   assert.equal(promotion.parseSignerDigest(signer), CERT);
   assert.throws(() => promotion.parseSignerDigest(`${signer}Signer #2 certificate SHA-256 digest: ${'b'.repeat(64)}\n`), /more than one signer/);
   assert.throws(() => promotion.parseSignerDigest('DOES NOT VERIFY\n'), /single signer/);
+});
+
+test('a release APK must compile in the channel certificate as its update certificate', () => {
+  const buildConfig = (value) => `public final class BuildConfig {\n  public static final String UPDATE_CERTIFICATE_SHA256 = "${value}";\n}\n`;
+  assert.equal(promotion.checkCompiledCertificate(buildConfig(CERT), CERT), CERT);
+  assert.throws(() => promotion.checkCompiledCertificate(buildConfig(''), CERT), /without an update certificate/);
+  assert.throws(() => promotion.checkCompiledCertificate(buildConfig('b'.repeat(64)), CERT), /another update certificate/);
+  assert.throws(() => promotion.checkCompiledCertificate('public final class BuildConfig {}\n', CERT), /no single update certificate/);
+  assert.throws(() => promotion.checkCompiledCertificate(buildConfig(CERT) + buildConfig(CERT), CERT), /no single update certificate/);
+  assert.throws(() => promotion.checkCompiledCertificate(buildConfig(''), ''), /not configured/);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'compiled-certificate-'));
+  const file = path.join(dir, 'BuildConfig.java');
+  fs.writeFileSync(file, buildConfig(''));
+  assert.throws(() => promotion.cli(['compiled-certificate', `--build-config=${file}`, `--certificate=${CERT}`]), /without an update certificate/);
+  fs.writeFileSync(file, buildConfig(CERT));
+  promotion.cli(['compiled-certificate', `--build-config=${file}`, `--certificate=${CERT}`]);
 });
 
 test('finalize writes an Update Manifest v1 and an APK only the synchronizer can decrypt', () => {
@@ -510,6 +588,13 @@ test('android-promote is a dispatch-only, per-channel locked workflow with isola
   assert.ok(build.indexOf('Run the Android unit tests') < build.indexOf('Assemble the release APK'));
   assert.doesNotMatch(build, /setup-java|setup-android|setup-gradle|sdkmanager|actions\/cache|cache:/);
   assert.match(build, /test "\$\(realpath -e "\$apk"\)" = "\$apk" && test -f "\$apk"/);
+  // The release build's compiled update certificate is the channel's, checked by tooling from main
+  // before the APK leaves the job.
+  assert.match(build, /android-promotion\.cjs compiled-certificate "--build-config=\$config" "--certificate=\$CERTIFICATE"\n/);
+  assert.match(build, /test "\$\(realpath -e "\$config"\)" = "\$config" && test -f "\$config"/);
+  assert.ok(build.indexOf('Assemble the release APK') < build.indexOf('compiled-certificate')
+    && build.indexOf('Checkout promotion tooling') < build.indexOf('compiled-certificate')
+    && build.indexOf('compiled-certificate') < build.indexOf('android-promotion.cjs encrypt'));
   assert.doesNotMatch(build, /secrets\.|environment:|contents: write/);
   assert.match(build, /retention-days: 1\n/);
   // The public repository's artifacts are downloadable by any signed-in user: the unsigned APK
@@ -606,7 +691,13 @@ test('a published release asks main for a stable promotion only when its APK sou
   // passed pipeline is promoted as is; without one, the release commit is promoted forced, with
   // the automatic reason only Android Auto Stable may give (owner, December 5, 2026).
   assert.ok(decide.includes('candidate.merged_at && candidate.merge_commit_sha === commit'));
-  assert.ok(decide.includes('promotion.latestVersionTag(') && decide.includes('promotion.stableApkSources(changed)'));
+  assert.ok(decide.includes('promotion.latestVersionTag('));
+  // The stable tag and the head are compared in a full clone: GitHub's compare API lists changed
+  // files on its first page only, which broke every check past 100 commits (December 19, 2026).
+  assert.match(decide, /\n {10}fetch-depth: 0\n/);
+  assert.ok(decide.includes("promotion.commitOf(`refs/tags/${latest}`)")
+    && decide.includes('promotion.stableApkSources(promotion.changedPaths(stableCommit, head))'));
+  assert.doesNotMatch(decide, /compareCommits/);
   assert.ok(decide.includes("workflow_id: 'pr-gates.yml', head_sha: head, event: 'pull_request', status: 'success'"));
   assert.ok(decide.includes("workflow_id: 'android-promote.yml', ref: 'main', inputs: { commit: head, channel: 'stable' }"));
   assert.ok(decide.includes('commit, channel: \'stable\',\n')

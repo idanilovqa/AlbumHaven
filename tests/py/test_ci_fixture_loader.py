@@ -2076,15 +2076,18 @@ $Pgbin = $env:TEST_PGBIN
 $source = [Management.Automation.Language.Parser]::ParseFile(
     $BootstrapPath, [ref]$null, [ref]$null
 )
-$definition = $source.Find({
-    param($node)
-    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
-        $node.Name -ceq 'Assert-ProvisionPreflight'
-}, $true)
-$functionText = $definition.Extent.Text.Replace(
-    "Join-Path `$Pgbin 'pg_isready.exe'", "'Invoke-FakeReady'"
-).Replace("Join-Path `$Pgbin 'psql.exe'", "'Invoke-FakePsql'")
-Invoke-Expression $functionText
+# The preflight starts and waits for the service through Wait-ServiceReady (also -Mode Ready).
+foreach ($functionName in @('Wait-ServiceReady', 'Assert-ProvisionPreflight')) {
+    $definition = $source.Find({
+        param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -ceq $functionName
+    }, $true)
+    $functionText = $definition.Extent.Text.Replace(
+        "Join-Path `$Pgbin 'pg_isready.exe'", "'Invoke-FakeReady'"
+    ).Replace("Join-Path `$Pgbin 'psql.exe'", "'Invoke-FakePsql'")
+    Invoke-Expression $functionText
+}
 foreach ($name in @('postgres.exe', 'psql.exe', 'pg_isready.exe')) {
     New-Item -ItemType File -Path (Join-Path $Pgbin $name) | Out-Null
 }

@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 from inspect import isawaitable
 import logging
 import os
-import sys
 import threading
 import time
 from pathlib import Path
@@ -42,28 +41,6 @@ def _exit_refusing(logger: logging.Logger, refusal: Exception) -> NoReturn:
     os._exit(REFUSED_TO_START_EXIT_CODE)
 
 
-class _BoundedExecutorAdmission:
-    """Bound queued and running work submitted to an owned executor."""
-
-    def __init__(self, executor, *, max_outstanding: int) -> None:
-        self._executor = executor
-        self._slots = threading.BoundedSemaphore(max(1, int(max_outstanding)))
-
-    def submit(self, function, *args):
-        if not self._slots.acquire(blocking=False):
-            return None
-        try:
-            future = self._executor.submit(function, *args)
-        except BaseException:
-            self._slots.release()
-            raise
-        future.add_done_callback(lambda _completed: self._slots.release())
-        return future
-
-    def shutdown(self, **kwargs) -> None:
-        self._executor.shutdown(**kwargs)
-
-
 class _LibraryWarmupHandle:
     def __init__(
         self,
@@ -95,7 +72,6 @@ class _LibraryWarmupHandle:
             )
 
 
-_CATCH_UP_SCAN_POLL_SECONDS = 5.0
 
 def _start_library_warmup(
     runtime,
@@ -289,232 +265,6 @@ def _start_library_change_broker(runtime):
     close_streams_on_exit_signal(broker, asyncio.get_running_loop())
     return repository, broker
 
-
-# A reconciliation stops at its next cancellation point once the reconciler is
-# stopped; one already publishing gets this long to commit and queue its
-# follow-up work before the later "runtime" stage closes the shared pools.
-TARGETED_RECONCILIATION_SHUTDOWN_SECONDS = 5.0
-
-
-def _stop_library_watch_runtime(
-    *,
-    watch_service,
-    event_coordinator,
-    targeted_executor,
-    targeted_reconciler=None,
-) -> None:
-    try:
-        if watch_service is not None:
-            watch_service.stop()
-    finally:
-        try:
-            if event_coordinator is not None:
-                event_coordinator.stop()
-        finally:
-            try:
-                if targeted_reconciler is not None:
-                    targeted_reconciler.stop()
-            finally:
-                if targeted_executor is not None:
-                    _stop_targeted_reconciliation(targeted_executor)
-
-
-def _stop_targeted_reconciliation(targeted_executor) -> None:
-    from music_app.services.targeted_reconciliation_scheduler import TargetedReconciliationScheduler
-
-    if not isinstance(targeted_executor, TargetedReconciliationScheduler):
-        targeted_executor.shutdown(wait=False, cancel_futures=True)
-        return
-    bound = TARGETED_RECONCILIATION_SHUTDOWN_SECONDS
-    if not targeted_executor.shutdown(wait=True, timeout=bound, cancel_futures=True):
-        logging.getLogger("music_app").warning(
-            "Library shutdown did not wait for the running targeted reconciliation: it outlasted %s s.",
-            bound,
-        )
-
-
-def _start_library_watch_supervisor(
-    runtime,
-    *,
-    targeted_reconciler,
-    catch_up_library_roots,
-    persist_library_watch_problem,
-    request_root_recovery=lambda _root_ids: None,
-):
-    """Keep the watcher running and catch up on changes it missed (owner, 2026-12-04).
-    ``request_root_recovery`` queues a whole-root catch-up for roots with recorded watcher problems.
-
-    Owner, 2026-12-09: nothing here starts a full library scan. A change list the journal cannot
-    give goes to the background folder check, which resumes from its checkpoint after a restart."""
-    from music_app.services.library_change_catch_up import LibraryChangeCatchUp
-    from music_app.services.library_event_coordinator import (
-        CoordinatorProblem,
-        TargetedReconciliationRequest,
-    )
-    from music_app.services.library_folder_check import FolderCheckDeferred, LibraryFolderCheck
-    from music_app.services.library_folder_check_postgres import LibraryFolderCheckRepository
-    from music_app.services.library_roots import get_library_roots
-    from music_app.services.library_watch_recovery_postgres import (
-        LibraryWatchRecoveryRepository,
-    )
-    from music_app.services.library_watch_supervisor import LibraryRootCatchUpError, LibraryWatchSupervisor
-
-    repository = LibraryWatchRecoveryRepository(runtime.config)
-
-    def reconcile(root_id, paths, deleted_subtrees) -> None:
-        if not runtime.library_watch_health_service.root_allows_destructive_reconciliation(root_id):
-            # A root with a recorded watcher problem is caught up whole by its own recovery, which
-            # covers these folders too; refusing them here used to fail every root (sandbox1, 2026-12-07).
-            request_root_recovery(frozenset({root_id}))
-            return
-        result = targeted_reconciler.reconcile(
-            TargetedReconciliationRequest(
-                root_id=root_id, paths=paths, deleted_subtrees=deleted_subtrees,
-            ),
-            root_healthy=True,
-        )
-        if getattr(result, "health", None) != "healthy":
-            raise LibraryRootCatchUpError(frozenset({root_id}))
-
-    def scan_in_progress() -> bool:
-        return bool(runtime.library_state.get("scan_in_progress"))
-
-    def reconcile_checked_folders(root_id, *, paths, deleted_paths, deleted_subtrees) -> None:
-        result = targeted_reconciler.reconcile(
-            TargetedReconciliationRequest(
-                root_id=root_id, paths=paths, deleted_paths=deleted_paths,
-                deleted_subtrees=deleted_subtrees,
-            ),
-            root_healthy=runtime.library_watch_health_service
-            .root_allows_destructive_reconciliation(root_id),
-            interrupted=scan_in_progress,
-        )
-        health = getattr(result, "health", None)
-        if health == "deferred":
-            raise FolderCheckDeferred(root_id)
-        if health != "healthy":
-            raise RuntimeError(f"Library folder check could not reconcile root {root_id}: {health}.")
-
-    def report_missed_changes(root_ids: frozenset[str] | None = None) -> None:
-        for root in get_library_roots(runtime.config):
-            root_id = str(root.get("id") or "")
-            if root_ids is None or root_id in root_ids:
-                persist_library_watch_problem(CoordinatorProblem("reconciliation_failed", root_id))
-
-    def automatic_recovery() -> bool:
-        try:
-            return repository.automatic_recovery_enabled()
-        except Exception:
-            runtime.logger.exception("Watcher recovery setting unavailable; recovering anyway.")
-            return True
-
-    def reconcile_whole_roots(root_ids: frozenset[str]) -> None:
-        # Sandbox1, 2026-12-09: the startup catch-up of one journal-less root lost a Postgres deadlock, which
-        # marked every root as having missed changes, so a duplicate-copy delete on another root was refused.
-        # A deadlock is retried once; a failure marks only the roots this catch-up was reconciling.
-        from music_app.services.targeted_reconciliation_scheduler import LibraryCatchUpRootsFailedError
-
-        for attempt in (1, 2):
-            try:
-                catch_up_library_roots(root_ids)
-                return
-            except LibraryCatchUpRootsFailedError as error:
-                raise LibraryRootCatchUpError(error.failed | error.unavailable) from error
-            except Exception as error:
-                if attempt == 1 and getattr(error, "sqlstate", None) == "40P01":
-                    runtime.logger.warning("Library change catch-up lost a deadlock; trying it once more.")
-                    continue
-                raise LibraryRootCatchUpError(root_ids) from error
-
-    supervision_started_at = time.monotonic()
-
-    def ready() -> bool:
-        # A warmup that failed never sets its flag: catch up anyway after ten minutes.
-        return (
-            runtime.library_state.get("startup_warmup_complete") is True
-            or time.monotonic() - supervision_started_at >= 600.0
-        )
-
-    folder_check = LibraryFolderCheck(
-        repository=LibraryFolderCheckRepository(runtime.config),
-        roots_provider=lambda: get_library_roots(runtime.config),
-        reconcile=reconcile_checked_folders,
-        supported_extensions=runtime.config.get("SUPPORTED_EXTENSIONS", ()),
-        progress=runtime.library_state,
-        logger=runtime.logger,
-        scan_in_progress=scan_in_progress,
-        ready=ready,
-    )
-    catch_up = LibraryChangeCatchUp(
-        roots_provider=lambda: get_library_roots(runtime.config),
-        load_checkpoints=repository.load_checkpoints,
-        save_checkpoint=repository.save_checkpoint,
-        reconcile=reconcile,
-        supported_extensions=runtime.config.get("SUPPORTED_EXTENSIONS", ()),
-        reconcile_whole_roots=reconcile_whole_roots,
-        start_folder_check=folder_check.request,
-        logger=runtime.logger,
-    )
-    catch_up_enabled = runtime.config.get("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", True) is not False
-    supervisor = LibraryWatchSupervisor(
-        watch_service=runtime.library_watch_service,
-        catch_up=lambda include_journal_less_roots: catch_up.run(
-            include_journal_less_roots=include_journal_less_roots
-        ) if catch_up_enabled else None,
-        automatic_recovery=automatic_recovery,
-        report_missed_changes=report_missed_changes,
-        logger=runtime.logger,
-        ready=ready,
-    )
-    supervisor.start()
-    # Resumes a check a restart interrupted, then waits for the catch-up's requests.
-    folder_check.start()
-    runtime.library_folder_check = folder_check
-    return supervisor
-
-
-def _recover_library_watch_after_manual_scan(
-    *,
-    health_service,
-    targeted_reconciler,
-    watch_service,
-    root_definitions,
-    scan_mode,
-    scan_started_at,
-    observed_root_ids,
-) -> int:
-    clear_error = None
-    cleared = 0
-    try:
-        cleared = health_service.clear_after_scan(
-            scan_mode=scan_mode,
-            scan_started_at=scan_started_at,
-            observed_root_ids=observed_root_ids,
-        )
-    except Exception as exc:
-        clear_error = exc
-    normalized_roots = tuple(dict(root) for root in root_definitions)
-    targeted_reconciler.replace_roots(normalized_roots)
-    try:
-        watch_service.replace_roots(normalized_roots)
-    except Exception:
-        from music_app.services.library_event_coordinator import CoordinatorProblem
-
-        for root in normalized_roots:
-            try:
-                health_service.record_problem(
-                    CoordinatorProblem("reconciliation_failed", str(root.get("id") or ""))
-                )
-            except Exception:
-                # record_problem retains pending health before persistence;
-                # continue protecting every root and preserve the replacement error.
-                logging.getLogger("music_app").exception(
-                    "Unable to persist library watcher recovery problem."
-                )
-        raise
-    if clear_error is not None:
-        raise clear_error
-    return cleared
 
 def _build_runtime_config() -> dict[str, object]:
     from config import APP_NAME, APP_VERSION, Config
@@ -764,39 +514,14 @@ def create_asgi_app():
         is_generated_preview_storage_postgres_available,
     )
     from music_app.services.auth_welcome_worker import start_welcome_retry_worker
-    from music_app.services.library_reconciliation import (
-        LibraryWatchService,
-        WatchdogLibraryEventSource,
-    )
-    from music_app.services.library_roots import (
-        configured_library_root_paths_snapshot,
-        get_library_roots,
-    )
-    from music_app.services.library_reachability import folder_is_readable
-    from music_app.services.library_watch_readonly import prepare_stable_library_file
-    from music_app.services.library_event_coordinator import (
-        CoordinatorProblem,
-        LibraryEventCoordinator,
-        TargetedReconciliationRequest,
-    )
-    from music_app.services.exception_overrides import load_exception_overrides
-    from music_app.services.runtime_shutdown import create_daemon_executor
-    from music_app.services.scan_cache_persistence import select_scan_cache_adapter
-    from music_app.services.save_tasks import acquire_structural_tag_edit_reservation, configure_media_write_reservations
-    from music_app.services.targeted_library_reconciliation import (
-        TargetedLibraryReconciler,
-    )
-    from music_app.services.folder_file_counts import FolderFileCountStore
-    from music_app.services.targeted_reconciliation_scheduler import (
-        LibraryCatchUpRootsFailedError,
-        TargetedReconciliationScheduler,
-    )
+    from music_app.services.library_watch_host import MANUAL_RECOVERY_CALLBACK_KEY, LibraryWatchHost
     from music_app.services.runtime_shutdown import request_runtime_shutdown
     from music_app.services.runtime_asset_versions import runtime_asset_version_cache
     from music_app.services.postgres_connections import prewarm_connection_pool
     from music_app.services.postgres_first_requests import first_request_warmers
     from music_app.services.cover_provider_cache import CoverProviderCachePruner, configure_shared_cover_search_cache
     from music_app.services.gc_policy import freeze_startup_objects
+    from music_app.services.stall_watch import start_if_enabled as start_stall_watch_if_enabled
     from music_app.services.metadata import preload_tag_formats
     from music_app.services.mp3_stream_map import close_stream_map_store, configure_stream_map_store
     from music_app.services.state import (
@@ -1018,10 +743,7 @@ def create_asgi_app():
         lastfm_started = False
         welcome_worker = None
         corrections_writer = None
-        targeted_executor = None
-        targeted_reconciler = None
-        runtime.library_event_coordinator = None
-        runtime.library_watch_service = None
+        watch_host = None
         _app.state.library_watch_supervisor = None
         _app.state.musicbrainz_enrichment_worker = None
         _app.state.musicbrainz_enrichment_api_service = None
@@ -1029,7 +751,7 @@ def create_asgi_app():
 
         async def shutdown_resources() -> None:
             _app.state.library_warmup_thread.request_stop()
-            runtime.config.pop("_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK", None)
+            runtime.config.pop(MANUAL_RECOVERY_CALLBACK_KEY, None)
             shutdown_errors: list[tuple[str, BaseException]] = []
             shutdown_stages = (
                 (
@@ -1103,24 +825,15 @@ def create_asgi_app():
                 ),
                 (
                     "library watch supervisor",
-                    lambda: _app.state.library_watch_supervisor.stop()
-                    if _app.state.library_watch_supervisor is not None
-                    else None,
+                    lambda: watch_host.stop_supervisor() if watch_host is not None else None,
                 ),
                 (
                     "library folder check",
-                    lambda: runtime.library_folder_check.stop()
-                    if getattr(runtime, "library_folder_check", None) is not None
-                    else None,
+                    lambda: watch_host.stop_folder_check() if watch_host is not None else None,
                 ),
                 (
                     "library filesystem watcher",
-                    lambda: _stop_library_watch_runtime(
-                        watch_service=runtime.library_watch_service,
-                        event_coordinator=runtime.library_event_coordinator,
-                        targeted_executor=targeted_executor,
-                        targeted_reconciler=targeted_reconciler,
-                    ),
+                    lambda: watch_host.stop_watcher() if watch_host is not None else None,
                 ),
                 (
                     "Last.fm retry worker",
@@ -1192,7 +905,8 @@ def create_asgi_app():
                     # database error must not keep the application down.
                     runtime.logger.warning("MusicBrainz startup backfill could not be scheduled.")
             start_musicbrainz_enrichment_worker(_app)
-            start_lastfm_retry_worker(runtime)
+            if web_hosts_background:
+                start_lastfm_retry_worker(runtime)
             welcome_worker = start_welcome_retry_worker(_app) if web_hosts_background else None
             from music_app.services.library_roots_postgres import is_library_roots_postgres_available
 
@@ -1206,13 +920,6 @@ def create_asgi_app():
                 # The Edits Queue's Write to files and Auto submit; it writes only with its switch on.
                 _app.state.musicbrainz_corrections_writer = MusicBrainzCorrectionsWriter(_app)
                 _app.state.musicbrainz_corrections_writer.start()
-            targeted_executor = _BoundedExecutorAdmission(
-                create_daemon_executor(
-                    max_workers=1,
-                    thread_name_prefix="albumhaven-targeted-reconciliation",
-                ),
-                max_outstanding=1,
-            )
             def after_targeted_reconciliation_commit(result) -> None:
                 invalidate_targeted_library_projections(
                     runtime.library_state,
@@ -1234,74 +941,21 @@ def create_asgi_app():
                     logger=runtime.logger,
                 )
 
-            targeted_reconciler = TargetedLibraryReconciler(
-                runtime.config,
-                repository=select_scan_cache_adapter(runtime.config),
-                root_definitions=get_library_roots(runtime.config),
-                exception_overrides_provider=lambda: load_exception_overrides(
-                    runtime.config
-                ),
+            # The watcher, its reconciliation, the root-change pass and the supervisor: one owner, which the
+            # worker hosts in worker mode (background-worker slice 5).
+            watch_host = LibraryWatchHost(
+                runtime,
                 after_commit=after_targeted_reconciliation_commit,
-                reservation_acquirer=acquire_structural_tag_edit_reservation,
-                publication_guard=runtime.library_watch_health_service.publication_guard,
-                folder_file_counts=FolderFileCountStore(runtime.config),
-                prepare_stable_file=(
-                    lambda path, signature, is_cancelled: prepare_stable_library_file(
-                        path,
-                        signature,
-                        roots=configured_library_root_paths_snapshot(runtime.config),
-                        supported_extensions=runtime.config.get("SUPPORTED_EXTENSIONS", ()),
-                        image_extensions=runtime.config.get("IMAGE_EXTENSIONS", ()),
-                        logger=runtime.logger,
-                        is_cancelled=is_cancelled,
-                    )
-                ) if sys.platform == "win32" else None,
+                invalidate_cover_paths=lambda *paths, **context: _app.state.local_cover_inventory.invalidate_paths(
+                    *paths, **context),
             )
+            watch_host.build()
         except BaseException:
             await shutdown_resources()
             raise
 
-        def targeted_request_root_ids(request) -> tuple[str, ...]:
-            root_ids = {str(request.root_id)}
-            for move in request.moves:
-                root_ids.add(str(move.source_root_id))
-                root_ids.add(str(move.destination_root_id))
-            return tuple(sorted(root_id for root_id in root_ids if root_id))
-
-        def reconcile_targeted_request(request) -> None:
-            changed_paths = [*request.paths, *request.deleted_paths, *request.deleted_subtrees]
-            changed_subtrees = list(request.deleted_subtrees)
-            for move in request.moves:
-                changed_paths.extend((move.source, move.destination))
-                if move.is_directory:
-                    changed_subtrees.extend((move.source, move.destination))
-            from music_app.services.local_cover_inventory import watch_request_relocates_tracks
-
-            _app.state.local_cover_inventory.invalidate_paths(
-                changed_paths,
-                subtree_paths=changed_subtrees,
-                context_changed=watch_request_relocates_tracks(
-                    request, set(runtime.config.get("IMAGE_EXTENSIONS") or ()),
-                ),
-            )
-            root_healthy = all(
-                runtime.library_watch_health_service
-                .root_allows_destructive_reconciliation(root_id)
-                for root_id in targeted_request_root_ids(request)
-            )
-            result = targeted_reconciler.reconcile(
-                request,
-                root_healthy=root_healthy,
-            )
-            if getattr(result, "health", None) == "stable_write_unavailable":
-                for root_id in targeted_request_root_ids(request):
-                    persist_library_watch_problem(
-                        CoordinatorProblem("stable_write_unavailable", root_id)
-                    )
-            return result
-
         # Album Details "Re-scan" publishes through the watcher's own reconciliation.
-        _app.state.reconcile_library_paths = reconcile_targeted_request
+        _app.state.reconcile_library_paths = watch_host.reconcile_paths
         # Migration 0358: the one-time file identity backfill, in the background; it stops for good at its
         # completion marker. New and changed files get their identity from the scan's own read.
         from music_app.services.file_identity_backfill import FileIdentityBackfillOwner
@@ -1314,296 +968,24 @@ def create_asgi_app():
         )
         _app.state.file_identity_backfill.start()
 
-        def submit_targeted_reconciliation(request) -> None:
-            targeted_executor.submit(request)
-
-        def persist_library_watch_health(event) -> None:
-            try:
-                if runtime.library_watch_health_service.record_event(event):
-                    targeted_executor.request_catch_up(frozenset({event.root_id}))
-            except Exception:
-                runtime.logger.exception(
-                    "Unable to persist library watcher health event."
-                )
-
-        def persist_library_watch_problem(problem) -> None:
-            try:
-                runtime.library_watch_health_service.record_problem(problem)
-            except Exception:
-                runtime.logger.exception(
-                    "Unable to persist library watcher health problem."
-                )
-
-        automatic_recovery_started_at: dict[frozenset[str], str] = {}
-
-        def scan_in_progress() -> bool:
-            return bool(runtime.library_state.get("scan_in_progress"))
-
-        def wait_for_scan() -> None:
-            while scan_in_progress():
-                if targeted_reconciler.wait_for_stop(_CATCH_UP_SCAN_POLL_SECONDS):
-                    raise RuntimeError("Library watcher catch-up stopped before the scan finished.")
-
-        def catch_up_library_roots(root_ids: frozenset[str]) -> None:
-            # A running full scan re-reads every root; a concurrent catch-up
-            # doubled disk reads and contended its publication (sandbox2
-            # 2026-11-05, where a catch-up started just before the startup
-            # repair scan). Start after it, and yield to one that starts midway.
-            wait_for_scan()
-            recovery_started_at = datetime.now(timezone.utc).isoformat()
-            roots_by_id = {
-                str(root.get("id") or ""): dict(root)
-                for root in get_library_roots(runtime.config)
-            }
-            # Every root is tried and keeps its own outcome: one root's failure no longer marks
-            # the roots that recovered (sandbox1, 2026-12-07).
-            failed: set[str] = set()
-            unavailable: set[str] = set()
-            for root_id in sorted(root_ids):
-                root = roots_by_id.get(root_id)
-                if root is None:
-                    runtime.logger.warning("Library watcher catch-up root is no longer configured: %s", root_id)
-                    failed.add(root_id)
-                    continue
-                root_path = Path(str(root.get("path") or ""))
-                if not folder_is_readable(root_path):
-                    # Its albums stay in the library, marked missing as unreachable (the root cannot
-                    # be read), until a catch-up after it returns restores them.
-                    targeted_reconciler.reconcile(
-                        TargetedReconciliationRequest(root_id=root_id, deleted_subtrees=frozenset({root_path})),
-                        root_healthy=True,
-                        publication_guard=None,
-                    )
-                    unavailable.add(root_id)
-                    continue
-                while True:
-                    result = targeted_reconciler.reconcile(
-                        TargetedReconciliationRequest(
-                            root_id=root_id,
-                            paths=frozenset({root_path}),
-                            deleted_subtrees=frozenset({root_path}),
-                        ),
-                        root_healthy=True,
-                        publication_guard=(
-                            runtime.library_watch_health_service
-                            .recovery_publication_guard(recovery_started_at)
-                        ),
-                        reuse_unchanged_entries=True,
-                        interrupted=scan_in_progress,
-                    )
-                    if getattr(result, "health", None) != "deferred":
-                        break
-                    wait_for_scan()
-                if getattr(result, "health", None) != "healthy":
-                    runtime.logger.warning(
-                        "Library watcher catch-up failed for root %s (%s).",
-                        root_id, getattr(result, "health", None),
-                    )
-                    failed.add(root_id)
-            recovered = frozenset(root_ids) - failed - unavailable
-            if recovered:
-                automatic_recovery_started_at[recovered] = recovery_started_at
-            if failed or unavailable:
-                raise LibraryCatchUpRootsFailedError(
-                    failed=frozenset(failed), unavailable=frozenset(unavailable),
-                )
-
-        def clear_recovered_library_roots(root_ids: frozenset[str]) -> None:
-            recovery_started_at = automatic_recovery_started_at.pop(root_ids)
-            runtime.library_watch_health_service.clear_after_reconciliation(
-                observed_root_ids=root_ids,
-                reconciliation_started_at=recovery_started_at,
-            )
-
-        targeted_executor = TargetedReconciliationScheduler(
-            reconcile=reconcile_targeted_request,
-            catch_up=catch_up_library_roots,
-            record_problem=persist_library_watch_problem,
-            clear_recovered=clear_recovered_library_roots,
-            executor=targeted_executor,
-            logger=runtime.logger,
-        )
-
-        root_change_executor = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-root-changes")
-
-        def run_root_changes(added_roots, removed_roots, saved_at) -> None:
-            from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
-            from music_app.services.library_reachability import folder_is_readable as readable
-            from music_app.services.root_change_reconciliation import reconcile_root_changes, replay_root_change_journal
-
-            started = time.monotonic()
-            runtime.logger.info("Library root change indexing started queued_ms=%.0f added=%s removed=%s",
-                                (started - saved_at) * 1000, len(added_roots), len(removed_roots))
-
-            def reconcile_target(root_id, target, *, whole_root=False) -> None:
-                wait_for_scan()
-                step = time.monotonic()
-                # A folder pass publishes what it reads; only the whole-root pass looks for files gone from
-                # disk (its subtree lookups read the root's stored files, which a folder pass need not).
-                result = targeted_reconciler.reconcile(
-                    TargetedReconciliationRequest(root_id=root_id, paths=frozenset({target}),
-                                                  deleted_subtrees=frozenset({target}) if whole_root else frozenset()),
-                    root_healthy=True, publication_guard=None, reuse_unchanged_entries=True,
-                    interrupted=scan_in_progress, require_stable_writes=False,
-                )
-                runtime.logger.info(
-                    "Library root change target published root=%s folder=%s health=%s elapsed_ms=%.0f since_save_ms=%.0f steps=%s",
-                    root_id, Path(target).name, getattr(result, "health", ""), (time.monotonic() - step) * 1000,
-                    (time.monotonic() - saved_at) * 1000, dict(getattr(result, "timings", ()) or ()))
-
-            def replay_journal() -> None:
-                step = time.monotonic()
-                replay_root_change_journal(runtime.config, logger=runtime.logger)
-                runtime.logger.info("Library root change journal replay elapsed_ms=%.0f", (time.monotonic() - step) * 1000)
-
-            def reconcile_unreachable_root(root_id) -> None:
-                # An unreadable added root: its files are marked unreachable, as the watcher's catch-up does.
-                try:
-                    catch_up_library_roots(frozenset({root_id}))
-                except LibraryCatchUpRootsFailedError as error:
-                    if root_id not in error.unavailable:
-                        raise
-                    runtime.logger.warning("Added library root %s cannot be read; it is indexed once it can.", root_id)
-
-            try:
-                reconcile_root_changes(
-                    added_roots, removed_roots,
-                    reconcile_target=reconcile_target,
-                    reconcile_unreachable_root=reconcile_unreachable_root,
-                    folder_is_readable=readable,
-                    stop_requested=lambda: targeted_reconciler.wait_for_stop(0),
-                    replay_journal=replay_journal,
-                    drain_journal=lambda: queue_journaled_relation_drain(runtime.config),
-                )
-            except Exception:
-                runtime.logger.exception("Library root change could not be indexed; Full Rescan indexes it.")
-            finally:
-                runtime.library_state["roots_reconciling"] = False
-                runtime.logger.info("Library root change indexing finished elapsed_ms=%.0f",
-                                    (time.monotonic() - started) * 1000)
-
-        def reconcile_library_root_changes(added_roots, removed_roots) -> bool:
-            if not added_roots and not removed_roots:
-                return False
-            runtime.library_state["roots_reconciling"] = True
-            try:
-                root_change_executor.submit(run_root_changes, [dict(root) for root in added_roots],
-                                            [dict(root) for root in removed_roots], time.monotonic())
-            except Exception:
-                runtime.library_state["roots_reconciling"] = False
-                runtime.logger.exception("Library root change could not be queued; Full Rescan indexes it.")
-                return False
-            return True
-
-        _app.state.reconcile_library_root_changes = reconcile_library_root_changes
-
+        _app.state.reconcile_library_root_changes = watch_host.reconcile_root_changes
+        _app.state.library_watch_service = runtime.library_watch_service
+        runtime.replace_library_watch_roots = watch_host.replace_roots
+        _app.state.replace_library_watch_roots = watch_host.replace_roots
+        _app.state.check_root_overlaps = watch_host.check_root_overlaps
         try:
-            runtime.library_event_coordinator = LibraryEventCoordinator(
-                emit_request=submit_targeted_reconciliation,
-                emit_health_event=persist_library_watch_health,
-                emit_problem=persist_library_watch_problem,
-                drain_at_capacity=True,
-                auto_schedule=True,
-            )
-            runtime.library_watch_service = LibraryWatchService(
-                WatchdogLibraryEventSource(get_library_roots(runtime.config)),
-                runtime.library_event_coordinator.accept,
-            )
-            _app.state.library_watch_service = runtime.library_watch_service
+            # Worker mode: the worker's "library-watch" service watches and supervises; web keeps the
+            # reconciliation its own requests wait on.
+            watch_host.start(watch=web_hosts_background, supervise=(
+                web_hosts_background
+                and bool(str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip())
+                and runtime.config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True
+            ))
         except BaseException:
             await shutdown_resources()
             raise
-
-        def queue_media_write_reconcile(path: str) -> None:
-            """A file found replaced or gone at its write: the keyed reconcile re-indexes it."""
-            from music_app.services.library_watch import LibraryEventKind, normalize_library_event
-
-            event = normalize_library_event(
-                LibraryEventKind.MODIFIED, path, roots=get_library_roots(runtime.config),
-            )
-            if event is not None:
-                runtime.library_event_coordinator.accept(event)
-
-        configure_media_write_reservations(
-            runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL"), queue_reconcile=queue_media_write_reconcile,
-        )
-
-        def replace_live_library_roots(roots) -> None:
-            from music_app.services.library_root_overlaps import refresh_root_overlaps
-
-            roots = [dict(root) for root in roots]
-            apply_library_roots(roots, refresh_root_overlaps(runtime.config, roots))
-
-        def apply_library_roots(roots, overlaps) -> None:
-            from music_app.services.library_root_overlaps import without_held_roots
-
-            # A root overlapping another by folder identity is not watched (design 2026-12-08, section 6).
-            root_definitions = tuple(without_held_roots(roots, {overlap["root_id"] for overlap in overlaps}))
-            # The cover inventory is not written: each open checks its stored folder against the new roots.
-            targeted_reconciler.replace_roots(root_definitions)
-            try:
-                runtime.library_watch_service.replace_roots(root_definitions)
-            except Exception:
-                for root in root_definitions:
-                    persist_library_watch_problem(CoordinatorProblem("reconciliation_failed", str(root.get("id") or "")))
-                raise
-
-        runtime.replace_library_watch_roots = replace_live_library_roots
-        _app.state.replace_library_watch_roots = replace_live_library_roots
-
-        def check_root_overlaps_after_start() -> None:
-            """Once after an update: stat the configured root folders (a handful) and hold an overlapping root."""
-            from music_app.services.library_root_overlaps import refresh_root_overlaps
-
-            try:
-                roots = [dict(root) for root in get_library_roots(runtime.config)]
-                if overlaps := refresh_root_overlaps(runtime.config, roots):
-                    apply_library_roots(roots, overlaps)
-            except Exception:
-                runtime.logger.exception("Overlapping library roots could not be checked; they are checked again "
-                                         "at the next settings save.")
-
-        _app.state.check_root_overlaps = check_root_overlaps_after_start
-        _app.state.root_overlap_check = threading.Thread(
-            target=check_root_overlaps_after_start, name="albumhaven-root-overlap-check", daemon=True,
-        )
-        _app.state.root_overlap_check.start()
-
-        def recover_library_watch_after_manual_scan(
-            *,
-            scan_mode,
-            scan_started_at,
-            observed_root_ids,
-        ) -> int:
-            return _recover_library_watch_after_manual_scan(
-                health_service=runtime.library_watch_health_service,
-                targeted_reconciler=targeted_reconciler,
-                watch_service=runtime.library_watch_service,
-                root_definitions=get_library_roots(runtime.config),
-                scan_mode=scan_mode,
-                scan_started_at=scan_started_at,
-                observed_root_ids=observed_root_ids,
-            )
-
-        runtime.config["_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK"] = (
-            recover_library_watch_after_manual_scan
-        )
-        try:
-            runtime.library_watch_service.start()
-        except BaseException:
-            await shutdown_resources()
-            raise
-        if (
-            str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
-            and runtime.config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True
-        ):
-            _app.state.library_watch_supervisor = _start_library_watch_supervisor(
-                runtime,
-                targeted_reconciler=targeted_reconciler,
-                catch_up_library_roots=catch_up_library_roots,
-                persist_library_watch_problem=persist_library_watch_problem,
-                request_root_recovery=targeted_executor.request_catch_up,
-            )
+        _app.state.root_overlap_check = watch_host.root_overlap_check
+        _app.state.library_watch_supervisor = watch_host.supervisor
         _app.state.background_runner = None
         if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
             from music_app.services.gallery_membership_catch_up import (
@@ -1611,6 +993,7 @@ def create_asgi_app():
                 apply_inventory_revision_announcement,
             )
             from music_app.services import library_scan_job, problematic_index
+            from music_app.services.library_watch_worker import web_watch_announcements
             from music_app.services.state import _CACHE_LOCK as state_cache_lock
             from music_app.worker import ROLES, build_runner
 
@@ -1622,6 +1005,8 @@ def create_asgi_app():
                 **problematic_index.web_announcements(runtime.config),
                 **library_scan_job.web_announcements(runtime.library_state, runtime.config, state_cache_lock,
                                                      runtime.logger),
+                **web_watch_announcements(after_targeted_reconciliation_commit, watch_host.invalidate_cover_paths,
+                                          runtime.library_state),
             }
             try:
                 runner = build_runner(runtime.config, mode="inprocess" if web_hosts_background else "web",
@@ -1632,20 +1017,14 @@ def create_asgi_app():
             except Exception:
                 runtime.logger.exception("The background runner could not start; background jobs wait for it.")
         _startup_timing(runtime.logger, "ready")
-        try:
-            configured_root_ids = {
-                str(root.get("id") or "") for root in get_library_roots(runtime.config)
-            }
-            targeted_executor.request_catch_up(frozenset(
-                problem.root_id
-                for problem in runtime.library_watch_health_service.load_problems()
-                if problem.root_id in configured_root_ids
-            ))
-        except Exception:
-            runtime.logger.exception("Unable to schedule persisted library watcher recovery.")
+        if web_hosts_background:
+            watch_host.catch_up_persisted_problems()
+        stall_watch = start_stall_watch_if_enabled()
         try:
             yield
         finally:
+            if stall_watch is not None:
+                stall_watch.stop()
             await shutdown_resources()
 
     app = FastAPI(

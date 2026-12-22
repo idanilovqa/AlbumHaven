@@ -1,14 +1,9 @@
 """Row 11 on real isolated PostgreSQL: the album's facts for "Saving makes a new album" in one keyed read."""
 from __future__ import annotations
 
-import pytest
-
 from music_app.services.musicbrainz_new_album_check import NEW_ALBUM_FACTS_SQL, new_album_check
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_album_unlink_postgres import BAND, album_pair  # noqa: F401 (fixture)
-from tests.py.test_musicbrainz_artist_migration_postgres import leave_setup_database_migrated  # noqa: F401
-
-pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
 
 
 def _facts(url, album_key):

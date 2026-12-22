@@ -35,10 +35,13 @@ jobs:
       contents: read
       pull-requests: read
     steps:
+      # The full history and tags: the stable tag and the pull request's head are compared in
+      # this clone, since GitHub's compare API lists changed files on its first page only.
       - name: Check out the promotion helpers
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: main
+          fetch-depth: 0
           sparse-checkout: scripts/ci
           persist-credentials: false
 
@@ -66,13 +69,11 @@ jobs:
               owner, repo, ref: 'tags/android/stable/', per_page: 100,
             });
             const latest = promotion.latestVersionTag(tags.map((ref) => ref.ref.replace(/^refs\/tags\//, '')), 'stable');
-            const stableCommit = latest && tags.find((ref) => ref.ref === `refs/tags/${latest}`).object.sha;
+            // Throws, failing the run, when the clone lacks the tag or the head: never a silent skip.
+            const stableCommit = latest && promotion.commitOf(`refs/tags/${latest}`);
             if (stableCommit === head) return report('No stable APK', `${latest} already holds #${pull.number}'s head ${head}.`);
             if (stableCommit) {
-              const changed = await github.paginate(github.rest.repos.compareCommitsWithBasehead, {
-                owner, repo, basehead: `${stableCommit}...${head}`, per_page: 100,
-              }, (response) => response.data.files.map((file) => file.filename));
-              const sources = promotion.stableApkSources(changed);
+              const sources = promotion.stableApkSources(promotion.changedPaths(stableCommit, head));
               if (!sources.length) {
                 return report('No stable APK needed', `#${pull.number} changed no stable APK source since ${latest} (${stableCommit}); the current stable APK stays.`);
               }

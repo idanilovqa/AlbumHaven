@@ -17,7 +17,7 @@ const STATUS_PATH = '/utilities/edit-tags/requests/status';
 const CHECKS_BEFORE_A_MINUTE_APART = 5;
 const RESEND_AFTER_CLICK_MS = 1500;
 
-test('FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as an applied Manual edit, and Write to files writes it', { tag: '@area:tag-edit' }, async ({
+test('FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as an applied Manual edit, and Write to files writes it', { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
   galleryActions,
   page,
   settingsModalAppBarActions,

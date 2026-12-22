@@ -27,7 +27,7 @@ test.beforeEach(async () => {
     { timeout: 60000, message: 'the reset fixture publishes a gallery with albums' }).toBeGreaterThan(0);
 });
 
-test('mobile Home and empty Search restore the unfiltered artist tree', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-001 mobile Home and empty Search restore the unfiltered artist tree', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   await page.goto('/');
   await login(app);
@@ -61,7 +61,7 @@ test('mobile Home and empty Search restore the unfiltered artist tree', async ({
   await expect(page).not.toHaveURL(/[?&]q=[^&]+/);
 });
 
-test('mobile login, Home rows, artist drawer, search and right-side family panel', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-002 mobile login, Home rows, artist drawer, search and right-side family panel', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -107,7 +107,7 @@ test('mobile login, Home rows, artist drawer, search and right-side family panel
   expect(errors).toEqual([]);
 });
 
-test('two- and three-column cards and art-only modes persist to a fresh mobile session', async ({ page, mobileBrowserSessions }) => {
+test('FTC-PHONE-LAYOUT-003 two- and three-column cards and art-only modes persist to a fresh mobile session', async ({ page, mobileBrowserSessions }) => {
   const app = new MobileLayoutPage(page);
   await login(app);
   await app.browseArtist();
@@ -136,7 +136,7 @@ test('two- and three-column cards and art-only modes persist to a fresh mobile s
   } finally { await session.close(); }
 });
 
-test('album details are a page, keep the player, support Back and full artwork', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-004 album details are a page, keep the player, support Back and full artwork', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   await login(app);
   await app.browseArtist();
@@ -162,7 +162,7 @@ test('album details are a page, keep the player, support Back and full artwork',
   await expect(app.player).toBeVisible();
 });
 
-test('Appearance and Integrations use pages and restricted utilities are absent', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-005 Appearance and Integrations use pages and restricted utilities are absent', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   await login(app);
   await app.openSettings();
@@ -186,7 +186,7 @@ test('Appearance and Integrations use pages and restricted utilities are absent'
   await capture(page, '12-account');
 });
 
-test('narrow phones do not overflow and wide tablets retain desktop geometry', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-006 narrow phones do not overflow and wide tablets retain desktop geometry', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   await page.setViewportSize({ width: 320, height: 740 });
   await login(app);
@@ -207,7 +207,7 @@ test('narrow phones do not overflow and wide tablets retain desktop geometry', a
 });
 
 
-test('mobile appearance can be customized, saved and linked back without changing the base profile', async ({page}) => {
+test('FTC-PHONE-LAYOUT-007 mobile appearance can be customized, saved and linked back without changing the base profile', async ({page}) => {
   const app = new MobileLayoutPage(page), appearance = new UtilityAppearanceTab(page);
   await login(app);
   await app.openSettings();
@@ -234,7 +234,7 @@ test('mobile appearance can be customized, saved and linked back without changin
   await expect.poll(() => appearance.documentRoot.getAttribute('data-appearance-palette')).toBe(basePalette);
 });
 
-test('real local playback continues across pages and player artwork opens its album', async ({page}) => {
+test('FTC-PHONE-LAYOUT-008 real local playback continues across pages and player artwork opens its album', async ({page}) => {
   const app = new MobileLayoutPage(page), details = new TrackModal(page), player = new GlobalPlayer(page);
   await login(app);
   const mountedPlayer = await player.player.elementHandle();
@@ -269,7 +269,7 @@ test('real local playback continues across pages and player artwork opens its al
   await mountedPlayer.dispose();
 });
 
-test('artists without albums in the selected sources are not in the artist tree', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-009 artists without albums in the selected sources are not in the artist tree', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   const everyArtist = ['Echo Harbor', 'Mira Vale', 'Northlight', 'Northlight & Mira Vale'];
   await login(app);
@@ -300,7 +300,7 @@ test('artists without albums in the selected sources are not in the artist tree'
   await app.expectSourcesDot(false);
 });
 
-test('a source switched off on an artist page leaves its artist out of the tree until it is switched back on', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-010 a source switched off on an artist page leaves its artist out of the tree until it is switched back on', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   const everyArtist = ['Echo Harbor', 'Mira Vale', 'Northlight', 'Northlight & Mira Vale'];
   await login(app);
@@ -335,7 +335,7 @@ test('a source switched off on an artist page leaves its artist out of the tree 
   await expect(app.galleryContextName).toHaveText('Mira Vale');
 });
 
-test('an artist with no albums in the selected sources says so and can show every source again', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-011 an artist with no albums in the selected sources says so and can show every source again', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   await login(app);
   await page.goto('/?surface=albums&artist=Northlight&gallery_scope=all&category=new_arrivals');
@@ -353,7 +353,7 @@ test('an artist with no albums in the selected sources says so and can show ever
 
 // D2: the fixture stores MusicBrainz answers for two albums (seed_mobile_d2_musicbrainz): a credit naming two
 // library artists and a Latin pseudo-release; one track has a Japanese title and a featured artist.
-test('D2 row 37: a long press offers "Go to artist" once per credited artist and opens that artist', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-012 D2 row 37: a long press offers "Go to artist" once per credited artist and opens that artist', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   await login(app);
   await app.browseArtist('Northlight & Mira Vale');
@@ -369,7 +369,7 @@ test('D2 row 37: a long press offers "Go to artist" once per credited artist and
   await expect(app.albumContextMenuItems).toHaveText(['Go to artist: Mira Vale']);
 });
 
-test('D2 row 20: a phone tracklist keeps the Latin form on the title\'s line and puts the dimmed credit below', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-013 D2 row 20: a phone tracklist keeps the Latin form on the title\'s line and puts the dimmed credit below', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   await login(app);
   await app.browseArtist('Northlight & Mira Vale');
@@ -401,7 +401,7 @@ test('D2 row 20: a phone tracklist keeps the Latin form on the title\'s line and
   await capture(page, '20-tracklist-latin-credit');
 });
 
-test('D2 row 21: Settings excludes Japanese with a grey removable pill and the tracklist drops its Latin form', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-014 D2 row 21: Settings excludes Japanese with a grey removable pill and the tracklist drops its Latin form', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   await login(app);
   await app.openSettings();
@@ -474,7 +474,7 @@ test('D2 row 21: Settings excludes Japanese with a grey removable pill and the t
     .locator('.album-track-table__transliteration')).toContainText('Yoake no Uta');
 });
 
-test('D2 U2: a phone card title cut at two lines fills both lines; a title that fits keeps whole words', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-015 D2 U2: a phone card title cut at two lines fills both lines; a title that fits keeps whole words', async ({ page }) => {
   const long = 'Fuyu no Minato ni Tomoru, Chiisana Mado';
   const app = new MobileLayoutPage(page);
   await login(app);
@@ -489,7 +489,7 @@ test('D2 U2: a phone card title cut at two lines fills both lines; a title that 
   await capture(page, 'u2-clamped-title');
 });
 
-test('D2 rows 38/39: a phone card and list row show the source as a frameless glyph on the cover, not in the card text', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-016 D2 rows 38/39: a phone card and list row show the source as a frameless glyph on the cover, not in the card text', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   await login(app);
   await app.browseArtist('Echo Harbor');

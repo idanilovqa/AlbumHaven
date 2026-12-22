@@ -923,9 +923,9 @@ def test_an_out_of_date_gallery_is_republished_once_and_a_current_one_is_left_al
     nor reported. The lagging header catches up by key or in the background catch-up, whose
     batches open pages pick up through the inventory revision."""
     fixture = gallery_inventory
-    before = gallery.gallery_publication_revision()
+    before = gallery.gallery_process_revision()
     assert not gallery.refresh_gallery_projection_if_out_of_date(fixture.config, connect=isolatedPostgres._connect)
-    assert gallery.gallery_publication_revision() == before
+    assert gallery.gallery_process_revision() == before
 
     with isolatedPostgres._connect(fixture.setup_url) as writer:
         assert writer.execute(MUTATIONS[0][1]).rowcount > 0
@@ -941,10 +941,10 @@ def test_an_out_of_date_gallery_is_republished_once_and_a_current_one_is_left_al
         sleep(0.05)
     assert ready(), "the out-of-date gallery was republished"
 
-    published = gallery.gallery_publication_revision()
+    published = gallery.gallery_process_revision()
     assert not gallery.refresh_gallery_projection_if_out_of_date(fixture.config, connect=isolatedPostgres._connect)
     sleep(0.2)
-    assert gallery.gallery_publication_revision() == published
+    assert gallery.gallery_process_revision() == published
 
 
 def _bump_builder(monkeypatch, *, servable_previous):

@@ -116,7 +116,9 @@ def test_a_killed_worker_job_is_reclaimed_once_after_its_lease_expires(store, pr
         child.wait(30)
     assert _row(connect, job_id)["state"] == "running"
     assert store.claim([kind], f"{prefix}-heir") is None, "A live lease must not be claimed."
-    time.sleep(2.5)
+    with connect() as connection:  # the dead worker's lease runs out
+        connection.execute(
+            "update ops.background_jobs set lease_expires_at = now() - interval '1 second' where id = %s", (job_id,))
     assert store.recover_expired_leases() >= 1
     assert _row(connect, job_id)["state"] == "queued"
     heir = store.claim([kind], f"{prefix}-heir")
@@ -133,7 +135,7 @@ from psycopg.rows import dict_row
 from music_app.worker.jobs import JobStore
 url, kind, owner = sys.argv[1:4]
 store = JobStore(lambda: psycopg.connect(url, row_factory=dict_row))
-job = store.claim([kind], owner, lease_seconds=2)
+job = store.claim([kind], owner)
 print(f"claimed {job.id}", flush=True)
 time.sleep(600)
 """
@@ -153,6 +155,38 @@ def test_a_failed_job_retries_after_its_delay_and_fails_for_good_after_its_attem
     row = _row(connect, job_id)
     assert row["last_error"] == "second" and row["finished_at"] is not None
 
+
+
+def test_latest_keyed_job_reads_one_prefix_running_first_then_waiting_then_newest_finished(store, prefix, connect):
+    """Migration 0383: a Last.fm account's Submit state is its latest job by key prefix, through the new index."""
+    kind = f"{prefix}.keyed"
+    assert store.latest_keyed_job(kind, "12:") is None
+    failed = store.enqueue(kind, dedupe_key="12:4", max_attempts=1)
+    store.fail(store.claim([kind], f"{prefix}-w"), "first failed", retry_delay_seconds=0)
+    # Another account's key, and one that only shares the digits ("120:"), are never read for account 12.
+    store.enqueue(kind, dedupe_key="120:4")
+    store.enqueue(kind, dedupe_key="1_:4")
+    assert store.latest_keyed_job(kind, "12:") == {"id": failed, "state": "failed", "last_error": "first failed"}
+    assert store.latest_keyed_job(kind, "1_:")["state"] == "queued"
+    waiting = store.enqueue(kind, dedupe_key="12:reconnect")
+    assert store.latest_keyed_job(kind, "12:")["id"] == waiting
+    with connect() as connection:
+        connection.execute("update ops.background_jobs set priority = 0 where id = %s", (waiting,))
+    running = store.claim([kind], f"{prefix}-w")
+    assert running.id == waiting
+    later = store.enqueue(kind, dedupe_key="12:5")
+    assert store.latest_keyed_job(kind, "12:")["id"] == waiting, "The running job comes before a newer waiting one."
+    store.succeed(running)
+    assert store.latest_keyed_job(kind, "12:")["id"] == later
+    with connect() as connection:
+        # A small table is cheapest to scan whole; with scans off the plan shows the index can serve the read.
+        connection.execute("set local enable_seqscan = off")
+        plan = "\n".join(row["QUERY PLAN"] for row in connection.execute(
+            "explain select id from ops.background_jobs where kind = %s and dedupe_key like %s "
+            "order by state = 'running' desc, state in ('queued', 'retry_wait') desc, id desc limit 1",
+            (kind, "12:%"),
+        ).fetchall())
+    assert "background_jobs_kind_key_idx" in plan, plan
 
 def test_a_released_job_spends_no_attempt(store, prefix):
     kind = f"{prefix}.release"

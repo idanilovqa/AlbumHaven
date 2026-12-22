@@ -2350,7 +2350,12 @@ def _delete_local_cover_and_repoint(config, logger, library_state, album, album_
         return _json_response(({"ok": False, "error": str(exc)}, 409))
     except ValueError:
         return _json_response(({"ok": False, "error": "Album cover selection could not be resolved."}, 409))
-    except OSError:
+    except OSError as exc:
+        # FTC-COVERS-037: which error refused the delete (on Windows, winerror 32 is a file still open elsewhere);
+        # never the cover's path.
+        LOGGER.warning("Local cover delete failed: %s", json.dumps({
+            "error": type(exc).__name__, "errno": exc.errno, "winerror": getattr(exc, "winerror", None),
+        }))
         return _json_response(({"ok": False, "error": "Album cover selection is unavailable. Try again."}, 503))
     except CoverMutationCommitUncertainError as exc:
         return _json_response(({"ok": False, "persisted": None, "error": str(exc)}, 503))

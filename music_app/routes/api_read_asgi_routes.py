@@ -29,7 +29,7 @@ from music_app.services.log_history import (
     load_log_history_snapshot,
 )
 from music_app.services.loops import load_loops
-from music_app.services.gallery_projection_postgres import gallery_publication_revision
+from music_app.services.gallery_projection_postgres import gallery_process_revision
 from music_app.services.state import (
     format_timestamp,
     request_library_hydration_for_state,
@@ -704,10 +704,11 @@ async def status(request: Request) -> JSONResponse:
     payload["problematic_index_in_progress"] = (
         await run_in_threadpool(problematic_index.in_progress, repository) if repository else False
     )
-    # The one-time count of each library folder's files (migration 0362), read from this process's memory only.
+    # The one-time count of each library folder's files (migration 0362): this process's memory, or in worker
+    # mode the backfill job's row (off the event loop).
     from music_app.services.folder_file_counts import backfill_progress
 
-    payload["folder_file_counts_backfill"] = backfill_progress(_app_config(request))
+    payload["folder_file_counts_backfill"] = await run_in_threadpool(backfill_progress, _app_config(request))
     # The one-time retirement of empty album and artist rows (migration 0431), from this process's memory only.
     from music_app.services import empty_album_retirement_backfill
 
@@ -759,8 +760,12 @@ async def status(request: Request) -> JSONResponse:
         await run_in_threadpool(repository.loose_tracks_status) if repository
         else {"loose_tracks_preparation": None, "loose_tracks_revision": None}
     )
-    # An open artist tree reads again only when its own revision moves (never for album-only work).
-    payload["artist_tree_revision"] = await run_in_threadpool(repository.artist_tree_revision) if repository else None
+    # An open artist tree reads again only when its own revision moves (never for album-only work); one waiting on a
+    # scope not yet published asks again only when a publication moves gallery_publication_revision.
+    payload.update(
+        await run_in_threadpool(repository.artist_tree_status) if repository
+        else {"artist_tree_revision": None, "gallery_publication_revision": None}
+    )
     payload["watcher_health"] = await run_in_threadpool(
         _project_library_watch_health_for_request,
         request,
@@ -889,7 +894,7 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
         "covers_last_error": library_state.get("covers_last_error"),
         "album_total": len(browse_state.get("albums", []) or []),
         # A changed value reloads an open page's tree once per gallery publication (split-name labels).
-        "gallery_publication_revision": gallery_publication_revision(),
+        "gallery_process_revision": gallery_process_revision(),
         "inventory_mutation_revision": status_inventory_mutation_revision(library_state),
     }
 
@@ -1078,16 +1083,15 @@ def _build_view_data_payload(request: Request) -> dict[str, object] | JSONRespon
         return _build_transient_scan_view_payload(request, browse_state)
 
     if _is_postgres_root_artist_tree_request(request):
-        # The root page's first screen carries only the tree's first rows; the whole tree follows from here.
+        # The root page's first screen carries only the tree's first rows; the whole tree follows from here. Like
+        # the page, it serves a header an edit has moved the generation past: a keyed republish moves no publication
+        # revision, so a tree waiting on one would never ask again (FTC-GALLERY-NAV-035, run 49860196863).
         try:
             payload = PostgresLibraryBrowseRepository(_app_config(request)).build_projected_root_sidebar_payload(
-                query_params=request.query_params,
+                query_params=request.query_params, allow_stale=True,
             )
-        except GalleryProjectionPending:
-            return JSONResponse(
-                {"ok": False, "code": "gallery_projection_pending", "error": "Gallery is being prepared."},
-                status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"},
-            )
+        except GalleryProjectionPending as pending:
+            return _root_tree_pending_response(pending)
         payload["inventory_mutation_revision"] = request_inventory_mutation_revision
         return JSONResponse(payload)
     if _is_postgres_root_sidebar_request(request):
@@ -1095,12 +1099,8 @@ def _build_view_data_payload(request: Request) -> dict[str, object] | JSONRespon
             payload = PostgresLibraryBrowseRepository(_app_config(request)).build_root_sidebar_payload(
                 query_params=request.query_params,
             )
-        except (GalleryProjectionPending, SearchProjectionPending):
-            # A selected page's sidebar follow-up retries this (fetchRetryingPendingProjection) until it is built.
-            return JSONResponse(
-                {"ok": False, "code": "gallery_projection_pending", "error": "Gallery is being prepared."},
-                status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"},
-            )
+        except GalleryProjectionPending as pending:
+            return _root_tree_pending_response(pending)
         payload["inventory_mutation_revision"] = request_inventory_mutation_revision
         return payload
     if _is_postgres_selected_artist_request(request):
@@ -1116,7 +1116,8 @@ def _build_view_data_payload(request: Request) -> dict[str, object] | JSONRespon
                 )
             except GalleryProjectionPending:
                 # The selected gallery never waits for the root header's rebuild: the page shows it now
-                # and asks for the sidebar next, from the root sidebar route, which needs no header.
+                # and asks for the sidebar next, from the root sidebar route, which also serves a header an edit
+                # has moved the generation past (and answers pending only for a scope not yet published).
                 root_sidebar_payload = {}
                 payload["root_sidebar_followup_endpoint"] = _root_sidebar_followup_endpoint(request)
             payload.update(
@@ -1230,6 +1231,17 @@ def series_tree(request: Request) -> JSONResponse:
 
 # The root view's own parameters: they choose which root sidebar a selected page sits in.
 _ROOT_SIDEBAR_VIEW_PARAMS = ("gallery_scope", "gallery_display", "gallery_display_mode", "gallery_scale_percent", "category")
+
+
+def _root_tree_pending_response(pending: GalleryProjectionPending) -> JSONResponse:
+    """A root artist tree whose scope is not yet published. The page asks again once /status reports a later
+    gallery_publication_revision than this one (owner, 2026-12-16): no Retry-After, nothing on a timer."""
+    revision = pending.publication_revision
+    return JSONResponse(
+        {"ok": False, "code": "gallery_projection_pending", "error": "Gallery is being prepared.",
+         "publication_revision": None if revision is None else str(revision)},
+        status_code=503, headers={"Cache-Control": "no-store"},
+    )
 
 
 def _root_sidebar_followup_endpoint(request: Request) -> str:

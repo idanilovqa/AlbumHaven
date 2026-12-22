@@ -5,15 +5,10 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-import pytest
-
 from music_app.services.musicbrainz_discogs_fallback_postgres import upsert_discogs_release
 from music_app.services.musicbrainz_source_release import source_release_sql
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_artist_migration_postgres import leave_setup_database_migrated  # noqa: F401
 from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, RELEASE, _seed
-
-pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
 
 DISCOGS_ID = 4402
 

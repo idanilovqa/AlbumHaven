@@ -150,9 +150,15 @@ class BridgeController(
         emit(name, payload)
     }
 
-    /** Sends update progress and results to the negotiated document. Call on the main thread. */
-    fun emit(update: UpdateState) {
-        if (updates != null) emit(UPDATE_STATE_EVENT, update.toJson())
+    /**
+     * Sends update progress and results to the negotiated document. Returns why it was not sent, or
+     * null once it was, for the debug build's log. Call on the main thread.
+     */
+    fun emit(update: UpdateState): String? {
+        if (updates == null) return "this bridge has no updater"
+        if (eventSink == null || negotiatedProtocol == null) return "no page has negotiated the bridge"
+        emit(UPDATE_STATE_EVENT, update.toJson())
+        return null
     }
 
     /** Sends the builds Update would offer, whenever the sandbox build index changes. */

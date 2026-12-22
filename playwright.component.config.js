@@ -3,6 +3,8 @@ const path = require('node:path');
 const { defineConfig } = require('@playwright/test');
 const { FAILURE_ONLY_CAPTURE, FAILURE_ONLY_TRACE } = require('./scripts/playwright-trace-options.cjs');
 
+if (process.env.COMPONENT_COVERAGE_DIR) require('./tests/components/helpers/componentCoverage.js');
+
 const chromeExecutable = String(process.env.PLAYWRIGHT_CHROME_EXECUTABLE || '').trim();
 const componentRunId = String(process.env.PLAYWRIGHT_COMPONENT_RUN_ID || `pid-${process.pid}`)
   .replace(/[^a-zA-Z0-9_.-]+/g, '-');

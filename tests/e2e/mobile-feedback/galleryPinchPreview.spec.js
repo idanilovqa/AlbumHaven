@@ -9,7 +9,7 @@ const transitions = [
 
 for (const width of [320, 390, 820]) {
   for (const view of ['cards', 'covers']) {
-    test(`mobile ${width}px ${view}: all density directions animate real covers before release and stay bounded at the top`, async ({ page, app }, testInfo) => {
+    test(`FTC-PHONE-FEEDBACK-016 mobile ${width}px ${view}: all density directions animate real covers before release and stay bounded at the top`, async ({ page, app }, testInfo) => {
       await page.setViewportSize({ width, height: 844 });
       const phone = new MobileGalleryPinchPage(page);
       await phone.browseArtist();
@@ -70,7 +70,7 @@ for (const width of [320, 390, 820]) {
 
 for (const view of ['cards', 'covers']) {
   for (const interruption of ['cancel', 'third-finger', 'resize']) {
-    test(`mobile ${view}: ${interruption} cleans an interrupted gesture and the next pinch still works`, async ({ page, app }) => {
+    test(`FTC-PHONE-FEEDBACK-017 mobile ${view}: ${interruption} cleans an interrupted gesture and the next pinch still works`, async ({ page, app }) => {
       const phone = new MobileGalleryPinchPage(page);
       await phone.browseArtist();
       await phone.selectView(view);
@@ -102,7 +102,7 @@ for (const view of ['cards', 'covers']) {
     });
   }
 
-  test(`mobile ${view}: reduced motion avoids live transforms but settles the same 1.4 and 1.8 choices`, async ({ page, app }) => {
+  test(`FTC-PHONE-FEEDBACK-018 mobile ${view}: reduced motion avoids live transforms but settles the same 1.4 and 1.8 choices`, async ({ page, app }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const phone = new MobileGalleryPinchPage(page);
     await phone.browseArtist();
@@ -125,7 +125,7 @@ for (const view of ['cards', 'covers']) {
   });
 }
 
-test('mobile Rows ignores gallery pinch and retains the Cards/Covers density preference', async ({ page, app }) => {
+test('FTC-PHONE-FEEDBACK-019 mobile Rows ignores gallery pinch and retains the Cards/Covers density preference', async ({ page, app }) => {
   const phone = new MobileGalleryPinchPage(page);
   await phone.browseArtist();
   await phone.selectView('cards');
@@ -151,7 +151,7 @@ test('mobile Rows ignores gallery pinch and retains the Cards/Covers density pre
   await expect(phone.galleryContextName).toHaveText('Northlight family');
 });
 
-test('mobile preference saves on release, survives reload and another mobile session, and leaves desktop isolated', async ({ page, app, mobileBrowserSessions }) => {
+test('FTC-PHONE-FEEDBACK-020 mobile preference saves on release, survives reload and another mobile session, and leaves desktop isolated', async ({ page, app, mobileBrowserSessions }) => {
   const phone = new MobileGalleryPinchPage(page);
   const desktopSession = await mobileBrowserSessions.create({ baseURL: new URL(page.url()).origin,
     viewport: { width: 1280, height: 900 }, isMobile: false, hasTouch: false,
@@ -209,7 +209,7 @@ test('mobile preference saves on release, survives reload and another mobile ses
 });
 
 for (const view of ['cards', 'covers']) {
-  test(`mobile ${view}: resizing near the bottom clamps scroll without empty trailing space`, async ({ page, app }, testInfo) => {
+  test(`FTC-PHONE-FEEDBACK-021 mobile ${view}: resizing near the bottom clamps scroll without empty trailing space`, async ({ page, app }, testInfo) => {
     const phone = new MobileGalleryPinchPage(page);
     await phone.browseArtist();
     await phone.selectView(view);

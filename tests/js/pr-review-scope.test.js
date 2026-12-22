@@ -619,6 +619,22 @@ const REPO = {
 const repo = { files: Object.keys(REPO), read: (file) => REPO[file] ?? '', npmScripts: JSON.parse(REPO['package.json']).scripts };
 const ci = (changedPaths, workflowDiff = '') => selectCiJobs({ changedPaths, workflowDiff, headWorkflow: PIPELINE, repo });
 
+test('a change to the performance library image job runs the performance job it prepares', () => {
+  const pipeline = [
+    'name: PR Gates', 'on:', '  pull_request:', 'jobs:', //                  1-4
+    '  review_scope:', '    run: node scripts/ci/classify-pr-review-scope.cjs', // 5-6
+    '  test_js:', '    run: npm run test:js:all', //                           7-8
+    '  e2e_performance_library_image:', '    run: ./scripts/ci/image-only.ps1', // 9-10
+    '  e2e_performance_ci:', '    run: ./scripts/ci/shard-only.ps1', //          11-12
+  ].join('\n');
+  const files = { ...REPO, 'scripts/ci/image-only.ps1': '', 'scripts/ci/shard-only.ps1': '' };
+  const imageRepo = { files: Object.keys(files), read: (file) => files[file] ?? '', npmScripts: repo.npmScripts };
+  const select = (changedPaths, workflowDiff = '') => selectCiJobs({ changedPaths, workflowDiff, headWorkflow: pipeline, repo: imageRepo });
+  assert.deepEqual(select(['.github/workflows/pr-gates.yml'], '@@ -10 +10 @@\n'), ['test_js', 'e2e_performance_ci']);
+  assert.deepEqual(select(['scripts/ci/image-only.ps1']), ['test_js', 'e2e_performance_ci']);
+  assert.deepEqual(select(['scripts/ci/shard-only.ps1']), ['test_js', 'e2e_performance_ci']);
+});
+
 test('each change class maps to the approved job set', () => {
   const docs = (file) => isDocumentationPath(file);
   for (const [paths, changeClass] of [
@@ -709,7 +725,7 @@ test('the classifier records the change class and per-job flags of each class', 
   const ciOnly = run('3\t1\tscripts/ci/shard-plan.cjs\n', { workflow: PIPELINE, repoFiles: REPO });
   assert.equal(ciOnly.change_class, 'ci-only');
   assert.deepEqual(jobs(ciOnly), ['test_js', 'e2e_functional']);
-  assert.equal(JSON.parse(ciOnly.functional_shards_json).length, 9);
+  assert.equal(JSON.parse(ciOnly.functional_shards_json).length, 56);
   const selector = run('3\t1\tscripts/ci/performance-change-impact.cjs\n', { workflow: PIPELINE, repoFiles: REPO });
   assert.equal(selector.change_class, 'full');
   const mixed = run('3\t1\tapps/android-shell/app/build.gradle.kts\n2\t0\tmusic_app/app.py\n');
@@ -795,6 +811,9 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
   const { selectFunctionalCases } = require('../../scripts/ci/validate-functional-shards.cjs');
   const areaSelection = selectFunctionalCases(JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'ci', 'functional-shards.json'), 'utf8')), { areas: ['problematic-files'], suites: [] });
   assert.deepEqual(JSON.parse(areas.functional_shards_json), areaSelection.shards.map((shard) => shard.name), 'only the named area');
+  const areaJobs = JSON.parse(areas.functional_jobs_json);
+  assert.deepEqual(areaJobs.flatMap((job) => job.lanes).sort(), areaSelection.shards.map((shard) => shard.name).sort(),
+    'each selected shard runs as a lane of its job, and no other shard does');
   const quiet = runScopeCli({ numstatByBase: { [mergeBase]: '2\t1\tmusic_app/services/unmapped_helper.py\n' } });
   assert.equal(quiet.run_performance, 'false', 'no impact target, no performance shard');
   // The intermediate tier still prunes by class.
@@ -808,7 +827,8 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
     assert.equal(output.pipeline_mode, 'full', JSON.stringify(options));
     assert.deepEqual(jobs(output), TEST_JOBS.filter((job) => !job.startsWith('test_android')));
     assert.equal(JSON.parse(output.performance_shards_json).length, PERFORMANCE_SHARD_COUNT);
-    assert.equal(JSON.parse(output.functional_shards_json).length, 9);
+    assert.equal(JSON.parse(output.functional_shards_json).length, 56);
+    assert.equal(JSON.parse(output.functional_jobs_json).length, 33);
   }
   const merged = values({ eventName: 'push', action: 'push', labels: ['run_reviews'] });
   assert.equal(merged.mode, 'none', 'the merged head has no hosted review');

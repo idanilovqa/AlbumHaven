@@ -2861,7 +2861,7 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
         connection.execute("update library.local_track_files set metadata = metadata || '{\"touched\": true}'::jsonb")
         assert connection.execute("select count(*) as n from library.local_relation_dirty_albums").fetchone()["n"] >= albums
 
-    batches, lock_waits, replaying = [], [], Event()
+    batches, lock_waits, lock_wait_ends, replaying = [], [], [], Event()
     replaying.set()
 
     def a_save_takes_the_inventory_lock():  # saves keep arriving while the replay runs
@@ -2869,12 +2869,14 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
             started = time.monotonic()
             with isolatedPostgres._connect(fixture.setup_url) as connection:
                 connection.execute(inventory_publication_advisory_lock_sql())
-            lock_waits.append(time.monotonic() - started)
+            lock_wait_ends.append(time.monotonic())
+            lock_waits.append(lock_wait_ends[-1] - started)
             time.sleep(0.2)
 
     saves = Thread(target=a_save_takes_the_inventory_lock, daemon=True)
     saves.start()
     started = time.monotonic()
+    wall_offset = time.time() - started  # maps monotonic times to Postgres timestamps for the stall diagnostic
     try:
         result = scoped.ensure_pending_relation_projection_ready(
             fixture.config, keyed_only=True, progress=lambda update: batches.append((time.monotonic(), update)))
@@ -2892,7 +2894,30 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
         "state": "completed", "step": result["replayed"]["albums"], "steps": result["replayed"]["albums"]}
     assert {update["state"] for _, update in batches[:-1]} == {"running"}
     assert all(later - earlier <= scoped.REPLAY_BATCH_ALBUMS for earlier, later in zip([0, *steps], steps))
-    assert max(durations) < 15, f"the longest batch took {max(durations):.1f} s"
+
+    def slowest_batch_diagnostic():
+        # Read only after the replay, so nothing here runs inside a measured batch.
+        slowest = max(range(len(durations)), key=durations.__getitem__)
+        began, ended = batches[slowest - 1][0] if slowest else started, batches[slowest][0]
+        window_start, window_end = wall_offset + began, wall_offset + ended
+        waits = [round(wait, 2) for wait, end in zip(lock_waits, lock_wait_ends) if began <= end <= ended]
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            checkpoint = connection.execute(
+                "select extract(epoch from checkpoint_time) as at from pg_control_checkpoint()").fetchone()["at"]
+            maintenance = connection.execute(
+                """select relname, extract(epoch from last_autovacuum) as vacuumed,
+                          extract(epoch from last_autoanalyze) as analyzed
+                   from pg_stat_user_tables where schemaname = 'library'""").fetchall()
+        inside = lambda at: at is not None and window_start <= float(at) <= window_end
+        return (
+            f"the longest batch took {durations[slowest]:.1f} s: batch {slowest + 1} of {len(durations)}, "
+            f"batches around it {[round(each, 2) for each in durations[max(slowest - 3, 0):slowest + 4]]} s; "
+            f"saves' lock waits ending in it {waits} s; "
+            f"latest checkpoint {'inside' if inside(checkpoint) else 'outside'} it; autovacuum or autoanalyze inside it: "
+            f"{sorted(row['relname'] for row in maintenance if inside(row['vacuumed']) or inside(row['analyzed']))}"
+        )
+
+    assert max(durations) < 15, slowest_batch_diagnostic()
     assert max(lock_waits) < max(durations) + 1, "a save waits at most one batch, never the whole replay"
     assert elapsed < 600, f"the replay finished in {elapsed:.0f} s"
     with isolatedPostgres._connect(fixture.setup_url) as connection:
@@ -8891,8 +8916,13 @@ def test_live_scan_snapshot_replaces_only_scan_owned_featured_artist_memberships
         assert not any(artist == "Old Guest" for _album, artist, _kind, _source in membership_facts)
         assert any(artist == "New Guest" for _album, artist, _kind, _source in membership_facts)
 
+        from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
         from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+        from music_app.services.relation_projection_postgres import ensure_relation_projection_ready
 
+        # The tree is the published root scope (startup publishes it in the app; these scans ran without one).
+        ensure_relation_projection_ready(config, connect=isolatedPostgres._connect)
+        ensure_gallery_projection_ready(config, connect=isolatedPostgres._connect)
         browse_payload = PostgresLibraryBrowseRepository(
             config,
             connect=isolatedPostgres._connect,
@@ -10529,19 +10559,23 @@ def test_live_artist_tree_revision_moves_only_when_the_tree_can_change(watcher_r
     fixture = watcher_repair_inventory
     entries, _loose = _loose_library(fixture, 1)
     repository = _prepare_store(fixture)
-    first = repository.artist_tree_revision()
-    assert first
+    first = repository.artist_tree_status()
+    assert first["artist_tree_revision"] and first["gallery_publication_revision"]
 
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         for _move in range(5):
             connection.execute(_increment_inventory_mutation_revision_sql())
-    assert repository.artist_tree_revision() == first, "an inventory advance alone moved the tree revision"
+    assert repository.artist_tree_status() == first, "an inventory advance alone moved a tree revision"
 
     album = entries[0]
     fixture.adapter.persist_targeted_inventory_mutation(
         root_id="repair-main", active_file_entries={album["path"]: {
             **album, "album_artist": "A Tree Artist", "artist": "A Tree Artist", "mtime": album["mtime"] + 1}})
-    assert repository.artist_tree_revision() != first, "an album's new artist left the tree revision as it was"
+    after = repository.artist_tree_status()
+    assert after["artist_tree_revision"] != first["artist_tree_revision"], (
+        "an album's new artist left the tree revision as it was")
+    # A waiting tree is woken by a publication, never by an edit: the edit patches the published headers.
+    assert after["gallery_publication_revision"] == first["gallery_publication_revision"]
 
 
 def test_live_a_lease_of_an_idle_connection_adds_no_round_trip_and_still_replaces_a_dropped_one(

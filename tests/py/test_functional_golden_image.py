@@ -283,6 +283,24 @@ def test_freeze_takes_the_settled_ready_clone_as_the_started_image():
     assert 'alter database "album_haven_ci_f_1_img_started" with allow_connections false' in texts
 
 
+@pytest.mark.parametrize("variant", ["missing", "ready", "started"])
+def test_an_image_is_vacuumed_and_analyzed_before_it_is_cloned(variant):
+    # A TEMPLATE clone copies the source's dead rows but starts with empty statistics counters, so autovacuum
+    # never visits it: an image frozen right after the Full Rescan rewrote every row ran its cases' database
+    # work two to three times slower (P9-CI-033, run 49982287889).
+    server = _FakeServer(live={"library.local_albums": 2, "library.local_track_files": 3})
+    image.freeze_variant(
+        database_url=MIGRATOR_URL, cloner_url=CLONER_URL, key=KEY, variant=variant, guard_root=None,
+        connect=server.connect,
+    )
+    vacuum = next(i for i, (_, text) in enumerate(server.statements) if text.startswith("vacuum"))
+    clone = next(i for i, (_, text) in enumerate(server.statements) if f"_img_{variant}\" template" in text)
+    assert vacuum < clone
+    assert server.statements[vacuum] == (
+        MIGRATOR_URL, 'vacuum (analyze) "library"."local_albums", "library"."local_track_files"',
+    )
+
+
 def test_a_frozen_image_names_the_journal_rows_it_holds(capsys):
     class Connection:
         def execute(self, statement, *_args):
@@ -432,6 +450,8 @@ def test_playback_caches_are_built_for_the_listed_folders_by_the_app_writers(tmp
         (root / relative).parent.mkdir(parents=True, exist_ok=True)
         (root / relative).write_bytes(b"audio")
     rows = [(str(root / relative), str(root), relative) for relative in [*listed, "Other/Album/01.mp3"]]
+    # A scanned file (the started image after its Full Rescan) has no relative path: it is the private path's.
+    rows[1] = (rows[1][0], rows[1][1], None)
     monkeypatch.setattr(image.psycopg, "connect", lambda *args, **kwargs: _PlaybackConnection(rows))
     monkeypatch.setattr(image.loader, "validate_connected_identity", lambda *args: None)
     stream_maps, peaks, shut = [], [], []
@@ -489,3 +509,413 @@ def test_only_the_started_image_may_freeze_with_playback_caches(variant, refused
             image.refuse_cold_image_caches(Connection(), variant)
     else:
         image.refuse_cold_image_caches(Connection(), variant)
+
+
+@pytest.mark.parametrize(
+    ("row", "complete"),
+    [
+        (("completed", True, True, 0), True),
+        (("running", True, True, 0), False),
+        ((None, True, True, 0), False),  # not started yet: no state row, so not done
+        (("completed", False, True, 0), False),
+        (("completed", True, False, 0), False),
+    ],
+)
+def test_backfills_reads_persisted_completion_so_a_backfill_not_started_is_not_done(row, complete):
+    class Connection:
+        def execute(self, query, params=None):
+            assert "library.file_identity_backfill_state" in query
+            assert "library.local_folder_file_count_backfills" in query
+            assert "library.empty_album_retirement_backfill" in query
+            assert "scan_cache_stale" in query
+            return type("Result", (), {"fetchone": lambda _self: row})()
+
+    report = image.backfills(Connection())
+    assert report == {
+        "golden_image": "backfills", "complete": complete, "file_identity": row[0],
+        "folder_file_counts": row[1], "empty_album_retirement": row[2], "missing_track_files": row[3],
+    }
+
+
+# The performance shards' shared library image (P9-CI-047).
+_TABLE_GRANT = ("table", "library.local_albums", None, "SELECT", "album_haven_app_f_1", False)
+_OWNER = ("table", "library.local_albums", None, "OWNER", "album_haven_migrator_f_1", False)
+_PUBLIC_EXECUTE = ("routine", "library.path_key(text)", None, "EXECUTE", "PUBLIC", False)
+
+
+def _render(statement):
+    return statement.as_string(None)
+
+
+def test_privilege_statements_name_each_object_kind_and_grantee():
+    assert _render(image.privilege_statement("grant", _TABLE_GRANT)) == (
+        'grant SELECT on table library.local_albums to "album_haven_app_f_1"')
+    assert _render(image.privilege_statement("revoke", _PUBLIC_EXECUTE)) == (
+        "revoke EXECUTE on routine library.path_key(text) from public")
+    column = ("column", "library.cover_references", "kind", "UPDATE", "album_haven_app", True)
+    assert _render(image.privilege_statement("grant", column)) == (
+        'grant UPDATE ("kind") on table library.cover_references to "album_haven_app" with grant option')
+    default = ("default r", "album_haven_migrator_f_1 in library", None, "SELECT", "album_haven_readonly", False)
+    assert _render(image.privilege_statement("grant", default)) == (
+        "alter default privileges for role album_haven_migrator_f_1 in schema library grant SELECT on tables "
+        'to "album_haven_readonly"')
+    for refused in (
+        ("default r", "album_haven_migrator_f_1 in *", None, "SELECT", "album_haven_app", False),
+        ("table", "library.local_albums", None, "SELECT; drop table x", "album_haven_app", False),
+        ("database", "album_haven_ci_f_1", None, "CONNECT", "album_haven_app", False),
+    ):
+        with pytest.raises(ValueError):
+            image.privilege_statement("grant", refused)
+
+
+def test_replaying_privileges_revokes_restore_defaults_and_grants_the_migrated_ones():
+    class Connection:
+        def __init__(self):
+            self.statements = []
+
+        def transaction(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, statement, params=None):
+            if isinstance(statement, str):
+                # The restored database: owner kept, the function's default PUBLIC EXECUTE, no grants.
+                return _Result([_OWNER, _PUBLIC_EXECUTE])
+            self.statements.append(_render(statement))
+            return _Result([])
+
+    connection = Connection()
+    expected = frozenset({_TABLE_GRANT, ("table", "library.local_albums", None, "OWNER", "someone_else", False)})
+    assert image.replay_privileges(connection, expected) == {"revoked": 1, "granted": 1}
+    # Revokes first, then grants; an owner is verified afterwards, never changed.
+    assert connection.statements == [
+        "revoke EXECUTE on routine library.path_key(text) from public",
+        'grant SELECT on table library.local_albums to "album_haven_app_f_1"',
+    ]
+
+
+def test_pg_tools_use_the_pgpass_file_and_never_the_runners_global_password(monkeypatch):
+    calls = []
+
+    class _Completed:
+        returncode = 0
+
+    monkeypatch.setattr(image.subprocess, "run", lambda argv, **kwargs: calls.append(kwargs["env"]) or _Completed())
+    monkeypatch.setenv("PGPASSWORD", "runner-global")
+    monkeypatch.delenv("PGPASSFILE", raising=False)
+    with pytest.raises(RuntimeError, match="PGPASSFILE"):
+        image.run_pg_tool(["pg_dump"])
+    monkeypatch.setenv("PGPASSFILE", "job.pgpass")
+    image.run_pg_tool(["pg_dump"])
+    assert calls[0]["PGPASSFILE"] == "job.pgpass" and "PGPASSWORD" not in calls[0]
+    _Completed.returncode = 1
+    with pytest.raises(RuntimeError, match="pg_dump failed with exit code 1"):
+        image.run_pg_tool(["pg_dump"])
+
+
+def test_the_restore_list_leaves_out_only_the_extension_and_the_library_schema_it_lives_in():
+    lines = {
+        "5; 2615 16390 SCHEMA - library album_haven_migrator_f_1": False,
+        "6; 2615 16391 SCHEMA - library_archive album_haven_migrator_f_1": True,
+        "4; 2615 16392 SCHEMA - app album_haven_migrator_f_1": True,
+        "2; 3079 16385 EXTENSION - pg_trgm": False,
+        "4493; 0 0 COMMENT - EXTENSION pg_trgm": False,
+        "215; 1259 16400 TABLE library extension_notes album_haven_migrator_f_1": True,
+        "; Archive created at 2026-12-21": True,
+    }
+    for line, kept in lines.items():
+        assert (image._SKIPPED_DUMP_ENTRY.match(line) is None) is kept, line
+
+
+def _write_library_image(root, *, key=KEY, migrations="c" * 64, inventory=None, kind="prepared"):
+    inventory = inventory or {"library.local_albums": {"rows": 2, "checksum": "sum-2"}}
+    for variant in image.LIBRARY_IMAGE_KINDS[kind]:
+        (root / variant).mkdir(parents=True)
+        (root / variant / "toc.dat").write_bytes(b"toc")
+    manifest = {"version": 2, "kind": kind, "key": key, "migrationsSha256": migrations,
+                "variants": {variant: {"inventory": inventory} for variant in image.LIBRARY_IMAGE_KINDS[kind]}}
+    (root / image.LIBRARY_IMAGE_MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def _library_image_restore(monkeypatch, tmp_path, *, live=None, key=KEY, restored_privileges=None, media_root=None):
+    """restore_library_image on a recording fake: every catalog read is the migrated database's."""
+    _write_library_image(tmp_path / "image")
+    pgbin = tmp_path / "bin"
+    pgbin.mkdir()
+    (pgbin / ("pg_restore.exe" if image.sys.platform == "win32" else "pg_restore")).write_bytes(b"")
+    server = _FakeServer()
+    calls = {"tools": [], "frozen": [], "settled": 0}
+    privileges = frozenset({_OWNER, _TABLE_GRANT})
+    reads = iter([privileges, restored_privileges or privileges] * 2)
+    monkeypatch.setattr(image, "fixture_sha256", lambda root, profile: "d" * 64)
+    monkeypatch.setattr(image, "image_key", lambda **kwargs: key)
+    monkeypatch.setattr(image, "migration_ledger_sha256", lambda connection: "c" * 64)
+    monkeypatch.setattr(image, "object_privileges", lambda connection: next(reads))
+    monkeypatch.setattr(image, "replay_privileges", lambda connection, expected: {"revoked": 0, "granted": 1})
+    monkeypatch.setattr(image, "installed_extensions", lambda connection: (("pg_trgm", "library"),))
+    monkeypatch.setattr(image, "live_inventory", lambda connection: live or {
+        "library.local_albums": {"rows": 2, "checksum": "sum-2"}})
+    monkeypatch.setattr(image.loader, "settle_database_maintenance",
+                        lambda url, connect: calls.__setitem__("settled", calls["settled"] + 1))
+    monkeypatch.setattr(image, "freeze_variant", lambda **kwargs: calls["frozen"].append(kwargs["variant"]))
+    # The image stores this runner's media root unless a test says otherwise (preloadedFixturePaths).
+    stored = (tmp_path / "media").resolve(strict=False) if media_root is None else media_root
+    monkeypatch.setattr(image, "stored_media_root", lambda connection: stored)
+
+    def run_tool(arguments):
+        calls["tools"].append(arguments)
+        listing = next((argument.split("=", 1)[1] for argument in arguments if argument.startswith("--file=")), None)
+        if listing:
+            Path(listing).write_text(
+                "2; 3079 16385 EXTENSION - pg_trgm\n5; 2615 16390 SCHEMA - library m\n"
+                "6; 1259 16400 TABLE library local_albums m\n", encoding="utf-8")
+        use_list = next((argument.split("=", 1)[1] for argument in arguments if argument.startswith("--use-list=")), None)
+        if use_list:
+            calls["restore_list"] = Path(use_list).read_text(encoding="utf-8")
+
+    result = None
+    error = None
+    try:
+        result = image.restore_library_image(
+            database_url=MIGRATOR_URL, cloner_url=CLONER_URL, dump_root=tmp_path / "image", pgbin=pgbin,
+            fixture_root=tmp_path, profile="synthetic-large-library", variants=("ready",), connect=server.connect,
+            run_tool=run_tool,
+        )
+    except RuntimeError as caught:
+        error = caught
+    return server, calls, result, error
+
+
+def test_a_shard_restores_the_library_image_and_freezes_it_as_its_ready_image(monkeypatch, tmp_path):
+    server, calls, result, error = _library_image_restore(monkeypatch, tmp_path)
+    assert error is None
+    cloner = [text for url, text in server.statements if url == CLONER_URL]
+    assert 'drop database "album_haven_ci_f_1"' in cloner
+    assert 'create database "album_haven_ci_f_1" owner "album_haven_migrator_f_1" template template0' in cloner
+    # The database grants and settings the migrated job database held come back from the maintenance login.
+    assert cloner.index('grant CONNECT on database "album_haven_ci_f_1" to "album_haven_app_f_1"') > cloner.index(
+        'create database "album_haven_ci_f_1" owner "album_haven_migrator_f_1" template template0')
+    assert any("prepare_0083" in text or "create extension if not exists pg_trgm" in text
+               for url, text in server.statements if url == MIGRATOR_URL)
+    listing, restoring = calls["tools"]
+    assert "--list" in listing
+    assert {"--no-owner", "--no-privileges", "--exit-on-error", "--jobs=4"} <= set(restoring)
+    assert calls["restore_list"] == "6; 1259 16400 TABLE library local_albums m\n"
+    assert calls["settled"] == 1 and calls["frozen"] == ["ready"]
+    assert result["key"] == KEY and set(result["variants"]["ready"]["phase_ms"]) == {
+        "recreate-database", "prepare-extensions", "pg-restore", "reapply-privileges", "vacuum-analyze", "verify",
+        "freeze"}
+
+
+def test_a_library_image_of_another_fixture_migration_set_or_builder_is_refused_before_any_drop(monkeypatch, tmp_path):
+    server, calls, _result, error = _library_image_restore(monkeypatch, tmp_path, key="e" * 64)
+    assert "another fixture, migration set or preparation code" in str(error)
+    assert not any("drop database" in text for _url, text in server.statements)
+    assert calls["tools"] == [] and calls["frozen"] == []
+
+
+@pytest.mark.parametrize(("case", "message"), [
+    ("inventory", "the restored ready image differs from its dump inventory: library.local_albums"),
+    ("privileges", "restored privileges or owners differ from the migrated database"),
+])
+def test_a_restored_library_image_that_differs_fails_the_shard_without_freezing(monkeypatch, tmp_path, case, message):
+    changed = {"live": {"library.local_albums": {"rows": 3, "checksum": "sum-3"}}} if case == "inventory" else {
+        "restored_privileges": frozenset({_OWNER})}
+    _server, calls, _result, error = _library_image_restore(monkeypatch, tmp_path, **changed)
+    assert message in str(error)
+    assert calls["frozen"] == []
+
+
+def test_a_restored_library_image_under_another_runners_media_root_fails_the_shard_without_freezing(monkeypatch, tmp_path):
+    # Run 50980247423: an image built on the image job's runner stored that runner's random fixture folder, and
+    # every app start from it rewrote every stored path until the start timed out. The restore refuses it instead.
+    other = (tmp_path / "album-haven-fixtures-0123456789abcdef" / "media").resolve(strict=False)
+    _server, calls, _result, error = _library_image_restore(monkeypatch, tmp_path, media_root=other)
+    assert f"stores its media under {other}, not this runner's {(tmp_path / 'media').resolve(strict=False)}" in str(error)
+    assert calls["frozen"] == []
+
+
+def test_the_stored_media_root_is_the_root_above_a_tracks_relative_path(tmp_path):
+    from tests.e2e.support.preloadedFixturePaths import stored_media_root
+
+    root = (tmp_path / "album-haven-fixtures-production-calibration" / "media").resolve(strict=False)
+
+    class Connection:
+        def __init__(self, row):
+            self.row = row
+
+        def execute(self, statement):
+            assert "from library.local_track_files" in statement
+            return self
+
+        def fetchone(self):
+            return self.row
+
+    assert stored_media_root(Connection((str(root / "Artist" / "Album" / "01.mp3"), "Artist/Album/01.mp3"))) == root
+    assert stored_media_root(Connection(None)) is None
+    with pytest.raises(RuntimeError, match="invalid relative media path"):
+        stored_media_root(Connection((str(root / "x.mp3"), "../x.mp3")))
+
+
+@pytest.mark.parametrize("variants", [(), ("ready", "deploy"), ("ready", "ready"), ("missing", "ready")])
+def test_library_image_restores_take_dumped_variants_ending_with_ready(tmp_path, variants):
+    with pytest.raises(ValueError, match="ending with ready"):
+        image.restore_library_image(
+            database_url=MIGRATOR_URL, cloner_url=CLONER_URL, dump_root=tmp_path, pgbin=tmp_path,
+            fixture_root=tmp_path, profile="synthetic-large-library", variants=variants,
+        )
+
+
+def test_a_library_image_manifest_must_hold_both_variants_with_their_dumps_and_inventories(tmp_path):
+    _write_library_image(tmp_path)
+    assert image.read_library_image_manifest(tmp_path)["key"] == KEY
+    (tmp_path / "deploy" / "toc.dat").unlink()
+    with pytest.raises(ValueError, match="variant deploy has no dump"):
+        image.read_library_image_manifest(tmp_path)
+
+
+def test_the_image_job_dumps_ready_then_deploy_with_their_inventories(monkeypatch, tmp_path):
+    pgbin = tmp_path / "bin"
+    pgbin.mkdir()
+    (pgbin / ("pg_dump.exe" if image.sys.platform == "win32" else "pg_dump")).write_bytes(b"")
+    server = _FakeServer(identity=(KEY, "ready"))
+    restored = []
+
+    def restore(**kwargs):
+        restored.append(kwargs["variant"])
+        server.identity = (KEY, kwargs["variant"])
+        server.live = {"library.local_albums": 1}
+
+    monkeypatch.setattr(image, "restore", restore)
+    tools = []
+    output = tmp_path / "image"
+    result = image.dump_library_image(
+        database_url=MIGRATOR_URL, cloner_url=CLONER_URL, output=output, pgbin=pgbin, expected_key=KEY,
+        connect=server.connect, run_tool=tools.append,
+    )
+    assert restored == ["deploy"]
+    assert [next(a for a in argv if a.startswith("--file=")) for argv in tools] == [
+        f"--file={output / 'ready'}", f"--file={output / 'deploy'}"]
+    assert {"--format=directory", "--jobs=4", "--compress=1", "--no-owner", "--no-privileges",
+            "--exclude-schema=ci_golden_image"} <= set(tools[0])
+    manifest = json.loads((output / image.LIBRARY_IMAGE_MANIFEST).read_text(encoding="utf-8"))
+    assert manifest["key"] == KEY and manifest["version"] == 2 and manifest["kind"] == "prepared"
+    assert manifest["variants"]["ready"]["inventory"] == {"library.local_albums": {"rows": 2, "checksum": "sum-2"}}
+    assert manifest["variants"]["deploy"]["inventory"] == {"library.local_albums": {"rows": 1, "checksum": "sum-1"}}
+    assert result["rows"] == {"ready": 2, "deploy": 1}
+    with pytest.raises(RuntimeError, match="not empty"):
+        image.dump_library_image(
+            database_url=MIGRATOR_URL, cloner_url=CLONER_URL, output=output, pgbin=pgbin, expected_key=KEY,
+            connect=server.connect, run_tool=tools.append,
+        )
+
+
+@pytest.mark.parametrize("variants", [(), ("ready",), ("missing", "missing"), ("deploy", "missing")])
+def test_a_raw_library_image_restores_only_its_missing_variant(tmp_path, variants):
+    with pytest.raises(ValueError, match="raw library image restores take distinct variants of .* ending with missing"):
+        image.restore_library_image(
+            database_url=MIGRATOR_URL, cloner_url=CLONER_URL, dump_root=tmp_path, pgbin=tmp_path,
+            fixture_root=tmp_path, profile="synthetic-large-library", variants=variants, kind="raw",
+        )
+
+
+def test_a_library_image_is_read_only_as_the_kind_it_was_dumped_as(tmp_path):
+    raw, prepared = tmp_path / "raw", tmp_path / "prepared"
+    _write_library_image(raw, kind="raw")
+    _write_library_image(prepared)
+    assert set(image.read_library_image_manifest(raw, "raw")["variants"]) == {"missing"}
+    with pytest.raises(ValueError, match="is not a prepared image"):
+        image.read_library_image_manifest(raw)
+    with pytest.raises(ValueError, match="is not a raw image"):
+        image.read_library_image_manifest(prepared, "raw")
+
+
+def test_the_image_job_dumps_the_raw_image_from_its_missing_image(monkeypatch, tmp_path):
+    pgbin = tmp_path / "bin"
+    pgbin.mkdir()
+    (pgbin / ("pg_dump.exe" if image.sys.platform == "win32" else "pg_dump")).write_bytes(b"")
+    server = _FakeServer(identity=(KEY, "deploy"))
+    restored = []
+
+    def restore(**kwargs):
+        restored.append(kwargs["variant"])
+        server.identity = (KEY, kwargs["variant"])
+
+    monkeypatch.setattr(image, "restore", restore)
+    tools = []
+    output = tmp_path / "raw"
+    result = image.dump_library_image(
+        database_url=MIGRATOR_URL, cloner_url=CLONER_URL, output=output, pgbin=pgbin, expected_key=KEY,
+        kind="raw", connect=server.connect, run_tool=tools.append,
+    )
+    assert restored == ["missing"]
+    assert [next(a for a in argv if a.startswith("--file=")) for argv in tools] == [f"--file={output / 'missing'}"]
+    manifest = json.loads((output / image.LIBRARY_IMAGE_MANIFEST).read_text(encoding="utf-8"))
+    assert manifest["kind"] == "raw" and set(manifest["variants"]) == {"missing"}
+    assert result["kind"] == "raw"
+
+
+def test_build_from_a_restored_raw_image_prepares_it_without_freezing_missing_again(tmp_path, monkeypatch):
+    server = _FakeServer(identity=(KEY, "missing"))
+    monkeypatch.setattr(image, "fixture_sha256", lambda root, profile: "d" * 64)
+    monkeypatch.setattr(image, "image_key", lambda **_kwargs: KEY)
+    prepared = []
+    result = image.build(
+        database_url=MIGRATOR_URL, cloner_url=CLONER_URL, fixture_root=tmp_path,
+        profile="synthetic-large-library", with_deploy=True, connect=server.connect, from_library_image=True,
+        prepare_relation_projection=lambda url: prepared.append("ready"),
+        prepare_deploy_state=lambda url: prepared.append("deploy"),
+    )
+    texts = [text for _, text in server.statements]
+    assert prepared == ["deploy", "ready"]
+    assert not any('"album_haven_ci_f_1_img_missing" template' in text for text in texts)
+    assert all(any(f'"album_haven_ci_f_1_img_{variant}" template' in text for text in texts) for variant in ("deploy", "ready"))
+    assert set(result["phase_ms"]) == {
+        "restored-missing", "prepare-deploy-state", "freeze-deploy", "prepare-ready-projections", "freeze-ready",
+    }
+
+
+@pytest.mark.parametrize("identity", [("c" * 64, "missing"), (KEY, "ready")])
+def test_build_from_a_raw_image_refuses_a_database_that_does_not_hold_it(tmp_path, monkeypatch, identity):
+    server = _FakeServer(identity=identity)
+    monkeypatch.setattr(image, "fixture_sha256", lambda root, profile: "d" * 64)
+    monkeypatch.setattr(image, "image_key", lambda **_kwargs: KEY)
+    with pytest.raises(RuntimeError, match="does not hold this checkout's restored raw library image"):
+        image.build(
+            database_url=MIGRATOR_URL, cloner_url=CLONER_URL, fixture_root=tmp_path,
+            profile="synthetic-large-library", connect=server.connect, from_library_image=True,
+            prepare_relation_projection=lambda url: None,
+        )
+
+
+class _XidConnection:
+    """Answers require_server_past_image_xids: one journal column, this server's transaction, and whether a row is
+    at or past it."""
+
+    def __init__(self, current, stamped):
+        self.current, self.stamped, self.statements = current, stamped, []
+
+    def execute(self, statement, params=None):
+        text = statement if isinstance(statement, str) else statement.as_string(None)
+        self.statements.append((text, params))
+        if "pg_attribute" in text:
+            return _Result([("library", "problematic_index_dirty_albums", "marked_xid")])
+        if "pg_current_xact_id" in text:
+            return _Result([(self.current,)])
+        return _Result([(any(xid >= int(params[0]) for xid in self.stamped),)])
+
+
+@pytest.mark.parametrize(("current", "stamped", "refused"), [(2000, [1213], False), (1213, [1213], True), (900, [1213], True), (900, [], False)])
+def test_a_restored_image_must_carry_only_transaction_ids_this_server_has_passed(current, stamped, refused):
+    connection = _XidConnection(current, stamped)
+    if refused:
+        with pytest.raises(RuntimeError, match=r"library\.problematic_index_dirty_albums\.marked_xid; its journal rows would never drain"):
+            image.require_server_past_image_xids(connection, "missing")
+    else:
+        image.require_server_past_image_xids(connection, "missing")
+    assert connection.statements[0][1] == (image.IMAGE_SCHEMA,)

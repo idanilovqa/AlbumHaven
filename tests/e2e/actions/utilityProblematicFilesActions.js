@@ -721,42 +721,32 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await expect(this.utilityProblematicFilesTab.musicBrainzOpenEnteredArtistButton).toBeEnabled();
   }
 
+  // The new tab must ask for exactly this MusicBrainz address and hold no handle back to the app.
+  // Whether musicbrainz.org answers is outside the app, so the page is not waited on to load.
+  async openMusicBrainzPopup(control, expectedUrl) {
+    const page = this.utilityProblematicFilesTab.page;
+    const opened = page.waitForEvent('popup');
+    const navigation = page.context().waitForEvent('request', {
+      predicate: (request) => request.isNavigationRequest() && request.url() === expectedUrl,
+      timeout: 60000,
+    });
+    await control.click();
+    const [popup, request] = await Promise.all([opened, navigation]);
+    expect(request.frame()).toBe(popup.mainFrame());
+    // A read can land while the tab commits its navigation; read again until one completes.
+    await expect(async () => {
+      // parity-check: allow-read-only-measurement-evaluate -- read whether the new tab holds a handle to the app
+      expect(await popup.evaluate(() => window.opener)).toBeNull();
+    }).toPass({ timeout: 15000 });
+    await popup.close();
+  }
+
   async openEnteredMusicBrainzArtist(expectedUrl) {
     await this.openMusicBrainzPopup(this.utilityProblematicFilesTab.musicBrainzOpenEnteredArtistButton, expectedUrl);
   }
 
   async openMusicBrainzManualSearch(expectedUrl) {
     await this.openMusicBrainzPopup(this.utilityProblematicFilesTab.musicBrainzFindManuallyButton, expectedUrl);
-  }
-
-  // The app's part ends when the popup navigates to the exact MusicBrainz URL. Waiting for the live
-  // musicbrainz.org page to load made CI depend on a third-party site, so the popup's first
-  // navigation request is asserted instead and the popup closes before any response matters.
-  async openMusicBrainzPopup(trigger, expectedUrl) {
-    const page = this.utilityProblematicFilesTab.page;
-    const context = page.context();
-    const appOrigin = new URL(page.url()).origin;
-    let openedUrl = null;
-    // A popup's first navigation has no frame yet (request.frame() throws), so it is told apart by
-    // leaving the app's origin.
-    const recordPopupNavigation = (request) => {
-      if (openedUrl === null && request.isNavigationRequest() && new URL(request.url()).origin !== appOrigin) {
-        openedUrl = request.url();
-      }
-    };
-    context.on('request', recordPopupNavigation);
-    try {
-      const opened = page.waitForEvent('popup');
-      await trigger.click();
-      const popup = await opened;
-      try {
-        await expect.poll(() => openedUrl, { timeout: 30000 }).toBe(expectedUrl);
-      } finally {
-        await popup.close();
-      }
-    } finally {
-      context.off('request', recordPopupNavigation);
-    }
   }
 
   async selectMusicBrainzCandidate(name) {

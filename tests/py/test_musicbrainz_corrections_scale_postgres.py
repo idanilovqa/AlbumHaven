@@ -7,15 +7,10 @@ from __future__ import annotations
 
 import contextlib
 
-import pytest
-
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_artist_migration_postgres import leave_setup_database_migrated
 from tests.py.test_musicbrainz_corrections_postgres import _kind_page, _touched_albums, library_writes_tags
 from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, _seed
-
-pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
 
 SMALL, PRODUCTION = 10, 15000
 # A few albums' rows, their indexes' neighbours and a page; never a table of the library.

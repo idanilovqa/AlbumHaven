@@ -29,7 +29,7 @@ from music_app.services.musicbrainz_corrections import (
     SECTIONS,
     build_musicbrainz_correction_service,
 )
-from music_app.services.musicbrainz_one_file import SPLIT_FIELD
+from music_app.services.musicbrainz_one_file import CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD
 from music_app.services.musicbrainz_release_folders import FolderRefused, resolve_parent_folder
 from music_app.services.move_planner import safe_path_name
 from music_app.services.policy_asgi import allowed_actions_for_request
@@ -48,6 +48,7 @@ _PICKED_NUMBERS = ("disc_number", "track_number")
 _PICKED_LIMIT = 500
 _REVIEW = "library.metadata_matches.review"
 _MOVE = "library.files.move"
+_WRITE_FILES = "library.files.edit_tags"
 
 
 @router.get("")
@@ -229,10 +230,13 @@ async def decide_rows(action: str, request: Request):
     everything = isinstance(body, Mapping) and set(body) == {"section", "all"} and body["all"] is True
     if action not in ROW_ACTIONS or section not in ROW_ACTIONS[action][1] or (rows is None and not everything):
         raise HTTPException(400, "Invalid data correction request.")
-    # Approving a split (alone, from its dialog) moves files: only where moving files is allowed.
+    # Approving a split (alone, from its dialog) moves files, and a CUE sheet writes one: only where that is allowed.
     if action == "approve" and rows and any(row["field"] == SPLIT_FIELD for row in rows) \
             and not allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE):
         raise HTTPException(403, "Splitting files is not allowed here.")
+    if action == "approve" and rows and any(row["field"] in (CUE_FIELD, CUE_REPLACE_FIELD) for row in rows) \
+            and not allowed_actions_for_request(request, (_WRITE_FILES,)).allows(_WRITE_FILES):
+        raise HTTPException(403, "Writing files is not allowed here.")
     return {"decided": await _call(request, "decide_rows", action=action, section=section, rows=rows,
                                    actor_account_id=actor.account_id)}
 
@@ -248,6 +252,14 @@ async def get_split_plan(album_key: str, request: Request):
     if not isinstance(plan, Mapping):
         raise HTTPException(404, "This album has no file to split.")
     return plan
+
+
+@router.post("/clear-applied")
+async def clear_applied(request: Request):
+    """Clear applied: the Edits Queue's applied, written and undone rows leave it; its waiting rows stay. Nothing is
+    deleted: Undo and Log History keep what was written."""
+    actor = await _require_current_library_owner(request)
+    return {"cleared": await _call(request, "clear_applied", actor_account_id=actor.account_id)}
 
 
 @router.post("/written-cue/undo")

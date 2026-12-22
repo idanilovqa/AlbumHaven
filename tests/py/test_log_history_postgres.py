@@ -8,6 +8,7 @@ from datetime import datetime,timedelta,timezone
 from urllib.parse import urlparse
 import pytest
 from music_app.services import log_history as history
+from music_app.services import log_history_postgres as history_postgres
 
 @pytest.fixture
 def log_store():
@@ -212,3 +213,21 @@ def test_combine_moves_and_tag_saves_are_found_by_type_date_and_a_changed_value(
     assert found(text='Hoard')==[], 'no folder of a path'
     assert ids(history.load_log_history_snapshot(config,scope=scope,query={
         'from_utc':(log_store['now']+timedelta(hours=1)).isoformat()}))==[], 'outside the date window'
+
+
+def test_an_entry_folded_into_the_callers_statement_is_listed_with_the_appended_ones(log_store):
+    """An entry a caller writes inside its own statement and transaction (one INSERT, no lookup of its own) takes the
+    next revision, on a library with history and on one without."""
+    adapter,scope=subject(log_store)
+    adapter.append(entry(log_store,'appended'),scope=scope)
+    fresh=history.HistoryScope(library_id=log_store['libraries'][1],account_id=log_store['account'])
+    for target,key in [(scope,'folded'),(fresh,'first')]:
+        params=history_postgres.append_params(entry(log_store,key,30,message='Sheet removed'),scope=target)
+        with log_store['connect']() as connection:
+            connection.execute(f'with {history_postgres.APPEND_CTE} select count(*) from logged',params)
+    assert ids(adapter.export(scope=scope,query=query()))==['folded','appended']
+    assert ids(adapter.export(scope=fresh,query=query(text='Sheet removed')))==['first']
+    with log_store['connect']() as connection:
+        revisions=[row['revision'] for row in connection.execute('select revision from ops.log_history_events where library_id=%s order by revision',(scope.library_id,))]
+        head=connection.execute('select revision from ops.log_history_heads where library_id=%s',(scope.library_id,)).fetchone()['revision']
+    assert revisions==[1,2] and head==2

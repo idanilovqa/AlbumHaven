@@ -27,6 +27,7 @@ ROUTES = [
     ("/api/musicbrainz/corrections/edits", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/edits/{kind}", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/rows/{action}", "POST", "library.metadata_matches.review"),
+    ("/api/musicbrainz/corrections/clear-applied", "POST", "library.metadata_matches.review"),
     ("/api/musicbrainz/corrections/settings", "PUT", "library.metadata_matches.review"),
     ("/api/musicbrainz/corrections/move-target", "PUT", "library.files.move"),
     ("/api/musicbrainz/corrections/split-plan", "GET", "library.problems.read"),
@@ -114,6 +115,10 @@ class Corrections:
             raise RuntimeError("database unavailable")
         return 2
 
+    def clear_applied(self, **kwargs):
+        self.calls.append(("clear_applied", kwargs))
+        return 5
+
     def save_move_target(self, **target):
         self.calls.append(("save_move_target", target))
         if self.fail:
@@ -160,6 +165,7 @@ def test_routes_are_registered_with_the_musicbrainz_owner_capabilities():
     ("GET", "/api/musicbrainz/corrections/edits?section=applied", None),
     ("GET", "/api/musicbrainz/corrections/edits/case?section=applied", None),
     ("POST", "/api/musicbrainz/corrections/rows/undo", {"section": "applied", "all": True}),
+    ("POST", "/api/musicbrainz/corrections/clear-applied", None),
     ("PUT", "/api/musicbrainz/corrections/settings", {"auto_submit_bulks": True}),
     ("DELETE", "/api/musicbrainz/lookups/9", None),
     ("POST", "/api/musicbrainz/corrections/write", {"all": True}),
@@ -650,6 +656,14 @@ SPLIT = {"album_key": "harbor", "field": "split", "disc_number": 0, "track_numbe
          "current_value": "Harbor Lights.mp3", "proposed_value": "3"}
 
 
+def test_clear_applied_clears_the_queues_applied_rows_as_the_library_owner():
+    corrections = Corrections()
+    status, payload = request(app(corrections=corrections), "POST", "/api/musicbrainz/corrections/clear-applied")
+    assert (status, payload) == (200, {"cleared": 5})
+    [(name, kwargs)] = corrections.calls
+    assert name == "clear_applied" and kwargs["actor_account_id"] is not None
+
+
 def test_approving_a_split_needs_the_move_capability_and_nothing_is_decided_without_it():
     corrections = Corrections()
     status, _payload = request(app(owner(), corrections), "POST", "/api/musicbrainz/corrections/rows/approve",
@@ -662,6 +676,21 @@ def test_approving_a_split_needs_the_move_capability_and_nothing_is_decided_with
     # Undoing a waiting split moves no file: a reviewer may.
     status, _payload = request(app(owner(), corrections), "POST", "/api/musicbrainz/corrections/rows/undo",
                                json_body={"section": "review", "rows": [SPLIT]})
+    assert status == 200
+
+
+@pytest.mark.parametrize("field", ["cue", "cue_replace"])
+def test_approving_a_cue_sheet_needs_the_write_files_capability(field):
+    corrections = Corrections()
+    row = {**SPLIT, "field": field, "current_value": "Harbor Lights.flac"}
+    status, _payload = request(app(mover(), corrections), "POST", "/api/musicbrainz/corrections/rows/approve",
+                               json_body={"section": "review", "rows": [row]})
+    assert status == 403 and corrections.calls == []
+
+    writer = actor_with("library.problems.read", "library.metadata_matches.review", "library.files.edit_tags",
+                        "capability.admin")
+    status, _payload = request(app(writer, corrections), "POST", "/api/musicbrainz/corrections/rows/approve",
+                               json_body={"section": "review", "rows": [row]})
     assert status == 200
 
 

@@ -8,7 +8,9 @@
 -- 'split', waiting for approval). Both are recorded file steps (kinds 'cue' and 'split').
 --
 -- Each CUE sheet the app writes is recorded with its exact bytes, so Undo removes only that file while unchanged,
--- and the row stays listed as written. One row per album, read and written by its key.
+-- and the row stays listed as written. One row per album, read and written by its key. A sheet already beside the
+-- file that the app does not play is written over only through an approved row (field 'cue_replace'); its old bytes
+-- are kept here, and Undo puts them back while the written sheet is unchanged.
 
 alter table library.local_album_musicbrainz_correction_rows
   drop constraint if exists local_album_musicbrainz_correction_rows_kind_check,
@@ -21,13 +23,13 @@ alter table library.local_album_musicbrainz_correction_rows
   drop constraint if exists local_album_musicbrainz_correction_rows_field_check,
   add constraint local_album_musicbrainz_correction_rows_field_check check (field in (
     'album', 'album_artist', 'title', 'artist', 'disc_number', 'disc_total', 'track_number', 'year', 'disc_subtitle',
-    'file', 'bonus_disc', 'folder', 'cue', 'split'));
+    'file', 'bonus_disc', 'folder', 'cue', 'cue_replace', 'split'));
 
 alter table library.local_album_tag_exceptions
   drop constraint if exists local_album_tag_exceptions_field_check,
   add constraint local_album_tag_exceptions_field_check check (field in (
     'album', 'album_artist', 'title', 'artist', 'disc_number', 'disc_total', 'track_number', 'year', 'file',
-    'bonus_disc', 'folder', 'cue', 'split'));
+    'bonus_disc', 'folder', 'cue', 'cue_replace', 'split'));
 
 alter table library.musicbrainz_file_steps
   drop constraint if exists musicbrainz_file_steps_kind_check,
@@ -41,11 +43,44 @@ create table if not exists library.musicbrainz_written_cue_sheets (
   audio_path text not null check (char_length(audio_path) between 1 and 4096),
   content bytea not null check (octet_length(content) between 1 and 1048576),
   content_sha256 text not null check (content_sha256 ~ '^[0-9a-f]{64}$'),
+  -- The sheet it was written over, if any: put back by Undo.
+  previous_content bytea check (previous_content is null or octet_length(previous_content) <= 1048576),
   -- The release's tracks it plays (title, artist, disc and track number, length): a later split cuts by them.
   -- jsonb-bound: per album's release tracklist (one release, at most 500 tracks)
   tracks jsonb not null check (jsonb_typeof(tracks) = 'array' and jsonb_array_length(tracks) <= 500),
   written_at timestamptz not null,
   primary key (library_id, album_key)
+);
+
+-- Each CUE sheet the Edits Queue wrote MusicBrainz corrections into, with the bytes it replaced: no backup file is
+-- left beside the music, and an Undo puts them back while the sheet is as written. Read by its id.
+create table if not exists library.musicbrainz_cue_sheet_writes (
+  id bigint generated always as identity primary key,
+  library_id bigint not null references library.libraries(id) on delete cascade,
+  album_key text not null,
+  cue_path text not null check (char_length(cue_path) between 1 and 4096),
+  previous_content bytea not null check (octet_length(previous_content) between 1 and 1048576),
+  content bytea not null check (octet_length(content) between 1 and 1048576),
+  written_at timestamptz not null,
+  undone_at timestamptz
+);
+create index if not exists musicbrainz_cue_sheet_writes_album_idx
+  on library.musicbrainz_cue_sheet_writes (library_id, album_key, id);
+
+-- "Clear applied": an applied, written or undone row the library owner cleared from the Edits Queue, named by its
+-- change as its decision is (a later, different proposal is a row of its own). Its correction, decision and file
+-- steps stay for Undo and Log History; Write to files still writes a cleared row applied but not yet written.
+create table if not exists library.local_album_musicbrainz_correction_clears (
+  library_id bigint not null references library.libraries(id) on delete cascade,
+  album_key text not null,
+  field text not null,
+  disc_number integer not null,
+  track_number integer not null,
+  current_value text not null,
+  proposed_value text not null,
+  cleared_at timestamptz not null,
+  cleared_by_account_id bigint references app.accounts(id) on delete set null,
+  primary key (library_id, album_key, field, disc_number, track_number, current_value, proposed_value)
 );
 
 -- A sheet written or removed again compares its album again (its row is written, then undone).

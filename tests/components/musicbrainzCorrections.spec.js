@@ -179,7 +179,7 @@ test('R4: changes waiting for approval are a table per kind with full album cont
   await expect(detail.getByRole('tab')).toHaveCount(0);
   // One top-level pair, beside Write to files; the sections carry a name and a count only.
   const top = detail.locator('[data-edits-queue-top]');
-  await expect(top.getByRole('button')).toHaveText(['Approve all', 'Undo all']);
+  await expect(top.getByRole('button')).toHaveText(['Approve all', 'Undo all', 'Clear applied']);
   await expect(detail.getByRole('button', { name: /^(Approve|Undo) (all|selected|kind)$/ })).toHaveCount(2);
   await expect(top.getByRole('button', { name: 'Approve all' })).toHaveAttribute('aria-pressed', 'false');
   await expect(top.getByRole('button', { name: 'Approve all' })).toHaveClass(/ui-button--tonal/);
@@ -239,7 +239,7 @@ test('R4: holding a row selects it, a click adds another, the top pair relabels 
   await quay.locator('[data-cdt-column="field"]').click();
   await expect(quay).toHaveAttribute('aria-selected', 'true');
   await expect(top).toHaveText(/2 selected/);
-  await expect(top.getByRole('button')).toHaveText(['Approve selected', 'Undo selected', '']);
+  await expect(top.getByRole('button')).toHaveText(['Approve selected', 'Undo selected', 'Clear applied', '']);
   await expect(top.getByRole('button', { name: 'Clear selection' })).toBeVisible();
   await expect(top.getByRole('button', { name: 'Approve selected' })).toHaveClass(/ui-button--tonal/);
 
@@ -249,13 +249,13 @@ test('R4: holding a row selects it, a click adds another, the top pair relabels 
       { album_key: 'copper hills', field: 'album_artist', disc_number: 0, track_number: 0, current_value: 'Glass Orchard', proposed_value: 'Glass Orchard & Mira Vale' },
       { album_key: 'night ferry', field: 'album_artist', disc_number: 0, track_number: 0, current_value: 'Harbor Lights', proposed_value: 'Harbor Lights & Quay Choir' }] }]]);
   await expect(copper.getByRole('button', { name: 'Approve', exact: true })).toHaveClass(/ui-button--primary/);
-  await expect(top.getByRole('button')).toHaveText(['Approve all', 'Undo all']);
+  await expect(top.getByRole('button')).toHaveText(['Approve all', 'Undo all', 'Clear applied']);
 
   await holdRow(page, quay);
   await expect(top.getByRole('button', { name: 'Approve selected' })).toHaveClass(/ui-button--primary/);
   await top.getByRole('button', { name: 'Clear selection' }).click();
   await expect(quay).not.toHaveAttribute('aria-selected', 'true');
-  await expect(top.getByRole('button')).toHaveText(['Approve all', 'Undo all']);
+  await expect(top.getByRole('button')).toHaveText(['Approve all', 'Undo all', 'Clear applied']);
 
   // A solid Approve clears its approval; a row's Undo sends that row alone.
   await copper.getByRole('button', { name: 'Approve', exact: true }).click();
@@ -264,6 +264,26 @@ test('R4: holding a row selects it, a click adds another, the top pair relabels 
   await expect(queueRow(detail, 'Quay at Dusk')).toHaveCount(0);
   expect((await page.evaluate(() => window.sentDecisions)).slice(1).map(([url, body]) => [url, body.rows.map((row) => row.current_value)]))
     .toEqual([['/api/musicbrainz/corrections/rows/unapprove', ['Glass Orchard']], ['/api/musicbrainz/corrections/rows/undo', ['Quay Dusk']]]);
+});
+
+test('R4: Clear applied sits beside Undo all at its size and is enabled only with applied changes', async ({ page }) => {
+  await mount(page);
+  await showQueue(page, { sections: ['review'], lookups: false });
+  const detail = page.locator('#utility-problematic-detail');
+  const top = detail.locator('[data-edits-queue-top]');
+  const clear = top.getByRole('button', { name: 'Clear applied' });
+  await expect(clear).toBeDisabled();
+
+  await showQueue(page, { lookups: false });
+  await expect(clear).toBeEnabled();
+  const box = async (name) => top.getByRole('button', { name, exact: true }).evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return { height: rect.height, middle: rect.top + rect.height / 2, size: getComputedStyle(node).fontSize };
+  });
+  const [undo, cleared] = [await box('Undo all'), await box('Clear applied')];
+  expect(Math.abs(cleared.height - undo.height)).toBeLessThanOrEqual(1);
+  expect(Math.abs(cleared.middle - undo.middle)).toBeLessThanOrEqual(1);
+  expect(cleared.size).toBe(undo.size);
 });
 
 test('R4: one page lists every kind, waiting first, each row with its own state, and the queued look ups last', async ({ page }) => {

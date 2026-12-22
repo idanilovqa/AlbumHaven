@@ -76,6 +76,22 @@ def test_atomic_external_cue_write_keeps_one_prior_revision_and_restores_on_fail
     assert source.read_bytes() == b"revision three\n"
 
 
+def test_atomic_external_cue_write_replaces_a_read_only_sheet_and_leaves_it_writable(tmp_path):
+    import os
+    import stat
+
+    from music_app.services.cue_external_writer import atomic_replace_external_cue
+
+    source = tmp_path / "album.cue"
+    source.write_bytes(SOURCE)
+    os.chmod(source, stat.S_IREAD)
+    atomic_replace_external_cue(source, expected_source=SOURCE, replacement=b"revision two\n")
+    backup = Path(f"{source}.albumhaven-backup")
+    assert (source.read_bytes(), backup.read_bytes()) == (b"revision two\n", SOURCE)
+    assert os.access(source, os.W_OK) and os.access(backup, os.W_OK)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["album.cue", "album.cue.albumhaven-backup"]
+
+
 def test_atomic_external_cue_write_rejects_changed_source(tmp_path):
     from music_app.services.cue_external_writer import CueExternalWriteConflict, atomic_replace_external_cue
 
@@ -174,6 +190,13 @@ def test_external_write_service_reconciles_then_rebases_only_unwritten_fields(tm
     assert Path(f"{source}.albumhaven-backup").read_bytes() == SOURCE
     assert b'TITLE "Written"' in source.read_bytes()
     assert finalized == [(7, 8, {1: frozenset({"title"})})]
+
+    # Without a backup (the Edits Queue keeps the old bytes in Postgres) nothing is left beside the music.
+    Path(f"{source}.albumhaven-backup").unlink()
+    source.write_bytes(SOURCE)
+    result = service.write_program(library_id=5, program_id=7, backup=False)
+    assert (result["previous"], result["path"]) == (SOURCE, str(source)) and result["content"] == source.read_bytes()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["album.cue", "image.flac"]
 
 
 def test_external_write_service_restores_source_when_reconciliation_fails(tmp_path):

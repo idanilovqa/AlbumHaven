@@ -15,7 +15,7 @@ _LOGGER = logging.getLogger(__name__)
 _SHEET_FIELDS_EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-cue-sheet")
 
 
-_EDITABLE_METADATA_FIELDS = frozenset({
+EDITABLE_METADATA_FIELDS = frozenset({
     "title",
     "artist",
     "album",
@@ -254,10 +254,10 @@ class CueCorrectionService:
 
     @staticmethod
     def _metadata_corrections(
-        connection, *, library_id: int, target: Mapping[str, object], fields: dict[str, str],
+        connection, *, library_id: int, program_id: int, fields_by_track: Mapping[int, Mapping[str, str]],
         sheet_fields: dict[str, str],
     ) -> list[tuple[int, dict[str, object]]]:
-        """The metadata correction each track gets: the edited track's fields, and a sheet field on every track of
+        """The metadata correction each track gets: each edited track's fields, and a sheet field on every track of
         the program. Each keeps the fields its active correction already holds (the editor sends only the fields
         the edit changed, so replacing the correction lost an earlier edit's)."""
         rows = connection.execute(
@@ -271,16 +271,104 @@ class CueCorrectionService:
                   and c.correction_kind = 'metadata' and c.status = 'active'
                 order by c.updated_at desc, c.id desc limit 1
             ) metadata on true
-            where s.program_id = %s and (%s or s.track_id = %s)
+            where s.program_id = %s and (%s or s.track_id = any(%s))
             order by s.program_ordinal""",
-            (library_id, target["program_id"], bool(sheet_fields), target["track_id"]),
+            (library_id, program_id, bool(sheet_fields), list(fields_by_track)),
         ).fetchall()
         corrections = []
         for row in rows:
             held = row.get("fields") if isinstance(row.get("fields"), Mapping) else {}
-            edited = fields if row["track_id"] == target["track_id"] else sheet_fields
+            edited = {**sheet_fields, **fields_by_track.get(row["track_id"], {})}
             corrections.append((row["track_id"], {"fields": {**held, **edited}}))
         return corrections
+
+    @staticmethod
+    def _store_correction(connection, *, library_id: int, account_id: int | None, program_id: int, track_id: int,
+                          kind: str, payload: Mapping[str, object]) -> int:
+        """The track's active correction of ``kind`` retired, then the new one stored; its id."""
+        # The active correction is retired by its own statement first: in one statement a data-modifying CTE need
+        # not run before the insert, so a second edit of a track hit cue_corrections_active_kind_idx (owner
+        # 2026-11-21, "Cannot edit CUE"). Both run in the connection's one transaction.
+        connection.execute(
+            """/* cue_retire_correction */
+            update library.cue_corrections
+            set status = 'restored', restored_at = now(), updated_at = now()
+            where library_id = %s and track_id = %s
+              and correction_kind = %s and status = 'active'""",
+            (library_id, track_id, kind),
+        )
+        return connection.execute(
+            """/* cue_store_correction */
+            insert into library.cue_corrections (
+                library_id, track_id, account_id, base_program_id,
+                correction_kind, payload
+            ) values (%s, %s, %s, %s, %s, %s)
+            returning id""",
+            (library_id, track_id, account_id, program_id, kind, Jsonb(dict(payload))),
+        ).fetchone()["id"]
+
+    def apply_track_fields(self, *, library_id: int, album_key: str, account_id: int | None,
+                           fields_by_track: Mapping[int, Mapping[str, str]]) -> list[int]:
+        """Corrections from outside the editor (the Edits Queue's MusicBrainz corrections) on tracks a CUE sheet
+        plays, saved as the editor saves an edit: each track's own fields, a sheet field (album, album artist, year,
+        genre) on every track of its program; then each sheet written (as the library's setting allows) and its
+        album fields saved to its album. No backup file is left beside the music: each sheet's old bytes are kept
+        in Postgres for its Undo, and their ids returned. CueCorrectionError says why they were not."""
+        by_program: dict[int, dict[int, dict[str, str]]] = {}
+        sheets: dict[int, dict[str, str]] = {}
+        with self._connect(self._database_url) as connection:
+            programs = {row["track_id"]: row["program_id"] for row in connection.execute(
+                """/* cue_programs_of_tracks */
+                select s.track_id, s.program_id
+                from library.cue_track_segments s
+                join library.cue_programs p on p.id = s.program_id
+                where p.library_id = %s and s.track_id = any(%s) and p.is_active and p.is_valid""",
+                (library_id, list(fields_by_track)),
+            ).fetchall()}
+            if set(programs) != set(fields_by_track):
+                raise CueCorrectionError("A CUE track is unavailable.")
+            for track_id, fields in fields_by_track.items():
+                if not set(fields) <= EDITABLE_METADATA_FIELDS:
+                    raise CueCorrectionError("A CUE sheet cannot hold this change.")
+                program_id = programs[track_id]
+                sheet = sheets.setdefault(program_id, {})
+                for field in _SHEET_FIELDS:
+                    if field in fields and sheet.setdefault(field, fields[field]) != fields[field]:
+                        raise CueCorrectionError(
+                            f"Two changes write different values to one CUE sheet's {field.replace('_', ' ')}.")
+                by_program.setdefault(program_id, {})[track_id] = {
+                    field: value for field, value in fields.items() if field not in _SHEET_FIELDS}
+            for program_id, own in by_program.items():
+                _lock_program(connection, library_id, program_id)
+                for track_id, payload in self._metadata_corrections(
+                        connection, library_id=library_id, program_id=program_id, fields_by_track=own,
+                        sheet_fields=sheets[program_id]):
+                    self._store_correction(connection, library_id=library_id, account_id=account_id,
+                                           program_id=program_id, track_id=track_id, kind="metadata",
+                                           payload=payload)
+        from music_app.services.cue_external_writer import CueExternalWriteConflict, CueExternalWriteService
+
+        writer = self._external_writer or CueExternalWriteService(self._config)
+        writes = []
+        for program_id in by_program:
+            if sheets[program_id]:
+                self.save_sheet_fields_to_image_album(program_id=program_id, sheet_fields=sheets[program_id])
+            if not self._write_enabled(library_id):
+                continue
+            try:
+                written = writer.write_program(library_id=library_id, program_id=program_id, backup=False)
+            except CueExternalWriteConflict as error:
+                raise CueCorrectionError(str(error)) from error
+            if written.get("written_to_tags"):
+                with self._connect(self._database_url) as connection:
+                    writes.append(connection.execute(
+                        """/* cue_record_sheet_write */
+                        insert into library.musicbrainz_cue_sheet_writes
+                          (library_id, album_key, cue_path, previous_content, content, written_at)
+                        values (%s, %s, %s, %s, %s, now()) returning id""",
+                        (library_id, album_key, written["path"], written["previous"], written["content"]),
+                    ).fetchone()["id"])
+        return writes
 
     def save_sheet_fields_to_image_album(self, *, program_id: int, sheet_fields: Mapping[str, str]) -> None:
         """Save a sheet's album fields as an Edit Tags save of its image would, so the change shows on the card,
@@ -469,48 +557,23 @@ class CueCorrectionService:
                 if (
                     not isinstance(fields, Mapping)
                     or not fields
-                    or not set(fields).issubset(_EDITABLE_METADATA_FIELDS)
+                    or not set(fields).issubset(EDITABLE_METADATA_FIELDS)
                     or any(not isinstance(value, str) or len(value) > 4096 for value in fields.values())
                 ):
                     raise CueCorrectionError("Invalid CUE metadata correction.")
                 sheet_fields = {field: fields[field] for field in _SHEET_FIELDS if field in fields}
                 corrections = self._metadata_corrections(
-                    connection, library_id=library_id, target=target, fields=dict(fields),
-                    sheet_fields=sheet_fields,
+                    connection, library_id=library_id, program_id=target["program_id"],
+                    fields_by_track={target["track_id"]: dict(fields)}, sheet_fields=sheet_fields,
                 )
 
             correction_id = None
             for track_id, correction_payload in corrections:
-                # The active correction is retired by its own statement first: in one statement a data-modifying
-                # CTE need not run before the insert, so a second edit of a track hit
-                # cue_corrections_active_kind_idx (owner 2026-11-21, "Cannot edit CUE"). Both run in this
-                # connection's one transaction.
-                connection.execute(
-                    """/* cue_retire_correction */
-                    update library.cue_corrections
-                    set status = 'restored', restored_at = now(), updated_at = now()
-                    where library_id = %s and track_id = %s
-                      and correction_kind = %s and status = 'active'""",
-                    (library_id, track_id, kind),
-                )
-                row = connection.execute(
-                    """/* cue_store_correction */
-                    insert into library.cue_corrections (
-                        library_id, track_id, account_id, base_program_id,
-                        correction_kind, payload
-                    ) values (%s, %s, %s, %s, %s, %s)
-                    returning id""",
-                    (
-                        library_id,
-                        track_id,
-                        account_id,
-                        target["program_id"],
-                        kind,
-                        Jsonb(correction_payload),
-                    ),
-                ).fetchone()
+                stored = self._store_correction(
+                    connection, library_id=library_id, account_id=account_id, program_id=target["program_id"],
+                    track_id=track_id, kind=kind, payload=correction_payload)
                 if track_id == target["track_id"]:
-                    correction_id = row["id"]
+                    correction_id = stored
         result = {"ok": True, "correction_id": correction_id}
         if sheet_fields:
             _SHEET_FIELDS_EXECUTOR.submit(

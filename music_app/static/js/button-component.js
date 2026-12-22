@@ -50,8 +50,6 @@
     if (!types.has(type)) throw new TypeError('Unknown Button type.');
     const classes = ['button', 'ui-button', `ui-button--${variant}`, `ui-button--${size}`];
     if (options.quiet === true) classes.push('ui-button--quiet');
-    // touch: a phone-sized touch target in a phone layout; elsewhere the button keeps its size.
-    if (options.touch === true) classes.push('ui-button--touch');
     if (options.className) classes.push(...String(options.className).trim().split(/\s+/).filter(Boolean));
     const attributes = { ...(options.attributes || {}) };
     if (options.action) attributes['data-ui-button-action'] = options.action;

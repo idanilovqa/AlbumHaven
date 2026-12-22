@@ -3329,6 +3329,10 @@ function showAppFormDialog(options = {}) {
   const anchoredPanel = anchor ? modal.querySelector('.confirm-modal-dialog') : null;
   const listeners = [];
   let positionObserver = null;
+  // The actions' size: medium, or small beside a surface whose own buttons are small (the Edits Queue's Split).
+  const sizeActions = small => [cancel, submit, get('alternate')].forEach(button => {
+    button?.classList?.toggle?.('ui-button--small', small); button?.classList?.toggle?.('ui-button--medium', !small);
+  });
   const listen = (node, name, handler) => { node.addEventListener(name, handler); listeners.push([node, name, handler]); };
   let resolve; const promise = new Promise(done => { resolve = done; });
   const owner = { promise, anchor }; activeAppFormDialog = owner;
@@ -3348,7 +3352,7 @@ function showAppFormDialog(options = {}) {
     options.onClose?.(content);
     if (anchoredPanel) { clearTriggerAnchor(anchoredPanel); anchoredPanel.removeAttribute('style'); anchoredPanel.setAttribute('aria-modal', 'true'); modal.classList.remove('app-form-anchored'); }
     modal.classList?.remove('app-form-reading', 'app-form-sheet'); submit.hidden = false;
-    submit.classList?.remove('ui-button--tonal'); submit.classList?.add('ui-button--primary');
+    submit.classList?.remove('ui-button--tonal'); submit.classList?.add('ui-button--primary'); sizeActions(false);
     const alternateButton = get('alternate'); if (alternateButton) { alternateButton.hidden = true; alternateButton.textContent = ''; }
     modal.hidden = true; content.innerHTML = ''; activeAppFormDialog = null;
     resolve(value); previousFocus?.focus?.({ preventScroll: true });
@@ -3376,6 +3380,7 @@ function showAppFormDialog(options = {}) {
   const submitVariant = options.submitVariant === 'tonal' ? 'tonal' : 'primary';
   submit.classList?.toggle('ui-button--primary', submitVariant === 'primary');
   submit.classList?.toggle('ui-button--tonal', submitVariant === 'tonal');
+  sizeActions(options.buttonSize === 'small');
   cancel.textContent = options.cancelLabel || 'Cancel';
   // A reading form closes from the title row's X alone (owner, 11-08: every dialog has our X).
   submit.hidden = options.mode === 'reading'; cancel.hidden = options.mode === 'reading';
@@ -58339,7 +58344,7 @@ function isOneFileRow(row) {
 }
 
 function buildEditsQueueApproveHtml(label, approved, attributes) {
-  return ButtonComponent.renderButton({ label, variant: approved ? 'primary' : 'tonal', size: 'small', touch: true,
+  return ButtonComponent.renderButton({ label, variant: approved ? 'primary' : 'tonal', size: 'small',
     disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(), attributes: { ...attributes, 'aria-pressed': String(approved) } });
 }
 
@@ -58354,10 +58359,10 @@ function buildEditsQueueTopActionsHtml() {
   const approved = waiting ? waiting.every((row) => row.state === 'approved') : editsQueueAllApproved();
   return `${picked.length ? `<span class="edits-queue-selected-count">${picked.length} selected</span>` : ''}${
     approvable ? buildEditsQueueApproveHtml(`Approve ${scope}`, approved, { 'data-edits-queue-top-action': 'approve' }) : ''}${
-    ButtonComponent.renderButton({ label: `Undo ${scope}`, size: 'small', touch: true, disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(),
+    ButtonComponent.renderButton({ label: `Undo ${scope}`, size: 'small', disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(),
       attributes: { 'data-edits-queue-top-action': 'undo' } })}${
     // Applied, written and undone changes leave the queue; Undo and Log History keep them.
-    ButtonComponent.renderButton({ label: 'Clear applied', size: 'small', touch: true,
+    ButtonComponent.renderButton({ label: 'Clear applied', size: 'small',
       disabled: editsQueue.busy || !canReviewMusicBrainzCorrections() || !(editsQueue.sections.applied || []).length,
       attributes: { 'data-edits-queue-clear-applied': '1' } })}${
     picked.length ? ButtonComponent.renderActionButton({ ariaLabel: 'Clear selection', title: 'Clear selection', icon: 'close',
@@ -58378,7 +58383,7 @@ function buildEditsQueueRowActionsHtml(row) {
   const state = row.section === 'review' ? decide : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
   // Undoing a written CUE sheet removes a file: only where writing files is allowed.
   const removesFile = row.state === 'written' && window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') !== true;
-  return `<span class="edits-queue-row-actions">${state}${ButtonComponent.renderButton({ label: 'Undo', size: 'small', touch: true,
+  return `<span class="edits-queue-row-actions">${state}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
     disabled: editsQueue.busy || !canReviewMusicBrainzCorrections() || removesFile,
     attributes: { 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id } })}</span>`;
 }
@@ -59337,7 +59342,7 @@ async function confirmEditsQueueSplit(row) {
       + `${plan.reencoded ? 'as WavPack files, re-encoded losslessly' : 'without re-encoding'}. Each new file `
       + 'gets its track\'s tags. The original file is removed only after every new file is written and checked.';
   const decided = await showAppFormDialog({ title: `Split into ${plan.parts.length} ${plan.cue ? 'tracks' : 'files'}?`,
-    submitLabel: approved ? 'Unapprove' : 'Approve', submitVariant: approved ? 'tonal' : 'primary',
+    submitLabel: approved ? 'Unapprove' : 'Approve', submitVariant: approved ? 'tonal' : 'primary', buttonSize: 'small',
     description, contentHtml: table });
   if (decided) await decideEditsQueueRows(approved ? 'unapprove' : 'approve', row.members);
 }

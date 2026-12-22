@@ -45,15 +45,13 @@ test('shared Button renderer exposes a reusable quiet interaction modifier', () 
   assert.match(html, /class="button ui-button ui-button--secondary ui-button--medium ui-button--quiet"/);
 });
 
-test('a touch Button is a 40 px touch target in a phone layout and keeps its size elsewhere', () => {
+test('a small Button is 26 px on every width: a phone layout never makes it taller', () => {
   const button = require(componentPath);
   assert.match(button.renderButton({ label: 'Undo', size: 'small', touch: true }),
-    /class="button ui-button ui-button--secondary ui-button--small ui-button--touch"/);
-  assert.doesNotMatch(button.renderButton({ label: 'Undo', size: 'small' }), /ui-button--touch/);
+    /class="button ui-button ui-button--secondary ui-button--small"/);
   const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
-  assert.match(css, /@media \(max-width: 720px\) \{\s*\.ui-button--touch \{[^}]*height: 40px;[^}]*min-height: 40px;/);
-  assert.doesNotMatch(css.replace(/@media \(max-width: 720px\) \{\s*\.ui-button--touch \{[^}]*\}\s*\}/, ''), /ui-button--touch/,
-    'no touch size outside the phone layout');
+  assert.match(css, /\.ui-button--small \{[^}]*height: 26px;[^}]*min-height: 26px;/);
+  assert.doesNotMatch(css, /ui-button--touch/);
 });
 
 test('shared Button CSS centers content on both axes and EditorFooter composes the renderer', () => {

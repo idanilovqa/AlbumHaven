@@ -46,10 +46,6 @@ transition: background 150ms ease, border-color 150ms ease, color 150ms ease, ou
 button.ui-button:is(.ui-button--medium, .ui-button--small):not(.action-button, .ui-text-link):not(:has(> *)) { display: inline-block; text-box: trim-both cap alphabetic; }
 .ui-button--medium { box-sizing: border-box; height: 34px; min-height: 34px; padding: 0 12px; }
 .ui-button--small { box-sizing: border-box; height: 26px; min-height: 26px; padding: 0 8px; font-size: 0.75rem; }
-/* Button({ touch: true }): in a phone layout the button is a 40 px touch target, the height of the phone's bar buttons. */
-@media (max-width: 720px) {
-  .ui-button--touch { height: 40px; min-height: 40px; padding: 0 14px; font-size: 0.8125rem; }
-}
 .ui-button--primary {
 border-color: var(--appearance-primary-button, var(--accent));
 background: var(--appearance-primary-button, var(--accent));

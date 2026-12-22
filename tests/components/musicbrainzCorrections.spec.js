@@ -381,7 +381,7 @@ test('I1: album details show the a.k.a. title dimmed, at the title size, after t
 });
 
 // Phones too, on the phone settings page.
-test('R4: on a phone each row is one two-line cell beside Approve and Undo at touch size, within the screen', async ({ page }) => {
+test('R4: on a phone each row is one two-line cell beside Approve and Undo at the small button size, within the screen', async ({ page }) => {
   await mount(page, { width: 390, height: 844, phone: true });
   await showQueue(page);
   const detail = page.locator('#utility-problematic-detail');
@@ -415,7 +415,7 @@ test('R4: on a phone each row is one two-line cell beside Approve and Undo at to
   const [approve, undo] = await Promise.all(['Approve', 'Undo'].map((name) => row.getByRole('button', { name, exact: true }).boundingBox()));
   expect(Math.abs(undo.y - approve.y), 'side by side').toBeLessThanOrEqual(1);
   for (const target of [approve, undo]) {
-    expect(target.height, 'touch size').toBeGreaterThanOrEqual(40);
+    expect(Math.round(target.height), 'the small size, as the Undone badge').toBe(26);
     expect(target.x).toBeGreaterThanOrEqual(0);
     expect(target.x + target.width).toBeLessThanOrEqual(390);
   }
@@ -489,7 +489,7 @@ const insideScreen = async (page, scope) => {
   for (const target of buttons) {
     expect(target.left).toBeGreaterThanOrEqual(0);
     expect(target.right).toBeLessThanOrEqual(390);
-    expect(target.height, 'touch size').toBeGreaterThanOrEqual(40);
+    expect(Math.round(target.height), 'the small size, as the Undone badge').toBe(26);
   }
 };
 
@@ -502,7 +502,7 @@ test('R4: at 390 px every Edits Queue table fits the screen, with every row\'s a
   for (const name of [/^Approve all$/, /^Undo all$/, /^Clear applied$/]) {
     const target = await detail.locator('[data-edits-queue-top]').getByRole('button', { name }).boundingBox();
     expect(target.x + target.width).toBeLessThanOrEqual(390);
-    expect(target.height).toBeGreaterThanOrEqual(40);
+    expect(Math.round(target.height), 'the small size, as the Undone badge').toBe(26);
   }
 });
 

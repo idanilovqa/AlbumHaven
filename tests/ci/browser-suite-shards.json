@@ -125,6 +125,7 @@
           "tests/components/savedLoopLightTheme.spec.js",
           "tests/components/settingsResponsivePrimitives.spec.js",
           "tests/components/sidebarPlayer.spec.js",
+          "tests/components/virtualGalleryPrependRequestAnchor.spec.js",
           "tests/components/virtualGalleryResizeAnchor.spec.js"
         ]
       ]

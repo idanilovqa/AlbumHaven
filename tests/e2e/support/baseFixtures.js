@@ -371,7 +371,18 @@ if (process.env.TEST_WORKER_INDEX !== undefined) {
 }
 
 export const test = base.extend({
-  // Diagnostics only, before any other worker fixture: when the worker's fixtures start and end.
+  // First, and with no dependencies, so it captures before anything acts and restores after every
+  // page and context of the test has closed (P9-CI-033 fix d; helpers/workerAccountReset.js).
+  workerAccountReset: [async ({}, use, testInfo) => {
+    const reset = openWorkerAccountReset(testInfo);
+    try {
+      await use();
+    } finally {
+      if (reset) process.stdout.write(`[worker-account-reset] ${JSON.stringify(reset.restore())}\n`);
+    }
+  }, { auto: true }],
+  // Diagnostics only: when the worker's fixtures start and end. A worker fixture is set up before any test
+  // fixture, wherever it is declared.
   invocationWorkerMarks: [async ({}, use) => {
     invocationMarks.markInvocation('worker-fixtures-begin');
     await use();
@@ -384,16 +395,6 @@ export const test = base.extend({
     await use(browser);
     invocationMarks.markInvocation('browser-released');
   }, { scope: 'worker' }],
-  // First, and with no dependencies, so it captures before anything acts and restores after every
-  // page and context of the test has closed (P9-CI-033 fix d; helpers/workerAccountReset.js).
-  workerAccountReset: [async ({}, use, testInfo) => {
-    const reset = openWorkerAccountReset(testInfo);
-    try {
-      await use();
-    } finally {
-      if (reset) process.stdout.write(`[worker-account-reset] ${JSON.stringify(reset.restore())}\n`);
-    }
-  }, { auto: true }],
   layoutPreferenceIsolation: async ({ page }, use, testInfo) => {
     const isolation = createLayoutPreferenceIsolation(page);
     try { await use(isolation); } finally {

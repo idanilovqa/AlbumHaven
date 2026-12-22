@@ -279,7 +279,8 @@ for (const configName of ['scan-performance', 'synthetic-large-library']) {
     const repoRoot = path.join(__dirname, '..', '..');
     const loadReporters = (jsonOutputFile) => {
       const env = { ...process.env };
-      if (jsonOutputFile) env.PLAYWRIGHT_JSON_OUTPUT_FILE = jsonOutputFile;
+      // The runner that owns the output path also starts the app; without that the config refuses a JSON report.
+      if (jsonOutputFile) Object.assign(env, { PLAYWRIGHT_JSON_OUTPUT_FILE: jsonOutputFile, PLAYWRIGHT_MANAGED_SCAN_APP: '1' });
       else delete env.PLAYWRIGHT_JSON_OUTPUT_FILE;
       const result = spawnSync(process.execPath, ['-e', [
         "process.env.ALBUM_HAVEN_PLAYWRIGHT_INVENTORY_DISCOVERY = '1'; process.argv.push('--list');",

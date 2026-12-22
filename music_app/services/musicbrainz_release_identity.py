@@ -20,8 +20,10 @@ only, and are display data until the library owner approves a correction.
 from __future__ import annotations
 
 import logging
+import math
 
 import re
+import statistics
 from collections import defaultdict
 import unicodedata
 from datetime import datetime, timedelta, timezone
@@ -53,6 +55,7 @@ from music_app.services.musicbrainz_enrichment import (
     _Mirror,
     _ProviderFailure,
     _compare_tracks,
+    _Earliness,
     _date_order,
     _fetch_tracks,
     _gather_album_evidence,
@@ -808,12 +811,12 @@ def closest_edition(album: dict[str, object], editions: list[dict[str, object]],
     return best
 
 
-def _within_three_seconds(tracks: list[dict[str, object]], release: dict[str, object]) -> bool:
-    """Nearly all of the files (four in five) within 3 s of the release's track at their place, every length known."""
-    remote = [track for medium in release.get("media") or [] for track in medium.get("tracks") or []]
-    gaps = [abs(float(track.get("duration_seconds") or 0) - float(other.get("length") or 0) / 1000)
-            for track, other in zip(tracks, remote) if track.get("duration_seconds") and other.get("length")]
-    return len(remote) == len(tracks) == len(gaps) and sum(gap <= 3 for gap in gaps) >= 0.8 * len(gaps)
+def _length_fit(pairing: list[dict[str, object]]) -> tuple[int, float]:
+    """How closely an edition's lengths fit the files, closer higher: the files within 3 s of their paired track,
+    then the median gap over the lengths both know. A track listing no length counts neither way; an edition
+    listing none fits worst."""
+    gaps = [abs(item["length_delta_s"]) for item in pairing if item.get("length_delta_s") is not None]
+    return sum(gap <= 3 for gap in gaps), -statistics.median(gaps) if gaps else -math.inf
 
 
 def preferred_release(album: dict[str, object], release: dict[str, object], editions: list[dict[str, object]],
@@ -821,13 +824,12 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     """The release of the group, from its browse (``editions``), to choose over ``release``, or
     None. A certain fit (its tracklist and count) is required. Ranked by the better fit (every
     track paired, then the local track order, then the files' own disc and number, then an edition listing exactly
-    the files: no track missing, no file extra), then lengths that agree (not only at another speed),
-    then within 3 s (an edition listing no lengths never beats one whose lengths fit), then (fitting
-    equally well) an edition of the group's ``original_year``, the album's own title,
-    a credit naming the album artist as tagged and then as MusicBrainz names it, the tag's year,
-    a title in the album title's script, the earliest release (the original edition, while
-    ``EARLIEST_EDITION_STEP``) and the release first chosen. A closer title or credit never
-    outranks a better fit or the local order."""
+    the files: no track missing, no file extra), then the lengths fitting best (``_length_fit``: the most files
+    within 3 s, then the closest median), then (fitting equally well) an edition of the group's ``original_year``,
+    the album's own title, a credit naming the album artist as tagged and then as MusicBrainz names it, the tag's
+    year, a title in the album title's script, the earliest release (while ``EARLIEST_EDITION_STEP``;
+    ``_Earliness``: a year-only date is as early as a full date of its year), the release first chosen, then
+    the dated one. A closer title or credit never outranks a better fit or the local order."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
     # The release first chosen comes from its tracklist, video media included; the browsed editions list
     # audio media only, as the files do. A DVD beside the CD is no track the files miss.
@@ -836,8 +838,9 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     tag_year = year_of(album.get("year"))
     dates = {edition["id"]: edition.get("date") for edition in editions}
 
-    def earliness(candidate: dict[str, object]) -> int:
-        return -_date_order(candidate.get("date") or dates.get(candidate["id"]))
+    def earliness(candidate: dict[str, object]) -> tuple[_Earliness, bool, int]:
+        date = candidate.get("date") or dates.get(candidate["id"]) if EARLIEST_EDITION_STEP else None
+        return _Earliness(date), candidate["id"] == release["id"], -_date_order(date)
 
     def signals_of(candidate: dict[str, object]) -> set[str]:
         remote = [track for part in candidate.get("media") or [] for track in part.get("tracks") or []]
@@ -845,7 +848,7 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
             return set()
         return album_signals({"tracks": tracks}, {"tracks": remote})
 
-    def rank(candidate: dict[str, object], signals: set[str]) -> tuple:
+    def rank(candidate: dict[str, object]) -> tuple:
         paired = pair_tracks(tracks, candidate)
         credit = fold(_credit_text(candidate.get("artist_credit")))
         # In place: at the files' own disc and number, or numbered on across the discs from their own.
@@ -856,27 +859,21 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
         in_place = sum(offsets.get(item["release_disc"], 0) - offsets.get(item["disc_number"] or 1, 0)
                        + item["release_position"] == item["track_number"] for item in paired["pairing"])
         return (paired["quality"] != "ambiguous", paired["quality"] == "order_exact", paired["aligned"], in_place,
-                not paired["missing"] and not paired["unpaired"],
-                # Lengths that agree only at another speed, or only by a rip's offset, are no better than
-                # lengths that do not.
-                "durations" in signals and not signals & {"speed_shifted", "length_offset"},
-                # Agreeing within 3 s, not only within 1 % of a long track: the closer edition.
-                "durations" in signals and _within_three_seconds(tracks, candidate),
+                not paired["missing"] and not paired["unpaired"], *_length_fit(paired["pairing"]),
                 # The original year decides between editions fitting alike; the year shown is the group's anyway.
                 bool(original_year) and year_of(candidate.get("date") or dates.get(candidate["id"])) == original_year,
                 _same_text_rank(album.get("title"), candidate.get("title")),
                 2 if credit and credit == tag_name else 1 if credit and credit == own_name else 0,
                 bool(tag_year) and year_of(candidate.get("date")) == tag_year,
                 _title_fits(album.get("title"), candidate.get("title")),
-                earliness(candidate) if EARLIEST_EDITION_STEP else 0,
-                candidate["id"] == release["id"])
+                *earliness(candidate))
 
-    best_rank, choice = rank(release, signals_of(release)), None
+    best_rank, choice = rank(release), None
     for edition in editions:
         signals = signals_of(edition) if edition["id"] != release["id"] else set()
         if not _CERTAIN_SIGNALS <= signals or "tracks_differ" in signals:
             continue
-        edition_rank = rank(edition, signals)
+        edition_rank = rank(edition)
         if edition_rank > best_rank:
             best_rank, choice = edition_rank, edition
     return choice

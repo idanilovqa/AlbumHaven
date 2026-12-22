@@ -103,10 +103,10 @@ function namedWorkflowStep(job, name) {
   return job.match(new RegExp(`\\n\\s{6}- name:\\s*${escapedName}\\r?\\n([\\s\\S]*?)(?=\\n\\s{6}- name:|$)`))?.[0] || '';
 }
 
-// The run's shared synthetic-library image (P9-CI-047, owner question 47): one job builds and dumps it, cached
-// under the fixture release and manifest, the migration set and the preparation code, which includes music_app
-// (owner question 59: the preparation runs the app's projection code); only the production-calibration
-// shards restore it.
+// The cached synthetic-library image (P9-CI-047, owner questions 47 and 59): cached under the fixture release and
+// manifest, the migration set and the preparation code, which includes music_app (the preparation runs the app's
+// projection code). Only the production-calibration shards restore it, straight from the cache on a hit; on a miss
+// they build their own library. Its own job only saves it on a miss, and no shard waits for that job.
 const LIBRARY_IMAGE_JOB = 'e2e_performance_library_image';
 const LIBRARY_IMAGE_SHARD_PREFIX = 'synthetic-production-library-';
 const LIBRARY_IMAGE_KEY_INPUTS = Object.freeze([
@@ -138,6 +138,8 @@ function validateLibraryImage(workflow, performanceJob) {
   const manifest = fetch.match(/-ManifestSha256\s+\$\{\{\s*startsWith\(matrix\.shard,\s*'synthetic-production-library-'\)\s*&&\s*'([0-9A-F]{64})'/)?.[1];
   const restore = namedWorkflowStep(job, 'Restore the cached library image');
   const key = restore.match(/\n\s+key:\s*(.+)/)?.[1] || '';
+  // The image job only checks for the key: the shards restore it themselves.
+  if (!/\n\s+lookup-only:\s*true\s/.test(restore)) errors.push('the library image job must only look up the cached image (lookup-only: true)');
   if (!/uses:\s*actions\/cache\/restore@v4/.test(restore) || !release || !manifest
     || !key.includes(release) || !key.includes(manifest) || !LIBRARY_IMAGE_KEY_INPUTS.every((input) => key.includes(input))
     || (key.match(/\$\{\{/g) || []).length !== LIBRARY_IMAGE_KEY_INPUTS.length) {
@@ -154,22 +156,23 @@ function validateLibraryImage(workflow, performanceJob) {
   if (!/key:\s*\$\{\{\s*steps\.library_image_cache\.outputs\.cache-primary-key\s*\}\}/.test(namedWorkflowStep(job, 'Save the library image to the cache'))) {
     errors.push('the library image cache must be saved under the key it was restored with');
   }
-  const upload = namedWorkflowStep(job, 'Upload the library image for this run\'s shards');
-  if (/\n\s+if:/.test(upload) || !/name:\s*performance-library-image\s/.test(upload) || !/retention-days:\s*1\s/.test(upload)
-    || !/if-no-files-found:\s*error/.test(upload)) {
-    errors.push('the library image job must upload its dump for this run only, with retention-days 1, on a hit or a miss');
+  if (/upload-artifact|download-artifact/.test(job) || /name:\s*performance-library-image\s/.test(performanceJob)) {
+    errors.push('the library image travels only through the Actions cache, never as a run artifact');
   }
   if (!/if:\s*\$\{\{[^\n]*contains\(needs\.review_scope\.outputs\.performance_shards_json,\s*'"synthetic-production-library-'\)/.test(job)) {
     errors.push('the library image job must run exactly when a production-calibration shard is selected');
   }
-  if (!new RegExp(`\\n {6}- ${LIBRARY_IMAGE_JOB}\\r?\\n`).test(performanceJob)) {
-    errors.push(`e2e_performance_ci must wait for ${LIBRARY_IMAGE_JOB}`);
+  // No performance shard waits for the image job: a miss there must not delay any shard.
+  if (new RegExp(`\\n {6}- ${LIBRARY_IMAGE_JOB}\\r?\\n`).test(performanceJob)) {
+    errors.push(`e2e_performance_ci must not wait for ${LIBRARY_IMAGE_JOB}`);
   }
-  const download = namedWorkflowStep(performanceJob, 'Download the shared performance library image');
-  if (!/if:\s*\$\{\{\s*startsWith\(matrix\.shard,\s*'synthetic-production-library-'\)\s*\}\}/.test(download)
-    || !/name:\s*performance-library-image\s/.test(download)
-    || !/if \("\$\{\{ matrix\.shard \}\}"\.StartsWith\("synthetic-production-library-"\)\) \{\s*\n\s*\$runnerArguments \+= @\{ LibraryImage = /.test(performanceJob)) {
-    errors.push('production-calibration shards must download and restore the library image');
+  const shardRestore = namedWorkflowStep(performanceJob, 'Restore the cached library image');
+  if (!/uses:\s*actions\/cache\/restore@v4/.test(shardRestore) || /lookup-only/.test(shardRestore)
+    || !/\n\s+id:\s*library_image_cache\s/.test(shardRestore)
+    || !/if:\s*\$\{\{\s*startsWith\(matrix\.shard,\s*'synthetic-production-library-'\)\s*\}\}/.test(shardRestore)
+    || (shardRestore.match(/\n\s+key:\s*(.+)/)?.[1] || '') !== key
+    || !/if \("\$\{\{ steps\.library_image_cache\.outputs\.cache-hit \}\}" -eq "true"\) \{\s*\n\s*\$runnerArguments \+= @\{ LibraryImage = /.test(performanceJob)) {
+    errors.push('production-calibration shards must restore the cached library image under the image job\'s key, and only a hit may pass -LibraryImage');
   }
   return errors;
 }

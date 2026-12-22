@@ -36,11 +36,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run_reviews' && github.event.label.name != 'skip_tests' && !startsWith(github.event.label.name, 'ci:')) }}
 
 jobs:
-  # One prepared synthetic library per run for the performance shards on the production-calibration release
-  # (P9-CI-047, owner question 47). The dump is cached across runs under its fixture release and manifest, the
-  # migration set and the preparation code; a hit does no database work. Each such shard restores the run's dump,
-  # re-applies the grants, proves it against the dump's inventory and freezes it as its per-target images
-  # (scripts/ci/functional-golden-image.py restore-library-image). Synthetic fixtures only.
+  # The prepared synthetic library of the production-calibration release, cached across runs (P9-CI-047, owner
+  # questions 47 and 59) under its fixture release and manifest, the migration set and the preparation code. No job
+  # waits for this one: on a hit it only looks the key up; on a miss it builds, dumps and saves the image for later
+  # runs while each production-calibration shard builds its own library as before. A shard that finds the key in the
+  # cache restores it, re-applies the grants, proves it against the dump's inventory and freezes it as its per-target
+  # images (scripts/ci/functional-golden-image.py restore-library-image). Synthetic fixtures only.
   e2e_performance_library_image:
     name: "E2E Performance: library image"
     needs:
@@ -71,6 +72,7 @@ jobs:
         with:
           path: ${{ runner.temp }}\performance-library-image
           key: performance-library-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}
+          lookup-only: true
 
       # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
       - name: Checkout trusted fixture downloader
@@ -145,15 +147,6 @@ jobs:
         with:
           path: ${{ runner.temp }}\performance-library-image
           key: ${{ steps.library_image_cache.outputs.cache-primary-key }}
-
-      - name: Upload the library image for this run's shards
-        uses: actions/upload-artifact@v4
-        with:
-          name: performance-library-image
-          path: ${{ runner.temp }}\performance-library-image
-          if-no-files-found: error
-          retention-days: 1
-          overwrite: true
 
   test_android:
     name: Android Build, Lint and Unit Tests
@@ -1681,7 +1674,6 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-      - e2e_performance_library_image
     if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_performance == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     defaults:
@@ -1826,13 +1818,15 @@ jobs:
           "ALBUM_HAVEN_FIXTURE_PROFILE=${{ steps.shard.outputs.fixture_profile }}" | Out-File `
             -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      # The run's one prepared library (e2e_performance_library_image): the shard restores it instead of loading it.
-      - name: Download the shared performance library image
+      # The cached prepared library (e2e_performance_library_image saves it): on a hit the shard restores it instead
+      # of loading and preparing the library; on a miss it builds its own, as it always did.
+      - name: Restore the cached library image
+        id: library_image_cache
         if: ${{ startsWith(matrix.shard, 'synthetic-production-library-') }}
-        uses: actions/download-artifact@v4
+        uses: actions/cache/restore@v4
         with:
-          name: performance-library-image
           path: ${{ runner.temp }}\performance-library-image
+          key: performance-library-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}
 
       - name: Run sequential isolated performance shard
         env:
@@ -1850,7 +1844,7 @@ jobs:
             Browser = "chrome"
             PerformanceContract = "ci"
           }
-          if ("${{ matrix.shard }}".StartsWith("synthetic-production-library-")) {
+          if ("${{ steps.library_image_cache.outputs.cache-hit }}" -eq "true") {
             $runnerArguments += @{ LibraryImage = "${{ runner.temp }}\performance-library-image" }
           }
           if ("${{ steps.shard.outputs.fixture_mode }}" -eq "preloaded-derived") {

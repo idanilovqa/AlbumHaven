@@ -1378,11 +1378,16 @@ def _length_fit(pairing: list[dict[str, object]]) -> tuple[int, float]:
     return sum(gap <= 3 for gap in gaps), statistics.median(gaps) if gaps else math.inf
 
 
-def _certain_editions(album: dict[str, object], trial: dict[str, object], mirror) -> list[tuple]:
-    """(files paired, files within 3 s, median gap, trial) of each edition of the trial's group certain on its tracks."""
+def _certain_editions(album: dict[str, object], trial: dict[str, object], mirror, *, discs: bool = False) -> list[tuple]:
+    """(files paired, files within 3 s, median gap, trial) of each edition of the trial's group certain on its
+    tracks; with ``discs``, of each single disc of its larger editions too."""
     listing = mirror.call("release_group_editions", trial["group"]["id"])
+    editions = (listing or {}).get("releases") or []
+    if discs:
+        editions = editions + [{**edition, "media": [medium]} for edition in editions
+                               if len(edition.get("media") or []) > 1 for medium in edition["media"]]
     fits = []
-    for edition in (listing or {}).get("releases") or []:
+    for edition in editions:
         remote = {**trial["remote"], "tracks": [track for medium in edition.get("media") or []
                                                 for track in medium.get("tracks") or []]}
         signals = album_signals(album, remote)
@@ -1403,7 +1408,7 @@ def _better_fitting_group(album: dict[str, object], best: dict[str, object], oth
     """Another of the artist's release groups titled as near the album whose lengths fit the files better: more
     of them within 3 s, or as many and a median more than ``_MEDIAN_ALIKE`` closer. The tag's year decides only
     between equal fits, and a release lacking a file ``best`` holds never wins. Each group speaks by its best
-    edition; None when every length of ``best`` fits already."""
+    edition, the chosen one's by a disc of a larger edition too; None when every length of ``best`` fits already."""
     tracks = album.get("tracks") or []
     release = {"media": [{"position": 1, "tracks": [{**track, "position": n} for n, track in enumerate(
         best["remote"].get("tracks") or [], start=1)]}]}
@@ -1413,7 +1418,7 @@ def _better_fitting_group(album: dict[str, object], best: dict[str, object], oth
                    if title == best["title"] and group.get("id") and group["id"] != best["group"].get("id")}.values())
     if near == len(tracks) or not rivals or mirror.remaining <= _RETRY_RESERVE:
         return None
-    for _held, own_near, own_median, _trial in _certain_editions(album, best, mirror):
+    for _held, own_near, own_median, _trial in _certain_editions(album, best, mirror, discs=True):
         if (own_near, -own_median) > (near, -median):
             near, median = own_near, own_median
     chosen = None

@@ -201,8 +201,12 @@ jobs:
       # Debug builds compile the debug key's certificate in as their update certificate when Gradle
       # configures. On a fresh runner that key exists only once a build has made it, so the first build
       # had none, no updater and no "Check for update" (ShellSmokeTest#incompatibleWebShowsUpdateRequired).
+      # The runner sets XDG_CONFIG_HOME, so Android's tools default to $XDG_CONFIG_HOME/.android, not
+      # ~/.android (run 51011928997). One folder, named for every later step, serves keytool, Gradle and
+      # the emulator's AVD alike.
       - name: Create the debug signing key before Gradle reads it
         run: |
+          echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
           mkdir -p "$HOME/.android"
           test -f "$HOME/.android/debug.keystore" || keytool -genkeypair -keystore "$HOME/.android/debug.keystore" -storepass android -alias AndroidDebugKey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 
@@ -250,9 +254,9 @@ jobs:
           # gets updates.state (run 50984342845). Name what Gradle compiled and what the key holds.
           compiled=$(grep -ho 'UPDATE_CERTIFICATE_SHA256 = "[^"]*"' app/build/generated/source/buildConfig/stable/debug/org/albumhaven/shell/BuildConfig.java)
           echo "installed build: $compiled"
-          env | grep '^ANDROID' | sort
-          ls -la "$HOME/.android"
-          keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android | grep -E 'Alias name|SHA256:'
+          env | grep -E '^(ANDROID|XDG_CONFIG_HOME)' | sort
+          ls -la "$ANDROID_USER_HOME"
+          keytool -list -v -keystore "$ANDROID_USER_HOME/debug.keystore" -storepass android | grep -E 'Alias name|SHA256:'
           case "$compiled" in *'"'[0-9a-f]*'"') ;; *) echo "::error::The installed update APK was built without an update certificate"; exit 1;; esac
           ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765 -PalbumHavenVersionCode=2 -PalbumHavenVersionName=0.10.1
           cp app/build/outputs/apk/stable/debug/app-stable-debug.apk "$RUNNER_TEMP/update-e2e/offered.apk"

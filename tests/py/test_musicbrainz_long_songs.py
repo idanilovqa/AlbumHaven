@@ -47,8 +47,8 @@ def test_among_editions_whose_lengths_agree_the_closest_fit_outranks_one_agreein
     earlier, closer = edition("e-early", "2004-01-15", -3.4), edition("e-close", "2004-07-01", 1.5)
     assert preferred_release(album, earlier, [earlier, closer], ("", ""), original_year=2004) == closer
     assert preferred_release(album, closer, [earlier, closer], ("", ""), original_year=2004) is None
-    # Both within 3 s: the closer median first; only as close, the earlier one.
-    near = edition("e-near", "2004-01-15", -2.0)
+    # Both within 3 s: a median more than a second closer first; else they fit alike, the earlier one.
+    near = edition("e-near", "2004-01-15", -2.8)
     assert preferred_release(album, near, [near, closer], ("", ""), original_year=2004) == closer
-    alike = edition("e-alike", "2004-01-15", -1.5)
+    alike = edition("e-alike", "2004-01-15", -2.0)
     assert preferred_release(album, closer, [alike, closer], ("", ""), original_year=2004) == alike

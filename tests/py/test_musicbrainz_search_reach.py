@@ -285,6 +285,9 @@ def test_a_few_files_that_fit_a_one_disc_edition_are_not_a_later_sets_disc():
     later = _edition(75, SONGS, SECONDS, discs=[4, 6], date="2021")
     first = _edition(76, SONGS, SECONDS, date="1996")
     assert identity.one_disc_edition(album, later["media"][0], [later, first], 1996) == first
+    # As well: within a second of the set's disc.
+    near = _edition(76, SONGS, [s + 1 for s in SECONDS], date="1996")
+    assert identity.one_disc_edition(album, later["media"][0], [later, near], 1996) == near
     # The set's disc fits its files better: it keeps them.
     apart = _edition(77, SONGS, [s + 9 for s in SECONDS], date="1996")
     assert identity.one_disc_edition(album, later["media"][0], [later, apart], 1996) is None
@@ -421,3 +424,50 @@ def test_an_earlier_album_sharing_songs_with_one_matched_in_full_does_not_take_i
         identity._earlier_partial_copies([_album("Harbour", year=1994), _album("Harbour", year=year)],
                                          [evidence, evidence], results)
         assert (results[0]["state"], results[1]["state"]) == ("release", state)
+
+
+def test_a_compilation_found_by_its_track_count_is_asked_for_nothing_more():
+    wanted = _release(90, "Harbour")
+    client = Client([*OTHERS, wanted])
+    result, _release_found = identity._credited_release(_album("Harbour"), "Various Artists", _Mirror(client, 60))
+    assert result["release_mbid"] == wanted["id"]
+    assert client.asked == [("releases", "Harbour", None, 10)]
+
+
+def test_more_songs_are_sampled_only_when_the_first_led_to_no_release():
+    # The first songs lead to a release that does not fit: more songs would lead to it again.
+    longest = sorted(SONGS, key=lambda song: -len(song))[:4]
+    other = _release(87, "Lantern Hits", [*longest, *(f"Hit {n}" for n in range(14))], [90 + n for n in range(18)])
+    client = Client([other])
+    assert identity._recording_sample_release(_album("Harbour"), _Mirror(client, 60), {}) == (None, None)
+    assert len(client.asked) == 4
+
+
+def test_every_song_in_order_at_other_lengths_is_another_recording():
+    # A concert of the whole album: the same songs, most of them a minute longer.
+    concert = _release(88, "Evening at the Weir", SONGS, [s + 60 for s in SECONDS])
+    assert identity._recording_sample_release(_album("Harbour"), _Mirror(Client([concert]), 60), {}) == (None, None)
+
+
+def test_another_artists_title_costs_no_search_more_than_before():
+    # Another artist's release decides only with the album's track count: that search stands for the plain one.
+    client = Client([])
+    identity._credited_release(_album("Harbour"), "Choir of Lamps", _Mirror(client, 60))
+    titled = [entry for entry in client.asked if entry[0] == "releases" and entry[2] is None]
+    assert [entry[3] for entry in titled] == [10, None]
+
+
+def test_more_songs_are_sampled_when_the_first_share_a_release_only_by_two():
+    longest = sorted(SONGS, key=lambda song: -len(song))
+    weak = _release(89, "Lantern Hits", [*longest[:2], *(f"Hit {n}" for n in range(16))], [90 + n for n in range(18)])
+    misspelt = [f"{song} xq" if song in longest[:4] else song for song in SONGS]
+    wanted = _release(90, "Weir Suite")
+    album = _album("Unrelated Tag", misspelt)
+
+    class Weak(Client):
+        def search_recording_releases(self, title):
+            found = super().search_recording_releases(title)
+            return {**found, "releases": [self._hit(weak)]} if title in {f"{song} xq" for song in longest[:2]} else found
+
+    result, _found_release = identity._recording_sample_release(album, _Mirror(Weak([weak, wanted]), 60), {})
+    assert result["release_mbid"] == wanted["id"]

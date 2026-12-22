@@ -46,3 +46,27 @@ def test_album_418763_negative_a_second_copy_repeating_the_songs_keeps_the_close
     # Two editions of one album in two folders: the songs repeat, so the folders are copies, not two albums.
     album = {"title": "Twin Harbours", "tracks": _tracks(FIRST, "2017 reissue", 0) + _tracks(FIRST[:4], "1994 issue", 100)}
     assert closest_edition(album, [_edition(FIRST)])["id"] == "ed-1"
+
+
+def test_among_editions_of_another_count_fitting_the_files_alike_the_earliest_wins():
+    # Twelve files of a fifteen-track release that several reissues hold alike: with nothing else to tell
+    # the editions apart, the earliest is the album's, whatever the browse lists first; an undated one is last.
+    from music_app.services.musicbrainz_enrichment import _edition_rank
+
+    songs = [("Glass Orchard", 250), ("Paper Kite", 227), ("Night Ferry", 320), ("Open Field", 184),
+             ("Slow Clouds", 284), ("Iron Market", 424), ("Deep Well", 196), ("Small Warning", 208),
+             ("Third Lantern", 360), ("Salt Shop", 94), ("North Yard", 100), ("South Yard", 268)]
+    album = {"title": "Glass Orchard", "tracks": [{"id": n, "title": t, "duration_seconds": s, "track_number": n}
+                                                 for n, (t, s) in enumerate(songs, start=1)]}
+    extra = [{"title": f"Night Ferry (mix {n})", "length": 400000} for n in range(3)]
+
+    def trial(offsets, edition_id):
+        remote = [{"title": t, "length": (s + off) * 1000} for (t, s), off in zip(songs, offsets)] + extra
+        return {"signals": {"durations", "incomplete", "track_list", "year"}, "level": "strong", "title": "exact",
+                "remote": {"tracks": remote}, "release_id": edition_id}
+
+    first = trial([4, 4, 1, 2, 3, 1, 1, 1, 3, 4, 5, 5], "first")
+    reissue = trial([3, 2, 4, 2, 3, 0, 1, 1, 6, 4, 5, 5], "reissue")
+    assert _edition_rank(first, album, "2001-04-18") > _edition_rank(reissue, album, "2004")
+    assert _edition_rank(reissue, album, "1999") > _edition_rank(first, album, "2001-04-18")
+    assert _edition_rank(first, album, "2001-04-18") > _edition_rank(first, album, None)

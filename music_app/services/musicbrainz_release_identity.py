@@ -31,6 +31,7 @@ from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.family import VA_NAMES
 from music_app.services.filename_evidence import identify_by_disc_toc, is_placeholder, parse_album_folder
 from music_app.services.musicbrainz_album_credit_match import credit_names_artist
+from music_app.services.musicbrainz_client import is_video_medium
 from music_app.services.musicbrainz_evidence import (
     GUEST,
     TITLE_RANK,
@@ -52,6 +53,7 @@ from music_app.services.musicbrainz_enrichment import (
     _Mirror,
     _ProviderFailure,
     _compare_tracks,
+    _date_order,
     _fetch_tracks,
     _gather_album_evidence,
     _match_box_set_discs,
@@ -754,13 +756,6 @@ def _ask_once(asked: dict[tuple[str, str], object], mirror: _Mirror, method: str
     return asked[(method, mbid)]
 
 
-def _date_order(date: object) -> int:
-    """A release date's order, earliest lowest: "1998" after "1998-07-09"; an unknown part ("1998-??-09") as if
-    missing; an undated release last."""
-    parts = (str(date or "").split("-") + ["", ""])[:3]
-    return int("".join(part.zfill(width) if part.isdigit() else "9" * width for part, width in zip(parts, (4, 2, 2))))
-
-
 _COMBINED = re.compile(r"\s(?:/|\+|&)\s")
 
 
@@ -826,14 +821,17 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     """The release of the group, from its browse (``editions``), to choose over ``release``, or
     None. A certain fit (its tracklist and count) is required. Ranked by the better fit (every
     track paired, then the local track order, then the files' own disc and number, then an edition listing exactly
-    the files: no track missing, no file extra), then (fitting equally well) an edition of the
-    group's ``original_year`` (the original year comes first, even one listing no
-    lengths), lengths that agree (not only at another speed), then within 3 s, the album's own title,
+    the files: no track missing, no file extra), then lengths that agree (not only at another speed),
+    then within 3 s (an edition listing no lengths never beats one whose lengths fit), then (fitting
+    equally well) an edition of the group's ``original_year``, the album's own title,
     a credit naming the album artist as tagged and then as MusicBrainz names it, the tag's year,
     a title in the album title's script, the earliest release (the original edition, while
     ``EARLIEST_EDITION_STEP``) and the release first chosen. A closer title or credit never
     outranks a better fit or the local order."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
+    # The release first chosen comes from its tracklist, video media included; the browsed editions list
+    # audio media only, as the files do. A DVD beside the CD is no track the files miss.
+    release = {**release, "media": [medium for medium in release.get("media") or [] if not is_video_medium(medium)]}
     tag_name, own_name = (fold(name) for name in (*names, "", "")[:2])
     tag_year = year_of(album.get("year"))
     dates = {edition["id"]: edition.get("date") for edition in editions}
@@ -859,12 +857,13 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
                        + item["release_position"] == item["track_number"] for item in paired["pairing"])
         return (paired["quality"] != "ambiguous", paired["quality"] == "order_exact", paired["aligned"], in_place,
                 not paired["missing"] and not paired["unpaired"],
-                bool(original_year) and year_of(candidate.get("date") or dates.get(candidate["id"])) == original_year,
                 # Lengths that agree only at another speed, or only by a rip's offset, are no better than
                 # lengths that do not.
                 "durations" in signals and not signals & {"speed_shifted", "length_offset"},
                 # Agreeing within 3 s, not only within 1 % of a long track: the closer edition.
                 "durations" in signals and _within_three_seconds(tracks, candidate),
+                # The original year decides between editions fitting alike; the year shown is the group's anyway.
+                bool(original_year) and year_of(candidate.get("date") or dates.get(candidate["id"])) == original_year,
                 _same_text_rank(album.get("title"), candidate.get("title")),
                 2 if credit and credit == tag_name else 1 if credit and credit == own_name else 0,
                 bool(tag_year) and year_of(candidate.get("date")) == tag_year,

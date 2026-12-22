@@ -924,8 +924,8 @@ def test_an_original_year_edition_never_outranks_a_better_fit_and_without_one_th
     assert no_original["release_mbid"] == EXACT
 
 
-def test_an_original_year_edition_that_pairs_every_track_wins_even_without_lengths():
-    # A first-year vinyl lists every song in order but no lengths; a later CD has lengths too.
+def test_an_original_year_edition_listing_no_lengths_never_beats_the_edition_whose_lengths_fit():
+    # A first-year vinyl lists every song in order but no lengths; a later CD's lengths fit the files.
     vinyl = _edition(EXACT, date="1977-07-25")
     for track in vinyl["media"][0]["tracks"]:
         track["length"] = None
@@ -934,11 +934,11 @@ def test_an_original_year_edition_that_pairs_every_track_wins_even_without_lengt
         track["length"] = None
     result = _decide(_local(), _release(CHOSEN), [_edition(CHOSEN, date="1998"), vinyl], {EXACT: tracklist},
                      group_date="1977")[0]
-    assert result["release_mbid"] == EXACT
-    # The negative: without the original year, the edition whose lengths agree stays.
-    result = _decide(_local(), _release(CHOSEN), [_edition(CHOSEN, date="1998"), {**vinyl, "date": "1980"}],
-                     {EXACT: tracklist}, group_date="1977")[0]
     assert result["release_mbid"] == CHOSEN
+    # Fitting as well, the original-year edition is the album's.
+    result = _decide(_local(), _release(CHOSEN), [_edition(CHOSEN, date="1998"), _edition(EXACT, date="1977-07-25")],
+                     {EXACT: _release(EXACT)}, group_date="1977")[0]
+    assert result["release_mbid"] == EXACT
 
 
 def test_a_pseudo_release_gives_way_to_the_original_it_translates_when_that_fits_too():

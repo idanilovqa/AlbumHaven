@@ -23,6 +23,7 @@
 //   node scripts/ci/plan-ci.cjs files --job <id> --suite <suite>   (BROWSER_PLAN_JSON: the plan's browser files)
 //   node scripts/ci/plan-ci.cjs reused --plan <file> --reuse <main reuse claim json> --github-output <file>
 //   node scripts/ci/plan-ci.cjs verify --plan <file> --reports <dir> [--reuse <main reuse claim json>]
+//                                     [--functional-mode <pipeline mode>]
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -166,6 +167,35 @@ function verifyRan(plan, reports, { jobs } = {}) {
     const count = seen.get(unit) || 0;
     if (count === 0 && !partial.has(plannedJob.get(unit))) errors.push(`${unit} did not run`);
     else if (count > 1) errors.push(`${unit} ran ${count} times`);
+  }
+  return errors;
+}
+
+// The functional cases that ran against what had to run, beside verifyRan, which checks only the plan against
+// itself: on a full run the tested commit's registry, otherwise the cases the classifier selected (their titles,
+// focused_run_cases_json). A job main reused ran its plan's cases in the pull request run.
+function functionalCoverageErrors({ plan, reports, mode, registry, selectedTitles = [], reusedJobs = [] }) {
+  const full = mode === 'full';
+  const titles = new Set(selectedTitles);
+  const expected = registry.cases.filter((ownedCase) => full || titles.has(ownedCase.case)).map(functionalUnit);
+  const ran = new Set([
+    ...reports.filter((report) => report.job.startsWith('functional:') && !reusedJobs.includes(report.job))
+      .flatMap((report) => (report.units || []).map(({ unit }) => unit)),
+    ...plan.jobs.filter((job) => job.suite === 'functional' && reusedJobs.includes(job.id)).flatMap((job) => job.units),
+  ]);
+  const wanted = new Set(expected);
+  const errors = [];
+  if (ran.size !== wanted.size) {
+    errors.push(full ? `functional reports ran ${ran.size} cases, but the tested commit's registry holds ${wanted.size}`
+      : `functional reports ran ${ran.size} cases, but the classifier selected ${wanted.size} for this ${mode} run`);
+  }
+  for (const unit of expected.filter((entry) => !ran.has(entry))) {
+    errors.push(full ? `functional case ${unit} of the tested commit's registry did not run`
+      : `functional case ${unit}, which the classifier selected for this ${mode} run, did not run`);
+  }
+  for (const unit of [...ran].filter((entry) => !wanted.has(entry))) {
+    errors.push(full ? `functional case ${unit} ran but is not in the tested commit's registry`
+      : `functional case ${unit} ran but the classifier did not select it for this ${mode} run`);
   }
   return errors;
 }
@@ -335,8 +365,15 @@ function main(args = process.argv.slice(2), { env = process.env, write = (text) 
   if (command === 'verify') {
     const plan = JSON.parse(fs.readFileSync(argument(rest, '--plan'), 'utf8'));
     const reused = reusedJobIds(plan, JSON.parse(argument(rest, '--reuse') || 'null'));
-    const errors = verifyRan(plan, latestAttempts(ciTimes.readReports(argument(rest, '--reports'))),
-      { jobs: plan.jobs.map((job) => job.id).filter((id) => !reused.includes(id)) });
+    const reports = latestAttempts(ciTimes.readReports(argument(rest, '--reports')));
+    const errors = verifyRan(plan, reports, { jobs: plan.jobs.map((job) => job.id).filter((id) => !reused.includes(id)) });
+    // --functional-mode: the run's pipeline mode when it ran functional cases (FOCUSED_RUN_CASES_JSON: their titles).
+    const mode = argument(rest, '--functional-mode');
+    if (mode) {
+      errors.push(...functionalCoverageErrors({
+        plan, reports, mode, registry: readRegistry(), selectedTitles: JSON.parse(env.FOCUSED_RUN_CASES_JSON || '[]'), reusedJobs: reused,
+      }));
+    }
     for (const error of errors) process.stderr.write(`[ci-plan] ${error}\n`);
     return errors.length ? 1 : 0;
   }
@@ -355,5 +392,6 @@ module.exports = {
   matrixOutputs,
   planRun,
   reusedJobIds,
+  functionalCoverageErrors,
   verifyRan,
 };

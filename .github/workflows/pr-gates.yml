@@ -4095,11 +4095,15 @@ jobs:
         if: ${{ needs.review_scope.outputs.ci_plan == 'true' && needs.review_scope.outputs.skip_tests != 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
         env:
           REUSE_JSON: ${{ needs.review_scope.outputs.reuse_json }}
+          # The functional cases that ran are compared with the tested commit's registry on a full run, otherwise with
+          # the cases the classifier selected (scripts/ci/plan-ci.cjs functionalCoverageErrors).
+          FOCUSED_RUN_CASES_JSON: ${{ needs.review_scope.outputs.focused_run_cases_json }}
         run: >-
           node scripts/ci/plan-ci.cjs verify
           --plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
           --reports "$RUNNER_TEMP/ci-times-reports"
           --reuse "$REUSE_JSON"
+          ${{ needs.review_scope.outputs.run_functional == 'true' && format('--functional-mode {0}', needs.review_scope.outputs.pipeline_mode) || '' }}
 
       - name: Validate trusted cloud conclusion
         if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}

@@ -269,3 +269,43 @@ test('the functional jobs main reused are named by job, or all of them when e2e_
   assert.deepEqual(planCi.reusedJobIds(plan, claim), [functional[0].id]);
   assert.deepEqual(planCi.reusedJobIds(plan, { ...claim, jobs: ['e2e_functional'], functionalLegs: [] }), functional.map((job) => job.id));
 });
+
+test('on a full run the gate compares the functional cases that ran with the tested commit\'s registry, not only with the plan', () => {
+  const all = registry.cases.map(functionalUnit);
+  const dropped = registry.cases.find((ownedCase) => ownedCase.suite === 'metadata-mutations');
+  const lacking = planFor(all.filter((unit) => unit !== functionalUnit(dropped)));
+  const reportsOf = (planned) => planned.jobs.map((job) => ({ job: job.id, units: job.units.map((unit) => ({ unit, passed: true })) }));
+  // The plan agrees with itself, so the exactly-once check alone stays green.
+  assert.deepEqual(planCi.verifyRan(lacking, reportsOf(lacking)), []);
+  assert.deepEqual(planCi.functionalCoverageErrors({ plan: lacking, reports: reportsOf(lacking), mode: 'full', registry }), [
+    `functional reports ran 424 cases, but the tested commit's registry holds 425`,
+    `functional case ${functionalUnit(dropped)} of the tested commit's registry did not run`,
+  ]);
+  const full = planFor(all);
+  assert.deepEqual(planCi.functionalCoverageErrors({ plan: full, reports: reportsOf(full), mode: 'full', registry }), []);
+  // A job main reused ran its cases in the pull request run: they count, from the plan.
+  const [reused, ...ran] = full.jobs.filter((job) => job.suite === 'functional');
+  assert.deepEqual(planCi.functionalCoverageErrors({
+    plan: full, reports: reportsOf({ jobs: ran }), mode: 'full', registry, reusedJobs: [reused.id],
+  }), []);
+
+  // An intermediate or focused run compares with the cases the classifier selected, and says so.
+  const selected = registry.cases.filter((ownedCase) => ownedCase.suite === 'metadata-mutations');
+  const partial = planFor(selected.slice(1).map(functionalUnit));
+  assert.deepEqual(planCi.functionalCoverageErrors({
+    plan: partial, reports: reportsOf(partial), mode: 'intermediate', registry, selectedTitles: selected.map((ownedCase) => ownedCase.case),
+  }), [
+    `functional reports ran ${selected.length - 1} cases, but the classifier selected ${selected.length} for this intermediate run`,
+    `functional case ${functionalUnit(selected[0])}, which the classifier selected for this intermediate run, did not run`,
+  ]);
+  const stray = { job: 'functional:functional-job-1', units: [{ unit: 'functional:c|p|t|FTC-X stray', passed: true }] };
+  assert.match(planCi.functionalCoverageErrors({ plan: full, reports: [...reportsOf(full), stray], mode: 'full', registry }).join('\n'),
+    /functional case functional:c\|p\|t\|FTC-X stray ran but is not in the tested commit's registry/);
+});
+
+test('the gate\'s exactly-once step also checks the functional cases against the registry or the selection', () => {
+  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+  const step = workflow.slice(workflow.indexOf('- name: Check each planned unit ran exactly once')).split(/\r?\n\s+- name: /)[0];
+  assert.match(step, /FOCUSED_RUN_CASES_JSON: \$\{\{ needs\.review_scope\.outputs\.focused_run_cases_json \}\}/);
+  assert.match(step, /\$\{\{ needs\.review_scope\.outputs\.run_functional == 'true' && format\('--functional-mode \{0\}', needs\.review_scope\.outputs\.pipeline_mode\) \|\| '' \}\}/);
+});

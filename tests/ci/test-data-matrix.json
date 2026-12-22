@@ -46928,6 +46928,66 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/artistTreeReplaceKeepsPlace.spec.js",
+    "case": "FTC-GALLERY-NAV-052 a deep tree redraw keeps its place while its focused row is replaced › the click's redraw keeps the place when a focus listener reads layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-redraw-keeps-place-at-focus-loss"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeReplaceKeepsPlace.spec.js",
+    "case": "FTC-GALLERY-NAV-052 a deep tree redraw keeps its place while its focused row is replaced › the scroll listener's redraw keeps the place it was revealed at",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-redraw-keeps-place-at-focus-loss"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeReplaceKeepsPlace.spec.js",
+    "case": "FTC-GALLERY-NAV-052 a deep tree redraw keeps its place while its focused row is replaced › a redraw leaves focus outside the tree, and on All artists, where it was",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-redraw-keeps-unreplaced-focus"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeReplaceKeepsPlace.spec.js",
+    "case": "FTC-GALLERY-NAV-052 a deep tree redraw keeps its place while its focused row is replaced › a focused artist the new rows do not hold leaves focus on no other row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-redraw-keeps-unreplaced-focus"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/searchInput.spec.js",
     "case": "Search: typing owns the field cue; keyboard action focus owns only its button",
     "profile": null,

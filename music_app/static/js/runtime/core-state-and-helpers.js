@@ -507,6 +507,14 @@ function resolveSidebarScrollContainer(sidebarList) {
   return sidebar instanceof HTMLElement ? sidebar : null;
 }
 
+// A script that moves the tree stores the place it reached, as the tree's own scroll event does: the next render
+// reads the stored place before the container's, and a scroll event handled just before this move (one a redraw
+// queued at 0) must not stand in for where the list now is (FTC-GALLERY-NAV-052).
+function scrollSidebarListTo(sidebarList, scrollContainer, scrollTop) {
+  scrollContainer.scrollTop = scrollTop;
+  sidebarList.albumHavenSidebarVirtualScrollTop = scrollContainer.scrollTop;
+}
+
 function ensureSidebarVirtualScrollListeners(sidebarList) {
   if (!(sidebarList instanceof HTMLElement)) return;
   const sidebar = sidebarList.closest?.('.sidebar');
@@ -739,7 +747,7 @@ function renderSidebar() {
         const centeredTop = scrollContainer.scrollTop
           + (activeRect.top - desiredActiveTop);
         const maxScrollTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
-        scrollContainer.scrollTop = Math.max(0, Math.min(centeredTop, maxScrollTop));
+        scrollSidebarListTo(el, scrollContainer, Math.max(0, Math.min(centeredTop, maxScrollTop)));
         state.ui.pendingSidebarRevealArtist = '';
         return;
       }
@@ -752,7 +760,7 @@ function renderSidebar() {
       if (activeRect.bottom <= safeBottom) return;
       const overflow = activeRect.bottom - safeBottom;
       const maxScrollTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
-      scrollContainer.scrollTop = Math.max(0, Math.min(scrollContainer.scrollTop + overflow, maxScrollTop));
+      scrollSidebarListTo(el, scrollContainer, Math.max(0, Math.min(scrollContainer.scrollTop + overflow, maxScrollTop)));
     }
   });
 }

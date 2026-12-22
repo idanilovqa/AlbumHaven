@@ -165,6 +165,15 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
 // Puts the tree's markup in `container`. A tree that already leads with All artists keeps that row and its
 // separator, updated in place, and replaces only the rows under them: a window scroll or a newly arrived list
 // never swaps the row out from under a pointer or keyboard on it (FTC-GALLERY-STARTUP-005Q's Home click).
+// A focused row leaves the tree before its rows are replaced, while the list still has its full height. Removed
+// with focus, the row's blur and focusout ran with the list part-emptied, and a layout read there let the browser
+// clamp the tree's scroll to 0; which read did it in the page is not known (FTC-GALLERY-NAV-052). renderSidebar
+// puts focus back on the same artist (restoreSidebarFocus).
+function releaseReplacedSidebarFocus(container, kept = null) {
+  const focused = container.ownerDocument?.activeElement;
+  if (focused && focused !== kept && container.contains(focused) && !kept?.contains(focused)) focused.blur();
+}
+
 function renderSidebarListMarkup(container, view = {}, sidebarArtists = [], options = {}) {
   const allArtists = resolveSidebarAllArtistsRow(view, sidebarArtists, options);
   const mounted = container.firstElementChild;
@@ -173,13 +182,22 @@ function renderSidebarListMarkup(container, view = {}, sidebarArtists = [], opti
     || !mounted?.matches?.('[data-sidebar-all-artists="1"]')
     || !separator?.matches?.('.navigation-tree-separator')
     || (mounted.getAttribute('aria-disabled') === 'true') !== allArtists.disabled) {
-    container.innerHTML = buildSidebarHtml(view, sidebarArtists, options);
+    const markup = buildSidebarHtml(view, sidebarArtists, options);
+    releaseReplacedSidebarFocus(container);
+    container.innerHTML = markup;
     return;
   }
   window.NavigationTree.updateItem(mounted, { count: allArtists.count });
   window.NavigationTree.setItemSelected(mounted, allArtists.selected);
-  while (separator.nextSibling) separator.nextSibling.remove();
-  separator.insertAdjacentHTML('afterend', buildSidebarArtistRowsHtml(view, sidebarArtists, options));
+  // The rows and their spacers are parsed first and replace the old ones in one step: no script runs between
+  // the removal and the insertion, so nothing reads the list while it is shorter.
+  const rows = container.ownerDocument.createRange();
+  rows.setStartAfter(separator);
+  rows.setEnd(container, container.childNodes.length);
+  const fresh = rows.createContextualFragment(buildSidebarArtistRowsHtml(view, sidebarArtists, options));
+  releaseReplacedSidebarFocus(container, mounted);
+  rows.deleteContents();
+  rows.insertNode(fresh);
 }
 
 function buildSidebarArtistRowsHtml(view = {}, sidebarArtists = [], options = {}) {

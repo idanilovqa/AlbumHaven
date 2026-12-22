@@ -213,6 +213,24 @@ test('a selected-artist payload change reveals a fully offscreen row within the 
   assert.equal(context.__testState.ui.pendingSidebarRevealArtist, '');
 });
 
+// The tree's scroll event can store a place a redraw dropped (0) just before the reveal moves the list. The next
+// render reads the stored place first, so a reveal or a nudge that leaves it behind sends the tree back to its top
+// rows (FTC-GALLERY-NAV-052).
+test('a reveal and a player-overlap nudge leave the stored tree place where they scrolled', () => {
+  const { context, sidebarList, scrollContainer } = createHarness();
+  sidebarList.albumHavenSidebarVirtualScrollTop = 0;
+  context.__testRenderSidebar();
+  assert.equal(context.__testState.ui.pendingSidebarRevealArtist, '');
+  assert.ok(scrollContainer.scrollTop > 0);
+  assert.equal(sidebarList.albumHavenSidebarVirtualScrollTop, scrollContainer.scrollTop, 'after the reveal');
+
+  sidebarList.albumHavenSidebarVirtualScrollTop = 0;
+  const revealed = scrollContainer.scrollTop;
+  context.__testRenderSidebar();
+  assert.ok(scrollContainer.scrollTop > revealed, 'the row under the player is nudged into view');
+  assert.equal(sidebarList.albumHavenSidebarVirtualScrollTop, scrollContainer.scrollTop, 'after the nudge');
+});
+
 
 test('hidden and zero-size rows retain a reveal until the selected tree is visible', () => {
   const { context, activeLink, sidebarList, scrollContainer, initialScrollTop } = createHarness();

@@ -21,7 +21,7 @@ test('declared resets name only the reset tables, and the declaring cases no lon
   assert.deepEqual(RESET_TABLES, [
     'app.user_client_layout_preferences', 'app.user_appearance_preferences', 'app.playback_last_played',
     'app.saved_loops', 'app.saved_loop_orders', 'integration.lastfm_settings', 'integration.lastfm_sessions',
-    'integration.listen_history',
+    'integration.listen_history', 'app.playback_claims',
   ]);
   const declaring = readJson('tests/ci/test-data-matrix.json').filter((row) => row.workerAccountReset);
   assert.ok(declaring.length >= 33, `${declaring.length} declaring cases`);

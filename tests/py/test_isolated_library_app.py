@@ -8,6 +8,7 @@ import json
 import math
 import os
 import shutil
+from music_app.services.playback_handover import PlaybackHandoverHub
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import sys
 import threading
@@ -1844,6 +1845,9 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
         def start(self):
             events.append("provider.start")
 
+        def attach_playback_handover_reset(self, reset):
+            events.append("provider.attach-playback-handover-reset")
+
         def gate_pasted_cover_saves(self):
             events.append("provider.gate-pasted-cover-saves")
 
@@ -1946,7 +1950,8 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
     monkeypatch.setattr(
         music_app,
         "create_asgi_app",
-        lambda: SimpleNamespace(state=SimpleNamespace(config={})),
+        lambda: SimpleNamespace(state=SimpleNamespace(
+            config={}, playback_pcm_registry=SimpleNamespace(handover=PlaybackHandoverHub()))),
     )
     monkeypatch.setattr("uvicorn.run", lambda *_args, **_kwargs: events.append("server.run"))
     monkeypatch.setattr(
@@ -1982,6 +1987,7 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
             "provider-candidates.persist",
             "provider.create",
             "provider.start",
+            "provider.attach-playback-handover-reset",
             "provider.gate-pasted-cover-saves",
             "app.prepare-to-serve",
             "provider.gate-problematic-complete-list",
@@ -2082,6 +2088,9 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
 
         def start(self):
             events.append("provider.start")
+
+        def attach_playback_handover_reset(self, reset):
+            events.append("provider.attach-playback-handover-reset")
 
         def gate_pasted_cover_saves(self):
             events.append("provider.gate-pasted-cover-saves")
@@ -2200,7 +2209,8 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
     monkeypatch.setattr(
         music_app,
         "create_asgi_app",
-        lambda: SimpleNamespace(state=SimpleNamespace(config={})),
+        lambda: SimpleNamespace(state=SimpleNamespace(
+            config={}, playback_pcm_registry=SimpleNamespace(handover=PlaybackHandoverHub()))),
     )
     monkeypatch.setattr("uvicorn.run", lambda *_args, **_kwargs: events.append("server.run"))
     monkeypatch.setattr(
@@ -2241,6 +2251,7 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
             "provider-candidates.persist",
             "provider.create",
             "provider.start",
+            "provider.attach-playback-handover-reset",
             "provider.gate-pasted-cover-saves",
             "app.prepare-to-serve",
             "provider.gate-problematic-complete-list",
@@ -2265,6 +2276,7 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
             "provider-candidates.persist",
             "provider.create",
             "provider.start",
+            "provider.attach-playback-handover-reset",
             "provider.gate-pasted-cover-saves",
             "app.prepare-to-serve",
             "provider.gate-problematic-complete-list",

@@ -5292,13 +5292,34 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
         except (ValueError, json.JSONDecodeError):
             self.send_error(400)
             return
-        if not isinstance(payload, dict) or payload.get("action") != "shutdown":
+        action = payload.get("action") if isinstance(payload, dict) else None
+        if action == "reset-playback-handover":
+            self._serve_playback_handover_reset(payload)
+            return
+        if action != "shutdown":
             self.send_error(400)
             return
         global _shutdown_requested_at
         _shutdown_requested_at = time.perf_counter()
         self._send_json({"shutdown": "requested"}, include_body=True)
         signal.raise_signal(signal.SIGTERM)
+
+    def _serve_playback_handover_reset(self, payload: dict[str, Any]) -> None:
+        """Between two cases (worker_account_reset.py, before it restores app.playback_claims): forgets what
+        the handover hub remembers of the account. 409 while the account still has a socket or a press."""
+        from tests.e2e.support.playback_handover_reset import HandoverBusy
+
+        reset = getattr(self.server, "playback_handover_reset", None)
+        account_id = payload.get("account_id")
+        if reset is None or not isinstance(account_id, int) or isinstance(account_id, bool):
+            self.send_error(400)
+            return
+        try:
+            result = reset.reset(account_id)
+        except HandoverBusy as error:
+            self._send_json({"error": str(error)}, include_body=True, status=409)
+            return
+        self._send_json(result, include_body=True)
 
     def _serve_lastfm_request(self) -> None:
         try:
@@ -5978,15 +5999,16 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
             return
         self._send_payload(image_path.read_bytes(), "image/jpeg", include_body=include_body)
 
-    def _send_json(self, payload: dict[str, Any], *, include_body: bool) -> None:
+    def _send_json(self, payload: dict[str, Any], *, include_body: bool, status: int = 200) -> None:
         self._send_payload(
             json.dumps(payload, ensure_ascii=True).encode("utf-8"),
             "application/json",
             include_body=include_body,
+            status=status,
         )
 
-    def _send_payload(self, payload: bytes, content_type: str, *, include_body: bool) -> None:
-        self.send_response(200)
+    def _send_payload(self, payload: bytes, content_type: str, *, include_body: bool, status: int = 200) -> None:
+        self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
@@ -6027,6 +6049,9 @@ class ProviderFixtureService:
 
     def start(self) -> None:
         self._thread.start()
+
+    def attach_playback_handover_reset(self, reset: Any) -> None:
+        self._server.playback_handover_reset = reset
 
     def gate_pasted_cover_saves(self) -> None:
         # The real save still runs and writes the file; it only starts once the test releases the gate. Released
@@ -6405,6 +6430,10 @@ def main() -> None:
         )
         app = create_asgi_app()
         _prepare_timing("app-created")
+        from tests.e2e.support.playback_handover_reset import PlaybackHandoverReset
+
+        handover_reset = PlaybackHandoverReset(app.state.playback_pcm_registry.handover)
+        provider_service.attach_playback_handover_reset(handover_reset)
         assert_production_runtime_configuration(
             app.state.config, temp_root, fixture_media_root=fixture_media_root
         )
@@ -6427,7 +6456,7 @@ def main() -> None:
         )
         import uvicorn
 
-        uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+        uvicorn.run(handover_reset.asgi(app), host="127.0.0.1", port=args.port, log_level="warning")
     except BaseException as exc:
         original_failure = exc
         raise

@@ -90,7 +90,7 @@ def test_live_restore_refuses_a_capture_of_another_account_or_table(auth_lock_in
         with pytest.raises(RuntimeError, match="another account's row"):
             worker_account_reset.restore(connection, stray)
         with pytest.raises(ValueError, match="not a worker-account reset table"):
-            worker_account_reset.capture(connection, ["app.playback_claims"])
+            worker_account_reset.capture(connection, ["app.accounts"])
         with pytest.raises(RuntimeError, match="bootstrap owner changed"):
             worker_account_reset.restore(connection, json.dumps({**json.loads(snapshot), "account_id": fixture.target_id}))
 
@@ -244,6 +244,7 @@ def test_live_lastfm_settings_alone_are_restored_after_integrations_saves_a_time
         # Opening Integrations saves the detected timezone: a settings row and no session.
         save_lastfm_user_timezone(fixture.config, "Europe/Berlin", account_id=fixture.owner_id)
         assert worker_account_reset.restore(connection, snapshot)["integration.lastfm_settings"]["deleted"] == 1
+        connection.commit()  # The app reads through its own connections.
         assert _fingerprints(connection, "integration.lastfm_settings", "saved.account_id = %s", owner) == before
         assert get_lastfm_user_timezone(fixture.config, account_id=fixture.owner_id) == ""
 
@@ -275,3 +276,32 @@ def test_live_restore_refuses_a_capture_above_its_identity_sequence(auth_lock_in
         }]}})
         with pytest.raises(RuntimeError, match="values its sequence never issued"):
             worker_account_reset.restore(connection, stray)
+
+
+def test_live_playback_claims_are_restored_only_after_the_handover_hub_forgets_the_account(auth_lock_inventory):  # noqa: F811
+    fixture = auth_lock_inventory
+    owner = (fixture.owner_id,)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        before = _fingerprints(connection, "app.playback_claims", "saved.account_id = %s", owner)
+        snapshot = worker_account_reset.capture(connection, ["app.playback_claims"])
+        connection.execute("""insert into app.playback_claims
+            (account_id, library_id, client_id, client_surface, token_digest, expires_at, track)
+            values (%s, %s, gen_random_uuid(), 'private_web', %s, now() + interval '1 minute', '{}'::jsonb)""",
+                           (fixture.owner_id, fixture.library_id, bytes(32)))
+        connection.commit()
+        with pytest.raises(RuntimeError, match="handover hub forgets the account"):
+            worker_account_reset.restore(connection, snapshot)
+
+        # A hub that still has the account's socket refuses, and the claim stays as the case left it.
+        def busy(_account_id):
+            raise RuntimeError("the app refused to forget the account's playback handover (409)")
+
+        with pytest.raises(RuntimeError, match="409"):
+            worker_account_reset.restore(connection, snapshot, forget_handover=busy)
+        assert _fingerprints(connection, "app.playback_claims", "saved.account_id = %s", owner) != before
+
+        forgotten = []
+        counts = worker_account_reset.restore(connection, snapshot, forget_handover=forgotten.append)
+        assert forgotten == [fixture.owner_id]
+        assert counts["app.playback_claims"]["deleted"] == 1
+        assert _fingerprints(connection, "app.playback_claims", "saved.account_id = %s", owner) == before

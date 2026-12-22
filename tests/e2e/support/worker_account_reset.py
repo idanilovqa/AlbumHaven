@@ -35,7 +35,8 @@ import argparse
 import json
 import os
 import sys
-from typing import Any
+from typing import Any, Callable
+from urllib import error as urllib_error, request as urllib_request
 
 import psycopg
 from psycopg import sql
@@ -51,7 +52,11 @@ TABLES = (
     "integration.lastfm_settings",
     "integration.lastfm_sessions",
     "integration.listen_history",
+    "app.playback_claims",
 )
+# Restored only after the app's handover hub has forgotten the account (playback_handover_reset.py): the hub
+# keeps a released holder for seconds, and would answer the next case from the previous one.
+HANDOVER_TABLES = frozenset({"app.playback_claims"})
 # Restored only while neither the account nor the capture holds an active Last.fm session.
 DISCONNECTED_TABLES = frozenset({"integration.lastfm_settings", "integration.lastfm_sessions"})
 # The Last.fm retry worker keeps a per-account queue of the listens it still has to send, so listen
@@ -103,13 +108,15 @@ def _columns(connection: Any, table: str) -> tuple[list[str], list[str], list[st
     return [row[0] for row in rows], [row[0] for row in rows if row[1]], [row[0] for row in rows if row[2]]
 
 
-def restore(connection: Any, snapshot: str) -> dict[str, dict[str, int]]:
+def restore(connection: Any, snapshot: str, *,
+            forget_handover: Callable[[int], None] | None = None) -> dict[str, dict[str, int]]:
     """Writes back the worker account's rows that differ from the capture, matched by primary key: rows
     absent from the capture are deleted, captured rows no longer there are inserted with their own
     identity values, and changed rows are updated in place (so rows that reference them, such as a
     loop's peaks, survive). Rows compare by their text, as the write guard fingerprints them. Identity
     sequences are left alone; a capture holding a value above its sequence is refused, so later inserts
-    cannot collide with a restored row."""
+    cannot collide with a restored row. Playback claims need [forget_handover], which clears the app's
+    handover memory of the account first and raises while the account still has a socket."""
     document = json.loads(snapshot)
     account_id = int(document["account_id"])
     if worker_account(connection) != account_id:
@@ -131,6 +138,10 @@ def restore(connection: Any, snapshot: str) -> dict[str, dict[str, int]]:
                     "select exists (select 1 from integration.lastfm_sessions where account_id = %s)",
                     (account_id,)).fetchone()[0]:
                 raise RuntimeError(f"{table} cannot be restored under a Last.fm session")
+            if table in HANDOVER_TABLES:
+                if forget_handover is None:
+                    raise RuntimeError(f"{table} is restored only after the app's handover hub forgets the account")
+                forget_handover(account_id)
             columns, key, identities = _columns(connection, table)
             cursor = _cursor(connection)
             captured = sql.SQL(
@@ -174,6 +185,24 @@ def restore(connection: Any, snapshot: str) -> dict[str, dict[str, int]]:
     return counts
 
 
+def forget_handover_through_harness(account_id: int, *, env=os.environ) -> None:
+    """Asks the harness's app (isolatedLibraryApp.py, its fixture control port) to forget the account's
+    released holders. Refuses without the port, and while the app still has a socket of the account."""
+    port = str(env.get("PLAYWRIGHT_PROVIDER_PORT") or "").strip()
+    if not port.isdigit():
+        raise RuntimeError("playback claims are restored only through the harness app's control port")
+    body = json.dumps({"action": "reset-playback-handover", "account_id": account_id}).encode("utf-8")
+    ask = urllib_request.Request(f"http://127.0.0.1:{port}/app-fixture/control", data=body, method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib_request.urlopen(ask, timeout=10) as response:
+            response.read()
+    except urllib_error.HTTPError as error:
+        raise RuntimeError(f"the app refused to forget the account's playback handover ({error.code})") from None
+    except OSError as error:
+        raise RuntimeError(f"the app's control port did not answer ({type(error).__name__})") from None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=("capture", "restore"), required=True)
@@ -190,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.mode == "capture":
                 sys.stdout.write(capture(connection, args.table) + "\n")
                 return 0
-            result = restore(connection, sys.stdin.read())
+            result = restore(connection, sys.stdin.read(), forget_handover=forget_handover_through_harness)
     except (psycopg.Error, RuntimeError, ValueError) as error:
         # Never the URL: only the error class, and the message of the reset's own refusals.
         detail = "" if isinstance(error, psycopg.Error) else f": {error}"

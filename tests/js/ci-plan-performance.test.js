@@ -26,8 +26,8 @@ const GROUP_SECONDS = {
 function measuredStore(extra = {}) {
   const units = {};
   for (const [target, seconds] of Object.entries(TARGET_SECONDS)) units[`performance:${target}`] = [seconds];
-  for (const [group, seconds] of Object.entries(GROUP_SECONDS)) units[`performance:${ARTIST_TREE}#${group}`] = [seconds];
-  units[`performance:${ARTIST_TREE}#start`] = [30];
+  for (const [group, seconds] of Object.entries(GROUP_SECONDS)) units[`performance:${ARTIST_TREE}@${group}`] = [seconds];
+  units[`performance:${ARTIST_TREE}@start`] = [30];
   return {
     ...times.emptyStore(),
     units: { ...units, ...extra },
@@ -137,4 +137,37 @@ test('a job predicted over 18 minutes warns and names what causes it', () => {
   const slow = measuredStore({ 'performance:cold-start': [1200] });
   const plan = planPerformance({ profiles: profiles(), store: slow });
   assert.ok(plan.warnings.some((warning) => /cold-start/.test(warning) && /18/.test(warning)), plan.warnings.join('\n'));
+});
+
+test('a piece plans from its own samples once it has run, else from its groups scaled to the measured whole', () => {
+  const NAME = 'artist-tree-scroll-navigation';
+  const definitions = require('../../scripts/run-performance-playwright.cjs').PERFORMANCE_TARGETS;
+  const { pieceSeconds } = require('../../scripts/ci/pack-performance-shards.cjs');
+  const store = measuredStore({ [`performance:${NAME}`]: [419 * 2 + 30] });
+  const first = { target: NAME, groups: ['back-and-scroll'] };
+  // The whole now takes twice its groups' sum: each piece's groups scale with it, and each piece adds its start.
+  assert.equal(pieceSeconds(store, first, definitions, [], new Map()), 260 * 2 + 30);
+  store.units[`performance:${NAME}#back-and-scroll`] = [300];
+  assert.equal(pieceSeconds(store, first, definitions, [], new Map()), 300);
+});
+
+test('a previous plan that runs a split target only in part is not kept', () => {
+  const store = measuredStore();
+  const first = planPerformance({ profiles: profiles(), store });
+  // Drop the second piece from the previous plan: keeping it would run artist-tree-scroll-navigation in part.
+  const half = { jobs: first.jobs.map((job) => {
+    const keep = job.targets.filter((target) => !(target.name === ARTIST_TREE && target.groups?.[0] === 'native-response-overlap'));
+    return { ...job, targets: keep, units: job.units.filter((unit) => !unit.includes('#native-response-overlap')) };
+  }) };
+  const next = planPerformance({ profiles: profiles(), store, previousPlan: half });
+  const pieces = unitsOf(next.jobs).filter((unit) => unit.startsWith(`performance:${ARTIST_TREE}`));
+  assert.deepEqual(pieces.sort(), unitsOf(first.jobs).filter((unit) => unit.startsWith(`performance:${ARTIST_TREE}`)).sort());
+});
+
+test('a plan names as estimated only units it runs', () => {
+  const store = measuredStore();
+  for (const key of Object.keys(store.units)) if (key.startsWith(`performance:${ARTIST_TREE}@`)) delete store.units[key];
+  const plan = planPerformance({ profiles: profiles(), store });
+  // Without group times artist-tree runs whole, and the pieces it might have run are not named.
+  assert.deepEqual(plan.estimated, [{ unit: `performance:${ARTIST_TREE}`, source: 'suite estimate' }]);
 });

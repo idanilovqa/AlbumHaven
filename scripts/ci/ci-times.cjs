@@ -4,6 +4,12 @@
 // that pull request's later runs read, so neither a fork nor another pull request writes what others plan
 // from. tests/ci/ci-times-fallback.json is read only when no entry can be restored, and the plan says so.
 //
+// The ci_times job merges a run's job reports into the store it restored and saves the result:
+//   node scripts/ci/ci-times.cjs merge --store <file> --out <file> --run <id> --reports <dir>
+//     [--reused-reports <dir> --reused-jobs <json list of shards>] [--plan <file>]
+// On main, --reused-reports holds the pull request run's reports and --reused-jobs the jobs main reused from
+// it; --plan stores main's plan, which the next plans keep to unless a move is worth it.
+//
 // Each unit keeps its last SAMPLES_KEPT passing samples. The planner uses their median, leaving out a
 // sample above OUTLIER_FACTOR times the median of all samples, so one slow runner does not move a plan.
 const fs = require('node:fs');
@@ -12,6 +18,8 @@ const path = require('node:path');
 const SCHEMA_VERSION = 1;
 const SAMPLES_KEPT = 5;
 const OUTLIER_FACTOR = 3;
+// Reports already merged, by run, job and attempt: a rerun of failed jobs restores this run's own save.
+const MERGED_KEPT = 400;
 const FALLBACK_PATH = path.join(__dirname, '..', '..', 'tests', 'ci', 'ci-times-fallback.json');
 
 function median(values) {
@@ -29,11 +37,14 @@ function plannedSeconds(samples) {
 }
 
 function emptyStore() {
-  return { schemaVersion: SCHEMA_VERSION, savedBy: null, units: {}, setups: {}, plan: null };
+  return { schemaVersion: SCHEMA_VERSION, savedBy: null, units: {}, setups: {}, plan: null, merged: [] };
 }
 
 function validateStore(store) {
   if (!store || store.schemaVersion !== SCHEMA_VERSION) throw new Error('ci times store has another schema version');
+  if (store.merged !== undefined && (!Array.isArray(store.merged) || store.merged.some((id) => typeof id !== 'string'))) {
+    throw new Error('ci times store needs a list of merged report ids');
+  }
   for (const field of ['units', 'setups']) {
     if (!store[field] || typeof store[field] !== 'object' || Array.isArray(store[field])) {
       throw new Error(`ci times store needs an object ${field}`);
@@ -75,8 +86,11 @@ function mergeMeasurements(store, measurements, { savedBy = null, plan } = {}) {
     units: { ...store.units },
     setups: { ...store.setups },
     plan: plan === undefined ? store.plan : plan,
+    merged: [...(store.merged || [])],
   };
-  for (const [key, entry] of Object.entries(measurements.units || {})) {
+  // Units as { key: entry }, or as [key, entry] pairs when one key has several samples.
+  const units = Array.isArray(measurements.units) ? measurements.units : Object.entries(measurements.units || {});
+  for (const [key, entry] of units) {
     if (entry.passed !== true || !Number.isFinite(entry.seconds) || entry.seconds < 0) continue;
     merged.units[key] = appendSamples(merged.units[key], [entry.seconds]);
   }
@@ -84,6 +98,29 @@ function mergeMeasurements(store, measurements, { savedBy = null, plan } = {}) {
     const values = (Array.isArray(seconds) ? seconds : [seconds]).filter((value) => Number.isFinite(value) && value >= 0);
     if (values.length) merged.setups[key] = appendSamples(merged.setups[key], values);
   }
+  return merged;
+}
+
+// Merges the reports a run's jobs wrote (one per job and attempt: the units it ran, passed or not, and its
+// setups), each report once. On main, a job reused from the pull request run brings that run's report, so the
+// store learns its times.
+function reportId(report) {
+  return `${report.run}:${report.job}:${report.attempt}`;
+}
+
+function mergeReports(store, reports, { savedBy = null, plan } = {}) {
+  const done = new Set(store.merged || []);
+  const fresh = reports.filter((report) => !done.has(reportId(report)));
+  // A unit two reports ran (a failed job's earlier attempt) gives one sample from each.
+  const measurements = { units: [], setups: {} };
+  for (const report of fresh) {
+    for (const { unit, seconds, passed } of report.units || []) measurements.units.push([unit, { seconds, passed }]);
+    for (const [key, seconds] of Object.entries(report.setups || {})) {
+      measurements.setups[key] = [...(measurements.setups[key] || []), ...(Array.isArray(seconds) ? seconds : [seconds])];
+    }
+  }
+  const merged = mergeMeasurements(store, measurements, { savedBy, plan });
+  merged.merged = [...merged.merged, ...fresh.map(reportId)].slice(-MERGED_KEPT);
   return merged;
 }
 
@@ -100,6 +137,37 @@ function unitSeconds(store, key, { siblings = [], suite = [] } = {}) {
   return { seconds: 0, source: 'no estimate' };
 }
 
+// Every JSON report under a directory (one artifact folder per job and attempt).
+function readReports(directory) {
+  if (!directory || !fs.existsSync(directory)) return [];
+  return fs.readdirSync(directory, { recursive: true })
+    .map((entry) => path.join(directory, String(entry)))
+    .filter((file) => file.endsWith('.json') && fs.statSync(file).isFile())
+    // Windows PowerShell writes UTF-8 with a byte order mark.
+    .map((file) => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')));
+}
+
+function argument(args, name) {
+  const at = args.indexOf(name);
+  return at >= 0 ? args[at + 1] : undefined;
+}
+
+function main(args = process.argv.slice(2)) {
+  const [command, ...rest] = args;
+  if (command !== 'merge') throw new Error('Usage: ci-times.cjs merge --store <file> --out <file> --run <id> --reports <dir> ...');
+  const reusedJobs = JSON.parse(argument(rest, '--reused-jobs') || '[]').map((shard) => `performance:${shard}`);
+  const reused = readReports(argument(rest, '--reused-reports')).filter((report) => reusedJobs.includes(report.job));
+  const planFile = argument(rest, '--plan');
+  const merged = mergeReports(readStore(argument(rest, '--store')).store, [...readReports(argument(rest, '--reports')), ...reused], {
+    savedBy: { run: String(argument(rest, '--run') || ''), ...(reusedJobs.length ? { reusedJobs: reusedJobs.map((job) => job.slice('performance:'.length)) } : {}) },
+    plan: planFile && fs.existsSync(planFile) ? JSON.parse(fs.readFileSync(planFile, 'utf8')) : undefined,
+  });
+  const out = argument(rest, '--out');
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, `${JSON.stringify(merged)}\n`, 'utf8');
+  return 0;
+}
+
 function setupSeconds(store, key) {
   return plannedSeconds(store.setups[key]);
 }
@@ -110,16 +178,22 @@ function sampleCount(store, key) {
 
 module.exports = {
   FALLBACK_PATH,
+  MERGED_KEPT,
   OUTLIER_FACTOR,
   SAMPLES_KEPT,
   SCHEMA_VERSION,
   emptyStore,
   median,
   mergeMeasurements,
+  mergeReports,
+  main,
   plannedSeconds,
+  readReports,
   readStore,
   sampleCount,
   setupSeconds,
   unitSeconds,
   validateStore,
 };
+
+if (require.main === module) process.exitCode = main();

@@ -99,16 +99,18 @@ if ($Gate -eq 'focused') {
     # As in PR Gates, a generated-isolated target seeds its covers from its shard's download profile.
     $seedByTarget = @{}
     $shardScript = Join-Path $dataRoot 'scripts\ci\resolve-ci-shard.cjs'
-    $seedJson = & node -e "const s=require(process.argv[1]).PERFORMANCE_SHARDS;const o={};for(const c of Object.values(s))for(const t of c.targets)o[t]=c.fixtureDownloadProfile||c.fixtureProfile;process.stdout.write(JSON.stringify(o))" $shardScript
+    $seedJson = & node -e "const s=require(process.argv[1]).PERFORMANCE_PROFILES;const o={};for(const c of Object.values(s))for(const t of c.targets)o[t]=c.fixtureDownloadProfile||c.fixtureProfile;process.stdout.write(JSON.stringify(o))" $shardScript
     if ($LASTEXITCODE -ne 0) { throw 'Could not read the performance shard seed profiles.' }
     $shardTargets = @(($seedJson | ConvertFrom-Json).PSObject.Properties)
     $shardTargets | ForEach-Object { $seedByTarget[$_.Name] = [string]$_.Value }
     # Targets run in PR Gates' shard order (the dispatch helper sorts them), so shared-app batches form as they do there.
     $shardOrder = @($shardTargets | ForEach-Object { $_.Name })
-    $focusedTargets = @($focusedTargets | Sort-Object { $shardOrder.IndexOf($_) })
+    # A piece of a split target (<target>#<group>+<group>, run-performance-playwright.cjs) runs under its target.
+    $focusedTargets = @($focusedTargets | Sort-Object { $shardOrder.IndexOf($_.Split('#')[0]) })
     $targetSeedProfiles = [ordered]@{}
     foreach ($targetName in $focusedTargets) {
-        $target = @($registry.targets | Where-Object { $_.name -ceq $targetName })
+        $baseName = $targetName.Split('#')[0]
+        $target = @($registry.targets | Where-Object { $_.name -ceq $baseName })
         if ($target.Count -ne 1) { throw "Unknown measured target: $targetName" }
         $targetProfiles[$targetName] = if ($target[0].fixtureScale -eq 'production-calibration') {
             'synthetic-production-library'
@@ -116,7 +118,7 @@ if ($Gate -eq 'focused') {
             [string]$target[0].fixtureProfile
         }
         $targetModes[$targetName] = [string]$target[0].fixtureMode
-        $targetSeedProfiles[$targetName] = if ($targetModes[$targetName] -eq 'generated-isolated') { $seedByTarget[$targetName] } else { '' }
+        $targetSeedProfiles[$targetName] = if ($targetModes[$targetName] -eq 'generated-isolated') { $seedByTarget[$baseName] } else { '' }
     }
     $definition.FixtureProfiles = @(@($(if ($focusedCases.Count) { 'functional-core' })) + @($targetProfiles.Values) + @($targetSeedProfiles.Values) |
         Where-Object { $_ } | Select-Object -Unique)

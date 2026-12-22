@@ -17,7 +17,7 @@ const {
 } = require('./pipeline-change-class.cjs');
 const {
   FUNCTIONAL_SHARDS: FUNCTIONAL_SHARD_CONFIGS,
-  PERFORMANCE_SHARDS: PERFORMANCE_SHARD_CONFIGS,
+  PERFORMANCE_PROFILES,
 } = require('./resolve-ci-shard.cjs');
 
 const INCREMENTAL_LINE_LIMIT = 250;
@@ -41,10 +41,27 @@ const FUNCTIONAL_SHARDS = Object.freeze(Object.keys(FUNCTIONAL_SHARD_CONFIGS));
 // assignment in tests/ci/functional-shards.json, and each shard runs only that suite's cases.
 const FUNCTIONAL_SUITE_LABELS = Object.freeze(Object.keys(require('./validate-functional-shards.cjs').FUNCTIONAL_SUITES));
 const PHASE7_TARGETS = ['phase7-auth', 'phase7-admin'];
-const PERFORMANCE_SHARDS = Object.freeze(Object.keys(PERFORMANCE_SHARD_CONFIGS));
-const SUPPORTED_PERFORMANCE_TARGETS = Object.freeze(PERFORMANCE_SHARDS.flatMap(
-  (shard) => PERFORMANCE_SHARD_CONFIGS[shard].targets,
+// Performance labels name fixture profiles (ci:e2e-performance:<profile>); the CI planner (scripts/ci/plan-ci.cjs)
+// spreads the selected targets over jobs from their measured times.
+const PERFORMANCE_PROFILE_NAMES = Object.freeze(Object.keys(PERFORMANCE_PROFILES));
+const SUPPORTED_PERFORMANCE_TARGETS = Object.freeze(PERFORMANCE_PROFILE_NAMES.flatMap(
+  (profile) => PERFORMANCE_PROFILES[profile].targets,
 ));
+
+function profilesOwning(targets) {
+  return PERFORMANCE_PROFILE_NAMES.filter((profile) => PERFORMANCE_PROFILES[profile].targets.some((target) => targets.includes(target)));
+}
+
+// The performance selection the planner receives: each profile with its selected targets in run order.
+function performanceSelection({ profiles = [], targets = [] }) {
+  const selection = {};
+  for (const profile of PERFORMANCE_PROFILE_NAMES) {
+    const selected = PERFORMANCE_PROFILES[profile].targets
+      .filter((target) => profiles.includes(profile) || targets.includes(target));
+    if (selected.length) selection[profile] = selected;
+  }
+  return selection;
+}
 
 function normalizePath(filePath) {
   return String(filePath || '').replaceAll('\\', '/').replace(/^\.\//, '');
@@ -262,19 +279,14 @@ function classifyPipelineLabels(
   const focusedPhase7Targets = PHASE7_TARGETS.filter((target) => (
     labelSet.has(`ci:e2e:${target}`)
   ));
-  const focusedPerformanceShards = PERFORMANCE_SHARDS.filter((shard) => (
-    labelSet.has(`ci:e2e-performance:${shard}`)
-    || performanceTargets.some((target) => (
-      PERFORMANCE_SHARD_CONFIGS[shard].targets.includes(target)
-    ))
-  ));
+  const focusedPerformanceProfiles = PERFORMANCE_PROFILE_NAMES.filter((profile) => labelSet.has(`ci:e2e-performance:${profile}`));
 
   if (focused) {
     const targetPrefixes = ['ci:e2e:', 'ci:e2e-performance:'];
     const supportedTargetLabels = new Set([
       ...FUNCTIONAL_SUITE_LABELS.map((suite) => `ci:e2e:${suite}`),
       ...PHASE7_TARGETS.map((target) => `ci:e2e:${target}`),
-      ...PERFORMANCE_SHARDS.map((shard) => `ci:e2e-performance:${shard}`),
+      ...PERFORMANCE_PROFILE_NAMES.map((profile) => `ci:e2e-performance:${profile}`),
     ]);
     const unsupported = normalized.find((label) => (
       targetPrefixes.some((prefix) => label.startsWith(prefix))
@@ -297,7 +309,7 @@ function classifyPipelineLabels(
     if (
       focusedFunctionalSuites.length
       + focusedPhase7Targets.length
-      + focusedPerformanceShards.length === 0
+      + focusedPerformanceProfiles.length === 0
       && request.exactCases.length + request.areas.length + performanceTargets.length === 0
     ) {
       throw new Error(`${FOCUSED_E2E_LABEL} requires at least one supported target label`);
@@ -313,7 +325,7 @@ function classifyPipelineLabels(
     forceFullReview: !focused && labelSet.has(FORCE_FULL_REVIEW_LABEL),
     focusedFunctionalSuites: focused ? focusedFunctionalSuites : [],
     focusedPhase7Targets: focused ? focusedPhase7Targets : [],
-    focusedPerformanceShards: focused ? focusedPerformanceShards : [],
+    focusedPerformanceProfiles: focused ? focusedPerformanceProfiles : [],
   };
 }
 
@@ -455,8 +467,6 @@ function runCli(env = process.env) {
       : { areas: pipeline.focusedAreas, suites: pipeline.focusedFunctionalSuites });
   }
   const areaShards = focusedSelection.shards.map((shard) => shard.name);
-  const impactShards = PERFORMANCE_SHARDS.filter((shard) => PERFORMANCE_SHARD_CONFIGS[shard].targets
-    .some((target) => impactTargets.includes(target)));
   const functionalShards = {
     full: runs('e2e_functional') ? FUNCTIONAL_SHARDS : [],
     intermediate: areaShards,
@@ -467,11 +477,17 @@ function runCli(env = process.env) {
     require('../../tests/ci/functional-shards.json'),
     functionalShards,
   );
-  const performanceShards = {
-    full: runs('e2e_performance_ci') ? (changeClass === 'shared-fixture' ? impactShards : PERFORMANCE_SHARDS) : [],
-    intermediate: runs('e2e_performance_ci') ? impactShards : [],
-    'focused-e2e': pipeline.focusedPerformanceShards,
-  }[pipeline.pipelineMode];
+  // A shared-fixture change runs every target of each profile it reaches; an intermediate run, only the impact
+  // targets; a focused run, its labelled profiles whole and its named targets alone at the exact stage.
+  const performance = performanceSelection({
+    full: runs('e2e_performance_ci')
+      ? { profiles: changeClass === 'shared-fixture' ? profilesOwning(impactTargets) : PERFORMANCE_PROFILE_NAMES } : {},
+    intermediate: runs('e2e_performance_ci') ? { targets: impactTargets } : {},
+    'focused-e2e': pipeline.focusedStage === 'exact'
+      ? { profiles: pipeline.focusedPerformanceProfiles, targets: pipeline.focusedPerformanceTargets }
+      : { profiles: [...pipeline.focusedPerformanceProfiles, ...profilesOwning(pipeline.focusedPerformanceTargets)] },
+  }[pipeline.pipelineMode]);
+  const runPerformance = Object.keys(performance).length > 0;
   const runPhase7Auth = runs('e2e_phase7_auth') || pipeline.focusedPhase7Targets.includes('phase7-auth');
   const runPhase7Admin = runs('e2e_phase7_admin') || pipeline.focusedPhase7Targets.includes('phase7-admin');
   const event = env.GITHUB_EVENT_PATH
@@ -501,7 +517,7 @@ function runCli(env = process.env) {
     `focused_run_cases_json=${JSON.stringify(focusedSelection.selectedCases.map((ownedCase) => ownedCase.case))}`,
     `functional_shards_json=${JSON.stringify(functionalShards)}`,
     `functional_jobs_json=${JSON.stringify(functionalJobs)}`,
-    `performance_shards_json=${JSON.stringify(performanceShards)}`,
+    `performance_selection_json=${JSON.stringify(performance)}`,
     `change_class=${changeClass}`,
     `selected_jobs_json=${JSON.stringify(selectedJobs)}`,
     `run_test_js=${String(runs('test_js'))}`,
@@ -510,7 +526,7 @@ function runCli(env = process.env) {
     `run_python=${String(runs('test_python'))}`,
     `run_production_parity=${String(runs('e2e_production_parity'))}`,
     `run_functional=${String(functionalShards.length > 0)}`,
-    `run_performance=${String(performanceShards.length > 0)}`,
+    `run_performance=${String(runPerformance)}`,
     `run_phase7_auth=${String(runPhase7Auth)}`,
     `run_phase7_admin=${String(runPhase7Admin)}`,
     // Owner-approved (2026-11-29): the phone suites run on every full pull-request pipeline.
@@ -520,7 +536,7 @@ function runCli(env = process.env) {
       ...(functionalShards.length ? ['e2e_functional'] : []),
       ...(runPhase7Auth ? ['e2e_phase7_auth'] : []),
       ...(runPhase7Admin ? ['e2e_phase7_admin'] : []),
-      ...(performanceShards.length ? ['e2e_performance_ci'] : []),
+      ...(runPerformance ? ['e2e_performance_ci'] : []),
     ])}`,
   ].join('\n');
   fs.appendFileSync(outputPath, `${output}\n`, 'utf8');
@@ -536,7 +552,7 @@ module.exports = {
   FORCE_FULL_REVIEW_LABEL,
   FUNCTIONAL_SHARDS,
   INCREMENTAL_LINE_LIMIT,
-  PERFORMANCE_SHARDS,
+  PERFORMANCE_PROFILE_NAMES,
   PHASE7_TARGETS,
   classifyPipelineLabels,
   applyPipelineSkips,

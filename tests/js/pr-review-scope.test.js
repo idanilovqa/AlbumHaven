@@ -4,7 +4,9 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
-const PERFORMANCE_SHARD_COUNT = Object.keys(require('../../scripts/ci/resolve-ci-shard.cjs').PERFORMANCE_SHARDS).length;
+const { PERFORMANCE_PROFILES } = require('../../scripts/ci/resolve-ci-shard.cjs');
+// A complete run selects every target of every profile; the planner (scripts/ci/plan-ci.cjs) makes the jobs.
+const ALL_PERFORMANCE = Object.fromEntries(Object.entries(PERFORMANCE_PROFILES).map(([profile, config]) => [profile, config.targets]));
 
 const classifierPath = path.resolve(__dirname, '..', '..', 'scripts', 'ci', 'classify-pr-review-scope.cjs');
 const {
@@ -247,7 +249,7 @@ test('full-review label forces a whole-PR review only when functional changes ex
   }).mode, 'none');
 });
 
-test('focused E2E labels select only named functional, Phase 7, and performance shards', () => {
+test('focused E2E labels select only named functional suites, Phase 7 targets, and performance profiles', () => {
   assert.deepEqual(classifyPipelineLabels([
     'ci:focused-e2e',
     'ci:e2e:gallery-search-visual',
@@ -263,7 +265,7 @@ test('focused E2E labels select only named functional, Phase 7, and performance 
     forceFullReview: false,
     focusedFunctionalSuites: ['gallery-search-visual'],
     focusedPhase7Targets: ['phase7-auth'],
-    focusedPerformanceShards: ['playback-media'],
+    focusedPerformanceProfiles: ['playback-media'],
   });
 });
 
@@ -275,14 +277,14 @@ test('functional family labels select their suites, not physical shards', () => 
   ]).focusedFunctionalSuites, ['cover-providers', 'playback-utilities']);
 });
 
-test('an exact performance target selects its owning shard without expanding the target', () => {
+test('an exact performance target selects no profile label, so it runs alone', () => {
   const request = parseFocusedE2eRequest(
     '<!-- album-haven-focused-e2e:{"performanceTargets":["scan-cached"]} -->',
   );
   const result = classifyPipelineLabels(['ci:focused-e2e'], request);
   assert.equal(result.focusedStage, 'exact');
   assert.deepEqual(result.focusedPerformanceTargets, ['scan-cached']);
-  assert.deepEqual(result.focusedPerformanceShards, ['scan-library']);
+  assert.deepEqual(result.focusedPerformanceProfiles, []);
 });
 
 test('a Phase 7 target accepts exact FTC cases without a functional area', () => {
@@ -367,7 +369,7 @@ test('full mode is the default and accepts the explicit full-review label', () =
     forceFullReview: false,
     focusedFunctionalSuites: [],
     focusedPhase7Targets: [],
-    focusedPerformanceShards: [],
+    focusedPerformanceProfiles: [],
   });
   assert.equal(classifyPipelineLabels(['ci:full-review']).forceFullReview, true);
 });
@@ -731,7 +733,7 @@ test('the classifier records the change class and per-job flags of each class', 
   const mixed = run('3\t1\tapps/android-shell/app/build.gradle.kts\n2\t0\tmusic_app/app.py\n');
   assert.equal(mixed.change_class, 'full');
   assert.deepEqual(jobs(mixed), TEST_JOBS);
-  assert.equal(JSON.parse(mixed.performance_shards_json).length, PERFORMANCE_SHARD_COUNT);
+  assert.deepEqual(JSON.parse(mixed.performance_selection_json), ALL_PERFORMANCE);
   const focused = run('3\t1\tdocs/guide.md\n', { labels: ['ci:focused-e2e', 'ci:e2e:metadata-mutations'] });
   assert.deepEqual(jobs(focused), [], 'focused runs select no full-matrix job');
   assert.equal(focused.run_functional, 'true');
@@ -802,7 +804,9 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
     assert.equal(output.run_functional, 'false', 'no areas named');
     const targets = JSON.parse(output.focused_performance_targets_json);
     assert.ok(targets.includes('edit-tags-split-merge') && targets.includes('cover-lookup'), 'impact-selected targets');
-    assert.ok(JSON.parse(output.performance_shards_json).length < PERFORMANCE_SHARD_COUNT);
+    // Only the impact targets, each in its own profile.
+    const selection = JSON.parse(output.performance_selection_json);
+    assert.deepEqual(Object.values(selection).flat().sort(), [...targets].sort());
   }
   const areas = values({ focusedBody: '<!-- album-haven-focused-e2e:{"areas":["problematic-files"]} -->' });
   assert.equal(areas.run_functional, 'true');
@@ -826,7 +830,7 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
     const output = values(options);
     assert.equal(output.pipeline_mode, 'full', JSON.stringify(options));
     assert.deepEqual(jobs(output), TEST_JOBS.filter((job) => !job.startsWith('test_android')));
-    assert.equal(JSON.parse(output.performance_shards_json).length, PERFORMANCE_SHARD_COUNT);
+    assert.deepEqual(JSON.parse(output.performance_selection_json), ALL_PERFORMANCE);
     assert.equal(JSON.parse(output.functional_shards_json).length, 56);
     assert.equal(JSON.parse(output.functional_jobs_json).length, 33);
   }
@@ -838,4 +842,19 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
   assert.equal(values({ action: 'ready_for_review', labels: ['run_reviews'] }).mode, 'full');
   const focused = values({ labels: ['ci:focused-e2e', 'ci:e2e:metadata-mutations', MERGE_CANDIDATE_LABEL] });
   assert.equal(focused.pipeline_mode, 'focused-e2e', 'a focused request stays focused');
+});
+
+test('the planner receives labelled profiles whole and exact focused targets alone', () => {
+  const mergeBase = 'a'.repeat(40);
+  const docs = { numstatByBase: { [mergeBase]: '1\t0\tdocs/guide.md\n' } };
+  const selection = (options) => JSON.parse(runScopeCli({ ...docs, ...options }).performance_selection_json);
+  assert.deepEqual(selection({
+    labels: ['ci:focused-e2e'],
+    focusedBody: '<!-- album-haven-focused-e2e:{"performanceTargets":["scan-cached","cover-lookup"]} -->',
+  }), { 'synthetic-production-library': ['cover-lookup'], 'scan-library': ['scan-cached'] });
+  assert.deepEqual(selection({ labels: ['ci:focused-e2e', 'ci:e2e-performance:playback-media'] }),
+    { 'playback-media': ['playback-start', 'gapless-playback'] });
+  // A label names a profile; the planner's job names are not labels.
+  assert.throws(() => runScopeCli({ ...docs, labels: ['ci:focused-e2e', 'ci:e2e-performance:synthetic-production-library-3'] }),
+    /Unsupported focused E2E target label/);
 });

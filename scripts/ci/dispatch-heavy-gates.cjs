@@ -20,8 +20,16 @@
 // update E2E, N times in one job, reporting each repetition and failing on any failed one.
 // --installed <ref> makes the android-update gate install that build first (default: the tested
 // commit), e.g. --installed android/stable/13 for the owner's update path.
+//
+// Plan replay: --plan <run-id> --job <shard> runs one performance job of that PR Gates run's plan
+// (its ci-plan artifact, scripts/ci/plan-ci.cjs) as focused targets: the same units, a split
+// target's piece included, in the plan's order (run-regression-gate.ps1 orders them by profile, as
+// the planner does). It is used to diagnose a flake.
 
 const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 // K: the most heavy runs queued or running at once, account-wide (owner-approved 4, 2026-12-05).
 const MAX_ACTIVE_HEAVY_RUNS = 4;
@@ -126,8 +134,28 @@ function decide(selection, runs, limit = MAX_ACTIVE_HEAVY_RUNS) {
   return { dispatch: true, reason: `Starting: ${name}` };
 }
 
+// One planned performance job's units, as the focused gate's targets.
+function planJobTargets(plan, runId, shard) {
+  const job = (plan.jobs || []).find((entry) => entry.shard === shard);
+  if (!job) {
+    throw new Error(`run ${runId}'s plan has no performance job ${shard}; it has ${(plan.jobs || []).map((entry) => entry.shard).join(', ')}`);
+  }
+  return job.targets.map((target) => (target.groups ? `${target.name}#${target.groups.join('+')}` : target.name));
+}
+
+// The run's ci-plan artifact, downloaded into a new empty folder and parsed as data.
+function defaultReadPlan(runId) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-plan-'));
+  try {
+    execFileSync('gh', ['run', 'download', String(runId), '--name', 'ci-plan', '--dir', directory], { stdio: 'ignore' });
+    return JSON.parse(fs.readFileSync(path.join(directory, 'ci-plan.json'), 'utf8'));
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 function parseArgs(argv) {
-  const options = { gates: [], cases: [], targets: [], repeat: 1, installed: '', dryRun: false, workflowRef: 'main' };
+  const options = { gates: [], cases: [], targets: [], repeat: 1, installed: '', dryRun: false, workflowRef: 'main', plan: '', job: '' };
   const lists = { '--gates': 'gates', '--cases': 'cases', '--targets': 'targets' };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -140,9 +168,12 @@ function parseArgs(argv) {
     else if (flag === '--workflow-ref') options.workflowRef = value;
     else if (flag === '--repeat') options.repeat = /^\d+$/.test(value) ? Number(value) : NaN;
     else if (flag === '--installed') options.installed = value;
+    else if (flag === '--plan') options.plan = value;
+    else if (flag === '--job') options.job = value;
     else throw new Error(`Unknown option: ${flag}`);
   }
   if (!options.ref) throw new Error('--ref <commit> is required.');
+  if (Boolean(options.plan) !== Boolean(options.job)) throw new Error('--plan and --job go together.');
   return options;
 }
 
@@ -156,8 +187,13 @@ function defaultResolveCommit(ref) {
 
 function main(argv, {
   gh = defaultGh, resolveCommit = defaultResolveCommit, log = console.log, approvedTitles = approvedFunctionalTitles,
+  readPlan = defaultReadPlan,
 } = {}) {
   const options = parseArgs(argv);
+  if (options.plan) {
+    options.targets.push(planJobTargets(readPlan(options.plan), options.plan, options.job).join(','));
+    log(`Plan replay: replaying ${options.job} of run ${options.plan}`);
+  }
   // One commit per run: a branch name is pinned to its commit so duplicates compare equal.
   const selection = buildSelection({
     ...options, ref: resolveCommit(options.ref), installed: options.installed && resolveCommit(options.installed),

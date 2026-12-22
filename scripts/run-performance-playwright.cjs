@@ -1352,7 +1352,46 @@ function resolvePathTarget(targetInput) {
   );
 }
 
+// Every way a target may run: whole, or cut at any subset of the cut points its split declares. Each
+// variant is a list of pieces in order; a whole target is one piece with groups null.
+function targetVariants(name, definition = PERFORMANCE_TARGETS[name]) {
+  const groups = definition?.split?.groups;
+  if (!groups) return [[{ target: name, groups: null }]];
+  const cuts = groups.map((group, index) => (index > 0 && group.cutBefore ? index : null)).filter((index) => index !== null);
+  const variants = [];
+  for (let mask = 0; mask < 2 ** cuts.length; mask += 1) {
+    const bounds = [0, ...cuts.filter((_, bit) => mask & (2 ** bit)), groups.length];
+    variants.push(mask === 0
+      ? [{ target: name, groups: null }]
+      : bounds.slice(0, -1).map((start, at) => ({ target: name, groups: groups.slice(start, bounds[at + 1]).map((group) => group.name) })));
+  }
+  return variants;
+}
+
+// `<target>#<group>+<group>` runs one declared piece of a split target: only its groups' spec files and
+// cases, under the target's own filter, budgets and report, with an artifact folder of its own.
+function resolvePerformancePiece(targetInput) {
+  const [name, groupList] = targetInput.split('#');
+  const base = resolveNamedTarget(name);
+  if (!base) throw new Error(`Unknown performance target in piece ${targetInput}.`);
+  const targetName = resolveTargetName(base);
+  if (!base.split) throw new Error(`Performance target ${targetName} declares no split.`);
+  const groups = groupList.split('+');
+  const declared = targetVariants(targetName, base).flat()
+    .some((piece) => piece.groups && piece.groups.join('+') === groups.join('+'));
+  if (!declared) throw new Error(`${targetInput} is not a declared piece of ${targetName}.`);
+  const owned = base.split.groups.filter((group) => groups.includes(group.name));
+  return {
+    ...base,
+    aliasNames: [`${targetName}#${groups.join('+')}`],
+    piece: { target: targetName, groups },
+    specPaths: owned.flatMap((group) => group.specs.map((spec) => `${base.specPath}/${spec}`)),
+    casePatterns: owned.flatMap((group) => group.cases),
+  };
+}
+
 function resolvePerformanceTarget(targetInput) {
+  if (String(targetInput).includes('#')) return resolvePerformancePiece(String(targetInput).trim());
   const namedTarget = resolveNamedTarget(targetInput);
   if (namedTarget) {
     return namedTarget;
@@ -1449,7 +1488,8 @@ function resolveTargetName(target) {
 function resolveMeasuredTestTimeoutMs(targets) {
   const table = JSON.parse(fs.readFileSync(measuredTestTimeoutsPath, 'utf8')).targets;
   return Math.max(...targets.map((target) => {
-    const timeoutMs = table[resolveTargetName(target)]?.timeoutMs;
+    // A piece of a split target runs under its target's timeout.
+    const timeoutMs = table[target.piece?.target || resolveTargetName(target)]?.timeoutMs;
     if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) {
       throw new Error(
         `No measured test timeout for performance target ${target.aliasNames?.[0] || target.specPath}; `
@@ -1479,7 +1519,7 @@ function buildMeasuredTimeoutEnv(options, targets) {
 }
 
 function buildTargetRunnerArgs(target, options) {
-  const args = ['test', target.specPath];
+  const args = ['test', ...(target.specPaths || [target.specPath])];
 
   if (target.kind === 'isolated') {
     args.push(
@@ -2163,9 +2203,11 @@ function printAggregatedThresholdSummary(target, summary) {
 
 function resolvePerformanceTargetArtifactRoot(target) {
   const targetName = String(target?.aliasNames?.[0] || target?.specPath || 'target');
+  // A piece of a split target keeps its '#' and '+' (<target>#<group>+<group>): the shard runner and the
+  // workflow name its folder and artifacts by that name.
   const targetId = targetName
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/[^a-z0-9#+]+/g, '-')
     .replace(/^-+|-+$/g, '') || 'target';
   return path.join(performanceTargetArtifactsRoot, targetId);
 }
@@ -3242,6 +3284,7 @@ module.exports = {
     formatSuiteTerminalSummary,
   },
   PERFORMANCE_TARGETS,
+  targetVariants,
 };
 
 if (require.main === module) {

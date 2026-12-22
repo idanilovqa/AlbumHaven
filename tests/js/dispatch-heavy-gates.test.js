@@ -294,3 +294,27 @@ test('the gate runner selects focused cases by the same rule as the helper', () 
   assert.match(runner, /"\(\?:\^\|\[\^A-Z0-9-\]\)\$\(\[regex\]::Escape\(\$selector\)\)\(\?:\$\|\[\^A-Z0-9-\]\)"/);
   assert.match(runner, /\$_\.Title\.StartsWith\("\$selector ", \[StringComparison\]::Ordinal\)/);
 });
+
+test('--plan <run> --job <shard> replays one planned performance job: its units, pieces included, as focused targets', () => {
+  const plan = { schemaVersion: 1, jobs: [
+    { id: 'performance:synthetic-production-library-1', shard: 'synthetic-production-library-1',
+      targets: [{ name: 'artist-family', groups: null }, { name: 'artist-tree-scroll-navigation', groups: ['back-and-scroll'] }] },
+    { id: 'performance:scan-library', shard: 'scan-library', targets: [{ name: 'scan-cold', groups: null }] },
+  ] };
+  const reads = [];
+  const { gh, calls } = fakeGh([]);
+  const lines = [];
+  const exitCode = main(['--ref', SHA, '--plan', '8765', '--job', 'synthetic-production-library-1'], {
+    gh, resolveCommit: () => SHA, log: (line) => lines.push(line), approvedTitles: () => TITLES,
+    readPlan: (runId) => { reads.push(runId); return plan; },
+  });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(reads, ['8765']);
+  assert.deepEqual(calls.at(-1).slice(-2), ['-f', 'inputs[targets]=artist-family,artist-tree-scroll-navigation#back-and-scroll']);
+  assert.match(lines.join('\n'), /replaying synthetic-production-library-1 of run 8765/);
+  assert.throws(() => main(['--ref', SHA, '--plan', '8765', '--job', 'missing'], {
+    gh, resolveCommit: () => SHA, log: () => {}, approvedTitles: () => TITLES, readPlan: () => plan,
+  }), /run 8765's plan has no performance job missing; it has synthetic-production-library-1, scan-library/);
+  assert.throws(() => main(['--ref', SHA, '--plan', '8765'], { gh, resolveCommit: () => SHA, log: () => {}, readPlan: () => plan }),
+    /--plan and --job go together/);
+});

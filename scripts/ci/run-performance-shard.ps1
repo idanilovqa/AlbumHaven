@@ -37,7 +37,11 @@ param(
     [string]$RawLibraryImage = '',
     [string]$RawLibraryImageExport = '',
     # gallery-artwork-diversity's derivative cache (P9-CI-056), handed to prepare-artwork-diversity-fixture.ps1.
-    [string]$ArtworkDiversityCache = ''
+    [string]$ArtworkDiversityCache = '',
+    # The CI planner's time report (scripts/ci/ci-times.cjs mergeReports): the units this job ran, each with its
+    # seconds and result, and its preparation and restores under the plan's profile name.
+    [string]$TimesReport = '',
+    [string]$TimesProfile = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -136,6 +140,17 @@ $databaseMutatingTargets = @(
 $selfRestoringTargets = @('cold-start')
 $restorePreparedDatabaseBeforeNextTarget = $false
 $targetIndex = 0
+$shardClock = [Diagnostics.Stopwatch]::StartNew()
+# The workflow's steps before this runner (checkout, tools, caches): a hosted job's Runner.Worker process starts
+# with the job.
+$jobSetupSeconds = $null
+if ($env:GITHUB_ACTIONS -ceq 'true') {
+    $worker = @(Get-Process -Name 'Runner.Worker' -ErrorAction SilentlyContinue | Sort-Object StartTime -Descending)
+    if ($worker.Count -gt 0) { $jobSetupSeconds = [Math]::Round(((Get-Date) - $worker[0].StartTime).TotalSeconds, 1) }
+}
+$prepareSeconds = $null
+$restoreSeconds = [System.Collections.Generic.List[double]]::new()
+$unitTimes = [System.Collections.Generic.List[object]]::new()
 $postgresServiceName = "postgresql-x64-$ExpectedPostgresMajor"
 $verifiedBaseFixtureRoot = $env:ALBUM_HAVEN_FIXTURE_ROOT
 $goldenImageTool = Join-Path $RepositoryRoot 'scripts\ci\functional-golden-image.py'
@@ -496,10 +511,17 @@ try {
         $targetIndex += 1
         if ($sharedAppFollowers -contains $target) { continue }
         $unitTargets = @(if ($sharedAppUnits.ContainsKey($target)) { $sharedAppUnits[$target] } else { $target })
+        # A piece of a split target (<target>#<group>+<group>) shares its target's database rules.
+        $baseTarget = $target.Split('#')[0]
         if ($restorePreparedDatabaseBeforeNextTarget) {
-            if ($selfRestoringTargets -notcontains $target) { Restore-PerformanceDatabase }
+            if ($selfRestoringTargets -notcontains $baseTarget) {
+                $restoreClock = [Diagnostics.Stopwatch]::StartNew()
+                Restore-PerformanceDatabase
+                $restoreSeconds.Add([Math]::Round($restoreClock.Elapsed.TotalSeconds, 1))
+            }
             $restorePreparedDatabaseBeforeNextTarget = $false
         }
+        if ($null -eq $prepareSeconds) { $prepareSeconds = [Math]::Round($shardClock.Elapsed.TotalSeconds, 1) }
         $targetPort = Get-SafeTargetPort -SequenceIndex ($targetIndex - 1)
         $targetClock = [Diagnostics.Stopwatch]::StartNew()
         Write-ShardProgress "target $targetIndex/$($targetNames.Count) $($unitTargets -join '+') started on port $targetPort"
@@ -508,10 +530,10 @@ try {
         $targetExitCode = 1
         try {
             $env:ALBUM_HAVEN_E2E_WRITABLE_MEDIA_ROOT = $null
-            if ($target -eq 'edit-tags-post-edit') {
+            if ($baseTarget -eq 'edit-tags-post-edit') {
                 Prepare-EditTagsWritableMedia
             }
-            if ($target -eq 'loose-tracks-open') {
+            if ($baseTarget -eq 'loose-tracks-open') {
                 Add-PerformanceFixtureScenario 'looseTracksLargeLibrary'
             }
             $env:PLAYWRIGHT_PORT = [string]$targetPort
@@ -552,10 +574,16 @@ try {
                 if ($memberFailed -and -not $failedTargets.Contains($unitTarget)) { [void]$failedTargets.Add($unitTarget) }
                 $conclusion = if ($memberFailed) { 'failure' } else { 'success' }
                 Write-CiJob $unitTarget $conclusion
+                # A shared-app batch shares its span equally among its members.
+                $unitTimes.Add([ordered]@{
+                    unit = "performance:$unitTarget"
+                    seconds = [Math]::Round($targetClock.Elapsed.TotalSeconds / $unitTargets.Count, 1)
+                    passed = -not $memberFailed
+                })
                 Write-ShardProgress "target $unitTarget finished: $conclusion in $([Math]::Round($targetClock.Elapsed.TotalSeconds, 1)) s"
             }
         }
-        $restorePreparedDatabaseBeforeNextTarget = $databaseMutatingTargets -contains $target
+        $restorePreparedDatabaseBeforeNextTarget = $databaseMutatingTargets -contains $baseTarget
         if ($processCleanupFailed) { throw "Performance target $target process cleanup is unproven; stopping remaining targets." }
         if ($targetPortFailure) { throw "Performance target $target cleanup failed; shard continuation is unsafe: $targetPortFailure" }
     }
@@ -637,6 +665,24 @@ try {
             $teardownFailure = "state root teardown: $($_.Exception.Message)"
         }
     }
+}
+
+# Only a job that reached its first target reports a preparation; a failed unit is reported and gives no sample.
+if ($TimesReport) {
+    $imageCase = if ($LibraryImage) { 'prepared' } elseif ($RawLibraryImage) { 'raw' } else { 'built' }
+    $setups = [ordered]@{}
+    if ($null -ne $jobSetupSeconds -and $jobSetupSeconds -ge 0) { $setups['performance:job'] = $jobSetupSeconds }
+    if ($null -ne $prepareSeconds -and $TimesProfile) {
+        $setups["performance:${TimesProfile}:prepare:$imageCase"] = $prepareSeconds
+        if ($restoreSeconds.Count -gt 0) { $setups["performance:${TimesProfile}:restore"] = @($restoreSeconds) }
+    }
+    [ordered]@{
+        run = [string]$env:GITHUB_RUN_ID
+        attempt = [string]$RunAttempt
+        job = "performance:$ShardName"
+        units = @($unitTimes)
+        setups = $setups
+    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $TimesReport -Encoding utf8
 }
 
 if ($processCleanupFailed -or $targetPortCleanupFailed) {

@@ -87,34 +87,15 @@ const PERFORMANCE_PROFILES = Object.freeze({
   },
 });
 
-// The CI performance jobs, longest first. A profile that would pass the 15-minute job cap runs as order-preserving parts, each with its own preparation; the parts are what
-// scripts/ci/pack-performance-shards.cjs plans from tests/ci/performance-shard-weights.json.
-function performancePart(profile, targets) {
-  return Object.freeze({ ...PERFORMANCE_PROFILES[profile], targets: Object.freeze(targets) });
+/** The profile a planned performance job belongs to: its own name, or <profile>-<n> (scripts/ci/pack-performance-shards.cjs). */
+function performanceShardProfile(shard) {
+  const name = String(shard || '');
+  return PERFORMANCE_PROFILES[name] ? name : (Object.keys(PERFORMANCE_PROFILES).find((profile) => new RegExp(`^${profile}-\\d+$`).test(name)) || null);
 }
-const PERFORMANCE_SHARDS = Object.freeze({
-  'synthetic-production-library-3': performancePart('synthetic-production-library', [
-    'artist-tree-scroll-navigation',
-  ]),
-  'synthetic-production-library-2': performancePart('synthetic-production-library', [
-    'edit-tags-post-edit', 'search-all-artists', 'artist-family', 'notification-history', 'search-during-scan',
-  ]),
-  'synthetic-production-library-1': performancePart('synthetic-production-library', [
-    'selected-artist', 'cover-lookup', 'search-browse', 'edit-tags-split-merge', 'loose-tracks-open',
-  ]),
-  'synthetic-production-library-4': performancePart('synthetic-production-library', [
-    'edit-tags-api-consecutive', 'cold-start',
-  ]),
-  'gallery-artwork-diversity': PERFORMANCE_PROFILES['gallery-artwork-diversity'],
-  'scan-library': PERFORMANCE_PROFILES['scan-library'],
-  'synthetic-large-library': PERFORMANCE_PROFILES['synthetic-large-library'],
-  'utility-problematic-files': PERFORMANCE_PROFILES['utility-problematic-files'],
-  'playback-media': PERFORMANCE_PROFILES['playback-media'],
-});
 
-/** Whether a performance shard restores the run's shared library image instead of preparing the library. */
+/** Whether a planned performance job restores the run's shared library image instead of preparing the library. */
 function usesPerformanceLibraryImage(shard) {
-  return PERFORMANCE_SHARDS[String(shard || '')]?.libraryImage === true;
+  return PERFORMANCE_PROFILES[performanceShardProfile(shard)]?.libraryImage === true;
 }
 
 function resolveFunctionalShard(shard) {
@@ -129,20 +110,17 @@ function resolveFunctionalShard(shard) {
   };
 }
 
-function resolvePerformanceShard(shard) {
+// A performance job's configuration comes from the run's plan (scripts/ci/plan-ci.cjs matrixOutputs), which
+// names each job's profile and targets; a split target's piece is `<target>#<group>+<group>`.
+function resolvePerformanceShard(shard, plan) {
   const key = String(shard || '');
-  const config = PERFORMANCE_SHARDS[key];
-  if (!config) throw new Error(`Unknown performance shard: ${key}`);
-  return { shard: key, ...config, targets: [...config.targets] };
-}
-
-function selectFocusedPerformanceTargets(config, requestedTargets, focusedStage) {
-  if (focusedStage !== 'exact' || !requestedTargets.length) return config;
-  const selectedTargets = config.targets.filter((target) => requestedTargets.includes(target));
-  if (!selectedTargets.length) {
-    throw new Error(`Performance shard ${config.shard} does not own a requested focused target`);
-  }
-  return { ...config, targets: selectedTargets };
+  const planned = plan?.[key];
+  if (!planned) throw new Error(`The run's plan has no performance job ${key}`);
+  const config = PERFORMANCE_PROFILES[planned.profile];
+  if (!config) throw new Error(`Performance job ${key} names unknown profile ${planned.profile}`);
+  const foreign = planned.targets.find((target) => !config.targets.includes(target.split('#')[0]));
+  if (foreign) throw new Error(`Performance job ${key} names ${foreign}, which profile ${planned.profile} does not own`);
+  return { shard: key, ...config, profile: planned.profile, targets: [...planned.targets] };
 }
 
 function outputEntries(kind, config) {
@@ -155,6 +133,7 @@ function outputEntries(kind, config) {
     ];
   }
   const entries = [
+    ['profile', config.profile],
     ['fixture_profile', config.fixtureProfile],
     ['fixture_download_profile', config.fixtureDownloadProfile],
     ['fixture_mode', config.fixtureMode],
@@ -173,25 +152,15 @@ function runCli(args = process.argv.slice(2), write = (text) => process.stdout.w
   if (!['functional', 'performance'].includes(kind) || !shard) {
     throw new Error('Usage: resolve-ci-shard.cjs <functional|performance> <shard>');
   }
-  let config = kind === 'functional'
-    ? resolveFunctionalShard(shard)
-    : resolvePerformanceShard(shard);
+  let plan = null;
   if (kind === 'performance') {
-    let requestedTargets = [];
     try {
-      requestedTargets = JSON.parse(process.env.FOCUSED_PERFORMANCE_TARGETS_JSON || '[]');
+      plan = JSON.parse(process.env.PERFORMANCE_PLAN_JSON || 'null');
     } catch (error) {
-      throw new Error(`FOCUSED_PERFORMANCE_TARGETS_JSON must be valid JSON: ${error.message}`);
+      throw new Error(`PERFORMANCE_PLAN_JSON must be valid JSON: ${error.message}`);
     }
-    if (!Array.isArray(requestedTargets)) {
-      throw new Error('FOCUSED_PERFORMANCE_TARGETS_JSON must be an array');
-    }
-    config = selectFocusedPerformanceTargets(
-      config,
-      requestedTargets.map((target) => String(target || '').trim()).filter(Boolean),
-      String(process.env.FOCUSED_STAGE || ''),
-    );
   }
+  const config = kind === 'functional' ? resolveFunctionalShard(shard) : resolvePerformanceShard(shard, plan);
   const outputPath = String(process.env.GITHUB_OUTPUT || '').trim();
   const output = `${outputEntries(kind, config).map(([key, value]) => `${key}=${value}`).join('\n')}\n`;
   if (outputPath) {
@@ -207,10 +176,9 @@ if (require.main === module) runCli();
 module.exports = {
   FUNCTIONAL_SHARDS,
   PERFORMANCE_PROFILES,
-  PERFORMANCE_SHARDS,
+  performanceShardProfile,
   resolveFunctionalShard,
   resolvePerformanceShard,
-  selectFocusedPerformanceTargets,
   usesPerformanceLibraryImage,
   runCli,
 };

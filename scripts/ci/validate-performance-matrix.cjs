@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { PERFORMANCE_SHARDS } = require('./resolve-ci-shard.cjs');
+const { PERFORMANCE_PROFILES } = require('./resolve-ci-shard.cjs');
 const { validatePerformanceChangeImpact } = require('./performance-change-impact.cjs');
 const { quarantineProblems } = require('./performance-quarantine.cjs');
 const { pipelineTriggerErrors } = require('./pipeline-change-class.cjs');
@@ -26,23 +26,19 @@ const CALIBRATION_POLICY = Object.freeze({
   minimumSamples: { median: 1, variance: 2, p90: 10, p95: 20 },
   exceptionsRequireOwnerApproval: true,
 });
+// One row per fixture profile: its preparation and every target it owns. The CI planner (scripts/ci/plan-ci.cjs)
+// spreads a profile's targets over jobs from their measured times; ownership is checked here per profile.
 const SHARD_DEFINITIONS = Object.freeze([
-  { shard: 'synthetic-production-library-3', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-tree-scroll-navigation' },
-  { shard: 'synthetic-production-library-2', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'edit-tags-post-edit,search-all-artists,artist-family,notification-history,search-during-scan' },
-  { shard: 'synthetic-production-library-1', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'selected-artist,cover-lookup,search-browse,edit-tags-split-merge,loose-tracks-open' },
-  { shard: 'synthetic-production-library-4', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'edit-tags-api-consecutive,cold-start' },
-  { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
-  { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
   { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,app-open-all-artists,root-album-browse,paired-search-calibration,utility-rules,album-title-search,track-title-search,gallery-source-switch' },
+  { shard: 'synthetic-production-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'selected-artist,edit-tags-post-edit,cover-lookup,search-browse,search-all-artists,artist-family,artist-tree-scroll-navigation,notification-history,edit-tags-split-merge,edit-tags-api-consecutive,cold-start,loose-tracks-open,search-during-scan' },
   { shard: 'utility-problematic-files', fixtureProfile: 'utility-problematic-files', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4253', targets: 'utility-problematic-files,problematic-files-focused' },
   { shard: 'playback-media', fixtureProfile: 'playback-media', fixtureMode: 'generated-isolated', harness: 'managed-app', basePort: '4213', targets: 'playback-start,gapless-playback' },
+  { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
+  { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
 ]);
 const FIXTURE_DOWNLOAD_PROFILES = Object.freeze({
   'synthetic-large-library': 'synthetic-large-library',
-  'synthetic-production-library-1': 'synthetic-large-library',
-  'synthetic-production-library-2': 'synthetic-large-library',
-  'synthetic-production-library-3': 'synthetic-large-library',
-  'synthetic-production-library-4': 'synthetic-large-library',
+  'synthetic-production-library': 'synthetic-large-library',
   'utility-problematic-files': 'utility-problematic-files',
   'playback-media': 'synthetic-large-library',
   'scan-library': 'synthetic-large-library',
@@ -60,7 +56,9 @@ function caseKey(value) {
 
 function performanceJobSource(workflow) {
   const start = workflow.indexOf('  e2e_performance_ci:');
-  const end = workflow.indexOf('\n  pr_agent_review:', start);
+  // The job ends where the next top-level job begins.
+  const next = start === -1 ? -1 : workflow.slice(start + 1).search(/\n {2}[a-z0-9_]+:\n/);
+  const end = next === -1 ? -1 : start + 1 + next;
   if (start === -1 || end === -1) throw new Error('pr-gates.yml must contain a bounded e2e_performance_ci job');
   return workflow.slice(start, end);
 }
@@ -73,7 +71,7 @@ function parseStaticPerformanceMatrixRaw(workflow) {
   if (!/resolve-ci-shard\.cjs performance \$\{\{\s*matrix\.shard\s*\}\}/.test(job)) {
     throw new Error('performance matrix must resolve each selected shard through the checked-in registry');
   }
-  return Object.entries(PERFORMANCE_SHARDS).map(([shard, config]) => {
+  return Object.entries(PERFORMANCE_PROFILES).map(([shard, config]) => {
     const row = {
       shard,
       fixtureProfile: config.fixtureProfile,
@@ -202,9 +200,10 @@ function validateArtworkDiversityDerivative(performanceJob) {
 
 function validateLibraryImage(workflow, performanceJob) {
   const errors = [];
-  for (const [shard, config] of Object.entries(PERFORMANCE_SHARDS)) {
-    if ((config.libraryImage === true) !== shard.startsWith(LIBRARY_IMAGE_SHARD_PREFIX)) {
-      errors.push(`performance shard ${shard} must restore the library image exactly when it is a ${LIBRARY_IMAGE_SHARD_PREFIX}* shard`);
+  // The planner numbers this profile's jobs <profile>-<n>, which the workflow recognises by prefix.
+  for (const [shard, config] of Object.entries(PERFORMANCE_PROFILES)) {
+    if ((config.libraryImage === true) !== `${shard}-`.startsWith(LIBRARY_IMAGE_SHARD_PREFIX)) {
+      errors.push(`performance profile ${shard} must restore the library image exactly when its jobs are ${LIBRARY_IMAGE_SHARD_PREFIX}* shards`);
     }
     if (config.libraryImage && (config.fixtureMode !== 'preloaded-release' || config.fixtureProfile !== 'synthetic-large-library')) {
       errors.push(`performance shard ${shard} may restore the library image only for the released synthetic library`);
@@ -325,7 +324,7 @@ function validateShardRows(errors, rawRows, contract) {
       if (target.fixtureProfile !== row.fixtureProfile || target.fixtureMode !== row.fixtureMode || !compatibleHarness) {
         errors.push(`performance shard ${row.shard} contains incompatible fixture or harness target ${name}`);
       }
-      const expectedScale = row.shard.startsWith('synthetic-production-library-') ? 'production-calibration' : undefined;
+      const expectedScale = `${row.shard}-`.startsWith(LIBRARY_IMAGE_SHARD_PREFIX) ? 'production-calibration' : undefined;
       if (target.fixtureScale !== expectedScale) {
         errors.push(`performance shard ${row.shard} contains target ${name} for the wrong library size`);
       }
@@ -374,7 +373,7 @@ function validateWorkflowContract(workflow, contract, runnerModule, testDataMatr
   if (!/TRUSTED_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha \|\| github\.event\.merge_group\.base_sha \|\| github\.event\.before\s*\}\}/.test(trustedCheckout)
     || !/TRUSTED_ROOT:\s*\$\{\{\s*github\.workspace\s*\}\}\\album-haven-trusted-ci\s/.test(trustedCheckout)
     || /secrets\./.test(trustedCheckout)) errors.push('performance shards must use a trusted base checkout');
-  if (!/-Profile\s+\$\{\{\s*matrix\.shard\s*==\s*'utility-problematic-files'\s*&&\s*'utility-problematic-files'\s*\|\|\s*'synthetic-large-library'\s*\}\}/.test(fixtureFetch)) errors.push('performance fixture fetch must use the static reviewed download-profile mapping');
+  if (!/-Profile\s+\$\{\{\s*startsWith\(matrix\.shard,\s*'utility-problematic-files'\)\s*&&\s*'utility-problematic-files'\s*\|\|\s*'synthetic-large-library'\s*\}\}/.test(fixtureFetch)) errors.push('performance fixture fetch must use the static reviewed download-profile mapping');
   if (!/-Release\s+\$\{\{\s*startsWith\(matrix\.shard,\s*'synthetic-production-library-'\)\s*&&\s*'fixtures-v1\.0\.30-production-calibration'\s*\|\|\s*'fixtures-v1\.0\.30'\s*\}\}/.test(fixtureFetch)
     || !/-ManifestSha256\s+\$\{\{\s*startsWith\(matrix\.shard,\s*'synthetic-production-library-'\)\s*&&\s*'[0-9A-F]{64}'\s*\|\|\s*'[0-9A-F]{64}'\s*\}\}/.test(fixtureFetch)) {
     errors.push('performance fixture fetch must pin the reviewed release for each shard library size');

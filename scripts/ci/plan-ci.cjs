@@ -6,19 +6,21 @@
 // compares like with like. Only constraints are checked in; no placement is.
 //
 // Usage:
-//   node scripts/ci/plan-ci.cjs plan --selection <file> --out <file> [--store <file>] [--inherit <file>]
-//                                    [--github-output <file>] [--summary <file>]
-//   node scripts/ci/plan-ci.cjs verify --plan <file> --reports <dir>
+//   node scripts/ci/plan-ci.cjs plan [--selection <file>] --out <file> [--store <file>] [--inherit <file>]
+//                                    [--replay] [--github-output <file>] [--summary <file>]
+//     (without --selection, PLAN_SELECTION_JSON holds the classifier's performance selection)
+//   node scripts/ci/plan-ci.cjs verify --plan <file> --reports <dir> [--jobs <json list of shards that ran>]
 const fs = require('node:fs');
 const path = require('node:path');
 
 const ciTimes = require('./ci-times.cjs');
+const { planPerformance } = require('./pack-performance-shards.cjs');
+const { PERFORMANCE_PROFILES } = require('./resolve-ci-shard.cjs');
+const { targetVariants } = require('../run-performance-playwright.cjs');
 
 const SCHEMA_VERSION = 1;
 
 function planSuites({ selection, store, previousPlan }) {
-  const { planPerformance } = require('./pack-performance-shards.cjs');
-  const { PERFORMANCE_PROFILES } = require('./resolve-ci-shard.cjs');
   const profiles = {};
   for (const [profile, targets] of Object.entries(selection.performance || {})) {
     if (!PERFORMANCE_PROFILES[profile]) throw new Error(`unknown performance profile ${profile}`);
@@ -41,31 +43,30 @@ function planRun({ selection, store, storeSource, run = {} }) {
   };
 }
 
-function selectedUnits(selection) {
-  return [...new Set(Object.values(selection.performance || {}).flat().map((target) => `performance:${target}`))];
+function selectedTargets(selection) {
+  return [...new Set(Object.values(selection.performance || {}).flat())];
 }
 
-// The units a plan runs, a split target counting as its own name.
-function plannedTargets(plan) {
-  return plan.jobs.flatMap((job) => job.units.map((unit) => unit.split('#')[0]));
-}
-
-// Takes over another run's plan when it holds exactly the selected units. Main uses it for the merged pull
-// request run's plan; `--plan <run>` uses it to replay a run's plan for a flake.
+// Takes over another run's plan when it runs exactly the selected targets, each whole or as one declared way to
+// split it. Main uses it for the merged pull request run's plan; --replay for a run's plan replayed for a flake.
 function inheritPlan(plan, { selection, replay = false }) {
   if (!plan || plan.schemaVersion !== SCHEMA_VERSION || !Array.isArray(plan.jobs)) {
     return { ok: false, reason: 'the plan cannot be read' };
   }
-  const held = plannedTargets(plan);
-  const wanted = selectedUnits(selection);
-  const missing = wanted.find((unit) => !held.includes(unit));
-  if (missing) return { ok: false, reason: `the plan does not hold ${missing}` };
-  const extra = held.find((unit) => !wanted.includes(unit));
-  if (extra) return { ok: false, reason: `the plan holds ${extra}, which is not selected` };
-  // A split target appears once per piece; anything else twice is a plan fault.
-  const twice = held.find((unit, index) => held.indexOf(unit) !== index
-    && !plan.jobs.some((job) => job.units.some((name) => name.startsWith(`${unit}#`))));
-  if (twice) return { ok: false, reason: `the plan runs ${twice} twice` };
+  const pieces = plan.jobs.flatMap((job) => job.units.map((unit) => {
+    const [target, groups] = unit.slice('performance:'.length).split('#');
+    return { target, groups: groups ? groups.split('+') : null };
+  }));
+  const held = [...new Set(pieces.map((piece) => piece.target))];
+  const wanted = selectedTargets(selection);
+  const missing = wanted.find((target) => !held.includes(target));
+  if (missing) return { ok: false, reason: `the plan does not hold performance:${missing}` };
+  const extra = held.find((target) => !wanted.includes(target));
+  if (extra) return { ok: false, reason: `the plan holds performance:${extra}, which is not selected` };
+  const key = (piece) => `${piece.target}#${piece.groups?.join('+')}`;
+  const broken = held.find((target) => !targetVariants(target).some((variant) => JSON.stringify(variant.map(key).sort())
+    === JSON.stringify(pieces.filter((piece) => piece.target === target).map(key).sort())));
+  if (broken) return { ok: false, reason: `the plan does not run performance:${broken} exactly once` };
   return {
     ok: true,
     plan: { ...plan, moves: [], ...(replay ? { replayOf: plan.runId } : { inheritedFrom: plan.runId }) },
@@ -74,11 +75,14 @@ function inheritPlan(plan, { selection, replay = false }) {
 
 // Every planned unit ran exactly once, in the job it was planned for, and nothing else ran. A report lists
 // the units one job ran, passed or failed; a job without a report ran none of its units.
-function verifyRan(plan, reports) {
-  const plannedJob = new Map(plan.jobs.flatMap((job) => job.units.map((unit) => [unit, job.id])));
+function verifyRan(plan, reports, { jobs } = {}) {
+  // Only the jobs that ran in this run: a job main reused was proved in the pull request run.
+  const checked = jobs ? plan.jobs.filter((job) => jobs.includes(job.id)) : plan.jobs;
+  const reused = new Set(plan.jobs.filter((job) => !checked.includes(job)).map((job) => job.id));
+  const plannedJob = new Map(checked.flatMap((job) => job.units.map((unit) => [unit, job.id])));
   const seen = new Map();
   const errors = [];
-  for (const report of reports) {
+  for (const report of reports.filter((entry) => !reused.has(entry.job))) {
     for (const { unit } of report.units || []) {
       if (!plannedJob.has(unit)) {
         errors.push(`${unit} ran but was not planned`);
@@ -94,6 +98,16 @@ function verifyRan(plan, reports) {
     else if (count > 1) errors.push(`${unit} ran ${count} times`);
   }
   return errors;
+}
+
+// Each job's report from its latest attempt: a rerun of a failed job ran its units again, once.
+function latestAttempts(reports) {
+  const latest = new Map();
+  for (const report of reports) {
+    const held = latest.get(report.job);
+    if (!held || Number(report.attempt) > Number(held.attempt)) latest.set(report.job, report);
+  }
+  return [...latest.values()];
 }
 
 // Each job's sorted units: main reuse reuses a job only with the same id and the same units.
@@ -127,10 +141,9 @@ function formatSummary(plan) {
   if (plan.inheritedFrom) lines.push(`- plan taken over from run ${plan.inheritedFrom}`);
   if (plan.replayOf) lines.push(`- plan replayed from run ${plan.replayOf}`);
   lines.push('', '| job | units | prepared hit | raw hit | both missed |', '|---|---|---|---|---|');
-  for (const job of plan.jobs) {
-    const predicted = job.predicted || {};
-    lines.push(`| ${job.id} | ${job.units.map((unit) => unit.slice(unit.indexOf(':') + 1)).join(', ')} | `
-      + `${minutes(predicted.prepared ?? 0)} | ${minutes(predicted.raw ?? 0)} | ${minutes(predicted.built ?? 0)} |`);
+  for (const { id, units, predicted } of plan.jobs) {
+    lines.push(`| ${id} | ${units.map((unit) => unit.slice(unit.indexOf(':') + 1)).join(', ')} | `
+      + `${minutes(predicted.prepared)} | ${minutes(predicted.raw)} | ${minutes(predicted.built)} |`);
   }
   if (plan.estimated.length) {
     lines.push('', 'Estimated (no measured time yet):');
@@ -149,20 +162,12 @@ function argument(args, name) {
   return at >= 0 ? args[at + 1] : undefined;
 }
 
-function readReports(directory) {
-  if (!directory || !fs.existsSync(directory)) return [];
-  const reports = [];
-  for (const entry of fs.readdirSync(directory, { recursive: true })) {
-    const file = path.join(directory, String(entry));
-    if (file.endsWith('.json') && fs.statSync(file).isFile()) reports.push(JSON.parse(fs.readFileSync(file, 'utf8')));
-  }
-  return reports;
-}
-
 function main(args = process.argv.slice(2)) {
   const [command, ...rest] = args;
   if (command === 'plan') {
-    const selection = JSON.parse(fs.readFileSync(argument(rest, '--selection'), 'utf8'));
+    // The classifier's performance selection (profile -> targets), from a file or the workflow's env.
+    const selectionFile = argument(rest, '--selection');
+    const selection = { performance: JSON.parse(selectionFile ? fs.readFileSync(selectionFile, 'utf8') : (process.env.PLAN_SELECTION_JSON || '{}')) };
     const { store, source, reason } = ciTimes.readStore(argument(rest, '--store'));
     let plan = null;
     const inherit = argument(rest, '--inherit');
@@ -177,7 +182,9 @@ function main(args = process.argv.slice(2)) {
       storeSource: { source, reason },
       run: { runId: process.env.GITHUB_RUN_ID, headSha: process.env.GITHUB_SHA },
     });
-    fs.writeFileSync(argument(rest, '--out'), `${JSON.stringify(plan, null, 2)}\n`, 'utf8');
+    const out = argument(rest, '--out');
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, `${JSON.stringify(plan, null, 2)}\n`, 'utf8');
     const output = argument(rest, '--github-output');
     if (output) {
       fs.appendFileSync(output, Object.entries(matrixOutputs(plan)).map(([key, value]) => `${key}=${value}`).join('\n') + '\n', 'utf8');
@@ -188,7 +195,9 @@ function main(args = process.argv.slice(2)) {
   }
   if (command === 'verify') {
     const plan = JSON.parse(fs.readFileSync(argument(rest, '--plan'), 'utf8'));
-    const errors = verifyRan(plan, readReports(argument(rest, '--reports')));
+    const jobs = argument(rest, '--jobs');
+    const errors = verifyRan(plan, latestAttempts(ciTimes.readReports(argument(rest, '--reports'))),
+      jobs ? { jobs: JSON.parse(jobs).map((shard) => `performance:${shard}`) } : {});
     for (const error of errors) process.stderr.write(`[ci-plan] ${error}\n`);
     return errors.length ? 1 : 0;
   }
@@ -202,6 +211,7 @@ module.exports = {
   formatSummary,
   inheritPlan,
   jobUnits,
+  latestAttempts,
   matrixOutputs,
   planRun,
   verifyRan,

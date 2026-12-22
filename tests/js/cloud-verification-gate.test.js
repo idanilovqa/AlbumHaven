@@ -7,7 +7,9 @@ const root = path.resolve(__dirname, '..', '..');
 const workflowPath = path.join(root, '.github', 'workflows', 'pr-gates.yml');
 const validatorPath = path.join(root, 'scripts', 'ci', 'validate-cloud-verification-gate.cjs');
 const { pipelineTriggerErrors, workflowJobOf } = require(path.join(root, 'scripts', 'ci', 'pipeline-change-class.cjs'));
-const { PERFORMANCE_SHARDS } = require(path.join(root, 'scripts', 'ci', 'resolve-ci-shard.cjs'));
+// The performance jobs of a complete run as the planner makes them from the checked-in times.
+const PLANNED_PERFORMANCE_SHARDS = require(path.join(root, 'scripts', 'ci', 'pack-performance-shards.cjs'))
+  .planPerformance({ store: require(path.join(root, 'scripts', 'ci', 'ci-times.cjs')).readStore(null).store }).jobs.map((job) => job.shard);
 const LIBRARY_IMAGE_JOB = 'e2e_performance_library_image';
 const OWNERSHIP_JOB = 'ci_ownership';
 const START_WAVE_JOB = 'start_wave_two';
@@ -44,7 +46,7 @@ function validInput(mode = 'trusted', reviewMode = 'full') {
     changeClass: 'full',
     selectedJobs: REQUIRED_JOBS.filter((job) => job.startsWith('test_') || job.startsWith('e2e_')),
     functionalJobs: require(validatorPath).FUNCTIONAL_JOBS,
-    performanceShards: Object.keys(PERFORMANCE_SHARDS),
+    performanceShards: PLANNED_PERFORMANCE_SHARDS,
     jobResults,
   };
 }

@@ -15,15 +15,22 @@ const SELECTED = ['test_js', 'test_python', 'test_android', 'e2e_functional', 'e
 function selection(overrides = {}) {
   return {
     pipeline_mode: 'full', skip_tests: 'false', change_class: 'full', selected_jobs_json: JSON.stringify(SELECTED),
-    functional_jobs_json: JSON.stringify(FUNCTIONAL.map((name) => ({ name }))), performance_shards_json: JSON.stringify(SHARDS),
+    functional_jobs_json: JSON.stringify(FUNCTIONAL.map((name) => ({ name }))),
+    performance_selection_json: JSON.stringify({ 'scan-library': ['scan-cold'], 'gallery-artwork-diversity': ['gallery-artwork-diversity'] }),
     ...overrides,
   };
+}
+
+// The run's plan (scripts/ci/plan-ci.cjs): main takes over the pull request run's plan, so both are equal.
+function plan(units = { 'scan-library': ['performance:scan-cold'], 'gallery-artwork-diversity': ['performance:gallery-artwork-diversity'] }) {
+  return { schemaVersion: 1, runId: '100', jobs: Object.entries(units).map(([shard, list]) => ({ id: `performance:${shard}`, suite: 'performance', shard, units: list })) };
 }
 
 function input(overrides = {}) {
   return {
     forced: '', repository: REPO, tree: TREE, now: NOW, selection: selection(), selectedJobs: SELECTED,
     functionalLegs: FUNCTIONAL, performanceShards: SHARDS, changedPaths: ['music_app/app.py'],
+    plan: { ...plan(), inheritedFrom: '100' }, reusedPlan: plan(),
     base: 'f'.repeat(40), contains: async () => true, ...overrides,
   };
 }
@@ -60,6 +67,24 @@ test('a green merge-candidate run of the same tree and selection is reused whole
   assert.deepEqual(reuse.functionalLegs, FUNCTIONAL);
   assert.equal(reuse.runId, 100);
   assert.match(reason, /reuses run 100 attempt 1/);
+});
+
+test('the plan taken over on main leads to full reuse of the performance legs', async () => {
+  const { reuse } = await decideReuse(api(), input());
+  assert.ok(reuse.jobs.includes('e2e_performance_ci'));
+  assert.deepEqual(reuse.performanceLegs, SHARDS);
+});
+
+test('a performance leg runs again when the two plans give it other units, or a plan is missing', async () => {
+  const moved = plan({ 'scan-library': ['performance:scan-cold', 'performance:scan-page'], 'gallery-artwork-diversity': ['performance:gallery-artwork-diversity'] });
+  const changed = await decideReuse(api(), input({ plan: moved }));
+  assert.ok(!changed.reuse.jobs.includes('e2e_performance_ci'));
+  assert.deepEqual(changed.reuse.performanceLegs, ['gallery-artwork-diversity']);
+  for (const missing of [{ plan: null }, { reusedPlan: null }]) {
+    const { reuse } = await decideReuse(api(), input(missing));
+    assert.deepEqual(reuse.performanceLegs, [], JSON.stringify(missing));
+    assert.ok(!reuse.jobs.includes('e2e_performance_ci'));
+  }
 });
 
 test('another tree, an old run, a fork, a push or a dispatch run is never reused', async () => {
@@ -156,7 +181,7 @@ test('the workflow runs reuse only on main pushes and every reusable job honours
   // Without a reuse decision the matrices are scope's classification, unchanged.
   assert.match(workflow, /reused_jobs_json: \$\{\{ steps\.reuse\.outputs\.reused_jobs_json \|\| '\[\]' \}\}/);
   assert.match(workflow, /functional_jobs_run_json: \$\{\{ steps\.reuse\.outputs\.functional_jobs_run_json \|\| steps\.classify\.outputs\.functional_jobs_json \}\}/);
-  assert.match(workflow, /performance_shards_run_json: \$\{\{ steps\.reuse\.outputs\.performance_shards_run_json \|\| steps\.classify\.outputs\.performance_shards_json \}\}/);
+  assert.match(workflow, /performance_shards_run_json: \$\{\{ steps\.reuse\.outputs\.performance_shards_run_json \|\| steps\.plan\.outputs\.performance_shards_json \|\| '\[\]' \}\}/);
   assert.match(workflow, /- name: Decide main-run reuse\r?\n\s+if: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && steps\.classify\.outputs\.pipeline_mode == 'full' \}\}/);
   assert.match(workflow, /- name: Verify main-run reuse\r?\n\s+if: \$\{\{ github\.event_name == 'push' && needs\.review_scope\.outputs\.reuse_json != 'null' \}\}/);
   // Both decide and verify check main's previous tip against the run's head, in a checkout that holds main's history.

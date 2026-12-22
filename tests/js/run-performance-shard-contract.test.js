@@ -221,7 +221,7 @@ test('performance shard restores the prepared database after every mutating targ
   );
   assert.match(
     source,
-    /\$restorePreparedDatabaseBeforeNextTarget\s*=\s*\$databaseMutatingTargets\s+-contains\s+\$target/i,
+    /\$restorePreparedDatabaseBeforeNextTarget\s*=\s*\$databaseMutatingTargets\s+-contains\s+\$baseTarget/i,
     'failed mutating targets must also mark the shared database dirty',
   );
 });
@@ -396,7 +396,7 @@ test('Edit Tags performance target receives only a private writable DDT media co
 
   assert.match(
     source,
-    /if\s*\(\$target\s+-eq\s+['"]edit-tags-post-edit['"]\)[\s\S]*Prepare-EditTagsWritableMedia/i,
+    /if\s*\(\$baseTarget\s+-eq\s+['"]edit-tags-post-edit['"]\)[\s\S]*Prepare-EditTagsWritableMedia/i,
   );
   assert.match(
     source,
@@ -614,4 +614,11 @@ test('a restored performance database starts with its relation projection publis
   assert.match(source, /--relation-projection \$RelationProjection/);
   const tool = source.match(/\$goldenImageTool = Join-Path \$RepositoryRoot '([^']+)'/);
   assert.ok(tool && fs.existsSync(path.join(repoRoot, ...tool[1].split('\\'))), 'the golden image tool path resolves');
+});
+
+test('the time report measures the job\'s own setup from the job\'s runner process', () => {
+  const source = fs.readFileSync(runnerPath, 'utf8');
+  // Only on hosted runners, where the Runner.Worker process starts with the job.
+  assert.match(source, /if \(\$env:GITHUB_ACTIONS -ceq 'true'\) \{\s*\$worker = @\(Get-Process -Name 'Runner\.Worker'[\s\S]*?\$jobSetupSeconds = /);
+  assert.match(source, /\$setups\['performance:job'\]\s*=\s*\$jobSetupSeconds/);
 });

@@ -115,3 +115,19 @@ test('the matrix outputs name each performance job and carry its targets', () =>
     assert.deepEqual(configs[job.shard].targets, job.targets.map((target) => (target.groups ? `${target.name}#${target.groups.join('+')}` : target.name)));
   }
 });
+
+test('the gate checks only the jobs that ran in this run; reused jobs were proved in their own run', () => {
+  const planned = plan();
+  const [first, ...rest] = planned.jobs;
+  const ran = rest.map((job) => job.id);
+  const reports = reportsFor(planned).filter((report) => report.job !== first.id);
+  assert.deepEqual(planCi.verifyRan(planned, reports, { jobs: ran }), []);
+  assert.ok(planCi.verifyRan(planned, reports).some((error) => /did not run/.test(error)));
+});
+
+test('the gate reads each job\'s latest attempt: a failed job rerun once ran its units once', () => {
+  const planned = plan();
+  const reports = reportsFor(planned).flatMap((report) => [{ ...report, attempt: '1' }, { ...report, attempt: '2' }]);
+  assert.deepEqual(planCi.verifyRan(planned, planCi.latestAttempts(reports)), []);
+  assert.equal(planCi.latestAttempts(reports).every((report) => report.attempt === '2'), true);
+});

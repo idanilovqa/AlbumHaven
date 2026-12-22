@@ -20,10 +20,17 @@ test('functional shard resolver gives each generated shard its own port block an
   assert.throws(() => resolveFunctionalShard('unknown'), /Unknown functional shard/);
 });
 
-test('performance shard resolver preserves the existing fixture and target mapping', () => {
-  const { resolvePerformanceShard, selectFocusedPerformanceTargets } = require(resolverPath);
-  assert.deepEqual(resolvePerformanceShard('playback-media'), {
+test('a performance job takes its profile and targets from the run\'s plan', () => {
+  const { resolvePerformanceShard } = require(resolverPath);
+  const plan = {
+    'playback-media': { profile: 'playback-media', targets: ['playback-start', 'gapless-playback'] },
+    'synthetic-production-library-2': { profile: 'synthetic-production-library', targets: ['cover-lookup', 'artist-tree-scroll-navigation#back-and-scroll'] },
+    'gallery-artwork-diversity': { profile: 'gallery-artwork-diversity', targets: ['gallery-artwork-diversity'] },
+    'scan-library': { profile: 'scan-library', targets: ['playback-start'] },
+  };
+  assert.deepEqual(resolvePerformanceShard('playback-media', plan), {
     shard: 'playback-media',
+    profile: 'playback-media',
     fixtureProfile: 'playback-media',
     fixtureDownloadProfile: 'synthetic-large-library',
     fixtureMode: 'generated-isolated',
@@ -31,24 +38,13 @@ test('performance shard resolver preserves the existing fixture and target mappi
     basePort: 4213,
     targets: ['playback-start', 'gapless-playback'],
   });
-  // The library-size targets run on the full-size library; the rest keep the standard one.
-  assert.equal(resolvePerformanceShard('synthetic-large-library').targets.length, 9);
-  // The full-size library runs as four jobs, each preparing the profile and keeping its target order.
-  assert.deepEqual(resolvePerformanceShard('synthetic-production-library-1').targets, [
-    'selected-artist', 'cover-lookup', 'search-browse', 'edit-tags-split-merge', 'loose-tracks-open',
-  ]);
-  assert.deepEqual(resolvePerformanceShard('synthetic-production-library-2').targets, [
-    'edit-tags-post-edit', 'search-all-artists', 'artist-family', 'notification-history', 'search-during-scan',
-  ]);
-  assert.deepEqual(resolvePerformanceShard('synthetic-production-library-3').targets, [
-    'artist-tree-scroll-navigation',
-  ]);
-  assert.deepEqual(resolvePerformanceShard('synthetic-production-library-4').targets, [
-    'edit-tags-api-consecutive', 'cold-start',
-  ]);
-  assert.throws(() => resolvePerformanceShard('synthetic-production-library'), /Unknown performance shard/);
-  assert.deepEqual(resolvePerformanceShard('gallery-artwork-diversity'), {
+  // A planned piece of a split target belongs to its target's profile.
+  const production = resolvePerformanceShard('synthetic-production-library-2', plan);
+  assert.equal(production.libraryImage, true);
+  assert.deepEqual(production.targets, ['cover-lookup', 'artist-tree-scroll-navigation#back-and-scroll']);
+  assert.deepEqual(resolvePerformanceShard('gallery-artwork-diversity', plan), {
     shard: 'gallery-artwork-diversity',
+    profile: 'gallery-artwork-diversity',
     fixtureProfile: 'synthetic-large-library',
     fixtureDownloadProfile: 'synthetic-large-library',
     fixtureMode: 'preloaded-derived',
@@ -60,73 +56,36 @@ test('performance shard resolver preserves the existing fixture and target mappi
     variantCount: 512,
     sourceMaxEdge: 960,
   });
-  assert.throws(() => resolvePerformanceShard('unknown'), /Unknown performance shard/);
-  assert.deepEqual(
-    selectFocusedPerformanceTargets(resolvePerformanceShard('scan-library'), ['scan-cached'], 'exact').targets,
-    ['scan-cached'],
-  );
-  assert.deepEqual(
-    selectFocusedPerformanceTargets(resolvePerformanceShard('scan-library'), ['scan-cached'], 'related').targets,
-    ['scan-cold', 'scan-cached', 'scan-add-album', 'scan-metadata', 'scan-page', 'scan-health', 'scan-error'],
-  );
-  assert.throws(
-    () => selectFocusedPerformanceTargets(resolvePerformanceShard('scan-library'), ['playback-start'], 'exact'),
-    /does not own a requested focused target/i,
-  );
+  assert.throws(() => resolvePerformanceShard('unknown', plan), /plan has no performance job unknown/);
+  assert.throws(() => resolvePerformanceShard('playback-media', null), /plan has no performance job/);
+  assert.throws(() => resolvePerformanceShard('scan-library', plan), /does not own/);
 });
 
-test('CLI writes scalar and ten-slot target outputs for GitHub Actions', () => {
+test('CLI writes scalar and nineteen-slot target outputs for GitHub Actions from the plan', () => {
   const { runCli } = require(resolverPath);
   const writes = [];
-  const githubOutput = process.env.GITHUB_OUTPUT;
+  const saved = { output: process.env.GITHUB_OUTPUT, plan: process.env.PERFORMANCE_PLAN_JSON };
   delete process.env.GITHUB_OUTPUT;
+  process.env.PERFORMANCE_PLAN_JSON = JSON.stringify({
+    'utility-problematic-files': { profile: 'utility-problematic-files', targets: ['utility-problematic-files', 'problematic-files-focused'] },
+  });
   let result;
   try {
     result = runCli(['performance', 'utility-problematic-files'], (text) => writes.push(text));
   } finally {
-    if (githubOutput === undefined) delete process.env.GITHUB_OUTPUT;
-    else process.env.GITHUB_OUTPUT = githubOutput;
+    for (const [key, value] of [['GITHUB_OUTPUT', saved.output], ['PERFORMANCE_PLAN_JSON', saved.plan]]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
   assert.equal(result.targets.length, 2);
   const output = writes.join('');
+  assert.match(output, /profile=utility-problematic-files/);
   assert.match(output, /fixture_profile=utility-problematic-files/);
   assert.match(output, /target1=utility-problematic-files/);
   assert.match(output, /target2=problematic-files-focused/);
   assert.match(output, /target3=none/);
-  assert.match(output, /target11=none/);
-  assert.match(output, /target16=none/);
-  assert.match(output, /target17=none/);
   assert.match(output, /target19=none/);
-});
-
-test('performance jobs are the measured plan: a profile splits only to fit the 15-minute job cap', () => {
-  const { PERFORMANCE_PROFILES, PERFORMANCE_SHARDS } = require(resolverPath);
-  const { JOB_CAP_SECONDS, planPerformanceShards } = require('../../scripts/ci/pack-performance-shards.cjs');
-  const weights = require('../ci/performance-shard-weights.json');
-  assert.equal(JOB_CAP_SECONDS, 15 * 60);
-  // Regenerate with: node scripts/ci/pack-performance-shards.cjs plan
-  const plan = planPerformanceShards(PERFORMANCE_PROFILES, weights, JOB_CAP_SECONDS);
-  assert.deepEqual(
-    Object.entries(PERFORMANCE_SHARDS).map(([shard, config]) => [shard, config.targets]),
-    plan.map(({ shard, config }) => [shard, config.targets]),
-  );
-  // No job passes the cap, with the median or the slowest preparation measured, except a split
-  // profile's target that passes it alone: that one gets a job of its own, which no split shortens.
-  for (const { shard, config, seconds, slowestSeconds } of plan) {
-    if (config.targets.length === 1 && !Object.hasOwn(PERFORMANCE_PROFILES, shard)) continue;
-    assert.ok(seconds <= JOB_CAP_SECONDS && slowestSeconds <= JOB_CAP_SECONDS, shard);
-  }
-  // Every profile's targets run exactly once, in the profile's reviewed order.
-  for (const [profile, config] of Object.entries(PERFORMANCE_PROFILES)) {
-    const parts = Object.entries(PERFORMANCE_SHARDS)
-      .filter(([shard]) => shard === profile || shard.replace(/-\d+$/, '') === profile)
-      .map(([, part]) => part);
-    assert.deepEqual(parts.flatMap((part) => part.targets).sort(), [...config.targets].sort(), profile);
-    for (const part of parts) {
-      assert.deepEqual(part.targets, config.targets.filter((target) => part.targets.includes(target)), profile);
-      assert.deepEqual({ ...part, targets: [] }, { ...config, targets: [] }, profile);
-    }
-  }
 });
 
 test('performance weights split each target from the preparation or restore before it', () => {
@@ -148,7 +107,7 @@ test('performance weights split each target from the preparation or restore befo
 });
 
 test('performance splitting reaches four or more parts and keeps each part in profile order', () => {
-  const { splitProfile, planPerformanceShards } = require('../../scripts/ci/pack-performance-shards.cjs');
+  const { splitProfile } = require('../../scripts/ci/pack-performance-shards.cjs');
   const targetSeconds = { a: 150, b: 40, c: 120, d: 60, e: 100, f: 90, g: 130 };
   const targets = Object.keys(targetSeconds);
   const profile = { prepareSeconds: 200, restoreSeconds: 20, targetSeconds };
@@ -159,14 +118,6 @@ test('performance splitting reaches four or more parts and keeps each part in pr
   assert.deepEqual(split.parts.flat().sort(), [...targets].sort());
   for (const part of split.parts) assert.deepEqual(part, targets.filter((target) => part.includes(target)));
   assert.equal(split.parts[0][0], 'a');
-  // The cap holds for the slowest preparation measured: 60 s more preparation takes two more jobs.
-  const config = { p: { targets } };
-  const median = planPerformanceShards(config, { jobSetupSeconds: 100, profiles: { p: profile } }, 560, ['c', 'e']);
-  const slowest = planPerformanceShards(config,
-    { jobSetupSeconds: 100, profiles: { p: { ...profile, slowestPrepareSeconds: 260 } } }, 560, ['c', 'e']);
-  assert.equal(median.length, 3);
-  assert.equal(slowest.length, 5);
-  assert.ok(slowest.every(({ seconds, slowestSeconds }) => slowestSeconds === seconds + 60 && slowestSeconds <= 560));
 });
 
 test('a target that passes the cap alone gets its own job and the rest still fit the cap', () => {
@@ -179,90 +130,4 @@ test('a target that passes the cap alone gets its own job and the rest still fit
   assert.deepEqual(split.parts, [['a'], ['b'], ['c', 'd']]);
   assert.deepEqual(split.seconds, [420, 550, 490]);
   assert.equal(split.longest, 550);
-});
-
-test('performance weights read preparation and restores from the golden image log', () => {
-  const fs = require('node:fs');
-  const os = require('node:os');
-  const path = require('node:path');
-  const { measurePerformanceWeights } = require('../../scripts/ci/pack-performance-shards.cjs');
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'performance-weights-'));
-  try {
-    const at = (seconds) => new Date(Date.UTC(2026, 11, 8, 6, 0, 0) + seconds * 1000).toISOString().replace('Z', '0000Z');
-    const job = {
-      id: 7,
-      name: 'E2E Performance: p-1',
-      conclusion: 'success',
-      started_at: at(-60).replace(/\.\d+Z$/, 'Z'),
-      completed_at: at(1000).replace(/\.\d+Z$/, 'Z'),
-      steps: [{ name: 'Run sequential isolated performance shard', started_at: at(0).replace(/\.\d+Z$/, 'Z'), completed_at: at(1000).replace(/\.\d+Z$/, 'Z') }],
-    };
-    fs.writeFileSync(path.join(directory, 'jobs.jsonl'), `${JSON.stringify(job)}\n`);
-    // The job ran x then y, as its target loop logged, whatever the current plan says.
-    // Preparation ends at 400 s; x runs to 460; y (after mutating x) is restored by 475 and ends at 535.
-    fs.writeFileSync(path.join(directory, 'perf-7.log'), [
-      `${at(1)} ##[group]Run foreach ($target in "x,y".Split(',')) {`,
-      `${at(390)} [performance-image] {"golden_image": "built"}`,
-      `${at(400)} [performance-image] {"golden_image": "verified", "tables": 138}`,
-      `${at(460)}   1 passed (20.0s)`,
-      `${at(470)} [performance-image] {"golden_image": "restored"}`,
-      `${at(475)} [performance-image] {"golden_image": "verified", "tables": 138}`,
-      `${at(535)}   1 passed (30.0s)`,
-    ].join('\n'));
-    const weights = measurePerformanceWeights(directory, { p: { targets: ['y', 'x'] } }, 'test', ['x']);
-    assert.deepEqual(weights.profiles.p, {
-      prepareSeconds: 400, slowestPrepareSeconds: 400, restoreSeconds: 15, targetSeconds: { x: 60, y: 60 },
-    });
-    assert.equal(weights.jobSetupSeconds, 60);
-  } finally {
-    fs.rmSync(directory, { recursive: true, force: true });
-  }
-});
-
-test('performance weights give each shared-app member its own tests and the first one the app start', () => {
-  const fs = require('node:fs');
-  const os = require('node:os');
-  const path = require('node:path');
-  const { measurePerformanceWeights } = require('../../scripts/ci/pack-performance-shards.cjs');
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'performance-weights-'));
-  try {
-    const at = (seconds) => new Date(Date.UTC(2026, 11, 11, 6, 0, 0) + seconds * 1000).toISOString().replace('Z', '0000Z');
-    const plain = (seconds) => at(seconds).replace(/\.\d+Z$/, 'Z');
-    const job = {
-      id: 8,
-      name: 'E2E Performance: p-2',
-      conclusion: 'success',
-      started_at: plain(-60),
-      completed_at: plain(1000),
-      steps: [{ name: 'Run sequential isolated performance shard', started_at: plain(0), completed_at: plain(1000) }],
-    };
-    fs.writeFileSync(path.join(directory, 'jobs.jsonl'), `${JSON.stringify(job)}\n`);
-    const progress = (seconds) => `${at(seconds)} [performance-progress ${plain(seconds)} +${seconds}.0s]`;
-    // search-all-artists and artist-family run as one unit with one summary; z runs alone after it.
-    fs.writeFileSync(path.join(directory, 'perf-8.log'), [
-      `${at(1)} ##[group]Run foreach ($target in "search-all-artists,artist-family,z".Split(',')) {`,
-      `${at(400)} [performance-image] {"golden_image": "verified", "tables": 139}`,
-      `${progress(430)}   ok  1 [synthetic-large-library] › a.spec.js:1:1 › FTC-A first (2.0s)`,
-      `${progress(440)}   ok  2 [synthetic-large-library] › a.spec.js:9:1 › FTC-A second (2.0s)`,
-      `${progress(470)}   ok  3 [synthetic-large-library] › b.spec.js:1:1 › FTC-B only (20.0s)`,
-      `${progress(480)}   3 passed (1.2m)`,
-      `${progress(530)}   1 passed (30.0s)`,
-    ].join('\n'));
-    const weights = measurePerformanceWeights(
-      directory,
-      { p: { targets: ['search-all-artists', 'artist-family', 'z'] } },
-      'test',
-      [],
-      [],
-      { 'search-all-artists': { grep: 'FTC-A' }, 'artist-family': { casePattern: 'FTC-B' } },
-    );
-    assert.deepEqual(weights.profiles.p, {
-      prepareSeconds: 400,
-      slowestPrepareSeconds: 400,
-      restoreSeconds: 0,
-      targetSeconds: { 'search-all-artists': 40, 'artist-family': 40, z: 50 },
-    });
-  } finally {
-    fs.rmSync(directory, { recursive: true, force: true });
-  }
 });

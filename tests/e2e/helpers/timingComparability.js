@@ -35,8 +35,9 @@ function summarizeTimingSeries(timingsMs) {
 export function expectComparableTimings(expect, timingsMs, label) {
   const summary = summarizeTimingSeries(timingsMs);
   const rounded = summary.timingsMs.map(Math.round).join(', ');
+  summary.comparable = summary.spreadRatio <= MAX_SPREAD_RATIO || summary.spreadMs <= SPREAD_FLOOR_MS;
   expect(
-    summary.spreadRatio <= MAX_SPREAD_RATIO || summary.spreadMs <= SPREAD_FLOOR_MS,
+    summary.comparable,
     `${label} must be comparable: [${rounded}] ms spread ${Math.round(summary.spreadMs)} ms `
       + `(x${summary.spreadRatio.toFixed(2)}), allowed x${MAX_SPREAD_RATIO} or ${SPREAD_FLOOR_MS} ms.`,
   ).toBe(true);

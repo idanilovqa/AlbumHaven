@@ -114,23 +114,33 @@ class CoverReferenceStore:
         return resolved
 
     def _load_or_register(self, library_id: int, wanted: Mapping[str, str]) -> list[tuple[str, str, str]]:
-        paths = list(wanted)
         with self._connect(self._database_url, workload=_WORKLOAD) as connection:
-            if self._writable():
+            rows = self._stored(connection, library_id, list(wanted))
+            stored = {row["private_path"]: row["kind"] for row in rows}
+            # Only what is new or widens is written: `on conflict do update` locks every row it meets, changed or not,
+            # and the read naming them then waits for the commit.
+            unnamed = [path for path, kind in wanted.items() if path not in stored or _widens(stored[path], kind)]
+            if unnamed and self._writable():
                 connection.execute(
                     """insert into library.cover_references (library_id, private_path, kind)
                        select %s, wanted.path, wanted.kind
                        from unnest(%s::text[], %s::text[]) as wanted (path, kind)
                        on conflict (library_id, private_path) do update set kind = 'cover'
                        where library.cover_references.kind = 'candidate' and excluded.kind = 'cover'""",
-                    (library_id, paths, [wanted[path] for path in paths]),
+                    (library_id, unnamed, [wanted[path] for path in unnamed]),
                 )
-            rows = connection.execute(
-                """select private_path, reference, kind from library.cover_references
-                   where library_id = %s and private_path = any(%s::text[])""",
-                (library_id, paths),
-            ).fetchall()
+                named_now = set(unnamed)
+                rows = [row for row in rows if row["private_path"] not in named_now]
+                rows += self._stored(connection, library_id, unnamed)
         return [(row["private_path"], row["reference"], row["kind"]) for row in rows]
+
+    @staticmethod
+    def _stored(connection, library_id: int, paths: list[str]) -> list:
+        return connection.execute(
+            """select private_path, reference, kind from library.cover_references
+               where library_id = %s and private_path = any(%s::text[])""",
+            (library_id, paths),
+        ).fetchall()
 
     def _remember(self, library_id: int, path: str, reference: str, kind: str) -> None:
         with self._lock:

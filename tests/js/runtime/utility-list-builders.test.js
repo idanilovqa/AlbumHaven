@@ -2189,6 +2189,13 @@ test('a cover save keeps the open release, its tab and its second artbox, and sh
   assert.deepEqual([open.cover_ref, open.cover_revision, open.cover_preview_url],
     ['new-front', 'new', '/cover/new-front?size=480&v=new'], 'and shows the saved cover');
   assert.deepEqual(rendered, [open]);
+
+  // The page already draws these covers: confirming them again redraws nothing.
+  context.albumDetailsShowsCovers = (_cover, album) => album.cover_revision === 'new';
+  context.updateTrackModalIfStillShowingAlbum(open, [saved], { coverFields });
+  assert.deepEqual(rendered, [open]);
+  context.updateTrackModalIfStillShowingAlbum(open, [saved], { coverFields: { ...coverFields, cover_revision: 'newer' } });
+  assert.deepEqual(rendered, [open, open], 'another picture is drawn');
 });
 
 test('updateOpenTrackModalAfterTagEdit reconciles stale modal aliases to the remaining track', () => {

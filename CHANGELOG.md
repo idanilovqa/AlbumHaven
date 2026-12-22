@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.207 - 2026-12-22
+
+- Cover Look Up: reopening it while a downloaded cover is still being saved shows the new cover as selected, not the earlier one. The card stays while the save runs, goes away if the save matched another file in the folder, and an open lookup reads the folder once when the save completes.
+- MusicBrainz: a job that meets a brief outage of a local mirror is retried, up to six attempts over about 15 minutes, instead of failing for good. A malformed answer still fails at once. Assigning an artist by hand during the outage now says the provider is unavailable, not that the artist was not found.
+- Problematic Files: an open list picks up a changed album that it could miss until something else changed, when another pass was evaluating at that moment. Nothing is handed over while a library scan runs, in the web server or in the worker.
+- Album Details: opening Cover Look Up, or the server confirming a saved cover, no longer redraws the page when the covers shown are already right.
+- Faster reads and scans, with the same results. After a restart, the first read of each stored cover no longer locks its row or waits for a commit when nothing changed. Library roots are read outside their snapshot lock, so several cover requests no longer queue behind one database read. A library's first full scan clears outdated featured-artist credits in linear time: 0.25 s at 15,000 credits, where it took 238 s at 8,000.
+- Diagnostics: a request that waits over 500 ms for a database connection logs a warning, at most one per pool in 10 seconds. The "Slow request" warning names the route template instead of the path, which could carry an album's key or a download token, and says how full the worker-thread pool was when the request arrived. A Problematic Files pass that evaluated changes logs its elapsed and CPU time. Edit Tags save timings carry CPU time beside each phase's wall time. The cover-lookup performance target prints the last Album Details redraws.
+- Tests: the Android relay's upstream socket makes its descriptor before the test's close can reach it, which had aborted the API 36 shell tests. No budget, ceiling or assertion changed.
+
 ## 0.12.206 - 2026-12-22
 
 - CI only, no change to the app. No case, budget, ceiling, timeout or assertion changed; every case still runs exactly once.

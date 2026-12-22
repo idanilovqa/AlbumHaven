@@ -237,18 +237,29 @@ export class TrackModalActions {
     const subtitle = await this.trackModal.mobilePage?.isVisible?.()
       ? this.trackModal.mobileSummary
       : this.trackModal.subtitle;
+    // The cover can arrive while this runs (FTC-COVERS-046), so both cover states come from one page read.
     // parity-check: allow-read-only-measurement-evaluate -- atomic decoded visible album-cover state only
-    const coverLoaded = await albumCoverImage.evaluateAll((images) => images.some((image) => (
-      image instanceof HTMLImageElement
-      && image.complete
-      && image.naturalWidth > 0
-      && image.getBoundingClientRect().width > 0
-      && image.getBoundingClientRect().height > 0
-    )));
-    const coverPlaceholderVisible = (
-      await this.trackModal.coverPlaceholder.isVisible()
-      && await this.trackModal.coverPlaceholder.getAttribute('data-album-artbox-state') === 'empty'
-    ) || await this.trackModal.missingArtbox.isVisible();
+    const { coverLoaded, coverPlaceholderVisible } = await albumCoverImage.page().evaluate((selectors) => {
+      const shown = (element) => Boolean(element)
+        && element.getBoundingClientRect().width > 0
+        && element.getBoundingClientRect().height > 0
+        && getComputedStyle(element).visibility !== 'hidden';
+      return {
+        coverLoaded: Array.from(document.querySelectorAll(selectors.coverImage)).some((image) => (
+          image instanceof HTMLImageElement
+          && image.complete
+          && image.naturalWidth > 0
+          && image.getBoundingClientRect().width > 0
+          && image.getBoundingClientRect().height > 0
+        )),
+        coverPlaceholderVisible: shown(document.querySelector(selectors.coverPlaceholder))
+          || Array.from(document.querySelectorAll(selectors.missingArtbox)).some(shown),
+      };
+    }, {
+      coverImage: this.trackModal.detailedCoverImageSelector,
+      coverPlaceholder: this.trackModal.coverPlaceholderSelector,
+      missingArtbox: this.trackModal.missingArtboxSelector,
+    });
     return {
       title: String(await this.trackModal.title.textContent() || '').trim(),
       subtitle: String(await subtitle.textContent() || '').trim(),

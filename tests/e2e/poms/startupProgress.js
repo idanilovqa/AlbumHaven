@@ -6,6 +6,8 @@ function readOverlaySnapshot() {
   const bar = root.querySelector('[role="progressbar"]');
   const fill = root.querySelector('.progress-fill');
   const label = root.querySelector('[data-startup-percent]');
+  // A document still being parsed can hold the overlay root before its bar and label: not yet rendered.
+  if (!bar || !fill || !label) return { path, overlayPresent: false, overlayVisible: false };
   const overlayVisible = !root.hidden && getComputedStyle(root).display !== 'none';
   const rendered = (element) => {
     if (!overlayVisible || !element) return false;

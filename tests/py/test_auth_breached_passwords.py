@@ -434,3 +434,28 @@ def test_default_transport_deadline_reaps_slow_stream_and_allows_next_check(
         server.server_close()
         worker.join(timeout=2)
         assert not worker.is_alive()
+
+
+def test_a_screening_timeout_is_named_apart_from_other_failures(breached_passwords, monkeypatch):
+    """FTC-PATH-VIS-002 (run 50608192195): a screening that ran out of time read like any other failure."""
+    def timed_out(*_args, **_kwargs):
+        raise TimeoutError("timed out")
+
+    with pytest.raises(breached_passwords.BreachedPasswordCheckError) as raised:
+        _checker(breached_passwords, timed_out)(PASSWORD)
+    assert raised.value.timed_out is True
+
+    def expired(template, prefix, timeout):
+        raise subprocess.TimeoutExpired(["fetch"], timeout)
+
+    monkeypatch.setattr(breached_passwords, "_read_range_in_subprocess", expired)
+    with pytest.raises(breached_passwords.BreachedPasswordCheckError) as raised:
+        breached_passwords.HibpRangePasswordChecker(timeout_seconds=3.0)(PASSWORD)
+    assert raised.value.timed_out is True
+
+    def refused(*_args, **_kwargs):
+        raise ConnectionRefusedError("refused")
+
+    with pytest.raises(breached_passwords.BreachedPasswordCheckError) as raised:
+        _checker(breached_passwords, refused)(PASSWORD)
+    assert raised.value.timed_out is False

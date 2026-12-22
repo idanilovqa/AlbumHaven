@@ -314,3 +314,20 @@ def test_a_null_rating_row_the_user_left_is_a_difference_for_a_join(library):  #
         refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
         assert sorted(_family(connection, library_id, key).values()) == [9, 10], "not rated by hand vs 8: apart"
         connection.rollback()
+
+
+def test_a_new_part_never_inherits_its_albums_copy_link(library):  # noqa: F811
+    """A copy link (copy_folder_links) is worked out from an album's own tracks, before the split: the part's
+    tracks were never checked, so the part takes no link of its album's and is no duplicate by it."""
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        link = {"album_id": 1, "album_key": "a::source"}
+        connection.execute("update library.local_albums set metadata = metadata || %s where id = %s",
+                           (Jsonb({"stray_duplicate_of": link, "incomplete_copy_of": link}), solenium["id"]))
+        part_key = _split(connection, library_id, solenium)
+        metadata = connection.execute("select metadata from library.local_albums where library_id = %s"
+                                      " and album_key = %s", (library_id, part_key)).fetchone()["metadata"]
+        assert "stray_duplicate_of" not in metadata and "incomplete_copy_of" not in metadata
+        connection.rollback()

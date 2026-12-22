@@ -103,6 +103,13 @@ _CARRY_STATEMENTS = (
     join library.local_albums as base on base.library_id = %(library_id)s and base.album_key = split.base_key
     where not %(proven_only)s and target.library_id = %(library_id)s and target.album_key = split.part_key
       and target.cover_path is null and base.cover_path is not null""",
+    # The album's copy links (copy_folder_links), which 0429's copy of the album row brings along: they were
+    # worked out from the album's tracks before the split, never from the part's, so the part holds none.
+    """update library.local_albums as target
+    set metadata = target.metadata - 'stray_duplicate_of' - 'incomplete_copy_of'
+    where not %(proven_only)s and target.library_id = %(library_id)s
+      and target.album_key = any(%(part_keys)s::text[])
+      and (target.metadata ? 'stray_duplicate_of' or target.metadata ? 'incomplete_copy_of')""",
 )
 
 

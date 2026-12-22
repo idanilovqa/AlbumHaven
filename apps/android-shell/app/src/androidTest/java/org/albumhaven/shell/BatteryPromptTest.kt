@@ -34,6 +34,7 @@ import java.util.regex.Pattern
  * background, the library offers once to set Battery to Unrestricted; any answer is final, and an
  * offer left unanswered comes back on the next library view.
  */
+@BatteryJob
 @RunWith(AndroidJUnit4::class)
 class BatteryPromptTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -60,6 +61,7 @@ class BatteryPromptTest {
 
     /** Proves the manifest's permission: without it Android shows no question for this app at all. */
     @Test
+    @NetworkDownloadsJob
     fun androidsOwnQuestionSetsUnrestrictedOnAllowAndNothingOnDeny() {
         askAndroid()
         answerAndroid(DENY)

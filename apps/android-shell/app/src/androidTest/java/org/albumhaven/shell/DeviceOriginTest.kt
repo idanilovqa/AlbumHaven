@@ -13,6 +13,7 @@ import java.net.Socket
  * previous case's origin closed. Each test owns the port from its origin's start until its close
  * returns; the next one binds it at once, with no retry.
  */
+@ShellJob
 @RunWith(AndroidJUnit4::class)
 class DeviceOriginTest {
     @Test

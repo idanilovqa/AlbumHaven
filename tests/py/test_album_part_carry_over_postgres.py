@@ -134,3 +134,72 @@ def test_the_repair_of_an_earlier_split_copies_only_what_is_proven_and_lists_the
         assert held["rating"] == [], "the album's rating changed after the split: not copied, listed"
         assert held["discs"] == [("1", 9)] and held["identity"] == [("manual",)], "unchanged since the split: copied"
         connection.rollback()
+
+
+def _joined_by_one_release(connection, library_id, solenium):
+    from tests.py.test_album_separation_release_order_postgres import _musicbrainz_release
+
+    refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+    family = _family(connection, library_id, solenium["album_key"])
+    (part_key,) = set(family) - {solenium["album_key"]}
+    release = _musicbrainz_release(connection, library_id, family)
+    return part_key, release
+
+
+def _user_cover(connection, library_id, key, url):
+    connection.execute("update library.local_albums set metadata = metadata || %s where library_id = %s"
+                       " and album_key = %s", (Jsonb({"remote_cover_url": url, "cover_selection_origin": "user"}),
+                                                library_id, key))
+
+
+def test_a_join_carries_what_only_a_part_holds_and_a_decision_by_hand_for_the_joining_release(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        part_key, release = _joined_by_one_release(connection, library_id, solenium)
+        part_id = connection.execute("select id from library.local_albums where library_id = %s and album_key = %s",
+                                     (library_id, part_key)).fetchone()["id"]
+        connection.execute("update library.local_album_musicbrainz_releases set decision_source = 'manual'"
+                           " where library_id = %s and album_key = %s", (library_id, part_key))
+        connection.execute("""insert into library.musicbrainz_contribution_flags
+            (library_id, target_kind, album_key, source, reason) values (%s, 'album', %s, 'manual', 'owner_marked')""",
+                           (library_id, part_key))
+        connection.execute("""insert into library.local_album_additional_artworks
+            (album_id, slot, position, source_kind, remote_url) values (%s, 1, 1, 'remote', 'https://covers.example/b.jpg')""",
+                           (part_id,))
+        _user_cover(connection, library_id, part_key, "https://covers.example/front.jpg")
+
+        refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+        assert _family(connection, library_id, key) == {key: 19}, "one album again"
+        base = connection.execute("""select albums.id, albums.metadata ->> 'remote_cover_url' as cover,
+                albums.metadata ->> 'cover_selection_origin' as origin, decisions.decision_source,
+                decisions.release_mbid
+            from library.local_albums albums
+            join library.local_album_musicbrainz_releases decisions
+              on decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
+            where albums.library_id = %s and albums.album_key = %s""", (library_id, key)).fetchone()
+        assert (base["cover"], base["origin"]) == ("https://covers.example/front.jpg", "user")
+        assert (base["decision_source"], base["release_mbid"]) == ("manual", release)
+        assert connection.execute("select count(*) as n from library.musicbrainz_contribution_flags"
+                                  " where library_id = %s and album_key = %s", (library_id, key)).fetchone()["n"] == 1
+        assert [row["remote_url"] for row in connection.execute(
+            "select remote_url from library.local_album_additional_artworks where album_id = %s", (base["id"],))
+        ] == ["https://covers.example/b.jpg"]
+        connection.rollback()
+
+
+def test_covers_chosen_differently_keep_the_parts_apart_and_the_same_cover_joins_them(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        part_key, _release = _joined_by_one_release(connection, library_id, solenium)
+        _user_cover(connection, library_id, key, "https://covers.example/one.jpg")
+        _user_cover(connection, library_id, part_key, "https://covers.example/other.jpg")
+        refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+        assert sorted(_family(connection, library_id, key).values()) == [9, 10], "different covers: two albums"
+        _user_cover(connection, library_id, part_key, "https://covers.example/one.jpg")
+        refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+        assert _family(connection, library_id, key) == {key: 19}, "the same cover chosen: no difference, one album"
+        connection.rollback()

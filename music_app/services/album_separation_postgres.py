@@ -22,7 +22,8 @@ from psycopg.rows import dict_row
 
 from music_app.services.album_local_membership import physical_album_folder_sql
 from music_app.services.album_separation import folder_separation_parts
-from music_app.services.album_part_carry_over import carry_to_parts
+from music_app.services.album_part_carry_over import (
+    CHOICES_DIFFER_SQL, MANUAL_DECISIONS_SQL, carry_on_join, carry_to_parts, choices_conflict)
 from music_app.services.empty_local_album_retirement import retire_vacated_local_albums
 
 _FOLDER = physical_album_folder_sql("files.private_path")
@@ -72,43 +73,6 @@ def matching_parameters(config: Mapping[str, object] | None) -> dict[str, object
                                       for name in ("DISCOGS_CONSUMER_KEY", "DISCOGS_CONSUMER_SECRET"))
     kinds = [kind for kind, on in ((MUSICBRAINZ_JOB_KIND, musicbrainz), (DISCOGS_JOB_KIND, discogs)) if on]
     return {"waiting_job_kinds": kinds, "musicbrainz_answers": musicbrainz}
-
-
-# Two albums of the family (`families.base_key`) hold different choices a join would drop one of: an album
-# rating or disc rating of one account, or an artist identity at least one of them was given by hand.
-_CHOICES_DIFFER_SQL = """(
-    exists (select 1 from library.local_albums one
-            join app.album_ratings rated on rated.library_id = one.library_id and rated.album_key = one.album_key
-            join library.local_albums other
-              on other.library_id = one.library_id and other.id <> one.id
-             and split_part(other.album_key, '::part::', 1) = families.base_key
-            join app.album_ratings others
-              on others.library_id = other.library_id and others.album_key = other.album_key
-             and others.account_id = rated.account_id
-            where one.library_id = %(library_id)s and split_part(one.album_key, '::part::', 1) = families.base_key
-              and rated.rating <> others.rating)
-    or exists (select 1 from library.local_albums one
-               join app.album_disc_ratings rated
-                 on rated.library_id = one.library_id and rated.album_key = one.album_key
-               join library.local_albums other
-                 on other.library_id = one.library_id and other.id <> one.id
-                and split_part(other.album_key, '::part::', 1) = families.base_key
-               join app.album_disc_ratings others
-                 on others.library_id = other.library_id and others.album_key = other.album_key
-                and others.account_id = rated.account_id and others.disc_key = rated.disc_key
-               where one.library_id = %(library_id)s and split_part(one.album_key, '::part::', 1) = families.base_key
-                 and rated.rating <> others.rating)
-    or exists (select 1 from library.local_albums one
-               join library.local_album_artist_identities chosen
-                 on chosen.library_id = one.library_id and chosen.album_key = one.album_key
-                and chosen.decision_source = 'manual'
-               join library.local_albums other
-                 on other.library_id = one.library_id and other.id <> one.id
-                and split_part(other.album_key, '::part::', 1) = families.base_key
-               join library.local_album_artist_identities others
-                 on others.library_id = other.library_id and others.album_key = other.album_key
-               where one.library_id = %(library_id)s and split_part(one.album_key, '::part::', 1) = families.base_key
-                 and chosen.artist_mbid <> others.artist_mbid))"""
 
 
 def separation_tracks_sql(album_ids: str) -> str:
@@ -167,7 +131,7 @@ with families as (
                 where tracks.album_id = family.id and tracks.library_id = family.library_id)
   group by families.base_key
 ), family_state as (
-  select families.base_key, {_CHOICES_DIFFER_SQL} as choices_differ,
+  select families.base_key, {CHOICES_DIFFER_SQL} as choices_differ, {MANUAL_DECISIONS_SQL} as manual_decisions,
     (select jsonb_build_object('source', joins.source, 'release', joins.release,
                                'files_signature', joins.files_signature)
      from library.album_separation_joins joins
@@ -176,7 +140,8 @@ with families as (
 )
 select families.base_key as album_key, albums.album_key as current_key, albums.id as album_id, tracks.id as track_id,
   tracks.title, tracks.disc_number, tracks.track_number, tracks.duration_seconds, null::jsonb as releases,
-  coalesce(family_waiting.waiting, false) as waiting, family_state.choices_differ, family_state.joined,
+  coalesce(family_waiting.waiting, false) as waiting, family_state.choices_differ, family_state.manual_decisions,
+  family_state.joined,
   files.library_root_id::text || '/' || {_FOLDER} as folder,
   exists(select 1 from library.album_separation_parts stored
          where stored.library_id = albums.library_id and stored.album_key = families.base_key) as stored,
@@ -195,7 +160,7 @@ left join lateral (
 ) tracks on true
 left join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
 union all
-select base_key, null, null, null, null, null, null, null, releases, false, false, null, null, false, false
+select base_key, null, null, null, null, null, null, null, releases, false, false, null, null, null, false, false
 from family_releases
 order by album_key, folder nulls first, disc_number nulls first, track_number nulls first, track_id
 """
@@ -246,9 +211,10 @@ def decide_album_separation(rows: Iterable[Mapping[str, object]], outcome: dict[
     """The decision for the albums in `rows` (separation_tracks_sql), nothing written: the tracks by family, the
     families with stored parts, the decided part rows ({album_keys, folders, indexes, counts}) and the track
     moves that put each family's tracks on its parts' albums. In order: a user's Edit Tags merge stays one album;
-    albums whose user choices differ stay as they are (held, "choices"); a family a stored release covers, or
-    whose join record still holds, is one album; one MusicBrainz or Discogs is still working on stays as it is
-    (held, "waiting"); else the folder rule. ``outcome``, when given, receives the held families
+    a family a stored release covers, or whose join record still holds, is one album; one MusicBrainz or Discogs
+    is still working on stays as it is (held, "waiting"); else the folder rule. A decision that would join
+    albums whose user choices differ is not made: they stay as they are (held, "choices", choices_conflict).
+    ``outcome``, when given, receives the held families
     ({base key: reason}), the join records to write ({base key: (source, release, signature)}) and to drop."""
     tracks_by_album: dict[str, list[Mapping[str, object]]] = defaultdict(list)
     stored_keys: list[str] = []
@@ -272,28 +238,32 @@ def decide_album_separation(rows: Iterable[Mapping[str, object]], outcome: dict[
         record = _json_mapping(tracks[0].get("joined"))
         if any(track.get("kept") for track in tracks):
             continue
-        # Parts holding different choices of the user stay separate albums until the user combines them.
-        if any(track.get("choices_differ") for track in tracks):
-            held[album_key] = "choices"
+        covering = release_covers(tracks, releases_by_album[album_key])
+        signature = files_signature(tracks)
+        parts: list = []
+        if covering:
+            if album_key in stored_keys:
+                joins[album_key] = (*covering, signature)
+        elif record and _record_holds(record, album_key, signature, releases_by_album[album_key]):
+            covering = (str(record.get("source")), str(record.get("release")))
+        elif any(track.get("waiting") for track in tracks):
+            held[album_key] = "waiting"
         else:
-            covering = release_covers(tracks, releases_by_album[album_key])
-            signature = files_signature(tracks)
-            if covering:
-                if album_key in stored_keys:
-                    joins[album_key] = (*covering, signature)
-                continue
-            if record and _record_holds(record, album_key, signature, releases_by_album[album_key]):
-                continue
-            if any(track.get("waiting") for track in tracks):
-                held[album_key] = "waiting"
+            parts = folder_separation_parts(tracks)
+        # Fewer albums than the family has: a join, which never drops a choice of the user's that differs.
+        if (album_key not in held and max(len(parts), 1) < len({track["current_key"] for track in tracks})
+                and choices_conflict(tracks[0], covering)):
+            held[album_key] = "choices"
+            joins.pop(album_key, None)
         if album_key in held:
             del tracks_by_album[album_key]
             if album_key in stored_keys:
                 stored_keys.remove(album_key)
             continue
+        if covering:
+            continue
         if record:
             unjoins.append(album_key)
-        parts = folder_separation_parts(tracks)
         if len(parts) < 2:
             continue
         for index, folders in enumerate(parts):
@@ -457,8 +427,9 @@ def store_album_separation_parts(connection, library_id: int, rows: Iterable[Map
                 {"library_id": int(library_id), "track_ids": [move[0] for move in moves],
                  "keys": [move[1] for move in moves]}).fetchall())
             # A part its tracks left is retired as any emptied album is: what it holds for the whole album is
-            # carried to the album its tracks joined when that one holds none. An album that keeps tracks is
-            # never touched.
+            # carried to the album its tracks joined when that one holds none (carry_on_join first carries what
+            # only the separation can). An album that keeps tracks is never touched.
+            carry_on_join(connection, moves)
             retire_vacated_local_albums(connection, sorted({(move[2], move[3]) for move in moves}))
             # A part this move created takes what the album held for the whole album, once (carry-over).
             carry_to_parts(connection, library_id,

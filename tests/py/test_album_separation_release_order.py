@@ -219,3 +219,27 @@ def test_a_switched_off_source_is_not_waited_for():
         "musicbrainz_album_releases"]
     assert matching_parameters({**on, "MUSICBRAINZ_ENRICHMENT_ENABLED": False}) == {
         "waiting_job_kinds": [], "musicbrainz_answers": False}
+
+
+def _manual(release, album_key=PART):
+    return [{"album_key": album_key, "state": "release", "release": release, "release_group": "g1"}]
+
+
+def test_a_release_decision_by_hand_for_the_joining_release_is_no_conflict_and_another_keeps_them_apart():
+    rows = [{**row, "stored": True} for row in _base_and_part(_base_pairs(delta=0.5), _part_pairs(delta=0.5))]
+    same = [{**row, "manual_decisions": _manual("r1")} for row in rows]
+    outcome = {}
+    assert len(decide_album_separation(same, outcome)[3]) == 10 and outcome["held"] == {}, "the join carries it"
+    other = [{**row, "manual_decisions": _manual("r9")} for row in rows]
+    outcome = {}
+    assert decide_album_separation(other, outcome)[3] == [] and outcome["held"] == {BASE: "choices"}
+    two = [{**row, "manual_decisions": _manual("r1") + _manual("r9", BASE)} for row in rows]
+    outcome = {}
+    assert decide_album_separation(two, outcome)[3] == [] and outcome["held"] == {BASE: "choices"}
+
+
+def test_differing_choices_hold_only_a_join_never_a_family_that_stays_split():
+    rows = [{**row, "stored": True, "choices_differ": True} for row in _rows([_base_pairs(delta=0.5)])]
+    outcome = {}
+    _tracks, _stored, decided, _moves = decide_album_separation(rows, outcome)
+    assert outcome["held"] == {} and len(set(decided["indexes"])) == 2, "nothing is joined, so nothing is held"

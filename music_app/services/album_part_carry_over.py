@@ -175,3 +175,140 @@ def repair_earlier_splits(connection, *, apply: bool, report) -> list[tuple[str,
     if apply:
         connection.commit()
     return unproven
+
+
+# --- An automatic join (the separation pass putting a family's parts back on one album) ---------------------
+
+_FAMILY = "split_part({alias}.album_key, '::part::', 1) = families.base_key"
+_PAIR = f"""from library.local_albums one
+    join library.local_albums other
+      on other.library_id = one.library_id and other.id <> one.id and {_FAMILY.format(alias="other")}"""
+_IN_FAMILY = f"one.library_id = %(library_id)s and {_FAMILY.format(alias='one')}"
+
+# Two albums of the family (`families.base_key`) hold different choices a join would have to drop one of: an
+# album rating or disc rating of one account, an artist identity one of them was given by hand, different
+# additional artwork, or different covers the user chose. Equal choices, and a choice only one holds, are no
+# difference: the join carries those (carry_on_join, retire_vacated_local_albums).
+CHOICES_DIFFER_SQL = f"""(
+    exists (select 1 {_PAIR}
+            join app.album_ratings rated on rated.library_id = one.library_id and rated.album_key = one.album_key
+            join app.album_ratings others on others.library_id = other.library_id
+             and others.album_key = other.album_key and others.account_id = rated.account_id
+            where {_IN_FAMILY} and rated.rating <> others.rating)
+    or exists (select 1 {_PAIR}
+               join app.album_disc_ratings rated
+                 on rated.library_id = one.library_id and rated.album_key = one.album_key
+               join app.album_disc_ratings others on others.library_id = other.library_id
+                and others.album_key = other.album_key and others.account_id = rated.account_id
+                and others.disc_key = rated.disc_key
+               where {_IN_FAMILY} and rated.rating <> others.rating)
+    or exists (select 1 {_PAIR}
+               join library.local_album_artist_identities chosen
+                 on chosen.library_id = one.library_id and chosen.album_key = one.album_key
+                and chosen.decision_source = 'manual'
+               join library.local_album_artist_identities others
+                 on others.library_id = other.library_id and others.album_key = other.album_key
+               where {_IN_FAMILY} and chosen.artist_mbid <> others.artist_mbid)
+    or (select count(distinct artworks.chosen) from library.local_albums one
+        cross join lateral (select jsonb_agg(jsonb_build_array(art.slot, art.position, art.source_kind, art.cover_path,
+                                                               art.remote_url) order by art.slot, art.position)
+                            from library.local_album_additional_artworks art where art.album_id = one.id) as artworks(chosen)
+        where {_IN_FAMILY} and artworks.chosen is not null) > 1
+    or (select count(distinct jsonb_build_array(one.cover_path, one.metadata ->> 'remote_cover_url',
+                                                one.metadata ->> 'selected_local_cover_source_path'))
+        from library.local_albums one
+        where {_IN_FAMILY} and one.metadata ->> 'cover_selection_origin' = 'user') > 1)"""
+
+# The family's release decisions made by hand.
+MANUAL_DECISIONS_SQL = f"""(
+    select jsonb_agg(jsonb_build_object('album_key', decisions.album_key, 'state', decisions.state,
+                                        'release', decisions.release_mbid::text,
+                                        'release_group', decisions.release_group_mbid::text))
+    from library.local_albums one
+    join library.local_album_musicbrainz_releases decisions
+      on decisions.library_id = one.library_id and decisions.album_key = one.album_key
+     and decisions.decision_source = 'manual'
+    where {_IN_FAMILY})"""
+
+
+def choices_conflict(row, covering: tuple[str, str] | None) -> bool:
+    """True when joining the family (its row of separation_tracks_sql) would drop a choice of the user's: two
+    albums hold different ones (CHOICES_DIFFER_SQL), release decisions made by hand differ, or one names
+    another release than the one joining the family. A decision by hand for that release is carried."""
+    if row.get("choices_differ"):
+        return True
+    import json
+
+    decisions = row.get("manual_decisions") or []
+    decisions = json.loads(decisions) if isinstance(decisions, str) else list(decisions)
+    if len({(item.get("state"), item.get("release"), item.get("release_group")) for item in decisions}) > 1:
+        return True
+    return bool(covering and any(
+        item.get("state") != "release" or covering[0] != "musicbrainz" or item.get("release") != covering[1]
+        for item in decisions))
+
+
+def _joined(also: str = "") -> str:
+    """Each emptied part (alias `part`) with the album its tracks joined (alias `base`), and ``also`` joined."""
+    return f"""unnest(%(album_ids)s::bigint[], %(base_keys)s::text[]) as joined(album_id, base_key)
+      join library.local_albums as part on part.id = joined.album_id
+      join library.local_albums as base on base.library_id = part.library_id and base.album_key = joined.base_key
+      {also}
+      where part.id <> base.id
+        and not exists (select 1 from library.local_tracks tracks where tracks.album_id = part.id)"""
+
+
+_MANUAL_DECISION = """join library.local_album_musicbrainz_releases chosen
+      on chosen.library_id = part.library_id and chosen.album_key = part.album_key and chosen.decision_source = 'manual'"""
+_COVER_KEYS = ("cover_selection_origin", "cover_selection_provenance", "selected_local_cover_source_path",
+               "cover_revision", "remote_cover_url", "remote_cover_thumbnail_url", "remote_cover_source",
+               "remote_cover_source_label", "remote_cover_album_url", "remote_cover_width", "remote_cover_height")
+_COVER_ARRAY = "array[" + ", ".join(f"'{key}'" for key in _COVER_KEYS) + "]::text[]"
+_COVER_OBJECT = "jsonb_strip_nulls(jsonb_build_object(" + ", ".join(
+    f"'{key}', part.metadata -> '{key}'" for key in _COVER_KEYS) + "))"
+
+_JOIN_STATEMENTS = (
+    f"""insert into library.musicbrainz_contribution_flags
+        (library_id, target_kind, album_key, source, reason, created_at, updated_at)
+    select flags.library_id, 'album', base.album_key, flags.source, flags.reason, flags.created_at, flags.updated_at
+    from {_joined("join library.musicbrainz_contribution_flags flags on flags.library_id = part.library_id"
+                  " and flags.target_kind = 'album' and flags.album_key = part.album_key")}
+    on conflict do nothing""",
+    f"""insert into library.local_album_additional_artworks
+    select (jsonb_populate_record(null::library.local_album_additional_artworks,
+                                  to_jsonb(art) || jsonb_build_object('album_id', base.id))).*
+    from {_joined("join library.local_album_additional_artworks art on art.album_id = part.id")}
+      and not exists (select 1 from library.local_album_additional_artworks own where own.album_id = base.id)
+    on conflict do nothing""",
+    f"""update library.local_albums as target
+    set cover_path = chosen.cover_path, metadata = (target.metadata - {_COVER_ARRAY}) || chosen.cover
+    from (select distinct on (base.id) base.id, part.cover_path, {_COVER_OBJECT} as cover
+          from {_joined()} and part.metadata ->> 'cover_selection_origin' = 'user'
+            and base.metadata ->> 'cover_selection_origin' is distinct from 'user'
+          order by base.id, part.id) as chosen
+    where target.id = chosen.id""",
+    f"""delete from library.local_album_musicbrainz_releases as automatic
+    using (select distinct base.library_id, base.album_key from {_joined(_MANUAL_DECISION)}) as decided
+    where automatic.library_id = decided.library_id and automatic.album_key = decided.album_key
+      and automatic.decision_source = 'automatic'""",
+    f"""insert into library.local_album_musicbrainz_releases
+    select (jsonb_populate_record(null::library.local_album_musicbrainz_releases,
+                                  picked.chosen || jsonb_build_object('album_key', picked.album_key))).*
+    from (select distinct on (base.id) base.album_key, to_jsonb(chosen) as chosen
+          from {_joined(_MANUAL_DECISION)}
+          order by base.id, part.id) as picked
+    on conflict do nothing""",
+)
+
+
+def carry_on_join(connection, moves: Iterable[tuple[int, str, int, int | None]]) -> None:
+    """Before the parts a join emptied are retired: the base album takes what only a part holds and the join
+    can carry without inventing anything (the contribution flag, additional artwork, a cover the user chose,
+    with its origin, a release decision by hand for the joining release). Ratings and identities are carried
+    by retire_vacated_local_albums. One statement per kind for the batch."""
+    pairs = sorted({(int(album_id), str(key)) for _track, key, album_id, _to in moves if "::part::" not in key})
+    if not pairs:
+        return
+    parameters = {"album_ids": [album_id for album_id, _key in pairs], "base_keys": [key for _id, key in pairs]}
+    for statement in _JOIN_STATEMENTS:
+        connection.execute(statement, parameters)

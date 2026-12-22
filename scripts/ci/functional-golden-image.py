@@ -953,12 +953,14 @@ def advance_server_past_image_xids(connection: Any, variant: str, *, limit: int 
     The build server stamps journal rows while it prepares the image, after its own migrations, fixture load and
     projection batches; a shard's server restores after only its migrations and bootstrap, so its counter is
     usually behind those stamps by a few thousand. Each id is one committed transaction of a server-side loop on
-    this autocommit connection. A gap past `limit` stops the restore without using any id."""
+    this autocommit connection. A gap past `limit` stops the restore without using any id. A stamp may be
+    empty, and an empty one sorts above every id."""
     started = time.perf_counter()
     highest = None
     for schema, table, column in _image_xid_columns(connection):
         row = connection.execute(
-            sql.SQL("select {column}::text as stamp from {schema}.{table} order by {column} desc limit 1").format(
+            sql.SQL("select {column}::text as stamp from {schema}.{table} where {column} is not null "
+                    "order by {column} desc limit 1").format(
                 column=sql.Identifier(column), schema=sql.Identifier(schema), table=sql.Identifier(table)),
         ).fetchone()
         if row is not None:

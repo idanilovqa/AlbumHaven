@@ -29,7 +29,7 @@ from music_app.services.musicbrainz_corrections_write import (
     folder_moves, row_identity)
 from music_app.services.musicbrainz_history import change_text, file_names, move_text, record
 from music_app.services.musicbrainz_history_undo import (
-    album_lock, read_fields, record_tag_write, ref, tag_write_fields)
+    album_lock, read_fields, record_tag_write, record_write_rows, ref, tag_write_fields)
 
 _LOGGER = logging.getLogger(__name__)
 _POLL_SECONDS = 60.0
@@ -205,9 +205,13 @@ class MusicBrainzCorrectionsWriter:
             _LOGGER.warning("MusicBrainz corrections for one album were not written: %s", error)
             return self._failed(album, actor_account_id, str(error))
 
-        def log(event: str, **entry) -> None:
+        def log(event: str, *, rows=(), **entry) -> None:
+            """The write's Log History entry, and the rows it wrote under its reference (for its Undo)."""
             record(self._config, event, library_id=int(album["library_id"]), account_id=actor_account_id,
                    album=album, **entry)
+            if rows and entry.get("undo_ref"):
+                record_write_rows(self._config, library_id=int(album["library_id"]), undo_ref=entry["undo_ref"],
+                                  rows=rows, album_key=album_key)
 
         broken = broken_files(album, picked)
         relocations = folder_moves(album, picked) + album_folder_moves(album, picked)
@@ -240,7 +244,7 @@ class MusicBrainzCorrectionsWriter:
                 fields=tag_write_fields({renamed.get(path, path): values for path, values in before.items()}, after,
                                         track_ids))
             log("musicbrainz_correction", files=updates, message=change_text(tag_rows), count=len(tag_rows),
-                undo_ref=tag_ref)
+                undo_ref=tag_ref, rows=tag_rows)
             if renames:
                 log("file_rename", files=[target for _source, target in renames], count=len(renames),
                     message="; ".join(" → ".join(file_names(pair)) for pair in renames),
@@ -255,7 +259,7 @@ class MusicBrainzCorrectionsWriter:
                 _LOGGER.warning("MusicBrainz corrections for one album were not written into its CUE sheet: %s", reason)
                 return self._failed(album, actor_account_id, reason)
             log("musicbrainz_correction", message=change_text(tag_rows), count=len(tag_rows),
-                undo_ref=ref("cue_tags", sheets))
+                undo_ref=ref("cue_tags", sheets), rows=tag_rows)
         # Approved broken files leave the library once the album's tags are written; one that stays keeps its row
         # waiting, with its reason on its removal step.
         steps, removed, refused = _file_steps(self._config), 0, []
@@ -285,7 +289,9 @@ class MusicBrainzCorrectionsWriter:
                     str(move.get("parent_path") or ""), str(move.get("folder_name") or ""), str(move.get("file_name") or ""))))
         if moved:
             log("file_move", files=[target for _source, target in moved], count=len(moved), message=move_text(moved),
-                undo_ref=ref("steps", moved_steps))
+                undo_ref=ref("steps", moved_steps),
+                rows=[row for row in album["rows"] if row["field"] == "folder"
+                      and (wanted is None or row_identity(row) in wanted)])
         # An album in one file: split when approved (its CUE sheet then goes with the file), else its CUE sheet written.
         if one_file:
             written_sheets: list[int] = []
@@ -359,9 +365,12 @@ class MusicBrainzCorrectionsWriter:
         if not await self._write_tags(album, bonus_key, writes["bonus_updates"], writes["moves"], actor_account_id,
                                       kind="move", recorded=moved_steps):
             return False
+        moves_ref = ref("steps", moved_steps)
         record(self._config, "file_move", library_id=int(album["library_id"]), account_id=actor_account_id,
                album=album, files=[target for _source, target in writes["moves"]], count=len(writes["moves"]),
-               message=move_text(writes["moves"]), undo_ref=ref("steps", moved_steps))
+               message=move_text(writes["moves"]), undo_ref=moves_ref)
+        await run_in_threadpool(record_write_rows, self._config, library_id=int(album["library_id"]),
+                                undo_ref=moves_ref, rows=[row], album_key=album_key)
         for folder in writes["bonus_folders"]:
             await run_in_threadpool(remove_if_empty, Path(folder), Path(folder).parent)
         await run_in_threadpool(repository.refresh, album_ids=[int(item["bonus_album_id"])])

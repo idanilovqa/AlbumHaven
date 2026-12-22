@@ -103,6 +103,20 @@ create table if not exists library.musicbrainz_undone_writes (
   primary key (library_id, undo_ref)
 );
 
+-- The Edits Queue rows each write wrote, named by its entry's reference: an undo records them undone, as the queue's
+-- own Undo does, so the next comparison and the next Write to files leave the old values. Read by the reference.
+create table if not exists library.musicbrainz_write_rows (
+  library_id bigint not null references library.libraries(id) on delete cascade,
+  undo_ref text not null check (undo_ref ~ '^(tags|steps|cue_sheet|cue_tags):[0-9]{1,19}(,[0-9]{1,19}){0,99}$'),
+  album_key text not null,
+  field text not null,
+  disc_number integer not null,
+  track_number integer not null,
+  current_value text not null check (char_length(current_value) <= 4096),
+  proposed_value text not null check (char_length(proposed_value) <= 4096),
+  primary key (library_id, undo_ref, album_key, field, disc_number, track_number, current_value, proposed_value)
+);
+
 -- "Clear applied": an applied, written or undone row the library owner cleared from the Edits Queue, named by its
 -- change as its decision is (a later, different proposal is a row of its own). Its correction, decision and file
 -- steps stay for Undo and Log History; Write to files still writes a cleared row applied but not yet written.

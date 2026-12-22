@@ -1052,8 +1052,10 @@ async function startEditsQueueWrite() {
 function buildMusicBrainzWriteCardHtml(run) {
   const running = run.running === true;
   const stateClass = running ? 'is-running' : run.failed ? 'is-failed' : 'is-completed';
+  // A failure leads, so a narrow drawer that cuts the line still shows it.
   const byline = running ? `${run.written} of ${run.rows} changes`
-    : `${run.written} of ${run.rows} changes written${run.failed ? `, ${run.failed} album${run.failed === 1 ? '' : 's'} not written` : ''}`;
+    : run.failed ? `${run.failed} album${run.failed === 1 ? '' : 's'} not written, ${run.written} of ${run.rows} changes written`
+      : `${run.written} of ${run.rows} changes written`;
   const elapsed = formatCoverLookupTaskElapsedLabel({
     status: running ? 'running' : 'completed', created_at: run.started_at, finished_at: run.finished_at,
   });
@@ -1061,7 +1063,7 @@ function buildMusicBrainzWriteCardHtml(run) {
     kind: 'musicbrainz_write', stateClass,
     openAttributes: 'data-open-musicbrainz-write-run="1"', openLabel: `Open the Edits Queue: ${byline}`,
     coverHtml: '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>',
-    byline, statusLabel: running ? 'Writing' : 'Written',
+    byline, statusLabel: running ? 'Writing' : run.failed ? 'Partly written' : 'Written',
     elapsedHtml: elapsed ? `<span class="cover-lookup-task-elapsed ${running ? 'is-active' : stateClass}">${escapeHtml(elapsed)}</span>` : '',
     actionsHtml: running ? '' : ButtonComponent.renderActionButton({
       icon: 'delete', semantic: 'destructive', ariaLabel: 'Delete notification', title: 'Delete notification',

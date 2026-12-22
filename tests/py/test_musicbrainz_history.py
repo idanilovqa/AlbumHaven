@@ -35,6 +35,7 @@ def appended(monkeypatch):
 
 def test_a_tag_change_reads_each_fields_old_and_new_value_with_its_track():
     assert change_text(ROWS) == "Album artist: Fixtur Band → Fixture Band; Disc 1 track 2 title: Lantern Sng → Lantern Song"
+    assert change_text([{"field": "year", "current_value": "", "proposed_value": "1998"}]) == "Year: (empty) → 1998"
 
 
 @pytest.mark.parametrize("event_type", sorted(EVENTS))

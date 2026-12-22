@@ -220,8 +220,10 @@ class OneFileSteps:
     def undo_cue_write(self, written: Mapping[str, object], *, actor_account_id: int | None,
                        undo_ref: str | None) -> str | None:
         """Remove a written sheet (or put back the one it replaced) while it holds ``expected``: the bytes it was
-        written with, or those it holds now once the user agreed to lose later edits. Records the row undone, the
-        write's undone mark (``undo_ref``) and its Log History entry in one statement."""
+        written with, or those it holds now once the user agreed to lose later edits. With no ``expected`` the sheet
+        is already as it was before the write (an undo whose record failed after the file step): only the record is
+        written. Records the row undone, the write's undone mark (``undo_ref``) and its Log History entry in one
+        statement."""
         library_id, album_key = int(written["library_id"]), str(written["album_key"])
         cue_path, audio = str(written["cue_path"]), str(written["audio_path"])
         previous = bytes(written["previous"]) if written.get("previous") is not None else None
@@ -233,9 +235,11 @@ class OneFileSteps:
             scope=history.scope(library_id=library_id, account_id=actor_account_id))
         from music_app.services.library_watch_suppression import suppress_library_watch_events
 
-        with suppress_library_watch_events({cue_path}):
+        with suppress_library_watch_events({cue_path} if written.get("expected") is not None else set()):
             try:
-                if previous is None:
+                if written.get("expected") is None:
+                    pass
+                elif previous is None:
                     remove_external_cue(Path(cue_path), expected_source=bytes(written["expected"]))
                 else:
                     replace_external_cue(Path(cue_path), expected_source=bytes(written["expected"]),

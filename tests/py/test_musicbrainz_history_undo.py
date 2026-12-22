@@ -31,8 +31,10 @@ class _Result:
 class _Database:
     """The write's record by its kind, the moved files' tracks, and each undone mark with its Log History entry."""
 
-    def __init__(self, kind, rows, *, track_paths=None):
+    def __init__(self, kind, rows, *, track_paths=None, written_rows=None, fail_mark=False):
         self.kind, self.rows, self.track_paths = kind, rows, track_paths or {}
+        self.written_rows = written_rows or []
+        self.fail_mark = fail_mark
         self.undone, self.statements = [], []
 
     def __call__(self, _url):
@@ -48,9 +50,13 @@ class _Database:
         self.statements.append(sql)
         if "insert into library.musicbrainz_undone_writes" in sql:
             assert "insert into ops.log_history_events" in sql, "no undo without its entry"
+            if self.fail_mark:
+                raise RuntimeError("the database went away")
             self.undone.append({"undo_ref": params["undo_ref"], "entry": params["log_payload"].obj,
                                 "actor": params["actor"]})
             return _Result()
+        if "from library.musicbrainz_write_rows" in sql:
+            return _Result(self.written_rows)
         if "distinct on (files.track_id)" in sql:
             return _Result([{"track_id": key, "private_path": value} for key, value in self.track_paths.items()
                             if key in params["track_ids"]])
@@ -76,8 +82,19 @@ def _field(tmp_path, name, field, old, new, track_id=1):
             "current_path": path}
 
 
+class _Repository:
+    """The Edits Queue's repository: each comparison and decision the undo asks for."""
+
+    def __init__(self):
+        self.calls = []
+
+    def undo_written(self, *, library_id, rows, actor_account_id, observed_at):
+        self.calls.append(("undo_written", library_id, rows))
+
+
 def _undo(database, **options):
     saved = []
+    options.setdefault("repository", _Repository())
 
     async def write_tags(album, album_key, updates, actor_account_id):
         saved.append({"album_key": album_key, "updates": updates, "actor": actor_account_id})
@@ -376,3 +393,195 @@ def test_the_browser_reads_no_path_and_no_stored_value_but_the_question(tmp_path
     undo, _saved = _undo(database, file_steps=_Steps())
     shown = json.dumps(undo.assess("steps:4"))
     assert str(tmp_path) not in shown and "work" not in shown
+
+
+# -- An undo sticks --------------------------------------------------------------------------------------------------
+
+ROW = {"album_key": "fixture band|harbor lights", "field": "title", "disc_number": 1, "track_number": 1,
+       "current_value": "Lantern Sng", "proposed_value": "Lantern Song"}
+
+
+def test_an_undo_ends_as_the_queues_undo_its_written_rows_recorded_undone(tmp_path):
+    # Without it the next comparison shows the row applied again, and the next Write to files writes it back.
+    read = _tags(tmp_path, {"01.flac": {"title": "Lantern Song"}})
+    database = _Database("tags", [_field(tmp_path, "01.flac", "title", "Lantern Sng", "Lantern Song")],
+                         written_rows=[ROW])
+    repository = _Repository()
+    undo, _saved = _undo(database, read=read, repository=repository)
+
+    assert _run(undo, "tags:12") == {"undone": True}
+    assert repository.calls == [("undo_written", 7, [ROW])]
+    assert len(database.undone) == 1, "then its entry and mark"
+
+
+def test_the_writer_records_the_rows_each_write_wrote_under_its_reference(tmp_path):
+    from music_app.services.musicbrainz_history_undo import record_write_rows
+
+    class _Recorder(_Database):
+        def execute(self, sql, params=None):
+            self.statements.append((sql, params))
+            return _Result()
+
+    database = _Recorder("tags", [])
+    record_write_rows({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, library_id=7, undo_ref="tags:12",
+                      rows=[{**ROW, "kind": "case", "mode": "auto", "album_key": None}],
+                      album_key="fixture band|harbor lights", connect=database)
+    [(sql, params)] = database.statements
+    assert "insert into library.musicbrainz_write_rows" in sql and params["undo_ref"] == "tags:12"
+    assert json.loads(params["rows"]) == [ROW], "each row named by its change and album, nothing else"
+    record_write_rows({}, library_id=7, undo_ref=None, rows=[ROW], album_key="x", connect=database)
+    assert len(database.statements) == 1, "a write with no reference records no rows"
+
+
+# -- Only what cannot be done is left out ----------------------------------------------------------------------------
+
+def test_a_missing_file_leaves_only_its_own_tags_and_the_others_go_back_once_asked(tmp_path):
+    read = _tags(tmp_path, {"01.flac": {"title": "New One"}})
+    gone = {**_field(tmp_path, "02.flac", "title", "Old Two", "New Two", track_id=2), "current_path": None}
+    database = _Database("tags", [_field(tmp_path, "01.flac", "title", "Old One", "New One"), gone])
+    undo, saved = _undo(database, read=read)
+
+    answer = _run(undo, "tags:12")
+    assert answer["ask"]["questions"] == [{
+        "label": "02.flac", "message": "02.flac is no longer in the library, so its tags stay as they are. Put back "
+                                       "the other files' tags?"}]
+    assert _run(undo, "tags:12", confirm=answer["ask"]["token"]) == {"undone": True}
+    assert saved[0]["updates"] == {str(tmp_path / "01.flac"): {"title": "Old One"}}
+
+
+def test_a_missing_or_blocked_file_stays_and_the_others_move_back_once_asked(tmp_path):
+    for name in ("02.flac", "04.flac", "05.flac", "03.flac"):
+        (tmp_path / name).write_bytes(b"audio")
+    database = _Database("steps", [_step("rename", [
+        {"source": str(tmp_path / "01.flac"), "target": str(tmp_path / "02.flac")},
+        {"source": str(tmp_path / "03.flac"), "target": str(tmp_path / "04.flac")},  # 03.flac is another file now
+        {"source": str(tmp_path / "06.flac"), "target": str(tmp_path / "07.flac"), "track_id": 9}])])
+    undo, _saved = _undo(database, file_steps=_Steps())
+
+    answer = _run(undo, "steps:4")
+    assert [question["message"] for question in answer["ask"]["questions"]] == [
+        "07.flac can no longer be found. Move the other files back?",
+        "04.flac stays where it is, as another file is already named 03.flac. Move the other files back?"]
+    assert _run(undo, "steps:4", confirm=answer["ask"]["token"]) == {"undone": True}
+    assert (tmp_path / "01.flac").exists() and (tmp_path / "04.flac").exists() and (tmp_path / "03.flac").exists()
+
+
+def test_files_that_depend_on_one_that_cannot_move_stay_with_it(tmp_path):
+    # 02 would go to 03, whose name another file holds; 01's old name is 02's place, which then stays taken.
+    for name in ("02.flac", "03.flac", "Other.flac"):
+        (tmp_path / name).write_bytes(b"audio")
+    (tmp_path / "03.flac").write_bytes(b"another file")
+    database = _Database("steps", [_step("rename", [
+        {"source": str(tmp_path / "02.flac"), "target": str(tmp_path / "Other.flac")},
+        {"source": str(tmp_path / "03.flac"), "target": str(tmp_path / "02.flac")}])])
+    undo, _saved = _undo(database, file_steps=_Steps())
+    assert _run(undo, "steps:4") == {"refused": "Another file is already named 03.flac, so nothing was moved back."}
+    assert (tmp_path / "03.flac").read_bytes() == b"another file"
+
+
+def test_a_cue_sheet_gone_leaves_only_itself_and_the_other_sheets_go_back_once_asked(tmp_path):
+    sheet = tmp_path / "Disc 1.cue"
+    sheet.write_bytes(b"corrected")
+    database = _Database("cue_tags", [{"id": 8, "cue_path": str(sheet), "content": b"corrected", "previous": b"before"},
+                                      {"id": 9, "cue_path": str(tmp_path / "Disc 2.cue"), "content": b"x",
+                                       "previous": b"y"}])
+    undo, _saved = _undo(database, one_file=_OneFile())
+    answer = _run(undo, "cue_tags:8,9")
+    assert answer["ask"]["questions"][0]["message"] == "Disc 2.cue is no longer there. Put back the other CUE sheets?"
+    assert _run(undo, "cue_tags:8,9", confirm=answer["ask"]["token"]) == {"undone": True}
+    assert sheet.read_bytes() == b"before"
+
+
+# -- A field that was empty ------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("now,old,message,change", [
+    ("Changed By Hand", "", "Title was changed to 'Changed By Hand' after this. Put it back to empty?",
+     "Title: Changed By Hand → (empty)"),
+    ("", "Lantern Sng", "Title was cleared after this. Put back 'Lantern Sng'?", "Title: (empty) → Lantern Sng"),
+])
+def test_an_empty_value_reads_as_empty_in_the_question_and_the_entry(tmp_path, now, old, message, change):
+    read = _tags(tmp_path, {"01.flac": {"title": now}})
+    database = _Database("tags", [_field(tmp_path, "01.flac", "title", old, "Lantern Song")])
+    undo, _saved = _undo(database, read=read)
+    answer = _run(undo, "tags:12")
+    assert answer["ask"]["questions"][0]["message"] == message
+    assert _run(undo, "tags:12", confirm=answer["ask"]["token"]) == {"undone": True}
+    assert database.undone[0]["entry"]["message"] == change
+
+
+# -- A second click after the record failed --------------------------------------------------------------------------
+
+def test_tags_already_put_back_are_not_written_again_and_the_undo_is_recorded(tmp_path):
+    values = {"01.flac": {"title": "Lantern Song"}}
+    database = _Database("tags", [_field(tmp_path, "01.flac", "title", "Lantern Sng", "Lantern Song")],
+                         written_rows=[ROW], fail_mark=True)
+    repository = _Repository()
+    undo, saved = _undo(database, read=_tags(tmp_path, values), repository=repository)
+    with pytest.raises(RuntimeError):
+        _run(undo, "tags:12")
+    values["01.flac"]["title"] = "Lantern Sng"  # As the first click's save left it.
+    database.fail_mark = False
+    assert undo.assess("tags:12")["state"] == "ready", "the entry still offers Undo"
+    assert _run(undo, "tags:12") == {"undone": True}
+    assert len(saved) == 1, "no second save: the file already holds the old value"
+    assert [call[0] for call in repository.calls] == ["undo_written", "undo_written"], "recorded again: idempotent"
+    assert database.undone[0]["entry"]["message"] == ""
+
+
+def test_files_already_moved_back_are_not_moved_again_and_the_undo_is_recorded(tmp_path):
+    (tmp_path / "02.flac").write_bytes(b"audio")
+    database = _Database("steps", [_step("rename", [{"source": str(tmp_path / "01.flac"),
+                                                     "target": str(tmp_path / "02.flac"), "track_id": 9}])],
+                         track_paths={9: str(tmp_path / "02.flac")}, fail_mark=True)
+    steps = _Steps()
+    undo, _saved = _undo(database, file_steps=steps)
+    with pytest.raises(RuntimeError):
+        _run(undo, "steps:4")
+    database.track_paths[9] = str(tmp_path / "01.flac")  # Repointed by the first click.
+    database.fail_mark = False
+    assert _run(undo, "steps:4") == {"undone": True}
+    assert len(steps.recorded) == 1 and (tmp_path / "01.flac").exists()
+
+
+def test_a_file_without_its_track_counts_as_back_only_when_it_is_the_same_file(tmp_path):
+    from music_app.services.musicbrainz_file_steps import _identity
+
+    (tmp_path / "01.flac").write_bytes(b"audio")
+    volume, object_id = _identity(str(tmp_path / "01.flac"))
+    move = {"source": str(tmp_path / "01.flac"), "target": str(tmp_path / "02.flac"), "volume_id": volume,
+            "object_id": object_id}
+    undo, _saved = _undo(_Database("steps", [_step("rename", [move])]), file_steps=_Steps())
+    assert _run(undo, "steps:4") == {"undone": True}
+    other = {**move, "object_id": object_id + 1}
+    undo, _saved = _undo(_Database("steps", [_step("rename", [other])]), file_steps=_Steps())
+    assert _run(undo, "steps:4") == {"refused": "02.flac can no longer be found, so nothing was moved back."}
+
+
+@pytest.mark.parametrize("previous,on_disk", [(None, None), (b"the user's own", b"the user's own")])
+def test_a_written_sheet_already_as_before_only_records_the_undo(tmp_path, previous, on_disk):
+    sheet = tmp_path / "Harbor Lights.cue"
+    if on_disk is not None:
+        sheet.write_bytes(on_disk)
+
+    class _Recorded(_OneFile):
+        def undo_cue_write(self, written, *, actor_account_id, undo_ref):
+            self.calls.append((undo_ref, written["expected"]))
+            return None
+
+    one_file = _Recorded()
+    database = _Database("cue_sheet", [{"id": 3, "cue_path": str(sheet), "audio_path": str(tmp_path / "a.flac"),
+                                        "content": b"as written", "previous": previous, "tracks": "[]"}])
+    undo, _saved = _undo(database, one_file=one_file)
+    assert _run(undo, "cue_sheet:3") == {"undone": True}
+    assert one_file.calls == [("cue_sheet:3", None)], "no file step: only the row undone, the entry and the mark"
+
+
+def test_corrections_already_out_of_a_sheet_only_record_the_undo(tmp_path):
+    sheet = tmp_path / "Harbor Lights.cue"
+    sheet.write_bytes(b"before")
+    database = _Database("cue_tags", [{"id": 8, "cue_path": str(sheet), "content": b"corrected",
+                                       "previous": b"before"}])
+    one_file = _OneFile()
+    undo, _saved = _undo(database, one_file=one_file)
+    assert _run(undo, "cue_tags:8") == {"undone": True}
+    assert sheet.read_bytes() == b"before" and database.undone[0]["entry"]["file_names"] == ["Harbor Lights.cue"]

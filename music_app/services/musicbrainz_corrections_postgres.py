@@ -974,6 +974,23 @@ _RECORD_DECISION_SQL = """
       returning album_key
     )
 """ + _DECIDED_SQL
+# Undo from Log History: the rows a write wrote, recorded undone by their change, whether or not the album's comparison
+# lists them again yet (the put-back file is indexed after the save).
+_UNDO_WRITTEN_SQL = """
+    with decided as (
+      insert into library.local_album_musicbrainz_correction_decisions (
+        library_id, album_key, field, disc_number, track_number, current_value, proposed_value, decision,
+        decided_by_account_id, decided_at)
+      select %(library_id)s, written.album_key, written.field, written.disc_number, written.track_number,
+             written.current_value, written.proposed_value, 'undone', %(account_id)s, %(now)s
+      from jsonb_to_recordset(%(rows)s::jsonb) as written(
+        album_key text, field text, disc_number integer, track_number integer, current_value text, proposed_value text)
+      on conflict (library_id, album_key, field, disc_number, track_number, current_value, proposed_value)
+      do update set decision = excluded.decision, decided_by_account_id = excluded.decided_by_account_id,
+                    decided_at = excluded.decided_at
+      returning album_key
+    )
+""" + _DECIDED_SQL
 # Clear applied: the chosen rows leave the Edits Queue, each recorded once with who cleared it and when.
 _RECORD_CLEAR_SQL = """
     ), decided as (
@@ -1514,6 +1531,26 @@ class MusicBrainzCorrectionsPostgresRepository:
                 decided = int(result.get("decided") or 0)
                 decided_keys = sorted(str(key) for key in result["album_keys"])
                 if decided and decision == "undone":
+                    connection.execute(_KEEP_BONUS_DISCS_APART_SQL, {"album_keys": decided_keys, "now": params["now"]})
+                changed = self._store_derived(connection, decided_keys) if decided else ()
+        self._changed(changed)
+        return decided
+
+    def undo_written(self, *, library_id: int, rows: list[Mapping[str, object]], actor_account_id: int | None,
+                     observed_at: datetime) -> int:
+        """Record undone the rows a write wrote (each named by its change), as the Edits Queue's Undo ends: the next
+        comparison and Write to files leave the values put back. Returns how many were recorded."""
+        if not rows:
+            return 0
+        params = {"library_id": int(library_id), "account_id": actor_account_id, "now": _aware_utc(observed_at),
+                  "rows": json.dumps([dict(row) for row in rows])}
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                connection.execute(_LOCK_SQL)
+                result = _row_mapping(connection.execute(_UNDO_WRITTEN_SQL, params).fetchone())
+                decided = int(result.get("decided") or 0)
+                decided_keys = sorted(str(key) for key in result["album_keys"])
+                if decided:
                     connection.execute(_KEEP_BONUS_DISCS_APART_SQL, {"album_keys": decided_keys, "now": params["now"]})
                 changed = self._store_derived(connection, decided_keys) if decided else ()
         self._changed(changed)

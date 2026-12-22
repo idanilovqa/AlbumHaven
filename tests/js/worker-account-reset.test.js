@@ -20,7 +20,8 @@ const testInfo = (title, workers = 1) => ({ title, config: { workers } });
 test('declared resets name only the reset tables, and the declaring cases no longer list those writes', () => {
   assert.deepEqual(RESET_TABLES, [
     'app.user_client_layout_preferences', 'app.user_appearance_preferences', 'app.playback_last_played',
-    'app.saved_loops', 'app.saved_loop_orders', 'integration.listen_history',
+    'app.saved_loops', 'app.saved_loop_orders', 'integration.lastfm_settings', 'integration.lastfm_sessions',
+    'integration.listen_history',
   ]);
   const declaring = readJson('tests/ci/test-data-matrix.json').filter((row) => row.workerAccountReset);
   assert.ok(declaring.length >= 33, `${declaring.length} declaring cases`);
@@ -36,6 +37,9 @@ test('declared resets name only the reset tables, and the declaring cases no lon
     if (row.workerAccountReset.includes('integration.listen_history')) {
       assert.ok(!listed.some((violation) => violation.startsWith('integration.lastfm_sessions:')), row.case);
     }
+    // The Last.fm rows go back together, after the case has disconnected through the app.
+    const lastfm = row.workerAccountReset.filter((table) => table.startsWith('integration.lastfm_'));
+    assert.ok(lastfm.length === 0 || lastfm.length === 2, row.case);
   }
 });
 

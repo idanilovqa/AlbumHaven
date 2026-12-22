@@ -4,11 +4,13 @@ pages close (tests/e2e/helpers/workerAccountReset.js), for the cases that declar
 tests/ci/test-data-matrix.json (workerAccountReset).
 
 Only tables whose rows the app reads from Postgres on every request belong here: a restore under an
-in-process cache would leave the app answering from the test's state. Left out, with their cases still
+in-process cache would leave the app answering from the test's state. integration.lastfm_settings and
+integration.lastfm_sessions are read per request too, but the Last.fm total cache
+(api_wave_b_asgi_routes._LASTFM_TOTAL_CACHE) and the retry worker (lastfm_retry) act on a connected
+session. So they are restored only after the case has disconnected through the app's own route (which
+clears that cache and deactivates the session), and only to a capture holding no active session: the
+restore then removes what a disconnect leaves, which nothing caches. Left out, with their cases still
 listed in tests/ci/functional-known-polluters.json:
-- integration.lastfm_settings and integration.lastfm_sessions, loaded together: the Last.fm total cache
-  (api_wave_b_asgi_routes._LASTFM_TOTAL_CACHE) and the retry worker's per-account queue and submission
-  state (lastfm_retry) are cleared only by the app's own settings and submit routes.
 - app.playback_claims: the handover hub remembers a released holder per account and library for 15 s
   (playback_handover.PlaybackHandoverHub.remember_release).
 
@@ -43,8 +45,13 @@ TABLES = (
     "app.playback_last_played",
     "app.saved_loops",
     "app.saved_loop_orders",
+    # Before listen history, which is restored only while the account holds no Last.fm session.
+    "integration.lastfm_settings",
+    "integration.lastfm_sessions",
     "integration.listen_history",
 )
+# Restored only while neither the account nor the capture holds an active Last.fm session.
+DISCONNECTED_TABLES = frozenset({"integration.lastfm_settings", "integration.lastfm_sessions"})
 # The Last.fm retry worker keeps a per-account queue of the listens it still has to send, so listen
 # history is restored only while the account has no Last.fm session.
 SESSIONLESS_TABLES = frozenset({"integration.listen_history"})
@@ -107,8 +114,17 @@ def restore(connection: Any, snapshot: str) -> dict[str, dict[str, int]]:
         raise RuntimeError("the bootstrap owner changed since the capture; refusing the restore")
     counts = {}
     with connection.transaction():
-        for table in document["rows"]:
+        # In TABLES order; a table outside it sorts first, so _identifier refuses it before any write.
+        for table in sorted(document["rows"], key=lambda name: TABLES.index(name) if name in TABLES else -1):
             identifier = _identifier(table)
+            if table in DISCONNECTED_TABLES and _cursor(connection).execute(
+                    "select exists (select 1 from integration.lastfm_sessions where account_id = %s and is_active)",
+                    (account_id,)).fetchone()[0]:
+                raise RuntimeError(f"{table} cannot be restored while the account is connected to Last.fm; "
+                                   "the case disconnects through the app first")
+            if table == "integration.lastfm_sessions" and any(
+                    row.get("is_active") for row in document["rows"][table]):
+                raise RuntimeError(f"the capture of {table} holds an active Last.fm session")
             if table in SESSIONLESS_TABLES and _cursor(connection).execute(
                     "select exists (select 1 from integration.lastfm_sessions where account_id = %s)",
                     (account_id,)).fetchone()[0]:

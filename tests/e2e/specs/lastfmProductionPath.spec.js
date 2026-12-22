@@ -2,6 +2,7 @@ import { expect, test } from '../support/baseFixtures.js';
 import { observeLastfmJourneyRequests } from '../actions/trackModalActions.js';
 import { describeContinuedListen } from '../helpers/continuedListenEvidence.js';
 import {
+  disconnectLastfmAfterTest,
   LASTFM_CONSECUTIVE_PLAYBACK_TRACKS,
   LASTFM_PLAYBACK_TARGET,
   LASTFM_SCROBBLE_TRACK,
@@ -812,5 +813,8 @@ test('FTC-PLAYBACK-LASTFM-019 a song heard partly, reloaded and heard to its end
     });
   } finally {
     await journey.stop();
+    // The worker-account reset puts the Last.fm rows back only once the app has disconnected. When this
+    // fails the reset refuses and says so, and the case's own failure stays the one reported.
+    await disconnectLastfmAfterTest(page).catch((error) => console.error(`[lastfm-teardown] ${error.message}`));
   }
 });

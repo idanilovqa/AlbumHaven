@@ -116243,6 +116243,8 @@
     },
     "workerAccountReset": [
       "app.playback_last_played",
+      "integration.lastfm_settings",
+      "integration.lastfm_sessions",
       "integration.listen_history"
     ]
   },

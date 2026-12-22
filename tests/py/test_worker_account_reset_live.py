@@ -8,6 +8,7 @@ import pytest
 
 from music_app.services.appearance_preferences_postgres import PostgresAppearancePreferencesRepository
 from music_app.services.client_layout_preferences import PostgresClientLayoutPreferences
+from music_app.services.lastfm import clear_lastfm_settings, get_saved_lastfm_session, save_lastfm_settings
 from tests.e2e.support import isolatedPostgres, worker_account_reset
 from tests.py.test_appearance_preferences_postgres import aggregate_write
 from tests.py.test_auth_locking_live import auth_lock_inventory  # noqa: F401
@@ -86,7 +87,7 @@ def test_live_restore_refuses_a_capture_of_another_account_or_table(auth_lock_in
         with pytest.raises(RuntimeError, match="another account's row"):
             worker_account_reset.restore(connection, stray)
         with pytest.raises(ValueError, match="not a worker-account reset table"):
-            worker_account_reset.capture(connection, ["integration.lastfm_settings"])
+            worker_account_reset.capture(connection, ["app.playback_claims"])
         with pytest.raises(RuntimeError, match="bootstrap owner changed"):
             worker_account_reset.restore(connection, json.dumps({**json.loads(snapshot), "account_id": fixture.target_id}))
 
@@ -192,6 +193,52 @@ def test_live_listen_history_is_not_restored_under_a_lastfm_session(auth_lock_in
         connection.execute("insert into integration.lastfm_sessions (account_id, provider_username) values (%s, 'fixture')",
                            (fixture.owner_id,))
         with pytest.raises(RuntimeError, match="under a Last.fm session"):
+            worker_account_reset.restore(connection, snapshot)
+
+
+LASTFM_TABLES = ["integration.listen_history", "integration.lastfm_sessions", "integration.lastfm_settings"]
+
+
+def _connect_lastfm(fixture):
+    save_lastfm_settings(fixture.config, {"username": "fixture", "session_key": "fixture-key"}, account_id=fixture.owner_id)
+    assert get_saved_lastfm_session(fixture.config, account_id=fixture.owner_id) is not None
+
+
+def test_live_lastfm_rows_are_restored_only_after_the_app_disconnects(auth_lock_inventory):  # noqa: F811
+    fixture = auth_lock_inventory
+    owner = (fixture.owner_id,)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        tables = {table: _fingerprints(connection, table, "saved.account_id = %s", owner) for table in LASTFM_TABLES}
+        # Listen history first: the restore still puts the Last.fm rows back before it.
+        snapshot = worker_account_reset.capture(connection, LASTFM_TABLES)
+
+        # A case connects, plays a song and is scrobbled.
+        _connect_lastfm(fixture)
+        connection.execute("""insert into integration.listen_history (library_id, account_id, track_key, played_at)
+            values (%s, %s, 'case-track', now())""", (fixture.library_id, fixture.owner_id))
+        # Committed, as the case's writes are: the app's own connections lock the account row below.
+        connection.commit()
+        with pytest.raises(RuntimeError, match="connected to Last.fm"):
+            worker_account_reset.restore(connection, snapshot)
+
+        # The case disconnects through the app: a settings row and an inactive session stay behind.
+        clear_lastfm_settings(fixture.config, account_id=fixture.owner_id)
+        counts = worker_account_reset.restore(connection, snapshot)
+        assert counts["integration.lastfm_settings"]["deleted"] == 1
+        assert counts["integration.lastfm_sessions"]["deleted"] == 1
+        assert counts["integration.listen_history"] == {"deleted": 1, "inserted": 0, "updated": 0}
+        assert {table: _fingerprints(connection, table, "saved.account_id = %s", owner) for table in LASTFM_TABLES} == tables
+        assert get_saved_lastfm_session(fixture.config, account_id=fixture.owner_id) is None
+        assert all(not sum(table.values()) for table in worker_account_reset.restore(connection, snapshot).values())
+
+
+def test_live_restore_refuses_a_capture_holding_an_active_lastfm_session(auth_lock_inventory):  # noqa: F811
+    fixture = auth_lock_inventory
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        _connect_lastfm(fixture)
+        snapshot = worker_account_reset.capture(connection, ["integration.lastfm_sessions"])
+        clear_lastfm_settings(fixture.config, account_id=fixture.owner_id)
+        with pytest.raises(RuntimeError, match="holds an active Last.fm session"):
             worker_account_reset.restore(connection, snapshot)
 
 

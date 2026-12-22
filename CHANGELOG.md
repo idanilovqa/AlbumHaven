@@ -6,6 +6,8 @@
 - Loose Tracks loads 100 tracks at a time (was 200) and loads the next page as you scroll, so the first page reads no more rows at 20,000 tracks than at a few hundred.
 - On first start, an empty library starts its first scan again, and a library whose gallery has never been prepared shows it about 3 seconds sooner. A library of 101 to 200 artists shows every artist in the sidebar again, not only the first 100, so an artist a scan adds there appears in the list.
 - Republishing a whole gallery scope numbers its artist tree by row address, so 20,000 new artists read about 10 rows each instead of every row against every row.
+- The status poll reads whether the Artists tree lags the gallery from one marker row instead of every published gallery scope, and a gallery builder upgrade removes the previous version's published scopes (migration 0461).
+- Waveforms look up ffmpeg off the request loop, so building or refilling a waveform no longer pauses other requests.
 - Tests: each route's row-count check now gives the same count on every run. Seeds are vacuumed and analyzed before measuring, and the cover lookup checks start from a clean in-memory task list.
 
 ## 0.12.199 - 2026-12-21

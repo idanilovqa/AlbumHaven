@@ -346,13 +346,14 @@ def _first(cursor):
 
 
 def gallery_projection_context(connection):
-    """The local library's gallery generation and publication count (0416), one keyed statement; None without its
-    projection state row.
+    """The local library's gallery generation, publication count (0416) and lagging-header marker (0461), one keyed
+    statement; None without its projection state row.
 
     The projection tables (0086; occurrence revision 0094) are part of every migrated database; only the
     incremental membership flag is still probed, inline."""
     return _first(connection.execute("""
         select state.library_id, state.generation, state.publication_revision,
+          state.header_builder_version, state.header_generation,
           to_regclass('library.gallery_membership_headers') is not null as incremental_membership
         from app.bootstrap_owners owner
         join library.libraries library on library.owner_account_id = owner.account_id
@@ -368,19 +369,19 @@ def gallery_tree_revision(connection, context):
     already moves the headers). It moves when an edit is published, once when an edit leaves the published headers
     behind (the tree then serves the last published list), and once when the catch-up or the full relation
     publication brings the last of them up to date, never per catch-up batch (owner, 2026-12-08 and 2026-12-17).
-    Keyed reads: the library's headers, one row per published scope, and its catch-up cursor (0344)."""
+
+    The lag comes from the context's state row, where the header triggers (0461) keep the lowest source generation
+    of the last written builder version's headers. Only the catch-up cursor is read here, by its key (0344)."""
     if not context.get("incremental_membership"):
         return str(context["generation"])
-    row = _first(connection.execute("""
-        select exists (
-          select 1 from library.gallery_membership_headers
-          where library_id = %(library_id)s and builder_version = %(builder_version)s
-            and source_generation < %(generation)s
-        ) or exists (
-          select 1 from library.gallery_membership_catch_up where library_id = %(library_id)s
-        ) as behind
-    """, {**context, "builder_version": BUILDER_VERSION})) or {}
-    return f"{context['generation']}-behind" if row.get("behind") else str(context["generation"])
+    lowest = context.get("header_generation")
+    behind = (context.get("header_builder_version") == BUILDER_VERSION and lowest is not None
+              and lowest < context["generation"])
+    if not behind:
+        behind = _first(connection.execute(
+            "select 1 as behind from library.gallery_membership_catch_up where library_id = %(library_id)s",
+            context)) is not None
+    return f"{context['generation']}-behind" if behind else str(context["generation"])
 
 
 def _ready_header(connection, context, view_state, *, include_sidebar=True):

@@ -1024,3 +1024,21 @@ generation and never move it. `/status` reports it as
 "pending" asks again only when it moves (owner, 2026-12-16), instead of
 retrying on a timer. `patch_gallery_membership` is unchanged. The migration
 changes no rows. Rollback: drop the trigger, the function and the column.
+
+## 0461: Lagging gallery headers are marked on the projection state
+
+Migration `0461_mark_lagging_gallery_headers.sql` adds
+`library.gallery_projection_state.header_builder_version` and
+`header_generation`: the builder version of the last membership header
+written, and the lowest `source_generation` among that version's headers.
+Row triggers on `library.gallery_membership_headers` keep them current through
+the new index `(library_id, builder_version, source_generation)`, one index
+row per header write. `/status` now reads whether a published artist tree lags
+the gallery generation from the state row it already reads by key, instead of
+reading every header of the library. Publishing a header of one builder version
+deletes the library's headers of every other version, with their entries,
+artists and tree blocks, so a builder bump leaves no headers behind. The
+migration removes, once, the headers earlier bumps left (a library keeps the
+version of its most recently published header) and marks each library.
+Rollback: drop the three triggers, their functions, the index and the two
+columns.

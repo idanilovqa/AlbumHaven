@@ -7,7 +7,8 @@ bracketed version found nowhere by its bare title too); the releases every song 
 (``same_tracklist``, the certain standard). Background matcher only, within a cap per album.
 
 - ``edition_disc``: another edition of the album's release group has the set as one disc.
-- ``own_release``: a release has exactly the set (an EP, a single, a live album).
+- ``own_release``: a release has exactly the set (an EP, a single, a live album, an album's second part); one
+  that lists no lengths by every title in place, from five songs.
 - ``other_edition``: another edition of the album's own release group holds every song of the set
   among its tracks (a bonus track of an anniversary or expanded edition), each song paired with
   that edition's track by title, its length preferred (``edition_tracks``); editions whose lengths
@@ -16,6 +17,10 @@ bracketed version found nowhere by its bare title too); the releases every song 
 - ``waiting``: the cap, the request budget or an outage stopped the search (``candidate_cap`` names
   the cap), or the pairing with the release is ambiguous (``pairing_ambiguous``) and nothing else holds
   the set, so which songs the release lacks is not certain. It is asked again with the album.
+
+A second edition of the album kept in a folder of its own (``editions_aside``) is one set: an edition's disc
+that is exactly it, else the edition of the group holding all its songs, one listing them in order first; a copy of the matched release leaves nothing over; else the songs that release
+lacks are searched as any set.
 
 The album comes with its copies folded (``fold_copies``): a copy of a paired song is no leftover, and
 a copy of a leftover joins its song's set. A file as long as the whole release is set aside.
@@ -33,6 +38,8 @@ MAX_SEARCHES = 30
 MAX_CANDIDATES = 10
 # From this many songs, a release holding all but one is compared too: a misspelt title's search finds nothing.
 _ONE_UNFOUND_FROM = 5
+# A release listing no lengths is a set's by its titles alone from this many songs.
+_UNTIMED_FROM = 5
 # A whole-album file beside its split tracks: 20 minutes or more and the release's length (whole_release_length).
 _WHOLE_RELEASE_SECONDS = 20 * 60
 
@@ -58,14 +65,29 @@ def album_leftovers(album: dict[str, object], release: dict[str, object], artist
     budget = {"searches": MAX_SEARCHES, "candidates": MAX_CANDIDATES}
     entries = []
     editions: list[dict[str, object]] | None = None
+
+    def of_group() -> list[dict[str, object]]:
+        nonlocal editions
+        if editions is None:
+            listed = mirror.call("release_group_editions", release["release_group_id"]) \
+                if release.get("release_group_id") else None
+            editions = (listed or {}).get("releases") or []
+        return editions
+
+    second = {}
+    for songs in album.get("editions_aside") or ():
+        folder = str(songs[0]["folder"])
+        lacking = [song for song in songs if not _holds(release, song)]
+        if lacking:
+            second[folder] = _edition_disc(songs, release, of_group()) \
+                or _other_edition(songs, release, of_group(), whole=True)
+            sets[folder] = songs if second[folder] else lacking
     for folder in sorted(sets):
-        found = _find(sets[folder], release, artists, mirror, budget) if artists else {"outcome": "none"}
-        if found["outcome"] == "none" and release.get("release_group_id"):
-            if editions is None:
-                listed = mirror.call("release_group_editions", release["release_group_id"])
-                editions = (listed or {}).get("releases") or []
-            found = _other_edition(sets[folder], release, editions) or found
-        if found["outcome"] == "none" and paired["quality"] == "ambiguous":
+        found = second.get(folder) or (
+            _find(sets[folder], release, artists, mirror, budget) if artists else {"outcome": "none"})
+        if found["outcome"] == "none":
+            found = _other_edition(sets[folder], release, of_group()) or found
+        if found["outcome"] == "none" and paired["quality"] == "ambiguous" and folder not in second:
             # Which songs the release lacks is not known yet: no "extra" until it is.
             found = {"outcome": "waiting", "diagnostic": "pairing_ambiguous"}
         holder = found.pop("release", None)
@@ -83,14 +105,37 @@ def _edition_date(edition: dict[str, object]) -> tuple[bool, str]:
     return not date, date
 
 
+def _holds(release: dict[str, object], song: dict[str, object]) -> bool:
+    """Whether the release has the song: its title at its length (within 3 s, or one of them unknown)."""
+    seconds = float(song.get("duration_seconds") or 0)
+    return any(same_track_title(song.get("title"), track.get("title"))
+               and (not seconds or not track.get("length") or abs(seconds - track["length"] / 1000) <= 3)
+               for medium in release.get("media") or [] for track in medium.get("tracks") or [])
+
+
+def _edition_disc(songs: list[dict[str, object]], release: dict[str, object],
+                  editions: list[dict[str, object]]) -> dict[str, object] | None:
+    """The earliest edition of the release's group with a disc that is exactly the set."""
+    discs = [(_edition_date(edition), str(edition.get("id")), int(medium["position"]))
+             for edition in editions for medium in edition.get("media") or []
+             if medium.get("position") and same_tracklist(songs, medium.get("tracks") or [])]
+    if not discs:
+        return None
+    _date, mbid, position = min(discs)
+    return {"outcome": "edition_disc", "release_mbid": mbid, "release_group_mbid": release.get("release_group_id"),
+            "disc_position": position, "signals": ["track_list", "durations"]}
+
+
 def _other_edition(songs: list[dict[str, object]], release: dict[str, object],
-                   editions: list[dict[str, object]]) -> dict[str, object] | None:
+                   editions: list[dict[str, object]], *, whole: bool = False) -> dict[str, object] | None:
     """The edition of the release's group holding every song of the set among its tracks, each on a
     track of its own: by title, the closest length first; editions whose every length fits within
-    3 s lead, then the earliest. None when no edition holds them all, or when a song is one the matched
-    release holds too (left over only by an unsure pairing): every edition has the release's own songs."""
+    3 s lead, then the earliest; for a ``whole`` second edition one listing the songs in their order leads, then
+    one whose lengths fit, then one listing none. None when no edition holds them all, or when a song is one the matched
+    release holds too (left over only by an unsure pairing): every edition has the release's own songs, and a
+    ``whole`` edition shares them."""
     own = [track.get("title") for medium in release.get("media") or [] for track in medium.get("tracks") or []]
-    if any(same_track_title(song.get("title"), title) for song in songs for title in own):
+    if not whole and any(same_track_title(song.get("title"), title) for song in songs for title in own):
         return None
     best = None
     for edition in editions:
@@ -116,7 +161,10 @@ def _other_edition(songs: list[dict[str, object]], release: dict[str, object],
         if len(chosen) != len(songs):
             continue
         lengths_fit = all(gap <= 3 for *_, gap, _title in chosen)
-        key = (not lengths_fit, _edition_date(edition), str(edition.get("id")))
+        places = [(disc, position) for _song, disc, position, _gap, _title in chosen]
+        untimed = all(gap == float("inf") for *_, gap, _title in chosen)
+        order = (places != sorted(places), 0 if lengths_fit else 1 if untimed else 2) if whole else (not lengths_fit,)
+        key = (*order, _edition_date(edition), str(edition.get("id")))
         if best is None or key < best[0]:
             best = (key, edition, chosen, lengths_fit)
     if best is None:
@@ -145,6 +193,12 @@ def on_discogs_release(sets: list[dict[str, object]], album: dict[str, object],
 def _whole_release(track: dict[str, object], release_tracks: list[dict[str, object]]) -> bool:
     seconds = float(track.get("duration_seconds") or 0)
     return seconds >= _WHOLE_RELEASE_SECONDS and whole_release_length(seconds, release_tracks)
+
+
+def _same_untimed(songs: list[dict[str, object]], tracks: list[dict[str, object]]) -> bool:
+    """A release that lists no length at all, its titles the set's one by one, from five songs."""
+    return len(songs) == len(tracks) >= _UNTIMED_FROM and not any(track.get("length") for track in tracks) \
+        and all(same_track_title(song.get("title"), track.get("title")) for song, track in zip(songs, tracks))
 
 
 def _find(songs: list[dict[str, object]], release: dict[str, object], artists: list[str], mirror,
@@ -202,7 +256,11 @@ def _find(songs: list[dict[str, object]], release: dict[str, object], artists: l
                 return {"outcome": "edition_disc", "release_mbid": candidate, "release": full,
                         "release_group_mbid": full.get("release_group_id"), "disc_position": int(disc["position"]),
                         "signals": ["track_list", "durations"]}
-        elif same_tracklist(songs, [track for medium in media for track in medium.get("tracks") or []]):
-            return {"outcome": "own_release", "release_mbid": candidate, "release": full,
-                    "release_group_mbid": full.get("release_group_id"), "signals": ["track_list", "durations"]}
+        else:
+            tracks = [track for medium in media for track in medium.get("tracks") or []]
+            timed = same_tracklist(songs, tracks)
+            if timed or _same_untimed(songs, tracks):
+                return {"outcome": "own_release", "release_mbid": candidate, "release": full,
+                        "release_group_mbid": full.get("release_group_id"),
+                        "signals": ["track_list", "durations"] if timed else ["lengths_unknown", "track_list"]}
     return {"outcome": "none"}

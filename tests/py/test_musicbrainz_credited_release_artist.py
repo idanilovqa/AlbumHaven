@@ -141,6 +141,7 @@ def _resolve_matched(credited, monkeypatch, *, albums=1):
     def unresolved(candidate, albums_, *_args, **_kwargs):
         candidate["albums"] = [{"title": None, "group": None, "remote": {}, "signals": set(), "level": None,
                                 "release_id": None, "disc": None, "alternatives": []} for _ in albums_]
+        candidate["titled"] = [[] for _ in albums_]
 
     monkeypatch.setattr(module, "_gather_album_evidence", unresolved)
     for step in ("_match_release_titles", "_compare_tracks", "_match_tracks_alone", "_match_by_track_titles",

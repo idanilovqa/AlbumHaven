@@ -20,10 +20,8 @@ only, and are display data until the library owner approves a correction.
 from __future__ import annotations
 
 import logging
-import math
 
 import re
-import statistics
 from collections import defaultdict
 import unicodedata
 from datetime import datetime, timedelta, timezone
@@ -59,7 +57,10 @@ from music_app.services.musicbrainz_enrichment import (
     _ProviderFailure,
     _compare_tracks,
     _Earliness,
+    _MEDIAN_ALIKE,
+    _better_fitting_group,
     _date_order,
+    _length_fit,
     _fetch_tracks,
     _gather_album_evidence,
     _match_box_set_discs,
@@ -265,15 +266,31 @@ def _add_leftovers(context: dict[str, object], albums: list[dict[str, object]], 
         artists = [context.get("artist_mbid")] if context.get("artist_mbid") else [
             part.get("artist_mbid") for part in release.get("artist_credit") or []]
         result["leftovers"] = on_discogs_release(
-            album_leftovers(fold_copies(album), release, artists, _LeftoverMirror(client), found_releases=releases),
+            album_leftovers(_without_aside(fold_copies(album), result.pop("editions_aside", None)), release, artists, _LeftoverMirror(client), found_releases=releases),
             album, album.get("discogs_release"))
 
 
 def _resolve(context: dict[str, object], albums: list[dict[str, object]], mirror: _Mirror) -> dict[str, object]:
     """Albums are matched by their songs, not their folders: each is compared with its
-    copies folded (``fold_copies``), and its pairing then names every copy's file again."""
+    copies folded (``fold_copies``), and its pairing then names every copy's file again. An album no
+    release holds whole, its folders two editions of it (``editions_by_folder``), is its larger edition; the
+    other (``editions_aside``) is then matched as a set of its own."""
     folded = [fold_copies(album) for album in albums]
     outcome = _resolve_folded(context, folded, mirror)
+    split = {}
+    for index, (album, result) in enumerate(zip(folded, outcome.get("albums") or [])):
+        main, aside = editions_by_folder(album)
+        paired = len((result.get("edition") or {}).get("track_pairing") or [])
+        if aside and (result.get("state") != "release" or paired < len(album["tracks"])):
+            split[index] = main, aside
+    if split:
+        larger = _resolve_folded(context, [main for main, _aside in split.values()], mirror)
+        for (index, (main, aside)), result in zip(split.items(), larger.get("albums") or []):
+            if result.get("state") == "release":
+                folded[index], outcome["albums"][index] = main, {**result, "editions_aside": aside}
+        for kept in ("releases", "release_groups", "group_editions", "discogs_links"):
+            if larger.get(kept):
+                outcome[kept] = {**(outcome.get(kept) or {}), **larger[kept]}
     for album, result in zip(folded, outcome.get("albums") or []):
         _pair_copies(album, result)
     return outcome
@@ -327,6 +344,36 @@ def fold_copies(album: dict[str, object]) -> dict[str, object]:
     return {**album, "tracks": list(kept.values()), "copies": copies}
 
 
+def editions_by_folder(album: dict[str, object]) -> tuple[dict[str, object], list[list[dict[str, object]]]]:
+    """An album whose folders hold two editions of it: the album of the larger one's files, and each other
+    edition's files. Each folder numbers its files from 1, no disc number tells them apart, and at least half
+    of the smaller one's songs are in the larger one. Any other album as it is, with none."""
+    folders: dict[str, list[dict[str, object]]] = {}
+    for track in album.get("tracks") or []:
+        folders.setdefault(str(track.get("folder") or ""), []).append(track)
+    starting = [name for name, files in folders.items()
+                if name and any(int(track.get("track_number") or 0) == 1 for track in files)]
+    discs = {frozenset(int(track.get("disc_number") or 0) for track in folders[name]) for name in starting}
+    if len(starting) < 2 or len(discs) > 1 or album.get("copies"):
+        return album, []
+    largest, *others = sorted(starting, key=lambda name: (-len(folders[name]), name))
+    aside = [name for name in others if 2 * sum(
+        any(same_track_title(track.get("title"), song.get("title")) for song in folders[largest])
+        for track in folders[name]) >= len(folders[name])]
+    if not aside:
+        return album, []
+    held = [track for track in album["tracks"] if str(track.get("folder") or "") not in aside]
+    return {**album, "tracks": held}, [
+        sorted(folders[name], key=lambda track: int(track.get("track_number") or 0)) for name in aside]
+
+
+def _without_aside(album: dict[str, object], aside: list[list[dict[str, object]]] | None) -> dict[str, object]:
+    """The album as its release was compared: a second edition's files set aside, if it was split."""
+    apart = {id(track) for songs in aside or () for track in songs}
+    return {**album, "tracks": [track for track in album["tracks"] if id(track) not in apart],
+            "editions_aside": aside} if aside else album
+
+
 def _pair_copies(album: dict[str, object], result: dict[str, object]) -> None:
     """Each folded copy takes its song's release track in the pairing, so the pairing names every
     copy's file: a place two files share is never one file's move."""
@@ -363,6 +410,11 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
                 and _fetch_tracks(evidence, album, mirror) is None:
             break
 
+    for album, evidence, titled in zip(albums, candidate["albums"], candidate["titled"]):
+        signals = evidence.get("signals") or set()
+        if _CERTAIN_SIGNALS <= signals and "incomplete" not in signals and not evidence.get("disc") \
+                and evidence.get("release_id"):
+            evidence.update(_better_fitting_group(album, evidence, titled, mirror) or {})
     results = [_decision(album, evidence) for album, evidence in zip(albums, candidate["albums"])]
     releases: dict[str, dict[str, object]] = {}
     # Every album none of the artist's own groups is titled like: the release-group index by title and
@@ -904,18 +956,6 @@ def edition_holding_every_disc(album: dict[str, object], release: dict[str, obje
                for index, edition in enumerate(editions)
                for compared in [pair_tracks(tracks, edition)] if len(compared["pairing"]) == len(tracks)]
     return editions[min(holding)[2]] if holding else None
-
-
-# Medians this many seconds apart fit alike: rounding and another rip move them by tenths.
-_MEDIAN_ALIKE = 1.0
-
-
-def _length_fit(pairing: list[dict[str, object]]) -> tuple[int, float]:
-    """How closely an edition's lengths fit the files: how many are within 3 s of their paired track, and the
-    median gap over the lengths both know. A track listing no length counts neither way; an edition listing
-    none fits worst."""
-    gaps = [abs(item["length_delta_s"]) for item in pairing if item.get("length_delta_s") is not None]
-    return sum(gap <= 3 for gap in gaps), statistics.median(gaps) if gaps else math.inf
 
 
 def preferred_release(album: dict[str, object], release: dict[str, object], editions: list[dict[str, object]],

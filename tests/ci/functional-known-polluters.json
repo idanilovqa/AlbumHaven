@@ -1478,13 +1478,6 @@
       ]
     },
     {
-      "case": "FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and the listen is saved once the network returns",
-      "fix": "d",
-      "violations": [
-        "integration.lastfm_settings:worker-account"
-      ]
-    },
-    {
       "case": "FTC-PLAYBACK-TAKEOVER-011 Play here on a song the other browser played to its end starts it from 0:00, and on a song whose closed browser would be past its end continues where it was last heard",
       "fix": "d",
       "violations": [

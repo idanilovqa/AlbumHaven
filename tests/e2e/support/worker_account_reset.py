@@ -9,7 +9,9 @@ integration.lastfm_sessions are read per request too, but the Last.fm total cach
 (api_wave_b_asgi_routes._LASTFM_TOTAL_CACHE) and the retry worker (lastfm_retry) act on a connected
 session. So they are restored only after the case has disconnected through the app's own route (which
 clears that cache and deactivates the session), and only to a capture holding no active session: the
-restore then removes what a disconnect leaves, which nothing caches. Left out, with their cases still
+restore then removes what a disconnect leaves, which nothing caches. A case that only opens Integrations
+saves its detected timezone (integration.lastfm_settings, no session) and declares the settings alone: it
+never connects, so a session it starts is not owned and fails the write guard. Left out, with their cases still
 listed in tests/ci/functional-known-polluters.json:
 - app.playback_claims: the handover hub remembers a released holder per account and library for 15 s
   (playback_handover.PlaybackHandoverHub.remember_release).

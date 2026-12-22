@@ -37,9 +37,11 @@ test('declared resets name only the reset tables, and the declaring cases no lon
     if (row.workerAccountReset.includes('integration.listen_history')) {
       assert.ok(!listed.some((violation) => violation.startsWith('integration.lastfm_sessions:')), row.case);
     }
-    // The Last.fm rows go back together, after the case has disconnected through the app.
-    const lastfm = row.workerAccountReset.filter((table) => table.startsWith('integration.lastfm_'));
-    assert.ok(lastfm.length === 0 || lastfm.length === 2, row.case);
+    // A session goes back only with its settings, after the case has disconnected through the app. The settings
+    // alone are a case that saves them but never connects: a session it starts is unowned and fails the guard.
+    if (row.workerAccountReset.includes('integration.lastfm_sessions')) {
+      assert.ok(row.workerAccountReset.includes('integration.lastfm_settings'), row.case);
+    }
   }
 });
 

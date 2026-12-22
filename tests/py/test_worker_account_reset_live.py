@@ -8,7 +8,10 @@ import pytest
 
 from music_app.services.appearance_preferences_postgres import PostgresAppearancePreferencesRepository
 from music_app.services.client_layout_preferences import PostgresClientLayoutPreferences
-from music_app.services.lastfm import clear_lastfm_settings, get_saved_lastfm_session, save_lastfm_settings
+from music_app.services.lastfm import (
+    clear_lastfm_settings, get_lastfm_user_timezone, get_saved_lastfm_session, save_lastfm_settings,
+    save_lastfm_user_timezone,
+)
 from tests.e2e.support import isolatedPostgres, worker_account_reset
 from tests.py.test_appearance_preferences_postgres import aggregate_write
 from tests.py.test_auth_locking_live import auth_lock_inventory  # noqa: F401
@@ -230,6 +233,25 @@ def test_live_lastfm_rows_are_restored_only_after_the_app_disconnects(auth_lock_
         assert {table: _fingerprints(connection, table, "saved.account_id = %s", owner) for table in LASTFM_TABLES} == tables
         assert get_saved_lastfm_session(fixture.config, account_id=fixture.owner_id) is None
         assert all(not sum(table.values()) for table in worker_account_reset.restore(connection, snapshot).values())
+
+
+def test_live_lastfm_settings_alone_are_restored_after_integrations_saves_a_timezone(auth_lock_inventory):  # noqa: F811
+    fixture = auth_lock_inventory
+    owner = (fixture.owner_id,)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        before = _fingerprints(connection, "integration.lastfm_settings", "saved.account_id = %s", owner)
+        snapshot = worker_account_reset.capture(connection, ["integration.lastfm_settings"])
+        # Opening Integrations saves the detected timezone: a settings row and no session.
+        save_lastfm_user_timezone(fixture.config, "Europe/Berlin", account_id=fixture.owner_id)
+        assert worker_account_reset.restore(connection, snapshot)["integration.lastfm_settings"]["deleted"] == 1
+        assert _fingerprints(connection, "integration.lastfm_settings", "saved.account_id = %s", owner) == before
+        assert get_lastfm_user_timezone(fixture.config, account_id=fixture.owner_id) == ""
+
+        # A case that connects is refused: its session is not declared, and the guard reports it.
+        save_lastfm_user_timezone(fixture.config, "Europe/Berlin", account_id=fixture.owner_id)
+        _connect_lastfm(fixture)
+        with pytest.raises(RuntimeError, match="connected to Last.fm"):
+            worker_account_reset.restore(connection, snapshot)
 
 
 def test_live_restore_refuses_a_capture_holding_an_active_lastfm_session(auth_lock_inventory):  # noqa: F811

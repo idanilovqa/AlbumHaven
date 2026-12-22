@@ -2078,7 +2078,10 @@
       "settings-tab-reopen-reads-nothing",
       "settings-tab-ready-within-utilities-ceiling"
     ],
-    "ownerApproval": "approved"
+    "ownerApproval": "approved",
+    "workerAccountReset": [
+      "integration.lastfm_settings"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -53938,7 +53941,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "integration.lastfm_settings"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -54385,7 +54391,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "integration.lastfm_settings"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -55597,7 +55606,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "integration.lastfm_settings"
+    ]
   },
   {
     "config": "playwright.component.config.js",
@@ -96826,7 +96838,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "integration.lastfm_settings"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -96966,7 +96981,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "integration.lastfm_settings"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -97106,7 +97124,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "integration.lastfm_settings"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -97344,7 +97365,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "integration.lastfm_settings"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -97465,7 +97489,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "integration.lastfm_settings"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -97679,7 +97706,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "integration.lastfm_settings"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -97776,7 +97806,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "integration.lastfm_settings"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -111552,7 +111585,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "integration.lastfm_settings"
+    ]
   },
   {
     "config": "playwright.config.js",

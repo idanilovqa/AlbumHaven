@@ -11331,7 +11331,7 @@
     },
     {
       "id": "js:runtime/utility-log-history-ui.js#assessHistoryUndo",
-      "action": "A selected Log History entry's Undo, assessed once per write (kept by its undo_ref)",
+      "action": "A selected Log History entry's Undo, assessed once per write (kept by its undo_ref), a refused write again on each selection",
       "entrypoints": [
         "js:music_app/static/js/runtime/utility-log-history-ui.js#assessHistoryUndo:request:fetch"
       ],

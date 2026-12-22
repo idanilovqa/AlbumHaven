@@ -123,8 +123,12 @@ function historyUndoStates(owner = state.utility) {
 
 async function assessHistoryUndo(item) {
   const owner = state.utility, ref = item?.undo_ref;
-  if (!ref || historyUndoStates(owner)[ref]) return;
-  historyUndoStates(owner)[ref] = { state: 'assessing' };
+  const known = ref ? historyUndoStates(owner)[ref] : null;
+  // A ready or undone write is assessed once; a refused one again each time it is selected (its reason can go away),
+  // shown as refused until the answer comes.
+  if (!ref || (known && (known.state !== 'refused' || known.checking))) return;
+  if (known) known.checking = true;
+  else historyUndoStates(owner)[ref] = { state: 'assessing' };
   let shown;
   try {
     const response = await fetch(`/api/musicbrainz/corrections/history/undo?undo_ref=${encodeURIComponent(ref)}`, { headers: { Accept: 'application/json' } });
@@ -133,6 +137,7 @@ async function assessHistoryUndo(item) {
   } catch { shown = null; }
   if (state.utility !== owner) return;
   if (shown) historyUndoStates(owner)[ref] = shown;
+  else if (known) delete known.checking;
   else delete historyUndoStates(owner)[ref];
   renderUtilityLogHistory();
 }

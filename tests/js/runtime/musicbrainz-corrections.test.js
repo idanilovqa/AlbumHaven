@@ -1742,3 +1742,26 @@ test('an undo from Log History reads the queue again: at once while it is shown,
   await context.loadUtilityEditsQueue();
   assert.equal(reads(), 3);
 });
+
+test('an undo while the queue is still being read marks that read outdated: shown or not, the undone changes are read', async () => {
+  const { context, requests } = queueContext();
+  const reads = () => requests.filter(([, url]) => url === QUEUE_URL).length;
+  const queue = (expression) => vm.runInContext(`editsQueue.${expression}`, context);
+  // Hidden: the read on its way ends, and the next opening reads again.
+  context.state.utility.activeTab = 'log-history';
+  const hidden = context.loadUtilityEditsQueue(true);
+  context.refreshEditsQueueAfterChange();
+  await hidden;
+  assert.equal(reads(), 1);
+  assert.equal(queue('kinds'), null, 'the rows read before the undo are not kept');
+  context.state.utility.activeTab = 'edits-queue';
+  await context.loadUtilityEditsQueue();
+  assert.equal(reads(), 2, 'opened: read once, with the undone changes');
+  // Shown: read again as soon as the read on its way ends.
+  const shown = context.loadUtilityEditsQueue(true);
+  context.refreshEditsQueueAfterChange();
+  await shown;
+  await queue('loading');
+  assert.equal(reads(), 4);
+  assert.equal(queue('loading'), null);
+});

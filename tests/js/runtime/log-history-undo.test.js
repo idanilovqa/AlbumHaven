@@ -134,6 +134,25 @@ test('refused: Undo stays disabled with the exact reason beside it, and a click 
   assert.equal(h.undoCalls().filter(call => call.method === 'POST').length, 0);
 });
 
+test('a refused write is assessed again each time it is selected: once its reason is gone, Undo is ready', async () => {
+  const reason = 'Another file is already named 01 - Glass Stairwell.flac, so nothing was moved back.';
+  const assess = { 'steps:7,8': [200, { state: 'refused', reason }] };
+  const h = setup({ assess });
+  await h.select('e39');
+  assert.match(undoButton(h.html()), /disabled/);
+  // The other file is renamed: the next selection asks again, and Undo can be clicked.
+  assess['steps:7,8'] = [200, { state: 'ready', questions: [] }];
+  await h.select('e41');
+  await h.select('e39');
+  assert.doesNotMatch(undoButton(h.html()), /disabled/);
+  assert.ok(!h.html().includes(reason));
+  // Ready now: selected again, it is not asked about again.
+  await h.select('e41');
+  await h.select('e39');
+  assert.deepEqual(h.undoCalls().map(call => call.url.split('=')[1]),
+    ['steps%3A7%2C8', 'tags%3A41', 'steps%3A7%2C8']);
+});
+
 test('refused at the click (409): the reason replaces the Undo', async () => {
   const h = setup({ assess: { 'tags:41': [200, { state: 'ready', questions: [] }] },
     undo: [[409, { detail: '01 - Lantern Song.flac is no longer in the library, so no tags were put back.' }]] });

@@ -40150,8 +40150,12 @@ function markCoverLookupTaskActionTaken(taskId, album = null, { persist = true }
   const selectedCoverUrl = album ? String(buildAlbumDisplayCoverUrl(album) || '').trim() : '';
   const matchingTaskIds = [];
   state.coverLookup.tasks = (state.coverLookup.tasks || []).map((task) => {
-    if (!isCoverLookupTaskCompleted(task)) return task;
     const taskIdMatches = normalizedId && String(task?.id || '') === normalizedId;
+    if (!isCoverLookupTaskCompleted(task)) {
+      // Chosen while its search still runs (FTC-COVERS-037): the server keeps the choice for the search's end.
+      if (taskIdMatches) matchingTaskIds.push(normalizedId);
+      return task;
+    }
     const taskAlbumSignature = task?.album_payload ? buildTrackPathSignature(task.album_payload) : '';
     const taskAlbumMatches = albumSignature && taskAlbumSignature && taskAlbumSignature === albumSignature;
     if (!taskIdMatches && !taskAlbumMatches) return task;

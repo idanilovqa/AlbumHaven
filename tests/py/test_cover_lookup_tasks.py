@@ -1717,7 +1717,7 @@ def test_a_cover_chosen_while_its_search_runs_says_art_chosen_once_the_search_en
 
 
 def test_a_search_canceled_after_a_cover_was_chosen_keeps_its_own_end():
-    """The kept choice changes only how a finished search reads; a canceled one still reads canceled."""
+    """The kept choice never changes how the search itself ended: a canceled search stays canceled."""
     reset_cover_lookup_runtime_state()
     task_id, _ = create_cover_lookup_task({"album_artist": "Artist", "name": "Album"}, set())
     update_cover_lookup_task(task_id, status="running", progress=10)

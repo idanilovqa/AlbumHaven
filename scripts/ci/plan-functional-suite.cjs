@@ -247,4 +247,16 @@ function planFunctional({ cases, store, previousPlan = null, limits = FUNCTIONAL
   return { jobs, moves, warnings, estimated };
 }
 
-module.exports = { FUNCTIONAL_LIMITS, functionalUnit, pairLanes, planFunctional, readRegistry };
+// The functional lanes of the run's plan file, after its SHA-256 matches the one the run planned (plan-ci.cjs
+// plan_sha256). A functional job never plans by itself: a missing or different plan stops it.
+function readPlanLanes(planFile, expectedSha256) {
+  const never = 'a functional job runs only the plan made for its run and never plans by itself';
+  if (!/^[0-9a-f]{64}$/.test(String(expectedSha256 || ''))) throw new Error(`the run's plan SHA-256 is missing; ${never}`);
+  if (!fs.existsSync(planFile)) throw new Error(`the run's plan ${planFile} is missing; ${never}`);
+  const bytes = fs.readFileSync(planFile);
+  const actual = require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+  if (actual !== expectedSha256) throw new Error(`the plan ${planFile} has SHA-256 ${actual}, not the run's ${expectedSha256}: ${never}`);
+  return JSON.parse(bytes.toString('utf8')).jobs.filter((job) => job.suite === 'functional').flatMap((job) => job.lanes);
+}
+
+module.exports = { FUNCTIONAL_LIMITS, functionalUnit, pairLanes, planFunctional, readPlanLanes, readRegistry };

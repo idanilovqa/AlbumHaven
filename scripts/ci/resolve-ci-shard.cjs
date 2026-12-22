@@ -98,13 +98,23 @@ function usesPerformanceLibraryImage(shard) {
   return PERFORMANCE_PROFILES[performanceShardProfile(shard)]?.libraryImage === true;
 }
 
+// A functional lane is named functional-<n> by the run's plan (plan-functional-suite.cjs); its port block follows
+// from n alone, so a lane resolves the same whichever plan it comes from. The functional jobs widen the dynamic
+// port range to start at 10000 (pr-gates.yml), so the blocks stop below it.
+const MAXIMUM_FUNCTIONAL_LANE = 90;
+
 function resolveFunctionalShard(shard) {
   const key = String(shard || '');
-  const config = FUNCTIONAL_SHARDS[key];
-  if (!config) throw new Error(`Unknown functional shard: ${key}`);
+  const lane = /^functional-([1-9]\d*)$/.exec(key);
+  if (!lane) throw new Error(`Unknown functional shard: ${key}`);
+  const number = Number(lane[1]);
+  if (number > MAXIMUM_FUNCTIONAL_LANE) {
+    throw new Error(`functional lane ${key} is outside the ${MAXIMUM_FUNCTIONAL_LANE} lanes whose port blocks stay below the dynamic port range`);
+  }
   return {
     shard: key,
-    ...config,
+    displayName: `Functional ${number}`,
+    portBase: functionalPortBases(number)[number - 1],
     outputDir: `functional-output-${key}`,
     blobName: `functional-blob-${key}`,
   };
@@ -176,6 +186,7 @@ if (require.main === module) runCli();
 module.exports = {
   FUNCTIONAL_SHARDS,
   PERFORMANCE_PROFILES,
+  functionalPortBases,
   performanceShardProfile,
   resolveFunctionalShard,
   resolvePerformanceShard,

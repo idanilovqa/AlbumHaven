@@ -212,3 +212,37 @@ test('a lane alone in its job by an odd count pairs with a lane whose partner em
   assert.deepEqual(again.jobs.map((job) => [job.name, job.lanes.map((entry) => entry.name), job.units]),
     plan.jobs.map((job) => [job.name, job.lanes.map((entry) => entry.name), job.units]));
 });
+
+test('a functional job reads its lanes only from the run\'s plan with the planned SHA-256, and never plans by itself', () => {
+  const { readPlanLanes } = require('../../scripts/ci/plan-functional-suite.cjs');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-plan-lanes-'));
+  const file = path.join(directory, 'ci-plan.json');
+  const plan = planFor(metadataUnits);
+  fs.writeFileSync(file, `${JSON.stringify(plan, null, 2)}\n`);
+  const hash = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const lanes = readPlanLanes(file, hash);
+  assert.deepEqual(lanes.map((lane) => lane.name), plan.jobs.filter((job) => job.suite === 'functional').flatMap((job) => job.lanes.map((lane) => lane.name)));
+  assert.throws(() => readPlanLanes(path.join(directory, 'none.json'), hash),
+    /^Error: the run's plan .*none\.json is missing; a functional job runs only the plan made for its run and never plans by itself$/);
+  assert.throws(() => readPlanLanes(file, '0'.repeat(64)),
+    new RegExp(`^Error: the plan .*ci-plan\\.json has SHA-256 ${hash}, not the run's 0{64}: a functional job runs only the plan made for its run and never plans by itself$`));
+  assert.throws(() => readPlanLanes(file, ''), /^Error: the run's plan SHA-256 is missing/);
+});
+
+test('the shard runner takes its shards from a given plan, and its lanes resolve to port blocks by number', () => {
+  const { shardsForRun } = require('../../scripts/ci/validate-functional-shards.cjs');
+  const { resolveFunctionalShard, functionalPortBases } = require('../../scripts/ci/resolve-ci-shard.cjs');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-plan-run-'));
+  const file = path.join(directory, 'ci-plan.json');
+  fs.writeFileSync(file, `${JSON.stringify(planFor(metadataUnits), null, 2)}\n`);
+  const hash = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const contract = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'ci', 'functional-shards.json'), 'utf8'));
+  const planned = shardsForRun(contract, [`--plan=${file}`, `--plan-sha256=${hash}`]);
+  assert.deepEqual(new Set(planned.flatMap((lane) => lane.invocations.flatMap((invocation) => invocation.cases.map(functionalUnit)))), new Set(metadataUnits));
+  assert.throws(() => shardsForRun(contract, [`--plan=${file}`]), /^Error: the run's plan SHA-256 is missing/);
+  const bases = functionalPortBases(70);
+  assert.equal(resolveFunctionalShard('functional-70').portBase, bases[69]);
+  assert.equal(resolveFunctionalShard('functional-7').portBase, bases[6]);
+  assert.throws(() => resolveFunctionalShard('functional-91'), /^Error: functional lane functional-91 is outside the 90 lanes whose port blocks stay below the dynamic port range/);
+  assert.throws(() => resolveFunctionalShard('functional-x'), /^Error: Unknown functional shard: functional-x$/);
+});

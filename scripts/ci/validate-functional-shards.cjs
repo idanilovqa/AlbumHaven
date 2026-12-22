@@ -1455,6 +1455,15 @@ function selectFunctionalCases(contract, { exactCases = [], areas = [], suites =
   return { shards, selectedCases };
 }
 
+// The shards a --run-shard runs from: the lanes of the run's plan (--plan, checked against --plan-sha256),
+// else the contract's own.
+function shardsForRun(contract, argv) {
+  const value = (name) => argv.find((argument) => String(argument).startsWith(`--${name}=`))?.slice(name.length + 3);
+  const plan = value('plan');
+  if (!plan) return contract.shards || [];
+  return require('./plan-functional-suite.cjs').readPlanLanes(plan, value('plan-sha256'));
+}
+
 function main(argv = process.argv.slice(2)) {
   const repoRoot = path.resolve(path.join(__dirname, '..', '..'));
   const contractPath = path.join(repoRoot, 'tests', 'ci', 'functional-shards.json');
@@ -1467,6 +1476,7 @@ function main(argv = process.argv.slice(2)) {
   }
   const shardArgument = argv.find((argument) => String(argument).startsWith('--run-shard='));
   if (shardArgument) {
+    const runContract = { ...contract, shards: shardsForRun(contract, argv) };
     let focusedCases = argv
       .filter((argument) => String(argument).startsWith('--run-case='))
       .map((argument) => String(argument).slice('--run-case='.length));
@@ -1477,7 +1487,7 @@ function main(argv = process.argv.slice(2)) {
       .filter((argument) => String(argument).startsWith('--run-suite='))
       .map((argument) => String(argument).slice('--run-suite='.length));
     if (focusedCases.length || focusedAreas.length || focusedSuites.length) {
-      const selected = selectFunctionalCases(contract, {
+      const selected = selectFunctionalCases(runContract, {
         exactCases: focusedCases,
         areas: focusedAreas,
         suites: focusedSuites,
@@ -1498,7 +1508,7 @@ function main(argv = process.argv.slice(2)) {
       }
       focusedCases = shardCaseNames;
     }
-    const result = runFunctionalShard(contract, shardArgument.slice('--run-shard='.length), {
+    const result = runFunctionalShard(runContract, shardArgument.slice('--run-shard='.length), {
       repoRoot,
       focusedCases,
     });
@@ -1539,6 +1549,7 @@ module.exports = {
   settleProvingShard,
   loadFirstStartCases,
   registryOrderErrors,
+  shardsForRun,
   validateFunctionalShardContract,
 };
 

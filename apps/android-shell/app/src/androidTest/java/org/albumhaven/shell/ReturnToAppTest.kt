@@ -17,6 +17,7 @@ import androidx.webkit.WebViewFeature
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -99,14 +100,26 @@ class ReturnToAppTest {
         }
     }
 
-    /** A page that takes 2.5 s to wake has the page as left over it until it draws: never black. */
+    /**
+     * A page that takes 2.5 s to wake has the page as left over it until it draws (owner,
+     * 2026-12-19): never black. The WebView can draw what it last drew while the page's script is
+     * busy, so black alone is no evidence; the picture must not come down before the page wakes.
+     */
     @Test
     fun aPageSlowToWakeShowsThePageAsLeftUntilItDraws() {
         wakesAfterMs = 2_500
         ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
             waitForPage(scenario)
             val black = watchForBlack(forMs = 5_000) { leaveAndReturn(scenario, ::dropWhatThePageDrew) }
-            waitUntil("the page drawn again", timeoutMs = 8_000) { !read(scenario) { it.lastScreen.isVisible } }
+            var uncoveredAsleepAtMs: Long? = null
+            val back = System.currentTimeMillis()
+            waitUntil("the page awake", timeoutMs = 8_000, everyMs = 20) {
+                val (awake, covered) = read(scenario) { (it.web.title == "woke") to it.lastScreen.isVisible }
+                if (!awake && !covered && uncoveredAsleepAtMs == null) uncoveredAsleepAtMs = System.currentTimeMillis() - back
+                awake
+            }
+            assertNull("The picture came down ${uncoveredAsleepAtMs} ms after the return, before the page woke", uncoveredAsleepAtMs)
+            waitUntil("the page drawn again", timeoutMs = 1_500, everyMs = 20) { !read(scenario) { it.lastScreen.isVisible } }
             black.join()
             black.assertNone()
             // It woke within the watchdog's 5 s: the same document, never loaded again.
@@ -337,7 +350,7 @@ class ReturnToAppTest {
          * A library page that handshakes, reports a copy of its last view, and, when [answers],
          * reports alive after drawing, as android-bridge-client.js does. Silent, it stands for a
          * page that has not woken. Shown again, its script holds its thread for [wakesAfterMs], so
-         * nothing of it draws until then.
+         * nothing of it draws until then; then its title is "woke".
          */
         fun page(answers: Boolean, wakesAfterMs: Int) ="""<!doctype html><title>Library</title><body style="background:#2a6;min-height:100vh">Library
 <script>
@@ -359,6 +372,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   const until = Date.now() + $wakesAfterMs;
   while (Date.now() < until) {}
+  if ($wakesAfterMs > 0) document.title = 'woke';
 });
 send('bridge.handshake', { protocolMin: 1, protocolMax: 1 });
 </script>"""

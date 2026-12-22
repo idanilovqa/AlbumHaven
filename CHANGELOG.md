@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.201 - 2026-12-21
+
+- Android tests and debug logging only, no change to the app's behavior (owner-approved, question 64). Debug builds log each decision about the picture shown on a return (`AlbumHavenReturnCover`: shown, skipped and why, taken down because the page drew or at the time limit), so a CI failure names what the app decided. The quick-return case now samples the screen for black instead of reading whether the picture is shown, since a page that draws before the first frame back takes the picture down in that frame. The slow-to-wake case now fails when the picture comes down before the page wakes, which it did after 1 s before 0.12.198; the WebView can draw what it last drew while the page's script is busy, so black alone did not catch that. The 1.5 s, tap, single-document and 6 s expectations are unchanged.
+
 ## 0.12.199 - 2026-12-21
 
 - CI and test harness only, no change to the app (owner-approved triage, question 32). No case, budget, ceiling, timeout or assertion changed, and no test measures anywhere new.

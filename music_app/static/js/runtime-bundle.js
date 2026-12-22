@@ -22425,11 +22425,12 @@ function isLibraryNonAlbumSearchProbed(view, scopeKey) {
 }
 
 // A search settled for one Loose Tracks revision is asked once when a status poll names another; the gallery's
-// loader would otherwise go back to "Searching" with nothing asking. A search not settled yet has its own read, and
-// an open page asks first (syncOpenLooseTracksToInventory); the answer never reopens a page the user closed.
+// loader would otherwise go back to "Searching" with nothing asking. A search not settled yet has its own read or an
+// armed retry, whose bounded wait another ask would start again; an open page asks first
+// (syncOpenLooseTracksToInventory). The answer never reopens a page the user closed.
 function syncLooseTracksSearchToStatus() {
   const view = state.view || {};
-  if (!String(view.query || '').trim() || libraryNonAlbumHydrationRequest) return;
+  if (!String(view.query || '').trim() || libraryNonAlbumHydrationRequest || deferredNonAlbumRetries.get('library')?.timer) return;
   if (!view.library_non_album_search_probe_scope && !view.library_non_album_tracks_hydrated_scope) return;
   if (!isLibraryLooseTracksSearchPending(view)) return;
   hydrateLibraryNonAlbumTracks()

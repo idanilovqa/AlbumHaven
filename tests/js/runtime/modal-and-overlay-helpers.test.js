@@ -3674,7 +3674,8 @@ function loadLooseSearchBeforeFirstStatus({ tracks = [] } = {}) {
   context.updateGalleryMainControls = () => {};
   context.renderLibraryLoader = () => {};
   const session = { revision: 'loose.1' };
-  const capture = createRequestCapture(() => jsonResponse({ library_non_album_tracks: tracks, loose_tracks_revision: session.revision }));
+  const capture = createRequestCapture(() => jsonResponse({ library_non_album_tracks: tracks, loose_tracks_revision: session.revision,
+    ...(session.deferred ? { non_album_tracks_deferred: true } : {}) }));
   context.fetch = capture.fetch;
   context.state.status = {};
   context.state.view = { surface_request: 'albums', query: 'No Such Song', selected_artist: '' };
@@ -3735,6 +3736,31 @@ test('request capture: a matched search whose page was closed asks once for a ne
     ['loose.2'], 'one read for the newer revision, none for the polls after it');
   assert.deepEqual(opened, ['loose.1'], 'the page the user closed is not opened again');
   assertInteractionRequests('js:runtime/modal-and-overlay-helpers.js#fetchNonAlbumPayload', capture.urls());
+});
+
+// A status poll during the bounded wait for a store that is being prepared again leaves the ask to the armed retry:
+// an ask of its own would start the wait again, and "Searching" would never run out.
+test('status polls during a search\'s bounded wait send nothing, so the wait still runs out', async () => {
+  const { capture, context, session } = loadLooseSearchBeforeFirstStatus();
+  const timers = new Map();
+  let nextTimer = 0;
+  context.scheduleBrowserTimeout = (callback) => { timers.set(nextTimer += 1, callback); return nextTimer; };
+  context.clearBrowserTimeout = id => timers.delete(id);
+  await context.hydrateDeferredNonAlbumTracks({ libraryWide: true });
+  session.deferred = true;
+  await pollLooseTracksRevision(context, 'loose.2');
+  assert.equal(capture.requests.length, 2, 'the newer revision is asked once');
+  let retries = 0;
+  while (timers.size && retries < 50) {
+    await pollLooseTracksRevision(context, 'loose.2');
+    assert.equal(capture.requests.length, 2 + retries, 'the poll leaves the ask to the armed retry');
+    const [id, retry] = timers.entries().next().value;
+    timers.delete(id);
+    await retry();
+    retries += 1;
+  }
+  assert.equal(retries, 8);
+  assert.equal(context.isLibraryLooseTracksSearchPending(), false, 'the wait ran out: the search no longer says "Searching"');
 });
 
 // A server that keeps answering "deferred": every armed retry is fired in turn, as the browser would.

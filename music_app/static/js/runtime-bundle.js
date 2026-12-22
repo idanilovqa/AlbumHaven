@@ -63304,6 +63304,7 @@ class VirtualArtistGrid {
     this._largestArtistAlbumCount = 0;
     this.lastKey = '';
     this._raf = null;
+    this._scrollPageRequestPending = false;
     this._scrollRenderFallbackTimer = 0;
     this._measureRaf = null;
     this._scrollRestoreRaf = null;
@@ -64617,6 +64618,8 @@ class VirtualArtistGrid {
       cancelBrowserAnimationFrame(this._raf);
       this._raf = null;
     }
+    // The settled restore below makes the page requests for this layout.
+    this._scrollPageRequestPending = false;
     if (this._scrollRenderFallbackTimer) {
       clearBrowserTimeout(this._scrollRenderFallbackTimer);
       this._scrollRenderFallbackTimer = 0;
@@ -65329,11 +65332,10 @@ class VirtualArtistGrid {
       this._pinchSettlementAnchor = null;
       this._userScrollIntentGeneration += 1;
     }
-    if (!isOwnedStabilizationScroll && !ownsPendingAbsoluteRestore
-      && typeof loadNextRootGalleryPage === 'function') {
-      if (typeof loadPreviousRootGalleryPage === 'function') void loadPreviousRootGalleryPage();
-      void loadNextRootGalleryPage();
-    }
+    // A page request keeps the place the user sees, so it is made in this scroll's render frame, after the
+    // rows it mounts are drawn: a row mounted above at another height than its modeled one moves that place,
+    // and a place taken before it put the arriving page back where the user no longer was.
+    if (!isOwnedStabilizationScroll && !ownsPendingAbsoluteRestore) this._scrollPageRequestPending = true;
     if (!isOwnedStabilizationScroll && ownsPendingAbsoluteRestore) {
       this.scrollEl.scrollLeft = this._absoluteScrollRestore.scrollLeft;
       this.scrollEl.scrollTop = this._absoluteScrollRestore.scrollTop;
@@ -65370,6 +65372,11 @@ class VirtualArtistGrid {
       this.recordDiagnosticEvent('render-frame-started', { renderRafOwner });
       this.render();
       this._activeRenderRafOwner = 0;
+      if (this._scrollPageRequestPending && typeof loadNextRootGalleryPage === 'function') {
+        this._scrollPageRequestPending = false;
+        if (typeof loadPreviousRootGalleryPage === 'function') void loadPreviousRootGalleryPage();
+        void loadNextRootGalleryPage();
+      }
       return true;
     };
     renderRafOwner = scheduleBrowserAnimationFrame(completeScrollRender);

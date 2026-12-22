@@ -107733,6 +107733,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/virtualGalleryPrependRequestAnchor.spec.js",
+    "case": "a previous page that arrives with no further scroll keeps the card the user sees",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-previous-page-that-arrives-with-no-further-scroll-keeps-the-card-the-user-sees"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/virtualGalleryResizeAnchor.spec.js",
     "case": "a one-pixel resize after a deep wheel scroll keeps the top card in place",
     "profile": null,

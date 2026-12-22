@@ -5194,9 +5194,6 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
   }) + window.NavigationTree.renderSeparator({ label: 'Artists' }) : '') + buildSidebarArtistRowsHtml(view, sidebarArtists, options);
 }
 
-// Puts the tree's markup in `container`. A tree that already leads with All artists keeps that row and its
-// separator, updated in place, and replaces only the rows under them: a window scroll or a newly arrived list
-// never swaps the row out from under a pointer or keyboard on it (FTC-GALLERY-STARTUP-005Q's Home click).
 // A focused row leaves the tree before its rows are replaced, while the list still has its full height. Removed
 // with focus, the row's blur and focusout ran with the list part-emptied, and a layout read there let the browser
 // clamp the tree's scroll to 0; which read did it in the page is not known (FTC-GALLERY-NAV-052). renderSidebar
@@ -5206,6 +5203,9 @@ function releaseReplacedSidebarFocus(container, kept = null) {
   if (focused && focused !== kept && container.contains(focused) && !kept?.contains(focused)) focused.blur();
 }
 
+// Puts the tree's markup in `container`. A tree that already leads with All artists keeps that row and its
+// separator, updated in place, and replaces only the rows under them: a window scroll or a newly arrived list
+// never swaps the row out from under a pointer or keyboard on it (FTC-GALLERY-STARTUP-005Q's Home click).
 function renderSidebarListMarkup(container, view = {}, sidebarArtists = [], options = {}) {
   const allArtists = resolveSidebarAllArtistsRow(view, sidebarArtists, options);
   const mounted = container.firstElementChild;

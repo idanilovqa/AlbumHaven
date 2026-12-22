@@ -1,14 +1,12 @@
 """Server projection and pre-paint visibility contracts for the current shell."""
-from pathlib import Path
 from types import SimpleNamespace
-
-from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from music_app.services.capabilities import capability_keys_for_roles
 from music_app.services.capability_ui import UI_ACTIONS, build_capability_ui, is_current_library_owner
 from music_app.services.current_actor import ActorState, CapabilityGrant, CurrentActor, LibraryRelationship
 from music_app.services.policy import PolicyContext, RequestOrigin
 from music_app.services.policy_evaluator import PolicyEvaluator
+from music_app.template_environment import create_template_environment
 
 
 def projection(roles, surface="private_web", bootstrap=False):
@@ -76,9 +74,7 @@ def test_rendref_desktop_projection_only_hides_unimplemented_move():
 
 
 def test_template_serializes_policy_and_hides_denied_controls_before_scripts():
-    root = Path(__file__).resolve().parents[2] / "music_app" / "templates"
-    # tests/py -> repository root is parents[2].
-    environment = Environment(loader=FileSystemLoader(root), autoescape=select_autoescape())
+    environment = create_template_environment()
     value = projection(["viewer"])
     rendered = environment.get_template("partials/capability-bootstrap.html").render(
         request=SimpleNamespace(state=SimpleNamespace(capability_ui=value)),

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, Request
@@ -26,13 +25,12 @@ from music_app.services.auth_profile_password_postgres import (
 )
 from music_app.services.auth_session_csrf import issue_session_csrf, matches_session_csrf
 from music_app.services.policy_asgi import allowed_actions_for_request
+from music_app.template_environment import create_template_environment
 
 
 router = APIRouter()
 _SESSION_COOKIE = "__Host-album_haven_session"
-_FALLBACK_TEMPLATES = Jinja2Templates(
-    directory=str(Path(__file__).resolve().parent.parent / "templates")
-)
+_FALLBACK_TEMPLATES = Jinja2Templates(env=create_template_environment())
 
 
 def _service(request: Request):

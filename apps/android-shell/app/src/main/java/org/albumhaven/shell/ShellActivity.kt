@@ -692,24 +692,25 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     }
 
     /**
-     * Covers the page until [url] first draws: not at all when its origin has a copy of its last
-     * view, which draws at once; else with the picture of it [asLeft] by the user when there is one,
-     * else with the Connecting screen, which also replaces a picture that waits too long.
+     * Covers the page until [url] first draws: with the picture of it [asLeft] by the user when there
+     * is one, also when its origin has a copy, which draws soon but not at once (owner, 2026-12-19:
+     * every reload of a frozen or ended page showed the black canvas until its copy drew); else, with
+     * no copy, the Connecting screen, which also replaces a picture that waits too long.
      */
     private fun open(url: String, asLeft: Boolean = false) {
         mainFrameFailed = false
         // A build chosen on this sandbox waits for its page to connect, after any sign-in.
         val pending = pendingHere()
         val cached = copies.exists(siteOrigin)
-        val picture = if (asLeft && !cached) lastScreen.load(siteOrigin, url, resources.configuration.orientation) else null
+        val picture = if (asLeft) lastScreen.load(siteOrigin, url, resources.configuration.orientation) else null
         hideLastScreen()
-        if (cached) {
-            recovery.hide()
-        } else if (picture != null) {
+        if (picture != null) {
             recovery.hide()
             lastScreenView.setImageBitmap(picture)
             lastScreenView.isVisible = true
             mainHandler.postDelayed(lastScreenTimeout, LAST_SCREEN_MAX_MS)
+        } else if (cached) {
+            recovery.hide()
         } else {
             recovery.showLoading(originHost(), switchSandbox, pending?.let { getString(R.string.build_switching, it.sandbox, it.versionCode) })
         }
@@ -723,9 +724,10 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
     private fun pendingHere(): PendingBuild? = preferences.pendingBuild?.takeIf { it.sandbox == preferences.selectedSandboxSlot }
 
+    // Connecting never shows while the page has a copy.
     private val lastScreenTimeout = Runnable {
         hideLastScreen()
-        if (!recovery.showing) recovery.showLoading(originHost(), switchSandbox)
+        if (!recovery.showing && !copies.exists(siteOrigin)) recovery.showLoading(originHost(), switchSandbox)
     }
 
     private fun hideLastScreen() {
@@ -739,8 +741,9 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     /**
      * Android drops what the page drew while the app is away, so a return showed the black canvas
      * until the page drew again (owner, 2026-12-13). The picture of the page as left covers that
-     * until the WebView's first new frame, at most [RETURN_COVER_MAX_MS], and never holds a tap: taps
-     * reach the live page beneath.
+     * until the WebView's first new frame and never holds a tap: taps reach the live page beneath. A
+     * page still waking up keeps it (owner, 2026-12-19); one that does not answer within
+     * [FOREGROUND_TIMEOUT_MS] loads again under the same picture ([probeForegroundDocument]).
      */
     private fun coverUntilFirstFrame() {
         val url = page.url ?: return
@@ -1075,8 +1078,11 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         /** A page still not drawn after this long shows the Connecting screen, so a picture never looks frozen. */
         const val LAST_SCREEN_MAX_MS = 6_000L
 
-        /** A return's picture gives way to the page by then even if the page has not drawn. */
-        const val RETURN_COVER_MAX_MS = 1_000L
+        /**
+         * A return's picture gives way to the page by then even if the page has not drawn: past the
+         * foreground watchdog, which loads a page that never woke again under its own picture.
+         */
+        const val RETURN_COVER_MAX_MS = FOREGROUND_TIMEOUT_MS + 1_000L
 
         /** How long a sandbox switch waits for the page it leaves to delete its copy. */
         const val COPY_FORGET_TIMEOUT_MS = 1_500L

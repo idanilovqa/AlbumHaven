@@ -3,6 +3,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('../playwright-exit-codes.cjs');
 const { readZipEntries } = require('./flake-report.cjs');
+const { RUNNER_EXCLUSIVE_TAG, helperInventoryErrors, runnerExclusiveScanErrors } = require('./runner-exclusive-scan.cjs');
 const {
   declaredMediaPaths,
   declaredPathsNeverCreated,
@@ -167,7 +168,7 @@ function invocationGroupErrors(shards, owned, matrixRows) {
   return errors;
 }
 
-function validateFunctionalShardContract(contract, discoveredCases, matrixRows = null) {
+function validateFunctionalShardContract(contract, discoveredCases, matrixRows = null, { repoRoot = null } = {}) {
   const errors = [];
   if (contract?.schemaVersion !== 2) errors.push('functional shard schemaVersion must be 2');
   if (contract?.browser !== 'chrome') errors.push('functional shard browser must be Chrome');
@@ -252,6 +253,11 @@ function validateFunctionalShardContract(contract, discoveredCases, matrixRows =
     if (missingArea) {
       errors.push(`functional case is missing native @area:${missingArea} tag: ${ownedCase.case}`);
     }
+    if (ownedCase && Boolean(discoveredCase.runnerExclusive) !== (ownedCase.runnerExclusive === true)) {
+      errors.push(discoveredCase.runnerExclusive
+        ? `functional case is tagged ${RUNNER_EXCLUSIVE_TAG} but its contract entry is not runnerExclusive: ${ownedCase.case}`
+        : `functional case is runnerExclusive in the contract but has no ${RUNNER_EXCLUSIVE_TAG} tag: ${ownedCase.case}`);
+    }
   }
   const discoveredDuplicates = duplicateKeys(discovered);
   if (discoveredDuplicates.size > 0) errors.push('duplicate Playwright functional discovery detected');
@@ -265,6 +271,9 @@ function validateFunctionalShardContract(contract, discoveredCases, matrixRows =
     if (!discoveredKeys.has(key)) errors.push(`orphan or unknown owned functional case: ${key.replaceAll('\u0000', ' | ')}`);
   }
   if (owned.length !== 424) errors.push(`functional contract owns ${owned.length} cases; expected 424`);
+  if (repoRoot) {
+    errors.push(...runnerExclusiveScanErrors(owned, { repoRoot }), ...helperInventoryErrors({ repoRoot }));
+  }
   return errors;
 }
 
@@ -363,6 +372,8 @@ const FUNCTIONAL_SUITES = Object.freeze({
 const APP_ENVIRONMENT_KEYS = Object.freeze(['ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE']);
 const WRITE_DETAIL_ENV = 'ALBUM_HAVEN_FUNCTIONAL_WRITE_DETAIL';
 const MAXIMUM_FUNCTIONAL_SHARDS = 40;
+// Tags written into a title (@area:<name>, @runner-exclusive) that Playwright keeps as part of it.
+const INLINE_TAGS = '(?:\\s+@[a-z-]+(?::[a-z-]+)?)*';
 
 // P9-CI-041: each CI job runs up to lanesPerJob shards side by side, and every shard runs in exactly one job.
 function validateFunctionalJobs(contract, shards) {
@@ -389,6 +400,17 @@ function validateFunctionalJobs(contract, shards) {
   }
   for (const name of shardNames) {
     if (!laneJobs.has(name)) errors.push(`functional shard ${name} must run in a functional job`);
+  }
+  // Question 27: a runner-exclusive case never shares its runner with another lane.
+  for (const job of jobs) {
+    if (!Array.isArray(job.lanes) || job.lanes.length < 2) continue;
+    for (const shard of shards.filter((candidate) => job.lanes.includes(candidate.name))) {
+      for (const ownedCase of (shard.invocations || []).flatMap((invocation) => invocation.cases || [])) {
+        if (ownedCase.runnerExclusive === true) {
+          errors.push(`runner-exclusive case runs in two-lane job ${job.name} (${shard.name}): ${ownedCase.case}`);
+        }
+      }
+    }
   }
   return errors;
 }
@@ -595,7 +617,7 @@ function functionalCaseResults(blobFile, cases) {
   }
   const ended = [...finalStatus].map(([testId, failed]) => ({ title: titles.get(testId) || '', failed }));
   const endsOf = (ownedCase) => {
-    const pattern = new RegExp(`^${regexEscape(ownedCase.case)}(?:\\s+@area:[a-z-]+)*$`);
+    const pattern = new RegExp(`^${regexEscape(ownedCase.case)}${INLINE_TAGS}$`);
     return ended.filter(({ title }) => pattern.test(title));
   };
   return {
@@ -1030,7 +1052,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   // tables and rows it wrote outside its cases' ownership.
   const runCases = (invocation, invocationName, childEnv) => {
     const testPaths = [...new Set(invocation.cases.map((ownedCase) => normalizeTestPath(ownedCase.test)))];
-    const titlePattern = `(?:${invocation.cases.map((ownedCase) => regexEscape(ownedCase.case)).join('|')})(?:\\s+@area:[a-z-]+)*$`;
+    const titlePattern = `(?:${invocation.cases.map((ownedCase) => regexEscape(ownedCase.case)).join('|')})${INLINE_TAGS}$`;
     const blobFile = path.join(blobRoot, `${invocationName}.zip`);
     const invocationStartedAt = performance.now();
     const result = spawnSyncFn(
@@ -1324,7 +1346,7 @@ function main(argv = process.argv.slice(2)) {
   const contractPath = path.join(repoRoot, 'tests', 'ci', 'functional-shards.json');
   const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
   const discovered = discoverFunctionalCases({ repoRoot });
-  const errors = validateFunctionalShardContract(contract, discovered, loadFunctionalCaseMatrix(repoRoot));
+  const errors = validateFunctionalShardContract(contract, discovered, loadFunctionalCaseMatrix(repoRoot), { repoRoot });
   if (errors.length > 0) {
     for (const error of errors) process.stderr.write(`functional-shards: ${error}\n`);
     return 1;

@@ -15,6 +15,10 @@ const TEST_JOBS = Object.freeze([
 // each to the job that runs it. Every other suite is its own job.
 const SUITE_JOBS = Object.freeze({ e2e_phase7_auth: 'e2e_phase7', e2e_phase7_admin: 'e2e_phase7' });
 const workflowJobOf = (suite) => SUITE_JOBS[suite] || suite;
+// A job that only prepares a test job's input runs for that job: changing it selects the test job,
+// and the gate checks it against the test job's run (P9-CI-047).
+const LIBRARY_IMAGE_JOB = 'e2e_performance_library_image';
+const PREPARATION_JOBS = Object.freeze({ [LIBRARY_IMAGE_JOB]: 'e2e_performance_ci' });
 const FULL_JOBS = Object.freeze(TEST_JOBS.filter((job) => !ANDROID_JOBS.includes(job)));
 const SHARED_FIXTURE_JOBS = Object.freeze(['test_js', 'test_python', 'test_node_windows', ...ANDROID_JOBS]);
 
@@ -195,10 +199,15 @@ function selectCiJobs({ changedPaths, workflowDiff, headWorkflow, repo }) {
   if (changedPaths.includes(PIPELINE_WORKFLOW)) {
     const edited = changedWorkflowJobs(workflowDiff, headWorkflow);
     if (edited.outside || edited.jobs.has('review_scope')) return null;
-    for (const job of edited.jobs) if (TEST_JOBS.includes(job)) changed.add(job);
+    for (const job of edited.jobs) {
+      const owner = PREPARATION_JOBS[job] || job;
+      if (TEST_JOBS.includes(owner)) changed.add(owner);
+    }
   }
   const graph = referenceGraph(repo);
-  const reachOf = (name) => jobReach(jobs.find((job) => job.name === name)?.text || '', JOB_SUITES[name] || [], graph);
+  const jobText = (name) => jobs.filter((job) => job.name === name || PREPARATION_JOBS[job.name] === name)
+    .map((job) => job.text).join('\n');
+  const reachOf = (name) => jobReach(jobText(name), JOB_SUITES[name] || [], graph);
   const selector = requireReach(
     [...(jobs.find((job) => job.name === 'review_scope')?.text || '').matchAll(/node (scripts\/\S+\.c?js)/g)]
       .map((match) => match[1]),
@@ -284,6 +293,7 @@ function validateClassSelection(changeClass, selectedJobs) {
 module.exports = {
   ANDROID_JOBS,
   INTERMEDIATE_JOBS,
+  LIBRARY_IMAGE_JOB,
   MERGE_CANDIDATE_LABEL,
   CHANGE_CLASSES,
   PIPELINE_WORKFLOW,

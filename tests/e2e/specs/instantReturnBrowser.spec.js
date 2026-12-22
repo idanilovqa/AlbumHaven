@@ -41,7 +41,7 @@ test('FTC-IAR-W01 a browser loads the library from the server and keeps a copy w
 });
 
 test('FTC-IAR-W05 offline, the saved library appears at once, read-only, and recovers without a reload', {
-  tag: '@area:gallery-search',
+  tag: ['@area:gallery-search', '@runner-exclusive'],
 }, async ({ page, context, galleryActions, appBarActions }) => {
   const { galleryPage } = galleryActions;
   const scanControl = appBarActions.appBar.scanIndicator;
@@ -125,7 +125,7 @@ test('FTC-IAR-W11 a slow connection that is still online never shows the Offline
 // The first visit with the copy on, then airplane mode without leaving the
 // tab (so it is never hidden while online), then a new tab to the site's address.
 test('FTC-IAR-W09 after the first visit, a new tab opened offline shows the saved library, never a connection error', {
-  tag: '@area:gallery-search',
+  tag: ['@area:gallery-search', '@runner-exclusive'],
 }, async ({ page, context, galleryActions }, testInfo) => {
   await galleryActions.goto(LIBRARY_PATH);
   await galleryActions.waitForGalleryReady();
@@ -155,7 +155,7 @@ test('FTC-IAR-W09 after the first visit, a new tab opened offline shows the save
 // data on the device: the page never lands on another kept view; it names the artist asked
 // for and says the server cannot be reached.
 test(`FTC-IAR-W10 offline, reloading an artist opened online shows that artist's kept albums, and an artist never opened names that artist and shows 'Offline. Can't load <artist>, check your network or try again later'`, {
-  tag: '@area:gallery-search',
+  tag: ['@area:gallery-search', '@runner-exclusive'],
 }, async ({ page, context, galleryActions, navigationPanelActions }, testInfo) => {
   await primeCopy(page, galleryActions);
   const { galleryPage } = galleryActions;
@@ -261,7 +261,7 @@ test(`FTC-IAR-W13 offline, album details show 'Offline. Can't load the details, 
 const NO_ANSWER_WAIT_MS = 10_000;
 
 test('FTC-IAR-W14 a navigation with no answer shows the saved library with the Server unavailable line after 10 s, never sooner, and goes live in place when the answer comes', {
-  tag: '@area:gallery-search',
+  tag: ['@area:gallery-search', '@runner-exclusive'],
 }, async ({ page, galleryActions }, testInfo) => {
   // The browser reaches the app through a real relay that then holds every connection, as the tunnel did.
   const relay = await startNetworkRelay(Number(new URL(testInfo.project.use.baseURL).port));

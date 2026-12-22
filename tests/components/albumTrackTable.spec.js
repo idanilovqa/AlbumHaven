@@ -435,7 +435,7 @@ test('a non-Latin title shows its Latin form after a dot on the same line, dimme
   }
 });
 
-test('on a phone a Latin form stays on the title\'s line after its dot and the credit takes the next line, in ink with a dim "feat."', async ({ page }) => {
+test('on a phone a Latin form stays on the title\'s line after its dot and the credit takes the next line, dimmed', async ({ page }) => {
   await mountAlbumDetailsComponents(page);
   await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/mobile-layout.css') });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -463,11 +463,14 @@ test('on a phone a Latin form stays on the title\'s line after its dot and the c
   expect(await latin.evaluate((node) => [getComputedStyle(node, '::before').content, getComputedStyle(node, '::after').content]))
     .toEqual(['none', 'none']);
   await expect(credit).toHaveText('Aster Lane, feat. Mira Vale');
-  await expect(credit).toHaveCSS('color', 'rgb(243, 246, 250)');
-  await expect(credit).toHaveCSS('font-weight', '600');
-  const feat = credit.locator('.album-track-table__credit-feat');
-  await expect(feat).toHaveText('feat.');
-  await expect(feat).toHaveCSS('color', 'rgb(154, 169, 188)');
+  await expect(credit).toHaveCSS('color', 'rgb(154, 169, 188)');
+  await expect(credit).toHaveCSS('font-weight', '400');
+  // The featured artist: dimmed like the line, at its weight, told apart by an underline alone.
+  const guest = credit.locator('.album-track-table__credit-guest');
+  await expect(guest).toHaveText('Mira Vale');
+  await expect(guest).toHaveCSS('color', 'rgb(154, 169, 188)');
+  await expect(guest).toHaveCSS('font-weight', '400');
+  await expect(guest).toHaveCSS('text-decoration-line', 'underline');
   // The Latin form starts on the title's own line (it may wrap on, never start a line of its own); the credit
   // follows below it, all inside the row.
   const titleLine = await title.evaluate((node) => { const range = document.createRange(); range.setStart(node.firstChild, 0); range.setEnd(node.firstChild, node.firstChild.length); return range.getBoundingClientRect(); });
@@ -480,11 +483,10 @@ test('on a phone a Latin form stays on the title\'s line after its dot and the c
   const shortLatin = await page.locator('[data-track-row-path="three.flac"] .album-track-table__transliteration')
     .evaluate((node) => node.getClientRects().length);
   expect(shortLatin).toBe(1);
-  await expect(page.locator('[data-track-row-path="two.flac"] .album-track-table__credit-feat')).toHaveText('feat.');
-  for (const name of ['four.flac', 'five.flac']) {
-    await expect(page.locator(`[data-track-row-path="${name}"] .album-track-table__credit-feat`)).toHaveText('feat.');
+  for (const [name, guests] of [['two.flac', 'Kim'], ['four.flac', 'Juniper Coast'], ['five.flac', 'Kim']]) {
+    await expect(page.locator(`[data-track-row-path="${name}"] .album-track-table__credit-guest`)).toHaveText(guests);
   }
-  await expect(page.locator('[data-track-row-path="six.flac"] .album-track-table__credit-feat')).toHaveCount(0);
+  await expect(page.locator('[data-track-row-path="six.flac"] .album-track-table__credit-guest')).toHaveCount(0);
 });
 
 test('search-match hover retains its accent treatment through the table cascade', async ({ page }) => {

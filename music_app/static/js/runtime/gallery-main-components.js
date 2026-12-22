@@ -616,10 +616,11 @@ function buildGalleryRatingHtml(config = {}) {
 
 // Credited names: each one with a gallery in the library is a text link to it, a name not in
 // the library is text with a tooltip; the text around them ("feat. ", the joins) stays text. tabStop: false keeps
-// the links out of the Tab order (a card's artbox trigger is its only stop, like its title button).
-function buildCreditPartsHtml(parts, { tabStop = true } = {}) {
+// the links out of the Tab order (a card's artbox trigger is its only stop, like its title button); underlined
+// gives the links the text link's underlined variant (a track's featured artists).
+function buildCreditPartsHtml(parts, { tabStop = true, underlined = false } = {}) {
   return parts.map((part) => `${escapeHtml(part.lead || '')}${part.artist
-    ? ButtonComponent.renderButton({ label: part.name, className: 'ui-text-link', title: `Show ${part.artist}`,
+    ? ButtonComponent.renderButton({ label: part.name, className: underlined ? 'ui-text-link ui-text-link--underlined' : 'ui-text-link', title: `Show ${part.artist}`,
       attributes: { 'data-open-artist': part.artist, ...(tabStop ? {} : { tabindex: '-1' }) } })
     : `<span title="Not in your library">${escapeHtml(part.name)}</span>`}${escapeHtml(part.join || '')}`).join('');
 }

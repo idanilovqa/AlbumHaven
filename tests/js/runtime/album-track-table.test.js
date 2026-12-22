@@ -164,18 +164,17 @@ test('AlbumTrackTable composes CompactDataTable compact rows and preserves playb
   assert.match(html, /class="album-track-table__total"/);
 });
 
-test('every "feat." in a credit is dimmed in its text, after a link too, and never inside a tag', () => {
+test('the names after "feat." are the featured artists, up to a " / " or " • " join; nothing else is marked', () => {
   const context = loadTrackTable();
-  const dim = (html) => context.dimAlbumTrackCreditFeat(html);
-  const feat = '<span class="album-track-table__credit-feat">feat.</span>';
-  assert.equal(dim('A feat. B / feat. C'), `A ${feat} B / ${feat} C`);
-  assert.equal(dim('feat. B'), `${feat} B`);
-  assert.equal(dim('<button title="Show A">A</button>feat. B'), `<button title="Show A">A</button>${feat} B`);
-  // A linked name that itself contains "feat." keeps its attributes whole.
-  const link = '<button data-open-artist="Duo feat. Guest" title="Show Duo feat. Guest">Duo feat. Guest</button>';
-  assert.equal(dim(`X / ${link}`),
-    `X / <button data-open-artist="Duo feat. Guest" title="Show Duo feat. Guest">Duo ${feat} Guest</button>`);
-  assert.equal(dim('Defeat. Later'), 'Defeat. Later');
+  const line = (credit) => context.buildAlbumTrackCreditHtml(credit).match(/^<span class="album-track-table__secondary"[^>]*><span>([\s\S]*)<\/span><\/span>$/)[1];
+  const guest = (names) => `<span class="album-track-table__credit-guest">${names}</span>`;
+  // Loose Tracks' line ends in the year, which is no guest.
+  assert.equal(line('Лесной Маяк feat. K.R.V. • 1998'), `Лесной Маяк feat. ${guest('K.R.V.')} • 1998`);
+  assert.equal(line('A feat. B / feat. C'), `A feat. ${guest('B')} / feat. ${guest('C')}`);
+  assert.equal(line('Remixer / feat. Ada North, Ben Sol'), `Remixer / feat. ${guest('Ada North, Ben Sol')}`);
+  assert.equal(line('feat. B &amp; C'.replace('&amp;', '&')), `feat. ${guest('B &amp; C')}`);
+  assert.equal(line('Defeat. Later'), 'Defeat. Later');
+  assert.equal(line('Velvet Harbor • 2001'), 'Velvet Harbor • 2001');
 });
 
 test('a title in another script shows its Latin form after a dot, dimmed; a title without one shows none (1A)', () => {
@@ -1303,10 +1302,20 @@ test('AlbumTrackTable links each credited name under the title to its gallery, t
       ],
     }] }],
   });
-  const line = html.match(/<span class="album-track-table__secondary"[^>]*><span>([\s\S]*?)<\/span><\/span><\/span>/)?.[1] || '';
+  const line = html.match(/<span class="album-track-table__secondary"[^>]*><span>([\s\S]*?)<\/span><\/span><\/span><\/div>/)?.[1] || '';
   const text = line.replace(/<span class="ui-button__content">([^<]*)<\/span>/g, '$1');
-  assert.match(text, /^<span title="Not in your library">Remixer One<\/span> \/ <span class="album-track-table__credit-feat">feat\.<\/span> <button[^>]*ui-text-link[^>]*data-open-artist="Ada North"[^>]*>Ada North<\/button>, <button[^>]*data-open-artist="Ben Sol \(UK\)"[^>]*>Ben Sol<\/button>$/);
+  // The featured artists (after "feat.", up to a " / " join) are marked and their links underlined; the joins stay
+  // outside the mark.
+  assert.match(text, /^<span title="Not in your library">Remixer One<\/span> \/ feat\. <span class="album-track-table__credit-guest"><button[^>]*ui-text-link ui-text-link--underlined[^>]*data-open-artist="Ada North"[^>]*>Ada North<\/button><\/span>, <span class="album-track-table__credit-guest"><button[^>]*ui-text-link ui-text-link--underlined[^>]*data-open-artist="Ben Sol \(UK\)"[^>]*>Ben Sol<\/button><\/span>$/);
+  assert.doesNotMatch(text.split(' / ')[0], /credit-guest|--underlined/);
   assert.match(html, /album-track-table__row--secondary/);
+  // MusicBrainz's "A feat. B": the join before the guest names it; a later " / " ends the guests.
+  const mb = context.buildAlbumTrackCreditHtml('Aster Lane feat. Mira Vale / Remixer One', [
+    { name: 'Aster Lane', join: ' feat. ', artist: 'Aster Lane' },
+    { name: 'Mira Vale', join: ' / ', artist: null },
+    { name: 'Remixer One', join: '', artist: 'Remixer One' },
+  ]).replace(/<span class="ui-button__content">([^<]*)<\/span>/g, '$1');
+  assert.match(mb, /<button[^>]*class="[^"]*ui-text-link"[^>]*>Aster Lane<\/button> feat\. <span class="album-track-table__credit-guest"><span title="Not in your library">Mira Vale<\/span><\/span> \/ <button[^>]*class="[^"]*ui-text-link"[^>]*>Remixer One<\/button>/);
 });
 
 test('AlbumTrackTable shows a credit without parts as the text it was', () => {
@@ -1315,7 +1324,7 @@ test('AlbumTrackTable shows a credit without parts as the text it was', () => {
     groups: [{ discNumber: 1, tracks: [{ path: 'C:/Music/One.flac', title: 'Signal', trackNumber: 1, duration: '3:00',
       secondaryArtist: 'feat. Ada North' }] }],
   });
-  assert.match(html, /<span class="album-track-table__secondary" title="feat\. Ada North"><span><span class="album-track-table__credit-feat">feat\.<\/span> Ada North<\/span><\/span>/);
+  assert.match(html, /<span class="album-track-table__secondary" title="feat\. Ada North"><span>feat\. <span class="album-track-table__credit-guest">Ada North<\/span><\/span><\/span>/);
   assert.doesNotMatch(html, /data-open-artist/);
 });
 
@@ -1439,17 +1448,20 @@ test('a title in another script shows its translation as a dimmed line of its ow
   assert.doesNotMatch(JSON.stringify(row({})), /album-track-table__translation|row--translated/);
 });
 
-test('a credit line names its artists in the text colour at 600 and dims only "feat.", at every width', () => {
+test('a credit line is dimmed, its artist names and "feat." alike, and a featured artist is underlined, in every track table and at every width', () => {
   const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'), 'utf8');
   // Top-level rules only: the emphasis is not a narrow-screen exception.
   const topLevel = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@media[^{]*\{(?:[^{}]*\{[^}]*\})*[^{}]*\}/g, '');
   const rule = (selector) => [...topLevel.matchAll(/([^{}]+)\{([^}]*)\}/g)]
     .filter(([, selectors]) => selectors.split(',').some((item) => item.trim() === selector)).map(([, , body]) => body).join(';');
-  assert.match(rule('.album-track-table__secondary'), /color:\s*var\(--appearance-ink, var\(--text\)\)/);
-  assert.match(rule('.album-track-table__secondary'), /font-weight:\s*600/);
-  assert.match(rule('.album-track-table__credit-feat'), /color:\s*var\(--appearance-muted, var\(--muted\)\)/);
-  assert.match(rule('.album-track-table__credit-feat'), /font-weight:\s*400/);
-  assert.doesNotMatch(css, /album-track-table__secondary\s*\{[^}]*font-weight:\s*650/);
+  assert.match(rule('.album-track-table__secondary'), /color:\s*var\(--appearance-muted, var\(--muted\)\)/);
+  // Nothing on the line, at any width or density, gives the names the text colour or a heavier weight.
+  for (const [, selectors, body] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!/album-track-table__(secondary|credit-guest)/.test(selectors)) continue;
+    assert.doesNotMatch(body, /font-weight|--appearance-ink|--text\b/, selectors.trim());
+  }
+  // A featured artist is told apart by an underline alone.
+  assert.match(rule('.album-track-table__credit-guest'), /text-decoration-line:\s*underline/);
 });
 
 test('line 1 holds the title and its transliteration at every width; the translation and the credit follow it', () => {

@@ -42171,11 +42171,11 @@
       "job": "scan-library",
       "target": "scan-cached",
       "profile": "scan-library",
-      "coldWarm": "cached: app start on a seeded snapshot stamped 2021 with MUSIC_CACHE_MAX_AGE_SECONDS=0 (scanPerformanceApp.py:69,78-79,838-849); measures startupReadyMs and asserts no visible scan",
+      "coldWarm": "cached: app start on a seeded snapshot stamped 2021 with MUSIC_CACHE_MAX_AGE_SECONDS=0, its gallery scopes published as the earlier run's start-up left them (scanPerformanceApp.py _publish_baseline_gallery); measures startupReadyMs and asserts no visible scan",
       "currentBoundary": "own invocation (owned-mutation): whole-database checkpoint restore, whole-media restore and app cold start before it",
       "writes": {
         "database": [
-          "none by the case: it asserts no scan is triggered and relations idle (scanPerformance.spec.js:553-595); the baseline snapshot is seeded by the app start (scanPerformanceApp.py:757-797)",
+          "none by the case: it asserts no scan is triggered and relations idle (scanPerformance.spec.js:553-595); the baseline snapshot and its published gallery scopes are seeded by the app start (scanPerformanceApp.py _seed_baseline_scan_snapshot, _publish_baseline_gallery)",
           "app.user_client_layout_preferences (scan performance owner, web_desktop) upsert via PUT /account/layout-preferences ONLY if the Artist Tree starts folded: openArtistTree -> setArtistTreeFolded(false) (tests/e2e/helpers/scanScenarioHelpers.js:8; tests/e2e/actions/navigationPanelActions.js:8-32; music_app/static/js/runtime/shell-navigation-drawer.js:177-188; music_app/static/js/client-device-preferences.js:4-7,87-96,114; music_app/routes/client_layout_asgi.py:47); the scan owner has no seeded layout row (tests/e2e/support/isolatedPostgres.py:101,121; tests/e2e/support/scanPerformanceApp.py:631)",
           "derived lazy caches while covers render: library.cover_references (music_app/services/cover_references.py:116), app.generated_preview_inventory (music_app/services/generated_preview_storage_postgres.py:478)"
         ],
@@ -46779,6 +46779,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "the-view-buttons-travel-in-step-with-the-moving-edge"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeAllArtistsRow.spec.js",
+    "case": "All artists stays mounted while the artist rows under it are replaced",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-all-artists-row-stays-mounted"
     ],
     "ownerApproval": "approved"
   },
@@ -80853,6 +80868,56 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:gallery-restore-catch-up"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js",
+    "case": "FTC-GALLERY-PUBLICATION-001 an artist opened before its gallery is published shows the tree once it is, asking once",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "gallery:whole-library-scope-unpublished"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "selected-artist-gallery-never-waits-for-its-tree",
+      "pending-tree-asks-nothing-per-poll",
+      "tree-shown-once-after-publication-without-reload"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:gallery-sidebar-publication-wait"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js",
+    "case": "FTC-GALLERY-PUBLICATION-002 the Artists tree shows its last published list at once and updates in place once the rebuild publishes",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "gallery:projection-rewound-to-an-older-database"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "tree-shows-last-published-list-at-once",
+      "tree-not-read-per-catch-up-batch",
+      "tree-updates-in-place-after-rebuild-without-reload"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:gallery-sidebar-catch-up"
     },
     "ownerApproval": "approved"
   },

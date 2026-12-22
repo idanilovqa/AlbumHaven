@@ -97,7 +97,7 @@ try {
         }
         # Each lane's own time: an earlier lane's wait can return after a later lane has already exited.
         $ended = if ($entry.Process.HasExited) { $entry.Process.ExitTime } else { Get-Date }
-        Write-Host "[functional-job] lane $($entry.Lane) ($($entry.Shard)): $($entry.Result) after $([math]::Round(($ended - $entry.Started).TotalSeconds)) s"
+        Write-Host "[functional-job] lane $($entry.Lane) ($($entry.Shard)): $($entry.Result) after $([math]::Round(($ended - $entry.Started).TotalSeconds)) s ($($entry.Started.ToUniversalTime().ToString('o')) to $($ended.ToUniversalTime().ToString('o')))"
     }
 } finally {
     # Printed in order, so each lane's masking commands reach the runner before anything they mask.
@@ -107,6 +107,15 @@ try {
             if (Test-Path -LiteralPath $stream) { Get-Content -LiteralPath $stream }
         }
         Write-Host '::endgroup::'
+    }
+    # Each lane's server log, before any stop can throw: a server process killed under a lane shows in its app
+    # log only as "recovery mode"; the server log names the process and how it ended.
+    $serverLog = Join-Path $PSScriptRoot 'write-postgres-server-log.ps1'
+    for ($lane = 1; $lane -le $Lanes.Count; $lane++) {
+        $data = $servers[$lane - 1].DataDirectory
+        if (-not $data) { & $serverLog -Label "lane $lane, service port $($servers[$lane - 1].Port)"; continue }
+        & $serverLog -Label "lane $lane, port $($servers[$lane - 1].Port)" -DataDirectory $data `
+            -ServerLogFile (Join-Path (Split-Path -Parent $data) 'server.log')
     }
     for ($lane = 2; $lane -le $Lanes.Count; $lane++) {
         $data = $servers[$lane - 1].DataDirectory

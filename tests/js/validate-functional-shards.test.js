@@ -27,7 +27,7 @@ const {
 } = require('../../scripts/ci/pack-functional-shards.cjs');
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 163],
+  ['gallery-search-visual', 165],
   ['cover-providers', 73],
   ['metadata-mutations', 64],
   ['playback-utilities', 122],
@@ -196,7 +196,7 @@ function shardOfEachCase(shards) {
   ))));
 }
 
-test('functional shard contract is the stable packer assignment of all 422 cases', () => {
+test('functional shard contract is the stable packer assignment of all 424 cases', () => {
   const { contract, matrix, weights } = packingInputs();
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -216,7 +216,7 @@ test('functional shard contract is the stable packer assignment of all 422 cases
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 422);
+  assert.equal(cases.length, 424);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -1813,6 +1813,23 @@ test('functional lanes after the first get a bounded base-backup server on local
   // A lane's time is its own process's, not when the job's in-order wait reached it.
   assert.match(jobScript, /\$ended = if \(\$entry\.Process\.HasExited\) \{ \$entry\.Process\.ExitTime \}/);
   assert.match(jobScript, /after \$\(\[math\]::Round\(\(\$ended - \$entry\.Started\)\.TotalSeconds\)\) s/);
+  // Item 10: wall-clock bounds, so the two lanes line up.
+  assert.match(jobScript, /\$entry\.Started\.ToUniversalTime\(\)\.ToString\('o'\)\) to \$\(\$ended\.ToUniversalTime\(\)\.ToString\('o'\)\)/);
+});
+
+// Item 2 (FTC-COVERS-028): a server process killed under a lane shows in its app log only as "recovery mode".
+test('every functional lane prints its own Postgres server log, before any server stop can throw', () => {
+  const { jobScript } = functionalJobSource();
+  const finallyBlock = jobScript.slice(jobScript.indexOf('} finally {'));
+  const printed = finallyBlock.indexOf('& $serverLog');
+  assert.ok(printed >= 0 && printed < finallyBlock.indexOf('lane-$lane-stop'), 'printed before the lane servers stop');
+  assert.match(finallyBlock, /for \(\$lane = 1; \$lane -le \$Lanes\.Count; \$lane\+\+\) \{\r?\n\s+\$data = \$servers\[\$lane - 1\]\.DataDirectory\r?\n\s+if \(-not \$data\) \{ & \$serverLog -Label /);
+  assert.match(finallyBlock, /& \$serverLog -Label "lane \$lane, port [^"]+" -DataDirectory \$data `\r?\n\s+-ServerLogFile \(Join-Path \(Split-Path -Parent \$data\) 'server\.log'\)/);
+  assert.match(jobScript, /'-l', "`"\$root\\server\.log`""/, 'the pg_ctl log it reads is the one each lane server writes');
+  const serverLog = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'write-postgres-server-log.ps1'), 'utf8');
+  assert.match(serverLog, /\[string\]\$DataDirectory = ''/);
+  assert.match(serverLog, /Select-String -Pattern '[^']*\|server process\|terminat\|[^']*FATAL\|PANIC'/, 'crash lines, not only errors');
+  assert.doesNotMatch(serverLog, /Write-Host[^\n]*FullName/, 'file names only, never paths');
 });
 
 test('PR gates run for pull requests and the merged head only and never expose heavy jobs to forked code', () => {
@@ -2327,14 +2344,18 @@ validatorTest('only the cases whose final result failed are named for the rerun'
     ]));
     const cases = ['FTC-A one', 'FTC-B two', 'FTC-C three', 'FTC-D four', 'FTC-E five', 'FTC-F not run']
       .map((title) => ({ case: title, test: 'tests/e2e/specs/spec.js' }));
-    assert.deepEqual(validator.failedFunctionalCases(blobFile, cases).map((ownedCase) => ownedCase.case), [
-      'FTC-A one',
-      'FTC-B two',
-    ]);
-    // No report (the run stopped before writing it) names nothing: only a recorded failure reruns.
-    assert.deepEqual(validator.failedFunctionalCases(path.join(directory, 'missing.zip'), cases), []);
+    const names = (owned) => owned.map((ownedCase) => ownedCase.case);
+    const reported = validator.functionalCaseResults(blobFile, cases);
+    assert.equal(reported.reportPresent, true);
+    assert.deepEqual(names(reported.failed), ['FTC-A one', 'FTC-B two']);
+    assert.deepEqual(names(reported.withoutResult), ['FTC-F not run'], 'a case the run never ended has no result');
+    // No report (the run stopped before writing it) fails nothing to rerun: every case is without a result.
     fs.writeFileSync(path.join(directory, 'broken.zip'), 'not a zip');
-    assert.deepEqual(validator.failedFunctionalCases(path.join(directory, 'broken.zip'), cases), []);
+    for (const unreadable of ['missing.zip', 'broken.zip']) {
+      assert.deepEqual(validator.functionalCaseResults(path.join(directory, unreadable), cases), {
+        reportPresent: false, failed: [], withoutResult: cases,
+      }, unreadable);
+    }
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -2445,6 +2466,91 @@ validatorTest('a passing case and a failure without a report never rerun', () =>
   });
   assert.deepEqual(unreported.result, { exitCode: 1, signal: null });
   assert.equal(unreported.calls.filter((call) => tracedRerun(call.options)).length, 0);
+});
+
+// Item 10 (run 50587190619): a wrapper that ended before Playwright's onBegin left no blob, no output and no
+// line naming its exit; the lane failed with `cases: []`.
+validatorTest('every invocation names its exit, its blob and its cases, and a case without a result fails by name', () => {
+  const validator = loadValidator();
+  const errors = [];
+  const writeError = process.stderr.write;
+  process.stderr.write = (chunk) => { errors.push(String(chunk)); return true; };
+  let run;
+  try {
+    run = runImageVariantShard(validator, {
+      playwright(args) {
+        // A native crash (STATUS_ACCESS_VIOLATION) before any report was written.
+        return { status: args.join(' ').includes('mutates baseline A') ? 0xC0000005 : 0, signal: null };
+      },
+    });
+  } finally {
+    process.stderr.write = writeError;
+  }
+  assert.deepEqual(run.result, { exitCode: 1, signal: null });
+  assert.equal(run.calls.filter((call) => tracedRerun(call.options)).length, 0, 'a case without a result is not rerun');
+  const results = reportLines(run.output, 'functional-shard-invocation-result');
+  const invocations = reportLines(run.output, 'functional-shard-timing').filter((line) => line.phase === 'invocation');
+  assert.deepEqual(results.map((line) => line.invocation), invocations.map((line) => line.invocation), 'one per invocation');
+  const crashed = results.find((line) => line.status !== 0);
+  assert.deepEqual(crashed, {
+    shard: crashed.shard,
+    invocation: crashed.invocation,
+    status: 0xC0000005,
+    statusHex: '0xC0000005',
+    signal: null,
+    errorCode: null,
+    blobPresent: false,
+    cases: 1,
+    casesWithResult: 0,
+    casesWithoutResult: 1,
+  });
+  const reason = 'no-result: no blob report, invocation exited 3221225477 (0xC0000005)';
+  assert.deepEqual(reportLines(run.output, 'functional-shard-rerun'), [{
+    shard: crashed.shard, invocation: crashed.invocation, cases: [], noResult: [{ case: 'mutates baseline A', reason }],
+  }]);
+  assert.deepEqual(errors.filter((line) => line.includes('no-result')), [`functional-shards: mutates baseline A: ${reason}\n`]);
+});
+
+validatorTest('a case its run never ended is named without a result even when the blob has the others', () => {
+  const validator = loadValidator();
+  const errors = [];
+  const writeError = process.stderr.write;
+  process.stderr.write = (chunk) => { errors.push(String(chunk)); return true; };
+  let run;
+  try {
+    run = runImageVariantShard(validator, {
+      playwright(args, options) {
+        if (!args.join(' ').includes('mutates baseline A')) return { status: 0, signal: null };
+        fs.mkdirSync(path.dirname(options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE), { recursive: true });
+        fs.writeFileSync(options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE, blobReport([]));
+        return { status: 1, signal: null };
+      },
+    });
+  } finally {
+    process.stderr.write = writeError;
+  }
+  const crashed = reportLines(run.output, 'functional-shard-invocation-result').find((line) => line.status === 1);
+  assert.equal(crashed.blobPresent, true);
+  assert.equal(crashed.casesWithoutResult, 1);
+  assert.deepEqual(reportLines(run.output, 'functional-shard-rerun')[0].noResult, [
+    { case: 'mutates baseline A', reason: 'no-result: no test end, invocation exited 1 (0x1)' },
+  ]);
+});
+
+validatorTest('lane timing lines carry wall-clock start and end so two lanes line up', () => {
+  const validator = loadValidator();
+  const before = Date.now();
+  const { output } = runImageVariantShard(validator);
+  const after = Date.now();
+  const lines = reportLines(output, 'functional-shard-timing');
+  assert.ok(lines.length > 0);
+  for (const line of lines) {
+    const started = Date.parse(line.startedAt);
+    const ended = Date.parse(line.endedAt);
+    assert.equal(new Date(ended).toISOString(), line.endedAt, `${line.phase} ends in ISO form`);
+    assert.ok(before - 1 <= started && started <= ended && ended <= after, `${line.phase} within the run`);
+    assert.ok(Math.abs(ended - started - line.ms) <= 1, `${line.phase} bounds match its ms`);
+  }
 });
 
 // Fails each named case's first attempt (its blob names it failed) and passes its rerun; the media

@@ -306,7 +306,10 @@ jobs:
           # A slow software-rendered System UI must not cover the app with "isn't responding".
           script: |
             adb shell settings put global hide_error_dialogs 1
-            ./gradlew --no-daemon --console=plain connectedStableDebugAndroidTest connectedSandboxDebugAndroidTest -PalbumHavenDevOrigin=http://127.0.0.1:18765 -Pandroid.testInstrumentationRunnerArguments.class=org.albumhaven.shell.ShellSmokeTest#handshakeNegotiatesOverRealBridge,org.albumhaven.shell.ShellSmokeTest#incompatibleWebShowsUpdateRequired,org.albumhaven.shell.ShellSmokeTest#connectionFailureRecoversThroughRetry,org.albumhaven.shell.ShellSmokeTest#activityRecreationKeepsThePageAndRenegotiates,org.albumhaven.shell.ShellSmokeTest#savedStateStaysSmallAfterALongHistory,org.albumhaven.shell.ShellSmokeTest#externalNavigationLeavesTheWebViewOnItsOrigin,org.albumhaven.shell.LeaveForSettingsTest,org.albumhaven.shell.BatteryPromptTest,org.albumhaven.shell.ReturnToAppTest
+            ./gradlew --no-daemon --console=plain connectedStableDebugAndroidTest connectedSandboxDebugAndroidTest -PalbumHavenDevOrigin=http://127.0.0.1:18765 -Pandroid.testInstrumentationRunnerArguments.class=org.albumhaven.shell.ShellSmokeTest#handshakeNegotiatesOverRealBridge,org.albumhaven.shell.ShellSmokeTest#incompatibleWebShowsUpdateRequired,org.albumhaven.shell.ShellSmokeTest#connectionFailureRecoversThroughRetry,org.albumhaven.shell.ShellSmokeTest#activityRecreationKeepsThePageAndRenegotiates,org.albumhaven.shell.ShellSmokeTest#savedStateStaysSmallAfterALongHistory,org.albumhaven.shell.ShellSmokeTest#externalNavigationLeavesTheWebViewOnItsOrigin,org.albumhaven.shell.LeaveForSettingsTest,org.albumhaven.shell.BatteryPromptTest
+            # A comma-separated class list runs only its first entry, so the return cases run on their own.
+            ./gradlew --no-daemon --console=plain connectedStableDebugAndroidTest connectedSandboxDebugAndroidTest -PalbumHavenDevOrigin=http://127.0.0.1:18765 -Pandroid.testInstrumentationRunnerArguments.class=org.albumhaven.shell.ReturnToAppTest
+            cp -r app/build/outputs/androidTest-results "$RUNNER_TEMP/reports/api-36-webview"
             python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk"
             bash ../../scripts/ci/android-real-server-e2e.sh 18765 "$RUNNER_TEMP/reports/api-36-real-server" "$RUNNER_TEMP/test-server-tls/ca.pem"
         env:
@@ -336,6 +339,7 @@ jobs:
           name: android-instrumentation-reports-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/reports/api-29/
+            ${{ runner.temp }}/reports/api-36-webview/
             ${{ runner.temp }}/reports/api-36-real-server/
             ${{ runner.temp }}/reports/api-36-update/
             ${{ runner.temp }}/reports/emulator/

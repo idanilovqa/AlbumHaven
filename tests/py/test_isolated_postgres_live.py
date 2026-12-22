@@ -8890,8 +8890,13 @@ def test_live_scan_snapshot_replaces_only_scan_owned_featured_artist_memberships
         assert not any(artist == "Old Guest" for _album, artist, _kind, _source in membership_facts)
         assert any(artist == "New Guest" for _album, artist, _kind, _source in membership_facts)
 
+        from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
         from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+        from music_app.services.relation_projection_postgres import ensure_relation_projection_ready
 
+        # The tree is the published root scope (startup publishes it in the app; these scans ran without one).
+        ensure_relation_projection_ready(config, connect=isolatedPostgres._connect)
+        ensure_gallery_projection_ready(config, connect=isolatedPostgres._connect)
         browse_payload = PostgresLibraryBrowseRepository(
             config,
             connect=isolatedPostgres._connect,
@@ -10269,19 +10274,23 @@ def test_live_artist_tree_revision_moves_only_when_the_tree_can_change(watcher_r
     fixture = watcher_repair_inventory
     entries, _loose = _loose_library(fixture, 1)
     repository = _prepare_store(fixture)
-    first = repository.artist_tree_revision()
-    assert first
+    first = repository.artist_tree_status()
+    assert first["artist_tree_revision"] and first["gallery_publication_revision"]
 
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         for _move in range(5):
             connection.execute(_increment_inventory_mutation_revision_sql())
-    assert repository.artist_tree_revision() == first, "an inventory advance alone moved the tree revision"
+    assert repository.artist_tree_status() == first, "an inventory advance alone moved a tree revision"
 
     album = entries[0]
     fixture.adapter.persist_targeted_inventory_mutation(
         root_id="repair-main", active_file_entries={album["path"]: {
             **album, "album_artist": "A Tree Artist", "artist": "A Tree Artist", "mtime": album["mtime"] + 1}})
-    assert repository.artist_tree_revision() != first, "an album's new artist left the tree revision as it was"
+    after = repository.artist_tree_status()
+    assert after["artist_tree_revision"] != first["artist_tree_revision"], (
+        "an album's new artist left the tree revision as it was")
+    # A waiting tree is woken by a publication, never by an edit: the edit patches the published headers.
+    assert after["gallery_publication_revision"] == first["gallery_publication_revision"]
 
 
 def test_live_a_lease_of_an_idle_connection_adds_no_round_trip_and_still_replaces_a_dropped_one(

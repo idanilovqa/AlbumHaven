@@ -136,7 +136,9 @@ def playback_app(tmp_path, monkeypatch, request):
     app.state.config["ALBUM_HAVEN_APP_DATABASE_URL"] = (
         "postgresql://album_haven_app@localhost/app"
     )
-    return app
+    yield app
+    # As the app's shutdown does: a socket's open warms a real encoder, which would outlive this test.
+    asyncio.run(app.state.playback_pcm_registry.shutdown())
 
 
 @pytest.fixture

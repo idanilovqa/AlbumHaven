@@ -6768,7 +6768,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -6899,7 +6902,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -7030,7 +7036,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.scan-performance.config.cjs",
@@ -26692,7 +26701,11 @@
         ],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played",
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -49776,7 +49789,13 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played",
+      "app.saved_loops",
+      "app.saved_loop_orders",
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -89435,7 +89454,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_appearance_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -94207,7 +94229,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -94323,7 +94348,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -94651,7 +94679,10 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.user_client_layout_preferences"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -98491,7 +98522,9 @@
       }
     },
     "workerAccountReset": [
-      "app.user_appearance_preferences"
+      "app.user_appearance_preferences",
+      "app.playback_last_played",
+      "integration.listen_history"
     ]
   },
   {

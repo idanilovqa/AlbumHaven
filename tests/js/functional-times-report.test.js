@@ -61,3 +61,30 @@ test('a failed case\'s once-only rerun reports the case once, failed, with its f
   });
   assert.deepEqual(report.units, [{ unit: unit(b1), seconds: 30, passed: false }]);
 });
+
+test('the report carries the job\'s memory, and its summary row shows predicted, actual, setup and peak memory', () => {
+  const { formatSummaryRow } = require('../../scripts/ci/functional-times-report.cjs');
+  const planned = { ...plan, jobs: [{ ...plan.jobs[0], predicted: { usual: 655.4 } }] };
+  const memory = { peakCommittedMb: 9421, minAvailableMb: 2210, samples: 120 };
+  const report = finishFunctionalReport({
+    plan: planned, job: 'functional-job-3', seconds: 600, run: 7, attempt: 1, memory,
+    lanes: { 'functional-5': [{ config: CONFIG, project: 'functional', wallSeconds: 100, tests: [result('a.functional.spec.js', 'FTC-A-001 one', 80)] }] },
+  });
+  assert.deepEqual(report.memory, memory);
+  assert.equal(formatSummaryRow(planned, report),
+    '| functional-job-3 | functional-5, functional-9 | 10.9 min | 10.0 min | 8.7 min | 9421 MB | 2210 MB |\n');
+  assert.equal(formatSummaryRow(planned, { ...report, memory: null }),
+    '| functional-job-3 | functional-5, functional-9 | 10.9 min | 10.0 min | 8.7 min | not sampled | not sampled |\n');
+});
+
+test('the functional job samples its memory while its lanes run and writes the peak commit and the lowest available', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const jobScript = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'ci', 'run-functional-job.ps1'), 'utf8');
+  assert.match(jobScript, /Get-CimInstance -ClassName Win32_OperatingSystem/);
+  assert.match(jobScript, /\(\$os\.TotalVirtualMemorySize - \$os\.FreeVirtualMemory\) \/ 1024/, 'committed: the commit limit less the free commit');
+  assert.match(jobScript, /\$os\.FreePhysicalMemory \/ 1024/, 'available: free physical memory');
+  assert.match(jobScript, /functional-job-memory\.json/);
+  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+  assert.match(workflow, /functional-times-report\.cjs --plan [^\n]*`\r?\n\s+--started-at [^\n]*`\r?\n\s+--memory "\$env:RUNNER_TEMP\\functional-job-memory\.json" --summary \$env:GITHUB_STEP_SUMMARY\r?\n/);
+});

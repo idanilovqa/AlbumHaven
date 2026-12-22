@@ -1962,13 +1962,15 @@ jobs:
             -RunArguments @("--plan=$env:RUNNER_TEMP\ci-plan\ci-plan.json", "--plan-sha256=$env:PLAN_SHA256")
 
       # The job's time report (scripts/ci/functional-times-report.cjs): each planned case its lanes ran, from their
-      # blobs, with the job's time from the runner's start of the job, for the gate's exactly-once check and ci_times.
+      # blobs, with the job's time from the runner's start of the job, for the gate's exactly-once check and ci_times;
+      # and the job's summary row: predicted, actual, setup and memory.
       - name: Write the job's time report
         if: ${{ !cancelled() }}
         run: |
           $worker = Get-Process -Name Runner.Worker | Sort-Object StartTime -Descending | Select-Object -First 1
           node scripts/ci/functional-times-report.cjs --plan "$env:RUNNER_TEMP\ci-plan\ci-plan.json" --job "${{ matrix.job.name }}" `
-            --started-at $worker.StartTime.ToUniversalTime().ToString('o') --out "$env:RUNNER_TEMP\ci-times-report\ci-times-report.json"
+            --started-at $worker.StartTime.ToUniversalTime().ToString('o') --out "$env:RUNNER_TEMP\ci-times-report\ci-times-report.json" `
+            --memory "$env:RUNNER_TEMP\functional-job-memory.json" --summary $env:GITHUB_STEP_SUMMARY
           if ($LASTEXITCODE -ne 0) { throw 'The job time report was not written.' }
 
       - name: Upload the job's time report

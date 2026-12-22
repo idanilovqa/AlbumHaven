@@ -6,7 +6,10 @@
 // is a later invocation's wall less its tests, and the job's setup is the job's time less its longest lane, a lane
 // being its cases plus one invocation setup per invocation. A failed case's once-only rerun (validate-functional-shards
 // runFunctionalShard) is the same case: it is reported once, with its first attempt's time, passed only if both passed.
+// The report also carries the job's memory (run-functional-job.ps1: the peak commit and the lowest available memory
+// while its lanes ran), and the job's summary gets one row: predicted, actual, setup and memory.
 //   node scripts/ci/functional-times-report.cjs --plan <file> --job <name> --started-at <iso> --out <file>
+//                                               [--memory <file>] [--summary <file>]
 //     (each lane's blobs are in $RUNNER_TEMP/functional-lane-<lane>/functional-blobs, as run-functional-lane.ps1 keeps them)
 const fs = require('node:fs');
 const path = require('node:path');
@@ -25,7 +28,7 @@ function resultKey(config, project, file, title) {
   return [config, project, path.posix.basename(String(file).replaceAll('\\', '/')), title].join('\u0000');
 }
 
-function finishFunctionalReport({ plan, job, seconds, run, attempt, lanes }) {
+function finishFunctionalReport({ plan, job, seconds, run, attempt, lanes, memory = null }) {
   const planned = plan.jobs.find((entry) => entry.suite === 'functional' && entry.name === job);
   if (!planned) throw new Error(`the run's plan has no functional job ${job}`);
   const units = new Map();
@@ -61,7 +64,19 @@ function finishFunctionalReport({ plan, job, seconds, run, attempt, lanes }) {
       ...(invocationSetup === null ? {} : { 'functional:invocation': Math.round(invocationSetup * 10) / 10 }),
       'functional:job': Math.max(0, Math.round(seconds - longest)),
     },
+    ...(memory ? { memory } : {}),
   };
+}
+
+const SUMMARY_HEADER = '| Job | Lanes | Predicted | Actual | Setup | Peak committed | Lowest available |\n| --- | --- | --- | --- | --- | --- | --- |\n';
+
+function formatSummaryRow(plan, report) {
+  const job = report.job.slice('functional:'.length);
+  const planned = plan.jobs.find((entry) => entry.suite === 'functional' && entry.name === job);
+  const minutes = (seconds) => `${(seconds / 60).toFixed(1)} min`;
+  const megabytes = (value) => (Number.isFinite(value) ? `${Math.round(value)} MB` : 'not sampled');
+  return `| ${job} | ${planned.lanes.map((lane) => lane.name).join(', ')} | ${minutes(planned.predicted.usual)} | ${minutes(report.seconds)} `
+    + `| ${minutes(report.setups['functional:job'])} | ${megabytes(report.memory?.peakCommittedMb)} | ${megabytes(report.memory?.minAvailableMb)} |\n`;
 }
 
 function argument(args, name) {
@@ -79,13 +94,19 @@ function main(args = process.argv.slice(2), { env = process.env, now = Date.now(
     const directory = path.join(env.RUNNER_TEMP, `functional-lane-${lane.name}`, 'functional-blobs');
     return [lane.name, fs.existsSync(directory) ? readShardBlobs(directory) : []];
   }));
-  const report = finishFunctionalReport({ plan, job, seconds: (now - started) / 1000, run: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT, lanes });
+  const memoryFile = argument(args, '--memory');
+  const memory = memoryFile && fs.existsSync(memoryFile) ? JSON.parse(fs.readFileSync(memoryFile, 'utf8').replace(/^\uFEFF/, '')) : null;
+  const report = finishFunctionalReport({
+    plan, job, seconds: (now - started) / 1000, run: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT, lanes, memory,
+  });
   const out = argument(args, '--out');
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, `${JSON.stringify(report)}\n`, 'utf8');
+  const summary = argument(args, '--summary');
+  if (summary) fs.appendFileSync(summary, `${SUMMARY_HEADER}${formatSummaryRow(plan, report)}`, 'utf8');
   return 0;
 }
 
 if (require.main === module) process.exitCode = main();
 
-module.exports = { finishFunctionalReport, main };
+module.exports = { finishFunctionalReport, formatSummaryRow, main };

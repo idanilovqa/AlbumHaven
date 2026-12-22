@@ -87,6 +87,20 @@ try {
     })
     # The lanes share one deadline, inside the job's own timeout so their logs are still printed.
     $deadline = (Get-Date).AddMinutes($DeadlineMinutes)
+    # While they run, the machine's memory every 5 s (functional-times-report.cjs): the peak commit (the commit
+    # limit less the free commit) and the lowest available (free physical) memory, in MB.
+    $memory = [ordered]@{ peakCommittedMb = 0; minAvailableMb = $null; samples = 0 }
+    while (@($processes | Where-Object { -not $_.Process.HasExited }).Count -gt 0 -and (Get-Date) -lt $deadline) {
+        $os = Get-CimInstance -ClassName Win32_OperatingSystem
+        $committed = ($os.TotalVirtualMemorySize - $os.FreeVirtualMemory) / 1024
+        $available = $os.FreePhysicalMemory / 1024
+        $memory.peakCommittedMb = [math]::Max($memory.peakCommittedMb, [math]::Round($committed))
+        $memory.minAvailableMb = if ($null -eq $memory.minAvailableMb) { [math]::Round($available) } else { [math]::Min($memory.minAvailableMb, [math]::Round($available)) }
+        $memory.samples++
+        Start-Sleep -Seconds 5
+    }
+    ConvertTo-Json -InputObject $memory | Set-Content -LiteralPath (Join-Path $RunnerTemp 'functional-job-memory.json') -Encoding utf8
+    Write-Host "[functional-job] memory over $($memory.samples) samples: peak committed $($memory.peakCommittedMb) MB, lowest available $($memory.minAvailableMb) MB"
     foreach ($entry in $processes) {
         $remaining = [math]::Max(0, [int]($deadline - (Get-Date)).TotalMilliseconds)
         if ($entry.Process.WaitForExit($remaining)) {

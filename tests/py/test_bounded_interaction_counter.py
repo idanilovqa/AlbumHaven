@@ -526,6 +526,20 @@ def test_a_scanned_rows_failure_names_the_statements_that_read_the_most_rows():
                               run=lambda _size: counts, budgets={"scanned_rows": 20})
 
 
+def test_a_scanned_rows_failure_names_the_tables_a_statements_functions_read():
+    # A function's reads do not show in its caller's plan; the transaction's per-table counts name them.
+    from tests.py.bounded_interactions import largest_reads
+
+    counts = OperationCounts(scanned_rows=60)
+    counts.scanned_by_statement = [(60, "select library.patch_gallery_membership(...) [Result=1]")]
+    counts.scanned_by_table = {"library.gallery_membership_artists": 40, "library.gallery_membership_entries": 20}
+
+    assert largest_reads(counts) == (
+        "60 rows: select library.patch_gallery_membership(...) [Result=1]; "
+        "by table: library.gallery_membership_artists=40, library.gallery_membership_entries=20"
+    )
+
+
 def test_a_small_size_read_by_key_replaces_its_scanned_rows_budget_but_the_large_budget_and_growth_stay():
     # Over the budget at the small size: read_by_key replaces that check there.
     small = OperationCounts(scanned_rows=150)

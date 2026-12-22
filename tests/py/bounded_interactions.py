@@ -102,8 +102,10 @@ _NOT_REPEATABLE = re.compile(
 _READS_RELATION = re.compile(r"\b(?:from|join)\b", re.IGNORECASE)
 _COMMENTS_AND_LITERALS = re.compile(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'|\$(\w*)\$.*?\$\1\$", re.DOTALL)
 # Rows the transaction's own heap and index scans read, functions and triggers included: exact integers, live.
+# Per table, so a statement whose functions read more than its plan shows names the tables (largest_reads).
 _XACT_ROWS_READ = (
-    "select coalesce(sum(seq_tup_read + coalesce(idx_tup_fetch, 0)), 0)::bigint from pg_catalog.pg_stat_xact_user_tables"
+    "select schemaname || '.' || relname, seq_tup_read + coalesce(idx_tup_fetch, 0)"
+    " from pg_catalog.pg_stat_xact_user_tables"
 )
 # A table's current size in pages, by its schema and name.
 _TABLE_PAGES = (
@@ -169,11 +171,13 @@ def _count_scanned_rows(connection, counts: OperationCounts, query, params) -> N
     # The app's connections answer dict rows; these are read by position.
     with connection.transaction(force_rollback=True), connection.cursor(row_factory=tuple_row) as cursor:
         cursor.execute(_XACT_ROWS_READ)
-        before = cursor.fetchone()[0]
+        before = dict(cursor.fetchall())
         cursor.execute(*_statement(explained, params))
         document = cursor.fetchone()[0]
         cursor.execute(_XACT_ROWS_READ)
-        read_in_transaction = cursor.fetchone()[0] - before
+        read_by_table = {table: int(read) - int(before.get(table, 0)) for table, read in cursor.fetchall()}
+        read_by_table = {table: read for table, read in read_by_table.items() if read}
+        read_in_transaction = sum(read_by_table.values())
         # The statement planned again with sequential scans off: a table it still reads whole has no index that
         # serves the read. Recorded with its size for read_by_key; the setting ends with the rolled-back savepoint.
         cursor.execute("set local enable_seqscan = off")
@@ -187,6 +191,9 @@ def _count_scanned_rows(connection, counts: OperationCounts, query, params) -> N
     counts.scanned_rows += rows
     # Each statement's share, so a count that differs between runs or machines names the statement (largest_reads).
     counts.__dict__.setdefault("scanned_by_statement", []).append((rows, _statement_label(text, plan)))
+    tables = counts.__dict__.setdefault("scanned_by_table", {})
+    for table, read in read_by_table.items():
+        tables[table] = tables.get(table, 0) + read
     # Its plan too, with the planner's estimates: a count that changes between runs shows which choice changed.
     counts.__dict__.setdefault("plan_by_statement", []).append((rows, _plan_outline(plan)))
 
@@ -232,7 +239,9 @@ def largest_plan(counts: OperationCounts) -> str:
 def largest_reads(counts: OperationCounts, limit: int = 5) -> str:
     """The statements that read the most rows, largest first."""
     reads = sorted(getattr(counts, "scanned_by_statement", ()), key=lambda read: -read[0])[:limit]
-    return "; ".join(f"{rows} rows: {label}" for rows, label in reads)
+    tables = sorted(getattr(counts, "scanned_by_table", {}).items(), key=lambda read: (-read[1], read[0]))
+    by_table = ", ".join(f"{table}={rows}" for table, rows in tables)
+    return "; ".join(f"{rows} rows: {label}" for rows, label in reads) + (f"; by table: {by_table}" if by_table else "")
 
 
 class CountingCursor:

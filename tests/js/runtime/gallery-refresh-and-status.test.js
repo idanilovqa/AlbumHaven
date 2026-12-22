@@ -925,6 +925,40 @@ test('successful retained-sidebar clear releases prefetch reconciliation before 
   assert.equal(context.state.view.related_artists, relatedArtists);
 });
 
+// A pending view always ends: whichever way its request ends (answered, waiting for a publication, or failed), the
+// gallery's transition and request ownership are released, so a page never waits on nothing (FTC-TAGS-026P).
+for (const [ending, answer] of [
+  ['answered', () => ({ selected_artist: 'Signal', query: '', artist_groups: [], payload_tier: 'full' })],
+  ['waiting for a publication', () => ({ status: 503, ok: false, code: 'gallery_projection_pending', publication_revision: '4' })],
+  ['failed', () => ({ status: 500, ok: false, error: 'boom' })],
+]) {
+  for (const retained of [false, true]) {
+    test(`a ${retained ? 'retained' : 'navigated'} artist view ${ending} leaves no pending transition`, async () => {
+      const { context, pendingRequests } = createContext();
+      context.scheduleBrowserTimeout = () => {};
+      context.state.view = { ...context.state.view, query: '', selected_artist: 'Signal' };
+      const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+      const request = context.fetchAndRender('/view-data?surface=albums&artist=Signal', !retained, retained
+        ? { preserveScroll: true, retainMountedSelectedViewState: { ...context.state.view } }
+        : {});
+      request.catch(() => {});
+      await settle();
+      if (!retained) assert.equal(context.state.ui.pendingViewTransition, true);
+      pendingRequests[0].resolveWith(answer());
+      await settle();
+      // A navigated view answered pending repeats its read for up to 60 s (fetchRetryingPendingProjection): its
+      // transition stays with its request in flight, never with nothing.
+      if (!retained && ending === 'waiting for a publication') {
+        assert.equal(context.state.ui.pendingViewTransition, true);
+        assert.equal(context.state.ui.activeViewRequestUrl, '/view-data?surface=albums&artist=Signal');
+        return;
+      }
+      assert.equal(Boolean(context.state.ui.pendingViewTransition), false, 'the transition ended');
+      assert.equal(context.state.ui.activeViewRequestUrl, '', 'the request released the view');
+    });
+  }
+}
+
 test('failed retained-sidebar clear cleans request ownership without rerendering mounted family state', async () => {
   const { context, calls, pendingRequests } = createContext();
   const primaryGroups = [{ artist: 'Signal', albums: [{ key: 'signal::primary' }] }];

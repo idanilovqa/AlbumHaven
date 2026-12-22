@@ -64,6 +64,9 @@ def counting_postgres(monkeypatch, counts: OperationCounts):
             counts.count(field.name, getattr(window, field.name))
         for record in ("scanned_by_statement", "plan_by_statement", "sequential_scans"):
             counts.__dict__.setdefault(record, []).extend(getattr(window, record, ()))
+        tables = counts.__dict__.setdefault("scanned_by_table", {})
+        for table, read in getattr(window, "scanned_by_table", {}).items():
+            tables[table] = tables.get(table, 0) + read
         for args, kwargs in held:
             queue(*args, **kwargs)
 

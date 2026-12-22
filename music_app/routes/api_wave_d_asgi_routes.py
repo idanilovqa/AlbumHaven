@@ -1296,10 +1296,7 @@ def utilities_cover_lookup_task_mark_action_taken(request: Request, task_id: str
     config = _app_config(request)
     task = mark_cover_lookup_task_notification_action_taken(normalized_id, config=config)
     if task is None:
-        # A search still running keeps the choice for its own end.
-        task = cover_lookup_result(normalized_id)
-        if not task or is_terminal_cover_lookup_task(task):
-            return _json_response(_task_not_found_response("Lookup task"))
+        return _json_response(_task_not_found_response("Lookup task"))
     return JSONResponse({"ok": True, "task": task, "tasks": list_cover_lookup_task_summaries(config=config)})
 
 

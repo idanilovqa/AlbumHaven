@@ -592,17 +592,17 @@ jobs:
       - name: Run JavaScript tests
         env:
           PLAYWRIGHT_PYTHON: ${{ env.pythonLocation }}/bin/python
-        run: npm run test:js:all
+        run: npm run test:js:all -- --reports="$RUNNER_TEMP/node-tests"
 
       # Every discovered interaction must be registered and statically clean or
       # covered by a contract; the contracts themselves run in the JS and Python suites.
       - name: Validate bounded interaction inventory
         run: node scripts/ci/validate-bounded-interactions.cjs
 
-      # The JavaScript contracts again, failing on any skipped or todo test and
+      # Reads the suite's own reports: fails on any skipped or todo contract and
       # on a contract that did not measure its registered entry.
-      - name: Run bounded interaction JavaScript contracts without skips
-        run: node scripts/run-bounded-interactions.cjs --node-only
+      - name: Verify bounded interaction JavaScript contract evidence
+        run: node scripts/run-bounded-interactions.cjs --node-evidence "$RUNNER_TEMP/node-tests"
 
       # Fails the job when the Android classification above failed. The tests still ran, so one run
       # reports both.
@@ -611,6 +611,16 @@ jobs:
         run: |
           echo "::error::Classify Android release failed; see that step."
           exit 1
+
+      # The flake report reads every result, passed or failed.
+      - name: Upload portable Node test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-tests-portable-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/node-tests/*.xml
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Upload portable foundation version manifest
         if: ${{ always() }}
@@ -758,13 +768,24 @@ jobs:
           $env:PGPASSWORD = $null
           node scripts/ci/write-foundation-version-manifest.cjs --profile=windows --output=${{ runner.temp }}\foundation-version-manifest-node-windows.json
 
+      # Only the files whose code depends on Windows (scripts/ci/windows-node-tests.cjs);
+      # test_js runs every file.
       - name: Run Windows JavaScript tests
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_windows_node_chrome.outputs.chrome-path }}
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
-          npm run test:js:all
+          node scripts/ci/run-node-tests.cjs --windows "--reports=$env:RUNNER_TEMP\node-tests"
+
+      - name: Upload Windows Node test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-tests-windows-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\node-tests\*.xml
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Teardown isolated PostgreSQL for Windows Node tests
         if: ${{ always() }}
@@ -1561,6 +1582,15 @@ jobs:
               -StatePath $statePath
           }
 
+      - name: Upload phone suite reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-results-${{ github.run_attempt }}
+          path: test-results/mobile-*-results.xml
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Upload phone suite diagnostics
         if: ${{ failure() && !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -1569,8 +1599,6 @@ jobs:
           path: |
             test-results/mobile-layout
             test-results/mobile-feedback
-            test-results/mobile-layout-results.json
-            test-results/mobile-feedback-results.json
           if-no-files-found: warn
           retention-days: 7
 
@@ -3455,6 +3483,7 @@ jobs:
           reports="$RUNNER_TEMP/flake-report-inputs"
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir "$reports" \
             --pattern 'functional-blob-*' --pattern 'performance-result-*' --pattern 'foundation-versions-python-windows-*' \
+            --pattern 'node-tests-*' --pattern 'mobile-results-*' \
             || echo "::warning::Some test reports could not be downloaded for the flake report."
           node scripts/ci/flake-report.cjs --artifacts="$reports" --history=tests/ci/flake-history.json \
             --output="$RUNNER_TEMP/flake-report" --run-id="$GITHUB_RUN_ID" --branch="$GITHUB_HEAD_REF" \

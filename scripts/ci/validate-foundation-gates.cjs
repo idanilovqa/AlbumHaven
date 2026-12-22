@@ -180,9 +180,9 @@ function validateWorkflowContract(workflow) {
     [/cache-dependency-path:\s*package-lock\.json/, 'package-lock.json cache dependency path'],
     PINNED_UV,
     uvInstall('requirements-runtime.txt'),
-    [/npm run test:js:all/, 'complete glob-discovered Node suite'],
+    [/npm run test:js:all -- --reports="\$RUNNER_TEMP\/node-tests"\s*$/m, 'complete glob-discovered Node suite with reports'],
     [/run: node scripts\/ci\/validate-bounded-interactions\.cjs\s*$/m, 'complete bounded interaction inventory validation'],
-    [/run: node scripts\/run-bounded-interactions\.cjs --node-only\s*$/m, 'skip-free bounded interaction JavaScript contracts'],
+    [/run: node scripts\/run-bounded-interactions\.cjs --node-evidence "\$RUNNER_TEMP\/node-tests"\s*$/m, 'skip-free bounded interaction JavaScript contracts'],
     [/timeout-minutes:\s*45/, 'bounded timeout'],
     [/write-foundation-version-manifest\.cjs\s+--profile=component/, 'version manifest validation'],
     [/version-manifest/, 'version manifest artifact'],
@@ -196,7 +196,7 @@ function validateWorkflowContract(workflow) {
     [/write-foundation-version-manifest\.cjs\s+--profile=component/, 'component version manifest'],
   ], 'component job', errors);
   requirePatterns(jobs.windowsNode, [
-    [/npm run test:js:all/, 'complete Windows Node contract suite'],
+    [/node scripts\/ci\/run-node-tests\.cjs --windows "--reports=\$env:RUNNER_TEMP\\node-tests"\s*$/m, 'Windows-dependent Node tests with reports'],
   ], 'Windows Node job', errors);
   requirePatterns(jobs.python, [
     [/pytest\s+--collect-only\s+-q/, 'pytest collection inventory'],

@@ -246,7 +246,7 @@ test('foundation validator enforces the approved portable and Windows gate contr
       /bounded interaction inventory/i,
     ],
     [
-      replaceInJob(workflow, 'test_js', /run: node scripts\/run-bounded-interactions\.cjs --node-only/, 'run: node scripts/run-bounded-interactions.cjs --node-only --changed-paths none.txt'),
+      replaceInJob(workflow, 'test_js', /run: node scripts\/run-bounded-interactions\.cjs --node-evidence/, 'run: node scripts/run-bounded-interactions.cjs --changed-paths none.txt'),
       /skip-free bounded interaction JavaScript contracts/i,
     ],
     [workflow.replaceAll('node-version: "22"', 'node-version: "20"'), /Node(?:\.js)? 22/i],

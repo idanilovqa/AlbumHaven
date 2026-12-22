@@ -5,7 +5,7 @@
 //
 // Reads the run's own test reports from a directory of downloaded artifacts, one
 // folder per artifact named `<artifact>-<run attempt>`:
-//   - JUnit XML (pytest `pytest-results.xml`),
+//   - JUnit XML (pytest `pytest-results.xml`, Node `node-tests-*.xml`, Playwright `mobile-*-results.xml`),
 //   - Playwright blob reports (`*.zip` holding `report.jsonl`),
 //   - performance results (`policy-result.json` per target, the failing step from its
 //     `metrics.json`, and the failed test from Playwright's `error-context.md`).
@@ -107,6 +107,13 @@ function xmlAttribute(attributes, name) {
   return match ? decodeXml(match[1]) : '';
 }
 
+// `classname` is a Python module, or the test file for the Node and Playwright suites; a
+// Playwright identity matches the one its blob report gives.
+function junitIdentity(classname, name) {
+  if (/\.spec\.[cm]?js$/u.test(classname)) return `playwright: ${classname.split(/[\\/]/u).pop()} › ${name}`;
+  return `${classname.endsWith('.test.js') ? 'node' : 'pytest'}: ${classname}::${name}`;
+}
+
 function junitResults(text) {
   const results = [];
   const pattern = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/gu;
@@ -118,7 +125,7 @@ function junitResults(text) {
     if (failure) status = 'failed';
     else if (/<skipped\b/u.test(body)) status = 'skipped';
     results.push({
-      identity: `pytest: ${classname}::${name}`,
+      identity: junitIdentity(classname, name),
       status,
       errorSignature: failure
         ? errorSignature(xmlAttribute(failure[2], 'message') || decodeXml(failure[3] || ''))

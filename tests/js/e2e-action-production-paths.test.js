@@ -3382,16 +3382,18 @@ test('FTC-OPS-003C proves the enabled cover cancel action is rendered only while
     { covers_in_progress: true },
   ];
   const observedPaths = [];
+  // Only polling moves this clock, so a busy machine cannot use up the limit.
+  let currentTime = 0;
   const activeStatus = await waitForStatusCoverScan({
     async get(url) {
       observedPaths.push(url);
-      const payload = payloads.shift();
+      const payload = payloads.shift() ?? { covers_in_progress: false };
       return {
         ok: () => true,
         async json() { return payload; },
       };
     },
-  }, { timeoutMs: 100, pollMs: 1 });
+  }, { timeoutMs: 100, pollMs: 1, now: () => currentTime, sleep: async (milliseconds) => { currentTime += milliseconds; } });
   assert.equal(activeStatus.covers_in_progress, true);
   assert.deepEqual(observedPaths, ['/status', '/status']);
 

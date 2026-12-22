@@ -308,3 +308,21 @@ test('builds the history and a ranked inventory from many runs', () => {
   assert.deepEqual(JSON.parse(written), history);
   assert.equal(written.split('\n').filter((line) => line.includes('"runId"')).length, 1, 'one line per test');
 });
+
+test('Node and phone JUnit reports name each test by its file, as its own suite does', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flake-report-junit-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  write(root, 'node-tests-windows-2/node-tests-shared.xml', `<testsuites>
+    <testcase classname="tests/js/a.test.js" name="parent &gt; child" time="0.1"><failure message="1 == 2&#10;more">stack</failure></testcase>
+    <testcase classname="tests/js/a.test.js" name="other" time="0.1"/>
+  </testsuites>`);
+  write(root, 'mobile-results-1/mobile-feedback-results.xml', `<testsuites><testsuite name="ownerFeedback.spec.js">
+    <testcase name="Drawer › FTC-X-001 opens" classname="ownerFeedback.spec.js" time="1"><failure message="locator timed out" type="FAILURE"><![CDATA[ trace ]]></failure></testcase>
+  </testsuite></testsuites>`);
+  const { results } = collectRunResults(root);
+  assert.deepEqual(results.map(({ identity, status, errorSignature, attempt }) => [identity, status, errorSignature, attempt]), [
+    ['playwright: ownerFeedback.spec.js › Drawer › FTC-X-001 opens', 'failed', 'locator timed out', 1],
+    ['node: tests/js/a.test.js::parent > child', 'failed', '1 == 2', 2],
+    ['node: tests/js/a.test.js::other', 'passed', '', 2],
+  ]);
+});

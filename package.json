@@ -9,7 +9,7 @@
     "test": "powershell -ExecutionPolicy Bypass -File scripts/test.ps1",
     "test:quiet": "powershell -ExecutionPolicy Bypass -File scripts/test.ps1 -q",
     "test:js": "node --test --test-concurrency=1 tests/js/runtime/*.test.js",
-    "test:js:all": "node scripts/ci/validate-foundation-gates.cjs --run-node-tests",
+    "test:js:all": "node scripts/ci/run-node-tests.cjs",
     "test:component": "playwright test --config=playwright.component.config.js",
     "test:bounded-interactions": "node scripts/run-bounded-interactions.cjs",
     "test:search-regressions": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-search-regressions.ps1",

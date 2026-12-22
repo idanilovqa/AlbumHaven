@@ -157,17 +157,21 @@ class ReturnToAppTest {
 
     /**
      * Owner report (2026-12-13, 0.12.32): a return still flashed black before the page, because
-     * Android drops what the page drew while the app is away. The first frame back shows the page
-     * as left, which never holds a tap, and gives way to the page within a second.
+     * Android drops what the page drew while the app is away. A return shows the page as left, which
+     * never holds a tap, until the page draws, within a second and a half; the screen is never black.
+     * A page drawn before the first frame back takes the picture down in that frame: the screen
+     * shows the page, so the picture's visibility alone is no evidence (CI, 0.12.198).
      */
     @Test
     fun aReturnShowsThePageAsLeftUntilItDrawsAndTapsReachThePage() {
         ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
             waitForPage(scenario)
-            val firstFrameBack = firstFrameBack(scenario)
-            assertEquals("The first frame back shows the page as left, never the black canvas", true, firstFrameBack.first)
-            assertFalse("The picture never holds a tap", firstFrameBack.second)
+            var firstFrameBack: Pair<Boolean, Boolean>? = null
+            val black = watchForBlack(forMs = 3_000) { firstFrameBack = firstFrameBack(scenario) }
+            assertFalse("The picture never holds a tap", firstFrameBack!!.second)
             waitUntil("the page drawn again", timeoutMs = 1_500, everyMs = 20) { !read(scenario) { it.lastScreen.isVisible } }
+            black.join()
+            black.assertNone()
             assertEquals(1, documents.get())
         }
     }

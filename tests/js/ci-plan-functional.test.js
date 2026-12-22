@@ -1,0 +1,140 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const ciTimes = require('../../scripts/ci/ci-times.cjs');
+const { functionalUnit, planFunctional, readRegistry } = require('../../scripts/ci/plan-functional-suite.cjs');
+const { proveRegistry } = require('../../scripts/ci/prove-functional-registry.cjs');
+
+const registry = readRegistry();
+const fallback = () => ciTimes.readStore(null).store;
+const lanesOf = (plan) => plan.jobs.flatMap((job) => job.lanes);
+const exclusive = (lane) => lane.invocations.some((invocation) => invocation.cases.some((ownedCase) => ownedCase.runnerExclusive === true));
+
+test('the fallback plans every functional case once, in jobs of two lanes or one runner-exclusive lane, within 15 min', () => {
+  const plan = planFunctional({ cases: registry.cases, store: fallback(), registry });
+  const units = plan.jobs.flatMap((job) => job.units);
+  assert.equal(units.length, registry.cases.length);
+  assert.deepEqual(new Set(units), new Set(registry.cases.map(functionalUnit)));
+  assert.deepEqual(plan.estimated, [], 'the fallback has a time for every case');
+  assert.deepEqual(plan.warnings, []);
+  for (const job of plan.jobs) {
+    assert.ok(job.predicted.usual <= ciTimes.JOB_LIMITS.targetSeconds, `${job.id} is predicted at ${job.predicted.usual} s`);
+    assert.ok(job.lanes.length === 1 || job.lanes.length === 2, job.id);
+    if (job.lanes.some(exclusive)) assert.equal(job.lanes.length, 1, `${job.id} runs a runner-exclusive lane beside another`);
+    assert.deepEqual(job.units, job.lanes.flatMap((lane) => lane.invocations.flatMap((invocation) => invocation.cases.map(functionalUnit))));
+  }
+  assert.equal(new Set(plan.jobs.map((job) => job.name)).size, plan.jobs.length);
+  assert.equal(new Set(lanesOf(plan).map((lane) => lane.name)).size, lanesOf(plan).length);
+});
+
+test('no planned case loses its constraints, its isolated neighbours or their order', () => {
+  const plan = planFunctional({ cases: registry.cases, store: fallback(), registry });
+  const result = proveRegistry({ shards: lanesOf(plan) }, { cases: registry.cases }, registry.matrixRows);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.cases, registry.cases.length);
+});
+
+test('planning again from its own plan moves nothing', () => {
+  const store = fallback();
+  const first = planFunctional({ cases: registry.cases, store, registry });
+  const second = planFunctional({ cases: registry.cases, store, registry, previousPlan: first });
+  assert.deepEqual(second.moves, []);
+  assert.deepEqual(second.jobs.map((job) => [job.name, job.lanes.map((lane) => lane.name), job.units]),
+    first.jobs.map((job) => [job.name, job.lanes.map((lane) => lane.name), job.units]));
+});
+
+test('a new case with no time is planned with its file\'s estimate, once, on its first run', () => {
+  const template = registry.cases.find((ownedCase) => ownedCase.suite === 'gallery-search-visual' && !ownedCase.runnerExclusive
+    && registry.matrixRows.some((row) => row.case === ownedCase.case && row.stateMode === 'read-only' && row.setupScope === 'suite'));
+  const added = { ...template, case: 'FTC-NEW-001 a case added after the last run' };
+  const row = registry.matrixRows.find((candidate) => candidate.case === template.case && candidate.test === template.test);
+  const withNew = { ...registry, cases: [...registry.cases, added], matrixRows: [...registry.matrixRows, { ...row, case: added.case }] };
+  const store = fallback();
+  const previous = planFunctional({ cases: registry.cases, store, registry });
+  const plan = planFunctional({ cases: withNew.cases, store, registry: withNew, previousPlan: previous });
+  assert.deepEqual(plan.estimated, [{ unit: functionalUnit(added), source: 'sibling estimate' }]);
+  assert.equal(plan.jobs.flatMap((job) => job.units).filter((unit) => unit === functionalUnit(added)).length, 1);
+  assert.deepEqual(plan.moves, [], 'the other cases keep their lanes');
+});
+
+test('a lane over the limit moves cases and names why; one that cannot fit is warned about', () => {
+  const store = fallback();
+  const previous = planFunctional({ cases: registry.cases, store, registry });
+  const slow = previous.jobs.find((job) => job.lanes.length === 2).units[0];
+  const slower = { ...store, units: { ...store.units, [slow]: [500] } };
+  const plan = planFunctional({ cases: registry.cases, store: slower, registry, previousPlan: previous });
+  assert.ok(plan.moves.length > 0);
+  assert.ok(plan.moves.every((move) => move.reason === 'a functional lane was over the limit'), JSON.stringify(plan.moves[0]));
+  assert.ok(plan.jobs.every((job) => job.predicted.usual <= ciTimes.JOB_LIMITS.targetSeconds));
+
+  const huge = { ...store, units: { ...store.units, [slow]: [2000] } };
+  const crowded = planFunctional({ cases: registry.cases, store: huge, registry });
+  assert.equal(crowded.warnings.length, 2, crowded.warnings.join('\n'));
+  assert.match(crowded.warnings[0], /^functional cannot keep every job within 15 min: FTC-.+ \(33\.3 min\) runs alone in its lane$/);
+  assert.match(crowded.warnings[1], /^functional:functional-job-\d+ is predicted at 3\d\.\d min, over the 18 min limit$/);
+  const again = planFunctional({ cases: registry.cases, store: huge, registry, previousPlan: crowded });
+  assert.deepEqual(again.moves, [], 'a lane of one oversized case is kept, not replanned every run');
+});
+
+test('a selection plans only its cases, and none plans no jobs', () => {
+  const metadata = registry.cases.filter((ownedCase) => ownedCase.suite === 'metadata-mutations');
+  const plan = planFunctional({ cases: metadata, store: fallback(), registry });
+  assert.deepEqual(new Set(plan.jobs.flatMap((job) => job.units)), new Set(metadata.map(functionalUnit)));
+  assert.deepEqual(planFunctional({ cases: [], store: fallback(), registry }).jobs, []);
+
+  const full = planFunctional({ cases: registry.cases, store: fallback(), registry });
+  const narrowed = planFunctional({ cases: metadata, store: fallback(), registry, previousPlan: full });
+  assert.ok(narrowed.jobs.length < new Set(full.jobs.filter((job) => job.units.some((unit) => narrowed.jobs.some((entry) => entry.units.includes(unit)))).map((job) => job.id)).size);
+  assert.ok(narrowed.moves.length > 0);
+  assert.ok(narrowed.moves.every((move) => /^functional needs \d+ fewer jobs?$/.test(move.reason)), narrowed.moves[0]?.reason);
+});
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const planCi = require('../../scripts/ci/plan-ci.cjs');
+
+const metadataUnits = registry.cases.filter((ownedCase) => ownedCase.suite === 'metadata-mutations').map(functionalUnit);
+const planFor = (functional) => planCi.planRun({ selection: { functional }, store: fallback(), storeSource: { source: 'fallback' } });
+
+test('the run plan holds the selected functional cases, names its jobs for the matrix, and refuses an unknown case', () => {
+  const plan = planFor(metadataUnits);
+  const functional = plan.jobs.filter((job) => job.suite === 'functional');
+  assert.deepEqual(new Set(functional.flatMap((job) => job.units)), new Set(metadataUnits));
+  assert.deepEqual(JSON.parse(planCi.matrixOutputs(plan).functional_jobs_json), functional.map((job) => job.name));
+  const summary = planCi.formatSummary(plan);
+  const job = functional[0];
+  assert.ok(summary.includes(`| ${job.id} | ${job.units.length} case${job.units.length === 1 ? '' : 's'} in ${job.lanes.length} lane${job.lanes.length === 1 ? '' : 's'} | ${(job.predicted.usual / 60).toFixed(1)} |`), summary);
+  assert.throws(() => planFor(['functional:playwright.config.js|functional|tests/e2e/specs/none.spec.js|FTC-NONE-001']),
+    /^Error: the functional selection names functional:playwright\.config\.js\|functional\|tests\/e2e\/specs\/none\.spec\.js\|FTC-NONE-001, which the case registry does not hold$/);
+});
+
+test('a plan is taken over only when it runs exactly the selected functional cases with today\'s constraints', () => {
+  const plan = planFor(metadataUnits);
+  assert.equal(planCi.inheritPlan(plan, { selection: { functional: metadataUnits } }).ok, true);
+  assert.deepEqual(planCi.inheritPlan(plan, { selection: { functional: metadataUnits.slice(1) } }),
+    { ok: false, reason: `the plan holds ${metadataUnits[0]}, which is not selected` });
+  const extra = registry.cases.find((ownedCase) => ownedCase.suite === 'cover-providers');
+  assert.deepEqual(planCi.inheritPlan(plan, { selection: { functional: [...metadataUnits, functionalUnit(extra)] } }),
+    { ok: false, reason: `the plan does not hold ${functionalUnit(extra)}` });
+  const changed = JSON.parse(JSON.stringify(plan));
+  const lane = changed.jobs.find((job) => job.suite === 'functional').lanes[0];
+  lane.invocations[0].cases[0].runnerExclusive = !lane.invocations[0].cases[0].runnerExclusive;
+  assert.match(planCi.inheritPlan(changed, { selection: { functional: metadataUnits } }).reason,
+    /^the plan's functional lanes no longer match the case registry: constraints changed: /);
+});
+
+test('the plan command hands its jobs the plan file\'s SHA-256, to compare after they download it', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-plan-functional-'));
+  const out = path.join(directory, 'plan', 'ci-plan.json');
+  const output = path.join(directory, 'github-output');
+  planCi.main(['plan', '--out', out, '--github-output', output], {
+    env: { PLAN_SELECTION_JSON: '{}', PLAN_FUNCTIONAL_JSON: JSON.stringify(metadataUnits) },
+    write: () => {},
+  });
+  const lines = fs.readFileSync(output, 'utf8').trim().split('\n');
+  const hash = crypto.createHash('sha256').update(fs.readFileSync(out)).digest('hex');
+  assert.ok(lines.includes(`plan_sha256=${hash}`), lines.join('\n'));
+  assert.ok(lines.some((line) => line.startsWith('functional_jobs_json=["functional-job-')));
+});

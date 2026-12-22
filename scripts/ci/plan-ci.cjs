@@ -4,18 +4,22 @@
 // of failed jobs reads the same plan (review_scope is not rerun); a push to main takes over the merged pull
 // request run's plan when it fits (inheritPlan), so main reuse compares like with like.
 // `dispatch-heavy-gates.cjs --plan <run> --job <shard>` reads a run's ci-plan artifact to replay one job on the
-// heavy runner. The planned suites are the performance targets (pack-performance-shards.cjs) and the browser
-// suites' spec files (plan-browser-suites.cjs). Only constraints are checked in (tests/ci/ci-plan-constraints.json
-// and the performance target registry); no placement is.
+// heavy runner. The planned suites are the performance targets (pack-performance-shards.cjs), the browser
+// suites' spec files (plan-browser-suites.cjs) and the functional cases (plan-functional-suite.cjs). Only
+// constraints are checked in (tests/ci/ci-plan-constraints.json, the performance target registry, and the
+// functional case registry with its test-data matrix); no placement is.
 //
 // Usage:
 //   node scripts/ci/plan-ci.cjs plan [--selection <file>] --out <file> [--store <file>] [--inherit <file>]
 //                                    [--github-output <file>] [--summary <file>]
 //     (without --selection, PLAN_SELECTION_JSON holds the classifier's performance selection)
 //     (PLAN_BROWSER_SUITES: the selected browser suites, comma-separated, of tests/ci/ci-plan-constraints.json)
+//     (PLAN_FUNCTIONAL_JSON: the selected functional cases, a JSON array of functional:<config>|<project>|<test>|<case>)
+//     (--github-output also gets plan_sha256, the plan file's SHA-256, which every job compares after its download)
 //   node scripts/ci/plan-ci.cjs files --job <id> --suite <suite>   (BROWSER_PLAN_JSON: the plan's browser files)
 //   node scripts/ci/plan-ci.cjs reused --plan <file> --reuse <main reuse claim json> --github-output <file>
 //   node scripts/ci/plan-ci.cjs verify --plan <file> --reports <dir> [--reuse <main reuse claim json>]
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -24,6 +28,8 @@ const { planPerformance } = require('./pack-performance-shards.cjs');
 const { PERFORMANCE_PROFILES } = require('./resolve-ci-shard.cjs');
 const { targetVariants } = require('../run-performance-playwright.cjs');
 const { BROWSER_CONSTRAINTS, browserSpecFiles, groupOf, planBrowser } = require('./plan-browser-suites.cjs');
+const { functionalUnit, planFunctional, readRegistry } = require('./plan-functional-suite.cjs');
+const { proveRegistry } = require('./prove-functional-registry.cjs');
 
 const SCHEMA_VERSION = 1;
 
@@ -35,12 +41,19 @@ function planSuites({ selection, store, previousPlan }) {
   }
   const performance = planPerformance({ profiles, store, previousPlan });
   const browser = planBrowser({ suites: selection.browser || [], store, previousPlan });
-  return {
-    jobs: [...performance.jobs, ...browser.jobs],
-    moves: [...performance.moves, ...browser.moves],
-    warnings: [...performance.warnings, ...browser.warnings],
-    estimated: [...performance.estimated, ...browser.estimated],
-  };
+  const registry = readRegistry();
+  const functional = planFunctional({ cases: selectedCases(selection, registry), store, previousPlan, registry });
+  const suites = [performance, browser, functional];
+  return Object.fromEntries(['jobs', 'moves', 'warnings', 'estimated'].map((key) => [key, suites.flatMap((suite) => suite[key])]));
+}
+
+// The registry's cases the selection names, in registry order.
+function selectedCases(selection, registry) {
+  const wanted = new Set(selection.functional || []);
+  const held = new Set(registry.cases.map(functionalUnit));
+  const unknown = [...wanted].find((unit) => !held.has(unit));
+  if (unknown) throw new Error(`the functional selection names ${unknown}, which the case registry does not hold`);
+  return registry.cases.filter((ownedCase) => wanted.has(functionalUnit(ownedCase)));
 }
 
 function planRun({ selection, store, storeSource, run = {} }) {
@@ -79,14 +92,31 @@ function inheritBrowser(plan, selection) {
   return null;
 }
 
+// Why a plan's functional jobs cannot be taken over, or null: they must hold exactly the selected cases, each once,
+// with the constraints the registry and the test-data matrix give them today.
+function inheritFunctional(plan, selection) {
+  const registry = readRegistry();
+  const lanes = plan.jobs.filter((job) => job.suite === 'functional').flatMap((job) => job.lanes);
+  const units = plan.jobs.filter((job) => job.suite === 'functional').flatMap((job) => job.units);
+  const wanted = selectedCases(selection, registry);
+  const wantedUnits = new Set(wanted.map(functionalUnit));
+  const extra = units.find((unit) => !wantedUnits.has(unit));
+  if (extra) return `the plan holds ${extra}, which is not selected`;
+  const missing = [...wantedUnits].find((unit) => !units.includes(unit));
+  if (missing) return `the plan does not hold ${missing}`;
+  if (new Set(units).size !== units.length) return 'the plan runs a functional case twice';
+  const { errors } = proveRegistry({ shards: lanes }, { cases: wanted }, registry.matrixRows);
+  return errors.length ? `the plan's functional lanes no longer match the case registry: ${errors[0].split('\n')[0]}` : null;
+}
+
 // Takes over another run's plan when it runs exactly the selected targets, each whole or as one declared way to
 // split it. Main uses it for the merged pull request run's plan.
 function inheritPlan(plan, { selection }) {
   if (!plan || plan.schemaVersion !== SCHEMA_VERSION || !Array.isArray(plan.jobs)) {
     return { ok: false, reason: 'the plan cannot be read' };
   }
-  const browser = inheritBrowser(plan, selection);
-  if (browser) return { ok: false, reason: browser };
+  const refused = inheritBrowser(plan, selection) || inheritFunctional(plan, selection);
+  if (refused) return { ok: false, reason: refused };
   const pieces = plan.jobs.filter((job) => job.suite === 'performance').flatMap((job) => job.units.map((unit) => {
     const [target, groups] = unit.slice('performance:'.length).split('#');
     return { target, groups: groups ? groups.split('+') : null };
@@ -180,6 +210,7 @@ function matrixOutputs(plan) {
     components_shards_json: shards('components'),
     mobile_shards_json: shards('mobile'),
     browser_plan_json: JSON.stringify(Object.fromEntries(browser.map((job) => [job.id, job.files]))),
+    functional_jobs_json: JSON.stringify(plan.jobs.filter((job) => job.suite === 'functional').map((job) => job.name)),
     performance_shards_json: JSON.stringify(performance.map((job) => job.shard)),
     performance_plan_json: JSON.stringify(Object.fromEntries(performance.map((job) => [job.shard, {
       profile: job.profile,
@@ -197,11 +228,15 @@ function formatSummary(plan) {
   const times = plan.times.source === 'store' ? 'times: measured store' : `times: fallback (${plan.times.reason || 'no store'})`;
   lines.push(`- ${times}`);
   if (plan.inheritedFrom) lines.push(`- plan taken over from run ${plan.inheritedFrom}`);
-  // A performance job is predicted for each image case; a browser job for its usual run, its files counted.
+  // A performance job is predicted for each image case; a browser or functional job for its usual run, its units
+  // counted.
+  const counted = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
   lines.push('', '| job | units | predicted min |', '|---|---|---|');
-  for (const { id, suite, units, predicted } of plan.jobs) {
-    const named = suite === 'browser' ? `${units.length} spec file${units.length === 1 ? '' : 's'}` : units.map((unit) => unit.slice(unit.indexOf(':') + 1)).join(', ');
-    const cases = suite === 'browser' ? minutes(predicted.usual)
+  for (const { id, suite, units, lanes, predicted } of plan.jobs) {
+    const named = suite === 'browser' ? counted(units.length, 'spec file')
+      : suite === 'functional' ? `${counted(units.length, 'case')} in ${counted(lanes.length, 'lane')}`
+        : units.map((unit) => unit.slice(unit.indexOf(':') + 1)).join(', ');
+    const cases = suite !== 'performance' ? minutes(predicted.usual)
       : `prepared ${minutes(predicted.prepared)} · raw ${minutes(predicted.raw)} · both missed ${minutes(predicted.built)}`;
     lines.push(`| ${id} | ${named} | ${cases} |`);
   }
@@ -238,6 +273,7 @@ function main(args = process.argv.slice(2), { env = process.env, write = (text) 
     const selection = {
       performance: JSON.parse(selectionFile ? fs.readFileSync(selectionFile, 'utf8') : (env.PLAN_SELECTION_JSON || '{}')),
       browser: String(env.PLAN_BROWSER_SUITES || '').split(',').map((suite) => suite.trim()).filter(Boolean),
+      functional: JSON.parse(env.PLAN_FUNCTIONAL_JSON || '[]'),
     };
     const { store, source, reason } = ciTimes.readStore(argument(rest, '--store'));
     let plan = null;
@@ -255,10 +291,12 @@ function main(args = process.argv.slice(2), { env = process.env, write = (text) 
     });
     const out = argument(rest, '--out');
     fs.mkdirSync(path.dirname(out), { recursive: true });
-    fs.writeFileSync(out, `${JSON.stringify(plan, null, 2)}\n`, 'utf8');
+    const text = `${JSON.stringify(plan, null, 2)}\n`;
+    fs.writeFileSync(out, text, 'utf8');
     const output = argument(rest, '--github-output');
     if (output) {
-      fs.appendFileSync(output, Object.entries(matrixOutputs(plan)).map(([key, value]) => `${key}=${value}`).join('\n') + '\n', 'utf8');
+      const outputs = { ...matrixOutputs(plan), plan_sha256: crypto.createHash('sha256').update(text, 'utf8').digest('hex') };
+      fs.appendFileSync(output, Object.entries(outputs).map(([key, value]) => `${key}=${value}`).join('\n') + '\n', 'utf8');
     }
     const summary = argument(rest, '--summary');
     if (summary) fs.appendFileSync(summary, formatSummary(plan), 'utf8');

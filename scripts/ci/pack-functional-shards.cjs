@@ -493,7 +493,13 @@ if (require.main === module) process.exitCode = main();
 
 module.exports = {
   LANES_PER_JOB,
+  assignmentItems,
+  binOf,
   contractCases,
+  emptyBin,
+  formatShard,
+  isExclusiveShard,
+  placeItems,
   pairShardsIntoJobs,
   measureFunctionalWeights,
   packFunctionalShards,

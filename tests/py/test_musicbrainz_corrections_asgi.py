@@ -32,6 +32,8 @@ ROUTES = [
     ("/api/musicbrainz/corrections/move-target", "PUT", "library.files.move"),
     ("/api/musicbrainz/corrections/split-plan", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/written-cue/undo", "POST", "library.files.edit_tags"),
+    ("/api/musicbrainz/corrections/history/undo", "GET", "library.problems.read"),
+    ("/api/musicbrainz/corrections/history/undo", "POST", "library.metadata_matches.review"),
     ("/api/musicbrainz/corrections/write", "POST", "library.files.edit_tags"),
     ("/api/musicbrainz/corrections/write", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/write/{run_id}/dismiss", "POST", "library.files.edit_tags"),
@@ -174,6 +176,8 @@ def test_routes_are_registered_with_the_musicbrainz_owner_capabilities():
     ("POST", "/api/musicbrainz/corrections/notice/dismiss", None),
     ("GET", "/api/musicbrainz/corrections/split-plan?album_key=harbor", None),
     ("POST", "/api/musicbrainz/corrections/written-cue/undo", {"album_key": "harbor"}),
+    ("GET", "/api/musicbrainz/corrections/history/undo?undo_ref=tags:12", None),
+    ("POST", "/api/musicbrainz/corrections/history/undo", {"undo_ref": "tags:12"}),
     ("PUT", "/api/musicbrainz/corrections/move-target", {"album_key": "lumor", "local_track_id": 41,
                                                          "parent_path": "", "folder_name": "", "folder_name_custom": False}),
 ])
@@ -714,6 +718,92 @@ def _undo_app(monkeypatch, *, enabled=True, reason=None):
                            "capability.admin"))
     built.state.config["ALBUM_HAVEN_MB_FILE_WRITES_ENABLED"] = enabled
     return built, undone
+
+
+class _HistoryUndo:
+    """Stands in for the Log History Undo: what each request asked for, and its answer."""
+
+    calls: list = []
+    answer: dict = {"undone": True}
+
+    def __init__(self, config, **options):
+        self.options = options
+
+    def assess(self, undo_ref):
+        _HistoryUndo.calls.append(("assess", undo_ref))
+        return {"state": "ready", "questions": [], "token": "0" * 64}
+
+    async def undo(self, undo_ref, *, actor_account_id, confirm=None):
+        _HistoryUndo.calls.append(("undo", undo_ref, actor_account_id, confirm,
+                                   "write_tags" in self.options and self.options["write_tags"] is not None))
+        return _HistoryUndo.answer
+
+
+def _history_app(monkeypatch, *actions, enabled=True, answer=None):
+    monkeypatch.setattr("music_app.routes.musicbrainz_corrections_asgi.HistoryUndo", _HistoryUndo)
+    monkeypatch.setattr(_HistoryUndo, "calls", [])
+    monkeypatch.setattr(_HistoryUndo, "answer", answer or {"undone": True})
+    built = app(actor_with("library.problems.read", "library.metadata_matches.review", *actions))
+    built.state.config["ALBUM_HAVEN_MB_FILE_WRITES_ENABLED"] = enabled
+    return built
+
+
+def test_undo_from_log_history_runs_for_the_session_actor_with_its_answer_to_a_question(monkeypatch):
+    built = _history_app(monkeypatch, "library.files.edit_tags", "capability.admin")
+    token = "a" * 64
+    status, payload = request(built, "POST", "/api/musicbrainz/corrections/history/undo",
+                              json_body={"undo_ref": "tags:12", "confirm": token})
+    assert (status, payload) == (200, {"undone": True})
+    assert _HistoryUndo.calls == [("undo", "tags:12", 7, token, False)]
+
+
+def test_undo_from_log_history_asks_and_refuses_with_its_reason(monkeypatch):
+    ask = {"ask": {"questions": [{"label": "Title", "message": "Title was changed to 'X' after this. Put back 'Y'?"}],
+                   "token": "b" * 64}}
+    built = _history_app(monkeypatch, "library.files.edit_tags", "capability.admin", answer=ask)
+    assert request(built, "POST", "/api/musicbrainz/corrections/history/undo",
+                   json_body={"undo_ref": "tags:12"}) == (200, ask)
+    built = _history_app(monkeypatch, "library.files.edit_tags", "capability.admin",
+                         answer={"refused": "01.flac is no longer in the library, so no tags were put back."})
+    status, payload = request(built, "POST", "/api/musicbrainz/corrections/history/undo",
+                              json_body={"undo_ref": "tags:12"})
+    assert (status, payload["detail"]) == (409, "01.flac is no longer in the library, so no tags were put back.")
+
+
+@pytest.mark.parametrize("undo_ref,actions,reason", [
+    ("steps:4", ("library.files.edit_tags", "capability.admin"), "Moving files is not allowed here."),
+    ("tags:12", ("library.files.move", "capability.admin"), "Writing files is not allowed here."),
+    ("cue_sheet:3", ("library.files.move", "capability.admin"), "Writing files is not allowed here."),
+])
+def test_undo_from_log_history_takes_the_capability_of_the_write_it_undoes(monkeypatch, undo_ref, actions, reason):
+    built = _history_app(monkeypatch, *actions)
+    status, payload = request(built, "POST", "/api/musicbrainz/corrections/history/undo",
+                              json_body={"undo_ref": undo_ref})
+    assert (status, payload["detail"]) == (409, reason) and _HistoryUndo.calls == []
+    status, payload = request(built, "GET", f"/api/musicbrainz/corrections/history/undo?undo_ref={undo_ref}")
+    assert (status, payload) == (200, {"state": "refused", "reason": reason})
+
+
+def test_undo_from_log_history_is_refused_while_writing_to_files_is_off(monkeypatch):
+    built = _history_app(monkeypatch, "library.files.edit_tags", "capability.admin", enabled=False)
+    status, payload = request(built, "POST", "/api/musicbrainz/corrections/history/undo",
+                              json_body={"undo_ref": "tags:12"})
+    assert (status, payload["detail"]) == (409, "Writing to files is turned off on this server.")
+
+
+def test_an_entrys_undo_is_read_on_select(monkeypatch):
+    built = _history_app(monkeypatch, "library.files.edit_tags", "capability.admin")
+    status, payload = request(built, "GET", "/api/musicbrainz/corrections/history/undo?undo_ref=tags:12")
+    assert (status, payload) == (200, {"state": "ready", "questions": [], "token": "0" * 64})
+    assert _HistoryUndo.calls == [("assess", "tags:12")]
+
+
+@pytest.mark.parametrize("body", [{}, {"undo_ref": "split:4"}, {"undo_ref": "tags:12", "confirm": "short"},
+                                  {"undo_ref": "tags:12", "path": "X:/a.flac"}, {"undo_ref": 12}])
+def test_an_invalid_undo_from_log_history_is_refused_and_nothing_runs(monkeypatch, body):
+    built = _history_app(monkeypatch, "library.files.edit_tags", "capability.admin")
+    status, _payload = request(built, "POST", "/api/musicbrainz/corrections/history/undo", json_body=body)
+    assert status == 400 and _HistoryUndo.calls == []
 
 
 def test_undo_of_a_written_cue_sheet_removes_it_for_the_session_actor(monkeypatch):

@@ -120,7 +120,8 @@ def test_a_cue_albums_corrections_are_written_into_its_sheet_by_the_runs_actor(m
     assert saves == []  # No Edit Tags save of files: the sheet holds the tracks.
     expected = {}
     album_updates(CUE_ALBUM, cue=expected)
-    assert written == [{"library_id": 1, "album_key": "lumor", "account_id": 7, "fields_by_track": expected}]
+    assert written == [{"library_id": 1, "album_key": "lumor", "account_id": 7, "fields_by_track": expected,
+                        "recorded": []}]
     assert repository.refreshed == [[5]]
     assert {key: writer.progress()[key] for key in ("written", "failed")} == {"written": 4, "failed": 0}
 
@@ -179,10 +180,29 @@ def test_an_album_in_one_file_records_its_split_or_cue_sheet(monkeypatch, saves,
     row = {**_row(field, "3", current="Harbor Lights.flac"), "kind": kind}
     repository = Repository({"lumor": {**ALBUM, "rows": [row]}})
     writer = _writer(monkeypatch, repository)
-    monkeypatch.setattr(writer, "_write_one_file", lambda album, album_key, rows: None)
+    monkeypatch.setattr(writer, "_write_one_file", lambda album, album_key, rows, recorded: recorded.append(4))
     _run(writer, actor_account_id=7, total_rows=1)
     [(recorded, _album, entry)] = logged
     assert (recorded, entry["files"], entry["count"]) == (event, ["Harbor Lights.flac"], 3)
+    # A split's original is gone, so it has no Undo; a written sheet names its record.
+    assert entry["undo_ref"] == (None if kind == "one_file_split" else "cue_sheet:4")
+
+
+def test_a_tag_write_names_its_record_for_undo_each_field_read_before_and_after(monkeypatch, saves, logged):
+    reads = [{"/fixture/a/02.flac": {"title": "Lantern Sng", "album_artist": "old", "total_discs": ""}},
+             {"/fixture/a/02.flac": {"title": "Lantern Song", "album_artist": "Fixture Band", "total_discs": "1"}}]
+    monkeypatch.setattr(writer_module, "read_fields", lambda updates: reads.pop(0))
+    recorded = []
+    monkeypatch.setattr(writer_module, "record_tag_write", lambda _config, **kwargs: recorded.append(kwargs) or "tags:5")
+    _run(_writer(monkeypatch, Repository({"lumor": ALBUM})), actor_account_id=7, total_rows=3)
+
+    [(event, _album, entry)] = logged
+    assert (event, entry["undo_ref"]) == ("musicbrainz_correction", "tags:5")
+    [kwargs] = recorded
+    assert (kwargs["library_id"], kwargs["album_key"]) == (1, "lumor")
+    assert {(field["track_id"], field["field"], field["old_value"], field["new_value"]) for field in kwargs["fields"]} \
+        == {(2, "title", "Lantern Sng", "Lantern Song"), (2, "album_artist", "old", "Fixture Band"),
+            (2, "total_discs", "", "1")}
 
 
 class Repository:
@@ -551,7 +571,7 @@ class Steps:
         self.events.append(("recover",))
         return []
 
-    def relocate(self, *, library_id, album_key, move):
+    def relocate(self, *, library_id, album_key, move, recorded=None):
         self.events.append(("relocate", dict(move)))
         return getattr(self, "refusals", {}).get(move["source"])
 

@@ -395,6 +395,8 @@ _SAVE_DONE = frozenset({"completed"})
 _SAVE_GONE = frozenset({None, "rolled_back", "reconciled_external"})
 # The steps that rename files after their tag save: a track order's renames, a bonus disc's moves.
 _RENAMES = frozenset({"rename", "move"})
+# Undo from Log History putting renamed or moved files back: no tag save, so a crash always finishes it.
+UNDO_RENAME = "undo_rename"
 
 
 class FileStepsPostgres:
@@ -470,10 +472,11 @@ class FileStepsPostgres:
         return None
 
     def relocate(self, *, library_id: int, album_key: str, move: Mapping[str, object],
-                 files=relocate_file) -> str | None:
+                 files=relocate_file, recorded: list[int] | None = None) -> str | None:
         """Move a found track's file into the album folder the user named ({track_id, source, parent_path,
         folder_name, file_name}) and repoint its track; the readable reason it stayed, or None. The parent is checked
-        again here. A failure past the move leaves the step planned: recovery finishes it."""
+        again here. A failure past the move leaves the step planned: recovery finishes it. A finished step's id is
+        added to ``recorded`` (its Undo)."""
         from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
         from music_app.services.library_watch_suppression import suppress_library_watch_events
         from music_app.services.musicbrainz_release_folders import FolderRefused, resolve_parent_folder
@@ -512,6 +515,8 @@ class FileStepsPostgres:
             reservation.release()
         self._count_moved([(source, target)])
         queue_journaled_relation_drain(self._config)
+        if recorded is not None:
+            recorded.append(step)
         return None
 
     def relocate_many(self, *, library_id: int, album_key: str, moves: list[Mapping[str, object]],
@@ -668,6 +673,8 @@ class FileStepsPostgres:
         for step in steps:
             status = statuses.get(str(step["request_id"])) if step["request_id"] else None
             if step["kind"] in _RENAMES and status in _SAVE_DONE:
+                resolved.append((int(step["id"]), self.rename(int(step["id"]), list(step["moves"]), roll_forward)))
+            elif step["kind"] == UNDO_RENAME:
                 resolved.append((int(step["id"]), self.rename(int(step["id"]), list(step["moves"]), roll_forward)))
             elif step["kind"] in _RENAMES and status in _SAVE_GONE:
                 self.finish(int(step["id"]), "cancelled")

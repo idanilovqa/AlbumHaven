@@ -16403,6 +16403,23 @@
       "rollback": "Revert the bounded data-correction commits together with migration 0260's readers."
     },
     {
+      "id": "py:routes/musicbrainz_corrections_asgi.py#get_history_undo",
+      "action": "Read one Log History entry's Undo on select: its write's record by id, only that write's own files read",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_corrections_asgi.py#get_history_undo:route:GET /history/undo"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_corrections_asgi.py",
+        "music_app/services/musicbrainz_history_undo.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/musicbrainz_corrections_asgi.py#get_split_plan",
       "action": "Read one album's split: its one file and the new files' names and lengths, read by its key",
       "entrypoints": [
@@ -16516,6 +16533,25 @@
       "command": "python -m pytest tests/py/test_musicbrainz_corrections_asgi.py::test_saving_a_found_tracks_folder_resolves_only_the_named_folder_at_production_album_count",
       "testIdentity": "test_saving_a_found_tracks_folder_resolves_only_the_named_folder_at_production_album_count",
       "rollback": "Revert the found-track folder route with its contract."
+    },
+    {
+      "id": "py:routes/musicbrainz_corrections_asgi.py#undo_history_write",
+      "action": "Undo one Log History entry's write: its record read by id, only its own files put back, one entry and mark",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_corrections_asgi.py#undo_history_write:route:POST /history/undo"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_corrections_asgi.py",
+        "music_app/services/musicbrainz_history_undo.py",
+        "music_app/services/musicbrainz_file_steps.py",
+        "music_app/services/musicbrainz_one_file_steps.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
     },
     {
       "id": "py:routes/musicbrainz_corrections_asgi.py#undo_written_cue",

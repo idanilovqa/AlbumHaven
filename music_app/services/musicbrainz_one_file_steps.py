@@ -28,6 +28,7 @@ from music_app.services import musicbrainz_history as history
 from music_app.services.log_history_postgres import APPEND_CTE, append_params
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_step, record_step
+from music_app.services.musicbrainz_history_undo import UNDONE_MARK_CTE
 from music_app.services.musicbrainz_one_file import (
     CUE_FIELD, CUE_REPLACE_FIELD, CUE_STEP, SPLIT_STEP, cue_path_for, digest, file_name, part_names, render_release_cue,
     split_format, track_starts)
@@ -43,6 +44,7 @@ _RECORD_CUE_SQL = """
       (library_id, album_key, cue_path, audio_path, content, content_sha256, previous_content, tracks, written_at)
     values (%(library_id)s, %(album_key)s, %(cue_path)s, %(audio_path)s, %(content)s, %(sha256)s, %(previous)s,
             %(tracks)s::jsonb, now())
+    returning id
 """
 # The primary key answers both.
 _WRITTEN_CUE_SQL = """
@@ -51,7 +53,7 @@ _WRITTEN_CUE_SQL = """
 """
 # Undo names the album by its key in the active library.
 _ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + """
-    select written.library_id, written.cue_path, written.audio_path, written.content,
+    select written.id, written.library_id, written.album_key, written.cue_path, written.audio_path, written.content,
            written.previous_content as previous, written.tracks, albums.title as album_title,
            (select artists.name from library.local_artists artists where artists.id = albums.artist_id) as artist_name
     from library.musicbrainz_written_cue_sheets written
@@ -62,10 +64,10 @@ _ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + """
 _FORGET_CUE_SQL = """
     delete from library.musicbrainz_written_cue_sheets where library_id = %(library_id)s and album_key = %(album_key)s
 """
-# Undone: the row stays in "Applied automatically" as undone, and is never written again. Its Log History entry is
-# written by the same statement, so there is no undo without its entry.
+# Undone: the row stays in "Applied automatically" as undone, and is never written again. Its Log History entry and
+# the write's undone mark are written by the same statement, so there is no undo without its entry.
 _UNDONE_CUE_SQL = f"""
-    with {APPEND_CTE}
+    with {APPEND_CTE}, {UNDONE_MARK_CTE}
     insert into library.local_album_musicbrainz_correction_decisions
       (library_id, album_key, field, current_value, proposed_value, decision, decided_by_account_id, decided_at)
     values (%(library_id)s, %(album_key)s, %(field)s, %(current)s, %(proposed)s, 'undone', %(actor)s, now())
@@ -143,9 +145,11 @@ class OneFileSteps:
 
     # -- The CUE sheet ------------------------------------------------------------------------------------------
 
-    def write_cue(self, plan: Mapping[str, object], *, replace: bool = False) -> str | None:
+    def write_cue(self, plan: Mapping[str, object], *, replace: bool = False,
+                  recorded: list[int] | None = None) -> str | None:
         """Write the album's CUE sheet beside its file and index it; the readable reason it was not, or None. Only an
-        approved replacement (``replace``) writes over a sheet already there, keeping its bytes for Undo."""
+        approved replacement (``replace``) writes over a sheet already there, keeping its bytes for Undo. The write's
+        record id is added to ``recorded``."""
         library_id, album_key, audio = int(plan["library_id"]), str(plan["album_key"]), str(plan["path"])
         tracks = list(plan["tracks"])
         cue_path = cue_path_for(audio)
@@ -191,10 +195,13 @@ class OneFileSteps:
                         replace_external_cue(Path(cue_path), expected_source=payload, replacement=previous)
                 return self._failed(step, CUE_FAILED)
         with self._connect(self._database_url) as connection:
-            connection.execute(_RECORD_CUE_SQL, {
+            found = connection.execute(_RECORD_CUE_SQL, {
                 "library_id": library_id, "album_key": album_key, "cue_path": cue_path, "audio_path": audio,
-                "content": payload, "sha256": digest(payload), "previous": previous, "tracks": json.dumps(tracks)})
+                "content": payload, "sha256": digest(payload), "previous": previous,
+                "tracks": json.dumps(tracks)}).fetchone()
             finish_step(connection, step, "done")
+        if recorded is not None and found is not None:
+            recorded.append(int(_mapping(found)["id"]))
         return None
 
     def undo_cue(self, *, album_key: str, actor_account_id: int | None) -> str | None:
@@ -206,7 +213,16 @@ class OneFileSteps:
         if row is None:
             return None
         written = _mapping(row)
-        library_id = int(written["library_id"])
+        return self.undo_cue_write({**written, "album_key": album_key, "expected": bytes(written["content"])},
+                                   actor_account_id=actor_account_id,
+                                   undo_ref=f"cue_sheet:{written['id']}" if written.get("id") is not None else None)
+
+    def undo_cue_write(self, written: Mapping[str, object], *, actor_account_id: int | None,
+                       undo_ref: str | None) -> str | None:
+        """Remove a written sheet (or put back the one it replaced) while it holds ``expected``: the bytes it was
+        written with, or those it holds now once the user agreed to lose later edits. Records the row undone, the
+        write's undone mark (``undo_ref``) and its Log History entry in one statement."""
+        library_id, album_key = int(written["library_id"]), str(written["album_key"])
         cue_path, audio = str(written["cue_path"]), str(written["audio_path"])
         previous = bytes(written["previous"]) if written.get("previous") is not None else None
         tracks = written["tracks"] if isinstance(written["tracks"], list) else json.loads(str(written["tracks"]))
@@ -220,9 +236,9 @@ class OneFileSteps:
         with suppress_library_watch_events({cue_path}):
             try:
                 if previous is None:
-                    remove_external_cue(Path(cue_path), expected_source=bytes(written["content"]))
+                    remove_external_cue(Path(cue_path), expected_source=bytes(written["expected"]))
                 else:
-                    replace_external_cue(Path(cue_path), expected_source=bytes(written["content"]),
+                    replace_external_cue(Path(cue_path), expected_source=bytes(written["expected"]),
                                          replacement=previous)
             except CueExternalWriteConflict as error:
                 return str(error)
@@ -239,8 +255,32 @@ class OneFileSteps:
             connection.execute(_UNDONE_CUE_SQL, {"library_id": library_id, "album_key": album_key,
                                                  "field": CUE_FIELD if previous is None else CUE_REPLACE_FIELD,
                                                  "current": file_name(audio),
-                                                 "proposed": str(len(tracks)), "actor": actor_account_id, **logged})
+                                                 "proposed": str(len(tracks)), "actor": actor_account_id,
+                                                 "undo_ref": undo_ref, **logged})
         self._queue(audio)
+        return None
+
+    def put_back_sheets(self, sheets: list[Mapping[str, object]]) -> str | None:
+        """Each CUE sheet the Edits Queue wrote corrections into, back to its bytes from before the write while it
+        holds ``expected``, and indexed again; the readable reason one stayed, or None. Sheets already put back stay
+        put back."""
+        from music_app.services.library_watch_suppression import suppress_library_watch_events
+
+        for sheet in sheets:
+            cue_path = str(sheet["cue_path"])
+            with suppress_library_watch_events({cue_path}):
+                try:
+                    replace_external_cue(Path(cue_path), expected_source=bytes(sheet["expected"]),
+                                         replacement=bytes(sheet["previous"]))
+                except CueExternalWriteConflict as error:
+                    return str(error)
+                except OSError:
+                    return "The CUE sheet could not be put back."
+                root = self._root_of(cue_path)
+                if root is not None:
+                    with contextlib.suppress(Exception):
+                        self._reconcile_cue(root_path=Path(root[1]), root_id=root[0], source_path=Path(cue_path),
+                                            media_durations={}, checked=False)
         return None
 
     # -- The split ----------------------------------------------------------------------------------------------

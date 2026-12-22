@@ -11,6 +11,9 @@
 -- and the row stays listed as written. One row per album, read and written by its key. A sheet already beside the
 -- file that the app does not play is written over only through an approved row (field 'cue_replace'); its old bytes
 -- are kept here, and Undo puts them back while the written sheet is unchanged.
+--
+-- Undo from Log History reads each write's own record by its id: the tag writes (per file and field), the file steps,
+-- the written sheets, and one undone mark per write. A rename put back is a file step of its own ('undo_rename').
 
 alter table library.local_album_musicbrainz_correction_rows
   drop constraint if exists local_album_musicbrainz_correction_rows_kind_check,
@@ -34,9 +37,11 @@ alter table library.local_album_tag_exceptions
 alter table library.musicbrainz_file_steps
   drop constraint if exists musicbrainz_file_steps_kind_check,
   add constraint musicbrainz_file_steps_kind_check check (kind in (
-    'rename', 'trash', 'move', 'relocate', 'cue', 'split'));
+    'rename', 'trash', 'move', 'relocate', 'cue', 'split', 'undo_rename'));
 
 create table if not exists library.musicbrainz_written_cue_sheets (
+  -- Names this write in its Log History entry's Undo (a sheet written again after an undo is a new id).
+  id bigint generated always as identity unique,
   library_id bigint not null references library.libraries(id) on delete cascade,
   album_key text not null,
   cue_path text not null check (char_length(cue_path) between 1 and 4096),
@@ -66,6 +71,37 @@ create table if not exists library.musicbrainz_cue_sheet_writes (
 );
 create index if not exists musicbrainz_cue_sheet_writes_album_idx
   on library.musicbrainz_cue_sheet_writes (library_id, album_key, id);
+
+-- Each Edits Queue tag write, for Undo from Log History: per file and field, the value read from the file before the
+-- write and the one read back after it. Undo puts a field back while the file still holds the written value (and asks
+-- first when it does not). Read by the write's id; its fields by their primary key. Each write holds one album's files.
+create table if not exists library.musicbrainz_tag_writes (
+  id bigint generated always as identity primary key,
+  library_id bigint not null references library.libraries(id) on delete cascade,
+  album_key text not null,
+  written_at timestamptz not null
+);
+create table if not exists library.musicbrainz_tag_write_fields (
+  write_id bigint not null references library.musicbrainz_tag_writes(id) on delete cascade,
+  -- The file is found again by its track: a later rename repoints the track's file row.
+  track_id bigint not null,
+  path text not null check (char_length(path) between 1 and 4096),
+  field text not null check (field in ('album', 'album_artist', 'title', 'artist', 'year', 'track_number',
+                                       'disc_number', 'total_discs', 'disc_subtitle')),
+  old_value text not null check (char_length(old_value) <= 4096),
+  new_value text not null check (char_length(new_value) <= 4096),
+  primary key (write_id, track_id, field)
+);
+
+-- An Edits Queue write undone, from Log History or the queue, named as its entry names it ("tags:12", "steps:4,5",
+-- "cue_sheet:3", "cue_tags:8"): its entry shows Undone and is never undone twice. Read by its key.
+create table if not exists library.musicbrainz_undone_writes (
+  library_id bigint not null references library.libraries(id) on delete cascade,
+  undo_ref text not null check (undo_ref ~ '^(tags|steps|cue_sheet|cue_tags):[0-9]{1,19}(,[0-9]{1,19}){0,99}$'),
+  undone_at timestamptz not null,
+  undone_by_account_id bigint references app.accounts(id) on delete set null,
+  primary key (library_id, undo_ref)
+);
 
 -- "Clear applied": an applied, written or undone row the library owner cleared from the Edits Queue, named by its
 -- change as its decision is (a later, different proposal is a row of its own). Its correction, decision and file

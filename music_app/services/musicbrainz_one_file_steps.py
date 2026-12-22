@@ -5,7 +5,7 @@ Each is a recorded file step (0433's table, kinds 'cue' and 'split'), so a crash
 with its exact bytes (0459); Undo removes it only while it still holds them.
 
 A split cuts the file into the release's tracks under hidden temporary names in its folder, through the app's ffmpeg (an
-MP3's frames copied without re-encoding; a PCM WavPack disc image re-encoded losslessly to WavPack, never DSD), decodes
+MP3's frames copied without re-encoding; a WavPack disc image, PCM or DSD, encoded to MP3 at 320 kbps), decodes
 each part to check its length, writes its tags through the Edit Tags tag writer, gives the parts
 their names, and only then moves the original to the Recycle Bin (or its root's trash folder). Any failure before
 that removes the parts and leaves the original as it was. The keyed library reconcile publishes the new files.
@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import subprocess
 from collections.abc import Callable, Mapping
 from datetime import date
@@ -31,7 +32,7 @@ from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_ste
 from music_app.services.musicbrainz_history_undo import UNDONE_MARK_CTE
 from music_app.services.musicbrainz_one_file import (
     CUE_FIELD, CUE_REPLACE_FIELD, CUE_STEP, SPLIT_STEP, cue_path_for, digest, file_name, part_names, render_release_cue,
-    split_format, track_starts)
+    PART_SUFFIX, split_format, track_starts)
 
 CUE_FAILED = "The CUE sheet could not be written."
 _FRAMES = 75
@@ -94,10 +95,42 @@ def _cut(ffmpeg: str, source: str, target: str, start: float, end: float | None,
 
 
 def cut_part(how: str, ffmpeg: str, source: str, target: str, start: float, end: float | None) -> None:
-    """One part, as SPLIT_FORMATS says: an MP3's frames copied as they are, or a WavPack stream (also one inside a
-    disc image) re-encoded losslessly to a plain WavPack file."""
-    _cut(ffmpeg, source, target, start, end, {"copy": ["-c", "copy", "-f", "mp3"],
-                                              "wavpack": ["-c:a", "wavpack", "-f", "wv"]}[how])
+    """One part, as SPLIT_FORMATS says: an MP3's frames copied as they are, or a WavPack stream inside a disc image
+    encoded to MP3 (``mp3_encoding``)."""
+    codec = ["-c", "copy", "-f", "mp3"] if how == "copy" else mp3_encoding(ffmpeg, source)
+    _cut(ffmpeg, source, target, start, end, codec)
+
+
+def mp3_rate(rate: int) -> int:
+    """An MP3 part's sample rate for its source's: 32, 44.1 and 48 kHz stay, the MPEG-1 rates 320 kbps is made at;
+    any other goes to its family's, 44.1 kHz (22.05, 88.2 and 176.4 kHz, and DSD) or 48 kHz (24, 96 and 192 kHz)."""
+    return rate if rate in (32000, 44100, 48000) else 44100 if rate % 11025 == 0 else 48000
+
+
+def mp3_encoding(ffmpeg: str, source: str) -> list[str]:
+    """The encoder arguments of an MP3 part: libmp3lame at 320 kbps, stereo, at ``mp3_rate``. DSD is low-passed
+    before it is resampled, against its high-frequency noise. Unlike the playback encoder it keeps the Xing/LAME
+    header, so players know each part's exact length and parts that run together play without an added gap."""
+    rate = source_rate(ffmpeg, source)
+    if not rate:
+        raise OSError(f"the sample rate of {file_name(source)} could not be read")
+    target = mp3_rate(rate)
+    filters = [*(["lowpass=f=20000"] if _holds_dsd(source) else []),
+               *([f"aresample={target}"] if target != rate else [])]
+    return [*(["-af", ",".join(filters)] if filters else []), "-c:a", "libmp3lame", "-b:a", "320k", "-ac", "2",
+            "-ar", str(target), "-write_xing", "1", "-f", "mp3"]
+
+
+def source_rate(ffmpeg: str, source: str) -> int:
+    """The sample rate ffmpeg decodes ``source`` at (a DSD stream's is its bit rate / 8), or 0 when it reads none."""
+    from music_app.services.ffmpeg_runtime import hidden_subprocess_creation_flags
+    from music_app.services.playback_own_lossless import ffmpeg_input
+
+    report = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-i", ffmpeg_input(Path(source))],
+                            check=False, capture_output=True, timeout=_CUT_TIMEOUT_SECONDS,
+                            creationflags=hidden_subprocess_creation_flags())
+    found = re.search(r"Audio: [^\n]*?, (\d+) Hz", report.stderr.decode(errors="replace"))
+    return int(found.group(1)) if found else 0
 
 
 def decoded_length(path: str) -> float:
@@ -301,14 +334,13 @@ class OneFileSteps:
         tracks = list((written or {}).get("tracks") or plan["tracks"])
         starts = track_starts(tracks, float(plan.get("duration_seconds") or 0))
         folder = os.path.dirname(source)
-        names = part_names(source, tracks)
+        names = part_names(tracks)
         targets = [os.path.join(folder, part) for part in names]
         ffmpeg = self._ffmpeg() if self._ffmpeg is not None else _resolve_ffmpeg()
         clash = next((part for part, target in zip(names, targets)
                       if names.count(part) > 1 or os.path.lexists(target)), None)
         root = self._root_of(source)
         refused = (f"The release's track lengths do not fit {name}, so it was not split." if not starts
-                   else f"{name} holds DSD audio, which the app does not split." if how == "wavpack" and _holds_dsd(source)
                    else f"{name} was not split: ffmpeg is not available." if not ffmpeg
                    else f"{clash} already exists, so {name} was not split." if clash is not None
                    else f"{name} is not in a library folder, so it was not split." if root is None else None)
@@ -317,7 +349,7 @@ class OneFileSteps:
                                 refused)
         seconds = [start / _FRAMES for start in starts]
         total = float(plan.get("duration_seconds") or 0)
-        parts = [{"temp": os.path.join(folder, f"{_SPLIT_PREFIX}{uuid4().hex}{os.path.splitext(source)[1]}"),
+        parts = [{"temp": os.path.join(folder, f"{_SPLIT_PREFIX}{uuid4().hex}{PART_SUFFIX}"),
                   "target": target, "start": seconds[index],
                   "end": seconds[index + 1] if index + 1 < len(seconds) else None,
                   "length": (seconds[index + 1] if index + 1 < len(seconds) else total) - seconds[index]}
@@ -474,6 +506,7 @@ class OneFileSteps:
 
 
 def _holds_dsd(path: str) -> bool:
+    """Whether a WavPack stream (also one inside a disc image) holds DSD: its MP3 parts are low-passed first."""
     from music_app.services.playback_own_lossless import wavpack_holds_dsd
 
     try:

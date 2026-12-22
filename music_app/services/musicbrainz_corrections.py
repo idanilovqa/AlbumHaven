@@ -162,7 +162,7 @@ class MusicBrainzCorrectionService:
             return None
         how = split_format(str(plan["path"]))
         tracks = (plan.get("written") or {}).get("tracks") or plan["tracks"]
-        names = part_names(str(plan["path"]), tracks) if how else [str(track.get("title") or "") for track in tracks]
+        names = part_names(tracks) if how else [str(track.get("title") or "") for track in tracks]
         return {"file_name": file_name(str(plan["path"])), "cue": how is None, "reencoded": how not in (None, "copy"),
                 "parts": [{"name": name, "length_seconds": round(int(track.get("length_ms") or 0) / 1000)}
                           for name, track in zip(names, tracks)]}

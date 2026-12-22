@@ -1376,7 +1376,7 @@ async function confirmEditsQueueSplit(row) {
     ? `${plan.file_name} stays as it is. A CUE sheet written beside it plays it as the release's ${plan.parts.length} `
       + 'tracks, each with its track\'s title.'
     : `${plan.file_name} is cut into the release's ${plan.parts.length} tracks `
-      + `${plan.reencoded ? 'as WavPack files, re-encoded losslessly' : 'without re-encoding'}. Each new file `
+      + `${plan.reencoded ? 'as MP3 files (320 kbps)' : 'without re-encoding'}. Each new file `
       + 'gets its track\'s tags. The original file is removed only after every new file is written and checked.';
   const decided = await showAppFormDialog({ title: `Split into ${plan.parts.length} ${plan.cue ? 'tracks' : 'files'}?`,
     submitLabel: approved ? 'Unapprove' : 'Approve', submitVariant: approved ? 'tonal' : 'primary', buttonSize: 'small',

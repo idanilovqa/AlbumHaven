@@ -27,9 +27,12 @@ CUE_REPLACE_FIELD = "cue_replace"
 SPLIT_FIELD = "split"
 FIELDS = frozenset({CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD})
 # The formats a split cuts, by the end of the file name: the one place to extend. Each names how its parts are made
-# (musicbrainz_one_file_steps): an MP3's frames are copied as they are; a disc image wrapping a PCM WavPack stream
-# (".iso.wv") is re-encoded losslessly, each part a plain WavPack file. FLAC, WAV, other WavPack, TTA and APE stay whole.
-SPLIT_FORMATS = {".mp3": "copy", ".iso.wv": "wavpack"}
+# (musicbrainz_one_file_steps): an MP3's frames are copied as they are; a disc image wrapping a WavPack stream
+# (".iso.wv", PCM or DSD) is encoded to MP3 at 320 kbps. Either way every part is an MP3 file. FLAC, WAV, other
+# WavPack, TTA and APE stay whole.
+SPLIT_FORMATS = {".mp3": "copy", ".iso.wv": "mp3"}
+# Every split's parts end in it: their names, their temporary names and the check for a file already there.
+PART_SUFFIX = ".mp3"
 # Why a new CUE sheet was not written: one is already there under its name. Its row then waits as a replacement.
 CUE_EXISTS = "A CUE sheet for this file already exists."
 # The file step kinds (0459) of a written CUE sheet and of a split.
@@ -152,13 +155,12 @@ def cue_path_for(audio_path: str) -> str:
     return path.replace("/", "\\") if "\\" in str(audio_path) else path
 
 
-def part_names(audio_path: str, tracks: list[Mapping[str, object]]) -> list[str]:
+def part_names(tracks: list[Mapping[str, object]]) -> list[str]:
     """Each part's file name, as Combine names a moved file ("07 - Title.mp3"; "2-07 - Title.mp3" on a multi-disc
-    release), made safe for the file system."""
+    release), made safe for the file system. Every part is an MP3 file (PART_SUFFIX), whatever the split file is."""
     from music_app.services.album_folder_combine import combined_file_name
 
-    suffix = posixpath.splitext(file_name(audio_path))[1]
     multi_disc = len({int(track["disc_number"]) for track in tracks}) > 1
-    return [combined_file_name({"path": f"part{suffix}", "title": track["title"],
+    return [combined_file_name({"path": f"part{PART_SUFFIX}", "title": track["title"],
                                 "track_number": track["track_number"], "disc_number": track["disc_number"]},
                                (2, " - "), multi_disc=multi_disc) for track in tracks]

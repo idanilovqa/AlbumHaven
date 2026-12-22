@@ -144,6 +144,7 @@ for (const [state, name, command] of [
   [{ state: 'installing', ...ready }, 'Installing…', 'updates.install'],
   [{ state: 'failed', error: 'check_failed' }, 'Update failed. Try again', 'updates.check'],
   [{ state: 'failed', error: 'download_failed', ...ready }, 'Update failed. Try again', 'updates.download'],
+  [{ state: 'failed', error: 'check_failed', reason: 'device_key_pending' }, "Can't connect to the server. Try again later.", 'updates.check'],
   [{ state: 'failed', error: 'install_failed', reason: 'insufficient_storage', ...ready },
     'Not enough storage Free up space on this phone, then try again', 'updates.download'],
 ]) {

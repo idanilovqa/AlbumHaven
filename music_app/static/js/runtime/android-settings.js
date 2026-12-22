@@ -35,12 +35,14 @@ function androidUpdateMenuView() {
     // Pressing it again shows a confirmation left unanswered; an approved install keeps installing.
     case 'installing': return ['Installing…', 'install'];
     case 'authorization': return ['Open install settings', 'install'];
-    // A full phone is named, since only the owner can fix it; every other failure reads the same and
-    // the shell logs its error and reason. A failure that kept its update downloads it again, as the
+    // A full phone is named, since only the owner can fix it, and so is a phone whose update key
+    // Android cannot make yet; every other failure reads the same and the shell logs its error and
+    // reason. A failure that kept its update downloads it again, as the
     // shell's own retry does; any other checks again.
     case 'failed': {
       const retry = update.versionName ? 'download' : 'check';
       if (update.reason === 'insufficient_storage') return ['Not enough storage', retry, 'Free up space on this phone, then try again'];
+      if (update.reason === 'device_key_pending') return ["Can't connect to the server. Try again later.", retry];
       return ['Update failed. Try again', retry];
     }
     default: return ['Check for update', 'check'];

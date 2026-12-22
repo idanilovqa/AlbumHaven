@@ -22,15 +22,30 @@ enum class AccessFailure(val wireName: String) {
     SIGNED_OUT("signed_out"),
     ATTESTATION_REFUSED("attestation_refused"),
     DEVICE_UNSUPPORTED("device_unsupported"),
+
+    /** Android could not make a key yet (its attestation keys still come over the network); a later check may. */
+    DEVICE_KEY_PENDING("device_key_pending"),
+}
+
+/** What [DeviceKeys.create] made: an attested key's chain, or why there is none. */
+sealed interface DeviceKey {
+    /** The certificate chain, leaf first. */
+    class Attested(val chain: List<ByteArray>) : DeviceKey
+
+    /** This device cannot attest a key. */
+    data object Unsupported : DeviceKey
+
+    /** Android could not make the key now; it may later. */
+    data object Pending : DeviceKey
 }
 
 /** Android Keystore as the artifact client needs it. */
 interface DeviceKeys {
     /**
      * Replaces [alias] with a new hardware-backed P-256 signing key whose attestation carries
-     * [challenge], returning its certificate chain leaf first, or null when this device cannot attest.
+     * [challenge]: its certificate chain, or whether a device without one cannot attest or cannot yet.
      */
-    fun create(alias: String, challenge: ByteArray): List<ByteArray>?
+    fun create(alias: String, challenge: ByteArray): DeviceKey
 
     /** ECDSA-SHA256 by [alias]; null when the key is gone or permanently invalidated. */
     fun sign(alias: String, data: ByteArray): ByteArray?
@@ -190,7 +205,11 @@ class ArtifactHttp(
         } catch (_: IllegalArgumentException) {
             throw Stop(Signed.Failed)
         }
-        val chain = keys.create(alias(origin), raw) ?: throw Stop(Signed.Denied(AccessFailure.DEVICE_UNSUPPORTED))
+        val chain = when (val key = keys.create(alias(origin), raw)) {
+            is DeviceKey.Attested -> key.chain
+            DeviceKey.Unsupported -> throw Stop(Signed.Denied(AccessFailure.DEVICE_UNSUPPORTED))
+            DeviceKey.Pending -> throw Stop(Signed.Denied(AccessFailure.DEVICE_KEY_PENDING))
+        }
         val body = JSONObject()
             .put("protocol", 1)
             .put("channel", channel.wireName)

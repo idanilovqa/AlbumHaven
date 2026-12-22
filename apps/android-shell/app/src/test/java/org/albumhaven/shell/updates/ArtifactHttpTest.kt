@@ -116,7 +116,7 @@ class ArtifactHttpTest {
     }
 
     @Test
-    fun `signed out, refused and unsupported devices are reported`() {
+    fun `signed out, refused, unsupported and not yet ready devices are reported`() {
         backend.signedOut = true
         assertEquals(FetchResult.Denied(AccessFailure.SIGNED_OUT), http.fetchManifest(manifestUrl))
         assertEquals(ArtifactHttp.Resolution.Denied(AccessFailure.SIGNED_OUT), http.resolveApk(manifestAt(), 1 shl 20))
@@ -130,6 +130,16 @@ class ArtifactHttpTest {
         val before = backend.attestations
         assertEquals(FetchResult.Denied(AccessFailure.DEVICE_UNSUPPORTED), http.fetchManifest(manifestUrl))
         assertEquals(before, backend.attestations)
+
+        keys.unsupported = false
+        keys.pending = true
+        assertEquals(FetchResult.Denied(AccessFailure.DEVICE_KEY_PENDING), http.fetchManifest(manifestUrl))
+        assertEquals(before, backend.attestations)
+
+        // Nothing remembers it: the next check, with a key, attests and reads the manifest.
+        keys.pending = false
+        assertTrue(http.fetchManifest(manifestUrl) is FetchResult.Body)
+        assertEquals(before + 1, backend.attestations)
     }
 
     @Test
@@ -212,14 +222,16 @@ class ArtifactHttpTest {
         val pairs = mutableMapOf<String, KeyPair>()
         val challenges = mutableListOf<String>()
         var unsupported = false
+        var pending = false
 
-        override fun create(alias: String, challenge: ByteArray): List<ByteArray>? {
-            if (unsupported) return null
+        override fun create(alias: String, challenge: ByteArray): DeviceKey {
+            if (unsupported) return DeviceKey.Unsupported
+            if (pending) return DeviceKey.Pending
             challenges += Base64.getUrlEncoder().withoutPadding().encodeToString(challenge)
             val pair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
             pairs[alias] = pair
             // The fake server reads the leaf as the key itself.
-            return listOf(pair.public.encoded, byteArrayOf(1))
+            return DeviceKey.Attested(listOf(pair.public.encoded, byteArrayOf(1)))
         }
 
         override fun sign(alias: String, data: ByteArray): ByteArray? = pairs[alias]?.let { pair ->

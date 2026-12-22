@@ -156,13 +156,13 @@ test('Phase 7 focused exact runs grep requested FTC cases and related runs expan
   for (const [job, suite] of [['e2e_phase7', 'auth'], ['e2e_phase7', 'admin'], ['e2e_phase7_boundary', 'admin']]) {
     const block = jobBlock(job);
     const from = block.indexOf(`        id: phase7_${suite}`);
-    const step = block.slice(from, from + block.slice(from).search(new RegExp(`npm run test:e2e:phase7:${suite}(?: -- @files)?\\r?\\n`)));
+    const step = block.slice(from, from + block.slice(from).search(new RegExp(`node node_modules/@playwright/test/cli\\.js test --config=playwright\\.phase7-${suite}\\.config\\.js(?: @files)?\\r?\\n`)));
     if (suite === 'admin') assert.match(step, /--grep \$casePattern --pass-with-no-tests @files/);
     assert.match(step, /FOCUSED_STAGE: \$\{\{ needs\.review_scope\.outputs\.focused_stage \}\}/);
     assert.match(step, /FOCUSED_EXACT_CASES_JSON: \$\{\{ needs\.review_scope\.outputs\.focused_exact_cases_json \}\}/);
     assert.match(step, /if \(\$env:FOCUSED_STAGE -eq "exact"\)/);
     assert.match(step, /\[regex\]::Escape/);
-    assert.match(step, new RegExp(`npm run test:e2e:phase7:${suite} -- --grep`));
+    assert.match(step, new RegExp(`node node_modules/@playwright/test/cli\\.js test --config=playwright\\.phase7-${suite}\\.config\\.js --grep`));
   }
 });
 

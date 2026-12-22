@@ -780,7 +780,7 @@ jobs:
         run: |
           $files = @(node scripts/ci/plan-ci.cjs files --job "components:${{ matrix.shard }}" --suite components)
           if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Component job ${{ matrix.shard }} has no files." }
-          npm run test:component -- @files
+          node node_modules/@playwright/test/cli.js test --config=playwright.component.config.js @files
 
       # The job's time report (scripts/ci/playwright-times-reporter.cjs): each spec file it ran, and its time from
       # the runner's start of the job, for the gate's exactly-once check and the ci_times store.
@@ -1385,11 +1385,11 @@ jobs:
             $caseIds = @($env:FOCUSED_EXACT_CASES_JSON | ConvertFrom-Json)
             if ($caseIds.Count -gt 0) {
               $casePattern = ($caseIds | ForEach-Object { [regex]::Escape([string]$_) }) -join "|"
-              npm run test:e2e:phase7:auth -- --grep $casePattern
+              node node_modules/@playwright/test/cli.js test --config=playwright.phase7-auth.config.js --grep $casePattern
               exit $LASTEXITCODE
             }
           }
-          npm run test:e2e:phase7:auth
+          node node_modules/@playwright/test/cli.js test --config=playwright.phase7-auth.config.js
 
       - name: Teardown isolated PostgreSQL for the auth suite
         if: ${{ always() }}
@@ -1448,11 +1448,11 @@ jobs:
             $caseIds = @($env:FOCUSED_EXACT_CASES_JSON | ConvertFrom-Json)
             if ($caseIds.Count -gt 0) {
               $casePattern = ($caseIds | ForEach-Object { [regex]::Escape([string]$_) }) -join "|"
-              npm run test:e2e:phase7:admin -- --grep $casePattern --pass-with-no-tests @files
+              node node_modules/@playwright/test/cli.js test --config=playwright.phase7-admin.config.js --grep $casePattern --pass-with-no-tests @files
               exit $LASTEXITCODE
             }
           }
-          npm run test:e2e:phase7:admin -- @files
+          node node_modules/@playwright/test/cli.js test --config=playwright.phase7-admin.config.js @files
 
       - name: Teardown isolated PostgreSQL for the admin suite
         if: ${{ always() }}
@@ -1600,11 +1600,11 @@ jobs:
             $caseIds = @($env:FOCUSED_EXACT_CASES_JSON | ConvertFrom-Json)
             if ($caseIds.Count -gt 0) {
               $casePattern = ($caseIds | ForEach-Object { [regex]::Escape([string]$_) }) -join "|"
-              npm run test:e2e:phase7:admin -- --grep $casePattern --pass-with-no-tests @files
+              node node_modules/@playwright/test/cli.js test --config=playwright.phase7-admin.config.js --grep $casePattern --pass-with-no-tests @files
               exit $LASTEXITCODE
             }
           }
-          npm run test:e2e:phase7:admin -- @files
+          node node_modules/@playwright/test/cli.js test --config=playwright.phase7-admin.config.js @files
 
       - name: Teardown isolated PostgreSQL for the admin suite
         if: ${{ always() }}
@@ -1751,7 +1751,7 @@ jobs:
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
-          npm run test:e2e:mobile:layout -- @($env:SHARD_FILES -split ' ')
+          node node_modules/@playwright/test/cli.js test --config=playwright.mobile-layout.config.js @($env:SHARD_FILES -split ' ')
 
       # Runs after a layout failure too, so one run reports both phone suites.
       - name: Run phone feedback suite
@@ -1764,7 +1764,7 @@ jobs:
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
-          npm run test:e2e:mobile:feedback -- @($env:SHARD_FILES -split ' ')
+          node node_modules/@playwright/test/cli.js test --config=playwright.mobile-feedback.config.js @($env:SHARD_FILES -split ' ')
 
       - name: Teardown isolated PostgreSQL
         if: ${{ always() }}

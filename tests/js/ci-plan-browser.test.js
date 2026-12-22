@@ -1,6 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
+const fs = require('node:fs');
+const path = require('node:path');
+
 const times = require('../../scripts/ci/ci-times.cjs');
 const { planBrowser, browserSpecFiles, BROWSER_CONSTRAINTS } = require('../../scripts/ci/plan-browser-suites.cjs');
 
@@ -100,4 +103,31 @@ test('a selected suite without spec files plans no job and says so', () => {
   const plan = planBrowser({ suites: ['components'], store: fallback(), listFiles: () => [] });
   assert.deepEqual(plan.jobs, []);
   assert.deepEqual(plan.warnings, ['components has no spec files to plan']);
+});
+
+// On Windows npm and npx hand their arguments to cmd.exe, which stops at 8,191 characters; a planned job's file list
+// outgrows that as the suites grow. Node's own command line takes about 32,000.
+test('every planned browser job calls Playwright\'s CLI with node, never passing its files through npm or npx', () => {
+  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const jobBody = (name) => {
+    const start = workflow.indexOf(`\n  ${name}:\n`);
+    assert.ok(start > 0, name);
+    const next = workflow.slice(start + 1).search(/\n  [a-z0-9_]+:\n/);
+    return workflow.slice(start, next < 0 ? undefined : start + 1 + next);
+  };
+  const jobsOf = { components: ['test_components'], mobile: ['e2e_mobile'], phase7: ['e2e_phase7', 'e2e_phase7_boundary'] };
+  for (const [group, { suites }] of Object.entries(BROWSER_CONSTRAINTS)) {
+    for (const job of jobsOf[group]) {
+      const body = jobBody(job);
+      assert.doesNotMatch(body, /\b(npm|npx)\b[^\n]*(test|playwright)/, `${job} runs Playwright through npm or npx`);
+      const configs = Object.values(suites).map(({ config }) => config)
+        .filter((config) => body.includes(`node node_modules/@playwright/test/cli.js test --config=${config}`));
+      assert.ok(configs.length > 0, `${job} calls no planned suite's config with node`);
+    }
+  }
+  for (const { suites } of Object.values(BROWSER_CONSTRAINTS)) {
+    for (const { config } of Object.values(suites)) {
+      assert.ok(workflow.includes(`node node_modules/@playwright/test/cli.js test --config=${config}`), config);
+    }
+  }
 });

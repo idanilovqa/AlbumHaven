@@ -260,7 +260,8 @@ function validateWorkflowContract(workflow) {
     [/node-version:\s*["']22["']/, 'Node.js 22'],
     [/chrome-version:\s*["']151\.0\.7922\.138["']/, 'published pinned Chrome 151.0.7922.138'],
     [/PLAYWRIGHT_CHROME_EXECUTABLE/, 'pinned Chrome executable handoff'],
-    [/npm run test:component/, 'all component cases'],
+    // Playwright's CLI with node: npm and npx hand a planned job's file list to cmd.exe, which stops at 8,191 characters.
+    [/node node_modules\/@playwright\/test\/cli\.js test --config=playwright\.component\.config\.js/, 'all component cases'],
     [/write-foundation-version-manifest\.cjs\s+--profile=component/, 'component version manifest'],
   ], 'component job', errors);
   requirePatterns(jobs.windowsNode, [
@@ -279,11 +280,11 @@ function validateWorkflowContract(workflow) {
   ], 'production parity job', errors);
 
   for (const [name, source, command] of [
-    ['Phase 7 auth', jobs.phase7, 'npm run test:e2e:phase7:auth'],
-    ['Phase 7 admin', jobs.phase7, 'npm run test:e2e:phase7:admin'],
-    ['Phase 7 admin capability boundary', jobs.phase7Boundary, 'npm run test:e2e:phase7:admin'],
-    ['Phone layout', jobs.mobile, 'npm run test:e2e:mobile:layout'],
-    ['Phone feedback', jobs.mobile, 'npm run test:e2e:mobile:feedback'],
+    ['Phase 7 auth', jobs.phase7, 'node node_modules/@playwright/test/cli.js test --config=playwright.phase7-auth.config.js'],
+    ['Phase 7 admin', jobs.phase7, 'node node_modules/@playwright/test/cli.js test --config=playwright.phase7-admin.config.js'],
+    ['Phase 7 admin capability boundary', jobs.phase7Boundary, 'node node_modules/@playwright/test/cli.js test --config=playwright.phase7-admin.config.js'],
+    ['Phone layout', jobs.mobile, 'node node_modules/@playwright/test/cli.js test --config=playwright.mobile-layout.config.js'],
+    ['Phone feedback', jobs.mobile, 'node node_modules/@playwright/test/cli.js test --config=playwright.mobile-feedback.config.js'],
   ]) {
     if (!source) continue;
     if (!/runs-on:\s*windows-2025/.test(source)) errors.push(`${name} job must run on windows-2025`);

@@ -33886,6 +33886,9 @@ function buildCompactDataTable(config = {}) {
   if (actionTrack) styleParts.push(`--cdt-action-track: ${actionTrack}`);
   const style = styleParts.length ? ` style="${escapeHtml(styleParts.join('; '))}"` : '';
   const selection = config.selection === 'single' ? 'single' : 'none';
+  // mobileHeaders 'hidden': a phone layout whose rows read on their own (one summary cell) keeps its headers for
+  // screen readers only.
+  const mobileHeaders = config.mobileHeaders === 'hidden' ? ' data-cdt-mobile-headers="hidden"' : '';
 
   const header = headerMode === 'absent'
     ? ''
@@ -33901,7 +33904,7 @@ function buildCompactDataTable(config = {}) {
     ? `<div data-cdt-empty>${config.emptyHtml || ''}</div>`
     : '';
   const helper = config.helperHtml ? `<div data-cdt-helper>${config.helperHtml}</div>` : '';
-  return `<div class="compact-data-table" id="${escapeHtml(tableId)}" role="table"${ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : ''} data-cdt-headers="${headerMode}" data-cdt-density="${density}" data-cdt-overflow="${overflow}" data-cdt-mobile="${mobile}" data-cdt-frame="${frame}" data-cdt-selection="${selection}"${style}>${header}<div role="rowgroup" class="compact-data-table-body">${body}</div>${empty}${helper}</div>`;
+  return `<div class="compact-data-table" id="${escapeHtml(tableId)}" role="table"${ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : ''} data-cdt-headers="${headerMode}" data-cdt-density="${density}" data-cdt-overflow="${overflow}" data-cdt-mobile="${mobile}" data-cdt-frame="${frame}" data-cdt-selection="${selection}"${mobileHeaders}${style}>${header}<div role="rowgroup" class="compact-data-table-body">${body}</div>${empty}${helper}</div>`;
 }
 
 function buildCompactDataTableDisclosure(config = {}) {
@@ -58253,7 +58256,10 @@ const editsQueueRowId = (row) => JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) =
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
   disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
   total_discs: 'Disc total', genre: 'Genre', folder: 'Folder', cue: 'CUE sheet',
-  cue_replace: 'Replace CUE sheet', split: 'File' };
+  cue_replace: 'Replace CUE sheet', split: 'File', bonus_disc: 'Bonus disc' };
+// A field's name as rows show it; a field without a name of its own reads as words, never as its key.
+const editsQueueFieldLabel = (field) => EDITS_QUEUE_FIELDS[field]
+  || String(field || '').replace(/_/g, ' ').replace(/^./, (first) => first.toUpperCase());
 
 // A kind's pages, waiting for approval first, and their rows.
 const editsQueueKindPages = (group) => (group.sections || [])
@@ -58333,7 +58339,7 @@ function isOneFileRow(row) {
 }
 
 function buildEditsQueueApproveHtml(label, approved, attributes) {
-  return ButtonComponent.renderButton({ label, variant: approved ? 'primary' : 'tonal', size: 'small',
+  return ButtonComponent.renderButton({ label, variant: approved ? 'primary' : 'tonal', size: 'small', touch: true,
     disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(), attributes: { ...attributes, 'aria-pressed': String(approved) } });
 }
 
@@ -58348,10 +58354,10 @@ function buildEditsQueueTopActionsHtml() {
   const approved = waiting ? waiting.every((row) => row.state === 'approved') : editsQueueAllApproved();
   return `${picked.length ? `<span class="edits-queue-selected-count">${picked.length} selected</span>` : ''}${
     approvable ? buildEditsQueueApproveHtml(`Approve ${scope}`, approved, { 'data-edits-queue-top-action': 'approve' }) : ''}${
-    ButtonComponent.renderButton({ label: `Undo ${scope}`, size: 'small', disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(),
+    ButtonComponent.renderButton({ label: `Undo ${scope}`, size: 'small', touch: true, disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(),
       attributes: { 'data-edits-queue-top-action': 'undo' } })}${
     // Applied, written and undone changes leave the queue; Undo and Log History keep them.
-    ButtonComponent.renderButton({ label: 'Clear applied', size: 'small',
+    ButtonComponent.renderButton({ label: 'Clear applied', size: 'small', touch: true,
       disabled: editsQueue.busy || !canReviewMusicBrainzCorrections() || !(editsQueue.sections.applied || []).length,
       attributes: { 'data-edits-queue-clear-applied': '1' } })}${
     picked.length ? ButtonComponent.renderActionButton({ ariaLabel: 'Clear selection', title: 'Clear selection', icon: 'close',
@@ -58372,7 +58378,7 @@ function buildEditsQueueRowActionsHtml(row) {
   const state = row.section === 'review' ? decide : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
   // Undoing a written CUE sheet removes a file: only where writing files is allowed.
   const removesFile = row.state === 'written' && window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') !== true;
-  return `<span class="edits-queue-row-actions">${state}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
+  return `<span class="edits-queue-row-actions">${state}${ButtonComponent.renderButton({ label: 'Undo', size: 'small', touch: true,
     disabled: editsQueue.busy || !canReviewMusicBrainzCorrections() || removesFile,
     attributes: { 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id } })}</span>`;
 }
@@ -58392,14 +58398,15 @@ function buildEditsQueueSourceHtml(row) {
 function buildEditsQueueOrderHtml(row) {
   const moved = new Set(row.members.map((member) => `${member.disc_number}:${member.track_number}`)).size;
   const moves = row.members.map((member) => `<li>${escapeHtml([member.track_number, member.track_title].filter(Boolean).join(' · '))} `
-    + `${escapeHtml(EDITS_QUEUE_FIELDS[member.field] || member.field)} `
+    + `${escapeHtml(editsQueueFieldLabel(member.field))} `
     + `${window.AlertComponent.buildAlertLabelChangeHtml({ from: member.current_value, to: member.proposed_value })}</li>`).join('');
   return buildCompactDataTableDisclosure({ className: 'edits-queue-order',
     summaryHtml: `${moved} track${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''}`,
     contentHtml: `<ul class="edits-queue-order__moves">${moves}</ul>` });
 }
 
-// Phones (Problematic Files' grouped tables): one cell holds the row's lines, the actions beside it.
+// Phones (Problematic Files' grouped tables): one cell holds the row's two lines, the actions beside it, and the
+// column headers are for screen readers only.
 // The change column is the one that gives way: its labels wrap, so the table fits a 1024 px window without scrolling.
 const EDITS_QUEUE_TABLE = {
   columns: 'minmax(96px,.65fr) minmax(120px,.95fr) minmax(104px,.7fr) minmax(84px,.45fr) minmax(200px,2.1fr) 64px 150px',
@@ -58409,7 +58416,7 @@ const EDITS_QUEUE_TABLE = {
     { key: 'summary', label: 'Change', visibility: 'mobile' },
     { key: 'actions', label: '', header: 'absent', action: true }],
   headers: 'visible', density: 'compact', overflow: 'local', mobile: 'grouped', mobileColumns: 'minmax(0,1fr) auto',
-  frame: 'outline',
+  mobileHeaders: 'hidden', frame: 'outline',
 };
 
 // A broken file that stayed after its approval says why beside its change, and keeps waiting.
@@ -58426,8 +58433,9 @@ function buildBrokenFileChangeHtml(row) {
 function buildOneFileChangeHtml(row) {
   const count = Number(row.proposed_value);
   const failed = row.reason && row.state !== 'written' ? buildStatusBadgeHtml({ label: 'Couldn\'t write CUE', size: 'small' }) : '';
-  return `${window.AlertComponent.buildAlertLabelChangeHtml({ from: 'One file',
-    to: `${count} ${row.kind === 'one_file_split' ? 'files' : 'tracks'}` })}${failed}`;
+  const change = window.AlertComponent.buildAlertLabelChangeHtml({ from: 'One file',
+    to: `${count} ${row.kind === 'one_file_split' ? 'files' : 'tracks'}` });
+  return failed ? `<span class="edits-queue-change">${change}${failed}</span>` : change;
 }
 
 // A found track's folder change: from the shared folder to a new one (its track column shows its release place).
@@ -58531,22 +58539,23 @@ function editsQueueTableRow(row, { moves = false } = {}) {
   const track = row.tracksLabel || (row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ') : '');
   // A broken file's row names its track; its change says the rest.
   const field = row.kind === 'track_order' ? 'Track order' : row.kind === 'broken_file' ? ''
-    : EDITS_QUEUE_FIELDS[row.field] || row.field;
+    : editsQueueFieldLabel(row.field);
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
     className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
     cells: { artist: escapeHtml(row.artist_name || ''), album: escapeHtml(row.album_title || ''), track: escapeHtml(track),
       field: escapeHtml(field), change, source,
-      // A phone's one cell: each line keeps clear of the buttons beside it, the source of the change above it. A row
-      // with a Move to line is one compact unit: its field after its album, its source beside its change, so the
-      // Move to line hangs from the change.
+      // A phone's one cell, two lines clear of the buttons beside it: what the row changes with its source at the
+      // end, then its field and change. A row with a Move to line has its field after its album and its source
+      // beside its change, so the Move to line hangs from the change.
       summary: moves
         ? `<div class="edits-queue-row-line">${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}`
           + `${field ? `<span class="edits-queue-row-field"> · ${escapeHtml(field)}</span>` : ''}</div>`
           + `<div class="edits-queue-row-line edits-queue-row-change">${source}<span class="edits-queue-row-change__text">${change}</span></div>`
-        : `<div class="edits-queue-row-line">${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</div>`
-        + (field ? `<div class="edits-queue-row-line edits-queue-row-field">${escapeHtml(field)}</div>` : '')
-        + `<div class="edits-queue-row-line">${change}</div>${source ? `<div class="edits-queue-row-line edits-queue-row-source">${source}</div>` : ''}`,
+        : `<div class="edits-queue-row-line edits-queue-row-title"><span class="edits-queue-row-title__text">`
+          + `${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</span>${source}</div>`
+          + `<div class="edits-queue-row-line edits-queue-row-change edits-queue-row-change--field">${field ? `<span class="edits-queue-row-field">${escapeHtml(field)}</span>` : ''}`
+          + `<span class="edits-queue-row-change__text">${change}</span></div>`,
       actions: buildEditsQueueRowActionsHtml(row) } };
 }
 
@@ -59314,7 +59323,8 @@ async function confirmEditsQueueSplit(row) {
   const part = plan.cue ? 'Track' : 'New file';
   const table = buildCompactDataTable({ id: 'edits-queue-split-files', ariaLabel: plan.cue ? 'Tracks' : 'New files', columns: '40px minmax(0,1fr) 70px',
     columnsConfig: [{ key: 'number', label: '#' }, { key: 'file', label: part }, { key: 'length', label: 'Length' }],
-    headers: 'visible', density: 'compact', overflow: 'local', frame: 'none',
+    // On a phone the columns narrow so the names wrap within the dialog instead of scrolling it sideways.
+    headers: 'visible', density: 'compact', overflow: 'local', frame: 'none', mobile: 'grouped', mobileColumns: '28px minmax(0,1fr) 44px',
     rows: plan.parts.map((part, index) => ({ key: String(index + 1), cells: { number: escapeHtml(String(index + 1)),
       file: escapeHtml(part.name), length: escapeHtml(length(Number(part.length_seconds) || 0)) } })) });
   const approved = row.state === 'approved';

@@ -205,7 +205,7 @@ test('mobile stack keeps semantic header associations without adding visible mob
     );
   }
   const mobileHeaderRule = css.match(
-    /\.compact-data-table\[data-cdt-mobile="stack"\] \.compact-data-table-header\s*\{([^}]*)\}/s,
+    /\.compact-data-table\[data-cdt-mobile="stack"\] \.compact-data-table-header[^{]*\{([^}]*)\}/s,
   )?.[1] || '';
   assert.doesNotMatch(
     mobileHeaderRule,
@@ -451,6 +451,21 @@ test('problematic mutation spinner stops animating for reduced motion while reta
   assert.match(shared, /\.ui-spinner\s*\{[^}]*border:\s*var\(--ui-spinner-stroke, 3px\) solid/s);
   assert.match(shared, /\.ui-spinner--overlay\s*\{[^}]*--ui-spinner-size:\s*26px/s);
   assert.match(shared, /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*\.ui-spinner\s*\{[^}]*animation:\s*none/s);
+});
+
+test('a grouped table whose rows read on their own keeps its headers for screen readers only on phones', () => {
+  const buildCompactDataTable = loadRenderer();
+  const config = { mobile: 'grouped', columnsConfig: [{ key: 'name', label: 'Name', visibility: 'desktop' },
+    { key: 'summary', label: 'Change', visibility: 'mobile' }], rows: [{ key: 'one', cells: { name: 'A', summary: 'A' } }] };
+  assert.match(String(buildCompactDataTable({ ...config, mobileHeaders: 'hidden' })), /data-cdt-mobile-headers="hidden"/);
+  assert.doesNotMatch(String(buildCompactDataTable(config)), /data-cdt-mobile-headers/);
+  const css = fs.readFileSync(componentCssPath, 'utf8');
+  const at = css.indexOf('[data-cdt-mobile-headers="hidden"] .compact-data-table-header');
+  const rule = css.slice(at).match(/\{([^}]*)\}/)?.[1] || '';
+  assert.match(rule, /position:\s*absolute/);
+  assert.match(rule, /clip:\s*rect\(0, 0, 0, 0\)/);
+  assert.doesNotMatch(rule, /display:\s*none/, 'still in the accessibility tree');
+  assert.equal(css.slice(0, at).match(/@media ([^{]+)\{[^@]*$/)?.[1], '(max-width: 720px) ', 'on phones only');
 });
 
 test('a grouped table hides a desktop-only absent header cell on phones like its body cells', () => {

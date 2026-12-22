@@ -18,8 +18,9 @@
 --    family. album_separation_sources holds the sources the pass last waited for: when one is switched off,
 --    the pass wakes every waiting album once.
 -- 2. album_separation_joins: a family the pass made one album again because one release covered its parts'
---    pairs folder by folder. Until its files and tags (files_signature) or its base album's decision for that
---    release change, the family stays one album even when a later match of the whole album pairs less.
+--    pairs folder by folder. Until its files and tags (files_signature) change or a release is chosen by hand
+--    for one of its albums other than that one, the family stays one album, whatever a later automatic match
+--    of the whole album names.
 
 create table if not exists library.album_separation_due (
   library_id bigint not null references library.libraries(id) on delete cascade,

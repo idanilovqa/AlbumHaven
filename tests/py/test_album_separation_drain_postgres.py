@@ -273,7 +273,9 @@ def test_a_switched_off_source_or_a_changed_artist_match_wakes_waiting_families(
         assert solenium["id"] in _due(connection, library_id), "the artist's match changed: due again"
 
 
-def test_a_job_that_succeeded_without_a_decision_does_not_hold_the_family(library):  # noqa: F811
+def test_an_old_ended_job_never_answers_for_an_album_scanned_after_it_and_a_later_one_does(library):  # noqa: F811
+    """An artist MusicBrainz compares, whose job ended yesterday: a new album waits for its own matching. A job
+    that ended after the album was scanned, without a decision, is its answer: the folder rule decides."""
     setup_url, library_id, _root_id, albums = library
     solenium = albums["Solenium"]
     with isolatedPostgres._connect(setup_url) as connection:
@@ -282,7 +284,20 @@ def test_a_job_that_succeeded_without_a_decision_does_not_hold_the_family(librar
         connection.execute("""insert into library.local_artist_musicbrainz_matches
             (library_id, local_artist_id, state, decision_source, evidence_summary)
             values (%s, %s, 'not_found', 'automatic', 'x')""", (library_id, artist_id))
-        _job(connection, library_id, solenium["id"], "succeeded")
+        for state in ("succeeded", "needs_review", "exhausted"):
+            _job(connection, library_id, solenium["id"], state)
+        connection.execute("""update ops.metadata_enrichment_jobs
+            set completed_at = now() - interval '1 day', updated_at = now() - interval '1 day'
+            where library_id = %s and local_artist_id = %s""", (library_id, artist_id))
+        connection.commit()
+        _drain(connection, MATCHING_ON)
+        assert len(_family(connection, library_id, solenium["album_key"])) == 1, "not split before it was asked"
+        assert solenium["id"] in _due(connection, library_id, waiting=True)
+
+        connection.execute("""update ops.metadata_enrichment_jobs set completed_at = now() + interval '1 minute'
+            where library_id = %s and local_artist_id = %s and state = 'succeeded'""", (library_id, artist_id))
+        connection.execute("select library.queue_album_separation(array[%s]::bigint[], array[%s]::bigint[])",
+                           (library_id, solenium["id"]))
         connection.commit()
         _drain(connection, MATCHING_ON)
         assert sorted(_family(connection, library_id, solenium["album_key"]).values()) == [9, 10]

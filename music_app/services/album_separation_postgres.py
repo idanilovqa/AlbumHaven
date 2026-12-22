@@ -31,6 +31,15 @@ _FOLDER = physical_album_folder_sql("files.private_path")
 
 
 
+# When the album (alias `family`) last changed as matching sees it: its row, or its newest track or file first
+# seen, or a file rewritten (a retag), read through the album's own tracks.
+_LAST_CHANGED_SQL = """greatest(family.first_seen_at, (
+    select max(greatest(tracks.first_seen_at, files.first_seen_at, files.modified_at))
+    from library.local_tracks tracks
+    left join library.local_track_files files on files.track_id = tracks.id
+    where tracks.library_id = family.library_id and tracks.album_id = family.id))"""
+
+
 def _waiting_sql() -> str:
     from music_app.services.musicbrainz_release_identity_postgres import (
         JOB_KIND, _ARTIST_WITH_IDENTITY_SQL, _TWO_SONGS_SQL)
@@ -45,8 +54,10 @@ def _waiting_sql() -> str:
     or exists (select 1 from ops.metadata_enrichment_jobs jobs
                where jobs.library_id = family.library_id and jobs.local_album_id = family.id
                  and jobs.job_kind = any(%(waiting_job_kinds)s::text[]) and {active})
-    -- An album MusicBrainz compares and has not answered yet, and no matching job of it has ended (an ended job
-    -- that wrote no decision is its answer: no release).
+    -- An album MusicBrainz compares and has not answered yet, and no matching job of it ended after the album
+    -- last changed (such a job that wrote no decision is its answer: no release). An older ended job, the
+    -- artist's from before this album was scanned, is no answer for it: a scan does not queue the new job, the
+    -- matching worker's sweep does, later.
     or (%(musicbrainz_answers)s
         and not exists (select 1 from library.local_album_musicbrainz_releases decisions
                         where decisions.library_id = family.library_id and decisions.album_key = family.album_key)
@@ -56,7 +67,8 @@ def _waiting_sql() -> str:
                   else {_ARTIST_WITH_IDENTITY_SQL} end)
         and not exists (select 1 from ops.metadata_enrichment_jobs jobs
                         where jobs.library_id = family.library_id and jobs.job_kind = '{JOB_KIND}' and {ended}
-                          and (jobs.local_artist_id = family.artist_id or jobs.local_album_id = family.id))))"""
+                          and (jobs.local_artist_id = family.artist_id or jobs.local_album_id = family.id)
+                          and coalesce(jobs.completed_at, jobs.updated_at) >= {_LAST_CHANGED_SQL})))"""
 
 
 def matching_parameters(config: Mapping[str, object] | None) -> dict[str, object]:

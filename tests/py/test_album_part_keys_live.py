@@ -445,3 +445,33 @@ def test_live_two_same_name_bands_self_titled_albums_stored_as_one_row_become_tw
         refresh_album_separation_parts(connection, stored[0]["library_id"], [album_id for album_id, _f in split.values()])
         connection.commit()
     assert albums() == split
+
+
+def test_live_a_family_joined_by_one_release_stays_one_album_when_its_files_are_published_again(
+        watcher_repair_inventory):
+    """The relation pass's full publish over a joined family: the same files persisted again keep the family one
+    album under its key, and its join record stays, though the key's decision now pairs only its own folder."""
+    from music_app.services.album_separation_drain import drain
+    from tests.py.test_album_separation_release_order_postgres import _musicbrainz_release
+
+    fixture = watcher_repair_inventory
+    key, library_id = _split_with_library(fixture)
+    polish = _songs(fixture, "Solenium (Polish)", "Polish", 4)
+    _persist(fixture, polish)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        (part_key,) = set(_albums(connection)) - {key}
+        _musicbrainz_release(connection, library_id, {key: 3, part_key: 4})
+        connection.commit()
+    drain(fixture.config, connect=isolatedPostgres._connect)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        joined = _albums(connection)
+        assert list(joined) == [key] and joined[key][1] == ["solenium (polish)", "solenium (tampa)"]
+        records = connection.execute("select count(*) as n from library.album_separation_joins where library_id = %s",
+                                     (library_id,)).fetchone()["n"]
+        assert records == 1
+
+    _persist(fixture, [{**entry, "mtime": entry["mtime"] + 1} for entry in polish])
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _albums(connection) == joined, "the publish keeps the family one album"
+        assert connection.execute("select count(*) as n from library.album_separation_joins where library_id = %s",
+                                  (library_id,)).fetchone()["n"] == 1, "the join record stays"

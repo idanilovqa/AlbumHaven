@@ -502,6 +502,29 @@ test('an app change still finds the raw library image, which only the image job 
   }
 });
 
+test('gallery-artwork-diversity caches its derivative on the generator inputs and saves only a checked one', () => {
+  const lf = workflow.replace(/\r\n/g, '\n');
+  const shardJob = validator.performanceJobSource(lf);
+  assert.deepEqual(validator.validateArtworkDiversityDerivative(shardJob), []);
+  const broken = (from, to) => {
+    assert.ok(shardJob.includes(from), from);
+    return validator.validateArtworkDiversityDerivative(shardJob.split(from).join(to));
+  };
+  for (const [from, to, message] of [
+    // A key without the app's own inputs would restore a derivative of another generator or fixture.
+    ['-generator-38aa02ef034c6235362950946fdf15a4a9a65dc4-512-960-', '-generator-512-960-', 'pinned generator inputs'],
+    ["'album-haven-app/requirements*.txt') }}", "'album-haven-app/requirements*.txt', 'album-haven-app/music_app/**') }}", 'never the app code'],
+    // The runner's pinned commit changing without the key would leave the old derivative in place.
+    ['GeneratorCommit = "38aa02ef034c6235362950946fdf15a4a9a65dc4"', 'GeneratorCommit = "0000000000000000000000000000000000000000"', 'pinned generator inputs'],
+    ['ArtworkDiversityCache = Join-Path', 'Unused = Join-Path', 'as -ArtworkDiversityCache'],
+    // Only a derivative whose checks passed (the marker comes last) is saved, and never over a hit.
+    ["&& hashFiles('artwork-diversity-derivative/derivative.json') != '' ", '', 'once its checked marker exists'],
+    ["steps.artwork_diversity_cache.outputs.cache-hit != 'true' && ", '', 'only after a miss'],
+  ]) {
+    assert.ok(broken(from, to).some((error) => error.includes(message)), `${from} -> ${message}`);
+  }
+});
+
 test('the shard runner prepares the library from a raw image instead of loading the fixture', () => {
   const runner = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'run-performance-shard.ps1'), 'utf8').replace(/\r\n/g, '\n');
   const build = runner.slice(runner.indexOf('function Build-PerformanceImage {'), runner.indexOf('\n}\n', runner.indexOf('function Build-PerformanceImage {')));

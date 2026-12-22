@@ -165,6 +165,41 @@ function workflowJob(workflow, name) {
   return next === -1 ? workflow.slice(start) : workflow.slice(start, start + 1 + next);
 }
 
+// gallery-artwork-diversity's derivative (P9-CI-056) is cached on the generator's inputs: the runner's pinned
+// generator commit, base fixture, variant count and edge, the derive script and the Python packages, never the app.
+const ARTWORK_DIVERSITY_KEY_INPUTS = Object.freeze([
+  "hashFiles('album-haven-app/scripts/ci/prepare-artwork-diversity-fixture.ps1', 'album-haven-app/requirements*.txt')",
+]);
+
+function validateArtworkDiversityDerivative(performanceJob) {
+  const errors = [];
+  const pinned = (name) => performanceJob.match(new RegExp(`\\n\\s+${name} = "?([^"\\r\\n]+)"?\\r?\\n`))?.[1] || '';
+  const inputs = ['ExpectedFixtureRelease', 'BaseManifestSha256', 'GeneratorCommit', 'VariantCount', 'SourceMaxEdge'].map(pinned);
+  const restore = namedWorkflowStep(performanceJob, 'Restore the cached artwork-diversity derivative');
+  const key = restore.match(/\n\s+key:\s*(.+)/)?.[1] || '';
+  if (!/uses:\s*actions\/cache\/restore@v4/.test(restore) || /lookup-only/.test(restore)
+    || !/\n\s+id:\s*artwork_diversity_cache\s/.test(restore)
+    || !/if:\s*\$\{\{\s*steps\.shard\.outputs\.fixture_mode == 'preloaded-derived'\s*\}\}/.test(restore)
+    || !/\n\s+path:\s*artwork-diversity-derivative\s/.test(restore)
+    || !key.startsWith('performance-artwork-diversity-derivative-') || inputs.some((input) => !input || !key.includes(input))
+    || /music_app/.test(key) || !ARTWORK_DIVERSITY_KEY_INPUTS.every((input) => key.includes(input))
+    || (key.match(/\$\{\{/g) || []).length !== ARTWORK_DIVERSITY_KEY_INPUTS.length) {
+    errors.push("gallery-artwork-diversity must restore its derivative under the runner's pinned generator inputs, the derive script and the Python packages, never the app code");
+  }
+  if (!/\n\s+ArtworkDiversityCache = Join-Path "\$\{\{ github\.workspace \}\}" "artwork-diversity-derivative"\r?\n/.test(performanceJob)) {
+    errors.push('gallery-artwork-diversity must hand the restored derivative folder to the runner as -ArtworkDiversityCache');
+  }
+  const save = namedWorkflowStep(performanceJob, 'Save the artwork-diversity derivative to the cache');
+  if (!/uses:\s*actions\/cache\/save@v4/.test(save)
+    || !save.includes("steps.artwork_diversity_cache.outputs.cache-hit != 'true'")
+    || !save.includes("hashFiles('artwork-diversity-derivative/derivative.json') != ''")
+    || !/\n\s+path:\s*artwork-diversity-derivative\s/.test(save)
+    || !/key:\s*\$\{\{\s*steps\.artwork_diversity_cache\.outputs\.cache-primary-key\s*\}\}/.test(save)) {
+    errors.push('the artwork-diversity derivative is saved only after a miss, once its checked marker exists, under the key it was restored with');
+  }
+  return errors;
+}
+
 function validateLibraryImage(workflow, performanceJob) {
   const errors = [];
   for (const [shard, config] of Object.entries(PERFORMANCE_SHARDS)) {
@@ -360,6 +395,7 @@ function validateWorkflowContract(workflow, contract, runnerModule, testDataMatr
     if (!foundationPattern.test(job)) errors.push(`performance foundation artifact slot ${slot} is missing`);
   }
   errors.push(...validateLibraryImage(workflow, job));
+  errors.push(...validateArtworkDiversityDerivative(job));
   errors.push(...pipelineTriggerErrors(workflow));
   return errors;
 }
@@ -441,6 +477,7 @@ function loadInputs(repoRoot) {
 }
 
 module.exports = {
+  validateArtworkDiversityDerivative,
   SHARD_DEFINITIONS,
   caseKey,
   discoverPerformanceCases,

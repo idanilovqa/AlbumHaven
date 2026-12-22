@@ -35,7 +35,9 @@ param(
     # the fixture, migrations and loader): -RawLibraryImage restores it and prepares the library from it instead of
     # loading the fixture; -RawLibraryImageExport has the image job dump it beside the prepared image.
     [string]$RawLibraryImage = '',
-    [string]$RawLibraryImageExport = ''
+    [string]$RawLibraryImageExport = '',
+    # gallery-artwork-diversity's derivative cache (P9-CI-056), handed to prepare-artwork-diversity-fixture.ps1.
+    [string]$ArtworkDiversityCache = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,6 +74,9 @@ if ([string]::IsNullOrWhiteSpace($RunnerTemp)) { throw 'RUNNER_TEMP is required.
 if ([string]::IsNullOrWhiteSpace($GithubEnv)) { throw 'GITHUB_ENV is required.' }
 if ([string]::IsNullOrWhiteSpace($Pgbin)) { throw 'PGBIN is required.' }
 if ([string]::IsNullOrWhiteSpace($PythonPath)) { throw 'PLAYWRIGHT_PYTHON is required.' }
+if ($ArtworkDiversityCache -and $FixtureMode -ne 'preloaded-derived') {
+    throw 'ArtworkDiversityCache is only for the preloaded-derived fixture mode.'
+}
 if ($FixtureMode -eq 'preloaded-derived') {
     if ($targetNames.Count -ne 1 -or $targetNames[0] -ne 'gallery-artwork-diversity') {
         throw 'The preloaded-derived fixture mode is reserved for gallery-artwork-diversity.'
@@ -263,7 +268,8 @@ function Prepare-PerformanceFixture {
             -GeneratorCommit $GeneratorCommit `
             -VariantCount $VariantCount `
             -SourceMaxEdge $SourceMaxEdge `
-            -PythonPath $PythonPath
+            -PythonPath $PythonPath `
+            -Cache $ArtworkDiversityCache
         Set-Item -LiteralPath 'Env:ALBUM_HAVEN_FIXTURE_ROOT' -Value $derivedRoot
         Set-Item -LiteralPath 'Env:ALBUM_HAVEN_MEDIA_ROOT' -Value (Join-Path $derivedRoot 'media')
         Set-Item `

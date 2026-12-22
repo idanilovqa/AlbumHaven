@@ -1981,6 +1981,16 @@ jobs:
           path: ${{ runner.temp }}\performance-library-raw-image
           key: performance-library-raw-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-loader-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/scripts/ci/functional_write_guard.py', 'album-haven-app/tests/e2e/support/localPostgresGuard.py', 'album-haven-app/tests/e2e/support/preloadedFixturePaths.py', 'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', 'album-haven-app/scripts/postgres/**') }}
 
+      # gallery-artwork-diversity's derived artwork (P9-CI-056) depends only on the pinned generator, the base fixture
+      # and the Python packages, not on the app: a hit replaces the generator, and the derivative's checks still run.
+      - name: Restore the cached artwork-diversity derivative
+        id: artwork_diversity_cache
+        if: ${{ steps.shard.outputs.fixture_mode == 'preloaded-derived' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: artwork-diversity-derivative
+          key: performance-artwork-diversity-derivative-v1-fixtures-v1.0.30-0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752-generator-38aa02ef034c6235362950946fdf15a4a9a65dc4-512-960-${{ hashFiles('album-haven-app/scripts/ci/prepare-artwork-diversity-fixture.ps1', 'album-haven-app/requirements*.txt') }}
+
       - name: Run sequential isolated performance shard
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_performance_chrome.outputs.chrome-path }}
@@ -2019,9 +2029,18 @@ jobs:
               GeneratorCommit = "38aa02ef034c6235362950946fdf15a4a9a65dc4"
               VariantCount = 512
               SourceMaxEdge = 960
+              ArtworkDiversityCache = Join-Path "${{ github.workspace }}" "artwork-diversity-derivative"
             }
           }
           .\scripts\ci\run-performance-shard.ps1 @runnerArguments
+
+      # The derive script writes the cache's marker last, after every check passed, so only a complete one is saved.
+      - name: Save the artwork-diversity derivative to the cache
+        if: ${{ always() && steps.artwork_diversity_cache.outcome == 'success' && steps.artwork_diversity_cache.outputs.cache-hit != 'true' && hashFiles('artwork-diversity-derivative/derivative.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: artwork-diversity-derivative
+          key: ${{ steps.artwork_diversity_cache.outputs.cache-primary-key }}
 
       - name: Print Postgres server log
         if: ${{ always() }}

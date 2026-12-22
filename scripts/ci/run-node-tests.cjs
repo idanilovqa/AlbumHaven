@@ -6,6 +6,7 @@
 //   --reports=<dir>  also write one JUnit report per stage (node-tests-*.xml) and, for
 //                    `run-bounded-interactions.cjs --node-evidence`, which test measured which
 //                    bounded interaction
+//   --coverage=<dir> also record V8 coverage for coverage-report.cjs
 // In CI the files run several at a time; a local run stays serial because the machine is shared.
 
 const fs = require('node:fs');
@@ -44,9 +45,10 @@ function planStages(files, concurrency) {
   ].filter(stage => stage.files.length);
 }
 
-function stageArguments(stage, reportDir) {
+function stageArguments(stage, { reportDir, coverageDir }) {
   return [
     '--test', `--test-concurrency=${stage.concurrency}`,
+    ...(coverageDir ? ['--require', './scripts/ci/node-coverage-preload.cjs'] : []),
     ...(reportDir ? [
       '--require', './tests/js/helpers/bounded-interaction-evidence.js',
       '--test-reporter=spec', '--test-reporter-destination=stdout',
@@ -58,7 +60,7 @@ function stageArguments(stage, reportDir) {
 }
 
 function runNodeTests(repoRoot, {
-  windows = false, reportDir = null, concurrency = process.env.CI ? CI_CONCURRENCY : 1, spawnSyncFn = spawnSync,
+  windows = false, reportDir = null, coverageDir = null, concurrency = process.env.CI ? CI_CONCURRENCY : 1, spawnSyncFn = spawnSync,
 } = {}) {
   let files = discoverNodeTestFiles(repoRoot);
   if (windows) files = windowsNodeTests(repoRoot, files).map(({ file }) => file);
@@ -69,10 +71,11 @@ function runNodeTests(repoRoot, {
     env.BOUNDED_INTERACTION_EVIDENCE = path.join(reportDir, EVIDENCE_FILE);
     fs.rmSync(env.BOUNDED_INTERACTION_EVIDENCE, { force: true });
   }
+  if (coverageDir) env.NODE_V8_COVERAGE = coverageDir;
   let status = 0;
   // A failed stage never hides the next one's failures.
   for (const stage of planStages(files, concurrency)) {
-    const result = spawnSyncFn(process.execPath, stageArguments(stage, reportDir), {
+    const result = spawnSyncFn(process.execPath, stageArguments(stage, { reportDir, coverageDir }), {
       cwd: repoRoot, env, stdio: 'inherit', windowsHide: true,
     });
     if (result.error) throw result.error;
@@ -85,9 +88,13 @@ function runNodeTests(repoRoot, {
 module.exports = { EVIDENCE_FILE, WALL_CLOCK_TESTS, discoverNodeTestFiles, planStages, runNodeTests };
 
 if (require.main === module) {
-  const reports = process.argv.find(argument => argument.startsWith('--reports='));
+  const directory = (name) => {
+    const argument = process.argv.find(value => value.startsWith(`--${name}=`));
+    return argument ? path.resolve(argument.slice(name.length + 3)) : null;
+  };
   process.exitCode = runNodeTests(REPO_ROOT, {
     windows: process.argv.includes('--windows'),
-    reportDir: reports ? path.resolve(reports.slice('--reports='.length)) : null,
+    reportDir: directory('reports'),
+    coverageDir: directory('coverage'),
   });
 }

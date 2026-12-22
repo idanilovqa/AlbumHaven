@@ -107673,6 +107673,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/virtualGalleryAnchorRule.spec.js",
+    "case": "a prepend holds the first card at least 1 px into view, not a top row showing less",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-prepend-holds-the-first-card-at-least-1-px-into-view-not-a-top-row-showing-less"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/virtualGalleryResize.spec.js",
     "case": "a viewport resize from 1900px to 1220px draws the cards a fresh load and a side-panel toggle draw at 1220px",
     "profile": null,

@@ -43,6 +43,7 @@
           "tests/components/smallAlertOverlay.spec.js",
           "tests/components/textOnlyControls.spec.js",
           "tests/components/triggerAnchorSurface.spec.js",
+          "tests/components/virtualGalleryAnchorRule.spec.js",
           "tests/components/virtualGalleryResize.spec.js"
         ],
         [

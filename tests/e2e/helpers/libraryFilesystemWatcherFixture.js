@@ -258,14 +258,18 @@ export async function cleanupWatchedAlbumFixture({
   if (path.resolve(ownedRoot) !== expectedRoot) throw new Error('Watcher cleanup requires its exact owned directory.');
   const cleanupFailures = [];
   try { await context.close(); } catch (error) { cleanupFailures.push(error); }
+  // Q48 (owner, 2026-12-21): stop the app before its watched media goes. A deletion the running watcher sees
+  // starts a targeted reconciliation that the app's stop then cuts off, leaving inventory the cleanup refuses
+  // (#456 run 50880356922, FTC-PREVIEW-STORAGE).
+  try { await managedAppLifecycle.stop(); } catch (error) { cleanupFailures.push(error); }
   try {
-    // On Windows the running app can still hold or write files here for a moment.
+    // On Windows a just-stopped app's files can stay locked for a moment.
     if (fs.existsSync(expectedRoot)) fs.rmSync(expectedRoot, { recursive: true, maxRetries: 10, retryDelay: 200 });
   } catch (error) {
     cleanupFailures.push(error);
   }
   try {
-    // The runner drains the old watcher, removes exactly its owned inventory,
+    // The runner stops any app still running (after a failed stop), removes exactly its owned inventory,
     // then starts a replacement that cannot hydrate the deleted fixture rows.
     await managedAppLifecycle.cleanupWatcherFixture(ownedDirectoryName);
   } catch (error) {

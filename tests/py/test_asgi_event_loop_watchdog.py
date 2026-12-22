@@ -59,6 +59,7 @@ def test_a_request_that_blocks_the_event_loop_fails_with_the_blocking_stack():
     assert "blocked the event loop for" in message
     assert "in blocking_app" in message
     assert "time.sleep(0.4)" in message
+    assert "loop thread CPU" in message and "request work" in message
 
 
 def test_a_request_that_awaits_keeps_the_event_loop_free():

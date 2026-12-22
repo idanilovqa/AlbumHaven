@@ -5335,8 +5335,11 @@ test('track modal cover readiness rejects loading placeholders and requires a fi
 
   assert.match(trackModal, /naturalWidth\s*>\s*0/);
   assert.match(trackModal, /getBoundingClientRect\(\)\.width\s*>\s*0/);
-  assert.match(trackModal, /albumCoverImage\.evaluateAll/);
-  assert.match(trackModal, /coverPlaceholder\.getAttribute\('data-album-artbox-state'\)\s*===\s*'empty'/);
+  const readSummary = trackModal.slice(trackModal.indexOf('  async readSummary() {'), trackModal.indexOf('  async waitForLoadedSummary('));
+  // One page read answers for the cover and its placeholder; track-modal-actions.test.js proves what it reports.
+  assert.equal(readSummary.match(/\.evaluate\(/g)?.length, 1);
+  assert.doesNotMatch(readSummary, /evaluateAll|(?:coverPlaceholder|missingArtbox)\.(?:isVisible|getAttribute)/);
+  assert.match(trackModal, /coverPlaceholder\.getAttribute\('data-album-artbox-state'\)\s*===\s*'empty'/, 'the load wait accepts only an empty box');
   assert.doesNotMatch(trackModal, /return coverLoaded \|\| coverPlaceholderVisible/);
 });
 

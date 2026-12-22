@@ -7,7 +7,12 @@ A launcher (production `browse.py`, the sandbox launchers) that runs web in `wor
 * on Windows puts it in a Job Object with KILL_ON_JOB_CLOSE, so the worker never outlives the launcher
   (a crash or a Task Scheduler stop of the launcher ends both, and one deploy swaps one commit for both);
 * restarts it when it exits, after 1, 5, 30, then 60 s (the delay resets after 10 minutes of running);
-* stops it with CTRL_BREAK (SIGTERM elsewhere) and kills it if it has not exited within 35 s.
+* stops it with CTRL_BREAK (SIGTERM elsewhere) and kills it if it has not exited within 35 s;
+* with its watchdog (owner Q34, 2026-12-21), restarts the worker only when the worker's library watcher reports it
+  cannot recover (what /health answers 503 `library_watcher` for) at three checks in a row one minute apart, after
+  checking the pid is still the worker it started (command line and OS start time). It then waits 5, 15 and 60
+  minutes between restarts and makes at most 3 in 6 hours; past that it logs an alert once and leaves /health to
+  report the watcher, so the external health watchdog restarts the whole service as before.
 """
 
 from __future__ import annotations
@@ -24,6 +29,15 @@ from pathlib import Path
 RESTART_DELAYS = (1.0, 5.0, 30.0, 60.0)
 HEALTHY_RUN_SECONDS = 600.0
 STOP_GRACE_SECONDS = 35.0
+WATCHDOG_CHECK_SECONDS = 60.0
+WATCHDOG_FAILED_CHECKS = 3
+WATCHDOG_BACKOFF_SECONDS = (300.0, 900.0, 3600.0)
+WATCHDOG_WINDOW_SECONDS = 6 * 3600.0
+WATCHDOG_MAX_RESTARTS = 3
+WORKER_COMMAND_MARKER = "-m music_app.worker"
+
+# The running launcher's watchdog; /health asks it whether it still owns the watcher's recovery.
+_active_watchdog: "WorkerWatchdog | None" = None
 
 _LOGGER = logging.getLogger("music_app.worker.supervisor")
 
@@ -79,6 +93,64 @@ class _KillOnCloseJob:
             self._kernel32.CloseHandle(process)
 
 
+class WorkerWatchdog:
+    """Decides when the worker is restarted because its library watcher cannot recover. `needs_restart(pid)` says
+    whether that worker's watcher asks for a restart (None when unknown: no fresh row yet, or no database), and
+    `restart()` restarts it, False when it refused (the pid was no longer the worker)."""
+
+    def __init__(self, *, needs_restart, restart, logger: logging.Logger, clock=time.monotonic):
+        self._needs_restart = needs_restart
+        self._restart = restart
+        self._logger = logger
+        self._clock = clock
+        self._failed_checks = 0
+        self._restarts: list[float] = []
+        self._next_restart_at = 0.0
+        self._alerted = False
+
+    @property
+    def owns_recovery(self) -> bool:
+        """False once it gave up; /health then reports the watcher."""
+        return not self._alerted
+
+    def check(self, pid: int) -> None:
+        try:
+            failing = self._needs_restart(pid)
+        except Exception:
+            self._logger.warning("Background worker watchdog could not read the worker's watcher.", exc_info=True)
+            return
+        if failing is None:
+            return
+        if not failing:
+            self._failed_checks = 0
+            self._alerted = False
+            return
+        self._failed_checks += 1
+        if self._failed_checks < WATCHDOG_FAILED_CHECKS:
+            return
+        now = self._clock()
+        self._restarts = [at for at in self._restarts if now - at < WATCHDOG_WINDOW_SECONDS]
+        if len(self._restarts) >= WATCHDOG_MAX_RESTARTS:
+            if not self._alerted:
+                self._alerted = True
+                self._logger.error(
+                    "The background worker's library watcher still cannot recover after %s restarts in %.0f hours; "
+                    "/health reports it now.", len(self._restarts), WATCHDOG_WINDOW_SECONDS / 3600,
+                )
+            return
+        if now < self._next_restart_at:
+            return
+        self._logger.warning("Background worker pid=%s: its library watcher cannot recover; restarting the worker.", pid)
+        if not self._restart():
+            return
+        self._restarts.append(now)
+        self._failed_checks = 0
+        self._alerted = False
+        self._next_restart_at = now + WATCHDOG_BACKOFF_SECONDS[
+            min(len(self._restarts), len(WATCHDOG_BACKOFF_SECONDS)) - 1
+        ]
+
+
 class WorkerSupervisor:
     def __init__(
         self,
@@ -92,6 +164,8 @@ class WorkerSupervisor:
         extra_arguments: Sequence[str] = (),
         command: Sequence[str] | None = None,
         logger: logging.Logger | None = None,
+        needs_restart=None,
+        identity_marker: str = WORKER_COMMAND_MARKER,
     ):
         self._command = list(command) if command is not None else [
             python, "-m", "music_app.worker", *(["--roles", roles] if roles else []), *extra_arguments,
@@ -107,6 +181,11 @@ class WorkerSupervisor:
         self._job = _KillOnCloseJob() if sys.platform == "win32" else None
         self._thread = threading.Thread(target=self._supervise, name="albumhaven-worker-supervisor", daemon=True)
         self.starts = 0
+        self._identity_marker = identity_marker
+        self._process_started_at = None
+        self.watchdog = None if needs_restart is None else WorkerWatchdog(
+            needs_restart=needs_restart, restart=self._restart_worker, logger=self._logger,
+        )
 
     @property
     def pid(self) -> int | None:
@@ -146,11 +225,16 @@ class WorkerSupervisor:
                     return
                 self._process = self._spawn()
                 self.starts += 1
+                self._process_started_at = _started_at(self._process.pid)
             started = time.monotonic()
             self._logger.info("Background worker started pid=%s command=%s", self._process.pid, " ".join(self._command[1:]))
+            next_check = started + WATCHDOG_CHECK_SECONDS
             while self._process.poll() is None:
-                if self._stop.wait(1.0):
+                if self._stop.wait(1.0 if self.watchdog is None else min(1.0, WATCHDOG_CHECK_SECONDS)):
                     return
+                if self.watchdog is not None and time.monotonic() >= next_check:
+                    next_check = time.monotonic() + WATCHDOG_CHECK_SECONDS
+                    self.watchdog.check(self._process.pid)
             code = self._process.returncode
             failures = 0 if time.monotonic() - started >= HEALTHY_RUN_SECONDS else failures + 1
             delay = RESTART_DELAYS[min(max(failures, 1), len(RESTART_DELAYS)) - 1]
@@ -159,15 +243,27 @@ class WorkerSupervisor:
             if self._stop.wait(delay):
                 return
 
-    def stop(self, *, timeout_seconds: float = STOP_GRACE_SECONDS) -> int | None:
-        """Asks the worker to stop at its next batch boundary; kills it after the grace."""
-        with self._lock:
-            self._stop.set()
-            process = self._process
+    def _restart_worker(self) -> bool:
+        """Stops the running worker (CTRL_BREAK, then a kill after the grace) for the loop to start a new one;
+        False, without touching it, when its pid no longer shows the command line and start time it started with."""
+        from music_app.worker.process_identity import process_identity, same_process
+
+        process = self._process
         if process is None or process.poll() is not None:
-            self._thread.join(5)
-            self._close_logs()
-            return None if process is None else process.returncode
+            return False
+        identity = process_identity(process.pid)
+        if (
+            identity is None
+            or self._identity_marker not in " ".join(identity.command_line.split())
+            or not same_process(process.pid, self._process_started_at)
+            or self._process_started_at is None
+        ):
+            self._logger.error("Background worker pid=%s is not its worker any more; not restarting it.", process.pid)
+            return False
+        self._signal_stop(process)
+        return True
+
+    def _signal_stop(self, process: subprocess.Popen, timeout_seconds: float = STOP_GRACE_SECONDS) -> int | None:
         try:
             if sys.platform == "win32":
                 import signal
@@ -180,6 +276,21 @@ class WorkerSupervisor:
             self._logger.error("Background worker pid=%s did not stop within %.0f s; killing it.", process.pid, timeout_seconds)
             process.kill()
             return process.wait(30)
+
+    def stop(self, *, timeout_seconds: float = STOP_GRACE_SECONDS) -> int | None:
+        """Asks the worker to stop at its next batch boundary; kills it after the grace."""
+        global _active_watchdog
+        if _active_watchdog is not None and _active_watchdog is self.watchdog:
+            _active_watchdog = None
+        with self._lock:
+            self._stop.set()
+            process = self._process
+        if process is None or process.poll() is not None:
+            self._thread.join(5)
+            self._close_logs()
+            return None if process is None else process.returncode
+        try:
+            return self._signal_stop(process, timeout_seconds)
         finally:
             self._thread.join(5)
             self._close_logs()
@@ -189,6 +300,19 @@ def start_worker_supervisor(config: Mapping[str, object], *, source: Path, **opt
     """Starts the worker beside web when web runs in `worker` mode; None in `inprocess` mode."""
     from music_app.worker import background_mode, worker_roles
 
+    global _active_watchdog
+    from music_app.worker.status import worker_watch_requires_restart
+
     if background_mode(config) != "worker":
         return None
-    return WorkerSupervisor(source=source, roles=",".join(worker_roles(config)), **options).start()
+    options.setdefault("needs_restart", lambda pid: worker_watch_requires_restart(config, pid))
+    supervisor = WorkerSupervisor(source=source, roles=",".join(worker_roles(config)), **options).start()
+    _active_watchdog = supervisor.watchdog
+    return supervisor
+
+
+def _started_at(pid: int):
+    from music_app.worker.process_identity import process_identity
+
+    identity = process_identity(pid)
+    return identity.started_at if identity is not None else None

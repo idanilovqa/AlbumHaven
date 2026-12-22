@@ -377,6 +377,9 @@ test('workflow runs the Android jobs behind reviews only for Android changes and
   // their reports are kept before the later Gradle runs on the same emulator replace them.
   assert.match(instrumentation, /-Pandroid\.testInstrumentationRunnerArguments\.class=org\.albumhaven\.shell\.ReturnToAppTest\r?\n {12}cp -r app\/build\/outputs\/androidTest-results "\$RUNNER_TEMP\/reports\/api-36-webview"\r?\n/);
   assert.match(instrumentation, /\$\{\{ runner\.temp \}\}\/reports\/api-36-webview\//);
+  // The origin's own port-ownership cases run on their own too, their reports kept the same way.
+  assert.match(instrumentation, /-Pandroid\.testInstrumentationRunnerArguments\.class=org\.albumhaven\.shell\.DeviceOriginTest\r?\n {12}cp -r app\/build\/outputs\/androidTest-results "\$RUNNER_TEMP\/reports\/api-36-origin"\r?\n/);
+  assert.match(instrumentation, /\$\{\{ runner\.temp \}\}\/reports\/api-36-origin\//);
   const gate = workflow.slice(workflow.indexOf('  cloud_verification_gate:'));
   for (const job of ANDROID_JOBS) assert.match(gate, new RegExp(`^      - ${job}\\r?$`, 'm'));
   assert.match(gate, /changeClass = \$env:CHANGE_CLASS/);

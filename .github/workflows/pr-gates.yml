@@ -310,6 +310,8 @@ jobs:
             # A comma-separated class list runs only its first entry, so the return cases run on their own.
             ./gradlew --no-daemon --console=plain connectedStableDebugAndroidTest connectedSandboxDebugAndroidTest -PalbumHavenDevOrigin=http://127.0.0.1:18765 -Pandroid.testInstrumentationRunnerArguments.class=org.albumhaven.shell.ReturnToAppTest
             cp -r app/build/outputs/androidTest-results "$RUNNER_TEMP/reports/api-36-webview"
+            ./gradlew --no-daemon --console=plain connectedStableDebugAndroidTest connectedSandboxDebugAndroidTest -PalbumHavenDevOrigin=http://127.0.0.1:18765 -Pandroid.testInstrumentationRunnerArguments.class=org.albumhaven.shell.DeviceOriginTest
+            cp -r app/build/outputs/androidTest-results "$RUNNER_TEMP/reports/api-36-origin"
             python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk"
             bash ../../scripts/ci/android-real-server-e2e.sh 18765 "$RUNNER_TEMP/reports/api-36-real-server" "$RUNNER_TEMP/test-server-tls/ca.pem"
         env:
@@ -340,6 +342,7 @@ jobs:
           path: |
             ${{ runner.temp }}/reports/api-29/
             ${{ runner.temp }}/reports/api-36-webview/
+            ${{ runner.temp }}/reports/api-36-origin/
             ${{ runner.temp }}/reports/api-36-real-server/
             ${{ runner.temp }}/reports/api-36-update/
             ${{ runner.temp }}/reports/emulator/

@@ -91,3 +91,13 @@ test('the report names each suite, the least covered files and those never loade
   assert.match(markdown, /\| music_app\/static\/js\/other\.js \| 1 \| never loaded \|/);
   assert.match(markdown, /Never loaded by these tests \(1\): music_app\/static\/js\/other\.js/);
 });
+
+test('coverage.py is installed only by the weekly report, never by a gating job', () => {
+  const read = file => fs.readFileSync(path.join(repoRoot, file), 'utf8');
+  assert.match(read('requirements-coverage.txt'), /^coverage==/m);
+  for (const file of ['requirements.txt', 'requirements-runtime.txt']) assert.doesNotMatch(read(file), /^coverage\b/m);
+  const workflows = path.join('.github', 'workflows');
+  const users = fs.readdirSync(path.join(repoRoot, workflows))
+    .filter(name => /requirements-coverage|\bcoverage[=>]=|-m coverage\b/.test(read(path.join(workflows, name))));
+  assert.deepEqual(users.filter(name => name !== 'coverage.yml'), []);
+});

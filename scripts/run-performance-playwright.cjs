@@ -23,6 +23,7 @@ const { resolveTimingBudget } = require('./performance-times-contract.cjs');
 const { describeQuarantine, listRegisteredCases } = require('./ci/performance-quarantine.cjs');
 const sharedAppBatch = require('./performance-shared-app-batch.cjs');
 const { UNTRUSTED_CI_RUN, isTrustedCiRun } = require('./ci/performance-ci-trust.cjs');
+const { hardCeilingFailures } = require('./ci/flake-report.cjs');
 const {
   _private: { loadDotEnvFile },
 } = require('./run-playwright.cjs');
@@ -1684,9 +1685,22 @@ function announceQuarantinedCases(target) {
   const lines = listTargetRegisteredCases(target)
     .filter((entry) => entry.quarantine)
     .map((entry) => `[performance-quarantine] ${entry.target} > ${entry.case}: ${describeQuarantine(entry)}`);
+  announceInJobSummary(lines);
+}
+
+function announceInJobSummary(lines) {
   for (const line of lines) console.log(line);
   const summaryPath = String(process.env.GITHUB_STEP_SUMMARY || '').trim();
   if (lines.length && summaryPath) fs.appendFileSync(summaryPath, lines.map((line) => `- ${line}\n`).join(''));
+}
+
+// Report only (P9-CI-059): the target still passes, but a green job must show the ceiling it broke.
+function announceHardCeilingRecovery(policyResult, attemptRecords) {
+  if (policyResult.finalStatus !== 'passed' || !policyResult.recoveryUsed) return;
+  announceInJobSummary(attemptRecords.slice(0, -1).map((record) => (
+    `[performance-recovery] ${policyResult.target}: attempt ${record.attemptNumber} failed `
+    + `(${hardCeilingFailures(record.validationResults)}); passed on recovery attempt ${policyResult.attemptCount}`
+  )));
 }
 
 function listTargetCasePatterns(target) {
@@ -2827,6 +2841,7 @@ function runTargetWithPolicy(target, options, targetPorts, batchAttempt = null) 
       reportPath: record.reportPath,
     })),
   };
+  announceHardCeilingRecovery(policyResult, attemptRecords);
   if (!forcedAttempts) {
     fs.writeFileSync(
       path.join(resolvePerformanceTargetArtifactRoot(target), 'policy-result.json'),

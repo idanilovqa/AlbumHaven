@@ -14,9 +14,10 @@
 // names each failing test already seen failing on another branch, each test that
 // failed in one attempt and passed in a later one, and each test that passed on a
 // retry in the same attempt: Playwright's own retry, or the functional shard runner's
-// rerun from restored state (its blob is `<invocation>-retry.zip`). It only reports: it never
-// retries, skips or changes a test's outcome, and CI runs it without affecting
-// pass/fail.
+// rerun from restored state (its blob is `<invocation>-retry.zip`). A performance target whose
+// hard-ceiling failure passed on a recovery run is named too (P9-CI-059): that target counts as
+// passed. The report never retries, skips or changes a test's outcome, and CI runs it without
+// affecting pass/fail.
 //
 // `--build-history` aggregates many runs (`<artifacts>/<run id>/...` plus a run list
 // from `gh run list --json databaseId,headBranch,headSha,conclusion,createdAt`)
@@ -165,18 +166,39 @@ function failingStep(metrics) {
   return line ? line.replace(/^\s*\[FAIL\]\s*/u, '').replace(/\s*\(\d+ ms\)$/u, '') : '';
 }
 
-// One result per performance target: its final status under the target's attempt policy.
+function isRecovered(policy) {
+  return policy.finalStatus === 'passed' && policy.recoveryUsed === true;
+}
+
+function hardCeilingFailures(validationResults = []) {
+  return validationResults
+    .filter((result) => result.performanceStatus === 'hard-fail')
+    .map((result) => `${result.key || result.metricId} ${Math.round(result.actual)} ms over its ${result.hardCeiling} ms hard ceiling`)
+    .join('; ');
+}
+
+// One result per performance target: its final status under the target's attempt policy, plus the
+// failure itself when a recovery run turned it into a pass.
 // The failing test itself, when Playwright got that far, comes from its error-context.md.
 function performanceResults(policyPath) {
   const policy = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
   const failed = policy.finalStatus !== 'passed';
-  const lastFailure = (policy.attemptRecords || []).filter((record) => record.outcome !== 'passed').pop();
-  let step = '';
-  if (failed && lastFailure?.metricsPath) {
-    const metricsPath = path.join(path.dirname(policyPath), lastFailure.metricsPath);
-    if (fs.existsSync(metricsPath)) step = failingStep(JSON.parse(fs.readFileSync(metricsPath, 'utf8')));
-  }
-  return [{
+  const failures = (policy.attemptRecords || []).filter((record) => record.outcome !== 'passed');
+  const lastFailure = failures.at(-1);
+  const readMetrics = (record) => {
+    const metricsPath = path.join(path.dirname(policyPath), record?.metricsPath || '');
+    return record?.metricsPath && fs.existsSync(metricsPath) ? JSON.parse(fs.readFileSync(metricsPath, 'utf8')) : {};
+  };
+  const step = failed ? failingStep(readMetrics(lastFailure)) : '';
+  const recoveredFailures = isRecovered(policy) ? [{
+    identity: `performance: ${policy.target}`,
+    status: 'failed',
+    recovered: true,
+    errorSignature: failures.map((record) => (
+      hardCeilingFailures(readMetrics(record).rawMetrics?.benchmarkValidation?.results) || record.failureCategory
+    )).join('; then '),
+  }] : [];
+  return [...recoveredFailures, {
     identity: `performance: ${policy.target}`,
     status: failed ? 'failed' : 'passed',
     errorSignature: failed ? [step, lastFailure?.failureCategory].filter(Boolean).join(' — ') : '',
@@ -196,10 +218,19 @@ function errorContextResults(text) {
   }];
 }
 
+// A performance attempt's context sits at `<artifact>/attempt-<n>/<test>/`, beside the target's policy result.
+function belongsToRecoveredTarget(contextPath) {
+  const policyPath = path.join(path.dirname(contextPath), '..', '..', 'policy-result.json');
+  return fs.existsSync(policyPath) && isRecovered(JSON.parse(fs.readFileSync(policyPath, 'utf8')));
+}
+
 function readResultsFile(filePath) {
   const name = path.basename(filePath);
   if (name === 'policy-result.json') return performanceResults(filePath);
-  if (name === 'error-context.md') return errorContextResults(fs.readFileSync(filePath, 'utf8'));
+  if (name === 'error-context.md') {
+    const recovered = belongsToRecoveredTarget(filePath);
+    return errorContextResults(fs.readFileSync(filePath, 'utf8')).map((result) => ({ ...result, recovered }));
+  }
   if (name.endsWith('.xml')) {
     const text = fs.readFileSync(filePath, 'utf8');
     return /<testsuites?\b/u.test(text) ? junitResults(text) : [];
@@ -259,6 +290,8 @@ function buildReport({ results, unreadable }, history, run) {
       attempt: result.attempt,
       errorSignature: result.errorSignature,
       passedInLaterAttempt: latest.attempt > result.attempt && latest.status === 'passed',
+      // A performance hard-ceiling failure its target recovered from, so it counts as passed.
+      passedOnRecovery: result.recovered === true,
       // Flaky: it passed on a retry within this attempt (a pass that never counts: failOnFlakyTests).
       passedOnRetry: results.some((other) => (
         other.identity === result.identity && other.attempt === result.attempt
@@ -288,21 +321,28 @@ function markdownCell(value) {
 
 function toMarkdown(report) {
   const recurring = new Set(report.failing
-    .filter((entry) => entry.otherBranches.length || entry.passedInLaterAttempt || entry.passedOnRetry)
+    .filter((entry) => entry.otherBranches.length || entry.passedInLaterAttempt || entry.passedOnRetry || entry.passedOnRecovery)
     .map((entry) => entry.identity));
   const lines = ['## Flake report', ''];
   lines.push(`Run ${report.run.runId || '(local)'} on \`${report.run.branch || 'unknown'}\`: `
     + `${report.testsRead} test results read, ${report.failing.length} failing, `
     + `${recurring.size} seen failing elsewhere or passing on a rerun or retry.`);
   lines.push('', 'This report never changes the run\'s outcome. A recurring failure needs a root-cause fix, not a retry.');
+  const recoveries = report.failing.filter((entry) => entry.passedOnRecovery && entry.identity.startsWith('performance: '));
+  if (recoveries.length) {
+    lines.push('', `**Performance hard-ceiling failures that passed on a recovery run: ${recoveries.length}.** These targets count as passed.`, '');
+    for (const entry of recoveries) {
+      lines.push(`- ${entry.identity.slice('performance: '.length)} (attempt ${entry.attempt}): ${entry.errorSignature}`);
+    }
+  }
   if (report.failing.length) {
-    lines.push('', '| Test | Attempt | Failing on other branches | Passed in a later attempt | Passed on a retry (flaky) | Error |', '|---|---|---|---|---|---|');
+    lines.push('', '| Test | Attempt | Failing on other branches | Passed in a later attempt | Passed on a retry (flaky) | Passed on a performance recovery | Error |', '|---|---|---|---|---|---|---|');
     for (const entry of report.failing) {
       const branches = entry.otherBranches.length
         ? `${entry.otherBranches.length}: ${entry.otherBranches.join(', ')}`
         : 'none';
       lines.push(`| ${markdownCell(entry.identity)} | ${entry.attempt} | ${markdownCell(branches)} | `
-        + `${entry.passedInLaterAttempt ? 'yes' : 'no'} | ${entry.passedOnRetry ? 'yes' : 'no'} | `
+        + `${entry.passedInLaterAttempt ? 'yes' : 'no'} | ${entry.passedOnRetry ? 'yes' : 'no'} | ${entry.passedOnRecovery ? 'yes' : 'no'} | `
         + `${markdownCell(entry.errorSignature)} |`);
     }
   }
@@ -409,6 +449,7 @@ module.exports = {
   buildHistory,
   buildReport,
   collectRunResults,
+  hardCeilingFailures,
   readZipEntries,
   toMarkdown,
 };

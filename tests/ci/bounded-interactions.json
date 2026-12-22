@@ -15010,11 +15010,12 @@
     },
     {
       "id": "py:routes/library_data_corrections_asgi.py#LibraryDataCorrectionsWriter._run",
-      "action": "Poll for pending library data corrections and write them",
+      "action": "Poll for pending library data corrections and write them, one Problematic Files suggestion save per album (owner via Phase 9 orchestrator, 2026-12-22: first measured budget; the counts are repository calls through the contract's stand-ins, not SQL statements; every counter equal at 20 and 160000 tracks, and 2 + 16 per pending album)",
       "entrypoints": [
         "py:music_app/routes/library_data_corrections_asgi.py#LibraryDataCorrectionsWriter._run:background:task"
       ],
       "owners": [
+        "music_app/routes/api_wave_a_asgi_routes.py",
         "music_app/routes/library_data_corrections_asgi.py"
       ],
       "rules": [
@@ -15022,7 +15023,29 @@
         "BI-08"
       ],
       "workClass": "background-batch",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 160000
+      },
+      "budgets": {
+        "sql_statements": 18,
+        "returned_rows": 74,
+        "affected_rows": 5,
+        "builder_calls": 1,
+        "candidate_rows": 0,
+        "membership_rows": 0,
+        "filesystem_enumerations": 0,
+        "stat_calls": 14,
+        "open_calls": 1
+      },
+      "growth": {
+        "metric": "membership_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_corrections_writer_contract_writes_one_pending_album_alike_at_production_track_count",
+      "testIdentity": "test_corrections_writer_contract_writes_one_pending_album_alike_at_production_track_count",
+      "rollback": "Revert the corrections writer contract; the entry returns to its static proof, which fails on the reachable Edit Tags hazards."
     },
     {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#assign_artist_match",

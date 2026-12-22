@@ -428,6 +428,9 @@ def _configure_asgi_app(app, runtime) -> None:
             local_cover_inventory = getattr(app.state, "local_cover_inventory", None)
             if local_cover_inventory is not None and request.url.path not in {
                 "/utilities/cover-lookup/tasks", "/utilities/cover-lookup/tasks/counts",
+                # An open lookup asks this every 3 seconds: counted as activity, it would hold back for good the
+                # re-read of the changed folder it waits for.
+                "/utilities/cover-lookup/gallery/listing-version",
             }:
                 local_cover_inventory.note_foreground_activity()
         response = await call_next(request)

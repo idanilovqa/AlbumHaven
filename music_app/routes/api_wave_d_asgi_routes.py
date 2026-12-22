@@ -1433,6 +1433,19 @@ async def utilities_cover_lookup_gallery(request: Request) -> JSONResponse:
     return JSONResponse(gallery)
 
 
+@router.post("/utilities/cover-lookup/gallery/listing-version")
+async def utilities_cover_lookup_gallery_listing_version(request: Request) -> JSONResponse:
+    payload = await _json_payload(request)
+    if payload is None:
+        return _json_response(_invalid_payload_response())
+    inventory = getattr(request.app.state, "local_cover_inventory", None)
+    track_paths = _album_track_paths(payload.get("album"))
+    version = None
+    if inventory is not None and track_paths:
+        version = await run_in_threadpool(inventory.repository.listing_version, track_paths)
+    return JSONResponse({"version": version})
+
+
 @router.post("/utilities/cover-lookup/gallery/mark-seen")
 async def utilities_cover_lookup_gallery_mark_seen(request: Request) -> JSONResponse:
     config = _app_config(request)

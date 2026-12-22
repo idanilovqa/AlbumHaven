@@ -363,7 +363,9 @@ def test_indexed_cover_gallery_api_uses_validated_inventory_without_filesystem_r
 
     repository = SimpleNamespace(
         root_for_tracks=lambda paths: root if indexed and paths else None,
-        get=lambda selected_root: {"available": True, "complete": True, "candidates": candidates},
+        get=lambda selected_root: {
+            "available": True, "complete": True, "candidates": candidates, "version": "1766400000000000",
+        },
     )
     worker = SimpleNamespace(
         repository=repository, note_foreground_activity=lambda: None,
@@ -408,12 +410,33 @@ def test_indexed_cover_gallery_api_uses_validated_inventory_without_filesystem_r
         assert "wait_context" not in events, "re-resolving adds no wait to the open"
         assert payload["local_inventory_pending"] is False, "an unchanged answer never flashes Checking"
         assert not payload["local_inventory_error"]
+        assert payload["local_listing_version"] == "1766400000000000"
     else:
         assert payload["local_inventory_pending"] is True
         assert payload["local_inventory_complete"] is False
         assert "local_covers" not in payload
         assert "other_art" not in payload
         assert events.count("queue_context") == 1
+
+
+def test_listing_version_answers_only_the_version_of_the_named_tracks_folder(app):
+    asked = []
+    inventory = SimpleNamespace(repository=SimpleNamespace(
+        listing_version=lambda paths: asked.append(paths) or "1766400000000000",
+    ))
+    asgi_app = _make_wave_d_app(app)
+    asgi_app.state.local_cover_inventory = inventory
+
+    def ask(body):
+        status, _headers, answer = _run_asgi_request(
+            asgi_app, "POST", "/utilities/cover-lookup/gallery/listing-version", json_body=body,
+        )
+        return status, _decode_json(answer)
+
+    assert ask({"album": {"tracks": [{"path": "a.mp3"}, {"path": "b.mp3"}]}}) == (200, {"version": "1766400000000000"})
+    assert asked == [{"a.mp3", "b.mp3"}]
+    assert ask({"album": {"tracks": []}}) == ask({}) == (200, {"version": None})
+    assert len(asked) == 1, "without tracks nothing is read"
 
 
 def test_cover_gallery_waits_for_the_first_listing_of_an_unlisted_folder(app, monkeypatch, caplog):

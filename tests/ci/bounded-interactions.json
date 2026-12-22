@@ -2988,10 +2988,11 @@
     },
     {
       "id": "js:runtime/cover-lookup-modal-and-drawer.js#<top-level>",
-      "action": "focus/mouseenter listeners installed by <top-level>",
+      "action": "focus/mouseenter/visibilitychange listeners installed by <top-level>",
       "entrypoints": [
         "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#<top-level>:event:focus",
-        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#<top-level>:event:mouseenter"
+        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#<top-level>:event:mouseenter",
+        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#<top-level>:event:visibilitychange"
       ],
       "owners": [
         "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
@@ -3116,6 +3117,44 @@
       "testIdentity": "bounded interaction: Cover Lookup sheet touchmove stays constant with 1,000 candidates",
       "performanceTargets": [],
       "rollback": "Test-only registration; the sheet swipe already writes one drag offset per touchmove, so removing the contract changes no product behavior."
+    },
+    {
+      "id": "js:runtime/cover-lookup-modal-and-drawer.js#checkCoverLookupListing",
+      "action": "Ask every 3 seconds, from an open visible lookup, whether its album's folder listing changed",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#checkCoverLookupListing:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/cover-lookup/gallery/listing-version"
+        ],
+        "forbidden": []
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 1000
+      },
+      "budgets": {
+        "requests": 1,
+        "renderCommits": 0
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/cover-lookup-listing-check.test.js",
+      "testIdentity": "bounded interaction: an open lookup's folder check sends one small request beside any number of notifications",
+      "performanceTargets": [],
+      "rollback": "Revert the folder check; an open lookup then shows a folder's new pictures only when it is opened again."
     },
     {
       "id": "js:runtime/cover-lookup-modal-and-drawer.js#clearCompletedCoverLookupTasks",
@@ -3725,6 +3764,45 @@
         ],
         "forbidden": []
       }
+    },
+    {
+      "id": "js:runtime/cover-lookup-modal-and-drawer.js#scheduleCoverLookupListingCheck",
+      "action": "Run the next folder check 3 seconds after the last one ended, and read the gallery once when the folder changed",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#scheduleCoverLookupListingCheck:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/cover-lookup/gallery/listing-version",
+          "/utilities/cover-lookup/gallery"
+        ],
+        "forbidden": []
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 1000
+      },
+      "budgets": {
+        "requests": 2,
+        "renderCommits": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/cover-lookup-listing-check.test.js",
+      "testIdentity": "bounded interaction: a changed folder costs its open lookup one check, one gallery read and one render",
+      "performanceTargets": [],
+      "rollback": "Revert the folder check; an open lookup then shows a folder's new pictures only when it is opened again."
     },
     {
       "id": "js:runtime/cover-lookup-modal-and-drawer.js#scheduleDeferredCoverLookupPreviews",
@@ -14312,6 +14390,23 @@
       "command": "python -m pytest tests/py/test_cover_state.py::test_cover_gallery_contract_reads_only_the_selected_album_at_production_library_size",
       "testIdentity": "test_cover_gallery_contract_reads_only_the_selected_album_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_gallery_listing_version",
+      "action": "Serve POST /utilities/cover-lookup/gallery/listing-version",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_gallery_listing_version:route:POST /utilities/cover-lookup/gallery/listing-version"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_d_asgi_routes.py",
+        "music_app/services/local_cover_inventory.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "selected-set",
+      "proof": "static"
     },
     {
       "id": "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_gallery_mark_seen",

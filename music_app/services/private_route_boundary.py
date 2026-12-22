@@ -188,6 +188,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/utilities/cover-lookup/task/{task_id}/clear"): "library.covers.tasks.manage",
     ("POST", "/utilities/cover-lookup/task/{task_id}/mark-action-taken"): "library.covers.tasks.manage",
     ("POST", "/utilities/cover-lookup/gallery"): "library.covers.lookup",
+    ("POST", "/utilities/cover-lookup/gallery/listing-version"): "library.covers.lookup",
     ("POST", "/utilities/cover-lookup/gallery/mark-seen"): "library.covers.tasks.manage",
     ("POST", "/utilities/cover-lookup/start"): "library.covers.lookup",
     ("POST", "/utilities/cover-lookup/task/{task_id}/cancel"): "library.covers.lookup.cancel",

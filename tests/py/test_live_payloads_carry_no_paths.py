@@ -202,3 +202,34 @@ def test_a_listener_names_tracks_by_reference_and_finds_the_album_by_one(library
     for query in ({"track": tracks[0]["path"]}, {"track_path": tracks[0]["path"]}):
         status, _headers, body = run_asgi_request(asgi_app, "GET", "/album-details", query=query)
         assert status == 200 and root not in body.decode("utf-8"), (query, status, body[:300])
+
+
+def test_a_changed_folder_is_read_again_while_an_open_lookup_keeps_asking(library_app):
+    """Q72: background folder reads wait until nobody has used the app for 5 seconds. An open lookup asks more often
+    than that, so its question must not count as use, or the change it waits for would never be read."""
+    asgi_app, fixture, root = library_app
+    as_actor(asgi_app, fixture.actor)
+
+    def post(route, album):
+        status, _headers, body = run_asgi_request(asgi_app, "POST", route, json_body={"album": album})
+        assert status == 200, body[:300]
+        assert leaks(json.loads(body), root) == []
+        return json.loads(body)
+
+    gallery = post("/utilities/cover-lookup/gallery", album_payload(fixture))
+    tracks = {"tracks": [{"path": track["path"]} for track in gallery["album"]["tracks"]]}
+    assert all(re.fullmatch(r"[A-Za-z0-9_-]{22}", track["path"]) for track in tracks["tracks"])
+    ask = lambda: post("/utilities/cover-lookup/gallery/listing-version", tracks)
+    assert ask() == {"version": gallery["local_listing_version"]}, "the answer is the version and nothing else"
+
+    added = Path(fixture.paths[0]).parent / "added.jpg"
+    Image.new("RGB", (64, 64), (200, 10, 10)).save(added, format="JPEG")
+    asgi_app.state.local_cover_inventory.invalidate_paths([str(added)])  # as the folder watcher does
+    deadline = monotonic() + 20
+    while (version := ask()["version"]) == gallery["local_listing_version"]:
+        assert monotonic() < deadline, "the changed folder was never read while the lookup kept asking"
+        sleep(0.2)
+
+    again = post("/utilities/cover-lookup/gallery", album_payload(fixture))
+    assert again["local_listing_version"] == version
+    assert len(again["local_covers"]) == len(gallery["local_covers"]) + 1

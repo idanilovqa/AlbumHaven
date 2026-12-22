@@ -217,6 +217,29 @@ test('FTC-COVERS-045 a cover beside the CD folders saves, and the second artbox 
       await expect(localCard('booklet-page.jpg')).toHaveClass(/\bis-active\b/);
       await expect(localCard('booklet-page.jpg')).toHaveAttribute('data-cover-lookup-local-active', '1');
       await expect(lookup.modal.getByText(/outside the album folder/i)).toHaveCount(0);
+    });
+
+    // Q72 (owner): the lookup opened above stays open while files come and go on disk, in a disc folder and beside them.
+    await stepLogger.step('Q72: the open lookup shows an added picture and drops a deleted one, and keeps both choices', async () => {
+      const image = path.join(fixture.albumDirectory, 'front-scan.jpg');
+      const added = [
+        path.join(fixture.albumDirectory, 'added-beside.jpg'),
+        path.join(path.dirname(fixture.tracks[0].path), 'added-in-disc.jpg'),
+      ];
+      for (const file of added) {
+        fs.copyFileSync(image, file);
+        await expect(localCard(path.basename(file)), 'an added picture appears by itself').toBeVisible({ timeout: 45000 });
+        await expect(localCard('booklet-page.jpg'), 'the saved cover stays marked').toHaveClass(/\bis-active\b/);
+      }
+      await localCard('front-scan.jpg').click();
+      await expect(localCard('front-scan.jpg')).toHaveClass(/\bis-active\b/);
+      for (const file of added) {
+        fs.rmSync(file);
+        await expect(localCard(path.basename(file)), 'a deleted picture leaves by itself').toHaveCount(0, { timeout: 45000 });
+        await expect(localCard('front-scan.jpg'), 'the unsaved choice stays highlighted').toHaveClass(/\bis-active\b/);
+      }
+      await localCard('booklet-page.jpg').click();
+      await expect(localCard('booklet-page.jpg')).toHaveClass(/\bis-active\b/);
       await coverLookupActions.closeModal();
     });
 

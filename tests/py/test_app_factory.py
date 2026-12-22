@@ -822,6 +822,24 @@ def test_dynamic_request_interrupts_cover_preview_backfill(monkeypatch):
     assert activities == ["activity"]
 
 
+@pytest.mark.parametrize("route, counts_as_use", [
+    ("/utilities/cover-lookup/gallery/listing-version", False),
+    ("/utilities/cover-lookup/gallery", True),
+])
+def test_only_an_open_lookups_folder_check_leaves_background_folder_reads_running(route, counts_as_use):
+    import music_app
+
+    asgi_app = music_app.create_asgi_app()
+    activities = []
+    asgi_app.state.local_cover_inventory = types.SimpleNamespace(
+        note_foreground_activity=lambda: activities.append("activity"),
+    )
+
+    run_asgi_request(asgi_app, "POST", route, json_body={})
+
+    assert bool(activities) is counts_as_use
+
+
 def test_library_warmup_stop_during_postgres_prewarm_skips_relation_projection():
     from music_app import _start_library_warmup
 

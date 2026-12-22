@@ -9958,6 +9958,47 @@
       }
     },
     {
+      "id": "js:runtime/utility-loaders-and-cover-lookup.js#readListenStatistics",
+      "action": "An open Integrations page reads its playback numbers once after this device's listens are confirmed; a closed page, or another Settings tab, asks nothing",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#readListenStatistics:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/integrations/lastfm/scrobbles"
+        ],
+        "forbidden": [
+          "/utilities/integrations/lastfm/scrobbles/submit",
+          "/utilities/integrations"
+        ]
+      },
+      "unrelatedChange": true,
+      "cardinalities": {
+        "small": 1,
+        "production": 200
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/utility-integration-settings.test.js",
+      "testIdentity": "bounded interaction: confirmed listens read an open statistics page once, and a closed one never",
+      "performanceTargets": [],
+      "rollback": "Revert the read after a confirmed listen; an open page then stays behind until it is reopened (FTC-PLAYBACK-OFFLINE-009)."
+    },
+    {
       "id": "js:runtime/utility-loaders-and-cover-lookup.js#refreshLastfmTotal",
       "action": "fetch requests installed by refreshLastfmTotal",
       "entrypoints": [
@@ -9978,6 +10019,21 @@
         ],
         "forbidden": []
       }
+    },
+    {
+      "id": "js:runtime/utility-loaders-and-cover-lookup.js#refreshListenStatisticsAfterSave",
+      "action": "Wait for the last of several confirmed listens before the open Integrations page reads its numbers once",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#refreshListenStatisticsAfterSave:timer:scheduleBrowserTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     },
     {
       "id": "js:runtime/utility-loaders-and-cover-lookup.js#refreshTagEditorFolderCompleteness",

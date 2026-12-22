@@ -68,10 +68,11 @@ export class MobileGalleryPinchPage extends MobileTouchFeedbackPage {
   }
 
   // A swipe keeps gliding: a finger position read mid-glide is not where the pinch starts.
-  async waitForScrollToRest() {
+  // `readScrollTop` reads another scroller, such as an album page's outlet.
+  async waitForScrollToRest(readScrollTop = async () => (await this.geometry()).scrollTop) {
     let previous = null;
     await expect.poll(async () => {
-      const { scrollTop } = await this.geometry();
+      const scrollTop = await readScrollTop();
       const resting = scrollTop === previous;
       previous = scrollTop;
       return resting;

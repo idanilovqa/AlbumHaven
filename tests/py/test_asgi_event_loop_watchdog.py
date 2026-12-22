@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import faulthandler
 import gc
 import importlib
 import importlib.metadata
@@ -15,12 +16,30 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.py import slow_test_report
 from tests.py.asgi_testing import (
     EVENT_LOOP_STALL_LIMIT_SECONDS,
     EventLoopStall,
     run_asgi_request,
     run_asgi_request_async,
 )
+
+
+# Each test here takes about a second.
+HANG_SECONDS = 90.0
+
+
+@pytest.fixture(autouse=True)
+def _a_hang_names_its_stacks_and_ends():
+    """These tests block the loop thread and hold the interpreter, so one that hangs could use up its job's time.
+    A C timer dumps every thread's stack to the run's own stderr and ends the process, which pytest-xdist reports
+    as that test's failure. Such a dump can itself crash a running process (`slow_test_report`); this one ends it
+    anyway, and a test that finishes never reaches it."""
+    faulthandler.dump_traceback_later(HANG_SECONDS, exit=True, file=slow_test_report._output_fd)
+    try:
+        yield
+    finally:
+        faulthandler.cancel_dump_traceback_later()
 
 
 async def _respond(send) -> None:

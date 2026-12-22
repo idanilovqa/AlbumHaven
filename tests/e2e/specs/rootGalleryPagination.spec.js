@@ -644,6 +644,9 @@ test('FTC-GALLERY-NAV-031 Artist Tree jump stays local when mounted and supports
       maxSamples: PREPEND_DRIFT_MAX_SAMPLES,
     }).catch(error => ({ samplerError: String(error?.message || error) }));
     for (let attempt = 0; attempt < 40; attempt += 1) {
+      // No wheel once the previous page is requested: its response records the album that must not move,
+      // and a later wheel would move it (FTC-GALLERY-NAV-031). The request can start during the check below.
+      if (prependRequested) break;
       const box = await ui.galleryScroll.boundingBox();
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       await page.mouse.wheel(0, -Math.max(500, Math.floor(box.height * 1.5)));

@@ -869,7 +869,7 @@ def test_featured_artist_sync_reconciles_only_current_and_legacy_generated_rows(
         normalized_sql = _normalized_sql(sql)
         assert "metadata ->> 'source' = any(%(synchronized_sources)s::text[])" in normalized_sql
         assert "metadata ->> 'source' = %(source)s" not in normalized_sql
-        assert "not exists" in normalized_sql
+        assert ") not in (select album_id, artist_id, featured_kind from current_featured_rows)" in normalized_sql
 
     targeted_sql = _normalized_sql(
         scan_cache_persistence._synchronize_targeted_local_album_featured_artists_sql()

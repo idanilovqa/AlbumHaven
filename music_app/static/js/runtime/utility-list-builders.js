@@ -3519,6 +3519,9 @@ function updateTrackModalIfStillShowingAlbum(originalAlbum, updatedAlbums, optio
   if (!stillShowingOriginalAlbum) return;
   if (options.coverFields) {
     Object.assign(currentAlbum, options.coverFields);
+    // The server's confirmation of a cover already drawn at Save changes nothing on the page.
+    if (typeof albumDetailsShowsCovers === 'function'
+      && albumDetailsShowsCovers(document.getElementById('track-modal-cover'), currentAlbum)) return;
     renderTrackModalRelease(currentAlbum);
     return;
   }

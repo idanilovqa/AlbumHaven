@@ -225,7 +225,10 @@ class TcpRelay : AutoCloseable {
     }
 
     private fun connect(client: Socket, targetHost: String, targetPort: Int) {
-        val upstream = Socket()
+        // Its descriptor is made here, before cut can see it: a Socket makes one on first use, and
+        // two threads making it at once leave a closed descriptor that the next close aborts on
+        // (fdsan; CI, run 51042636434: the process ended in DeviceOriginTest in both flavors).
+        val upstream = Socket().apply { setSoLinger(true, 0) }
         open += upstream
         // Accepted as close ran: close's cut may have missed both.
         if (listener.isClosed) {

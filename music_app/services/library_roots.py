@@ -39,6 +39,10 @@ METADATA_CORRECTIONS_DISPLAY_ONLY = "display_only"
 METADATA_CORRECTIONS_WRITE_TAGS = "write_tags"
 _METADATA_CORRECTIONS_MODES = (METADATA_CORRECTIONS_DISPLAY_ONLY, METADATA_CORRECTIONS_WRITE_TAGS)
 _CONFIGURED_ROOT_PATHS_SNAPSHOT_KEY = "_library_root_paths_snapshot"
+# Moves with every roots save, so a read that started before one never publishes over it.
+_CONFIGURED_ROOT_PATHS_GENERATION_KEY = "_library_root_paths_snapshot_generation"
+# Guards the snapshot and its generation, and serializes saves. Reads of the roots run outside it: several cover
+# workers used to queue behind one Postgres read on a snapshot miss and all answer at once.
 _CONFIGURED_ROOT_PATHS_SNAPSHOT_LOCK = RLock()
 
 
@@ -63,6 +67,25 @@ def _store_configured_root_paths_snapshot(
     return root_paths
 
 
+def _root_paths_generation(config: dict[str, object]) -> int:
+    """Read under the snapshot lock; each save moves it on (`_next_root_paths_generation`)."""
+    return int(config.get(_CONFIGURED_ROOT_PATHS_GENERATION_KEY) or 0)
+
+
+def _next_root_paths_generation(config: dict[str, object]) -> None:
+    config[_CONFIGURED_ROOT_PATHS_GENERATION_KEY] = _root_paths_generation(config) + 1
+
+
+def _keep_root_paths_read_at(config: dict[str, object], settings: object, generation: int) -> tuple[Path, ...]:
+    """The roots read at `generation`, published unless a save came in during the read: then the save's own snapshot
+    (or, after a scoped save, none until the next read) stands, and the reader gets the saved roots if there are any."""
+    with _CONFIGURED_ROOT_PATHS_SNAPSHOT_LOCK:
+        if _root_paths_generation(config) == generation:
+            return _store_configured_root_paths_snapshot(config, settings)
+        current = config.get(_CONFIGURED_ROOT_PATHS_SNAPSHOT_KEY)
+    return current if isinstance(current, tuple) else _root_paths_from_settings(settings)
+
+
 def load_library_root_settings(
     config: dict[str, object],
     *,
@@ -75,17 +98,18 @@ def load_library_root_settings(
     from music_app.services.persistence_selection import select_runtime_persistence_adapter
 
     with _CONFIGURED_ROOT_PATHS_SNAPSHOT_LOCK:
-        selection = select_runtime_persistence_adapter("library_roots", config)
-        if selection.effective_backend != PERSISTENCE_BACKEND_POSTGRES:
-            raise ValueError("Postgres runtime persistence adapter is unavailable for library_roots.")
-        store = PostgresLibraryRootSettingsStore(config)
-        settings = (
-            store.load_settings(connection=connection)
-            if connection is not None
-            else store.load_settings()
-        )
-        _store_configured_root_paths_snapshot(config, settings)
-        return settings
+        generation = _root_paths_generation(config)
+    selection = select_runtime_persistence_adapter("library_roots", config)
+    if selection.effective_backend != PERSISTENCE_BACKEND_POSTGRES:
+        raise ValueError("Postgres runtime persistence adapter is unavailable for library_roots.")
+    store = PostgresLibraryRootSettingsStore(config)
+    settings = (
+        store.load_settings(connection=connection)
+        if connection is not None
+        else store.load_settings()
+    )
+    _keep_root_paths_read_at(config, settings, generation)
+    return settings
 
 
 def save_library_root_settings(config: dict[str, object], raw_payload: object, *, library_id=None, media_host_library_id=None) -> dict[str, object]:
@@ -96,6 +120,7 @@ def save_library_root_settings(config: dict[str, object], raw_payload: object, *
             # The process-wide snapshot holds the bootstrap library's roots, never a
             # scoped library's; drop it so the next reader reloads the global roots.
             config.pop(_CONFIGURED_ROOT_PATHS_SNAPSHOT_KEY, None)
+            _next_root_paths_generation(config)
             return result
     from music_app.services.persistence_selection import select_runtime_persistence_adapter
 
@@ -105,6 +130,7 @@ def save_library_root_settings(config: dict[str, object], raw_payload: object, *
             raise ValueError("Postgres runtime persistence adapter is unavailable for library_roots.")
         settings = PostgresLibraryRootSettingsStore(config).save_settings(raw_payload)
         _store_configured_root_paths_snapshot(config, settings)
+        _next_root_paths_generation(config)
         return settings
 
 
@@ -115,14 +141,15 @@ def configured_library_root_paths_snapshot(
 ) -> tuple[Path, ...]:
     with _CONFIGURED_ROOT_PATHS_SNAPSHOT_LOCK:
         cached_root_paths = config.get(_CONFIGURED_ROOT_PATHS_SNAPSHOT_KEY)
-        if isinstance(cached_root_paths, tuple):
-            return cached_root_paths
-        settings = (
-            load_library_root_settings(config, connection=connection)
-            if connection is not None
-            else load_library_root_settings(config)
-        )
-        return _store_configured_root_paths_snapshot(config, settings)
+        generation = _root_paths_generation(config)
+    if isinstance(cached_root_paths, tuple):
+        return cached_root_paths
+    settings = (
+        load_library_root_settings(config, connection=connection)
+        if connection is not None
+        else load_library_root_settings(config)
+    )
+    return _keep_root_paths_read_at(config, settings, generation)
 
 
 def normalize_library_root_settings(raw_payload: object, *, fallback_main_root: Path) -> dict[str, object]:

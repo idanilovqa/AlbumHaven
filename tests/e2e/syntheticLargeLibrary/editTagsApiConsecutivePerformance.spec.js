@@ -158,6 +158,7 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
         phaseTimingsMs: payload.phase_timings_ms || null,
         serverTotalMs: payload.timings?.total_ms ?? null,
         postgresCommitStagesMs: payload.postgres_commit_stages_ms || null,
+        phaseCpuMs: payload.phase_cpu_ms || null,
       };
       edits.push(entry);
       await editTagsApiConsecutiveLocalReport.recordTimingCheckpoint({
@@ -248,6 +249,15 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
       [`${kind}Accepted`, expectComparableTimings(expect.soft, byKind(kind, 'acceptedMs'), `${kind} HTTP 200`)],
       [`${kind}Completed`, expectComparableTimings(expect.soft, byKind(kind, 'completedMs'), `${kind} completed save`)],
     ]));
+    // A series that is not comparable prints its slowest save's wall and CPU time per phase: wall far above CPU says
+    // the server was kept off CPU rather than working (FTC-TAGS-032P). Diagnostic only; the rule is unchanged.
+    for (const kind of ['split', 'merge']) {
+      if (comparability[`${kind}Accepted`].comparable && comparability[`${kind}Completed`].comparable) continue;
+      const slowest = edits.filter((edit) => edit.kind === kind)
+        .reduce((slow, edit) => (edit.acceptedMs > slow.acceptedMs ? edit : slow));
+      console.log(`[edit-tags-api-consecutive] slowest ${kind} save (${slowest.label}, ${Math.round(slowest.acceptedMs)} ms): `
+        + `phase wall ms ${JSON.stringify(slowest.phaseTimingsMs)} | phase CPU ms ${JSON.stringify(slowest.phaseCpuMs)}`);
+    }
     const metrics = Object.fromEntries(BUDGET_KEYS.map((key) => [key, Math.max(...samples[key])]));
     for (const key of BUDGET_KEYS) {
       await editTagsApiConsecutiveLocalReport.recordTimingCheckpoint({

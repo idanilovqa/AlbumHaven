@@ -264,7 +264,7 @@ test('performance Windows runners expand the IPv4 dynamic port range before brow
     portRangeStep,
     /netsh\s+interface\s+ipv4\s+set\s+dynamicport\s+tcp\s+start=10000\s+num=55535/i,
   );
-  assert.ok(job.indexOf(portRangeStep) < job.indexOf('- name: Validate performance matrix ownership'));
+  assert.ok(job.indexOf(portRangeStep) < job.indexOf('- name: Run sequential isolated performance shard'));
 });
 
 test('Windows jobs and foundation manifests provision one exact cross-platform Chrome build', () => {
@@ -308,7 +308,7 @@ test('each shard fetches an immutable profile or cover seed before pull-request 
   assert.ok(fixtureFetch.includes(`|| '${FIXTURE_MANIFEST_SHA256}'`));
   assert.ok(job.indexOf('Fetch immutable performance fixture') < job.indexOf('Install Node dependencies'));
   assert.ok(job.indexOf('Fetch immutable performance fixture') < job.indexOf('Resolve performance shard configuration'));
-  assert.ok(job.indexOf('Fetch immutable performance fixture') < job.indexOf('Validate performance matrix ownership'));
+  assert.ok(job.indexOf('Fetch immutable performance fixture') < job.indexOf('Run sequential isolated performance shard'));
   assert.match(job, /ALBUM_HAVEN_APPROVED_COVER_ROOT=\$approvedCoverRoot/);
   assert.match(job, /ALBUM_HAVEN_FIXTURE_ROOT= /);
   assert.match(job, /ALBUM_HAVEN_MEDIA_ROOT= /);
@@ -467,6 +467,71 @@ test('the production-calibration shards restore the cached library image on a hi
   const { PERFORMANCE_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
   assert.deepEqual(Object.keys(PERFORMANCE_SHARDS).filter((shard) => PERFORMANCE_SHARDS[shard].libraryImage).sort(),
     EXPECTED_SHARDS.map(({ shard }) => shard).filter((shard) => shard.startsWith('synthetic-production-library-')).sort());
+});
+
+test('an app change still finds the raw library image, which only the image job saves after its own load', () => {
+  const lf = workflow.replace(/\r\n/g, '\n');
+  const broken = (from, to) => {
+    assert.ok(lf.includes(from), from);
+    const changed = lf.split(from).join(to);
+    return validator.validateLibraryImage(changed, validator.performanceJobSource(changed));
+  };
+  const imageJob = lf.slice(lf.indexOf('\n  e2e_performance_library_image:'), lf.indexOf('\n  test_android:'));
+  const rawKey = validator.namedWorkflowStep(imageJob, 'Restore the cached raw library image').match(/\n\s+key: (.+)/)[1];
+  assert.ok(rawKey.startsWith('performance-library-raw-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-'));
+  assert.doesNotMatch(rawKey, /music_app/);
+  const shardJob = lf.slice(lf.indexOf('\n  e2e_performance_ci:'));
+  assert.equal(validator.namedWorkflowStep(shardJob, 'Restore the cached raw library image').match(/\n\s+key: (.+)/)[1], rawKey);
+  for (const [from, to, message] of [
+    // The app code in the raw key would make every app change a raw miss too.
+    ["'album-haven-app/scripts/postgres/**') }}", "'album-haven-app/scripts/postgres/**', 'album-haven-app/music_app/**') }}", 'never the app code'],
+    // Every input of the load must be in the key, or a changed load restores a stale raw image.
+    ["'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', ", '', 'never the app code'],
+    ["          key: performance-library-raw-image-", "          lookup-only: true\n          key: performance-library-raw-image-", 'never the app code'],
+    // A raw image restored after it was built (prepared hit) or saved after a raw hit would carry nothing new.
+    ["steps.library_image_cache.outputs.cache-hit != 'true' && steps.raw_library_image_cache.outputs.cache-hit != 'true' }}",
+      "steps.library_image_cache.outputs.cache-hit != 'true' }}", 'only after the image job loaded the fixture'],
+    ['key: ${{ steps.raw_library_image_cache.outputs.cache-primary-key }}', 'key: ${{ steps.library_image_cache.outputs.cache-primary-key }}',
+      'only after the image job loaded the fixture'],
+    ['@{ RawLibraryImageExport = ', '@{ Unused = ', 'export it after its own load'],
+    ["if: ${{ startsWith(matrix.shard, 'synthetic-production-library-') && steps.library_image_cache.outputs.cache-hit != 'true' }}",
+      "if: ${{ startsWith(matrix.shard, 'synthetic-production-library-') }}", 'only on a prepared miss'],
+    ['$runnerArguments += @{ RawLibraryImage = ', '$unused = @{ RawLibraryImage = ', 'only a raw hit may pass -RawLibraryImage'],
+  ]) {
+    assert.ok(broken(from, to).some((error) => error.includes(message)), `${from} -> ${message}`);
+  }
+});
+
+test('gallery-artwork-diversity caches its derivative on the generator inputs and saves only a checked one', () => {
+  const lf = workflow.replace(/\r\n/g, '\n');
+  const shardJob = validator.performanceJobSource(lf);
+  assert.deepEqual(validator.validateArtworkDiversityDerivative(shardJob), []);
+  const broken = (from, to) => {
+    assert.ok(shardJob.includes(from), from);
+    return validator.validateArtworkDiversityDerivative(shardJob.split(from).join(to));
+  };
+  for (const [from, to, message] of [
+    // A key without the app's own inputs would restore a derivative of another generator or fixture.
+    ['-generator-38aa02ef034c6235362950946fdf15a4a9a65dc4-512-960-', '-generator-512-960-', 'pinned generator inputs'],
+    ["'album-haven-app/requirements*.txt') }}", "'album-haven-app/requirements*.txt', 'album-haven-app/music_app/**') }}", 'never the app code'],
+    // The runner's pinned commit changing without the key would leave the old derivative in place.
+    ['GeneratorCommit = "38aa02ef034c6235362950946fdf15a4a9a65dc4"', 'GeneratorCommit = "0000000000000000000000000000000000000000"', 'pinned generator inputs'],
+    ['ArtworkDiversityCache = Join-Path', 'Unused = Join-Path', 'as -ArtworkDiversityCache'],
+    // Only a derivative whose checks passed (the marker comes last) is saved, and never over a hit.
+    ["&& hashFiles('artwork-diversity-derivative/derivative.json') != '' ", '', 'once its checked marker exists'],
+    ["steps.artwork_diversity_cache.outputs.cache-hit != 'true' && ", '', 'only after a miss'],
+  ]) {
+    assert.ok(broken(from, to).some((error) => error.includes(message)), `${from} -> ${message}`);
+  }
+});
+
+test('the shard runner prepares the library from a raw image instead of loading the fixture', () => {
+  const runner = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'run-performance-shard.ps1'), 'utf8').replace(/\r\n/g, '\n');
+  const build = runner.slice(runner.indexOf('function Build-PerformanceImage {'), runner.indexOf('\n}\n', runner.indexOf('function Build-PerformanceImage {')));
+  assert.match(build, /if \(\$RawLibraryImage\) \{[\s\S]*'--mode=restore-library-image', '--kind=raw', '--variants=missing'[\s\S]*\$arguments \+= '--from-library-image'\s*\n\s*\} else \{\s*\n\s*Import-FixtureIntoDatabase 'missing'/);
+  assert.match(runner, /\} elseif \(\$RawLibraryImage -or \(\$FixtureMode -eq 'preloaded-release' -and \$restoresDatabase\)\) \{\s*\n\s*Build-PerformanceImage/);
+  assert.match(runner, /if \(\$RawLibraryImageExport\) \{ \$exports\.raw = \$RawLibraryImageExport \}/);
+  assert.match(runner, /throw 'Only the image job exports the raw library image, and only when it loaded the fixture itself\.'/);
 });
 
 test('the shard runner restores a given library image instead of building one and freezes it per target', () => {

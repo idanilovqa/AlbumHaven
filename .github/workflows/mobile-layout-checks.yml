@@ -159,8 +159,6 @@ jobs:
             visit('test-results/mobile-screenshots');
             visit('test-results/mobile-layout');
             visit('test-results/mobile-feedback');
-            if (fs.existsSync('test-results/mobile-feedback-results.json')) files.push('test-results/mobile-feedback-results.json');
-            if (fs.existsSync('test-results/mobile-layout-results.json')) files.push('test-results/mobile-layout-results.json');
             const source = cp.execFileSync('git', ['rev-parse', 'HEAD'], {encoding: 'utf8'}).trim();
             fs.mkdirSync('test-results', {recursive: true});
             fs.writeFileSync('test-results/mobile-evidence.json', JSON.stringify({source_commit: source, fixture: 'Isolated PostgreSQL and generated albums; production application and routes', files}, null, 2));

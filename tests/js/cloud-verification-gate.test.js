@@ -9,6 +9,8 @@ const validatorPath = path.join(root, 'scripts', 'ci', 'validate-cloud-verificat
 const { pipelineTriggerErrors, workflowJobOf } = require(path.join(root, 'scripts', 'ci', 'pipeline-change-class.cjs'));
 const { PERFORMANCE_SHARDS } = require(path.join(root, 'scripts', 'ci', 'resolve-ci-shard.cjs'));
 const LIBRARY_IMAGE_JOB = 'e2e_performance_library_image';
+const OWNERSHIP_JOB = 'ci_ownership';
+const START_WAVE_JOB = 'start_wave_two';
 
 const REQUIRED_JOBS = [
   'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
@@ -32,6 +34,9 @@ function validInput(mode = 'trusted', reviewMode = 'full') {
   if (trusted) REVIEW_JOBS.forEach((job, index) => { jobResults[job] = reviewExpectations[index]; });
   for (const job of ANDROID_JOBS) jobResults[job] = 'skipped';
   jobResults[LIBRARY_IMAGE_JOB] = trusted ? 'success' : 'skipped';
+  jobResults[OWNERSHIP_JOB] = trusted ? 'success' : 'skipped';
+  // test_js runs in every full run, fork included, so the wave job always succeeds here.
+  jobResults[START_WAVE_JOB] = 'success';
   return {
     mode,
     pipelineMode: 'full',
@@ -46,12 +51,12 @@ function validInput(mode = 'trusted', reviewMode = 'full') {
 
 test('a trusted full run passes only when its functional matrix was every functional job', () => {
   const { FUNCTIONAL_JOBS, validateCloudVerificationGate } = require(validatorPath);
-  assert.equal(FUNCTIONAL_JOBS.length, 22);
+  assert.equal(FUNCTIONAL_JOBS.length, 33);
   assert.equal(validateCloudVerificationGate(validInput()).conclusion, 'success');
-  for (const functionalJobs of [undefined, [], FUNCTIONAL_JOBS.slice(1), [...FUNCTIONAL_JOBS, 'functional-job-21']]) {
+  for (const functionalJobs of [undefined, [], FUNCTIONAL_JOBS.slice(1), [...FUNCTIONAL_JOBS, 'functional-job-32']]) {
     const result = validateCloudVerificationGate({ ...validInput(), functionalJobs });
     assert.equal(result.conclusion, 'failure');
-    assert.deepEqual(result.errors, ['e2e_functional must run all 22 functional jobs']);
+    assert.deepEqual(result.errors, ['e2e_functional must run all 33 functional jobs']);
   }
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   assert.match(workflow, /FUNCTIONAL_JOBS_JSON: \$\{\{ needs\.review_scope\.outputs\.functional_jobs_json \}\}/);
@@ -322,6 +327,9 @@ function classInput(changeClass, selectedJobs, mode = 'trusted') {
     input.jobResults[job] = selectedJobs.includes(job) && (mode === 'trusted' || portable.includes(job)) ? 'success' : 'skipped';
   }
   input.jobResults[LIBRARY_IMAGE_JOB] = input.jobResults.e2e_performance_ci;
+  input.jobResults[OWNERSHIP_JOB] = [input.jobResults.e2e_functional, input.jobResults.e2e_performance_ci].includes('success') ? 'success' : 'skipped';
+  const { WAVE_TWO_JOBS } = require(validatorPath);
+  input.jobResults[START_WAVE_JOB] = WAVE_TWO_JOBS.some((job) => input.jobResults[job] === 'success') ? 'success' : 'skipped';
   return { ...input, changeClass, selectedJobs };
 }
 
@@ -345,6 +353,49 @@ test('the library image job must succeed exactly when a shard that restores it r
   assert.equal(conclusion(sharedFixture), 'success');
   assert.equal(conclusion(withImage(sharedFixture, 'success')), 'failure');
   assert.equal(conclusion(withImage(validInput('fork'), 'success')), 'failure');
+});
+
+test('the one ownership check must succeed whenever functional or performance ran', () => {
+  const { validateCloudVerificationGate } = require(validatorPath);
+  const withOwnership = (input, result) => ({ ...input, jobResults: { ...input.jobResults, [OWNERSHIP_JOB]: result } });
+  const full = validInput();
+  assert.equal(validateCloudVerificationGate(full).conclusion, 'success');
+  // Missing, skipped, cancelled and failed all block.
+  for (const result of [undefined, 'skipped', 'cancelled', 'failure']) {
+    assert.deepEqual(validateCloudVerificationGate(withOwnership(full, result)).errors, [`${OWNERSHIP_JOB} must be success`]);
+  }
+  // Functional alone (ci-only) still needs it; without functional and performance it must not run.
+  const ciOnly = classInput('ci-only', ['test_js', 'e2e_functional']);
+  assert.equal(validateCloudVerificationGate(ciOnly).conclusion, 'success');
+  assert.equal(validateCloudVerificationGate(withOwnership(ciOnly, 'skipped')).conclusion, 'failure');
+  const docsOnly = classInput('docs-only', []);
+  assert.equal(validateCloudVerificationGate(docsOnly).conclusion, 'success');
+  assert.equal(validateCloudVerificationGate(withOwnership(docsOnly, 'success')).conclusion, 'failure');
+  // A fork runs neither suite, so the check never runs there.
+  assert.ok(validateCloudVerificationGate(withOwnership(validInput('fork'), 'success')).errors.includes(`${OWNERSHIP_JOB} must be skipped`));
+});
+
+test('the start wave job blocks under its own name when it did not succeed, and must not run alone', () => {
+  const { validateCloudVerificationGate, WAVE_TWO_JOBS } = require(validatorPath);
+  const withWave = (input, result) => ({ ...input, jobResults: { ...input.jobResults, [START_WAVE_JOB]: result } });
+  // Its jobs were skipped because it failed or was cancelled: the gate names the wave job, not only them.
+  const waveFailed = (input, result) => {
+    const failed = withWave(input, result);
+    for (const job of WAVE_TWO_JOBS) failed.jobResults[job] = 'skipped';
+    return failed;
+  };
+  for (const mode of ['trusted', 'fork']) {
+    for (const result of [undefined, 'skipped', 'cancelled', 'failure']) {
+      const { conclusion, errors } = validateCloudVerificationGate(waveFailed(validInput(mode), result));
+      assert.equal(conclusion, 'failure');
+      assert.ok(errors.includes(`${START_WAVE_JOB} must be success`), `${mode} ${result}: ${errors}`);
+    }
+  }
+  // A class whose selection has no wave-two job skips the wave job, and a run of it then fails.
+  const docsOnly = classInput('docs-only', []);
+  assert.equal(docsOnly.jobResults[START_WAVE_JOB], 'skipped');
+  assert.equal(validateCloudVerificationGate(docsOnly).conclusion, 'success');
+  assert.deepEqual(validateCloudVerificationGate(withWave(docsOnly, 'success')).errors, [`${START_WAVE_JOB} must be skipped`]);
 });
 
 test('the gate accepts skipped test jobs only where the recorded change class skips them', () => {
@@ -405,6 +456,14 @@ test('workflow runs the Android jobs behind reviews only for Android changes and
   assert.doesNotMatch(unit, /android-unsigned-apks-/);
   assert.match(unit, /sha256sum "\$\{apks\[@\]\}"/);
   assert.match(unit, /unsigned-apk-sha256\.txt/);
+  // The sandbox flavor's unit tests run in their own leg, under the names android-promote requires.
+  const { BUILD_JOB_SETS } = require(path.join(root, 'scripts', 'ci', 'android-promotion.cjs'));
+  const buildLegs = [...unit.matchAll(/^ {10}- \{ leg: ([\w-]+), title: "?([^"}]+?)"? \}\r?$/gm)].map(([, leg, title]) => [leg, `Android ${title}`]);
+  assert.deepEqual(buildLegs, [['build', BUILD_JOB_SETS[0][0]], ['sandbox-unit-tests', BUILD_JOB_SETS[0][1]]]);
+  assert.match(unit, /name: Android \$\{\{ matrix\.title \}\}/);
+  assert.match(unit, /fail-fast: false/);
+  assert.match(unit, /if: \$\{\{ matrix\.leg == 'build' \}\}\r?\n {8}working-directory: apps\/android-shell\r?\n {8}run: \.\/gradlew --no-daemon --console=plain testStableDebugUnitTest :playback-engine:testDebugUnitTest\r?\n/);
+  assert.match(unit, /if: \$\{\{ matrix\.leg == 'sandbox-unit-tests' \}\}\r?\n {8}working-directory: apps\/android-shell\r?\n {8}run: \.\/gradlew --no-daemon --console=plain testSandboxDebugUnitTest\r?\n/);
   const instrumentation = workflow.slice(workflow.indexOf('  test_android_instrumentation:'), workflow.indexOf('  test_js:'));
   // One leg per job of tests/ci/android-connected-jobs.json, named as android-promote requires them.
   const legs = JSON.parse(fs.readFileSync(path.join(root, 'tests', 'ci', 'android-connected-jobs.json'), 'utf8')).jobs;

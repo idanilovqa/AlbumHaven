@@ -3396,6 +3396,137 @@ test('functional-core app startup completes shared gallery, cover, and utility w
   });
 });
 
+test('a settle start runs the scan the runner names after background idle, and a test run never scans', async () => {
+  // A test run's start never scans, even with the flag.
+  const testRunEvents = [];
+  await _private.startManagedIsolatedApp({
+    PLAYWRIGHT_PYTHON: 'python-test.exe',
+    PLAYWRIGHT_PORT: '4324',
+    PLAYWRIGHT_PROVIDER_PORT: '4326',
+    ALBUM_HAVEN_FIXTURE_PROFILE: 'functional-core',
+    ALBUM_HAVEN_E2E_SETTLE_SCAN: 'full',
+  }, {
+    spawnFn: () => createFakeChildProcess(5460),
+    readProcessCreationIdentityFn: () => 'python-functional-start',
+    probeHttpStatusReadyFn: async () => true,
+    authenticateFunctionalFixtureFn: async () => ({}),
+    prewarmFunctionalFixtureFn: async () => true,
+    waitForFunctionalFixtureBackgroundIdleFn: async () => { testRunEvents.push('background-idle'); },
+    settleScanFunctionalFixtureFn: async () => { testRunEvents.push('scan'); },
+    stdout: { write() {} },
+    stderr: { write() {} },
+  });
+  assert.deepEqual(testRunEvents, ['background-idle']);
+
+  const requestHeaders = { Cookie: '__Host-album_haven_session=test-session' };
+  const settle = async (scan) => {
+    const child = createFakeChildProcess(5457);
+    const events = [];
+    const waitIdle = async () => { events.push('background-idle'); };
+    await _private.startManagedIsolatedApp({
+      PLAYWRIGHT_PYTHON: 'python-test.exe',
+      PLAYWRIGHT_PORT: '4324',
+      PLAYWRIGHT_PROVIDER_PORT: '4326',
+      ALBUM_HAVEN_FIXTURE_PROFILE: 'functional-core',
+      ALBUM_HAVEN_E2E_SETTLE_ONLY: '1',
+      ...(scan ? { ALBUM_HAVEN_E2E_SETTLE_SCAN: scan } : {}),
+    }, {
+      spawnFn: () => child,
+      readProcessCreationIdentityFn: () => 'python-functional-start',
+      probeHttpStatusReadyFn: async () => true,
+      authenticateFunctionalFixtureFn: async () => requestHeaders,
+      prewarmFunctionalFixtureFn: async () => true,
+      waitForFunctionalFixtureBackgroundIdleFn: waitIdle,
+      settleScanFunctionalFixtureFn: async (managedChild, port, options) => {
+        events.push('full-rescan');
+        assert.equal(managedChild, child);
+        assert.equal(port, 4324);
+        assert.deepEqual(options.requestHeaders, requestHeaders);
+        assert.equal(options.waitForFunctionalFixtureBackgroundIdleFn, waitIdle);
+      },
+      stdout: { write() {} },
+      stderr: { write() {} },
+    });
+    return events;
+  };
+  assert.deepEqual(await settle('full'), ['background-idle', 'full-rescan']);
+  assert.deepEqual(await settle(null), ['background-idle']);
+  // The quick scan marked the fixture's seeded tracks without a file missing (P9-CI-033 run 50984334316).
+  await assert.rejects(settle('quick'), /ALBUM_HAVEN_E2E_SETTLE_SCAN must be one of full, not quick/);
+});
+
+function settleScanFetch(statuses, { refreshStatus = 200 } = {}) {
+  const requests = [];
+  return {
+    requests,
+    fetchHttpResponseCompleteFn: async (url, options) => {
+      requests.push({ url, options });
+      if (url.endsWith('/refresh-api')) return { ok: refreshStatus === 200, statusCode: refreshStatus, body: '{}' };
+      return {
+        ok: true,
+        statusCode: 200,
+        body: JSON.stringify(statuses.length > 1 ? statuses.shift() : statuses[0]),
+        setCookieHeaders: ['__Host-album_haven_csrf=token-1; Path=/; Secure'],
+      };
+    },
+  };
+}
+
+test('a settle scan posts as the app bar does and waits for that scan to complete, then for background idle', async () => {
+  const child = createFakeChildProcess(5458);
+  const { requests, fetchHttpResponseCompleteFn } = settleScanFetch([
+    { scan_generation: 4, scan_in_progress: false, scan_outcome: 'completed' },
+    { scan_generation: 4, scan_in_progress: false, scan_outcome: 'completed' },
+    { scan_generation: 5, scan_in_progress: true, scan_outcome: 'running' },
+    { scan_generation: 5, scan_in_progress: false, scan_outcome: 'completed' },
+  ]);
+  let idle = null;
+  let now = 0;
+  await _private.settleScanFunctionalFixture(child, 4324, {
+    requestHeaders: { Cookie: 'session=test' },
+    fetchHttpResponseCompleteFn,
+    waitForFunctionalFixtureBackgroundIdleFn: async (managedChild, port, options) => { idle = { managedChild, port, options }; },
+    nowFn: () => now,
+    sleepFn: async (milliseconds) => { now += milliseconds; },
+  });
+  const post = requests.find((request) => request.url.endsWith('/refresh-api'));
+  assert.equal(post.options.method, 'POST');
+  assert.equal(post.options.body, JSON.stringify({ full_rescan: true }));
+  assert.equal(post.options.headers.Cookie, 'session=test; __Host-album_haven_csrf=token-1');
+  assert.equal(post.options.headers['x-album-haven-csrf'], 'token-1');
+  assert.equal(post.options.headers.Origin, 'http://127.0.0.1:4324');
+  // The status read before the POST, and two after it: the one generation-4 read still counts as unfinished.
+  assert.equal(requests.filter((request) => request.url.endsWith('/status')).length, 4);
+  assert.equal(idle.managedChild, child);
+  assert.equal(idle.port, 4324);
+  assert.deepEqual(idle.options.requestHeaders, { Cookie: 'session=test' });
+});
+
+test('a settle scan that is refused, ends other than completed, or never ends fails the settle start', async () => {
+  const child = createFakeChildProcess(5459);
+  const options = (fetch, extra = {}) => {
+    let now = 0;
+    return {
+      ...fetch,
+      waitForFunctionalFixtureBackgroundIdleFn: async () => assert.fail('no idle wait after a failed scan'),
+      nowFn: () => now,
+      sleepFn: async (milliseconds) => { now += milliseconds; },
+      ...extra,
+    };
+  };
+  await assert.rejects(_private.settleScanFunctionalFixture(child, 4324, options(settleScanFetch(
+    [{ scan_generation: 1, scan_in_progress: false }], { refreshStatus: 409 },
+  ))), /refused with HTTP 409/);
+  await assert.rejects(_private.settleScanFunctionalFixture(child, 4324, options(settleScanFetch([
+    { scan_generation: 1, scan_in_progress: false },
+    { scan_generation: 2, scan_in_progress: false, scan_outcome: 'failed' },
+  ]))), /ended failed/);
+  await assert.rejects(_private.settleScanFunctionalFixture(child, 4324, options(settleScanFetch([
+    { scan_generation: 1, scan_in_progress: false },
+    { scan_generation: 2, scan_in_progress: true },
+  ]), { timeoutMs: 2000 })), /Timed out after 2000 ms/);
+});
+
 test('fixture-profile startup fails instead of skipping the Problematic Files index wait when sign-in fails', async () => {
   const child = createFakeChildProcess(5456);
   let indexWaits = 0;
@@ -3573,6 +3704,32 @@ test('functional fixture startup waits for a stable idle production status befor
       },
     })),
   );
+});
+
+test('functional fixture background idle waits for the file identity and folder file count backfills', async () => {
+  const child = createFakeChildProcess(5458);
+  const idle = {
+    scan_in_progress: false,
+    relations_in_progress: false,
+    covers_in_progress: false,
+    pending_cover_refresh_after_scan: false,
+  };
+  const responses = [
+    { ...idle, file_identity_backfill_in_progress: true, folder_file_counts_backfill: null },
+    { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: { roots_done: 0, roots_total: 1 } },
+    { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: null },
+    { ...idle, file_identity_backfill_in_progress: true, folder_file_counts_backfill: null },
+    { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: null },
+    { ...idle, file_identity_backfill_in_progress: false },
+  ];
+  let reads = 0;
+  await _private.waitForFunctionalFixtureBackgroundIdle(child, 4325, {
+    fetchHttpResponseCompleteFn: async () => ({ ok: true, body: JSON.stringify(responses[reads++]) }),
+    sleepFn: async () => {},
+    stablePollCount: 2,
+  });
+  // Idle only on two reads in a row with neither running (a missing field is an app without that backfill).
+  assert.equal(reads, 6);
 });
 
 const FIXTURE_COVER_REF = 'fixtureCoverRef0000000';

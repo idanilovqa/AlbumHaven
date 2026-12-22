@@ -10,8 +10,9 @@ then freezes it as two template databases next to it:
   load-fixture-profile.prepare_relation_projection). Cases that assert a first start (its sign-in,
   start-up repairs or rebuilds) and invocations that start the app differently start on it.
 * ``<database>_img_started``: ``ready`` after one settled default start of the test app (``freeze``,
-  after the runner's settle-only start: harness seeding, sign-in, prewarm, background idle). Every other
-  case starts on it, so its own start rewrites nothing a previous start already wrote.
+  after the runner's settle-only start: harness seeding, sign-in, prewarm, background idle, then one Full
+  Rescan through the app's own route and idle again). Every other case starts on it, so its own start
+  rewrites nothing a previous start already wrote, and its own scan nothing a previous scan did.
 
 ``restore`` replaces the job database with a fresh clone of one image (CREATE DATABASE ... TEMPLATE)
 instead of replaying every table. It refuses while any session still uses the job database: state
@@ -21,8 +22,9 @@ database, and ``writes`` reports the rows an invocation changed and whose they a
 P9-CI-033). Only the harness-only cloner role the bootstrap creates (CREATEDB plus the job migrator's
 ownership) creates or drops databases; the app and tests never receive it.
 
-``dump-library-image`` and ``restore-library-image`` carry the performance shards' prepared synthetic library
-from one image job to every shard (P9-CI-047; see LIBRARY_IMAGE_VERSION).
+``dump-library-image`` and ``restore-library-image`` carry the performance shards' synthetic library from one
+image job to every shard (P9-CI-047; see LIBRARY_IMAGE_VERSION) at two levels: the prepared image, and the raw
+image a shard prepares itself when only the app changed (``build --from-library-image``).
 """
 from __future__ import annotations
 
@@ -346,7 +348,7 @@ def prepare_playback_caches(database_url: str, folders: tuple[str, ...] = PLAYBA
     with psycopg.connect(database_url, autocommit=True) as connection:
         loader.validate_connected_identity(connection, database_url)
         rows = connection.execute(
-            """select f.private_path, r.root_path, replace(f.relative_path, chr(92), '/') as relative_path
+            """select f.private_path, r.root_path, f.relative_path
                from library.local_track_files f
                join library.library_roots r on r.id = f.library_root_id
                where r.is_active is true and f.scan_cache_stale is false
@@ -355,7 +357,9 @@ def prepare_playback_caches(database_url: str, folders: tuple[str, ...] = PLAYBA
     paths: list[Path] = []
     found: set[str] = set()
     for private_path, root_path, relative_path in rows:
-        folder = next((folder for folder in folders if str(relative_path).startswith(f"{folder}/")), None)
+        # The loader stores a relative path; a scan leaves it empty, on the root it registers for the media.
+        relative_path = (relative_path or os.path.relpath(private_path, root_path)).replace("\\", "/")
+        folder = next((folder for folder in folders if relative_path.startswith(f"{folder}/")), None)
         if folder is None:
             continue
         resolved = resolve_configured_media_path({}, private_path, configured_root_paths=[Path(root_path)])
@@ -380,6 +384,42 @@ def prepare_playback_caches(database_url: str, folders: tuple[str, ...] = PLAYBA
 
     asyncio.run(build_peaks())
     return {"tracks": len(paths), "folders": len(found), "ms": round((time.perf_counter() - started) * 1000)}
+
+
+_BACKFILLS_SQL = """
+    with library as (
+      select libraries.id
+      from app.bootstrap_owners owners
+      join library.libraries libraries
+        on libraries.owner_account_id = owners.account_id
+       and libraries.name = 'Local Library'
+       and libraries.library_kind = 'local'
+      where owners.owner_key = 'local-bootstrap-owner'
+      limit 1
+    )
+    select (select state.status from library.file_identity_backfill_state state
+            join library on state.library_id = library.id) as file_identity,
+           coalesce((select backfills.completed_at is not null from library.local_folder_file_count_backfills backfills
+                     join library on backfills.library_id = library.id), false) as folder_file_counts,
+           (select count(*) from library.local_track_files files
+            join library.local_tracks tracks on tracks.id = files.track_id
+            join library on tracks.library_id = library.id
+            where files.scan_cache_stale) as missing_track_files
+"""
+
+
+def backfills(connection: Any) -> dict[str, Any]:
+    """The persisted completion of the app's one-time start-up backfills (the file identity backfill's state row
+    and the folder file counts' completion row) and how many track files are marked missing. A backfill that
+    has not started yet has no completion, so it never reads as done."""
+    file_identity, folder_file_counts, missing = connection.execute(_BACKFILLS_SQL).fetchone()
+    return {
+        "golden_image": "backfills",
+        "complete": file_identity == "completed" and bool(folder_file_counts),
+        "file_identity": file_identity,
+        "folder_file_counts": bool(folder_file_counts),
+        "missing_track_files": int(missing),
+    }
 
 
 def stale_playback_caches(connection: Any) -> dict[str, Any]:
@@ -485,6 +525,12 @@ def freeze_variant(
         record_identity(connection, key=key, variant=variant)
         report_pending_journal(connection, variant)
         refuse_cold_image_caches(connection, variant)
+        # A TEMPLATE clone copies the dead rows but not the statistics counters autovacuum reads, so a clone is
+        # never vacuumed: freeze each image compact and analyzed (the started one follows a Full Rescan that
+        # rewrote every row; P9-CI-033).
+        connection.execute(sql.SQL("vacuum (analyze) {}").format(
+            sql.SQL(", ").join(sql.Identifier(*table) for table in application_tables(connection))
+        ))
         if guard_root is not None:
             # The settled start's probe explains, column by column, what a start changes in these two.
             fingerprint = write_guard.fingerprint(
@@ -527,7 +573,10 @@ def build(
     connect: Callable[..., Any] = psycopg.connect,
     prepare_relation_projection: Callable[[str], None] | None = None,
     prepare_deploy_state: Callable[[str], None] | None = None,
+    from_library_image: bool = False,
 ) -> dict[str, Any]:
+    """Freezes the loaded job database as missing, prepares it and freezes each prepared variant. From a restored
+    raw library image the job database already holds the missing image, frozen by the restore."""
     started = time.perf_counter()
     phases: dict[str, int] = {}
     validate_cloner_url(cloner_url, database_suffix(database_url))
@@ -546,6 +595,8 @@ def build(
             migrations_sha256=migration_ledger_sha256(connection),
             profile=profile,
         )
+        if from_library_image and read_identity(connection)[:2] != (key, "missing"):
+            raise RuntimeError("the job database does not hold this checkout's restored raw library image")
     fingerprints: dict[str, Any] = {}
 
     def freeze(variant: str, since: float) -> float:
@@ -557,7 +608,7 @@ def build(
             fingerprints[variant] = fingerprint
         return phase(f"freeze-{variant}", since)
 
-    mark = freeze("missing", started)
+    mark = phase("restored-missing", started) if from_library_image else freeze("missing", started)
     if with_deploy:
         # The deploy step alone (prepare_duplicate_results); the app's first start builds the rest.
         deploy(database_url)
@@ -650,12 +701,16 @@ def verify(
 # shard restores the dump into its own job database, proves it against the inventory saved with the dump, and
 # freezes it as its per-target images, instead of loading and preparing the library itself. Synthetic fixtures
 # only: the dump is a CI build artifact, never a production copy.
-LIBRARY_IMAGE_VERSION = 1
+LIBRARY_IMAGE_VERSION = 2
 LIBRARY_IMAGE_MANIFEST = "library-image.json"
-# In restore order. Database-mutating targets restore ready between targets; the cold-start target restores deploy
-# on every attempt (its fixtureState). No performance target starts on missing. Ready comes last: the job database
-# then holds it.
-LIBRARY_IMAGE_VARIANTS = ("deploy", "ready")
+# Each kind's variants, in restore order; the last is the one the job database then holds.
+# prepared: database-mutating targets restore ready between targets; the cold-start target restores deploy on every
+#   attempt (its fixtureState). No performance target starts on missing.
+# raw: the fixture as loaded, before any preparation. Loading runs only SQL (the bootstrap's migrations and the
+#   loader's `missing` load), never music_app, so the raw image is cached under the fixture, the migrations and the
+#   loader alone and outlives every app change; a shard then runs only the preparation on it.
+LIBRARY_IMAGE_KINDS = {"prepared": ("deploy", "ready"), "raw": ("missing",)}
+LIBRARY_IMAGE_VARIANTS = LIBRARY_IMAGE_KINDS["prepared"]
 PG_TOOL_JOBS = 4
 # The bootstrap's own preparation of the library schema and pg_trgm in it (bootstrap-windows-postgres.ps1). The
 # restore leaves both entries of the dump out: the extension lives in the schema the dump would create.
@@ -802,16 +857,18 @@ def run_pg_tool(arguments: list[str]) -> None:
         raise RuntimeError(f"{Path(arguments[0]).stem} failed with exit code {result.returncode}")
 
 
-def read_library_image_manifest(dump_root: Path) -> dict[str, Any]:
+def read_library_image_manifest(dump_root: Path, kind: str = "prepared") -> dict[str, Any]:
     manifest = json.loads((dump_root / LIBRARY_IMAGE_MANIFEST).read_text(encoding="utf-8"))
     if manifest.get("version") != LIBRARY_IMAGE_VERSION:
         raise ValueError("library image manifest has another version")
+    if manifest.get("kind") != kind:
+        raise ValueError(f"library image manifest is not a {kind} image")
     for field in ("key", "migrationsSha256"):
         if re.fullmatch(r"[0-9a-f]{64}", str(manifest.get(field) or "")) is None:
             raise ValueError(f"library image manifest has no {field}")
     variants = manifest.get("variants")
-    if not isinstance(variants, dict) or set(variants) != set(LIBRARY_IMAGE_VARIANTS):
-        raise ValueError(f"library image manifest must hold the variants {sorted(LIBRARY_IMAGE_VARIANTS)}")
+    if not isinstance(variants, dict) or set(variants) != set(LIBRARY_IMAGE_KINDS[kind]):
+        raise ValueError(f"library image manifest must hold the variants {sorted(LIBRARY_IMAGE_KINDS[kind])}")
     for variant, entry in variants.items():
         if not isinstance(entry, dict) or not isinstance(entry.get("inventory"), dict) or not entry["inventory"]:
             raise ValueError(f"library image variant {variant} has no inventory")
@@ -821,11 +878,11 @@ def read_library_image_manifest(dump_root: Path) -> dict[str, Any]:
 
 
 def dump_library_image(
-    *, database_url: str, cloner_url: str, output: Path, pgbin: Path, expected_key: str,
+    *, database_url: str, cloner_url: str, output: Path, pgbin: Path, expected_key: str, kind: str = "prepared",
     connect: Callable[..., Any] = psycopg.connect, run_tool: Callable[[list[str]], None] = run_pg_tool,
 ) -> dict[str, Any]:
-    """Dumps the built job database's deploy and ready images with the inventory each restore is proved against.
-    The job database holds ready after build; deploy is restored into it from its image."""
+    """Dumps the built job database's images of one kind with the inventory each restore is proved against.
+    Each variant the job database does not hold (it holds ready after build) is restored into it from its image."""
     started = time.perf_counter()
     validate_cloner_url(cloner_url, database_suffix(database_url))
     if output.exists() and any(output.iterdir()):
@@ -835,9 +892,12 @@ def dump_library_image(
     phases: dict[str, int] = {}
     variants: dict[str, dict[str, Any]] = {}
     ledgers = set()
-    for variant in reversed(LIBRARY_IMAGE_VARIANTS):
+    for variant in reversed(LIBRARY_IMAGE_KINDS[kind]):
         mark = time.perf_counter()
-        if variant != "ready":
+        with connect(database_url, autocommit=True) as connection:
+            loader.validate_connected_identity(connection, database_url)
+            held = read_identity(connection)[1]
+        if held != variant:
             restore(database_url=database_url, cloner_url=cloner_url, variant=variant, expected_key=expected_key,
                     connect=connect)
         with connect(database_url, autocommit=True) as connection:
@@ -856,14 +916,41 @@ def dump_library_image(
         phases[f"dump-{variant}"] = round((time.perf_counter() - mark) * 1000)
     if len(ledgers) != 1:
         raise RuntimeError("the dumped variants carry different migration ledgers")
-    manifest = {"version": LIBRARY_IMAGE_VERSION, "key": expected_key, "migrationsSha256": ledgers.pop(),
+    manifest = {"version": LIBRARY_IMAGE_VERSION, "kind": kind, "key": expected_key, "migrationsSha256": ledgers.pop(),
                 "variants": variants}
     (output / LIBRARY_IMAGE_MANIFEST).write_text(json.dumps(manifest, sort_keys=True, indent=1), encoding="utf-8")
     return {
-        "golden_image": "dumped", "key": expected_key,
+        "golden_image": "dumped", "kind": kind, "key": expected_key,
         "rows": {variant: entry["rows"] for variant, entry in variants.items()},
         "phase_ms": phases, "dump_ms": round((time.perf_counter() - started) * 1000),
     }
+
+
+def require_server_past_image_xids(connection: Any, variant: str) -> None:
+    """A dump carries the transaction ids its build server stamped on journal rows (marked_xid, first_change_xid,
+    last_invalidation_xid). The drains compare them with this server's snapshots, so a row stamped with an id this
+    server has not reached would never drain. Every one must be behind this server's current transaction."""
+    columns = connection.execute(
+        """select n.nspname, c.relname, a.attname from pg_catalog.pg_attribute a
+           join pg_catalog.pg_class c on c.oid = a.attrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+           where a.atttypid = 'pg_catalog.xid8'::pg_catalog.regtype and a.attnum > 0 and not a.attisdropped
+             and c.relkind in ('r', 'p') and n.nspname <> %s order by 1, 2, 3""",
+        (IMAGE_SCHEMA,),
+    ).fetchall()
+    if not columns:
+        return
+    current = str(connection.execute("select pg_catalog.pg_current_xact_id()").fetchone()[0])
+    ahead = [
+        f"{schema}.{table}.{column}" for schema, table, column in columns
+        if connection.execute(
+            sql.SQL("select exists (select 1 from {}.{} where {} >= %s::xid8)").format(
+                sql.Identifier(schema), sql.Identifier(table), sql.Identifier(column)),
+            (current,),
+        ).fetchone()[0]
+    ]
+    if ahead:
+        raise RuntimeError(f"the restored {variant} image carries transaction ids this server has not reached "
+                           f"({current}): {', '.join(ahead)}; its journal rows would never drain")
 
 
 def require_runner_media_root(
@@ -883,7 +970,7 @@ def require_runner_media_root(
 
 def restore_library_image(
     *, database_url: str, cloner_url: str, dump_root: Path, pgbin: Path, fixture_root: Path, profile: str,
-    variants: tuple[str, ...], connect: Callable[..., Any] = psycopg.connect,
+    variants: tuple[str, ...], kind: str = "prepared", connect: Callable[..., Any] = psycopg.connect,
     run_tool: Callable[[list[str]], None] = run_pg_tool,
 ) -> dict[str, Any]:
     """Restores each dumped variant into the job database, proves it, and freezes it as that variant's image.
@@ -895,12 +982,14 @@ def restore_library_image(
     started = time.perf_counter()
     suffix = database_suffix(database_url)
     validate_cloner_url(cloner_url, suffix)
-    if (not variants or len(set(variants)) != len(variants) or variants[-1] != "ready"
-            or any(variant not in LIBRARY_IMAGE_VARIANTS for variant in variants)):
-        raise ValueError(f"library image restores take distinct variants of {LIBRARY_IMAGE_VARIANTS} ending with ready")
+    kind_variants = LIBRARY_IMAGE_KINDS[kind]
+    if (not variants or len(set(variants)) != len(variants) or variants[-1] != kind_variants[-1]
+            or any(variant not in kind_variants for variant in variants)):
+        raise ValueError(f"{kind} library image restores take distinct variants of {kind_variants} "
+                         f"ending with {kind_variants[-1]}")
     database_name = f"album_haven_ci_{suffix}"
     owner = f"album_haven_migrator_{suffix}"
-    manifest = read_library_image_manifest(dump_root)
+    manifest = read_library_image_manifest(dump_root, kind)
     pg_restore = _pg_tool(pgbin, "pg_restore")
     with connect(database_url, autocommit=True) as connection:
         loader.validate_connected_identity(connection, database_url)
@@ -974,6 +1063,8 @@ def restore_library_image(
             raise RuntimeError(f"the restored {variant} image differs from its dump inventory: "
                                + ", ".join(_differences(expected_inventory, inventory)))
         require_runner_media_root(database_url, fixture_root, variant, connect=connect)
+        with connect(database_url, autocommit=True) as connection:
+            require_server_past_image_xids(connection, variant)
         phase("verify")
         freeze_variant(database_url=database_url, cloner_url=cloner_url, key=key, variant=variant, guard_root=None,
                        connect=connect)
@@ -981,7 +1072,8 @@ def restore_library_image(
         restored[variant] = {"tables": len(inventory), "rows": sum(entry["rows"] for entry in inventory.values()),
                              "skipped_dump_entries": len(lines) - len(kept), **replayed, "phase_ms": phases}
     return {
-        "golden_image": "restored-library-image", "key": key, "working_variant": "ready", "variants": restored,
+        "golden_image": "restored-library-image", "kind": kind, "key": key, "working_variant": variants[-1],
+        "variants": restored,
         "restore_ms": round((time.perf_counter() - started) * 1000),
     }
 
@@ -1015,7 +1107,7 @@ def touched(*, database_url: str, connect: Callable[..., Any] = psycopg.connect)
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", required=True, choices=("build", "freeze", "restore", "verify", "touched", "writes", "prepare",
-                                                             "playback-caches", "dump-library-image",
+                                                             "playback-caches", "backfills", "dump-library-image",
                                                              "restore-library-image"))
     parser.add_argument("--database-url", required=True)
     parser.add_argument("--cloner-url")
@@ -1030,13 +1122,15 @@ def main() -> int:
     parser.add_argument("--library-image")
     parser.add_argument("--pgbin")
     parser.add_argument("--variants")
+    parser.add_argument("--kind", choices=sorted(LIBRARY_IMAGE_KINDS), default="prepared")
+    parser.add_argument("--from-library-image", action="store_true")
     args = parser.parse_args()
     if args.mode == "dump-library-image":
         if not args.cloner_url or not args.library_image or not args.pgbin or not args.expected_key:
             parser.error("dump-library-image requires --cloner-url, --library-image, --pgbin and --expected-key")
         result = dump_library_image(
             database_url=args.database_url, cloner_url=args.cloner_url, output=Path(args.library_image),
-            pgbin=Path(args.pgbin), expected_key=args.expected_key,
+            pgbin=Path(args.pgbin), expected_key=args.expected_key, kind=args.kind,
         )
     elif args.mode == "restore-library-image":
         if not args.cloner_url or not args.library_image or not args.pgbin or not args.fixture_root or not args.variants:
@@ -1045,7 +1139,7 @@ def main() -> int:
         result = restore_library_image(
             database_url=args.database_url, cloner_url=args.cloner_url, dump_root=Path(args.library_image),
             pgbin=Path(args.pgbin), fixture_root=Path(args.fixture_root), profile=args.profile,
-            variants=tuple(args.variants.split(",")),
+            variants=tuple(args.variants.split(",")), kind=args.kind,
         )
     elif args.mode == "build":
         if not args.cloner_url or not args.fixture_root:
@@ -1054,6 +1148,7 @@ def main() -> int:
             database_url=args.database_url, cloner_url=args.cloner_url, fixture_root=Path(args.fixture_root),
             profile=args.profile, with_deploy=args.with_deploy_variant,
             guard_root=Path(args.guard_root) if args.guard_root else None,
+            from_library_image=args.from_library_image,
         )
     elif args.mode == "freeze":
         if not args.cloner_url or not args.expected_key:
@@ -1083,6 +1178,10 @@ def main() -> int:
         if result["stale_count"] or not result["rows"]:
             print(json.dumps(result), flush=True)
             raise SystemExit("the started image's playback caches are missing or stale for their files")
+    elif args.mode == "backfills":
+        with psycopg.connect(args.database_url, autocommit=True) as connection:
+            loader.validate_connected_identity(connection, args.database_url)
+            result = backfills(connection)
     elif args.mode == "touched":
         result = touched(database_url=args.database_url)
     elif args.mode == "writes":

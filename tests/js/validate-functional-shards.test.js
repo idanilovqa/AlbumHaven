@@ -22,6 +22,7 @@ const {
   contractCases,
   packIncrementally,
   pairShardsIntoJobs,
+  predictShardSeconds,
   rebalanceShards,
   summarize,
 } = require('../../scripts/ci/pack-functional-shards.cjs');
@@ -53,6 +54,16 @@ function mediaReport(changed = []) {
 
 function writesReport(writes = []) {
   return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'writes', writes, catalog_problems: [] })}\n` };
+}
+
+// What functional-golden-image.py backfills reports: both one-time backfills complete, the seeded tracks
+// without a file as the fixture marks them.
+function backfillsReport(state = {}) {
+  const report = {
+    golden_image: 'backfills', complete: true, file_identity: 'completed', folder_file_counts: true,
+    missing_track_files: 0, ...state,
+  };
+  return { status: 0, signal: null, stdout: `${JSON.stringify(report)}\n` };
 }
 
 function touchedReport(tables = {}) {
@@ -241,21 +252,22 @@ test('functional shard contract is the stable packer assignment of all 424 cases
   assert.equal(autoplayInvocation.cases[0].suite, 'playback-utilities');
 });
 
-// Owner questions 40 and 55: 38 shards on 22 runners, 32 shared two to a job and 6 runner-exclusive one to a job.
+// Owner questions 40 and 55, re-packed for 10.5-min jobs (P9 CI follow-up): 56 shards on 33 runners, 46 shared two
+// to a job and 10 runner-exclusive one to a job.
 test('functional jobs pair the longest shard with the shortest, two lanes to a runner', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.assignment.lanesPerJob, LANES_PER_JOB);
   assert.equal(LANES_PER_JOB, 2);
-  assert.equal(contract.shards.length, 38);
-  assert.equal(contract.assignment.runnerExclusiveShardCount, 6);
-  assert.equal(contract.jobs.length, 22);
+  assert.equal(contract.shards.length, 56);
+  assert.equal(contract.assignment.runnerExclusiveShardCount, 10);
+  assert.equal(contract.jobs.length, 33);
   // The pairing is the approved assignment: an incremental pack keeps it while shard predictions drift.
-  assert.ok(contract.jobs.slice(0, 16).every((job) => job.lanes.length === LANES_PER_JOB));
-  assert.deepEqual(contract.jobs[0], { name: 'functional-job-1', lanes: ['functional-1', 'functional-32'] });
-  assert.deepEqual(contract.jobs[15], { name: 'functional-job-16', lanes: ['functional-16', 'functional-17'] });
+  assert.ok(contract.jobs.slice(0, 23).every((job) => job.lanes.length === LANES_PER_JOB));
+  assert.deepEqual(contract.jobs[0], { name: 'functional-job-1', lanes: ['functional-1', 'functional-46'] });
+  assert.deepEqual(contract.jobs[22], { name: 'functional-job-23', lanes: ['functional-23', 'functional-24'] });
   // Question 27: each runner-exclusive pack runs alone on its runner.
-  assert.deepEqual(contract.jobs.slice(16), [33, 34, 35, 36, 37, 38].map((shard, index) => (
-    { name: `functional-job-${17 + index}`, lanes: [`functional-${shard}`] })));
+  assert.deepEqual(contract.jobs.slice(23), [47, 48, 49, 50, 51, 52, 53, 54, 55, 56].map((shard, index) => (
+    { name: `functional-job-${24 + index}`, lanes: [`functional-${shard}`] })));
   assert.deepEqual(loadValidator().validateFunctionalShardContract(contract, null).filter((error) => /job|lane/.test(error)), []);
 
   const odd = pairShardsIntoJobs([
@@ -289,9 +301,9 @@ test('functional job validation rejects a shard run twice, a missing shard, an u
     return validateFunctionalShardContract(contract, null).filter((error) => /job|lane/.test(error));
   };
   assert.match(jobErrors((contract) => { contract.jobs[1].lanes[1] = 'functional-1'; }).join('\n'),
-    /functional-1 runs in both functional-job-1 and functional-job-2[\s\S]*functional-31 must run in a functional job/);
-  assert.match(jobErrors((contract) => { contract.jobs[0].lanes.push('functional-41'); }).join('\n'),
-    /functional-job-1 must run 1 through 2 lanes[\s\S]*unknown shard functional-41/);
+    /functional-1 runs in both functional-job-1 and functional-job-2[\s\S]*functional-45 must run in a functional job/);
+  assert.match(jobErrors((contract) => { contract.jobs[0].lanes.push('functional-61'); }).join('\n'),
+    /functional-job-1 must run 1 through 2 lanes[\s\S]*unknown shard functional-61/);
   assert.match(jobErrors((contract) => { contract.jobs[0].name = 'functional-1'; }).join('\n'),
     /named functional-job-1 through functional-job-N/);
   assert.match(jobErrors((contract) => { delete contract.assignment.lanesPerJob; }).join('\n'), /must state lanesPerJob/);
@@ -300,10 +312,10 @@ test('functional job validation rejects a shard run twice, a missing shard, an u
 test('a focused selection runs only the jobs of its shards, each with only its selected lanes', () => {
   const { functionalJobsForShards } = loadValidator();
   const contract = readJson(shardContractPath);
-  assert.deepEqual(functionalJobsForShards(contract, ['functional-32', 'functional-2', 'functional-31', 'functional-35']), [
-    { name: 'functional-job-1', lanes: ['functional-32'] },
-    { name: 'functional-job-2', lanes: ['functional-2', 'functional-31'] },
-    { name: 'functional-job-19', lanes: ['functional-35'] },
+  assert.deepEqual(functionalJobsForShards(contract, ['functional-46', 'functional-2', 'functional-45', 'functional-49']), [
+    { name: 'functional-job-1', lanes: ['functional-46'] },
+    { name: 'functional-job-2', lanes: ['functional-2', 'functional-45'] },
+    { name: 'functional-job-26', lanes: ['functional-49'] },
   ]);
   assert.deepEqual(functionalJobsForShards(contract, []), []);
   assert.deepEqual(functionalJobsForShards(contract, contract.shards.map((shard) => shard.name)), contract.jobs);
@@ -347,7 +359,9 @@ test('removing or adding one functional case moves no other case and keeps every
 
 test('a requested rebalance moves only the cases it reports and lowers the critical path', () => {
   const { contract, matrix, weights } = packingInputs();
-  const before = summarize(contract, matrix, weights).criticalPathMinutes;
+  // Unrounded seconds: criticalPathMinutes rounds to 0.1 min, which hides a move that saves a few seconds.
+  const peakSeconds = (shards) => Math.max(...shards.map((shard) => predictShardSeconds(shard, matrix, weights)));
+  const before = peakSeconds(contract.shards);
   const { shards, moved } = rebalanceShards({
     shards: contract.shards, matrixRows: matrix, weights, maxMoves: 2, suitePrerequisites: contract.suitePrerequisites,
   });
@@ -355,7 +369,7 @@ test('a requested rebalance moves only the cases it reports and lowers the criti
     assert.equal(shards, contract.shards);
     return;
   }
-  assert.ok(summarize({ ...contract, shards }, matrix, weights).criticalPathMinutes < before);
+  assert.ok(peakSeconds(shards) < before);
   const after = shardOfEachCase(shards);
   const changed = [...shardOfEachCase(contract.shards)].filter(([key, shard]) => after.get(key) !== shard);
   assert.deepEqual(changed.map(([key]) => key.split('|').pop()).sort(), [...moved].sort());
@@ -570,6 +584,7 @@ validatorTest(name, () => {
       },
       spawnSyncFn(executable, args, options) {
         if (args.includes('--mode=writes')) return writesReport();
+        if (args.includes('--mode=backfills')) return backfillsReport();
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport();
@@ -751,6 +766,7 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
       },
       spawnSyncFn(executable, args, options) {
         if (args.includes('--mode=writes')) return writesReport();
+        if (args.includes('--mode=backfills')) return backfillsReport();
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport();
@@ -800,6 +816,13 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
       [path.join(sourceFixtureRoot, 'media'), startedMedia].includes(sourceOf(call))
       && call.args.includes(`--writable-media-root=${path.join(fixtureRoot, 'media')}`)
     )));
+    // Each restore keeps its source's hashes under the job's work root, one inventory per source (P9-CI-033).
+    const inventoryOf = (call) => call.args.find((arg) => arg.startsWith('--source-inventory='))?.split('=').slice(1).join('=');
+    for (const call of mediaCalls) {
+      const expected = sourceOf(call) === startedMedia ? 'started.json' : 'ready.json';
+      assert.equal(inventoryOf(call), call.args.includes('--mode=restore')
+        ? path.join(runnerTemp, 'fixture-work', 'media-inventory', expected) : undefined);
+    }
     // The job ends on the fixture's own media.
     assert.equal(sourceOf(mediaCalls.at(-2)), path.join(sourceFixtureRoot, 'media'));
     assert.equal(sourceOf(mediaCalls.at(-1)), path.join(sourceFixtureRoot, 'media'));
@@ -1463,6 +1486,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
       },
       spawnSyncFn(executable, args, options) {
         if (args.includes('--mode=writes')) return writesReport();
+        if (args.includes('--mode=backfills')) return backfillsReport();
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport();
@@ -1513,7 +1537,8 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
 function runImageVariantShard(validator, {
   buildResult = goldenImageBuilt(), mediaChanged = () => [], writeAllowlist, touchedTables = {}, rowAudit,
   firstStartCases, settleResult = { status: 0, signal: null }, startWrites = () => [], provesSettledStart,
-  writeDetail = true,
+  expectedFullRescanWrites = [],
+  writeDetail = true, backfills = () => ({}),
   playwright = () => ({ status: 0, signal: null }),
 } = {}) {
   const { shard, matrix } = invocationIsolationFixture();
@@ -1532,6 +1557,7 @@ function runImageVariantShard(validator, {
   const calls = [];
   const touchedCalls = [];
   const writesCalls = [];
+  const backfillsCalls = [];
   const output = [];
   const write = process.stdout.write;
   process.stdout.write = (chunk) => { output.push(String(chunk)); return true; };
@@ -1542,6 +1568,7 @@ function runImageVariantShard(validator, {
       ...(writeAllowlist ? { writeAllowlist } : {}),
       ...(firstStartCases ? { firstStartCases } : {}),
       ...(provesSettledStart === undefined ? {} : { provesSettledStart }),
+      expectedFullRescanWrites,
       env: {
         RUNNER_TEMP: runnerTemp,
         ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT: path.join(runnerTemp, 'output'),
@@ -1564,6 +1591,10 @@ function runImageVariantShard(validator, {
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport(touchedTables);
+        }
+        if (args.includes('--mode=backfills')) {
+          backfillsCalls.push(args);
+          return backfillsReport(backfills(backfillsCalls.length));
         }
         calls.push({ executable, args, options });
         if (args.includes('--mode=build')) return buildResult;
@@ -1596,23 +1627,83 @@ validatorTest('a settle-only start runs the default functional start with no cas
   });
   assert.deepEqual(result, { exitCode: 0, signal: null });
   const settles = calls.filter((call) => call.args[0].endsWith('run-playwright.cjs') && !isTestInvocation(call));
-  assert.equal(settles.length, 2);
+  assert.equal(settles.length, 3);
   for (const settle of settles) {
     assert.equal(settle.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY, '1');
     assert.ok(settle.args.includes('--config=playwright.config.js') && settle.args.includes('--project=functional'));
     assert.ok(!settle.args.some((arg) => arg.startsWith('tests/')), 'a settle-only start selects no spec');
     assert.equal(settle.options.env.DATABASE_IMAGE_CLONER_URL, undefined);
   }
-  assert.ok(calls.filter(isTestInvocation).every((call) => call.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY === undefined));
-  // The two start reports come first; the invocations' own reports (with detail too) follow.
+  // No settle start scans (a quick scan marked the fixture's seeded tracks without a file missing, P9-CI-033
+  // run 50984334316) except the proving shard's third, the run's one Full Rescan. Cases never scan from the runner.
+  assert.deepEqual(settles.map((settle) => settle.options.env.ALBUM_HAVEN_E2E_SETTLE_SCAN), [undefined, undefined, 'full']);
+  assert.ok(calls.filter(isTestInvocation).every((call) => call.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY === undefined
+    && call.options.env.ALBUM_HAVEN_E2E_SETTLE_SCAN === undefined));
+  // The three start reports come first; the invocations' own reports (with detail too) follow.
   const detailed = writesCalls.filter((args) => args.includes('--detail'));
-  assert.deepEqual(detailed.slice(0, 2).map((args) => args.find((arg) => arg.startsWith('--variant='))),
-    ['--variant=ready', '--variant=started']);
+  assert.deepEqual(detailed.slice(0, 3).map((args) => args.find((arg) => arg.startsWith('--variant='))),
+    ['--variant=ready', '--variant=started', '--variant=started']);
   const reports = output.split('\n').filter((line) => line.startsWith('[functional-shard-start-writes] '))
     .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
   assert.deepEqual(reports.map(({ start, variant, writes }) => [start, variant, writes.length]),
-    [[1, 'ready', 1], [2, 'started', 0]]);
-  assert.match(output, /\[functional-shard-settled-start\] \{"shard":"invocation-isolation","settledInvocations":2,"secondStartWrites":0\}/);
+    [[1, 'ready', 1], [2, 'started', 0], [3, 'started', 0]]);
+  assert.match(output, /\[functional-shard-settled-start\] \{"shard":"invocation-isolation","settledInvocations":2,"secondStartWrites":0,"secondStartTables":\[\],"fullRescanWrites":0,"fullRescanTables":\[\],"fullRescanChange":\{"added":\[\],"removed":\[\]\}\}/);
+  // The backfills are read on the ready image and after the settled start.
+  const backfills = output.split('\n').filter((line) => line.startsWith('[functional-shard-backfills] '))
+    .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
+  assert.deepEqual(backfills.map(({ phase, complete }) => [phase, complete]), [['ready', true], ['settled', true]]);
+});
+
+validatorTest('the settled-start line names how the Full Rescan\'s writes differ from the expected list', () => {
+  const validator = loadValidator();
+  const { result, output } = runImageVariantShard(validator, {
+    expectedFullRescanWrites: ['library.local_albums:update', 'library.local_tracks:update'],
+    startWrites: (args) => (args.includes('--variant=started') ? [
+      { table: 'library.local_tracks', op: 'update', rows: 2, owner: { kind: 'aggregate' }, samples: ['1'] },
+      { table: 'library.libraries', op: 'update', rows: 1, owner: { kind: 'global' }, samples: ['1'] },
+    ] : []),
+  });
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+  const line = output.split('\n').find((entry) => entry.startsWith('[functional-shard-settled-start] '));
+  assert.deepEqual(JSON.parse(line.slice(line.indexOf('{'))).fullRescanChange,
+    { added: ['library.libraries:update'], removed: ['library.local_albums:update'] });
+});
+
+validatorTest('a settled start that leaves a backfill unfinished or marks a track file missing builds no started image', () => {
+  const validator = loadValidator();
+  for (const settled of [
+    { complete: false, file_identity: 'running' },
+    { complete: false, file_identity: null },
+    { complete: false, folder_file_counts: false },
+    { missing_track_files: 6083 },
+  ]) {
+    const { result, calls, output } = runImageVariantShard(validator, {
+      backfills: (call) => (call === 1 ? {} : settled),
+    });
+    assert.deepEqual(result, { exitCode: 1, signal: null }, JSON.stringify(settled));
+    assert.ok(!imageSequence(calls).includes('--mode=freeze'), JSON.stringify(settled));
+    assert.match(output, /\[functional-shard-backfills\] \{"shard":"invocation-isolation","phase":"settled"/);
+  }
+});
+
+validatorTest('a start report names at most three folders per write, the busiest, with how many it left out', () => {
+  const validator = loadValidator();
+  // A scan can write every seeded folder (P9-CI-033): one line per start stays readable in a job log.
+  const folders = Object.fromEntries(Array.from({ length: 600 }, (_, index) => [`Artist ${index}/Album`, index + 1]));
+  const { result, output } = runImageVariantShard(validator, {
+    startWrites: (args) => (args.includes('--variant=started') ? [] : [{
+      table: 'library.local_tracks', op: 'update', rows: 7200, owner: { folders, match: 'prefix' }, samples: ['1'],
+    }]),
+  });
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+  const line = output.split('\n').find((entry) => entry.startsWith('[functional-shard-start-writes] '));
+  assert.ok(line.length < 2000, `start report is ${line.length} characters`);
+  const [write] = JSON.parse(line.slice(line.indexOf('{'))).writes;
+  assert.deepEqual(write.owner, {
+    folders: Object.fromEntries(Array.from({ length: 3 }, (_, index) => [`Artist ${599 - index}/Album`, 600 - index])),
+    foldersOmitted: 597,
+    match: 'prefix',
+  });
 });
 
 validatorTest('a shard that does not prove the settled start makes one settle-only start and keeps its media', () => {
@@ -1706,11 +1797,13 @@ validatorTest('start-up rebuild cases start on the missing-projection image and 
   assert.deepEqual(sequence, [
     'image:--mode=build',
     // One settled start on ready, its playback caches built, frozen as started with the media it wrote;
-    // this proving shard then makes a second start that must write nothing, and puts the started media back.
+    // this proving shard then makes a second start that must write nothing and a third whose Full Rescan
+    // is reported, and puts the started media back.
     'settle:1',
     'image:--mode=prepare',
     'media:--mode=capture',
     'image:--mode=freeze',
+    'settle:1',
     'settle:1',
     'media:--mode=restore:started',
     // The isolated before-shared rebuild case runs first, on the image taken before preparation and
@@ -2080,18 +2173,25 @@ for (const selector of [
     };
     const discoveryCalls = [];
     const spawnCalls = [];
-    const localRequire = (name) => name === 'node:child_process' ? {
-      spawnSync(_executable, args) {
-        if (args.includes('--list')) {
-          discoveryCalls.push(args);
-          const config = args.find((arg) => arg.startsWith('--config=')).slice(9);
-          const cases = ownedCases(contract).filter((ownedCase) => ownedCase.config === config);
-          return { status: 0, stdout: cases.map((ownedCase) => `ALBUM_HAVEN_FUNCTIONAL_CASE=${JSON.stringify(ownedCase)}`).join('\n') };
-        }
-        spawnCalls.push(args);
-        throw new Error('Unexpected fixture or test subprocess');
-      },
-    } : nativeRequire(name);
+    const spawnSync = (_executable, args) => {
+      if (args.includes('--list')) {
+        discoveryCalls.push(args);
+        const config = args.find((arg) => arg.startsWith('--config=')).slice(9);
+        const cases = ownedCases(contract).filter((ownedCase) => ownedCase.config === config);
+        return { status: 0, stdout: [
+          ...cases.map((ownedCase) => `ALBUM_HAVEN_FUNCTIONAL_CASE=${JSON.stringify(ownedCase)}`),
+          `ALBUM_HAVEN_FUNCTIONAL_LIST_END=${JSON.stringify({ count: cases.length })}`,
+        ].join('\n') };
+      }
+      spawnCalls.push(args);
+      throw new Error('Unexpected fixture or test subprocess');
+    };
+    // Discovery lists through playwright-list.cjs's file-backed spawn; every other subprocess uses child_process.
+    const localRequire = (name) => {
+      if (name === 'node:child_process') return { spawnSync };
+      if (name === './playwright-list.cjs') return { spawnSyncWithFileStdout: spawnSync };
+      return nativeRequire(name);
+    };
     localRequire.main = moduleObject;
     const output = { write() {} };
     try {
@@ -2109,6 +2209,30 @@ for (const selector of [
     }
   });
 }
+
+validatorTest('discovery refuses a functional listing that was cut off or lost its end-of-list line', () => {
+  const line = (title) => `ALBUM_HAVEN_FUNCTIONAL_CASE=${JSON.stringify({ project: 'functional', test: 'tests/e2e/specs/a.spec.js', case: title })}`;
+  const discover = (stdout) => loadValidator().discoverFunctionalCases({
+    repoRoot,
+    spawnSyncFn: () => ({ status: 0, stdout, stderr: '' }),
+  });
+  assert.throws(() => discover(`${line('FTC-A one')}\n${line('FTC-B two')}\n`), /incomplete: listed 2 cases, without the end-of-list line/);
+  assert.throws(() => discover(`${line('FTC-A one')}\nALBUM_HAVEN_FUNCTIONAL_LIST_END={"count":2}\n`),
+    /incomplete: listed 1 cases, but the reporter ended at 2/);
+  const complete = discover(`${line('FTC-A one')}\nALBUM_HAVEN_FUNCTIONAL_LIST_END={"count":1}\n`);
+  assert.equal(complete.length, EXPECTED_FUNCTIONAL_CONFIGS.length);
+});
+
+test('the file-backed spawn returns everything a child wrote before it exited', () => {
+  const { spawnSyncWithFileStdout } = require('../../scripts/ci/playwright-list.cjs');
+  const lines = 20000;
+  const result = spawnSyncWithFileStdout(process.execPath, ['-e',
+    `for (let i = 0; i < ${lines}; i += 1) process.stdout.write('line ' + i + '\\n'); process.exit(0);`]);
+  assert.equal(result.status, 0);
+  const written = result.stdout.trimEnd().split('\n');
+  assert.equal(written.length, lines);
+  assert.equal(written.at(-1), `line ${lines - 1}`);
+});
 
 validatorTest('the row guard names writes outside declared ownership and enforces only fully verified invocations', () => {
   const validator = loadValidator();

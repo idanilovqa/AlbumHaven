@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.12.206 - 2026-12-22
+
+- CI only, no change to the app. No case, budget, ceiling, timeout or assertion changed; every case still runs exactly once.
+  - The 424 functional E2E cases run as 56 packs on 33 runners of about 10.5 min each, so a 1.4x slower runner stays under 15 min. The 53 cases that run alone keep their own runner.
+  - Start order: the short jobs (JavaScript, Components, Node on Windows, Python, Production Parity, Phone and the ownership check) wait for a 45 s job, so the long jobs take the first slots. The Cloud Verification Gate fails when that job did not succeed while one of its jobs should run.
+  - The production-calibration performance library is cached at two levels: the prepared library, as before, and the raw library as loaded, keyed without the app code. After an app change a shard restores the raw library and only prepares it. Three builds from two app commits and from no app gave identical data. A restore refuses journal transaction ids its server has not reached.
+  - gallery-artwork-diversity caches its 512 derived artwork variants on the pinned generator's inputs; every check still runs on the cached copy.
+  - One ownership check per run lists every functional case and performance target, instead of one per job; the gate fails unless it succeeded whenever either suite ran.
+  - Android's sandbox unit tests run in their own job; promotion requires both jobs by name and still accepts runs from before the split.
+  - The Components job sets up Python with Jinja for the component fixture server, and the shard validator reads the Playwright listing from a file and refuses a cut-off one.
+
+## 0.12.205 - 2026-12-22
+
+- CI and tests only, no change to the app: the functional E2E golden image is now frozen only once the app's one-time start-up backfills (file identity and folder file counts) are complete, read from their own rows in the database, so no case pays for them and a backfill that has not started yet never counts as done. The settled start must also mark no track file missing. The settle runs no scan: a quick scan marked all 6,083 seeded tracks without a file missing and dropped 336 albums from the projection (run 50984334316). On the one shard that proves the image settled, a second start must write nothing new, and a third start's Full Rescan lists, table by table, what only a Full Rescan writes, once per run, and reports how that list differs from the measured one in tests/ci/functional-full-rescan-writes.json. The playback-cache preparation reads a file's folder from its private path, as the app's own readers do. Each image is vacuumed and analyzed before it is cloned: a clone copies the dead rows but not the counters autovacuum reads. A media restore reads the writable tree once, reuses the source's stored hashes while the source is unchanged, and checks only the paths it changed. A start report names at most three folders per write. The functional fixture stays fixtures-v1.0.30. No assertion, budget or timeout changed.
+
 ## 0.12.204 - 2026-12-22
 
 - Tests and CI, plus log lines that only debug builds of the Android app write; the app itself does not change. No budget, ceiling or assertion was relaxed.

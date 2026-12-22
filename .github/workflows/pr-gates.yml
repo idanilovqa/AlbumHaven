@@ -74,6 +74,17 @@ jobs:
           key: performance-library-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}
           lookup-only: true
 
+      # The raw level, the fixture as loaded: loading runs only SQL, never music_app (functional-golden-image.py,
+      # LIBRARY_IMAGE_KINDS), so its key leaves the app code out and an app change still finds it. On a hit the job
+      # only prepares the library; on a miss it loads the fixture and saves both levels.
+      - name: Restore the cached raw library image
+        id: raw_library_image_cache
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}\performance-library-raw-image
+          key: performance-library-raw-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-loader-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/scripts/ci/functional_write_guard.py', 'album-haven-app/tests/e2e/support/localPostgresGuard.py', 'album-haven-app/tests/e2e/support/preloadedFixturePaths.py', 'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', 'album-haven-app/scripts/postgres/**') }}
+
       # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
       - name: Checkout trusted fixture downloader
         if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
@@ -145,6 +156,11 @@ jobs:
         if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
         run: |
           $env:PGPASSWORD = $null
+          $rawImage = if ("${{ steps.raw_library_image_cache.outputs.cache-hit }}" -eq "true") {
+            @{ RawLibraryImage = "${{ runner.temp }}\performance-library-raw-image" }
+          } else {
+            @{ RawLibraryImageExport = "${{ runner.temp }}\performance-library-raw-image" }
+          }
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
           .\scripts\ci\run-performance-shard.ps1 `
             -FixtureProfile synthetic-large-library `
@@ -152,7 +168,8 @@ jobs:
             -BasePort 4373 `
             -DatabaseSuffixBase "pimg_${{ github.run_id }}_${{ github.run_attempt }}" `
             -ShardName performance-library-image `
-            -LibraryImageExport "${{ runner.temp }}\performance-library-image"
+            -LibraryImageExport "${{ runner.temp }}\performance-library-image" `
+            @rawImage
 
       - name: Print Postgres server log
         if: ${{ failure() && steps.library_image_cache.outputs.cache-hit != 'true' }}
@@ -165,8 +182,15 @@ jobs:
           path: ${{ runner.temp }}\performance-library-image
           key: ${{ steps.library_image_cache.outputs.cache-primary-key }}
 
+      - name: Save the raw library image to the cache
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' && steps.raw_library_image_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}\performance-library-raw-image
+          key: ${{ steps.raw_library_image_cache.outputs.cache-primary-key }}
+
   test_android:
-    name: Android Build, Lint and Unit Tests
+    name: Android ${{ matrix.title }}
     needs:
       - review_scope
       - review_prerequisites
@@ -177,6 +201,14 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    # The two flavors' unit tests were 82-85% of one 11.5-22 min job (runs 51013020331 and 51011750493), so the
+    # sandbox flavor's run in its own leg. android-promote requires both legs by these names (android-promotion.cjs).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { leg: build, title: "Build, Lint and Stable Unit Tests" }
+          - { leg: sandbox-unit-tests, title: Sandbox Unit Tests }
     steps:
       # The head commit itself, not its merge with the base: android-promote builds exactly this
       # commit, so the APK it signs is the one these jobs verified (docs/android-release-signing.md).
@@ -205,11 +237,13 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Compile every variant
+        if: ${{ matrix.leg == 'build' }}
         working-directory: apps/android-shell
         run: ./gradlew --no-daemon --console=plain assembleStableDebug assembleSandboxDebug assembleStableRelease assembleSandboxRelease assembleStableDebugAndroidTest assembleSandboxDebugAndroidTest
 
       # Only a debug build given albumHavenTestServerCa trusts the emulator test server's throwaway CA.
       - name: Release APKs trust no test CA, even when the build is given one
+        if: ${{ matrix.leg == 'build' }}
         working-directory: apps/android-shell
         run: |
           bash ../../scripts/ci/make-test-server-certificate.sh "$RUNNER_TEMP/test-server-tls"
@@ -217,19 +251,28 @@ jobs:
           bash ../../scripts/ci/check-release-network-security.sh "$ANDROID_HOME/build-tools/36.0.0/aapt2" app/build/outputs/apk
 
       - name: Lint
+        if: ${{ matrix.leg == 'build' }}
         working-directory: apps/android-shell
         run: ./gradlew --no-daemon --console=plain lintStableRelease lintSandboxRelease :playback-engine:lintRelease
 
       - name: Kotlin unit and contract-fixture tests
+        if: ${{ matrix.leg == 'build' }}
         working-directory: apps/android-shell
-        run: ./gradlew --no-daemon --console=plain testStableDebugUnitTest testSandboxDebugUnitTest :playback-engine:testDebugUnitTest
+        run: ./gradlew --no-daemon --console=plain testStableDebugUnitTest :playback-engine:testDebugUnitTest
+
+      - name: Kotlin unit and contract-fixture tests (sandbox flavor)
+        if: ${{ matrix.leg == 'sandbox-unit-tests' }}
+        working-directory: apps/android-shell
+        run: ./gradlew --no-daemon --console=plain testSandboxDebugUnitTest
 
       - name: Set up Python
+        if: ${{ matrix.leg == 'build' }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Set up uv
+        if: ${{ matrix.leg == 'build' }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
         with:
           version: "0.13.13"
@@ -238,6 +281,7 @@ jobs:
       # The app's MP3 and FLAC decoders, built for this Linux host from the APK's C sources, against
       # the server's reference decode. It needs make, a C compiler, ffmpeg and node; Windows skips it.
       - name: Android decoder conformance gate
+        if: ${{ matrix.leg == 'build' }}
         env:
           CI: "1"
         run: |
@@ -248,6 +292,7 @@ jobs:
       # The repository is public, so APKs are never uploaded (owner decision,
       # November 4, 2026); only their checksums are kept as build evidence.
       - name: Record unsigned evidence APK checksums
+        if: ${{ matrix.leg == 'build' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -261,7 +306,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: android-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          name: android-reports-${{ matrix.leg }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             apps/android-shell/app/build/reports/
             apps/android-shell/app/build/test-results/
@@ -533,7 +578,8 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_test_js == 'true' }}
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_test_js == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -592,17 +638,17 @@ jobs:
       - name: Run JavaScript tests
         env:
           PLAYWRIGHT_PYTHON: ${{ env.pythonLocation }}/bin/python
-        run: npm run test:js:all
+        run: npm run test:js:all -- --reports="$RUNNER_TEMP/node-tests"
 
       # Every discovered interaction must be registered and statically clean or
       # covered by a contract; the contracts themselves run in the JS and Python suites.
       - name: Validate bounded interaction inventory
         run: node scripts/ci/validate-bounded-interactions.cjs
 
-      # The JavaScript contracts again, failing on any skipped or todo test and
+      # Reads the suite's own reports: fails on any skipped or todo contract and
       # on a contract that did not measure its registered entry.
-      - name: Run bounded interaction JavaScript contracts without skips
-        run: node scripts/run-bounded-interactions.cjs --node-only
+      - name: Verify bounded interaction JavaScript contract evidence
+        run: node scripts/run-bounded-interactions.cjs --node-evidence "$RUNNER_TEMP/node-tests"
 
       # Fails the job when the Android classification above failed. The tests still ran, so one run
       # reports both.
@@ -611,6 +657,16 @@ jobs:
         run: |
           echo "::error::Classify Android release failed; see that step."
           exit 1
+
+      # The flake report reads every result, passed or failed.
+      - name: Upload portable Node test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-tests-portable-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/node-tests/*.xml
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Upload portable foundation version manifest
         if: ${{ always() }}
@@ -628,7 +684,8 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_components == 'true' }}
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_components == 'true' }}
     runs-on: windows-2025
     timeout-minutes: 30
     # Question 41 (owner-approved): three shards of spec files balanced by measured time
@@ -654,8 +711,17 @@ jobs:
         with:
           chrome-version: "151.0.7922.138"
 
+      # The component SDK's fixture server (tests/components/sdk) renders the app's templates; Jinja is all it needs.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Install Node dependencies
         run: npm ci
+
+      - name: Install Jinja for the component fixture server
+        run: python -m pip install jinja2
 
       - name: Validate component inventory
         run: node scripts/ci/validate-foundation-gates.cjs --list
@@ -671,6 +737,7 @@ jobs:
       - name: Run component tests
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_chrome.outputs.chrome-path }}
+          PLAYWRIGHT_PYTHON: ${{ env.pythonLocation }}\python.exe
         run: |
           $files = @(node scripts/ci/browser-suite-shard.cjs components ${{ matrix.shard }})
           if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Component shard ${{ matrix.shard }} has no files." }
@@ -702,7 +769,8 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_node_windows == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_node_windows == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -758,13 +826,24 @@ jobs:
           $env:PGPASSWORD = $null
           node scripts/ci/write-foundation-version-manifest.cjs --profile=windows --output=${{ runner.temp }}\foundation-version-manifest-node-windows.json
 
+      # Only the files whose code depends on Windows (scripts/ci/windows-node-tests.cjs);
+      # test_js runs every file.
       - name: Run Windows JavaScript tests
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_windows_node_chrome.outputs.chrome-path }}
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
-          npm run test:js:all
+          node scripts/ci/run-node-tests.cjs --windows "--reports=$env:RUNNER_TEMP\node-tests"
+
+      - name: Upload Windows Node test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-tests-windows-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\node-tests\*.xml
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Teardown isolated PostgreSQL for Windows Node tests
         if: ${{ always() }}
@@ -798,7 +877,8 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_python == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_python == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 30
     strategy:
@@ -1130,7 +1210,8 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_production_parity == 'true' }}
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_production_parity == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -1459,7 +1540,8 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 45
     # Question 41 (owner-approved): four shards of the layout and feedback spec files, balanced by
@@ -1561,6 +1643,15 @@ jobs:
               -StatePath $statePath
           }
 
+      - name: Upload phone suite reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-results-${{ github.run_attempt }}
+          path: test-results/mobile-*-results.xml
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Upload phone suite diagnostics
         if: ${{ failure() && !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -1569,8 +1660,6 @@ jobs:
           path: |
             test-results/mobile-layout
             test-results/mobile-feedback
-            test-results/mobile-layout-results.json
-            test-results/mobile-feedback-results.json
           if-no-files-found: warn
           retention-days: 7
 
@@ -1588,7 +1677,7 @@ jobs:
       fail-fast: false
       # P9-CI-041: each job runs its shards side by side as lanes (tests/ci/functional-shards.json jobs);
       # runner-exclusive packs run one lane to a job (question 27).
-      max-parallel: 22
+      max-parallel: 33
       matrix:
         job: ${{ fromJSON(needs.review_scope.outputs.functional_jobs_json) }}
     steps:
@@ -1659,9 +1748,6 @@ jobs:
 
       - name: Expand Windows IPv4 dynamic port range
         run: netsh interface ipv4 set dynamicport tcp start=10000 num=55535
-
-      - name: Validate functional shard ownership
-        run: node scripts/ci/validate-functional-shards.cjs --list
 
       # Each lane provisions, runs and tears down its own shard (scripts/ci/run-functional-job.ps1).
       - name: Run functional lanes
@@ -1882,9 +1968,6 @@ jobs:
       - name: Expand Windows IPv4 dynamic port range
         run: netsh interface ipv4 set dynamicport tcp start=10000 num=55535
 
-      - name: Validate performance matrix ownership
-        run: node scripts/ci/validate-performance-matrix.cjs --list
-
       - name: Prepare generated performance profile
         if: ${{ steps.shard.outputs.fixture_mode == 'generated-isolated' }}
         run: |
@@ -1901,7 +1984,8 @@ jobs:
             -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # The cached prepared library (e2e_performance_library_image saves it): on a hit the shard restores it instead
-      # of loading and preparing the library; on a miss it builds its own, as it always did.
+      # of loading and preparing the library. On a miss the shard restores the raw library (the fixture as loaded,
+      # cached without the app code) and only prepares it; without either it loads the fixture, as it always did.
       - name: Restore the cached library image
         id: library_image_cache
         if: ${{ startsWith(matrix.shard, 'synthetic-production-library-') }}
@@ -1909,6 +1993,24 @@ jobs:
         with:
           path: ${{ runner.temp }}\performance-library-image
           key: performance-library-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}
+
+      - name: Restore the cached raw library image
+        id: raw_library_image_cache
+        if: ${{ startsWith(matrix.shard, 'synthetic-production-library-') && steps.library_image_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}\performance-library-raw-image
+          key: performance-library-raw-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-loader-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/scripts/ci/functional_write_guard.py', 'album-haven-app/tests/e2e/support/localPostgresGuard.py', 'album-haven-app/tests/e2e/support/preloadedFixturePaths.py', 'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', 'album-haven-app/scripts/postgres/**') }}
+
+      # gallery-artwork-diversity's derived artwork (P9-CI-056) depends only on the pinned generator, the base fixture
+      # and the Python packages, not on the app: a hit replaces the generator, and the derivative's checks still run.
+      - name: Restore the cached artwork-diversity derivative
+        id: artwork_diversity_cache
+        if: ${{ steps.shard.outputs.fixture_mode == 'preloaded-derived' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: artwork-diversity-derivative
+          key: performance-artwork-diversity-derivative-v1-fixtures-v1.0.30-0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752-generator-38aa02ef034c6235362950946fdf15a4a9a65dc4-512-960-${{ hashFiles('album-haven-app/scripts/ci/prepare-artwork-diversity-fixture.ps1', 'album-haven-app/requirements*.txt') }}
 
       - name: Run sequential isolated performance shard
         env:
@@ -1928,6 +2030,8 @@ jobs:
           }
           if ("${{ steps.library_image_cache.outputs.cache-hit }}" -eq "true") {
             $runnerArguments += @{ LibraryImage = "${{ runner.temp }}\performance-library-image" }
+          } elseif ("${{ steps.raw_library_image_cache.outputs.cache-hit }}" -eq "true") {
+            $runnerArguments += @{ RawLibraryImage = "${{ runner.temp }}\performance-library-raw-image" }
           }
           if ("${{ steps.shard.outputs.fixture_mode }}" -eq "preloaded-derived") {
             $generatorCheckout = Join-Path "${{ github.workspace }}" "album-haven-test-data"
@@ -1946,9 +2050,18 @@ jobs:
               GeneratorCommit = "38aa02ef034c6235362950946fdf15a4a9a65dc4"
               VariantCount = 512
               SourceMaxEdge = 960
+              ArtworkDiversityCache = Join-Path "${{ github.workspace }}" "artwork-diversity-derivative"
             }
           }
           .\scripts\ci\run-performance-shard.ps1 @runnerArguments
+
+      # The derive script writes the cache's marker last, after every check passed, so only a complete one is saved.
+      - name: Save the artwork-diversity derivative to the cache
+        if: ${{ always() && steps.artwork_diversity_cache.outcome == 'success' && steps.artwork_diversity_cache.outputs.cache-hit != 'true' && hashFiles('artwork-diversity-derivative/derivative.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: artwork-diversity-derivative
+          key: ${{ steps.artwork_diversity_cache.outputs.cache-primary-key }}
 
       - name: Print Postgres server log
         if: ${{ always() }}
@@ -3235,6 +3348,59 @@ jobs:
           node scripts/ci/validate-focused-e2e-gate.cjs $inputPath
           "## Focused E2E Verification`n$env:FOCUSED_STAGE hosted E2E selection passed. This run is non-authoritative. An authenticated release operator must verify this run belongs to the current PR head before advancing the next stage through a pull-request label event." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
+  # Start order (P9 CI follow-up): GitHub has no job priority, and jobs created together start in no set order
+  # (run 50980247423 started the functional matrix last). The account runs 40 jobs at once, so the long jobs
+  # must take the first slots. The jobs listed in WAVE_TWO of validate-foundation-gates.cjs need this job, so
+  # GitHub creates them, and queues them behind the long jobs, about a minute later.
+  start_wave_two:
+    name: Start Wave Two
+    needs:
+      - review_scope
+      - review_prerequisites
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Let the long jobs queue first
+        run: sleep 45
+
+  # One ownership check for the run (P9 CI follow-up): every functional case and performance target is owned exactly
+  # once by the committed contracts. It ran in each of the 33 functional and every performance job before; it lists
+  # the same tests on the same platform here, once. No job waits for it; the Cloud Verification Gate requires it to
+  # succeed whenever functional or performance runs, so a missing, skipped, cancelled or failed check blocks.
+  ci_ownership:
+    name: CI Ownership Check
+    needs:
+      - review_scope
+      - review_prerequisites
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && (needs.review_scope.outputs.run_functional == 'true' || needs.review_scope.outputs.run_performance == 'true') && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout pull request
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Validate functional shard ownership
+        run: node scripts/ci/validate-functional-shards.cjs --list
+
+      - name: Validate performance matrix ownership
+        run: node scripts/ci/validate-performance-matrix.cjs --list
+
   cloud_verification_gate:
     name: ${{ ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run_reviews' && github.event.label.name != 'skip_tests' && !startsWith(github.event.label.name, 'ci:')) && 'Ignored label event' || 'Cloud Verification Gate' }}
     needs:
@@ -3249,6 +3415,8 @@ jobs:
       - e2e_functional
       - e2e_performance_ci
       - e2e_performance_library_image
+      - ci_ownership
+      - start_wave_two
       - test_android
       - test_android_instrumentation
       - review_scope
@@ -3455,6 +3623,7 @@ jobs:
           reports="$RUNNER_TEMP/flake-report-inputs"
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir "$reports" \
             --pattern 'functional-blob-*' --pattern 'performance-result-*' --pattern 'foundation-versions-python-windows-*' \
+            --pattern 'node-tests-*' --pattern 'mobile-results-*' \
             || echo "::warning::Some test reports could not be downloaded for the flake report."
           node scripts/ci/flake-report.cjs --artifacts="$reports" --history=tests/ci/flake-history.json \
             --output="$RUNNER_TEMP/flake-report" --run-id="$GITHUB_RUN_ID" --branch="$GITHUB_HEAD_REF" \

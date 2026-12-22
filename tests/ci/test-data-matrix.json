@@ -71757,6 +71757,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: Clear applied sits beside Undo all at its size and is enabled only with applied changes",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r4-clear-applied-sits-beside-undo-all-at"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/mobileGalleryHeaderTruncation.spec.js",
     "case": "mobile gallery header truncates long artist names without truncating artist separators",
     "profile": null,

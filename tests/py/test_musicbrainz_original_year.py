@@ -10,9 +10,9 @@ from music_app.services.musicbrainz_original_year import album_years
 MIGRATION = Path(__file__).resolve().parents[2] / "migrations" / "postgres" / "0280_add_album_original_years.sql"
 
 
-def _years(first="1977-10-28", release=None, title="Fixture Album", secondary=(), group_title=None, tag_year=None):
+def _years(first="1977-10-28", release=None, title="Fixture Album", secondary=(), group_title=None):
     group = {"first_release_date": first, "secondary_types": list(secondary), "title": group_title or title}
-    return album_years(group, release, album_title=title, tag_year=tag_year)
+    return album_years(group, release, album_title=title)
 
 
 def test_the_original_year_is_the_release_groups_first_release_year():
@@ -69,13 +69,20 @@ def test_a_compilation_has_its_own_first_year():
         == (1985, None, None)
 
 
-def test_files_tagged_earlier_than_a_compilation_are_an_older_album():
-    # A 1969 album whose songs were matched to a 1983 compilation: 1983 is not its original year.
-    compilation = {"first": "1983", "secondary": ["Compilation"]}
-    assert _years(**compilation, tag_year=1969) == (None, None, None)
-    assert _years(**compilation, tag_year=1983) == _years(**compilation, tag_year=1994) == (1983, None, None)
-    # Any other group dates the album whatever its tag.
-    assert _years(first="1983", tag_year=1969) == (1983, None, None)
+def test_the_tags_year_plays_no_part():
+    # Whatever the files say, earlier or later: the row stored for an album of either kind of group.
+    from datetime import datetime, timezone
+
+    from music_app.services import musicbrainz_release_identity_postgres as storage
+
+    group = "11111111-1111-4111-8111-111111111111"
+    for kinds in ([], ["Compilation"]):
+        groups = {group: {"id": group, "first_release_date": "1983", "secondary_types": kinds, "title": "Fixture Album"}}
+        for tagged in (1969, 1983, 1994, None):
+            album = {"local_album_id": 7, "local_title": "Fixture Album", "local_year": tagged,
+                     "state": "release_group", "release_group_mbid": group}
+            row = storage._album_row(album, groups, {}, datetime(2026, 12, 22, tzinfo=timezone.utc))
+            assert (row["original_year"], row["edition_year"]) == (1983, None)
 
 
 def test_a_group_joining_the_album_with_another_dates_neither():

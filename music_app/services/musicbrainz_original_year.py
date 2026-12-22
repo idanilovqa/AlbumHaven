@@ -6,7 +6,7 @@ a remix and says so: its release group is a remix, or its title or disambiguatio
 year written beside that word wins over the release date.
 
 A 2-in-1 group joining this album with another ("Cookin' / Relaxin'") first came out later than either: it gives
-no original year. Nor does a compilation's group the files are tagged earlier than: the album is older than it.
+no original year. The tag's year plays no part.
 """
 from __future__ import annotations
 
@@ -45,18 +45,12 @@ def _joins_albums(group: Mapping[str, object], album_title: object) -> bool:
     return len(parts) > 1 and fold(album_title) in parts
 
 
-def _later_compilation(group: Mapping[str, object], original: int, tag_year: object) -> bool:
-    tagged = _year(tag_year)
-    return tagged is not None and tagged < original and any(
-        str(kind).casefold() == "compilation" for kind in group.get("secondary_types") or [])
-
-
 def album_years(group: Mapping[str, object] | None, release: Mapping[str, object] | None, *,
-                album_title: object, tag_year: object = None) -> tuple[int | None, int | None, str | None]:
+                album_title: object) -> tuple[int | None, int | None, str | None]:
     """(original year, second year, 'remix') for one album; Nones where unknown. The kind column also holds the
     'remaster' and 'edition' of decisions stored before this rule."""
     original = _year((group or {}).get("first_release_date"))
-    if original is None or _joins_albums(group, album_title) or _later_compilation(group, original, tag_year):
+    if original is None or _joins_albums(group, album_title):
         return None, None, None
     remix, named = _remix(group, release) if release else (False, None)
     edition = (named or _year(release.get("date"))) if remix else None

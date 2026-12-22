@@ -126,7 +126,7 @@ def _write_choice(connection, album: Mapping[str, object], verified: dict[str, o
     quality = (edition.get("match_quality") if verified["tracklist"]["agrees"] else "ambiguous") \
         if decision["state"] == "release" else None
     original_year, edition_year, edition_kind = album_years(
-        group_row, release, album_title=album["title"], tag_year=album["year"])
+        group_row, release, album_title=album["title"])
     write = {
         **params, "library_id": album["library_id"], "state": decision["state"], "artist_mbid": first["artist_mbid"],
         "release_group_mbid": group_mbid, "release_mbid": decision.get("release_mbid"),

@@ -259,6 +259,7 @@ def _add_leftovers(context: dict[str, object], albums: list[dict[str, object]], 
     by_id = {album.get("id"): album for album in albums}
     releases = outcome.setdefault("releases", {})
     for result in outcome.get("albums") or []:
+        aside = result.pop("editions_aside", None)  # raw files: never stored
         album, release = by_id.get(result.get("local_album_id")), releases.get(result.get("release_mbid") or "")
         if result.get("state") != "release" or not album or not release:
             result["leftovers"] = []
@@ -266,7 +267,8 @@ def _add_leftovers(context: dict[str, object], albums: list[dict[str, object]], 
         artists = [context.get("artist_mbid")] if context.get("artist_mbid") else [
             part.get("artist_mbid") for part in release.get("artist_credit") or []]
         result["leftovers"] = on_discogs_release(
-            album_leftovers(_without_aside(fold_copies(album), result.pop("editions_aside", None)), release, artists, _LeftoverMirror(client), found_releases=releases),
+            album_leftovers(_without_aside(fold_copies(album), aside), release, artists, _LeftoverMirror(client),
+                            found_releases=releases),
             album, album.get("discogs_release"))
 
 
@@ -940,6 +942,39 @@ def one_disc_edition(album: dict[str, object], medium: dict[str, object], editio
     return editions[min(fitting)[2]] if fitting else None
 
 
+def better_fitting_disc(album: dict[str, object], current: dict[str, object], editions: list[dict[str, object]],
+                        original_year: int | None) -> tuple[dict[str, object], int] | None:
+    """One disc of a larger edition of the group whose lengths fit the files better than the edition chosen
+    (``current``) does: it lists the album's songs and count, holds as many of the files, and has more of them
+    within 3 s, or as many and a median more than ``_MEDIAN_ALIKE`` closer. (edition, disc); of several, the best
+    fit, then the original year, then the earliest. None for an equal fit: no disc is then missing."""
+    tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
+    pairing = pair_tracks(tracks, current)["pairing"]
+    held, (near, median) = len(pairing), _length_fit(pairing)
+    if near == len(tracks):
+        return None
+    better = []
+    for edition in editions:
+        media = edition.get("media") or []
+        for medium in media if len(media) > 1 else []:
+            signals = album_signals({"tracks": tracks}, {"tracks": medium.get("tracks") or []})
+            if not _CERTAIN_SIGNALS <= signals or "tracks_differ" in signals:
+                continue
+            disc = {"media": [medium]}
+            paired = pair_tracks(tracks, disc)["pairing"]
+            its_near, its_median = _length_fit(paired)
+            if len(paired) >= held and (its_near > near or its_near == near and its_median < median - _MEDIAN_ALIKE) \
+                    and not _mostly_another_version(_paired_titles(tracks, disc, paired)):
+                better.append((its_near, its_median, edition, int(medium["position"])))
+    if not better:
+        return None
+    most = max(fit[0] for fit in better)
+    closest = min(fit[1] for fit in better if fit[0] == most)
+    alike = [(edition, position) for its_near, its_median, edition, position in better
+             if its_near == most and its_median <= closest + _MEDIAN_ALIKE]
+    return min(alike, key=lambda hit: (year_of(hit[0].get("date")) != original_year, _date_order(hit[0].get("date"))))
+
+
 def edition_holding_every_disc(album: dict[str, object], release: dict[str, object],
                                editions: list[dict[str, object]]) -> dict[str, object] | None:
     """For an album of several discs, one of them mostly missing from its ``release``: the edition of the group
@@ -1068,7 +1103,7 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
     """The release of the decided group that fits the local album best (``preferred_release``),
     read from one browse of the group, shared by its albums. Only a newly chosen release's whole
     data is fetched. One disc of a larger release is compared with its own medium and keeps its
-    release; a title naming an edition and its disc is that edition's disc (``named_edition_disc``)."""
+    release; one fitting better than every whole edition is the album's (``better_fitting_disc``); a title naming an edition and its disc is that edition's disc (``named_edition_disc``)."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
     disc = result.get("disc_position")
     medium = next((part for part in release.get("media") or [] if int(part.get("position") or 0) == disc), None)
@@ -1083,6 +1118,11 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
         choice = named[0] if named else preferred_release(album, release, editions, names, original_year)
         if not named:
             choice = edition_holding_every_disc(album, choice or release, editions) or choice
+            named = better_fitting_disc(album, choice or release, editions, original_year)
+            if named and _ask_once(asked, mirror, "lookup_release_tracklist", named[0]["id"]):
+                choice = named[0]
+            else:
+                named = None
     found = _ask_once(asked, mirror, "lookup_release_tracklist", choice["id"]) if choice else None
     if found and found.get("release"):
         best_release = found["release"]

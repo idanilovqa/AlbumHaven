@@ -20,6 +20,12 @@ const chromeDiagnosticArgs = [
   `--crash-dumps-dir=${path.join(chromeDiagnosticsDir, 'crash-dumps')}`,
 ];
 
+// A spec title tagged @matrix runs once per look instead of once. mountTheme and mountViewport are the component
+// SDK's options (tests/components/sdk).
+const matrixProjects = ['light', 'dark'].flatMap(mountTheme => ['desktop', 'phone'].map(mountViewport => ({
+  name: `${mountTheme}-${mountViewport}`, grep: /@matrix/, use: { mountTheme, mountViewport },
+})));
+
 module.exports = defineConfig({
   // On a GitHub pull request the default git diff capture shallow-fetches the base commit
   // into this checkout, cutting the history later merge-base steps read.
@@ -32,6 +38,7 @@ module.exports = defineConfig({
   workers: 1,
   fullyParallel: false,
   reporter: [['list']],
+  projects: [{ name: '', grepInvert: /@matrix/ }, ...matrixProjects],
   use: {
     browserName: 'chromium',
     launchOptions: { ...(chromeExecutable ? { executablePath: chromeExecutable } : {}), args: chromeDiagnosticArgs },

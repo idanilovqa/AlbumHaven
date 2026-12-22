@@ -1,0 +1,5 @@
+{% from "partials/form-controls.html" import ui_radio_option %}
+<fieldset class="ui-radio-group">
+  {{ ui_radio_option('mode', 'a', 'Album folders', checked=true) }}
+  {{ ui_radio_option('mode', 'b', 'Special path') }}
+</fieldset>

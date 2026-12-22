@@ -369,10 +369,15 @@ function Assert-ProvisionPreflight([object]$Contract) {
 
 # Names a query that waits on another's lock, which the app log shows only as a slow request (FTC-GALLERY-NAV-036, run
 # 50591244234). A wait is reported after deadlock_timeout, which is also when Postgres looks for a deadlock: a real one
-# ends sooner, and nothing else changes. Server-wide, so only on a GitHub runner's own server.
+# ends sooner, and nothing else changes. A statement over 500 ms is logged too, a COMMIT included: run 51022548035 held
+# two requests 2.2 s with no lock wait. Parameter values stay out of the log. Server-wide, so only on a GitHub runner's
+# own server.
 function Enable-LockWaitLog([string]$Psql) {
     if (-not $onGithubActions) { return }
-    foreach ($setting in @("log_lock_waits = on", "deadlock_timeout = '200ms'", "log_checkpoints = on")) {
+    foreach ($setting in @(
+        "log_lock_waits = on", "deadlock_timeout = '200ms'", "log_checkpoints = on",
+        "log_min_duration_statement = '500ms'", "log_parameter_max_length = 0", "log_parameter_max_length_on_error = 0"
+    )) {
         Invoke-PsqlText $Psql $AdminRole 'postgres' "alter system set $setting;"
     }
     Invoke-PsqlText $Psql $AdminRole 'postgres' 'select pg_reload_conf();'
@@ -403,6 +408,8 @@ function Invoke-Provision([object]$Contract) {
         'noinherit'
     }
     $roleSql = @"
+-- These statements carry the new roles' secrets as text: none is logged, however slow.
+set log_min_duration_statement = -1;
 begin;
 do `$bootstrap`$
 begin

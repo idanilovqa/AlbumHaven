@@ -109,12 +109,17 @@ test('Python CI copies the pristine contract database from the migrated one inst
   assert.ok(provision.indexOf('$readonlyProbeSql') < provision.lastIndexOf('$restoreSequencesSql'));
 });
 
-test('a CI Postgres names lock waits over 200 ms, and its printed log keeps who waited and who held the lock', () => {
+test('a CI Postgres names lock waits over 200 ms and statements over 500 ms, and its printed log keeps them', () => {
   const enable = bootstrap.slice(bootstrap.indexOf('function Enable-LockWaitLog'), bootstrap.indexOf('function Invoke-Provision'));
   assert.match(enable, /if \(-not \$onGithubActions\) \{ return \}/, 'never on a developer\'s server');
-  for (const setting of ['log_lock_waits = on', "deadlock_timeout = '200ms'", 'log_checkpoints = on']) assert.ok(enable.includes(setting), setting);
+  for (const setting of ['log_lock_waits = on', "deadlock_timeout = '200ms'", 'log_checkpoints = on',
+    "log_min_duration_statement = '500ms'", 'log_parameter_max_length = 0', 'log_parameter_max_length_on_error = 0']) assert.ok(enable.includes(setting), setting);
   assert.ok(enable.indexOf('alter system') < enable.indexOf('pg_reload_conf'));
   assert.match(bootstrap, /WriteAllText\(\$StatePath[\s\S]*?Enable-LockWaitLog \$psql/);
+
+  // The new roles' secrets are statement text, not parameters: that session logs none of its statements.
+  const roleSql = bootstrap.slice(bootstrap.indexOf('$roleSql = @"'));
+  assert.match(roleSql, /^\$roleSql = @"\r?\n--[^\n]*\nset log_min_duration_statement = -1;\r?\nbegin;/);
 
   const printer = fs.readFileSync(path.join(root, 'scripts/ci/write-postgres-server-log.ps1'), 'utf8');
   const pattern = new RegExp(/-Pattern '([^']+)'/u.exec(printer)[1], 'i');
@@ -122,6 +127,7 @@ test('a CI Postgres names lock waits over 200 ms, and its printed log keeps who 
     'LOG:  process 4120 still waiting for ShareLock on transaction 9120 after 211.402 ms',
     'DETAIL:  Process holding the lock: 5204. Wait queue: 4120.',
     'LOG:  process 4120 acquired ShareLock on transaction 9120 after 1362.118 ms',
+    'LOG:  duration: 2140.310 ms  statement: COMMIT',
   ]) assert.match(line, pattern);
   assert.doesNotMatch('STATEMENT:  select private_path from library.cover_references', pattern);
 });

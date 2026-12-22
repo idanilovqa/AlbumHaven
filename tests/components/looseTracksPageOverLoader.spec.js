@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner report (11-29): a search whose only match is a loose track, or an artist whose only music is loose tracks,
 // shows the library loader's "Nothing found" in the main surface. Opening Loose Tracks there must show its page:

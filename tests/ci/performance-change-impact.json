@@ -37,6 +37,7 @@
     "music_app/services/gallery_projection_postgres.py",
     "music_app/routes/api_read_asgi_routes.py",
     "music_app/routes/web_asgi.py",
+    "music_app/template_environment.py",
     "music_app/services/library_hydration.py",
     "music_app/services/library_album_index.py",
     "music_app/services/library_browse_postgres.py",
@@ -254,6 +255,7 @@
       "paths": [
         "music_app/routes/api_read_asgi_routes.py",
         "music_app/routes/web_asgi.py",
+        "music_app/template_environment.py",
         "music_app/services/library_hydration.py",
         "music_app/services/library_album_index.py",
         "music_app/services/library_browse_postgres.py",
@@ -618,6 +620,7 @@
         "music_app/services/loose_track_store.py",
         "music_app/services/startup_bootstrap.py",
         "music_app/routes/web_asgi.py",
+        "music_app/template_environment.py",
         "scripts/prepare_duplicate_results.py",
         "scripts/ci/load-fixture-profile.py",
         "tests/e2e/helpers/postgresProjectionFixture.js",

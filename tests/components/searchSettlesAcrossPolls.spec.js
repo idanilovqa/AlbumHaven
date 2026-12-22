@@ -1,4 +1,4 @@
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const { mountPageRuntime } = require('./helpers/pageRuntime.js');
 
 // A search that found nothing (or only a loose track) went back to "Searching" at a later status poll and stayed

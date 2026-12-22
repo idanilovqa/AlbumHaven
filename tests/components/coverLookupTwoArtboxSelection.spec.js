@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner report 2026-12-05: an album's first artbox holds a saved ordered selection of three covers and its second
 // artbox holds one more image. Each artbox's Cover Look Up lists every image; the first artbox shows its saved

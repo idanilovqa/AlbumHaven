@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Repeatedly opening library-wide Loose Tracks, going back to the Artists tree and scrolling must not leave
 // listeners, observers, timers, frame loops or rows behind, and must not get slower cycle by cycle. The page is

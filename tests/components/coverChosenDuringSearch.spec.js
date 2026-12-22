@@ -1,4 +1,4 @@
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const { mountPageRuntime } = require('./helpers/pageRuntime.js');
 
 // FTC-COVERS-037: a cover chosen while its search still ran was dropped, and the search then ended in the panel as

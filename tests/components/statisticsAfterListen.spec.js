@@ -1,4 +1,4 @@
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const { mountPageRuntime } = require('./helpers/pageRuntime.js');
 
 // The open Playback statistics kept their old numbers after a song ended, until the page was opened again. The

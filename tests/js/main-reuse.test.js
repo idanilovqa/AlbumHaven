@@ -166,3 +166,14 @@ test('the workflow runs reuse only on main pushes and every reusable job honours
   // The image job keeps the main-scoped image cache current, so it is never reused.
   assert.doesNotMatch(workflow.split(/\r?\n(?=  [a-z_0-9]+:\r?\n)/).find((part) => part.startsWith('  e2e_performance_library_image:')), /reused_jobs_json/);
 });
+
+test('a draft labelled ci:merge-candidate runs the intermediate tier, so main never reuses it', async () => {
+  // Reuse keys on the recorded pipeline mode, never on the label: the intermediate run's selection has another digest.
+  const draft = selectionArtifactName(selection({ pipeline_mode: 'intermediate' }));
+  assert.notEqual(draft, selectionArtifactName(selection()));
+  assert.equal((await decideReuse(api({ artifacts: { 100: [draft] } }), input())).reuse, null);
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+  assert.match(workflow, /- name: Name the recorded pipeline selection\r?\n\s+if: \$\{\{ github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository && steps\.classify\.outputs\.pipeline_mode == 'full' \}\}/);
+});

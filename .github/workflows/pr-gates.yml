@@ -690,8 +690,17 @@ jobs:
         with:
           chrome-version: "151.0.7922.138"
 
+      # The component SDK's fixture server (tests/components/sdk) renders the app's templates; Jinja is all it needs.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Install Node dependencies
         run: npm ci
+
+      - name: Install Jinja for the component fixture server
+        run: python -m pip install jinja2
 
       - name: Validate component inventory
         run: node scripts/ci/validate-foundation-gates.cjs --list
@@ -707,6 +716,7 @@ jobs:
       - name: Run component tests
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_chrome.outputs.chrome-path }}
+          PLAYWRIGHT_PYTHON: ${{ env.pythonLocation }}\python.exe
         run: |
           $files = @(node scripts/ci/browser-suite-shard.cjs components ${{ matrix.shard }})
           if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Component shard ${{ matrix.shard }} has no files." }

@@ -8,7 +8,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import select
 import signal
+import socket
 import socketserver
 import subprocess
 import sys
@@ -55,6 +57,9 @@ class CaptureState:
         self.reset_fixture: Callable[[], None] | None = None
         self.database_action: Callable[[str], None] | None = None
         self.database_state: Callable[[], dict[str, object]] | None = None
+        # Resets run one at a time: a test that times out leaves its reset running when its retry asks for one.
+        self.reset_lock = threading.Lock()
+        # Set while no app has to be serving: during a reset, and after a failed one until the next succeeds.
         self.reset_in_progress = threading.Event()
 
     def add(self, payload: bytes) -> None:
@@ -201,10 +206,14 @@ class _ControlHandler(BaseHTTPRequestHandler):
         try:
             if self.path == "/reset":
                 state.delivery_gate.set()
-                state.clear()
-                if state.reset_fixture is None:
-                    raise RuntimeError("Fixture reset is unavailable.")
-                state.reset_fixture()
+                with state.reset_lock:
+                    if self._client_gone():
+                        self.close_connection = True
+                        return
+                    state.clear()
+                    if state.reset_fixture is None:
+                        raise RuntimeError("Fixture reset is unavailable.")
+                    state.reset_fixture()
             elif self.path == "/smtp/hold":
                 state.delivery_gate.clear()
             elif self.path == "/smtp/release":
@@ -220,6 +229,14 @@ class _ControlHandler(BaseHTTPRequestHandler):
             self._json(500, {"detail": str(exc)})
             return
         self._json(200, {"ok": True})
+
+    def _client_gone(self) -> bool:
+        """Whether the client closed its connection while its request waited, so nobody wants the answer."""
+        try:
+            readable, _, _ = select.select([self.connection], [], [], 0)
+            return bool(readable) and self.connection.recv(1, socket.MSG_PEEK) == b""
+        except OSError:
+            return True
 
     def _json(self, status: int, payload: dict[str, object]) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -491,7 +508,10 @@ class _ServedApp:
         process, self.preloaded = self.preloaded, None
         if process is not None:
             process.stdin.close()
-            process.wait(timeout=60)
+            try:
+                process.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                process.kill()
 
     def start(self) -> None:
         if self.preloaded is None:
@@ -527,6 +547,34 @@ class _ServedApp:
             return False
         self.process = None
         return True
+
+
+def _reset_served_fixture(
+    served_apps: list[_ServedApp], restore_fixture: Callable[[], str], in_progress: threading.Event,
+) -> None:
+    # A reset rewrites product tables: no app may serve or run its startup rebuilds meanwhile, and the
+    # next app starts from the restored rows exactly as a deploy would (rule 68).
+    in_progress.set()
+    clock = [monotonic()]
+    try:
+        for served in served_apps:
+            served.preload()
+        for served in reversed(served_apps):
+            if not served.stop():
+                raise RuntimeError(f"{served.name} did not stop before the fixture reset.")
+        clock.append(monotonic())
+        outcome = restore_fixture()
+        clock.append(monotonic())
+        for served in served_apps:
+            served.start()
+        clock.append(monotonic())
+    finally:
+        for served in served_apps:
+            served.discard_preloaded()
+    in_progress.clear()
+    stop, fixture, start = (round((end - begin) * 1000) for begin, end in zip(clock, clock[1:]))
+    print(f"Fixture reset: stop_ms={stop} fixture_ms={fixture} start_ms={start} "
+          f"total_ms={stop + fixture + start}; {outcome}", flush=True)
 
 
 def _serve_app(
@@ -671,36 +719,11 @@ def main() -> None:
             seed_current_history()
             return f"{files} files and {tables} tables restored"
 
-        def reset_fixture() -> None:
-            # A reset rewrites product tables: no app may serve or run its startup rebuilds meanwhile, and the
-            # next app starts from the restored rows exactly as a deploy would (rule 68).
-            state.reset_in_progress.set()
-            clock = [monotonic()]
-            try:
-                for served in served_apps:
-                    served.preload()
-                for served in reversed(served_apps):
-                    if not served.stop():
-                        raise RuntimeError(f"{served.name} did not stop before the fixture reset.")
-                clock.append(monotonic())
-                outcome = restore_fixture()
-                clock.append(monotonic())
-                for served in served_apps:
-                    served.start()
-                clock.append(monotonic())
-            finally:
-                for served in served_apps:
-                    served.discard_preloaded()
-                state.reset_in_progress.clear()
-            stop, fixture, start = (round((end - begin) * 1000) for begin, end in zip(clock, clock[1:]))
-            print(f"Fixture reset: stop_ms={stop} fixture_ms={fixture} start_ms={start} "
-                  f"total_ms={stop + fixture + start}; {outcome}", flush=True)
-
         prepare_isolated_database(setup_database_url, runtime_database_url)
         seed_fixture()
         for files in file_snapshots:
             files.capture()
-        state.reset_fixture = reset_fixture
+        state.reset_fixture = lambda: _reset_served_fixture(served_apps, restore_fixture, state.reset_in_progress)
         state.database_action = lambda action: _database_action(
             setup_database_url, action
         )

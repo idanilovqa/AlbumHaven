@@ -2,8 +2,11 @@
 app's memory never reaches the next test."""
 from __future__ import annotations
 
+from http.client import HTTPConnection
 import importlib
 from pathlib import Path
+import threading
+from time import monotonic
 
 import pytest
 from psycopg import sql
@@ -188,3 +191,141 @@ def test_every_reset_serves_from_a_new_process_that_waits_for_the_restored_fixtu
         if app.process is not None:
             app.process.kill()
             app.process.wait()
+
+
+@pytest.fixture
+def reset_server(snapshots):
+    """The harness's real control server; the test supplies what one reset does."""
+    launcher = importlib.import_module("phase7AuthApp")
+    state = launcher.CaptureState()
+    server = launcher._ControlServer(("127.0.0.1", 0), state)
+    launcher._start_thread(server, "reset-test-control")
+    try:
+        yield launcher, state, server
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _request_reset(server):
+    connection = HTTPConnection(*server.server_address, timeout=30)
+    connection.request("POST", "/reset", body=b"")
+    return connection
+
+
+def _status(connection):
+    try:
+        return connection.getresponse().status
+    finally:
+        connection.close()
+
+
+def _wait_until(condition):
+    deadline = monotonic() + 10
+    while not condition():
+        assert monotonic() < deadline, "the expected state never came"
+        threading.Event().wait(0.01)
+
+
+def _requests_accepted(server, count):
+    return lambda: server._pending_requests == count
+
+
+def test_a_second_reset_waits_for_the_first(reset_server):
+    _, state, server = reset_server
+    release, events = threading.Event(), []
+
+    def reset():
+        events.append("start")
+        assert release.wait(10)
+        events.append("end")
+
+    state.reset_fixture = reset
+    first = _request_reset(server)
+    _wait_until(lambda: events == ["start"])
+    second = _request_reset(server)
+    _wait_until(_requests_accepted(server, 2))
+    threading.Event().wait(0.2)
+    assert events == ["start"], "the second reset must not run beside the first"
+
+    release.set()
+    assert [_status(first), _status(second)] == [200, 200]
+    assert events == ["start", "end", "start", "end"]
+
+
+def test_a_waiting_reset_whose_client_has_gone_does_not_run(reset_server):
+    _, state, server = reset_server
+    release, resets = threading.Event(), []
+
+    def reset():
+        resets.append("run")
+        assert release.wait(10)
+
+    state.reset_fixture = reset
+    first = _request_reset(server)
+    _wait_until(lambda: resets == ["run"])
+    gone = _request_reset(server)
+    _wait_until(_requests_accepted(server, 2))
+    gone.close()
+    threading.Event().wait(0.1)
+
+    release.set()
+    assert _status(first) == 200
+    _wait_until(_requests_accepted(server, 0))
+    assert resets == ["run"]
+    assert _status(_request_reset(server)) == 200, "the next client's reset still runs"
+    assert resets == ["run", "run"]
+
+
+def test_a_failed_reset_leaves_the_waiting_one_a_clean_start(tmp_path, monkeypatch, reset_server):
+    launcher, state, server = reset_server
+    stub, log = tmp_path / "stub.py", tmp_path / "log.txt"
+    stub.write_text(STUB_APP)
+    monkeypatch.setattr(launcher, "__file__", str(stub))
+    monkeypatch.setenv("STUB_LOG", str(log))
+    events = lambda kind: [line.split()[1] for line in log.read_text().splitlines() if line.startswith(kind)]  # noqa: E731
+    app = launcher._ServedApp(0, "stub", prepare=False)
+    restoring, release, restores = threading.Event(), threading.Event(), []
+
+    def restore():
+        restores.append("run")
+        if len(restores) == 1:
+            restoring.set()
+            assert release.wait(10)
+            raise RuntimeError("the first restore broke")
+        assert events("discarded") == events("preloaded")[1:2], "the failed reset's own next process has ended"
+        return "restored"
+
+    state.reset_fixture = lambda: launcher._reset_served_fixture([app], restore, state.reset_in_progress)
+    try:
+        app.start()
+        first = _request_reset(server)
+        assert restoring.wait(10)
+        second = _request_reset(server)
+        _wait_until(_requests_accepted(server, 2))
+        release.set()
+
+        assert _status(first) == 500
+        assert _status(second) == 200
+        assert restores == ["run", "run"]
+        assert app.serving() and app.preloaded is None and not state.reset_in_progress.is_set()
+        assert len(set(events("serving"))) == 2, "the second reset serves from a new process"
+    finally:
+        app.discard_preloaded()
+        if app.process is not None:
+            app.process.kill()
+            app.process.wait()
+
+
+def test_the_harness_does_not_expect_an_app_between_a_failed_reset_and_the_next(snapshots):
+    launcher = importlib.import_module("phase7AuthApp")
+    in_progress = threading.Event()
+
+    def broken():
+        raise RuntimeError("the restore broke")
+
+    with pytest.raises(RuntimeError, match="the restore broke"):
+        launcher._reset_served_fixture([], broken, in_progress)
+    assert in_progress.is_set(), "otherwise the harness ends itself before the waiting reset can start an app"
+    launcher._reset_served_fixture([], lambda: "restored", in_progress)
+    assert not in_progress.is_set()

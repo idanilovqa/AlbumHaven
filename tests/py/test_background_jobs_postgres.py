@@ -116,7 +116,9 @@ def test_a_killed_worker_job_is_reclaimed_once_after_its_lease_expires(store, pr
         child.wait(30)
     assert _row(connect, job_id)["state"] == "running"
     assert store.claim([kind], f"{prefix}-heir") is None, "A live lease must not be claimed."
-    time.sleep(2.5)
+    with connect() as connection:  # the dead worker's lease runs out
+        connection.execute(
+            "update ops.background_jobs set lease_expires_at = now() - interval '1 second' where id = %s", (job_id,))
     assert store.recover_expired_leases() >= 1
     assert _row(connect, job_id)["state"] == "queued"
     heir = store.claim([kind], f"{prefix}-heir")
@@ -133,7 +135,7 @@ from psycopg.rows import dict_row
 from music_app.worker.jobs import JobStore
 url, kind, owner = sys.argv[1:4]
 store = JobStore(lambda: psycopg.connect(url, row_factory=dict_row))
-job = store.claim([kind], owner, lease_seconds=2)
+job = store.claim([kind], owner)
 print(f"claimed {job.id}", flush=True)
 time.sleep(600)
 """

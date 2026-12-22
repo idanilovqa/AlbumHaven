@@ -22,6 +22,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -163,26 +164,62 @@ class ReturnToAppTest {
     fun aReturnShowsThePageAsLeftUntilItDrawsAndTapsReachThePage() {
         ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
             waitForPage(scenario)
-            var firstFrameBack: Pair<Boolean, Boolean>? = null
-            leaveAndReturn(scenario) {
-                scenario.onActivity { activity ->
-                    val tree = activity.window.decorView.viewTreeObserver
-                    tree.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
-                        override fun onPreDraw(): Boolean {
-                            val cover = activity.findViewById<View>(R.id.last_screen)
-                            firstFrameBack = cover.isVisible to cover.isClickable
-                            activity.window.decorView.viewTreeObserver.removeOnPreDrawListener(this)
-                            return true
-                        }
-                    })
-                }
-            }
-            waitUntil("the first frame back") { firstFrameBack != null }
-            assertEquals("The first frame back shows the page as left, never the black canvas", true, firstFrameBack!!.first)
-            assertFalse("The picture never holds a tap", firstFrameBack!!.second)
+            val firstFrameBack = firstFrameBack(scenario)
+            assertEquals("The first frame back shows the page as left, never the black canvas", true, firstFrameBack.first)
+            assertFalse("The picture never holds a tap", firstFrameBack.second)
             waitUntil("the page drawn again", timeoutMs = 1_500, everyMs = 20) { !read(scenario) { it.lastScreen.isVisible } }
             assertEquals(1, documents.get())
         }
+    }
+
+    /**
+     * CI, 0.12.198: a return within a second of leaving came back before the picture's file was
+     * written (its save waits behind other saves) and showed the black canvas. A picture is there for
+     * a return from the moment it is copied, and from its file once that is written.
+     */
+    @Test
+    fun aPictureIsThereForAReturnBeforeItsFileIsWritten() {
+        ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
+            waitForPage(scenario)
+            val directory = File(instrumentation.targetContext.cacheDir, "last-screen-test").apply { deleteRecursively(); mkdirs() }
+            val saves = mutableListOf<Runnable>()
+            val screens = LastScreen(directory, saves::add)
+            var key: Triple<String, String, Int>? = null
+            scenario.onActivity { activity ->
+                val web = activity.findViewById<WebView>(R.id.shell_web_view)
+                key = Triple("https://pictured.test", web.url!!, activity.resources.configuration.orientation)
+                screens.capture(activity, web, key!!.first, key!!.second)
+            }
+            val (site, url, orientation) = key!!
+            fun loaded() = run { var picture: Any? = null; scenario.onActivity { picture = screens.load(site, url, orientation) }; picture != null }
+            waitUntil("the page pictured, its file not yet written") { saves.isNotEmpty() }
+            assertTrue("A return before the file is written finds the picture", loaded())
+            saves.forEach(Runnable::run)
+            instrumentation.waitForIdleSync()
+            assertTrue("Once written, the file serves it", loaded())
+            directory.deleteRecursively()
+        }
+    }
+
+    /** Leaves and returns; whether the first frame back shows the picture, and whether it holds taps. */
+    private fun firstFrameBack(scenario: ActivityScenario<ShellActivity>, whileAway: () -> Unit = {}): Pair<Boolean, Boolean> {
+        var firstFrameBack: Pair<Boolean, Boolean>? = null
+        leaveAndReturn(scenario) {
+            whileAway()
+            scenario.onActivity { activity ->
+                val tree = activity.window.decorView.viewTreeObserver
+                tree.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+                    override fun onPreDraw(): Boolean {
+                        val cover = activity.findViewById<View>(R.id.last_screen)
+                        firstFrameBack = cover.isVisible to cover.isClickable
+                        activity.window.decorView.viewTreeObserver.removeOnPreDrawListener(this)
+                        return true
+                    }
+                })
+            }
+        }
+        waitUntil("the first frame back") { firstFrameBack != null }
+        return firstFrameBack!!
     }
 
     private class Screen(activity: ShellActivity) {

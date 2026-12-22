@@ -722,9 +722,9 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
           const url = new URL(request.url());
           return request.method() === 'GET' && url.pathname === '/view-data' && url.searchParams.has('gallery_cursor');
         };
-        // Wheeling stops once the page asks for the next page; a slow answer is awaited, not taken for no request.
+        // Wheeling stops once the page asks for the next page; that request's own answer is then awaited, so a slow
+        // answer is not taken for no request.
         const continuationRequestPromise = page.waitForRequest(isContinuation, { timeout: 60000 });
-        const continuationResponsePromise = page.waitForResponse((response) => isContinuation(response.request()), { timeout: 60000 });
 
         let continuationRequest = null;
         const viewport = await galleryRegressions.galleryScroll.boundingBox();
@@ -742,7 +742,14 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
           ]);
         }
         expect(continuationRequest, 'Post-edit root scrolling must request the next page.').not.toBeNull();
-        const continuationResponse = await continuationResponsePromise;
+        let answerTimer;
+        const continuationResponse = await Promise.race([
+          continuationRequest.response(),
+          new Promise((_, reject) => {
+            answerTimer = setTimeout(() => reject(new Error('The next page request got no answer within 60 s.')), 60000);
+          }),
+        ]).finally(() => clearTimeout(answerTimer));
+        expect(continuationResponse, 'The next page request must be answered.').not.toBeNull();
         expect(continuationResponse.ok()).toBe(true);
         const continuationPayload = await continuationResponse.json();
         const appendedAlbumKey = (continuationPayload.artist_groups || [])

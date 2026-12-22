@@ -111,9 +111,10 @@ def test_live_one_read_of_the_album_rows_is_the_payload_read(watcher_repair_inve
     selections = case(fixture, monkeypatch)
 
     repository = _repository(fixture)
-    # Not vacuous: each selection has siblings to find.
-    for paths in selections:
-        assert set(repository.build_track_file_entries_by_paths(set(paths), album_tracks=True)) - paths, sorted(paths)
+    # Not vacuous: some selection has siblings to find (a one-track stray has none).
+    assert any(
+        set(repository.build_track_file_entries_by_paths(set(paths), album_tracks=True)) - paths for paths in selections
+    ), selections
     _assert_one_read_is_the_payload_read(fixture, selections)
 
 

@@ -176,6 +176,10 @@ def _generated_library(fixture, seed):
     titles = (PLAIN, ACCENTED, "Live", "Greatest Hits")
     artists = ("Twin Artist", "Other Artist", "Guest", "Various Artists")
     entries, retitles, compilations = [], {}, []
+    # An album with an artist row is unique by artist, title, year and edition (local_albums_semantic_identity_key),
+    # so a retitle takes a title still free for its artist and year. The plain and accented titles are two keys
+    # of one duplicate identity, so twins remain.
+    taken = set()
     for number in range(40):
         artist, year = rng.choice(artists), rng.choice((1971, 1971, 1999))
         stored = f"Generated {seed} {number}"
@@ -186,9 +190,14 @@ def _generated_library(fixture, seed):
                 entry.update(album_artist=artist, title=title, track_number=position, year=year,
                              duration_seconds=duration + rng.choice((0, 0, 1, 2, 3, 5)))
                 entries.append(entry)
-        retitles[stored] = rng.choice(titles)
-        if rng.random() < 0.15:
+        compilation = rng.random() < 0.15
+        if compilation:
             compilations.append((stored, rng.choice(("Various Artists", "", None))))
+        free = [title for title in rng.sample(titles, len(titles)) if compilation or (artist, year, title) not in taken]
+        if free:
+            retitles[stored] = free[0]
+            if not compilation:
+                taken.add((artist, year, free[0]))
     fixture.seed(*entries)
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         for stored, album_artist in compilations:

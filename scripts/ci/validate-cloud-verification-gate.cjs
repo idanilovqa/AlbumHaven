@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { ANDROID_JOBS, TEST_JOBS, validateClassSelection } = require('./pipeline-change-class.cjs');
+const { ANDROID_JOBS, LIBRARY_IMAGE_JOB, TEST_JOBS, validateClassSelection } = require('./pipeline-change-class.cjs');
+const { usesPerformanceLibraryImage } = require('./resolve-ci-shard.cjs');
 
 const CONTROL_JOBS = ['review_scope', 'review_prerequisites', 'pr_agent_review', 'codex_review'];
 const REQUIRED_JOBS = [...TEST_JOBS.filter((job) => !ANDROID_JOBS.includes(job)), ...CONTROL_JOBS];
@@ -47,9 +48,21 @@ function validateSelection(input, ranInFork = () => true) {
   });
 }
 
+/**
+ * The performance shards on the production-calibration library restore the image its own job builds
+ * (P9-CI-047): that job must succeed whenever such a shard ran, and is skipped otherwise.
+ */
+function validateLibraryImage(input, performanceRan) {
+  const ran = performanceRan && input.selectedJobs?.includes?.('e2e_performance_ci');
+  if (ran && !Array.isArray(input.performanceShards)) return ['performanceShards must be an array'];
+  const expected = ran && input.performanceShards.some(usesPerformanceLibraryImage) ? 'success' : 'skipped';
+  return input.jobResults?.[LIBRARY_IMAGE_JOB] === expected ? [] : [`${LIBRARY_IMAGE_JOB} must be ${expected}`];
+}
+
 function validateFork(input) {
   // Android jobs need no secrets, so they run for forks too.
   const errors = validateSelection(input, (job) => PORTABLE_FORK_JOBS.has(job) || ANDROID_JOBS.includes(job));
+  errors.push(...validateLibraryImage(input, false));
   if (!Object.hasOwn(REVIEW_EXPECTATIONS, input.reviewMode)) {
     errors.push(`invalid review mode: ${String(input.reviewMode)}`);
   }
@@ -70,6 +83,7 @@ const FUNCTIONAL_JOBS = require('../../tests/ci/functional-shards.json').jobs.ma
 
 function validateTrusted(input) {
   const errors = validateSelection(input);
+  errors.push(...validateLibraryImage(input, true));
   if (input.selectedJobs?.includes?.('e2e_functional')
     && JSON.stringify(input.functionalJobs) !== JSON.stringify(FUNCTIONAL_JOBS)) {
     errors.push(`e2e_functional must run all ${FUNCTIONAL_JOBS.length} functional jobs`);

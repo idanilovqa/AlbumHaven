@@ -2777,27 +2777,12 @@ def rebase_preloaded_fixture_paths(
         import psycopg
 
         connect = psycopg.connect
+    from tests.e2e.support.preloadedFixturePaths import stored_media_root
+
     new_root = media_root.resolve(strict=False)
     with connect(database_url) as connection:
-        row = connection.execute(
-            """
-            select private_path, relative_path
-            from library.local_track_files
-            where nullif(relative_path, '') is not null
-            order by id
-            limit 1
-            """
-        ).fetchone()
-        if row is None:
-            return
-        private_path, relative_path = row
-        relative_parts = PurePosixPath(str(relative_path)).parts
-        if not relative_parts or any(part in {"", ".", ".."} for part in relative_parts):
-            raise RuntimeError("Prepared fixture contains an invalid relative media path.")
-        old_root = Path(str(private_path)).resolve(strict=False)
-        for _part in relative_parts:
-            old_root = old_root.parent
-        if old_root == new_root:
+        old_root = stored_media_root(connection)
+        if old_root is None or old_root == new_root:
             return
         params = {
             "old_root": str(old_root),

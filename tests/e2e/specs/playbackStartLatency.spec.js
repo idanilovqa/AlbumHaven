@@ -100,7 +100,7 @@ async function expectAudibleTrack({ attempt, globalPlayerActions, playbackEviden
   expect(sustained.renderedFrameDelta).toBeGreaterThan(0);
 }
 
-test(`${CASE_ID} the first song after the page opens and a switch to another song both sound within a second while the CPU is busy`, { tag: '@area:playback' }, async ({
+test(`${CASE_ID} the first song after the page opens and a switch to another song both sound within a second while the CPU is busy`, { tag: ['@area:playback', '@runner-exclusive'] }, async ({
   galleryActions,
   globalPlayerActions,
   page,

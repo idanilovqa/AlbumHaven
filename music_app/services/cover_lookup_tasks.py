@@ -1324,7 +1324,9 @@ def mark_cover_lookup_tasks_notification_action_taken(
     config: Mapping[str, object] | None = None,
     selected_candidate_id: str = "",
 ) -> list[dict[str, object]]:
-    """Mark terminal tasks as acted on, reading and writing the store once, optionally naming the chosen candidate."""
+    """Mark terminal tasks as acted on, reading and writing the store once, optionally naming the chosen candidate.
+
+    A task still searching in this process keeps the mark for its own end and is not returned."""
     chosen = {"selected_candidate_id": selected_candidate_id} if selected_candidate_id else {}
     normalized_task_ids = list(dict.fromkeys(
         task_id for value in task_ids if (task_id := str(value or "").strip())
@@ -1335,7 +1337,12 @@ def mark_cover_lookup_tasks_notification_action_taken(
     with _COVER_LOOKUP_TASKS_LOCK:
         for task_id in normalized_task_ids:
             task = _COVER_LOOKUP_TASKS.get(task_id)
-            if not (isinstance(task, dict) and is_terminal_cover_lookup_task(task)):
+            if not isinstance(task, dict):
+                continue
+            if not is_terminal_cover_lookup_task(task):
+                # A cover chosen while this search still runs (FTC-COVERS-037): the search's own end writes it.
+                task["notification_action_taken"] = True
+                task.update(chosen)
                 continue
             task["notification_action_taken"] = True
             task.update(chosen)

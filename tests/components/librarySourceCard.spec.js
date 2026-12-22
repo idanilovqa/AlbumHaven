@@ -1,4 +1,4 @@
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const { mountLibrarySourceCard } = require('./helpers/librarySourceCard');
 
 test('artwork hover reveals icons but only the individual action expands its label', async ({ page }) => {

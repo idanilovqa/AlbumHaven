@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner decision (c), approved 11-28 without a mockup: a failing background relation catch-up's Log History entry
 // carries the owner's Retry, built from the shared button component with no page-local styles.

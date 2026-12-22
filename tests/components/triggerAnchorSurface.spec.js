@@ -1,4 +1,4 @@
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const path = require('path');
 const fs = require('node:fs');
 const { renderActionButton } = require('../../music_app/static/js/button-component.js');

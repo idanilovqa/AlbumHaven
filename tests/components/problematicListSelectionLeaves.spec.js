@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 const albums = Array.from({ length: 40 }, (_, index) => ({ key: `album-${index}` }));
 

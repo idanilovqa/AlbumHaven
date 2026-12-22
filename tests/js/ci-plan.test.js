@@ -131,3 +131,19 @@ test('the gate reads each job\'s latest attempt: a failed job rerun once ran its
   assert.deepEqual(planCi.verifyRan(planned, planCi.latestAttempts(reports)), []);
   assert.equal(planCi.latestAttempts(reports).every((report) => report.attempt === '2'), true);
 });
+
+test('a cancelled run saves no times, every tier merges only what it ran, and only main stores its plan', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const workflow = fs.readFileSync(path.resolve(__dirname, '../../.github/workflows/pr-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const start = workflow.indexOf('\n  ci_times:\n');
+  const job = workflow.slice(start, workflow.indexOf('\n  ci_ownership:\n'));
+  assert.ok(start > 0);
+  // Not after a cancelled run: its jobs' reports may be missing or partial, and none of them is saved.
+  assert.match(job, /\n    if: \$\{\{ !cancelled\(\) && needs\.review_scope\.result == 'success' && needs\.review_scope\.outputs\.run_performance == 'true'/);
+  // The reports of this run (an intermediate run's are only its selected units) and the store saved per attempt.
+  assert.match(job, /pattern: ci-times-performance-\*/);
+  assert.match(job, /key: ci-times-v1-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/);
+  assert.match(job, /\$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && '--plan /);
+  assert.match(job, /--run-plan "\$RUNNER_TEMP\/ci-plan\/ci-plan\.json"\n\s+--summary "\$GITHUB_STEP_SUMMARY"/);
+});

@@ -680,6 +680,9 @@ if ($TimesReport) {
         run = [string]$env:GITHUB_RUN_ID
         attempt = [string]$RunAttempt
         job = "performance:$ShardName"
+        # The plan's case for this job and what the job took up to here, for the summary's drift table.
+        imageCase = $imageCase
+        seconds = [Math]::Round($(if ($null -ne $jobSetupSeconds) { $jobSetupSeconds } else { 0 }) + $shardClock.Elapsed.TotalSeconds, 1)
         units = @($unitTimes)
         setups = $setups
     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $TimesReport -Encoding utf8

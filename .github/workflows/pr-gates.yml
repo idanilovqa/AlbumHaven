@@ -3721,7 +3721,6 @@ jobs:
           path: ${{ runner.temp }}/ci-times-reused-reports
 
       - name: Download the run's plan
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/download-artifact@v4
         with:
           name: ci-plan
@@ -3738,7 +3737,9 @@ jobs:
           --reports "$RUNNER_TEMP/ci-times-reports"
           --reused-reports "$RUNNER_TEMP/ci-times-reused-reports"
           --reused-jobs "$REUSED_JOBS"
-          --plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
+          --run-plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
+          --summary "$GITHUB_STEP_SUMMARY"
+          ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '--plan "$RUNNER_TEMP/ci-plan/ci-plan.json"' || '' }}
 
       - name: Save the measured times
         uses: actions/cache/save@v4

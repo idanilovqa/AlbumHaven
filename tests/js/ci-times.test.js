@@ -175,3 +175,18 @@ test('a report written with a byte order mark is read', () => {
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('the merge summary sets each job\'s predicted minutes against what it took', () => {
+  const plan = { schemaVersion: 1, jobs: [
+    { id: 'performance:scan-library', shard: 'scan-library', units: ['performance:scan-cold'], predicted: { prepared: 600, raw: 600, built: 600 } },
+    { id: 'performance:synthetic-production-library-1', shard: 'synthetic-production-library-1', units: ['performance:artist-family'],
+      predicted: { prepared: 540, raw: 660, built: 900 } },
+  ] };
+  const reports = [
+    { run: '9', attempt: '1', job: 'performance:scan-library', imageCase: 'built', seconds: 660, units: [] },
+    { run: '9', attempt: '1', job: 'performance:synthetic-production-library-1', imageCase: 'raw', seconds: 630, units: [] },
+  ];
+  const summary = times.formatDrift(plan, reports);
+  assert.match(summary, /\| performance:scan-library \| built \| 10\.0 \| 11\.0 \| \+1\.0 \|/);
+  assert.match(summary, /\| performance:synthetic-production-library-1 \| raw \| 11\.0 \| 10\.5 \| -0\.5 \|/);
+});

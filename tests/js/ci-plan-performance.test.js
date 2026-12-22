@@ -171,3 +171,24 @@ test('a plan names as estimated only units it runs', () => {
   // Without group times artist-tree runs whole, and the pieces it might have run are not named.
   assert.deepEqual(plan.estimated, [{ unit: `performance:${ARTIST_TREE}`, source: 'suite estimate' }]);
 });
+
+test('every suite plans against one set of job limits: 15 min usual, 16 min worst case, a warning above 18', () => {
+  assert.deepEqual(times.JOB_LIMITS, { targetSeconds: 15 * 60, worstCaseSeconds: 16 * 60, warnSeconds: 18 * 60 });
+  assert.equal(PERFORMANCE_LIMITS, times.JOB_LIMITS);
+  // On the measured fallback times, 16 min gives the production library four jobs (owner limit 2026-12-22).
+  const { PERFORMANCE_PROFILES } = require('../../scripts/ci/resolve-ci-shard.cjs');
+  const fallback = planPerformance({
+    profiles: { [PROFILE]: { libraryImage: true, targets: PERFORMANCE_PROFILES[PROFILE].targets } },
+    store: times.readStore(null).store,
+  });
+  assert.equal(productionJobs(fallback).length, 4);
+});
+
+test('a suite that cannot fit even with its most jobs takes its best plan and warns instead of failing', () => {
+  const store = measuredStore({ 'performance:cold-start': [1500] });
+  const plan = planPerformance({ profiles: profiles(), store });
+  assert.ok(productionJobs(plan).length >= 1);
+  assert.deepEqual(unitsOf(productionJobs(plan)).filter((unit) => unit === 'performance:cold-start'), ['performance:cold-start']);
+  assert.ok(plan.warnings.some((warning) => /synthetic-production-library cannot keep every job within 16 min/.test(warning)
+    && /cold-start/.test(warning)), plan.warnings.join('\n'));
+});

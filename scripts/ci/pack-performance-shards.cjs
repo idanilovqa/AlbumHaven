@@ -108,7 +108,7 @@ function splitProfile(targets, profile, jobSetupSeconds, mutating, limitSeconds,
 // also stay within the worst case, both image levels missed and the library built in the job. A target
 // that declares split groups (run-performance-playwright.cjs PERFORMANCE_TARGETS[...].split) may run as
 // pieces cut only before a group marked cutBefore, each piece in another job with its own app start.
-const PERFORMANCE_LIMITS = Object.freeze({ targetSeconds: 15 * 60, worstCaseSeconds: 17 * 60, warnSeconds: 18 * 60 });
+const PERFORMANCE_LIMITS = ciTimes.JOB_LIMITS;
 // A move against the previous plan must gain at least this much on the longest job (P9-CI-031's reason:
 // tests stay where they are unless moving them is worth it).
 const MOVE_GAIN_SECONDS = 60;
@@ -322,6 +322,12 @@ function planPerformance({
         warnings.push(`${job.id} is predicted at ${(job.predicted.built / 60).toFixed(1)} min when both image levels miss, `
           + `over the ${limits.warnSeconds / 60} min limit; ${cause}`);
       }
+    }
+    if (!chosen.fit) {
+      const unit = largestUnit({ units: named.flatMap((job) => job.units) }, chosen.seconds);
+      warnings.push(`${profile} cannot keep every job within ${limits.worstCaseSeconds / 60} min even in `
+        + `${named.length} job${named.length === 1 ? '' : 's'}; its largest unit is ${unit.slice('performance:'.length)} `
+        + `(${(chosen.seconds[unit] / 60).toFixed(1)} min), so the plan takes the best it found`);
     }
     jobs.push(...named);
   }

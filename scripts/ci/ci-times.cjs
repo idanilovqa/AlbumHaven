@@ -6,7 +6,7 @@
 //
 // The ci_times job merges a run's job reports into the store it restored and saves the result:
 //   node scripts/ci/ci-times.cjs merge --store <file> --out <file> --run <id> --reports <dir>
-//     [--reused-reports <dir> --reused-jobs <json list of shards>] [--plan <file>]
+//     [--reused-reports <dir> --reused-jobs <json list of shards>] [--plan <file>] [--run-plan <file> --summary <file>]
 // On main, --reused-reports holds the pull request run's reports and --reused-jobs the jobs main reused from
 // it; --plan stores main's plan, which the next plans keep to unless a move is worth it.
 //
@@ -17,6 +17,11 @@ const path = require('node:path');
 
 const SCHEMA_VERSION = 1;
 const SAMPLES_KEPT = 5;
+// Every suite's job limits (owner rule: about 15 min a job, 17-18 acceptable, the pipeline under 20; the worst case
+// set to 16 min on 2026-12-22). A job is planned within targetSeconds in the usual case and worstCaseSeconds when
+// its caches miss; a suite that cannot meet that takes its best plan and warns, and a job predicted above
+// warnSeconds warns with its cause.
+const JOB_LIMITS = Object.freeze({ targetSeconds: 15 * 60, worstCaseSeconds: 16 * 60, warnSeconds: 18 * 60 });
 const OUTLIER_FACTOR = 3;
 // Reports already merged, by run, job and attempt: a rerun of failed jobs restores this run's own save.
 const MERGED_KEPT = 400;
@@ -137,6 +142,22 @@ function unitSeconds(store, key, { siblings = [], suite = [] } = {}) {
   return { seconds: 0, source: 'no estimate' };
 }
 
+// What the plan predicted for each job that reported, in the case it met, against what the job took.
+function formatDrift(plan, reports) {
+  const minutes = (seconds) => (seconds / 60).toFixed(1);
+  const lines = ['## CI plan against the run', '', '| job | case | predicted min | took min | difference |', '|---|---|---|---|---|'];
+  for (const job of plan.jobs) {
+    const report = reports.filter((entry) => entry.job === job.id && Number.isFinite(entry.seconds))
+      .sort((left, right) => Number(right.attempt) - Number(left.attempt))[0];
+    const predicted = report && job.predicted?.[report.imageCase];
+    if (!Number.isFinite(predicted)) continue;
+    const difference = (report.seconds - predicted) / 60;
+    lines.push(`| ${job.id} | ${report.imageCase} | ${minutes(predicted)} | ${minutes(report.seconds)} | `
+      + `${difference >= 0 ? '+' : ''}${difference.toFixed(1)} |`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 // Every JSON report under a directory (one artifact folder per job and attempt).
 function readReports(directory) {
   if (!directory || !fs.existsSync(directory)) return [];
@@ -165,6 +186,12 @@ function main(args = process.argv.slice(2)) {
   const out = argument(rest, '--out');
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, `${JSON.stringify(merged)}\n`, 'utf8');
+  // --run-plan: this run's plan, set against this run's own reports in --summary.
+  const runPlan = argument(rest, '--run-plan');
+  const summary = argument(rest, '--summary');
+  if (summary && runPlan && fs.existsSync(runPlan)) {
+    fs.appendFileSync(summary, formatDrift(JSON.parse(fs.readFileSync(runPlan, 'utf8')), readReports(argument(rest, '--reports'))), 'utf8');
+  }
   return 0;
 }
 
@@ -178,11 +205,13 @@ function sampleCount(store, key) {
 
 module.exports = {
   FALLBACK_PATH,
+  JOB_LIMITS,
   MERGED_KEPT,
   OUTLIER_FACTOR,
   SAMPLES_KEPT,
   SCHEMA_VERSION,
   emptyStore,
+  formatDrift,
   median,
   mergeMeasurements,
   mergeReports,

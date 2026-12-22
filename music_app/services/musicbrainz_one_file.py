@@ -61,23 +61,25 @@ def one_file_rows(album: Mapping[str, object], *, source: str,
     """The album's CUE sheet and split rows. ``one_file`` ({file_name, track_count, fits, cue_present}) is set while the
     album is one file holding its whole decided release; ``written_cue`` ({file_name, track_count, replaced}) while a
     CUE sheet the app wrote for it is recorded, so its row stays (written) with its Undo, and the file can still be
-    split. The CUE sheet row applies on its own, or waits for approval when a sheet the app does not play is already
-    there (``cue_present``; written: ``replaced``); there is none when the release's lengths do not fit the file
-    (``fits`` false). A row the user removed from the queue stays removed."""
+    split. Each is one row waiting for approval (its Split): a file the app can cut is split, any other gets a CUE
+    sheet, written over a sheet the app does not play already there (``cue_present``; written: ``replaced``). There is
+    no CUE sheet row when the release's lengths do not fit the file (``fits`` false). A row the user removed from the
+    queue stays removed."""
     found = album.get("written_cue") or album.get("one_file")
     if not isinstance(found, Mapping) or int(found.get("track_count") or 0) < 2:
         return []
     name, count = str(found["file_name"]), str(int(found["track_count"]))
-    replaces = bool(found.get("cue_present") or found.get("replaced"))
-    cue = (CUE_REPLACE_FIELD, CUE_KIND, "review") if replaces else (CUE_FIELD, CUE_KIND, "auto")
-    rows = []
-    for field, kind, mode in (cue, (SPLIT_FIELD, SPLIT_KIND, "review")):
-        if ((field == SPLIT_FIELD and not splits(name)) or (kind == CUE_KIND and found.get("fits") is False)
-                or (field, 0, 0, name, count) in exceptions):
-            continue
-        rows.append({"field": field, "disc_number": 0, "track_number": 0, "current_value": name,
-                     "proposed_value": count, "kind": kind, "source": source, "extra": False, "mode": mode})
-    return rows
+    if album.get("written_cue") or not splits(name):
+        if found.get("fits") is False:
+            return []
+        field = CUE_REPLACE_FIELD if found.get("cue_present") or found.get("replaced") else CUE_FIELD
+        kind = CUE_KIND
+    else:
+        field, kind = SPLIT_FIELD, SPLIT_KIND
+    if (field, 0, 0, name, count) in exceptions:
+        return []
+    return [{"field": field, "disc_number": 0, "track_number": 0, "current_value": name, "proposed_value": count,
+             "kind": kind, "source": source, "extra": False, "mode": "review"}]
 
 
 def release_tracks(media: object) -> list[dict[str, object]]:

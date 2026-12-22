@@ -59,50 +59,50 @@ def test_the_exact_title_decides_the_whole_release_in_one_file():
 
 # -- Rows ------------------------------------------------------------------------------------------------------------
 
-def test_an_mp3_album_in_one_file_gets_its_cue_sheet_applied_and_a_split_waiting():
+def test_an_mp3_album_in_one_file_gets_one_split_row_waiting():
     rows = one_file_rows({"one_file": {"file_name": "Tidewater Hours.mp3", "track_count": 11}}, source="musicbrainz",
                          exceptions={})
+    # One row, waiting for approval: the file the app can cut is split, nothing written until approved.
     assert [(row["kind"], row["field"], row["mode"], row["current_value"], row["proposed_value"]) for row in rows] == [
-        (CUE_KIND, "cue", "auto", "Tidewater Hours.mp3", "11"), (SPLIT_KIND, "split", "review", "Tidewater Hours.mp3", "11")]
+        (SPLIT_KIND, "split", "review", "Tidewater Hours.mp3", "11")]
 
 
 @pytest.mark.parametrize("name", ["Album.flac", "Album.wav", "Album.wv", "Album.tta", "Album.ape"])
-def test_formats_the_app_does_not_cut_get_the_cue_sheet_alone(name):
+def test_formats_the_app_does_not_cut_get_the_cue_sheet_alone_waiting_for_approval(name):
     rows = one_file_rows({"one_file": {"file_name": name, "track_count": 9}}, source="musicbrainz", exceptions={})
-    assert [row["kind"] for row in rows] == [CUE_KIND]
+    assert [(row["kind"], row["field"], row["mode"]) for row in rows] == [(CUE_KIND, "cue", "review")]
 
 
 def test_the_split_formats_are_one_table_mp3_copied_and_a_wavpack_disc_image_reencoded():
     assert SPLIT_FORMATS == {".mp3": "copy", ".iso.wv": "wavpack"}
     assert [row["kind"] for row in one_file_rows({"one_file": {"file_name": "Album.ISO.wv", "track_count": 9}},
-                                                 source="musicbrainz", exceptions={})] == [CUE_KIND, SPLIT_KIND]
+                                                 source="musicbrainz", exceptions={})] == [SPLIT_KIND]
 
 
-def test_a_written_cue_sheet_keeps_its_row_and_split_while_the_album_shows_as_its_tracks():
-    rows = one_file_rows({"written_cue": {"file_name": "Northbound Static.mp3", "track_count": 12}},
+def test_a_written_cue_sheet_keeps_its_row_while_the_album_shows_as_its_tracks():
+    rows = one_file_rows({"written_cue": {"file_name": "Northbound Static.flac", "track_count": 12}},
                          source="musicbrainz", exceptions={})
-    assert [(row["kind"], row["proposed_value"]) for row in rows] == [(CUE_KIND, "12"), (SPLIT_KIND, "12")]
+    assert [(row["kind"], row["proposed_value"], row["mode"]) for row in rows] == [(CUE_KIND, "12", "review")]
 
 
 def test_a_removed_row_stays_removed_and_a_one_track_release_gets_nothing():
-    album = {"one_file": {"file_name": "Salt and Cedar.mp3", "track_count": 10}}
-    assert [row["kind"] for row in one_file_rows(
-        album, source="musicbrainz", exceptions={("cue", 0, 0, "Salt and Cedar.mp3", "10"): "removed_correction"})] \
-        == [SPLIT_KIND]
+    album = {"one_file": {"file_name": "Salt and Cedar.flac", "track_count": 10}}
+    assert one_file_rows(
+        album, source="musicbrainz", exceptions={("cue", 0, 0, "Salt and Cedar.flac", "10"): "removed_correction"}) \
+        == []
     assert one_file_rows({"one_file": {"file_name": "Single.mp3", "track_count": 1}}, source="musicbrainz",
                          exceptions={}) == []
     assert one_file_rows({}, source="musicbrainz", exceptions={}) == []
 
 
 def test_a_cue_sheet_already_there_that_the_app_does_not_play_waits_as_its_replacement():
-    rows = one_file_rows({"one_file": {"file_name": "Salt and Cedar.mp3", "track_count": 10, "cue_present": True}},
+    rows = one_file_rows({"one_file": {"file_name": "Salt and Cedar.flac", "track_count": 10, "cue_present": True}},
                          source="musicbrainz", exceptions={})
-    assert [(row["kind"], row["field"], row["mode"]) for row in rows] == [
-        (CUE_KIND, CUE_REPLACE_FIELD, "review"), (SPLIT_KIND, "split", "review")]
+    assert [(row["kind"], row["field"], row["mode"]) for row in rows] == [(CUE_KIND, CUE_REPLACE_FIELD, "review")]
     # Written over the old sheet, it keeps its field: its Undo puts the old sheet back.
-    written = one_file_rows({"written_cue": {"file_name": "Salt and Cedar.mp3", "track_count": 10, "replaced": True}},
+    written = one_file_rows({"written_cue": {"file_name": "Salt and Cedar.flac", "track_count": 10, "replaced": True}},
                             source="musicbrainz", exceptions={})
-    assert [(row["field"], row["mode"]) for row in written] == [(CUE_REPLACE_FIELD, "review"), ("split", "review")]
+    assert [(row["field"], row["mode"]) for row in written] == [(CUE_REPLACE_FIELD, "review")]
 
 
 def test_no_cue_sheet_row_when_the_release_lengths_do_not_fit_the_file():
@@ -111,6 +111,26 @@ def test_no_cue_sheet_row_when_the_release_lengths_do_not_fit_the_file():
     assert [row["kind"] for row in rows] == [SPLIT_KIND]
     assert one_file_rows({"one_file": {"file_name": "Album.flac", "track_count": 11, "fits": False}},
                          source="musicbrainz", exceptions={}) == []
+
+
+class _PlanRepository:
+    def __init__(self, path):
+        self.path = path
+
+    def one_file_plan(self, *, library_id, album_key):
+        return {"path": self.path, "tracks": TRACKS, "written": None}
+
+
+def test_the_split_dialog_of_a_file_the_app_cuts_lists_its_new_files_and_of_any_other_its_cue_sheets_tracks():
+    from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
+
+    split = MusicBrainzCorrectionService(_PlanRepository("X:/Album/Harbor Lights.mp3")).split_plan(album_key="a")
+    assert (split["cue"], split["reencoded"], [part["name"] for part in split["parts"]]) == (
+        False, False, part_names("X:/Album/Harbor Lights.mp3", TRACKS))
+    cue = MusicBrainzCorrectionService(_PlanRepository("X:/Album/Harbor Lights.flac")).split_plan(album_key="a")
+    assert cue == {"file_name": "Harbor Lights.flac", "cue": True, "reencoded": False,
+                   "parts": [{"name": "Harbor Gate", "length_seconds": 2}, {"name": "Low Tide: Signal", "length_seconds": 2},
+                             {"name": "Copper Morning", "length_seconds": 2}]}
 
 
 def test_the_rows_write_no_tags():
@@ -355,6 +375,30 @@ def test_undo_removes_the_written_cue_sheet_and_records_the_row_undone(tmp_path)
     assert [(row["field"], row["current"], row["proposed"]) for row in database.undone()] == [
         ("cue", "Tidewater Hours.mp3", "3")]
     assert {"queued": str(tmp_path / "Tidewater Hours.mp3")} in reconciled
+
+
+@pytest.mark.parametrize("replaced,event_type", [(False, "cue_sheet_write_undo"), (True, "cue_sheet_replace_undo")])
+def test_undo_records_its_log_history_entry_in_the_statement_that_records_the_row_undone(tmp_path, replaced, event_type):
+    # No undo without its entry: one statement, inside the undo's own lease and transaction.
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    if replaced:
+        (tmp_path / "Tidewater Hours.cue").write_bytes(b"old sheet")
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    steps.write_cue(_plan(tmp_path), replace=replaced)
+    database.written.update(album_title="Tidewater Hours", artist_name="Marlow Kite")
+    steps._root_of = lambda _path: ("root-1", str(tmp_path))
+    before = len(database.statements)
+
+    assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
+
+    [(sql, params)] = [(sql, params) for sql, params in database.statements if "'undone'" in sql]
+    assert "insert into ops.log_history_events" in sql and "ops.log_history_heads" in sql
+    entry = params["log_payload"].obj
+    assert (entry["event_type"], entry["album"], entry["artist"], entry["file_names"]) == (
+        event_type, "Tidewater Hours", "Marlow Kite", ["Tidewater Hours.cue"])
+    assert params["log_library_id"] == 7 and params["log_event_id"] == entry["id"]
+    assert len(database.statements) - before == 3, "the read, the forget and the undone row: no statement more"
 
 
 def test_undo_keeps_a_cue_sheet_edited_since_it_was_written(tmp_path):

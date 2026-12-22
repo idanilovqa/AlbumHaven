@@ -120,7 +120,7 @@ def test_a_cue_albums_corrections_are_written_into_its_sheet_by_the_runs_actor(m
     assert saves == []  # No Edit Tags save of files: the sheet holds the tracks.
     expected = {}
     album_updates(CUE_ALBUM, cue=expected)
-    assert written == [{"library_id": 1, "account_id": 7, "fields_by_track": expected}]
+    assert written == [{"library_id": 1, "album_key": "lumor", "account_id": 7, "fields_by_track": expected}]
     assert repository.refreshed == [[5]]
     assert {key: writer.progress()[key] for key in ("written", "failed")} == {"written": 4, "failed": 0}
 
@@ -136,6 +136,53 @@ def test_a_cue_sheet_that_could_not_be_written_fails_the_album(monkeypatch, save
 
     asyncio.run(scenario())
     assert writer.progress()["failed"] == 1 and writer.progress()["written"] == 0
+
+
+@pytest.fixture()
+def logged(monkeypatch):
+    """Every Log History entry the writer records, as (type, album, its fields)."""
+    entries = []
+    monkeypatch.setattr(writer_module, "record", lambda _config, event, *, album, **entry: entries.append(
+        (event, album.get("album_title"), entry)))
+    return entries
+
+
+def test_written_tags_are_recorded_with_each_fields_old_and_new_value(monkeypatch, saves, logged):
+    repository = Repository({"lumor": {**ALBUM, "album_title": "Harbor Lights"}})
+    _run(_writer(monkeypatch, repository), actor_account_id=7, total_rows=3)
+
+    [(event, album, entry)] = logged
+    assert (event, album, entry["account_id"], entry["library_id"]) == ("musicbrainz_correction", "Harbor Lights", 7, 1)
+    assert "Disc 1 track 2 title: Lantern Sng → Lantern Song" in entry["message"]
+    assert "Album artist: old → Fixture Band" in entry["message"]
+    assert sorted(entry["files"]) == ["/fixture/a/01.flac", "/fixture/a/02.flac"]
+
+
+def test_a_cue_albums_corrections_and_a_failed_album_are_recorded(monkeypatch, saves, logged):
+    repository = Repository({"lumor": CUE_ALBUM})
+    writer = _writer(monkeypatch, repository)
+    outcomes = ["The CUE program changed.", None]
+    monkeypatch.setattr(writer_module, "_write_cue_tracks", lambda config, **kwargs: outcomes.pop(0))
+
+    _run(writer, actor_account_id=7, total_rows=4)
+    assert [(event, entry.get("reason")) for event, _album, entry in logged] == [
+        ("musicbrainz_write_failed", "The CUE program changed.")]
+    _run(writer, actor_account_id=7, total_rows=4)
+    assert [event for event, _album, _entry in logged][1:] == ["musicbrainz_correction"]
+    assert "Disc 1 track 2 title: old → Lantern Song" in logged[1][2]["message"]
+
+
+@pytest.mark.parametrize("kind,field,event", [("one_file_split", "split", "file_split"),
+                                              ("one_file_cue", "cue", "cue_sheet_write"),
+                                              ("one_file_cue", "cue_replace", "cue_sheet_replace")])
+def test_an_album_in_one_file_records_its_split_or_cue_sheet(monkeypatch, saves, logged, kind, field, event):
+    row = {**_row(field, "3", current="Harbor Lights.flac"), "kind": kind}
+    repository = Repository({"lumor": {**ALBUM, "rows": [row]}})
+    writer = _writer(monkeypatch, repository)
+    monkeypatch.setattr(writer, "_write_one_file", lambda album, album_key, rows: None)
+    _run(writer, actor_account_id=7, total_rows=1)
+    [(recorded, _album, entry)] = logged
+    assert (recorded, entry["files"], entry["count"]) == (event, ["Harbor Lights.flac"], 3)
 
 
 class Repository:
@@ -227,30 +274,29 @@ def test_a_run_writes_each_album_as_one_save_by_its_actor_and_compares_it_again(
         "written": 6, "albums": 2, "failed": 0, "running": False}
 
 
-def test_a_failed_album_waits_until_its_rows_change(monkeypatch):
+def test_a_failed_album_keeps_its_rows_and_is_tried_again_once_at_the_next_write(monkeypatch, saves):
     from music_app.routes import api_wave_a_asgi_routes
 
-    attempts = []
+    attempts, outcomes = [], [({"ok": False, "error": "locked"}, 409)]
+    saved = api_wave_a_asgi_routes.run_edit_tags_payload
 
-    async def failing(request, payload, *, history_scope, **_kwargs):
+    async def failing_once(request, payload, *, history_scope, **kwargs):
         attempts.append(payload)
-        return {"ok": False, "error": "locked"}, 409
+        if outcomes:
+            return outcomes.pop()
+        return await saved(request, payload, history_scope=history_scope, **kwargs)
 
-    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", failing)
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", failing_once)
     repository = Repository()
     writer = _writer(monkeypatch, repository)
 
-    async def twice():
-        for _ in range(2):
-            writer.start_run(actor_account_id=7, total_rows=3)
-            await _finish(writer)
-
-    asyncio.run(twice())
+    _run(writer, actor_account_id=7, total_rows=3)
+    # Once per Write to files: its rows stay as they were (nothing decided, nothing compared again).
     assert len(attempts) == 1 and writer.progress()["failed"] == 1 and repository.refreshed == []
 
-    repository.albums["lumor"] = {**ALBUM, "rows": ALBUM["rows"][:1]}
-    _run(writer, actor_account_id=7, total_rows=1)
-    assert len(attempts) == 2
+    _run(writer, actor_account_id=7, total_rows=3)
+    assert len(attempts) == 2 and repository.refreshed == [[5]]
+    assert {key: writer.progress()[key] for key in ("written", "failed")} == {"written": 3, "failed": 0}
 
 
 def test_with_writing_off_the_route_refuses_and_nothing_starts(monkeypatch, saves):
@@ -529,7 +575,7 @@ def _with_steps(monkeypatch, steps):
     return steps
 
 
-def test_a_written_track_order_renames_its_files_once_the_tags_are_saved(monkeypatch, saves, tmp_path):
+def test_a_written_track_order_renames_its_files_once_the_tags_are_saved(monkeypatch, saves, tmp_path, logged):
     steps = _with_steps(monkeypatch, Steps())
     _run(_writer(monkeypatch, Repository({"lumor": _ordered_album(tmp_path)})), actor_account_id=7, total_rows=3)
 
@@ -540,6 +586,9 @@ def test_a_written_track_order_renames_its_files_once_the_tags_are_saved(monkeyp
     assert record[1] == "rename" and payload["client_request_id"] == record[2], "the step waits on this save"
     assert [event[0] for event in steps.events] == ["recover", "record", "renamed"], \
         "recorded before the tags are written, renamed after"
+    renamed = next(entry for event, _album, entry in logged if event == "file_rename")
+    assert renamed["count"] == 3 and all("/" not in part and "\\" not in part
+                                         for part in renamed["message"].split(" → "))
 
 
 def test_a_tag_save_that_fails_cancels_its_renames(monkeypatch, tmp_path):
@@ -603,7 +652,8 @@ def test_the_broken_files_picked_are_their_tracks_with_files():
 
 
 @pytest.mark.parametrize("with_tag_change", [True, False])
-def test_approved_broken_files_are_removed_after_the_albums_tags_are_written(monkeypatch, saves, with_tag_change):
+def test_approved_broken_files_are_removed_after_the_albums_tags_are_written(monkeypatch, saves, with_tag_change,
+                                                                           logged):
     steps = _with_steps(monkeypatch, Steps())
     repository = Repository({"lumor": _broken_album(with_tag_change=with_tag_change)})
     writer = _writer(monkeypatch, repository)
@@ -614,6 +664,8 @@ def test_approved_broken_files_are_removed_after_the_albums_tags_are_written(mon
         ("remove", "/fixture/a/02.flac"), ("remove", "/fixture/a/03.flac")]
     assert repository.refreshed == [[5]], "the removed tracks' rows leave the queue"
     assert writer.progress()["failed"] == 0 and writer.progress()["written"] == (3 if with_tag_change else 2)
+    assert [entry["files"] for event, _album, entry in logged if event == "file_remove"] == [
+        ["/fixture/a/02.flac", "/fixture/a/03.flac"]]
 
 
 def test_a_broken_file_that_stays_leaves_its_row_waiting_and_the_album_failed(monkeypatch, saves, caplog):
@@ -703,7 +755,7 @@ def _bonus_item(tmp_path):
 
 
 def test_an_approved_bonus_disc_item_saves_both_albums_then_moves_their_files_into_disc_folders(
-        monkeypatch, saves, tmp_path):
+        monkeypatch, saves, tmp_path, logged):
     steps = _with_steps(monkeypatch, Steps())
     repository = BonusRepository(_bonus_item(tmp_path))
     _run(_writer(monkeypatch, repository), actor_account_id=7, total_rows=1)
@@ -723,6 +775,9 @@ def test_an_approved_bonus_disc_item_saves_both_albums_then_moves_their_files_in
         str(main.relative_to(tmp_path) / "CD2 - Nine Nights After" / "01 - Night One.flac")]
     assert not (tmp_path / "Nine Nights After").exists(), "the emptied bonus folder is removed"
     assert repository.refreshed == [[6], [5]]
+    [(event, _album, entry)] = [item for item in logged if item[0] == "file_move"]
+    assert entry["message"] == ("01 - Glass Stairwell.flac → CD1 - Ten Floors Below; "
+                                "01 - Night One.flac → CD2 - Nine Nights After") and entry["count"] == 2
 
 
 def test_a_bonus_disc_item_that_cannot_move_cleanly_writes_nothing(monkeypatch, saves, tmp_path, caplog):
@@ -836,7 +891,7 @@ def test_a_found_tracks_move_is_its_file_into_the_named_folder_as_the_releases_t
 
 
 @pytest.mark.parametrize("with_tag_change", [True, False])
-def test_an_approved_found_track_moves_after_its_albums_tags_are_written(monkeypatch, saves, with_tag_change):
+def test_an_approved_found_track_moves_after_its_albums_tags_are_written(monkeypatch, saves, with_tag_change, logged):
     steps = _with_steps(monkeypatch, Steps())
     repository = Repository({"lumor": _found_album(with_tag_change=with_tag_change)})
     writer = _writer(monkeypatch, repository)
@@ -846,6 +901,8 @@ def test_an_approved_found_track_moves_after_its_albums_tags_are_written(monkeyp
     assert [event[1]["file_name"] for event in steps.events if event[0] == "relocate"] == ["07 - Lantern Song.flac"]
     assert repository.refreshed == [[5]], "its folder row leaves the queue once its folder is its own"
     assert writer.progress()["failed"] == 0
+    [entry] = [entry for event, _album, entry in logged if event == "file_move"]
+    assert entry["files"][0].endswith("07 - Lantern Song.flac") and " → " in entry["message"]
 
 
 def test_a_found_track_that_stays_leaves_its_album_failed_with_why(monkeypatch, saves, caplog):

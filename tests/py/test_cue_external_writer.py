@@ -191,6 +191,13 @@ def test_external_write_service_reconciles_then_rebases_only_unwritten_fields(tm
     assert b'TITLE "Written"' in source.read_bytes()
     assert finalized == [(7, 8, {1: frozenset({"title"})})]
 
+    # Without a backup (the Edits Queue keeps the old bytes in Postgres) nothing is left beside the music.
+    Path(f"{source}.albumhaven-backup").unlink()
+    source.write_bytes(SOURCE)
+    result = service.write_program(library_id=5, program_id=7, backup=False)
+    assert (result["previous"], result["path"]) == (SOURCE, str(source)) and result["content"] == source.read_bytes()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["album.cue", "image.flac"]
+
 
 def test_external_write_service_restores_source_when_reconciliation_fails(tmp_path):
     from music_app.services.cue_external_writer import (

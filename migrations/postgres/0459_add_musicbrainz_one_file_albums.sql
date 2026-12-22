@@ -52,6 +52,37 @@ create table if not exists library.musicbrainz_written_cue_sheets (
   primary key (library_id, album_key)
 );
 
+-- Each CUE sheet the Edits Queue wrote MusicBrainz corrections into, with the bytes it replaced: no backup file is
+-- left beside the music, and an Undo puts them back while the sheet is as written. Read by its id.
+create table if not exists library.musicbrainz_cue_sheet_writes (
+  id bigint generated always as identity primary key,
+  library_id bigint not null references library.libraries(id) on delete cascade,
+  album_key text not null,
+  cue_path text not null check (char_length(cue_path) between 1 and 4096),
+  previous_content bytea not null check (octet_length(previous_content) between 1 and 1048576),
+  content bytea not null check (octet_length(content) between 1 and 1048576),
+  written_at timestamptz not null,
+  undone_at timestamptz
+);
+create index if not exists musicbrainz_cue_sheet_writes_album_idx
+  on library.musicbrainz_cue_sheet_writes (library_id, album_key, id);
+
+-- "Clear applied": an applied, written or undone row the library owner cleared from the Edits Queue, named by its
+-- change as its decision is (a later, different proposal is a row of its own). Its correction, decision and file
+-- steps stay for Undo and Log History; Write to files still writes a cleared row applied but not yet written.
+create table if not exists library.local_album_musicbrainz_correction_clears (
+  library_id bigint not null references library.libraries(id) on delete cascade,
+  album_key text not null,
+  field text not null,
+  disc_number integer not null,
+  track_number integer not null,
+  current_value text not null,
+  proposed_value text not null,
+  cleared_at timestamptz not null,
+  cleared_by_account_id bigint references app.accounts(id) on delete set null,
+  primary key (library_id, album_key, field, disc_number, track_number, current_value, proposed_value)
+);
+
 -- A sheet written or removed again compares its album again (its row is written, then undone).
 create or replace function library.mark_musicbrainz_written_cue_album()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$

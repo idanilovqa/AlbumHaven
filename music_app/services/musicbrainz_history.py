@@ -1,0 +1,95 @@
+"""Log History entries of the Edits Queue's writes: one per kind of write and of its undo, under the run's actor.
+
+Each entry names its type (``event_type``, and as ``action`` the label the Log History type filter lists), the album
+and artist, the files by name only (never a folder), and for tag changes each field's old and new value in its
+message, so the type filter, the date range and a text search for a value all find it. A failed write is an entry of
+its own with its reason. Entries go through the shared Log History append; recording one never fails a write.
+"""
+from __future__ import annotations
+
+import logging
+import ntpath
+from collections.abc import Iterable, Mapping
+
+_LOGGER = logging.getLogger(__name__)
+
+# Each type and the label its entries show (the Log History type filter lists the labels).
+EVENTS = {
+    "musicbrainz_correction": "MusicBrainz tags written",
+    "file_rename": "MusicBrainz files renamed",
+    "file_move": "MusicBrainz files moved",
+    "file_remove": "MusicBrainz broken files removed",
+    "file_split": "MusicBrainz file split",
+    "cue_sheet_write": "MusicBrainz CUE sheet written",
+    "cue_sheet_replace": "MusicBrainz CUE sheet replaced",
+    "cue_sheet_write_undo": "MusicBrainz CUE sheet removed",
+    "cue_sheet_replace_undo": "MusicBrainz CUE sheet put back",
+    "musicbrainz_write_failed": "MusicBrainz write failed",
+}
+# A field as its change reads in the entry.
+_FIELD_LABELS = {"album": "Album", "album_artist": "Album artist", "title": "Title", "artist": "Artist", "year": "Year",
+                 "track_number": "Track number", "disc_number": "Disc number", "disc_total": "Disc total",
+                 "disc_subtitle": "Disc subtitle", "genre": "Genre"}
+_MAX_MESSAGE = 4000
+
+
+def change_text(rows: Iterable[Mapping[str, object]]) -> str:
+    """Each row's change as "Field: old → new", a track's with its place ("Disc 1 track 2 title: …")."""
+    parts = []
+    for row in rows:
+        label = _FIELD_LABELS.get(str(row.get("field")), str(row.get("field")).replace("_", " ").capitalize())
+        track = int(row.get("track_number") or 0)
+        if track:
+            label = f"Disc {int(row.get('disc_number') or 1)} track {track} {label.lower()}"
+        parts.append(f"{label}: {row.get('current_value') or ''} → {row.get('proposed_value') or ''}")
+    text = "; ".join(parts)
+    return text if len(text) <= _MAX_MESSAGE else f"{text[:_MAX_MESSAGE - 1]}…"
+
+
+def _name(path: object) -> str:
+    # Either separator: ntpath reads both.
+    return ntpath.basename(str(path))
+
+
+def file_names(paths: Iterable[object]) -> list[str]:
+    """Only each file's name: no folder of the library reaches Log History."""
+    return [_name(path) for path in paths if path]
+
+
+def move_text(moves: Iterable[tuple[object, object]]) -> str:
+    """Each moved file as "name → the folder it moved into" (folder names only)."""
+    return "; ".join(f"{_name(source)} → {_name(ntpath.dirname(str(target)))}" for source, target in moves)
+
+
+def entry(event_type: str, *, album: Mapping[str, object], files: Iterable[object] = (), message: str = "",
+          reason: str | None = None, count: int | None = None) -> dict[str, object]:
+    """The entry of ``event_type`` for ``album`` ({album_title, artist_name})."""
+    names = file_names(files)
+    item = {"action": EVENTS[event_type], "event_type": event_type, "source": "musicbrainz",
+             "album": str(album.get("album_title") or ""), "artist": str(album.get("artist_name") or ""),
+             "message": message, "file_names": names, "file_count": len(names),
+             "level": "error" if reason else "info"}
+    if reason:
+        item["error"] = reason
+    if count is not None:
+        item["count"] = int(count)
+    return item
+
+
+def scope(*, library_id: int, account_id: int | None):
+    from music_app.services.log_history import HistoryScope
+
+    return HistoryScope(library_id=int(library_id), account_id=account_id, origin_kind="background")
+
+
+def record(config: Mapping[str, object], event_type: str, *, library_id: int, account_id: int | None,
+           album: Mapping[str, object], files: Iterable[object] = (), message: str = "",
+           reason: str | None = None, count: int | None = None) -> None:
+    """Append one entry of ``event_type`` for ``album``; never raises."""
+    from music_app.services.log_history import append_log_history
+
+    try:
+        append_log_history(config, entry(event_type, album=album, files=files, message=message, reason=reason,
+                                         count=count), scope=scope(library_id=library_id, account_id=account_id))
+    except Exception:
+        _LOGGER.exception("A MusicBrainz write was not recorded in Log History.")

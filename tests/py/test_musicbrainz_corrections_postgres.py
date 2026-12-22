@@ -537,6 +537,46 @@ def _queue(service, section, kind):
             for row in album["rows"]}
 
 
+def test_clear_applied_hides_applied_and_undone_rows_keeps_waiting_ones_and_still_writes_the_unwritten(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    library_writes_tags(setup_url, True)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+    applied = {group["kind"] for group in service.edits_queue(section="applied")["kinds"]}
+    assert applied and service.edits_queue(section="review")["write_count"] == 3
+
+    cleared = service.clear_applied(actor_account_id=None)
+
+    assert cleared == 3
+    assert service.edits_queue(section="applied")["kinds"] == [], "the applied section is empty"
+    assert all(_queue(service, "applied", kind) == {} for kind in applied)
+    waiting = {group["kind"]: group["rows"] for group in service.edits_queue(section="review")["kinds"]}
+    assert waiting == {"album_title": 1, "track_artist_joined": 1}, "rows waiting for approval are untouched"
+    assert service.edits_queue(section="review")["write_count"] == 3, "Write to files still writes them"
+    with isolatedPostgres._connect(setup_url) as connection:
+        kept = connection.execute(
+            "select count(*) as rows from library.local_album_musicbrainz_correction_rows").fetchone()
+        stamped = connection.execute(
+            "select count(*) as rows, bool_and(cleared_at = %s) as stamped"
+            " from library.local_album_musicbrainz_correction_clears", (NOW,)).fetchone()
+    assert kept["rows"] > 0, "no correction is deleted"
+    assert (stamped["rows"], stamped["stamped"]) == (3, True)
+
+    # Cleared once: a recompare keeps them cleared, and clearing again clears nothing.
+    repository.refresh(observed_at=NOW)
+    assert service.edits_queue(section="applied")["kinds"] == [] and service.clear_applied(actor_account_id=None) == 0
+    # Undo all no longer reaches a cleared row.
+    assert service.decide_rows(action="undo", section="applied", rows=None, actor_account_id=None) == 0
+
+
+def test_clear_applied_finds_the_cleared_rows_by_their_key():
+    # The queue's reads skip a cleared row by its change, through the clears' primary key: no scan.
+    with open("migrations/postgres/0459_add_musicbrainz_one_file_albums.sql", encoding="utf-8") as migration:
+        sql = migration.read()
+    assert "primary key (library_id, album_key, field, disc_number, track_number, current_value, proposed_value)" in \
+        sql.split("local_album_musicbrainz_correction_clears", 1)[1]
+
+
 def test_an_approved_row_waits_solid_until_written_counts_toward_write_and_approval_can_be_cleared(monkeypatch):
     # Approve keeps the row under "Waiting for approval", marked approved, and Write to files counts it
     # with the automatic rows ("Write in tags"); clicking Approve again clears the approval; Undo all of a section

@@ -307,12 +307,13 @@ class CueCorrectionService:
             (library_id, track_id, account_id, program_id, kind, Jsonb(dict(payload))),
         ).fetchone()["id"]
 
-    def apply_track_fields(self, *, library_id: int, account_id: int | None,
-                           fields_by_track: Mapping[int, Mapping[str, str]]) -> str | None:
+    def apply_track_fields(self, *, library_id: int, album_key: str, account_id: int | None,
+                           fields_by_track: Mapping[int, Mapping[str, str]]) -> list[int]:
         """Corrections from outside the editor (the Edits Queue's MusicBrainz corrections) on tracks a CUE sheet
         plays, saved as the editor saves an edit: each track's own fields, a sheet field (album, album artist, year,
         genre) on every track of its program; then each sheet written (as the library's setting allows) and its
-        album fields saved to its album. The readable reason they were not, or None."""
+        album fields saved to its album. No backup file is left beside the music: each sheet's old bytes are kept
+        in Postgres for its Undo, and their ids returned. CueCorrectionError says why they were not."""
         by_program: dict[int, dict[int, dict[str, str]]] = {}
         sheets: dict[int, dict[str, str]] = {}
         with self._connect(self._database_url) as connection:
@@ -325,16 +326,16 @@ class CueCorrectionService:
                 (library_id, list(fields_by_track)),
             ).fetchall()}
             if set(programs) != set(fields_by_track):
-                return "A CUE track is unavailable."
+                raise CueCorrectionError("A CUE track is unavailable.")
             for track_id, fields in fields_by_track.items():
                 if not set(fields) <= EDITABLE_METADATA_FIELDS:
-                    return "A CUE sheet cannot hold this change."
+                    raise CueCorrectionError("A CUE sheet cannot hold this change.")
                 program_id = programs[track_id]
                 sheet = sheets.setdefault(program_id, {})
                 for field in _SHEET_FIELDS:
-                    if field in fields:
-                        if sheet.setdefault(field, fields[field]) != fields[field]:
-                            return f"Two changes write different values to one CUE sheet's {field.replace('_', ' ')}."
+                    if field in fields and sheet.setdefault(field, fields[field]) != fields[field]:
+                        raise CueCorrectionError(
+                            f"Two changes write different values to one CUE sheet's {field.replace('_', ' ')}.")
                 by_program.setdefault(program_id, {})[track_id] = {
                     field: value for field, value in fields.items() if field not in _SHEET_FIELDS}
             for program_id, own in by_program.items():
@@ -348,15 +349,26 @@ class CueCorrectionService:
         from music_app.services.cue_external_writer import CueExternalWriteConflict, CueExternalWriteService
 
         writer = self._external_writer or CueExternalWriteService(self._config)
+        writes = []
         for program_id in by_program:
             if sheets[program_id]:
                 self.save_sheet_fields_to_image_album(program_id=program_id, sheet_fields=sheets[program_id])
-            if self._write_enabled(library_id):
-                try:
-                    writer.write_program(library_id=library_id, program_id=program_id)
-                except CueExternalWriteConflict as error:
-                    return str(error)
-        return None
+            if not self._write_enabled(library_id):
+                continue
+            try:
+                written = writer.write_program(library_id=library_id, program_id=program_id, backup=False)
+            except CueExternalWriteConflict as error:
+                raise CueCorrectionError(str(error)) from error
+            if written.get("written_to_tags"):
+                with self._connect(self._database_url) as connection:
+                    writes.append(connection.execute(
+                        """/* cue_record_sheet_write */
+                        insert into library.musicbrainz_cue_sheet_writes
+                          (library_id, album_key, cue_path, previous_content, content, written_at)
+                        values (%s, %s, %s, %s, %s, now()) returning id""",
+                        (library_id, album_key, written["path"], written["previous"], written["content"]),
+                    ).fetchone()["id"])
+        return writes
 
     def save_sheet_fields_to_image_album(self, *, program_id: int, sheet_fields: Mapping[str, str]) -> None:
         """Save a sheet's album fields as an Edit Tags save of its image would, so the change shows on the card,

@@ -24,6 +24,8 @@ from uuid import uuid4
 from music_app.services.cue_external_writer import (
     CueExternalWriteConflict, create_external_cue, read_external_cue, reconcile_external_cue, remove_external_cue,
     replace_external_cue)
+from music_app.services import musicbrainz_history as history
+from music_app.services.log_history_postgres import APPEND_CTE, append_params
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_step, record_step
 from music_app.services.musicbrainz_one_file import (
@@ -50,15 +52,20 @@ _WRITTEN_CUE_SQL = """
 # Undo names the album by its key in the active library.
 _ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + """
     select written.library_id, written.cue_path, written.audio_path, written.content,
-           written.previous_content as previous, written.tracks
+           written.previous_content as previous, written.tracks, albums.title as album_title,
+           (select artists.name from library.local_artists artists where artists.id = albums.artist_id) as artist_name
     from library.musicbrainz_written_cue_sheets written
+    left join library.local_albums albums
+      on albums.library_id = written.library_id and albums.album_key = written.album_key
     where written.library_id = (select library_id from active_library) and written.album_key = %(album_key)s
 """
 _FORGET_CUE_SQL = """
     delete from library.musicbrainz_written_cue_sheets where library_id = %(library_id)s and album_key = %(album_key)s
 """
-# Undone: the row stays in "Applied automatically" as undone, and is never written again.
-_UNDONE_CUE_SQL = """
+# Undone: the row stays in "Applied automatically" as undone, and is never written again. Its Log History entry is
+# written by the same statement, so there is no undo without its entry.
+_UNDONE_CUE_SQL = f"""
+    with {APPEND_CTE}
     insert into library.local_album_musicbrainz_correction_decisions
       (library_id, album_key, field, current_value, proposed_value, decision, decided_by_account_id, decided_at)
     values (%(library_id)s, %(album_key)s, %(field)s, %(current)s, %(proposed)s, 'undone', %(actor)s, now())
@@ -203,6 +210,11 @@ class OneFileSteps:
         cue_path, audio = str(written["cue_path"]), str(written["audio_path"])
         previous = bytes(written["previous"]) if written.get("previous") is not None else None
         tracks = written["tracks"] if isinstance(written["tracks"], list) else json.loads(str(written["tracks"]))
+        # Its Log History entry, ready before any file changes: it commits with the row undone.
+        logged = append_params(history.entry(
+            "cue_sheet_write_undo" if previous is None else "cue_sheet_replace_undo", album=written, files=[cue_path],
+            message=f"{file_name(audio)} → one file" if previous is None else f"{file_name(cue_path)} put back"),
+            scope=history.scope(library_id=library_id, account_id=actor_account_id))
         from music_app.services.library_watch_suppression import suppress_library_watch_events
 
         with suppress_library_watch_events({cue_path}):
@@ -227,7 +239,7 @@ class OneFileSteps:
             connection.execute(_UNDONE_CUE_SQL, {"library_id": library_id, "album_key": album_key,
                                                  "field": CUE_FIELD if previous is None else CUE_REPLACE_FIELD,
                                                  "current": file_name(audio),
-                                                 "proposed": str(len(tracks)), "actor": actor_account_id})
+                                                 "proposed": str(len(tracks)), "actor": actor_account_id, **logged})
         self._queue(audio)
         return None
 

@@ -1699,6 +1699,33 @@ def test_cover_lookup_tasks_mark_action_taken_uses_postgres_selection_without_to
     }
 
 
+def test_a_cover_chosen_while_its_search_runs_says_art_chosen_once_the_search_ends_with_no_results():
+    """FTC-COVERS-037: a cover saved from a notification while its search still ran was kept, but the notification
+    ended as "No covers found": the choice was dropped because the task had not ended yet."""
+    reset_cover_lookup_runtime_state()
+    task_id, _ = create_cover_lookup_task({"album_artist": "Artist", "name": "Album"}, set())
+    update_cover_lookup_task(task_id, status="running", progress=10)
+
+    mark_cover_lookup_task_notification_action_taken(task_id)
+    assert task_service._is_actioned_cover_lookup_notification(cover_lookup_result(task_id)) is False, (
+        "a running search does not read as acted on")
+
+    update_cover_lookup_task(task_id, status="completed", progress=100, result_kind="no-results", possible_matches=[])
+    finished = cover_lookup_result(task_id)
+    assert finished["result_kind"] == "no-results"
+    assert task_service._is_actioned_cover_lookup_notification(finished) is True
+
+
+def test_a_search_canceled_after_a_cover_was_chosen_keeps_its_own_end():
+    """The kept choice changes only how a finished search reads; a canceled one still reads canceled."""
+    reset_cover_lookup_runtime_state()
+    task_id, _ = create_cover_lookup_task({"album_artist": "Artist", "name": "Album"}, set())
+    update_cover_lookup_task(task_id, status="running", progress=10)
+    mark_cover_lookup_task_notification_action_taken(task_id)
+    update_cover_lookup_task(task_id, status="canceled", result_kind="canceled")
+    assert cover_lookup_result(task_id)["status"] == "canceled"
+
+
 def test_mark_action_taken_for_track_paths_waits_for_matching_active_task(monkeypatch, tmp_path):
     matching_path = tmp_path / "Artist" / "Album" / "song.mp3"
     other_path = tmp_path / "Other" / "Album" / "song.mp3"

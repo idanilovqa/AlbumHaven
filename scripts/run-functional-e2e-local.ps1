@@ -22,7 +22,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = [Console]::OutputEncoding
 
-$expectedRelease = 'fixtures-v1.0.35'
+$expectedRelease = 'fixtures-v1.0.30'
 function Assert-ThrowawayPostgresPort {
     if ($PostgresPort -lt 1 -or ($PostgresPort -eq 5432 -and $env:GITHUB_ACTIONS -cne 'true')) {
         throw 'Set -PostgresPort or ALBUM_HAVEN_TEST_POSTGRES_PORT to a throwaway cluster''s port (not 5432), or run the hosted gates.'

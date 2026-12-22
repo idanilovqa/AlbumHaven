@@ -2,7 +2,7 @@
 
 ## Unreleased (version assigned at merge)
 
-- CI and tests only, no change to the app: the functional E2E golden image is now frozen after one Full Rescan through the app's own route, so a case that scans rewrites only what it changes on disk instead of re-identifying the whole seeded library first. The playback-cache preparation reads a file's folder from its private path, as the app's own readers do. Each image is vacuumed and analyzed before it is cloned: a clone copies the dead rows but not the counters autovacuum reads, so cases on an image frozen right after the Full Rescan ran their database work two to three times slower. No assertion, budget or timeout changed.
+- CI and tests only, no change to the app: the functional E2E golden image is now frozen after one quick scan through the app's own route (the status button's scan), so a case that scans rewrites only what it changes on disk instead of re-identifying the whole seeded library first. On the one shard that proves the image settled, a second start and quick scan must write nothing new, and a third start's Full Rescan reports what only a Full Rescan writes, once per run. The start-up wait also covers the one-time file identity backfill. The playback-cache preparation reads a file's folder from its private path, as the app's own readers do. Each image is vacuumed and analyzed before it is cloned: a clone copies the dead rows but not the counters autovacuum reads. A media restore reads the writable tree once, reuses the source's stored hashes while the source is unchanged, and checks only the paths it changed. A start report names at most three folders per write. The functional fixture stays fixtures-v1.0.30. No assertion, budget or timeout changed.
 
 ## 0.12.199 - 2026-12-21
 

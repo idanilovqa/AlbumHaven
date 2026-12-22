@@ -3396,15 +3396,15 @@ test('functional-core app startup completes shared gallery, cover, and utility w
   });
 });
 
-test('the started image settle start runs one Full Rescan after background idle, and only when the runner asks', async () => {
-  // A test run's start never rescans, even with the flag.
+test('a settle start runs the scan the runner names after background idle, and a test run never scans', async () => {
+  // A test run's start never scans, even with the flag.
   const testRunEvents = [];
   await _private.startManagedIsolatedApp({
     PLAYWRIGHT_PYTHON: 'python-test.exe',
     PLAYWRIGHT_PORT: '4324',
     PLAYWRIGHT_PROVIDER_PORT: '4326',
     ALBUM_HAVEN_FIXTURE_PROFILE: 'functional-core',
-    ALBUM_HAVEN_E2E_SETTLE_FULL_RESCAN: '1',
+    ALBUM_HAVEN_E2E_SETTLE_SCAN: 'quick',
   }, {
     spawnFn: () => createFakeChildProcess(5460),
     readProcessCreationIdentityFn: () => 'python-functional-start',
@@ -3412,44 +3412,50 @@ test('the started image settle start runs one Full Rescan after background idle,
     authenticateFunctionalFixtureFn: async () => ({}),
     prewarmFunctionalFixtureFn: async () => true,
     waitForFunctionalFixtureBackgroundIdleFn: async () => { testRunEvents.push('background-idle'); },
-    fullRescanFunctionalFixtureFn: async () => { testRunEvents.push('full-rescan'); },
+    settleScanFunctionalFixtureFn: async () => { testRunEvents.push('scan'); },
     stdout: { write() {} },
     stderr: { write() {} },
   });
   assert.deepEqual(testRunEvents, ['background-idle']);
 
-  const child = createFakeChildProcess(5457);
-  const events = [];
   const requestHeaders = { Cookie: '__Host-album_haven_session=test-session' };
-  const waitIdle = async () => { events.push('background-idle'); };
-  await _private.startManagedIsolatedApp({
-    PLAYWRIGHT_PYTHON: 'python-test.exe',
-    PLAYWRIGHT_PORT: '4324',
-    PLAYWRIGHT_PROVIDER_PORT: '4326',
-    ALBUM_HAVEN_FIXTURE_PROFILE: 'functional-core',
-    ALBUM_HAVEN_E2E_SETTLE_ONLY: '1',
-    ALBUM_HAVEN_E2E_SETTLE_FULL_RESCAN: '1',
-  }, {
-    spawnFn: () => child,
-    readProcessCreationIdentityFn: () => 'python-functional-start',
-    probeHttpStatusReadyFn: async () => true,
-    authenticateFunctionalFixtureFn: async () => requestHeaders,
-    prewarmFunctionalFixtureFn: async () => true,
-    waitForFunctionalFixtureBackgroundIdleFn: waitIdle,
-    fullRescanFunctionalFixtureFn: async (managedChild, port, options) => {
-      events.push('full-rescan');
-      assert.equal(managedChild, child);
-      assert.equal(port, 4324);
-      assert.deepEqual(options.requestHeaders, requestHeaders);
-      assert.equal(options.waitForFunctionalFixtureBackgroundIdleFn, waitIdle);
-    },
-    stdout: { write() {} },
-    stderr: { write() {} },
-  });
-  assert.deepEqual(events, ['background-idle', 'full-rescan']);
+  const settle = async (scan) => {
+    const child = createFakeChildProcess(5457);
+    const events = [];
+    const waitIdle = async () => { events.push('background-idle'); };
+    await _private.startManagedIsolatedApp({
+      PLAYWRIGHT_PYTHON: 'python-test.exe',
+      PLAYWRIGHT_PORT: '4324',
+      PLAYWRIGHT_PROVIDER_PORT: '4326',
+      ALBUM_HAVEN_FIXTURE_PROFILE: 'functional-core',
+      ALBUM_HAVEN_E2E_SETTLE_ONLY: '1',
+      ...(scan ? { ALBUM_HAVEN_E2E_SETTLE_SCAN: scan } : {}),
+    }, {
+      spawnFn: () => child,
+      readProcessCreationIdentityFn: () => 'python-functional-start',
+      probeHttpStatusReadyFn: async () => true,
+      authenticateFunctionalFixtureFn: async () => requestHeaders,
+      prewarmFunctionalFixtureFn: async () => true,
+      waitForFunctionalFixtureBackgroundIdleFn: waitIdle,
+      settleScanFunctionalFixtureFn: async (managedChild, port, options) => {
+        events.push(options.fullRescan ? 'full-rescan' : 'quick-scan');
+        assert.equal(managedChild, child);
+        assert.equal(port, 4324);
+        assert.deepEqual(options.requestHeaders, requestHeaders);
+        assert.equal(options.waitForFunctionalFixtureBackgroundIdleFn, waitIdle);
+      },
+      stdout: { write() {} },
+      stderr: { write() {} },
+    });
+    return events;
+  };
+  assert.deepEqual(await settle('quick'), ['background-idle', 'quick-scan']);
+  assert.deepEqual(await settle('full'), ['background-idle', 'full-rescan']);
+  assert.deepEqual(await settle(null), ['background-idle']);
+  await assert.rejects(settle('everything'), /ALBUM_HAVEN_E2E_SETTLE_SCAN must be one of quick, full, not everything/);
 });
 
-function fullRescanFetch(statuses, { refreshStatus = 200 } = {}) {
+function settleScanFetch(statuses, { refreshStatus = 200 } = {}) {
   const requests = [];
   return {
     requests,
@@ -3466,37 +3472,40 @@ function fullRescanFetch(statuses, { refreshStatus = 200 } = {}) {
   };
 }
 
-test('a Full Rescan posts as the app bar does and waits for that scan to complete, then for background idle', async () => {
-  const child = createFakeChildProcess(5458);
-  const { requests, fetchHttpResponseCompleteFn } = fullRescanFetch([
-    { scan_generation: 4, scan_in_progress: false, scan_outcome: 'completed' },
-    { scan_generation: 4, scan_in_progress: false, scan_outcome: 'completed' },
-    { scan_generation: 5, scan_in_progress: true, scan_outcome: 'running' },
-    { scan_generation: 5, scan_in_progress: false, scan_outcome: 'completed' },
-  ]);
-  let idle = null;
-  let now = 0;
-  await _private.fullRescanFunctionalFixture(child, 4324, {
-    requestHeaders: { Cookie: 'session=test' },
-    fetchHttpResponseCompleteFn,
-    waitForFunctionalFixtureBackgroundIdleFn: async (managedChild, port, options) => { idle = { managedChild, port, options }; },
-    nowFn: () => now,
-    sleepFn: async (milliseconds) => { now += milliseconds; },
-  });
-  const post = requests.find((request) => request.url.endsWith('/refresh-api'));
-  assert.equal(post.options.method, 'POST');
-  assert.equal(post.options.body, JSON.stringify({ full_rescan: true }));
-  assert.equal(post.options.headers.Cookie, 'session=test; __Host-album_haven_csrf=token-1');
-  assert.equal(post.options.headers['x-album-haven-csrf'], 'token-1');
-  assert.equal(post.options.headers.Origin, 'http://127.0.0.1:4324');
-  // The status read before the POST, and two after it: the one generation-4 read still counts as unfinished.
-  assert.equal(requests.filter((request) => request.url.endsWith('/status')).length, 4);
-  assert.equal(idle.managedChild, child);
-  assert.equal(idle.port, 4324);
-  assert.deepEqual(idle.options.requestHeaders, { Cookie: 'session=test' });
+test('a settle scan posts as the app bar does and waits for that scan to complete, then for background idle', async () => {
+  for (const fullRescan of [false, true]) {
+    const child = createFakeChildProcess(5458);
+    const { requests, fetchHttpResponseCompleteFn } = settleScanFetch([
+      { scan_generation: 4, scan_in_progress: false, scan_outcome: 'completed' },
+      { scan_generation: 4, scan_in_progress: false, scan_outcome: 'completed' },
+      { scan_generation: 5, scan_in_progress: true, scan_outcome: 'running' },
+      { scan_generation: 5, scan_in_progress: false, scan_outcome: 'completed' },
+    ]);
+    let idle = null;
+    let now = 0;
+    await _private.settleScanFunctionalFixture(child, 4324, {
+      fullRescan,
+      requestHeaders: { Cookie: 'session=test' },
+      fetchHttpResponseCompleteFn,
+      waitForFunctionalFixtureBackgroundIdleFn: async (managedChild, port, options) => { idle = { managedChild, port, options }; },
+      nowFn: () => now,
+      sleepFn: async (milliseconds) => { now += milliseconds; },
+    });
+    const post = requests.find((request) => request.url.endsWith('/refresh-api'));
+    assert.equal(post.options.method, 'POST');
+    assert.equal(post.options.body, JSON.stringify({ full_rescan: fullRescan }));
+    assert.equal(post.options.headers.Cookie, 'session=test; __Host-album_haven_csrf=token-1');
+    assert.equal(post.options.headers['x-album-haven-csrf'], 'token-1');
+    assert.equal(post.options.headers.Origin, 'http://127.0.0.1:4324');
+    // The status read before the POST, and two after it: the one generation-4 read still counts as unfinished.
+    assert.equal(requests.filter((request) => request.url.endsWith('/status')).length, 4);
+    assert.equal(idle.managedChild, child);
+    assert.equal(idle.port, 4324);
+    assert.deepEqual(idle.options.requestHeaders, { Cookie: 'session=test' });
+  }
 });
 
-test('a Full Rescan that is refused, ends other than completed, or never ends fails the settle start', async () => {
+test('a settle scan that is refused, ends other than completed, or never ends fails the settle start', async () => {
   const child = createFakeChildProcess(5459);
   const options = (fetch, extra = {}) => {
     let now = 0;
@@ -3508,14 +3517,14 @@ test('a Full Rescan that is refused, ends other than completed, or never ends fa
       ...extra,
     };
   };
-  await assert.rejects(_private.fullRescanFunctionalFixture(child, 4324, options(fullRescanFetch(
+  await assert.rejects(_private.settleScanFunctionalFixture(child, 4324, options(settleScanFetch(
     [{ scan_generation: 1, scan_in_progress: false }], { refreshStatus: 409 },
   ))), /refused with HTTP 409/);
-  await assert.rejects(_private.fullRescanFunctionalFixture(child, 4324, options(fullRescanFetch([
+  await assert.rejects(_private.settleScanFunctionalFixture(child, 4324, options(settleScanFetch([
     { scan_generation: 1, scan_in_progress: false },
     { scan_generation: 2, scan_in_progress: false, scan_outcome: 'failed' },
   ]))), /ended failed/);
-  await assert.rejects(_private.fullRescanFunctionalFixture(child, 4324, options(fullRescanFetch([
+  await assert.rejects(_private.settleScanFunctionalFixture(child, 4324, options(settleScanFetch([
     { scan_generation: 1, scan_in_progress: false },
     { scan_generation: 2, scan_in_progress: true },
   ]), { timeoutMs: 2000 })), /Timed out after 2000 ms/);

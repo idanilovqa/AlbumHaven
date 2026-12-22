@@ -298,7 +298,7 @@ function lastJsonLine(output, accept) {
     .find(accept);
 }
 
-// A start report names at most this many folders per write, the busiest first: a Full Rescan writes every
+// A start report names at most this many folders per write, the busiest first: a scan can write every
 // seeded folder, and one report line must stay readable in a job log (P9-CI-033).
 const START_REPORT_FOLDER_LIMIT = 3;
 
@@ -877,8 +877,8 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     return childEnv;
   };
   // One settle-only start (run-playwright.cjs ALBUM_HAVEN_E2E_SETTLE_ONLY): the default functional
-  // start of a test invocation, with no tests. With `fullRescan`, one Full Rescan follows once it is idle.
-  const settleStart = (label, { fullRescan = false } = {}) => {
+  // start of a test invocation, with no tests. With `scan` (quick or full), one scan follows once it is idle.
+  const settleStart = (label, scan) => {
     const startedAt = performance.now();
     const result = spawnSyncFn(
       process.execPath,
@@ -890,7 +890,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
         cwd: repoRoot,
         env: appChildEnv('started', {
           ALBUM_HAVEN_E2E_SETTLE_ONLY: '1',
-          ...(fullRescan ? { ALBUM_HAVEN_E2E_SETTLE_FULL_RESCAN: '1' } : {}),
+          ALBUM_HAVEN_E2E_SETTLE_SCAN: scan,
         }),
         stdio: 'inherit',
         windowsHide: true,
@@ -916,14 +916,15 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     })}\n`);
     return { ok: true, report };
   };
-  // Freezes ready after one settled start and one Full Rescan through the app's own route (P9-CI-033 fix b:
+  // Freezes ready after one settled start and one quick scan through the app's own route (P9-CI-033 fix b:
   // the image holds the library a scan leaves, so a case that scans rewrites only what it changes on disk),
   // with the shared albums' playback caches, as the started image,
-  // its rows and the media it wrote together. On the proving shard only, a second start then shows it writes nothing new (reported; a
-  // write there is startup work that never settles). Leaves the job database dirty and the media
+  // its rows and the media it wrote together. On the proving shard only, a second start and quick scan then
+  // show they write nothing new (reported; a write there is work that never settles), and a third start's
+  // Full Rescan reports what only a Full Rescan writes. Leaves the job database dirty and the media
   // equal to the started image's.
   const settleStartedImage = () => {
-    const first = settleStart('settle-start-1', { fullRescan: true });
+    const first = settleStart('settle-start-1', 'quick');
     if (first.signal) return { signal: first.signal };
     if (first.error || first.status !== 0) return { ok: false };
     const firstWrites = reportStartWrites(1, 'ready');
@@ -941,19 +942,26 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       return { ok: false };
     }
     if (!provesSettledStart) return { ok: true };
-    const second = settleStart('settle-start-2');
+    const second = settleStart('settle-start-2', 'quick');
     if (second.signal) return { signal: second.signal };
     if (second.error || second.status !== 0) return { ok: false };
     const secondWrites = reportStartWrites(2, 'started');
     if (secondWrites.signal) return secondWrites;
+    // Once per run: the rows a Full Rescan writes on top, since the started image (reported).
+    const fullRescan = settleStart('settle-start-3', 'full');
+    if (fullRescan.signal) return { signal: fullRescan.signal };
+    if (fullRescan.error || fullRescan.status !== 0) return { ok: false };
+    const fullRescanWrites = reportStartWrites(3, 'started');
+    if (fullRescanWrites.signal) return fullRescanWrites;
     const secondMedia = runMediaCheckpoint('restore', null, 'started');
     if (secondMedia.signal) return { signal: secondMedia.signal };
     process.stdout.write(`[functional-shard-settled-start] ${JSON.stringify({
       shard: shardName,
       settledInvocations: settledInvocations.length,
       secondStartWrites: secondWrites.ok ? secondWrites.report.writes.length : null,
+      fullRescanWrites: fullRescanWrites.ok ? fullRescanWrites.report.writes.length : null,
     })}\n`);
-    return { ok: Boolean(secondWrites.ok) && !secondMedia.error && secondMedia.status === 0 };
+    return { ok: Boolean(secondWrites.ok && fullRescanWrites.ok) && !secondMedia.error && secondMedia.status === 0 };
   };
   // Report only (P9-CI-033): the rows the invocation changed that none of its cases owns. Returns the
   // signal that stopped the report, if any.

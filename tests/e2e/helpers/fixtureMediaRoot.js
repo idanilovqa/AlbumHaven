@@ -1,27 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-// Python for a helper script: the first MP3 under a media root that plays sound. The released fixture's
-// silent stand-ins (a file for every seeded track, P9-CI-033) are skipped, so a helper copies the same
-// audible file it copied before they existed.
-export const FIRST_AUDIBLE_MP3_PY = `
-def first_audible_mp3(media_root, exclude=None):
-    import json, os
-    from pathlib import Path
-    silent = set()
-    fixture_root = os.environ.get("ALBUM_HAVEN_FIXTURE_ROOT", "").strip()
-    listing = Path(fixture_root) / "database" / "local_track_files.jsonl" if fixture_root else None
-    if listing is not None and listing.is_file():
-        with listing.open(encoding="utf-8") as rows:
-            for line in rows:
-                row = json.loads(line)
-                if row["metadata"].get("materialization") == "silent-generated-media":
-                    silent.add(Path(row["privatePath"]).relative_to("media").as_posix().casefold())
-    return next((candidate for candidate in media_root.rglob("*.mp3")
-                 if (exclude is None or exclude not in candidate.parts)
-                 and candidate.relative_to(media_root).as_posix().casefold() not in silent), None)
-`;
-
 export function resolveWritableFixtureMediaRoot(environment = process.env, options = {}) {
   const profile = String(environment.ALBUM_HAVEN_FIXTURE_PROFILE || '').trim();
   if (profile) {

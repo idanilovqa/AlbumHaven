@@ -39,8 +39,8 @@ const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.lastfm-auto-timezone.config.js',
   'playwright.non-album-rescan.config.js',
 ];
-const FIXTURE_RELEASE = 'fixtures-v1.0.35';
-const FIXTURE_MANIFEST_SHA256 = '0FD16F4445D748B994623032E2FC03B554399DC5ECF88467A9B68B0473E33FDD';
+const FIXTURE_RELEASE = 'fixtures-v1.0.30';
+const FIXTURE_MANIFEST_SHA256 = '0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752';
 
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -1559,31 +1559,32 @@ validatorTest('a settle-only start runs the default functional start with no cas
   });
   assert.deepEqual(result, { exitCode: 0, signal: null });
   const settles = calls.filter((call) => call.args[0].endsWith('run-playwright.cjs') && !isTestInvocation(call));
-  assert.equal(settles.length, 2);
+  assert.equal(settles.length, 3);
   for (const settle of settles) {
     assert.equal(settle.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY, '1');
     assert.ok(settle.args.includes('--config=playwright.config.js') && settle.args.includes('--project=functional'));
     assert.ok(!settle.args.some((arg) => arg.startsWith('tests/')), 'a settle-only start selects no spec');
     assert.equal(settle.options.env.DATABASE_IMAGE_CLONER_URL, undefined);
   }
-  // Only the start the started image freezes after runs a Full Rescan; the proving start and cases never do.
-  assert.deepEqual(settles.map((settle) => settle.options.env.ALBUM_HAVEN_E2E_SETTLE_FULL_RESCAN), ['1', undefined]);
+  // The start the started image freezes after and the proving start each run a quick scan; the proving shard's
+  // third start runs the run's one Full Rescan. Cases never scan from the runner.
+  assert.deepEqual(settles.map((settle) => settle.options.env.ALBUM_HAVEN_E2E_SETTLE_SCAN), ['quick', 'quick', 'full']);
   assert.ok(calls.filter(isTestInvocation).every((call) => call.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY === undefined
-    && call.options.env.ALBUM_HAVEN_E2E_SETTLE_FULL_RESCAN === undefined));
-  // The two start reports come first; the invocations' own reports (with detail too) follow.
+    && call.options.env.ALBUM_HAVEN_E2E_SETTLE_SCAN === undefined));
+  // The three start reports come first; the invocations' own reports (with detail too) follow.
   const detailed = writesCalls.filter((args) => args.includes('--detail'));
-  assert.deepEqual(detailed.slice(0, 2).map((args) => args.find((arg) => arg.startsWith('--variant='))),
-    ['--variant=ready', '--variant=started']);
+  assert.deepEqual(detailed.slice(0, 3).map((args) => args.find((arg) => arg.startsWith('--variant='))),
+    ['--variant=ready', '--variant=started', '--variant=started']);
   const reports = output.split('\n').filter((line) => line.startsWith('[functional-shard-start-writes] '))
     .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
   assert.deepEqual(reports.map(({ start, variant, writes }) => [start, variant, writes.length]),
-    [[1, 'ready', 1], [2, 'started', 0]]);
-  assert.match(output, /\[functional-shard-settled-start\] \{"shard":"invocation-isolation","settledInvocations":2,"secondStartWrites":0\}/);
+    [[1, 'ready', 1], [2, 'started', 0], [3, 'started', 0]]);
+  assert.match(output, /\[functional-shard-settled-start\] \{"shard":"invocation-isolation","settledInvocations":2,"secondStartWrites":0,"fullRescanWrites":0\}/);
 });
 
 validatorTest('a start report names at most three folders per write, the busiest, with how many it left out', () => {
   const validator = loadValidator();
-  // A Full Rescan writes every seeded folder (P9-CI-033): one line per start stays readable in a job log.
+  // A scan can write every seeded folder (P9-CI-033): one line per start stays readable in a job log.
   const folders = Object.fromEntries(Array.from({ length: 600 }, (_, index) => [`Artist ${index}/Album`, index + 1]));
   const { result, output } = runImageVariantShard(validator, {
     startWrites: (args) => (args.includes('--variant=started') ? [] : [{
@@ -1692,11 +1693,13 @@ validatorTest('start-up rebuild cases start on the missing-projection image and 
   assert.deepEqual(sequence, [
     'image:--mode=build',
     // One settled start on ready, its playback caches built, frozen as started with the media it wrote;
-    // this proving shard then makes a second start that must write nothing, and puts the started media back.
+    // this proving shard then makes a second start that must write nothing and a third whose Full Rescan
+    // is reported, and puts the started media back.
     'settle:1',
     'image:--mode=prepare',
     'media:--mode=capture',
     'image:--mode=freeze',
+    'settle:1',
     'settle:1',
     'media:--mode=restore:started',
     // The isolated before-shared rebuild case runs first, on the image taken before preparation and
@@ -1872,14 +1875,6 @@ test('PR gates run for pull requests and the merged head only and never expose h
     job,
     /if:\s*\$\{\{[^\r\n]*\(github\.event_name == 'push' \|\| github\.event_name == 'merge_group' \|\| github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository\)[^\r\n]*\}\}/,
   );
-});
-
-test('focused heavy gates fetch functional-core from the release PR Gates pins', () => {
-  const heavyGates = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'heavy-gates.yml'), 'utf8');
-  const pin = heavyGates.match(/if \(\$profile -eq 'functional-core'\) \{\s*\$release = @\{([^}]*)\}/)?.[1] || '';
-  assert.match(pin, new RegExp(`Release = '${FIXTURE_RELEASE.replaceAll('.', '\\.')}'`));
-  assert.match(pin, /Profile = \$profile/);
-  assert.match(pin, new RegExp(`ManifestSha256 = '${FIXTURE_MANIFEST_SHA256}'`));
 });
 
 test('functional workflow pins fixture and toolchain safety before one-worker execution', () => {

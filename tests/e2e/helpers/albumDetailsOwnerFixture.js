@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
-import { FIRST_AUDIBLE_MP3_PY, resolveWritableFixtureMediaRoot } from './fixtureMediaRoot.js';
+import { resolveWritableFixtureMediaRoot } from './fixtureMediaRoot.js';
 
 const require = createRequire(import.meta.url);
 const { resolvePlaywrightPython } = require('../../../scripts/playwright-python.cjs');
@@ -24,7 +24,6 @@ export const SHORT_GUEST = 'Kim';
 const GENERATE = `
 import json, shutil, sys
 from pathlib import Path
-${FIRST_AUDIBLE_MP3_PY}
 from mutagen.id3 import ID3, TALB, TPE1, TPE2, TIT2, TRCK, TDRC, TPOS, TSST
 root = Path(sys.argv[1]).resolve(strict=True)
 owner_name = sys.argv[2]
@@ -32,7 +31,7 @@ spec = json.loads(sys.argv[3])
 owner = root / owner_name
 if owner.exists():
     raise RuntimeError("Owned Album Details fixture already exists")
-source = first_audible_mp3(root)
+source = next(root.rglob("*.mp3"), None)
 if source is None:
     raise RuntimeError("Album Details fixture requires one generated MP3 source")
 for track in spec:

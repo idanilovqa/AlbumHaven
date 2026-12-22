@@ -90,10 +90,11 @@ const MANAGED_ISOLATED_APP_ENV = 'PLAYWRIGHT_MANAGED_APP';
 // Set by the functional shard runner only: start the managed app exactly as a test run would (sign-in,
 // prewarm, background idle), run no tests, then stop it. The golden image freezes the settled result.
 const SETTLE_ONLY_ENV = 'ALBUM_HAVEN_E2E_SETTLE_ONLY';
-// Set with it for the start the started image freezes after (P9-CI-033 fix b): once background work is
-// idle, one Full Rescan through the app's own route, so the image holds the library a scan leaves.
-const SETTLE_FULL_RESCAN_ENV = 'ALBUM_HAVEN_E2E_SETTLE_FULL_RESCAN';
-const MANAGED_FULL_RESCAN_TIMEOUT_MS = 10 * 60 * 1000;
+// Set with it by the shard runner (P9-CI-033 fix b): once background work is idle, one scan through the app's
+// own route, `quick` (the status button's) or `full` (Full Rescan), so the image holds the library a scan leaves.
+const SETTLE_SCAN_ENV = 'ALBUM_HAVEN_E2E_SETTLE_SCAN';
+const SETTLE_SCAN_MODES = Object.freeze(['quick', 'full']);
+const MANAGED_SETTLE_SCAN_TIMEOUT_MS = 10 * 60 * 1000;
 const MANAGED_ISOLATED_RESTART_CONTROL_DIR_ENV = 'ALBUM_HAVEN_E2E_RESTART_CONTROL_DIR';
 const MANAGED_ISOLATED_PRESERVE_ON_SHUTDOWN_ENV = 'ALBUM_HAVEN_E2E_PRESERVE_ON_SHUTDOWN';
 const MANAGED_ISOLATED_REUSE_STATE_ENV = 'ALBUM_HAVEN_E2E_REUSE_STATE';
@@ -1436,13 +1437,15 @@ async function prewarmFunctionalFixture(port, options = {}) {
   return true;
 }
 
-// Starts one Full Rescan as the app bar does (POST /refresh-api, the session's CSRF token from a read) and
-// waits until that scan has finished and every background owner is idle again.
-async function fullRescanFunctionalFixture(child, port, options = {}) {
+// Starts one scan as the app bar does (POST /refresh-api, the session's CSRF token from a read), a Full Rescan
+// when `options.fullRescan`, and waits until that scan has finished and every background owner is idle again.
+async function settleScanFunctionalFixture(child, port, options = {}) {
   const fetchHttpResponseCompleteFn = options.fetchHttpResponseCompleteFn || fetchHttpResponseComplete;
   const sleepFn = options.sleepFn || sleep;
   const nowFn = options.nowFn || Date.now;
-  const timeoutMs = Number(options.timeoutMs || MANAGED_FULL_RESCAN_TIMEOUT_MS);
+  const timeoutMs = Number(options.timeoutMs || MANAGED_SETTLE_SCAN_TIMEOUT_MS);
+  const fullRescan = options.fullRescan === true;
+  const scanName = fullRescan ? 'Full Rescan' : 'quick scan';
   const baseUrl = `http://127.0.0.1:${port}`;
   const requestHeaders = options.requestHeaders || {};
   const readStatus = async () => {
@@ -1460,7 +1463,7 @@ async function fullRescanFunctionalFixture(child, port, options = {}) {
   const before = await readStatus();
   const csrfPair = cookiePair(before.response?.setCookieHeaders, '__Host-album_haven_csrf');
   if (!before.status || !csrfPair) {
-    throw new Error('Managed functional fixture could not read its status and CSRF token before the Full Rescan.');
+    throw new Error(`Managed functional fixture could not read its status and CSRF token before its ${scanName}.`);
   }
   const startedGeneration = Number(before.status.scan_generation || 0);
   const refresh = await fetchHttpResponseCompleteFn(`${baseUrl}/refresh-api`, {
@@ -1473,21 +1476,21 @@ async function fullRescanFunctionalFixture(child, port, options = {}) {
       Origin: baseUrl,
       'x-album-haven-csrf': csrfPair.slice(csrfPair.indexOf('=') + 1),
     },
-    body: JSON.stringify({ full_rescan: true }),
+    body: JSON.stringify({ full_rescan: fullRescan }),
   });
   if (!refresh?.ok) {
-    throw new Error(`Managed functional fixture Full Rescan was refused with HTTP ${Number(refresh?.statusCode || 0)}.`);
+    throw new Error(`Managed functional fixture ${scanName} was refused with HTTP ${Number(refresh?.statusCode || 0)}.`);
   }
   const deadline = nowFn() + timeoutMs;
   let last = before.status;
   while (nowFn() <= deadline) {
     if (child.exitCode !== null && child.exitCode !== undefined) {
-      throw new Error(`Managed functional fixture app exited during its Full Rescan with code ${String(child.exitCode)}.`);
+      throw new Error(`Managed functional fixture app exited during its ${scanName} with code ${String(child.exitCode)}.`);
     }
     last = (await readStatus()).status || last;
     if (Number(last?.scan_generation || 0) > startedGeneration && last?.scan_in_progress === false) {
       if (last.scan_outcome !== 'completed') {
-        throw new Error(`Managed functional fixture Full Rescan ended ${String(last.scan_outcome)}.`);
+        throw new Error(`Managed functional fixture ${scanName} ended ${String(last.scan_outcome)}.`);
       }
       return (options.waitForFunctionalFixtureBackgroundIdleFn || waitForFunctionalFixtureBackgroundIdle)(child, port, {
         fetchHttpResponseCompleteFn,
@@ -1499,7 +1502,7 @@ async function fullRescanFunctionalFixture(child, port, options = {}) {
     }
     await sleepFn(500);
   }
-  throw new Error(`Timed out after ${timeoutMs} ms waiting for the managed functional fixture Full Rescan. `
+  throw new Error(`Timed out after ${timeoutMs} ms waiting for the managed functional fixture ${scanName}. `
     + `Last status: ${JSON.stringify(last)}`);
 }
 
@@ -1733,9 +1736,13 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
         fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
         requestHeaders,
       });
-      if (String(childEnv[SETTLE_ONLY_ENV] || '').trim() === '1'
-        && String(childEnv[SETTLE_FULL_RESCAN_ENV] || '').trim() === '1') {
-        await (options.fullRescanFunctionalFixtureFn || fullRescanFunctionalFixture)(child, port, {
+      const settleScan = String(childEnv[SETTLE_SCAN_ENV] || '').trim();
+      if (settleScan && !SETTLE_SCAN_MODES.includes(settleScan)) {
+        throw new Error(`${SETTLE_SCAN_ENV} must be one of ${SETTLE_SCAN_MODES.join(', ')}, not ${settleScan}.`);
+      }
+      if (String(childEnv[SETTLE_ONLY_ENV] || '').trim() === '1' && settleScan) {
+        await (options.settleScanFunctionalFixtureFn || settleScanFunctionalFixture)(child, port, {
+          fullRescan: settleScan === 'full',
           fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
           waitForFunctionalFixtureBackgroundIdleFn,
           requestHeaders,
@@ -4492,7 +4499,7 @@ module.exports = {
     collectLocalCoverPreviewUrls,
     prewarmFunctionalFixture,
     waitForFunctionalFixtureBackgroundIdle,
-    fullRescanFunctionalFixture,
+    settleScanFunctionalFixture,
     MANAGED_FUNCTIONAL_FIXTURE_WARMUP_TIMEOUT_MS,
     waitForManagedIsolatedAppReady,
     waitForDirectChildExit,

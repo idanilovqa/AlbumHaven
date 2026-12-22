@@ -36,9 +36,7 @@ const albumDetailsTitle = (album) => `${ARTIST} • ${album} • ${YEAR}`;
 test.beforeEach(async ({ managedAppLifecycle }) => {
   await managedAppLifecycle.stop();
   try {
-    // This case renders the mixed-year album, so it writes tracks 1-4 as 1990 itself; afterEach restores
-    // the profile's own tags.
-    await restoreDdtStudioRecordsFixture({ touchedTrackYear: Number(TOUCHED_TRACK_YEAR) });
+    await restoreDdtStudioRecordsFixture();
   } finally {
     // Load the canonical mixed-year fixture after all previous writers exit.
     await managedAppLifecycle.restart();

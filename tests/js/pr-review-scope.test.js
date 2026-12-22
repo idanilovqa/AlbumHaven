@@ -725,7 +725,7 @@ test('the classifier records the change class and per-job flags of each class', 
   const ciOnly = run('3\t1\tscripts/ci/shard-plan.cjs\n', { workflow: PIPELINE, repoFiles: REPO });
   assert.equal(ciOnly.change_class, 'ci-only');
   assert.deepEqual(jobs(ciOnly), ['test_js', 'e2e_functional']);
-  assert.equal(JSON.parse(ciOnly.functional_shards_json).length, 38);
+  assert.equal(JSON.parse(ciOnly.functional_shards_json).length, 56);
   const selector = run('3\t1\tscripts/ci/performance-change-impact.cjs\n', { workflow: PIPELINE, repoFiles: REPO });
   assert.equal(selector.change_class, 'full');
   const mixed = run('3\t1\tapps/android-shell/app/build.gradle.kts\n2\t0\tmusic_app/app.py\n');
@@ -827,8 +827,8 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
     assert.equal(output.pipeline_mode, 'full', JSON.stringify(options));
     assert.deepEqual(jobs(output), TEST_JOBS.filter((job) => !job.startsWith('test_android')));
     assert.equal(JSON.parse(output.performance_shards_json).length, PERFORMANCE_SHARD_COUNT);
-    assert.equal(JSON.parse(output.functional_shards_json).length, 38);
-    assert.equal(JSON.parse(output.functional_jobs_json).length, 22);
+    assert.equal(JSON.parse(output.functional_shards_json).length, 56);
+    assert.equal(JSON.parse(output.functional_jobs_json).length, 33);
   }
   const merged = values({ eventName: 'push', action: 'push', labels: ['run_reviews'] });
   assert.equal(merged.mode, 'none', 'the merged head has no hosted review');

@@ -1616,7 +1616,7 @@ jobs:
       fail-fast: false
       # P9-CI-041: each job runs its shards side by side as lanes (tests/ci/functional-shards.json jobs);
       # runner-exclusive packs run one lane to a job (question 27).
-      max-parallel: 22
+      max-parallel: 33
       matrix:
         job: ${{ fromJSON(needs.review_scope.outputs.functional_jobs_json) }}
     steps:

@@ -46,12 +46,12 @@ function validInput(mode = 'trusted', reviewMode = 'full') {
 
 test('a trusted full run passes only when its functional matrix was every functional job', () => {
   const { FUNCTIONAL_JOBS, validateCloudVerificationGate } = require(validatorPath);
-  assert.equal(FUNCTIONAL_JOBS.length, 22);
+  assert.equal(FUNCTIONAL_JOBS.length, 33);
   assert.equal(validateCloudVerificationGate(validInput()).conclusion, 'success');
-  for (const functionalJobs of [undefined, [], FUNCTIONAL_JOBS.slice(1), [...FUNCTIONAL_JOBS, 'functional-job-21']]) {
+  for (const functionalJobs of [undefined, [], FUNCTIONAL_JOBS.slice(1), [...FUNCTIONAL_JOBS, 'functional-job-32']]) {
     const result = validateCloudVerificationGate({ ...validInput(), functionalJobs });
     assert.equal(result.conclusion, 'failure');
-    assert.deepEqual(result.errors, ['e2e_functional must run all 22 functional jobs']);
+    assert.deepEqual(result.errors, ['e2e_functional must run all 33 functional jobs']);
   }
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   assert.match(workflow, /FUNCTIONAL_JOBS_JSON: \$\{\{ needs\.review_scope\.outputs\.functional_jobs_json \}\}/);

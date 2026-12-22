@@ -22,6 +22,7 @@ const {
   contractCases,
   packIncrementally,
   pairShardsIntoJobs,
+  predictShardSeconds,
   rebalanceShards,
   summarize,
 } = require('../../scripts/ci/pack-functional-shards.cjs');
@@ -251,21 +252,22 @@ test('functional shard contract is the stable packer assignment of all 424 cases
   assert.equal(autoplayInvocation.cases[0].suite, 'playback-utilities');
 });
 
-// Owner questions 40 and 55: 38 shards on 22 runners, 32 shared two to a job and 6 runner-exclusive one to a job.
+// Owner questions 40 and 55, re-packed for 10.5-min jobs (P9 CI follow-up): 56 shards on 33 runners, 46 shared two
+// to a job and 10 runner-exclusive one to a job.
 test('functional jobs pair the longest shard with the shortest, two lanes to a runner', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.assignment.lanesPerJob, LANES_PER_JOB);
   assert.equal(LANES_PER_JOB, 2);
-  assert.equal(contract.shards.length, 38);
-  assert.equal(contract.assignment.runnerExclusiveShardCount, 6);
-  assert.equal(contract.jobs.length, 22);
+  assert.equal(contract.shards.length, 56);
+  assert.equal(contract.assignment.runnerExclusiveShardCount, 10);
+  assert.equal(contract.jobs.length, 33);
   // The pairing is the approved assignment: an incremental pack keeps it while shard predictions drift.
-  assert.ok(contract.jobs.slice(0, 16).every((job) => job.lanes.length === LANES_PER_JOB));
-  assert.deepEqual(contract.jobs[0], { name: 'functional-job-1', lanes: ['functional-1', 'functional-32'] });
-  assert.deepEqual(contract.jobs[15], { name: 'functional-job-16', lanes: ['functional-16', 'functional-17'] });
+  assert.ok(contract.jobs.slice(0, 23).every((job) => job.lanes.length === LANES_PER_JOB));
+  assert.deepEqual(contract.jobs[0], { name: 'functional-job-1', lanes: ['functional-1', 'functional-46'] });
+  assert.deepEqual(contract.jobs[22], { name: 'functional-job-23', lanes: ['functional-23', 'functional-24'] });
   // Question 27: each runner-exclusive pack runs alone on its runner.
-  assert.deepEqual(contract.jobs.slice(16), [33, 34, 35, 36, 37, 38].map((shard, index) => (
-    { name: `functional-job-${17 + index}`, lanes: [`functional-${shard}`] })));
+  assert.deepEqual(contract.jobs.slice(23), [47, 48, 49, 50, 51, 52, 53, 54, 55, 56].map((shard, index) => (
+    { name: `functional-job-${24 + index}`, lanes: [`functional-${shard}`] })));
   assert.deepEqual(loadValidator().validateFunctionalShardContract(contract, null).filter((error) => /job|lane/.test(error)), []);
 
   const odd = pairShardsIntoJobs([
@@ -299,9 +301,9 @@ test('functional job validation rejects a shard run twice, a missing shard, an u
     return validateFunctionalShardContract(contract, null).filter((error) => /job|lane/.test(error));
   };
   assert.match(jobErrors((contract) => { contract.jobs[1].lanes[1] = 'functional-1'; }).join('\n'),
-    /functional-1 runs in both functional-job-1 and functional-job-2[\s\S]*functional-31 must run in a functional job/);
-  assert.match(jobErrors((contract) => { contract.jobs[0].lanes.push('functional-41'); }).join('\n'),
-    /functional-job-1 must run 1 through 2 lanes[\s\S]*unknown shard functional-41/);
+    /functional-1 runs in both functional-job-1 and functional-job-2[\s\S]*functional-45 must run in a functional job/);
+  assert.match(jobErrors((contract) => { contract.jobs[0].lanes.push('functional-61'); }).join('\n'),
+    /functional-job-1 must run 1 through 2 lanes[\s\S]*unknown shard functional-61/);
   assert.match(jobErrors((contract) => { contract.jobs[0].name = 'functional-1'; }).join('\n'),
     /named functional-job-1 through functional-job-N/);
   assert.match(jobErrors((contract) => { delete contract.assignment.lanesPerJob; }).join('\n'), /must state lanesPerJob/);
@@ -310,10 +312,10 @@ test('functional job validation rejects a shard run twice, a missing shard, an u
 test('a focused selection runs only the jobs of its shards, each with only its selected lanes', () => {
   const { functionalJobsForShards } = loadValidator();
   const contract = readJson(shardContractPath);
-  assert.deepEqual(functionalJobsForShards(contract, ['functional-32', 'functional-2', 'functional-31', 'functional-35']), [
-    { name: 'functional-job-1', lanes: ['functional-32'] },
-    { name: 'functional-job-2', lanes: ['functional-2', 'functional-31'] },
-    { name: 'functional-job-19', lanes: ['functional-35'] },
+  assert.deepEqual(functionalJobsForShards(contract, ['functional-46', 'functional-2', 'functional-45', 'functional-49']), [
+    { name: 'functional-job-1', lanes: ['functional-46'] },
+    { name: 'functional-job-2', lanes: ['functional-2', 'functional-45'] },
+    { name: 'functional-job-26', lanes: ['functional-49'] },
   ]);
   assert.deepEqual(functionalJobsForShards(contract, []), []);
   assert.deepEqual(functionalJobsForShards(contract, contract.shards.map((shard) => shard.name)), contract.jobs);
@@ -357,7 +359,9 @@ test('removing or adding one functional case moves no other case and keeps every
 
 test('a requested rebalance moves only the cases it reports and lowers the critical path', () => {
   const { contract, matrix, weights } = packingInputs();
-  const before = summarize(contract, matrix, weights).criticalPathMinutes;
+  // Unrounded seconds: criticalPathMinutes rounds to 0.1 min, which hides a move that saves a few seconds.
+  const peakSeconds = (shards) => Math.max(...shards.map((shard) => predictShardSeconds(shard, matrix, weights)));
+  const before = peakSeconds(contract.shards);
   const { shards, moved } = rebalanceShards({
     shards: contract.shards, matrixRows: matrix, weights, maxMoves: 2, suitePrerequisites: contract.suitePrerequisites,
   });
@@ -365,7 +369,7 @@ test('a requested rebalance moves only the cases it reports and lowers the criti
     assert.equal(shards, contract.shards);
     return;
   }
-  assert.ok(summarize({ ...contract, shards }, matrix, weights).criticalPathMinutes < before);
+  assert.ok(peakSeconds(shards) < before);
   const after = shardOfEachCase(shards);
   const changed = [...shardOfEachCase(contract.shards)].filter(([key, shard]) => after.get(key) !== shard);
   assert.deepEqual(changed.map(([key]) => key.split('|').pop()).sort(), [...moved].sort());

@@ -202,37 +202,6 @@ def album_in_multiple_folders(tracks: Iterable[Mapping[str, object]]) -> bool:
     return len(album_folder_groups(tracks)) > 1
 
 
-def release_separation_parts(tracks: Iterable[Mapping[str, object]], folder_releases: Mapping[str, str]) -> list[list[str]]:
-    """The folder rule with MusicBrainz on top. ``folder_releases`` maps a folder to the release its tracks are
-    matched to (stored decisions only; a folder without one is undecided). Folders of one release are one album
-    wherever they are; folders of different releases are separate albums. Undecided folders are grouped by the
-    folder rule among themselves, and such a part joins a release only when it fits exactly one release's part
-    (kept together with it, or no clash), else it stays its own album."""
-    by_folder: dict[str, list[Mapping[str, object]]] = defaultdict(list)
-    for track in tracks:
-        path = str(track.get("folder") or "").strip()
-        if path:
-            by_folder[path].append(track)
-    releases: dict[str, list[str]] = defaultdict(list)
-    undecided: list[Mapping[str, object]] = []
-    for path in sorted(by_folder):
-        release = str(folder_releases.get(path) or "").strip()
-        if release:
-            releases[release].append(path)
-        else:
-            undecided.extend(by_folder[path])
-    decided = [_folders_of(paths, by_folder) for paths in releases.values()]
-    parts = [sorted(folder.path for folder in part) for part in decided]
-    for paths in folder_separation_parts(undecided):
-        candidate = _folders_of(paths, by_folder)
-        fits = [index for index, part in enumerate(decided) if _kept_together(part, candidate) or not _clash(part, candidate)]
-        if len(fits) == 1:
-            parts[fits[0]] = sorted(parts[fits[0]] + paths)
-        else:
-            parts.append(sorted(paths))
-    return sorted(parts, key=lambda part: part[0])
-
-
 def _folders_of(paths: Iterable[str], by_folder: Mapping[str, list[Mapping[str, object]]]) -> list[_Folder]:
     folders = []
     for path in paths:

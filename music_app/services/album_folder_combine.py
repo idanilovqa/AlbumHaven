@@ -34,7 +34,8 @@ _EDITION_TRACKS_SQL = """
     select albums.album_key, albums.title as album_title, files.private_path as path, tracks.title,
            case when tracks.track_number > 0 then tracks.track_number end as track_number,
            coalesce(nullif(tracks.disc_number, 0), 1) as disc_number,
-           tracks.disc_number as tagged_disc_number, tracks.metadata ->> 'total_discs' as total_discs
+           tracks.disc_number as tagged_disc_number, tracks.metadata ->> 'total_discs' as total_discs,
+           tracks.duration_seconds
     from library.local_albums albums
     join library.local_tracks tracks on tracks.library_id = albums.library_id and tracks.album_id = albums.id
     join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false

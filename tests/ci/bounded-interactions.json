@@ -11330,6 +11330,28 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/utility-log-history-ui.js#assessHistoryUndo",
+      "action": "A selected Log History entry's Undo, assessed once per write (kept by its undo_ref)",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-log-history-ui.js#assessHistoryUndo:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-log-history-ui.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/history/undo"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/utility-log-history-ui.js#getUtilityLogHistoryController",
       "action": "fetch requests installed by getUtilityLogHistoryController",
       "entrypoints": [
@@ -11385,6 +11407,28 @@
       "requestOwnership": {
         "allowed": [
           "/library/relations/retry"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/utility-log-history-ui.js#undoHistoryWrite",
+      "action": "Undo of the selected entry's write: one request per answer, at most three when values change between asks",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-log-history-ui.js#undoHistoryWrite:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-log-history-ui.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/history/undo"
         ],
         "forbidden": []
       }

@@ -861,6 +861,14 @@ async function loadUtilityEditsQueue(force = false) {
   return editsQueue.loading;
 }
 
+// A change made outside the queue (an undo from Log History): read again at once when the queue is shown, else when it
+// is next opened.
+function refreshEditsQueueAfterChange() {
+  if (state.utility.activeTab === 'edits-queue') return loadUtilityEditsQueue(true);
+  if (!editsQueue.loading) editsQueue.kinds = null;
+  return null;
+}
+
 function applyEditsQueueCounts(payload) {
   applyEditsQueueSections(payload);
   editsQueue.settings = payload.settings || {};

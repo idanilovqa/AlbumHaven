@@ -1726,3 +1726,19 @@ test('Undo of a written CUE sheet asks the app to remove it; a refusal is shown 
   assert.ok(!requests.some(([method, path]) => method === 'POST' && path.endsWith('/rows/undo')), 'not a row undo');
   assert.deepEqual(toasts.at(-1), ['error', 'The CUE sheet was changed since it was written, so it was kept.']);
 });
+
+test('an undo from Log History reads the queue again: at once while it is shown, else when it is next opened', async () => {
+  const { context, requests } = queueContext();
+  await context.loadUtilityEditsQueue(true);
+  const reads = () => requests.filter(([, url]) => url === QUEUE_URL).length;
+  await context.refreshEditsQueueAfterChange();
+  assert.equal(reads(), 2, 'shown: read again at once');
+  context.state.utility.activeTab = 'log-history';
+  assert.equal(context.refreshEditsQueueAfterChange(), null);
+  assert.equal(reads(), 2, 'not shown: nothing read');
+  context.state.utility.activeTab = 'edits-queue';
+  await context.loadUtilityEditsQueue();
+  assert.equal(reads(), 3, 'opened again: read once, with the undone changes');
+  await context.loadUtilityEditsQueue();
+  assert.equal(reads(), 3);
+});

@@ -43,6 +43,8 @@ def background_status(config: Mapping[str, object]) -> dict[str, object]:
             "ready": row.get("ready_at") is not None,
             "stopping": row.get("stopping_at") is not None,
             "stale": float(row.get("heartbeat_age_seconds") or 0) > STALE_AFTER_SECONDS,
+            # Found stopped without its graceful stop (a reboot, a kill), kept until the row is pruned a day later.
+            "unclean_stop_at": _iso(row.get("unclean_stop_at")),
             "started_at": _iso(row.get("started_at")),
         }
         for row in instances

@@ -390,6 +390,8 @@ class BackgroundRunner:
                 continue
             next_maintenance = time.monotonic() + self.maintenance_seconds
             try:
+                # A process that died without its graceful stop: its leases expire now instead of in 60 s.
+                self.instances.mark_unclean_stops(self.instance_id)
                 if self.store.recover_expired_leases():
                     self.wake_all()
                 self.store.prune_finished()

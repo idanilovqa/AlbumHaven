@@ -440,7 +440,8 @@ def _repaired_tracks(base):
 
 
 def test_inventory_changes_read_and_write_only_what_they_change_at_two_library_sizes(monkeypatch):
-    """6.5: a file change, a folder subtree, a root-level event, an open's repair and an idle poll
+    """6.5: a file change, a folder subtree, a root-level event, an open's repair, an open
+    lookup's check for a changed folder and an idle poll
     cost the same at 2,000 and 20,000 albums; a plan that ignores migration 0292 reads the table."""
     if not os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV) or not os.environ.get(isolatedPostgres.RUNTIME_DATABASE_ENV):
         pytest.skip("Dedicated isolated Postgres URLs are required.")
@@ -489,6 +490,10 @@ def test_inventory_changes_read_and_write_only_what_they_change_at_two_library_s
             ),
             "root-level event": lambda: worker.invalidate_paths([base], subtree_paths=[base], context_changed=True),
             "open repair": open_repair,
+            # Not album 7: the file change above left its folder to be found again, so it has no listing now.
+            "open lookup's check": lambda: repository.listing_version(
+                {os.path.join(base, "artist-8", "album-8", "01.mp3")},
+            ),
             "idle poll": idle_poll,
         }
         try:
@@ -511,13 +516,15 @@ def test_inventory_changes_read_and_write_only_what_they_change_at_two_library_s
                     (base, base + os.sep),
                 )
 
-    written = {"file change": 2, "folder subtree": 10, "root-level event": 0, "open repair": 2, "idle poll": 0}
+    written = {"file change": 2, "folder subtree": 10, "root-level event": 0, "open repair": 2,
+               "open lookup's check": 0, "idle poll": 0}
     for name, by_size in costs.items():
         small, large = by_size[2_000], by_size[20_000]
         assert small == large, f"{name}: (statements, rows read, rows written) grew with the library: {by_size}"
         assert small[2] == written[name], f"{name} wrote {small[2]} rows, not {written[name]}"
         assert small[1] <= 4 * max(written[name], 1) + 4, f"{name} read {small[1]} rows to write {small[2]}"
     assert costs["root-level event"][2_000][0] == costs["idle poll"][2_000][0] == 0
+    assert costs["open lookup's check"][2_000] == (1, 2, 0), "one statement over the album's folder and its listing"
 
 
 
@@ -589,3 +596,93 @@ def test_publish_records_the_cover_file_hash_only_beside_the_published_folders_a
 
     publish("Matched")
     assert albums()["Matched"]["version"] == after["Matched"]["version"], "an unchanged record is not rewritten"
+
+
+@pytest.mark.parametrize("discs_held", [("CD1",), ("CD1", "CD2")])
+def test_an_open_lookup_sees_each_change_to_its_discs_and_to_the_art_beside_them(tmp_path, discs_held):
+    """Q72: the version an open lookup asks for changes with a picture added or removed in a disc folder or directly
+    beside the disc folders, for an album of both discs and for one that holds only the first; not otherwise."""
+    if not os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV) or not os.environ.get(isolatedPostgres.RUNTIME_DATABASE_ENV):
+        pytest.skip("Dedicated isolated Postgres URLs are required.")
+    from PIL import Image
+
+    from music_app.services import library_roots
+    from music_app.services.local_cover_inventory import LocalCoverInventoryWorker
+
+    setup_url, runtime_url = isolatedPostgres.resolve_isolated_database_urls()
+    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    music = tmp_path / "Music"
+    album = music / "Artist" / "Album"
+    other = music / "Artist" / "Other Album"
+    for folder in (album / "CD1", album / "CD2", other):
+        folder.mkdir(parents=True)
+        (folder / "01.mp3").write_bytes(b"track")
+    config = {
+        "ALBUM_HAVEN_APP_DATABASE_URL": runtime_url, "_library_root_paths_snapshot": (music,),
+        "IMAGE_EXTENSIONS": {".jpg"}, "MUSIC_DIR": str(music),
+    }
+    repository = LocalCoverInventoryRepository(config, connect=isolatedPostgres._connect)
+    worker = LocalCoverInventoryWorker(config, repository=repository)
+    tracks = {str(album / disc / "01.mp3") for disc in discs_held}
+
+    def picture(path, colour="red"):
+        Image.new("RGB", (32, 32), colour).save(path)
+
+    def list_changed():
+        """The worker's passes, with nobody browsing, until its queue is empty."""
+        for _ in range(20):
+            worker._foreground_at -= 3600
+            if not (worker._contexts.waiting(background=True) or worker._listings.waiting(background=True)):
+                return
+            worker._stop.clear()
+            waits = iter([True])
+
+            def one_pass(_timeout=None):
+                if next(waits, None) is None:
+                    worker._stop.set()
+
+            worker._wake.wait = one_pass
+            worker._run()
+        pytest.fail("the worker never emptied its queue")
+
+    def shown():
+        root = repository.root_for_tracks(tracks)
+        return {Path(item["path"]).name for item in repository.get(root)["candidates"]}
+
+    with pytest.MonkeyPatch.context() as patches:
+        roots = [{"id": "main", "path": str(music), "layout_mode": "artist"}]
+        patches.setattr(library_roots, "get_library_roots", lambda _config: roots)
+        patches.setattr("music_app.services.cover_workflow.get_library_roots", lambda _config: roots)
+        try:
+            picture(album / "CD1" / "disc-one.jpg")
+            assert repository.listing_version(tracks) is None, "an album not looked at yet has no version"
+            worker.request_context(tracks)
+            list_changed()
+            versions = [repository.listing_version(tracks)]
+            assert versions[0] and versions[0] == repository.get(repository.root_for_tracks(tracks))["version"]
+            assert shown() == {"disc-one.jpg"}
+
+            def changed(path, change, expected):
+                change(path)
+                worker.invalidate_paths([str(path)])
+                assert repository.listing_version(tracks) == versions[-1], "a marked folder still has its last version"
+                list_changed()
+                versions.append(repository.listing_version(tracks))
+                assert versions[-1] not in versions[:-1], path.name
+                assert shown() == expected
+
+            changed(album / "booklet.jpg", picture, {"disc-one.jpg", "booklet.jpg"})
+            changed(album / "CD1" / "back.jpg", picture, {"disc-one.jpg", "booklet.jpg", "back.jpg"})
+            changed(album / "booklet.jpg", Path.unlink, {"disc-one.jpg", "back.jpg"})
+
+            picture(other / "cover.jpg")
+            worker.invalidate_paths([str(other / "cover.jpg")])
+            list_changed()
+            assert repository.listing_version(tracks) == versions[-1], "another album's picture changes nothing here"
+        finally:
+            with isolatedPostgres._connect(setup_url) as connection:
+                below = root_key(music) + os.sep
+                connection.execute(
+                    "delete from library.local_cover_inventory_contexts where starts_with(track_paths ->> 0, %s)", (below,),
+                )
+                connection.execute("delete from library.local_cover_inventories where starts_with(root_path, %s)", (below,))

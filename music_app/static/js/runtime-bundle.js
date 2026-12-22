@@ -48608,6 +48608,7 @@ function applyCoverLookupGalleryPayload(gallery, { confirmLocalInventory = true 
     }
     Object.assign(album, gallery.album);
   }
+  if (gallery.local_listing_version) state.coverLookup.modal.localListingVersion = String(gallery.local_listing_version);
   if (Object.prototype.hasOwnProperty.call(gallery, 'local_inventory_pending')) {
     state.coverLookup.modal.localInventoryPending = Boolean(gallery.local_inventory_pending);
     state.coverLookup.modal.galleryError = String(gallery.local_inventory_error || '');
@@ -53279,6 +53280,8 @@ async function refreshCoverLookupGallery(showLoading = true, { includeLocal = tr
       coverLookupGalleryRetryTimer = setTimeout(() => {
         if (isCurrent()) void refreshCoverLookupGallery(false);
       }, 1000);
+    } else {
+      scheduleCoverLookupListingCheck();
     }
     void markCoverLookupAutomaticImprovementSeen(state.coverLookup.modal.candidateSnapshot);
   } catch (error) {
@@ -53300,6 +53303,64 @@ async function refreshCoverLookupGallery(showLoading = true, { includeLocal = tr
       }
     }
   }
+}
+
+// Q72 (owner): once its folder is listed, the open lookup asks every 3 seconds whether that listing changed, and
+// reads the gallery again only when it did. Each check follows the end of the one before.
+const COVER_LOOKUP_LISTING_CHECK_MS = 3000;
+let coverLookupListingCheckTimer = 0;
+let coverLookupListingCheckRunning = false;
+
+function isCoverLookupListingWatched() {
+  const { album, localListingVersion } = state.coverLookup.modal;
+  return Boolean(album && localListingVersion) && getCoverLookupModalElements().overlay?.hidden === false
+    && document.visibilityState !== 'hidden';
+}
+
+function scheduleCoverLookupListingCheck() {
+  if (typeof setTimeout !== 'function') return;
+  clearTimeout(coverLookupListingCheckTimer);
+  if (isCoverLookupListingWatched()) {
+    coverLookupListingCheckTimer = setTimeout(checkCoverLookupListing, COVER_LOOKUP_LISTING_CHECK_MS);
+  }
+}
+
+async function checkCoverLookupListing() {
+  if (coverLookupListingCheckRunning || !isCoverLookupListingWatched()) return;
+  const { modal } = state.coverLookup;
+  const { album } = modal;
+  const isSaving = () => modal.saving || isCoverLookupMutationPending(album);
+  if (isSaving()) {
+    scheduleCoverLookupListingCheck();
+    return;
+  }
+  coverLookupListingCheckRunning = true;
+  try {
+    const response = await fetch('/utilities/cover-lookup/gallery/listing-version', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ album: { tracks: (album.tracks || []).map((track) => ({ path: track.path })) } }),
+    });
+    const { version } = response.ok ? await response.json() : {};
+    // Each version is read for once: a gallery that answers from another listing never starts a loop of reads.
+    if (version && version !== modal.localListingVersion && version !== modal.readListingVersion
+        && modal.album === album && isCoverLookupListingWatched() && !isSaving()) {
+      await refreshCoverLookupGallery(false, { coalesce: true });
+      if (modal.album === album && !modal.galleryError) modal.readListingVersion = version;
+    }
+  } catch (_error) {
+    // The next check asks again.
+  } finally {
+    coverLookupListingCheckRunning = false;
+    scheduleCoverLookupListingCheck();
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener?.('visibilitychange', () => {
+    clearTimeout(coverLookupListingCheckTimer);
+    void checkCoverLookupListing();
+  });
 }
 
 const coverLookupSplitReleasesByTask = new Map();
@@ -53850,6 +53911,8 @@ async function openCoverLookupModal(album, options = {}) {
   coverLookupDismissedInterruptionNotices.delete(state.coverLookup.modal.taskId);
   state.coverLookup.modal.remoteCover = null;
   state.coverLookup.modal.localInventoryLoaded = false;
+  state.coverLookup.modal.localListingVersion = '';
+  state.coverLookup.modal.readListingVersion = '';
   state.coverLookup.modal.localCovers = [];
   revokeCoverLookupPastedImageUrls();
   state.coverLookup.modal.pastedImages = [];
@@ -53984,7 +54047,10 @@ function closeCoverLookupModal({ immediate = false } = {}) {
   const sheetOverlay = getCoverLookupModalElements().overlay;
   if (!immediate && isCoverLookupMobileSheet(sheetOverlay) && !sheetOverlay.hidden && typeof runBottomSheetExit === 'function'
       && runBottomSheetExit(sheetOverlay, () => closeCoverLookupModal({ immediate: true }))) return;
-  if (typeof clearTimeout === 'function') clearTimeout(coverLookupGalleryRetryTimer);
+  if (typeof clearTimeout === 'function') {
+    clearTimeout(coverLookupGalleryRetryTimer);
+    clearTimeout(coverLookupListingCheckTimer);
+  }
   coverLookupGalleryRequest += 1;
   coverLookupModalSession += 1;
   const els = getCoverLookupModalElements();

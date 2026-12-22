@@ -104,13 +104,15 @@ test('Windows repeats every test the portable job skips and every one that depen
   assert.ok(names.length < allFiles.length / 2, 'the Windows job repeats a minority of the suite');
 });
 
-test('the Windows rule follows imports into Node code but not into browser code', (t) => {
+test('the Windows rule follows imports and named scripts into Node code but not into browser code', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'windows-node-tests-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const files = {
     'tests/js/pure.test.js': "require('../../music_app/static/js/player.js'); const folder = 'C:/Music';",
     'tests/js/direct.test.js': "require('node:child_process');",
     'tests/js/indirect.test.js': "const { run } = require('./helpers/first');",
+    'tests/js/named.test.js': "require(path.join(repoRoot, 'scripts', 'third.cjs'));",
+    'scripts/third.cjs': "fs.writeFileSync('out', '');",
     'tests/js/helpers/first.js': "module.exports = require('../../../scripts/second.cjs');",
     'scripts/second.cjs': "require('../tests/js/helpers/first'); module.exports.separator = path.sep;",
     'music_app/static/js/player.js': "const hint = 'Windows PowerShell';",
@@ -122,5 +124,6 @@ test('the Windows rule follows imports into Node code but not into browser code'
   assert.deepEqual(windowsNodeTests(root, discoverNodeTestFiles(root)), [
     { file: 'tests/js/direct.test.js', reasons: { processes: 'tests/js/direct.test.js' } },
     { file: 'tests/js/indirect.test.js', reasons: { 'native paths': 'scripts/second.cjs' } },
+    { file: 'tests/js/named.test.js', reasons: { 'real files': 'scripts/third.cjs' } },
   ]);
 });

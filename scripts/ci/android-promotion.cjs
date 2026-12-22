@@ -30,7 +30,7 @@ const PIPELINE_REQUIRED_JOBS = Object.freeze(['Cloud Verification Gate', 'Androi
 const INSTRUMENTATION_JOB_SETS = Object.freeze([
   Object.freeze([
     'Android Instrumentation (API 29 playback)', 'Android Instrumentation (API 29 network and downloads)',
-    'Android Instrumentation (API 36 shell)', 'Android Instrumentation (API 36 battery and update)',
+    'Android Instrumentation (API 36 shell and update)', 'Android Instrumentation (API 36 battery)',
     'Android Instrumentation (API 36 real server)',
   ]),
   Object.freeze(['Android Instrumentation (API 29)']),

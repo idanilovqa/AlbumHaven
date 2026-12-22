@@ -30,14 +30,14 @@
       ]
     },
     {
-      "id": "api36-shell",
-      "title": "API 36 shell",
+      "id": "api36-shell-update",
+      "title": "API 36 shell and update",
       "api": 36,
       "runs": [{ "module": "app", "annotation": "ShellJob", "flavors": ["stable", "sandbox"] }]
     },
     {
-      "id": "api36-battery-update",
-      "title": "API 36 battery and update",
+      "id": "api36-battery",
+      "title": "API 36 battery",
       "api": 36,
       "runs": [{ "module": "app", "annotation": "BatteryJob", "flavors": ["stable", "sandbox"] }]
     },

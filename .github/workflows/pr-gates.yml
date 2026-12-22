@@ -161,8 +161,8 @@ jobs:
         include:
           - { job: api29-playback, title: API 29 playback, api: 29 }
           - { job: api29-network-downloads, title: API 29 network and downloads, api: 29 }
-          - { job: api36-shell, title: API 36 shell, api: 36 }
-          - { job: api36-battery-update, title: API 36 battery and update, api: 36 }
+          - { job: api36-shell-update, title: API 36 shell and update, api: 36 }
+          - { job: api36-battery, title: API 36 battery, api: 36 }
           - { job: api36-real-server, title: API 36 real server, api: 36 }
     # The real server the real-server leg's cases play from, with a synthetic library.
     services:
@@ -178,7 +178,10 @@ jobs:
       ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL: postgresql://album_haven_migrator@127.0.0.1:5432/album_haven_fake_e2e
       ALBUM_HAVEN_FAKE_E2E_DATABASE_URL: postgresql://album_haven_app@127.0.0.1:5432/album_haven_fake_e2e
       REAL_SERVER_LEG: ${{ matrix.job == 'api36-real-server' }}
-      UPDATE_LEG: ${{ matrix.job == 'api36-battery-update' }}
+      # The update cases pass only after the shell's cases on the same emulator (run 50984342845:
+      # after the battery cases alone, the app never checked for the offered update). Which state
+      # they need is not named yet; until it is, they run where they passed.
+      UPDATE_LEG: ${{ matrix.job == 'api36-shell-update' }}
     steps:
       # The head commit android-promote builds, as in test_android.
       - name: Checkout the pull request head
@@ -248,7 +251,7 @@ jobs:
           cp app/build/outputs/apk/stable/debug/app-stable-debug.apk "$RUNNER_TEMP/update-e2e/offered.apk"
 
       # The API 29 image's WebView predates the bridge, so the cases that need the page run on API 36.
-      # The battery leg then runs the in-app update with Android's real package replacement.
+      # The shell leg then runs the in-app update with Android's real package replacement.
       - name: The leg's cases on an API 36 emulator
         if: ${{ matrix.api == 36 && env.REAL_SERVER_LEG != 'true' }}
         uses: reactivecircus/android-emulator-runner@v2

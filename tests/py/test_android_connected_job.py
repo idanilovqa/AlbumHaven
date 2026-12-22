@@ -108,5 +108,5 @@ def test_the_legs_run_by_annotation_never_by_a_class_list():
             assert ".class=" not in command
             if run.get("annotation"):
                 assert f".annotation=org.albumhaven.shell.{run['annotation']}" in command
-    shell = next(job for job in config["jobs"] if job["id"] == "api36-shell")["runs"][0]
+    shell = next(job for job in config["jobs"] if job["id"] == "api36-shell-update")["runs"][0]
     assert guard.gradle(config, shell)[3:6] == ["--continue", "connectedStableDebugAndroidTest", "connectedSandboxDebugAndroidTest"]

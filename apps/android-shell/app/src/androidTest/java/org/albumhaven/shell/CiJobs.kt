@@ -18,12 +18,12 @@ annotation class PlaybackJob
 @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
 annotation class NetworkDownloadsJob
 
-/** API 36: the shell and its page, leaving for Settings, and returning to the app. */
+/** API 36: the shell and its page, leaving for Settings, and returning to the app; the in-app update runs after them. */
 @Retention(AnnotationRetention.RUNTIME)
 @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
 annotation class ShellJob
 
-/** API 36: the battery prompt; the in-app update runs after it on the same emulator. */
+/** API 36: the battery prompt. */
 @Retention(AnnotationRetention.RUNTIME)
 @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
 annotation class BatteryJob

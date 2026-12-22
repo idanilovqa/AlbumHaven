@@ -7,10 +7,11 @@
   - New coverage: notifications on a cold load and a watcher album appearing in the open gallery (FTC-COVERS-035, FTC-COVERS-018), and the gallery's anchor rule. The 82 phone, admin and sign-in browser tests that had no case id now have one.
   - The Node tests run once with a report per test, JavaScript coverage is reported without a threshold, and a focused heavy-gate case id runs every test that carries it. Python tests share costly datasets and no longer wait out long real timers; a guard names any test that replays every migration without need.
   - The phone and Phase 7 browser suites restore their fixture between tests instead of seeding it again, one reset at a time.
-  - Diagnostics: performance targets that passed only on a recovery run, how a test's Chrome exited, the slowest journal-replay batch, and lock waits over 200 ms on the CI database server, which also looks for deadlocks after 200 ms instead of 1 s.
+  - Diagnostics: performance targets that passed only on a recovery run, how a test's Chrome exited, the slowest journal-replay batch, and, on the CI database server, lock waits over 200 ms and statements over 500 ms, never with their values. That server also looks for deadlocks after 200 ms instead of 1 s.
   - No uploaded Playwright report can carry the web server environment, and a test keeps repository secrets off workflow and job level and off steps that run tests.
   - Cover lookup tests end their preview downloads with the test, and the bounded-interaction check reports the same path on every run.
-  - Android: debug builds log why a return was or was not covered by the saved picture; the return tests watch for black pixels, and one owner holds the test port.
+  - CI only: Android instrumentation runs as five parallel jobs (API 29 playback, API 29 network and downloads, API 36 shell and update, API 36 battery, API 36 real server), each selecting its tests by a `CiJobs.kt` annotation; a guard fails a job when a test it selects reports no result in a flavor, and fails the workflow when a test belongs to no job. The in-app update cases run first on their job's fresh emulator: one `ANDROID_USER_HOME` now serves keytool, Gradle and the emulator, and promotion now refuses a release APK whose compiled update certificate isn't the channel's.
+  - Android: debug builds log why a return was or was not covered by the saved picture, and why an update state was or was not sent to the page; the return tests watch for black pixels, and one owner holds the test port.
 
 ## 0.12.203 - 2026-12-22
 

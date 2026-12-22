@@ -510,13 +510,15 @@ test('FTC-PLAYBACK-OFFLINE-003 under full CPU load, each seek past the received 
       await page.waitForTimeout(1000);
       await openAlbum();
       const mark = await playbackEvidence.playbackMark();
+      relay.playbackSnapshot('press');
       const pressedAt = Date.now();
       await trackModalActions.playTrackByTitle(OTHER_TITLE);
       await audibleAfter(mark, paths[OTHER_TITLE]);
       const pressTookMs = Date.now() - pressedAt;
+      const relayDiagnostics = relay.playbackDiagnostics();
       if (pressTookMs >= ONE_PRESS_BUDGET_MS) {
-        // Failure output only: whether the relay still held older streams' audio when the press's stream opened.
-        console.log(`[OFFLINE-003] press at ${pressedAt} took ${pressTookMs} ms; relay: ${JSON.stringify(relay.playbackDiagnostics())}`);
+        // Failure output only: whether the playback socket still held the older song's audio at the press.
+        console.log(`[OFFLINE-003] press at ${pressedAt} took ${pressTookMs} ms; relay: ${JSON.stringify(relayDiagnostics)}`);
       }
       expect(pressTookMs, 'one press starts it promptly').toBeLessThan(ONE_PRESS_BUDGET_MS);
       await expect(player.title).toContainText(OTHER_TITLE);

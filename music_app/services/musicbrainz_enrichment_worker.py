@@ -6,6 +6,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 
+from music_app.services.enrichment_job_leases import RENEW_SECONDS, EnrichmentLeaseRepository, lane_at_work
 from music_app.services.gallery_projection_postgres import (
     queue_journaled_relation_drain,
     refresh_gallery_projection_if_out_of_date,
@@ -44,6 +45,8 @@ class MusicBrainzEnrichmentWorker:
         logger=None,
         concurrency: int = 1,
         after_busy_pass: Callable[[], object] | None = None,
+        leases: EnrichmentLeaseRepository | None = None,
+        renew_seconds: float = RENEW_SECONDS,
     ) -> None:
         if (
             isinstance(batch_size, bool)
@@ -67,6 +70,8 @@ class MusicBrainzEnrichmentWorker:
         self._set_provider_cooldown = set_provider_cooldown or (lambda _seconds: None)
         self._logger = logger or logging.getLogger(__name__)
         self._after_busy_pass = after_busy_pass
+        self._leases = leases
+        self._renew_seconds = float(renew_seconds)
         self._stopping = asyncio.Event()
         self.task: asyncio.Task | None = None
 
@@ -91,10 +96,7 @@ class MusicBrainzEnrichmentWorker:
         for _index in range(self._batch_size):
             if self._stopping.is_set() or summary["rate_limited"]:
                 break
-            result = await asyncio.to_thread(
-                self._processor.process_next,
-                worker_id=worker_id,
-            )
+            result = await self._process_next(worker_id)
             if not result.get("processed"):
                 break
             summary["processed"] += 1
@@ -105,6 +107,19 @@ class MusicBrainzEnrichmentWorker:
                 summary["rate_limited"] += 1
                 self._set_provider_cooldown(float(result.get("cooldown_seconds") or 30))
                 break
+
+    async def _process_next(self, worker_id: str) -> dict[str, object]:
+        """One step of a lane; its job's lease is renewed for as long as the step takes."""
+        with lane_at_work():
+            step = asyncio.create_task(asyncio.to_thread(self._processor.process_next, worker_id=worker_id))
+            while not (await asyncio.wait({step}, timeout=self._renew_seconds))[0]:
+                if self._leases is None:
+                    continue
+                try:
+                    await asyncio.to_thread(self._leases.renew, worker_id=worker_id, now=datetime.now(timezone.utc))
+                except Exception as error:
+                    self._logger.warning(f"MusicBrainz job lease was not renewed ({type(error).__name__}).")
+            return step.result()
 
     def start(self) -> None:
         if self.task is None and not self._stopping.is_set():
@@ -265,6 +280,7 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
             cooldown_seconds=seconds,
         ),
         after_busy_pass=lambda: _publish_after_pass(config),
+        leases=EnrichmentLeaseRepository(config),
     )
 
 

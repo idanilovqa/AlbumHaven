@@ -2116,6 +2116,7 @@ function applyStatusPayload(payload, fallbackStatus = null) {
   if (typeof syncLooseTracksPartialNote === 'function') syncLooseTracksPartialNote();
   if (typeof syncLooseTracksPreparationNote === 'function') syncLooseTracksPreparationNote();
   if (typeof syncOpenLooseTracksToInventory === 'function') syncOpenLooseTracksToInventory();
+  if (typeof syncLooseTracksSearchToStatus === 'function') syncLooseTracksSearchToStatus();
   const loopCreateAllowed = nextStatus.allowed_actions?.['library.loops.create'] === true;
   const loopCreateCapabilityChanged = state.loopCreateAllowed !== loopCreateAllowed;
   state.loopCreateAllowed = loopCreateAllowed;
@@ -22383,6 +22384,25 @@ function hasHydratedLibraryNonAlbumTracks() {
   return isLibraryNonAlbumScopeHydrated(view, getLibraryNonAlbumScopeKey(view));
 }
 
+// A search that found no loose track, for the scope it asked and for the revision its answer named: a search sent
+// before the first status poll asks with no revision, and that poll's revision must not undo it (FTC-TAGS-051).
+function isLibraryNonAlbumSearchProbed(view, scopeKey) {
+  return Boolean(view.library_non_album_search_probe_scope)
+    && (view.library_non_album_search_probe_scope === scopeKey
+      || view.library_non_album_search_probe_answered_scope === scopeKey);
+}
+
+// A search that found no loose track for one Loose Tracks revision is asked once when a status poll names another;
+// the gallery's loader would otherwise go back to "Searching" with nothing asking. A search not settled yet has its
+// own read, and one that matched is re-read only by its open page (a read here would open that page again).
+function syncLooseTracksSearchToStatus() {
+  const view = state.view || {};
+  if (!String(view.query || '').trim() || !view.library_non_album_search_probe_scope
+    || libraryNonAlbumHydrationRequest || !isLibraryLooseTracksSearchPending(view)) return;
+  hydrateLibraryNonAlbumTracks()
+    .catch((error) => console.warn('[AlbumHaven][Loose Tracks] Failed to search again after a library change.', error));
+}
+
 // A search whose library-wide loose tracks are not known yet: a loose-only match may still open Loose Tracks, so
 // the gallery must not say "Nothing found" meanwhile (owner, SEARCH-DURING-SCAN 11-29).
 function isLibraryLooseTracksSearchPending(view = state.view || {}) {
@@ -22390,7 +22410,7 @@ function isLibraryLooseTracksSearchPending(view = state.view || {}) {
   if (!query) return false;
   const scopeKey = getLibraryNonAlbumScopeKey(view);
   if (!isLibraryNonAlbumScopeHydrated(view, scopeKey)) {
-    return view.library_non_album_search_probe_scope !== scopeKey
+    return !isLibraryNonAlbumSearchProbed(view, scopeKey)
       // A wait for a store still being prepared that ran out settles the search as well.
       && !libraryNonAlbumWaitExhausted();
   }
@@ -22816,7 +22836,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
   }
   // A search that found no loose tracks only resolves the whole library when
   // Loose Tracks is actually opened; the search indicator never pays for it.
-  if (!resolveLibrary && view.library_non_album_search_probe_scope === scopeKey) return Promise.resolve([]);
+  if (!resolveLibrary && isLibraryNonAlbumSearchProbed(view, scopeKey)) return Promise.resolve([]);
   const requestKey = `${scopeKey}|${resolveLibrary ? 'library' : 'probe'}`;
   if (libraryNonAlbumHydrationRequest?.key === requestKey) return libraryNonAlbumHydrationRequest.promise;
   const searching = Boolean(String(view.query || '').trim());
@@ -22832,7 +22852,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
   request.promise = (async () => {
     // The search answer already said no loose track matches (decision A): asking the read again is the same
     // answer at the price of a second search.
-    const probed = view.library_non_album_search_probe_scope === scopeKey
+    const probed = isLibraryNonAlbumSearchProbed(view, scopeKey)
       || (searching && view.library_non_album_search_match === false);
     const kept = !searching && looseTracksScopeMatches(libraryNonAlbumUnsearchedCache, scopeKey)
       ? libraryNonAlbumUnsearchedCache : null;
@@ -22865,6 +22885,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     if (searching && !searchMatched) {
       openLooseTracksForLooseOnlySearch(scopeKey, false);
       state.view.library_non_album_search_probe_scope = scopeKey;
+      state.view.library_non_album_search_probe_answered_scope = answeredKey;
       // The read's answer replaces the search answer's; only a search answer says false.
       state.view.library_non_album_search_match = null;
       // The search is settled: an empty gallery may now say "Nothing found".
@@ -46094,6 +46115,7 @@ function installCommittedTagValues(album, committedValues) {
     void refreshLooseTrackProblemFlagsAfterSave(Object.keys(committedValues)).catch(() => {});
   }
   delete state.view.library_non_album_search_probe_scope;
+  delete state.view.library_non_album_search_probe_answered_scope;
   delete state.view.library_non_album_tracks_hydrated_scope;
   if (state.view.non_album_track_count_scope && typeof hydrateArtistNonAlbumAvailability === 'function') {
     delete state.view.non_album_track_count_scope;

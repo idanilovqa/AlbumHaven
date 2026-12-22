@@ -367,16 +367,24 @@ test('workflow runs the Android jobs behind reviews only for Android changes and
   assert.match(unit, /sha256sum "\$\{apks\[@\]\}"/);
   assert.match(unit, /unsigned-apk-sha256\.txt/);
   const instrumentation = workflow.slice(workflow.indexOf('  test_android_instrumentation:'), workflow.indexOf('  test_js:'));
-  assert.match(instrumentation, /api-level: 29/);
-  assert.match(instrumentation, /connectedStableDebugAndroidTest connectedSandboxDebugAndroidTest -PalbumHavenDevOrigin=http:\/\/127\.0\.0\.1:18765 -Pandroid\.testInstrumentationRunnerArguments\.class=org\.albumhaven\.shell\.PlaybackNotificationTest,org\.albumhaven\.shell\.NetworkChangePlaybackTest,org\.albumhaven\.shell\.MediaStoreDownloadsTest,org\.albumhaven\.shell\.ShellSmokeTest#outdatedWebViewFailsClosedWithoutLoadingTheSite/);
-  assert.match(instrumentation, /ShellSmokeTest#outdatedWebViewFailsClosedWithoutLoadingTheSite,org\.albumhaven\.shell\.BatteryPromptTest#androidsOwnQuestionSetsUnrestrictedOnAllowAndNothingOnDeny\r?\n/);
-  assert.match(instrumentation, /:playback-engine:connectedDebugAndroidTest -PalbumHavenDevOrigin=http:\/\/127\.0\.0\.1:18765/);
-  assert.match(instrumentation, /connectedStableDebugAndroidTest connectedSandboxDebugAndroidTest -PalbumHavenDevOrigin=http:\/\/127\.0\.0\.1:18765 -Pandroid\.testInstrumentationRunnerArguments\.class=org\.albumhaven\.shell\.ShellSmokeTest#handshakeNegotiatesOverRealBridge,[^\n]+org\.albumhaven\.shell\.LeaveForSettingsTest/);
-  assert.match(instrumentation, /org\.albumhaven\.shell\.LeaveForSettingsTest,org\.albumhaven\.shell\.BatteryPromptTest\r?\n/);
-  // A comma-separated class list runs only its first entry: the return cases run on their own, and
-  // their reports are kept before the later Gradle runs on the same emulator replace them.
-  assert.match(instrumentation, /-Pandroid\.testInstrumentationRunnerArguments\.class=org\.albumhaven\.shell\.ReturnToAppTest\r?\n {12}cp -r app\/build\/outputs\/androidTest-results "\$RUNNER_TEMP\/reports\/api-36-webview"\r?\n/);
-  assert.match(instrumentation, /\$\{\{ runner\.temp \}\}\/reports\/api-36-webview\//);
+  // One leg per job of tests/ci/android-connected-jobs.json, named as android-promote requires them.
+  const legs = JSON.parse(fs.readFileSync(path.join(root, 'tests', 'ci', 'android-connected-jobs.json'), 'utf8')).jobs;
+  const matrix = [...instrumentation.matchAll(/^ {10}- \{ job: ([\w-]+), title: ([^,]+), api: (\d+) \}\r?$/gm)]
+    .map(([, id, title, api]) => ({ id, title, api: Number(api) }));
+  assert.deepEqual(matrix, legs.map(({ id, title, api }) => ({ id, title, api })));
+  const { INSTRUMENTATION_JOB_SETS } = require(path.join(root, 'scripts', 'ci', 'android-promotion.cjs'));
+  assert.deepEqual(legs.map(({ title }) => `Android Instrumentation (${title})`), [...INSTRUMENTATION_JOB_SETS[0]]);
+  assert.match(instrumentation, /name: Android Instrumentation \(\$\{\{ matrix\.title \}\}\)/);
+  assert.match(instrumentation, /fail-fast: false/);
+  assert.match(instrumentation, /timeout-minutes: 15\r?\n/);
+  // A comma-separated class list ran only its first entry (Q50): legs select by annotation, and the
+  // guard fails a leg whose selected tests did not all report a result.
+  assert.doesNotMatch(instrumentation, /testInstrumentationRunnerArguments\.class=/);
+  assert.match(instrumentation, /python3 scripts\/ci\/android_connected_job\.py coverage\r?\n/);
+  assert.equal(instrumentation.match(/android_connected_job\.py run --job \$\{\{ matrix\.job \}\} --reports "\$RUNNER_TEMP\/reports\/\$\{\{ matrix\.job \}\}"/g).length, 2);
+  assert.match(instrumentation, /android-real-server-e2e\.sh [^\n]+\|\| status=\$\?; python3 \.\.\/\.\.\/scripts\/ci\/android_connected_job\.py verify --job \$\{\{ matrix\.job \}\} --results "app=\$RUNNER_TEMP\/reports\/api-36-real-server" && exit "\$status"\r?\n/);
+  assert.match(instrumentation, /name: android-instrumentation-reports-\$\{\{ matrix\.job \}\}-/);
+  assert.match(instrumentation, /\$\{\{ runner\.temp \}\}\/reports\/\r?\n/);
   const gate = workflow.slice(workflow.indexOf('  cloud_verification_gate:'));
   for (const job of ANDROID_JOBS) assert.match(gate, new RegExp(`^      - ${job}\\r?$`, 'm'));
   assert.match(gate, /changeClass = \$env:CHANGE_CLASS/);

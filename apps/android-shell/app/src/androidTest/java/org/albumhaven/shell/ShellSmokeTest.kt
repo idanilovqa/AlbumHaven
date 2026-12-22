@@ -135,6 +135,7 @@ class ShellSmokeTest {
     }
 
     @Test
+    @NetworkDownloadsJob
     fun outdatedWebViewFailsClosedWithoutLoadingTheSite() {
         assumeTrue(!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))
         ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
@@ -145,6 +146,7 @@ class ShellSmokeTest {
     }
 
     @Test
+    @ShellJob
     fun handshakeNegotiatesOverRealBridge() {
         requireBridgeSupport()
         serve()
@@ -162,6 +164,7 @@ class ShellSmokeTest {
     }
 
     @Test
+    @ShellJob
     fun incompatibleWebShowsUpdateRequired() {
         requireBridgeSupport()
         serve(protocolMin = 9, protocolMax = 9)
@@ -173,6 +176,7 @@ class ShellSmokeTest {
     }
 
     @Test
+    @ShellJob
     fun connectionFailureRecoversThroughRetry() {
         requireBridgeSupport()
         ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
@@ -184,6 +188,7 @@ class ShellSmokeTest {
     }
 
     @Test
+    @ShellJob
     fun activityRecreationKeepsThePageAndRenegotiates() {
         requireBridgeSupport()
         serve()
@@ -196,6 +201,7 @@ class ShellSmokeTest {
     }
 
     @Test
+    @ShellJob
     fun savedStateStaysSmallAfterALongHistory() {
         requireBridgeSupport()
         serve()
@@ -219,6 +225,7 @@ class ShellSmokeTest {
     }
 
     @Test
+    @ShellJob
     fun externalNavigationLeavesTheWebViewOnItsOrigin() {
         requireBridgeSupport()
         serve()

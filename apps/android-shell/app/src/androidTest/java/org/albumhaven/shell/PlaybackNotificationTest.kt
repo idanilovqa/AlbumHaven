@@ -43,6 +43,7 @@ import java.util.concurrent.TimeUnit
  * playing from a local origin at the debug build's address: the paused media card disappeared
  * after about a minute, and the notification's artist line lacked the album's year.
  */
+@PlaybackJob
 @RunWith(AndroidJUnit4::class)
 class PlaybackNotificationTest {
     private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext

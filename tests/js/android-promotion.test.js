@@ -182,7 +182,8 @@ function pipelineRun(overrides = {}) {
   };
 }
 
-const PIPELINE_JOBS = ['Cloud Verification Gate', 'Android Build, Lint and Unit Tests', 'Android Instrumentation (API 29)'];
+const LEGS = [...promotion.INSTRUMENTATION_JOB_SETS[0]];
+const PIPELINE_JOBS = ['Cloud Verification Gate', 'Android Build, Lint and Unit Tests', ...LEGS];
 
 function pipelineJobs(conclusions = {}) {
   return PIPELINE_JOBS.map((name) => ({ name, conclusion: Object.hasOwn(conclusions, name) ? conclusions[name] : 'success' }));
@@ -216,9 +217,14 @@ test('promotion requires a successful complete PR Gates pipeline for exactly tha
     assert.equal((await findPipeline([pipelineRun()], () => jobs)).found, null, JSON.stringify(jobs));
   }
   const { found, asked } = await findPipeline([pipelineRun({ id: 5 }), pipelineRun({ id: 9 })],
-    (run) => pipelineJobs(run.id === 5 ? {} : { 'Android Instrumentation (API 29)': 'skipped' }));
+    (run) => pipelineJobs(run.id === 5 ? {} : { [LEGS[2]]: 'skipped' }));
   assert.equal(found.runId, 5);
   assert.deepEqual(asked, [[9, 2], [5, 2]], 'newest runs are checked first');
+  // A run from before the legs were split had one instrumentation job; a mix of the two never counts.
+  const before = pipelineJobs().filter((job) => !LEGS.includes(job.name)).concat({ name: 'Android Instrumentation (API 29)', conclusion: 'success' });
+  assert.equal((await findPipeline([pipelineRun()], () => before)).found.runId, 100);
+  const mixed = before.concat(pipelineJobs().filter((job) => LEGS.slice(1).includes(job.name)));
+  assert.equal((await findPipeline([pipelineRun()], () => mixed.filter((job) => job.name !== 'Android Instrumentation (API 29)'))).found, null);
   await assert.rejects(promotion.findCompletePipelineRun({ repository: REPOSITORY, commit: 'abc', listRuns: async () => [], listJobs: async () => [] }), /40 lowercase/);
 });
 

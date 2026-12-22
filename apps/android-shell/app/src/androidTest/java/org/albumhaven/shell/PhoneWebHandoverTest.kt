@@ -21,6 +21,7 @@ import org.junit.runners.MethodSorters
  * answers each step here through what its own page shows. The cases run in order, as one handover
  * follows the other.
  */
+@RealServerJob
 @RunWith(AndroidJUnit4::class)
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
 class PhoneWebHandoverTest {

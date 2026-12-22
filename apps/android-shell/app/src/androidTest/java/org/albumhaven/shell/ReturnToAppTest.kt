@@ -33,6 +33,7 @@ import kotlin.concurrent.thread
  * it was left. The resume watchdog replaced a page that did not answer in time and loaded it again
  * past its copy, under the Connecting screen.
  */
+@ShellJob
 @RunWith(AndroidJUnit4::class)
 class ReturnToAppTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()

@@ -107733,6 +107733,66 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/coverChosenDuringSearch.spec.js",
+    "case": "a cover chosen while its search runs ends that search as Art chosen in the panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-cover-chosen-while-its-search-runs-ends-that-search-as-art-chosen-in-the-panel"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/searchSettlesAcrossPolls.spec.js",
+    "case": "a search that found nothing keeps saying Nothing found across status polls",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-search-that-found-nothing-keeps-saying-nothing-found-across-status-polls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/searchSettlesAcrossPolls.spec.js",
+    "case": "a search whose only match is a loose track keeps showing it across status polls",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-search-whose-only-match-is-a-loose-track-keeps-showing-it-across-status-polls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/statisticsAfterListen.spec.js",
+    "case": "the song just played is counted on the open Playback statistics",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-song-just-played-is-counted-on-the-open-playback-statistics"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/virtualGalleryPrependRequestAnchor.spec.js",
     "case": "a previous page that arrives with no further scroll keeps the card the user sees",
     "profile": null,

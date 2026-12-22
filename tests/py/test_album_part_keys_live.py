@@ -164,7 +164,7 @@ def test_live_an_album_rating_stays_on_the_key_when_the_album_separates(watcher_
             "an album-level choice stays with the part that keeps the key; carry-over (16) copies it")
 
 
-def test_live_a_parts_rating_joins_the_key_on_rejoin_unless_the_key_holds_its_own(watcher_repair_inventory):
+def test_live_a_parts_rating_joins_the_key_on_rejoin_unless_the_key_holds_another(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     key, library_id = _split_with_library(fixture)
     _persist(fixture, _songs(fixture, "Solenium (Polish)", "Polish", 4))
@@ -179,7 +179,8 @@ def test_live_a_parts_rating_joins_the_key_on_rejoin_unless_the_key_holds_its_ow
         assert _ratings(connection, library_id) == [(key, 6)]
         assert _album_rows(connection, part_key) == 0
 
-    # Separate again, rate the part differently from the key: on rejoin the part keeps its row and its rating.
+    # Separate again, rate the part differently from the key: the app does not join them by itself. Both albums
+    # stay, each with its tracks and its own rating, until the user combines them; no empty row is kept.
     _persist(fixture, [{**entry, "mtime": entry["mtime"] + 2} for entry in _songs(fixture, "Solenium (Polish)", "Polish", 4)])
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert part_key in _albums(connection)
@@ -187,9 +188,9 @@ def test_live_a_parts_rating_joins_the_key_on_rejoin_unless_the_key_holds_its_ow
         connection.commit()
     _rejoin(fixture, 3)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        assert set(_albums(connection)) == {key}
+        assert set(_albums(connection)) == {key, part_key}, "differently rated parts stay two albums"
+        assert all(folders for _album_id, folders in _albums(connection).values()), "each keeps its tracks"
         assert _ratings(connection, library_id) == sorted([(key, 6), (part_key, 9)]), "nothing chosen is dropped"
-        assert _album_rows(connection, part_key) == 1
 
 
 def test_live_a_tracks_musicbrainz_tag_exception_follows_its_track_to_its_part(watcher_repair_inventory):

@@ -134,10 +134,16 @@ class TargetedReconciliationScheduler:
             self._advance()
         return True
 
-    def retry_failed_catch_ups(self, *, exclude: frozenset[str]) -> frozenset[str]:
-        """Queue again the root catch-ups that failed, except `exclude` (roots still unreadable); their ids."""
+    def retry_failed_catch_ups(
+        self, *, exclude: frozenset[str], readable: Callable[[str], bool] | None = None,
+    ) -> frozenset[str]:
+        """Queue again the root catch-ups that failed, except `exclude` (roots the watcher skipped) and those
+        `readable` says cannot be read now (one check per failed root): a root that went away again waits, rather
+        than reserving every file of it on each retry. Their ids."""
         with self._lock:
             roots = frozenset(self._failed_catch_up_roots - set(exclude))
+        if readable is not None:
+            roots = frozenset(root_id for root_id in sorted(roots) if readable(root_id))
         if roots:
             self.request_catch_up(roots)
         return roots

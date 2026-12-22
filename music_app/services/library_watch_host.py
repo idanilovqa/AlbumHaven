@@ -404,11 +404,21 @@ class LibraryWatchHost:
                 persist_library_watch_problem=self.persist_problem,
                 request_root_recovery=self.targeted_executor.request_catch_up,
                 retry_failed_root_recovery=lambda skipped: self.targeted_executor.retry_failed_catch_ups(
-                    exclude=skipped,
+                    exclude=skipped, readable=self._library_root_is_readable,
                 ),
                 scan_in_progress=self._scan_in_progress,
                 warmup_complete=self._warmup_complete,
             )
+
+    def _library_root_is_readable(self, root_id: str) -> bool:
+        """One directory check of a configured root; False when it is no longer configured."""
+        from music_app.services.library_reachability import folder_is_readable
+        from music_app.services.library_roots import get_library_roots
+
+        for root in get_library_roots(self.runtime.config):
+            if str(root.get("id") or "") == root_id:
+                return folder_is_readable(Path(str(root.get("path") or "")))
+        return False
 
     def catch_up_persisted_problems(self) -> None:
         """Queues a whole-root catch-up for every configured root with a recorded watcher problem."""

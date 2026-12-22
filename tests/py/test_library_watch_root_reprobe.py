@@ -173,3 +173,37 @@ def test_failed_root_catch_ups_are_retried_without_waiting_for_an_event():
         assert scheduler.retry_failed_catch_ups(exclude=frozenset()) == frozenset()
     finally:
         scheduler.shutdown(wait=True, timeout=2)
+
+
+def test_a_failed_root_that_is_gone_again_is_not_retried_until_it_can_be_read():
+    """A root that was watched and then went away is no skipped root, yet each retry would reserve every file of
+    it and fail again: it waits until its directory can be read (one check per failed root per retry)."""
+    calls: list[frozenset[str]] = []
+    readable = {"flap": False}
+    probes: list[str] = []
+
+    def catch_up(root_ids):
+        calls.append(root_ids)
+        if not readable["flap"]:
+            raise LibraryRootUnavailableError("flap")
+
+    def can_read(root_id):
+        probes.append(root_id)
+        return readable[root_id]
+
+    scheduler = TargetedReconciliationScheduler(
+        reconcile=lambda _request: None, catch_up=catch_up,
+        record_problem=lambda _problem: None, clear_recovered=lambda _roots: None,
+    )
+    try:
+        scheduler.request_catch_up(frozenset({"flap"}))
+        assert scheduler.wait_for_idle(timeout=2)
+        for _ in range(3):
+            assert scheduler.retry_failed_catch_ups(exclude=frozenset(), readable=can_read) == frozenset()
+        assert scheduler.wait_for_idle(timeout=2) and calls == [frozenset({"flap"})] and probes == ["flap"] * 3
+
+        readable["flap"] = True
+        assert scheduler.retry_failed_catch_ups(exclude=frozenset(), readable=can_read) == frozenset({"flap"})
+        assert scheduler.wait_for_idle(timeout=2) and calls == [frozenset({"flap"})] * 2
+    finally:
+        scheduler.shutdown(wait=True, timeout=2)

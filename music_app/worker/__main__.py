@@ -1,16 +1,20 @@
 """`python -m music_app.worker --roles scan,watch,...`: the background worker process.
 
-The launcher starts it beside the web process, restarts it with back-off when it exits, and stops it with
-CTRL_BREAK (Windows) or SIGTERM. It runs at below-normal CPU priority so presses keep the machine first.
+The launcher starts it beside the web process, restarts it with back-off when it exits, and stops it by closing
+its stdin (`--stop-when-stdin-closes`): production runs the launcher under pythonw.exe, which has no console, so
+CTRL_BREAK cannot reach the worker there. CTRL_BREAK, Ctrl+C and SIGTERM still stop it. It runs at below-normal
+CPU priority so presses keep the machine first.
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
+import os
 import signal
 import sys
 import threading
+from collections.abc import Callable
 
 
 def _lower_priority(logger: logging.Logger) -> None:
@@ -30,10 +34,29 @@ def _lower_priority(logger: logging.Logger) -> None:
         logger.warning("Background worker could not lower its priority.", exc_info=True)
 
 
+def _stop_when_stdin_closes(request_stop: Callable[[str], None]) -> threading.Thread:
+    """Asks the worker to stop once its stdin pipe closes: the launcher closes it to stop the worker, and it
+    closes by itself when the launcher dies. Needs no console, so it works under pythonw.exe."""
+
+    def watch() -> None:
+        try:
+            while os.read(0, 4096):
+                pass
+        except OSError:
+            pass
+        request_stop("stdin closed")
+
+    thread = threading.Thread(target=watch, name="albumhaven-worker-stop-pipe", daemon=True)
+    thread.start()
+    return thread
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m music_app.worker", description=__doc__)
     parser.add_argument("--roles", default=None, help="Comma-separated lanes (default: ALBUM_HAVEN_WORKER_ROLES or all).")
     parser.add_argument("--normal-priority", action="store_true", help="Keep normal CPU priority.")
+    parser.add_argument("--stop-when-stdin-closes", action="store_true",
+                        help="Stop when stdin closes (the launcher's stop; needs no console).")
     args = parser.parse_args(argv)
 
     from music_app import _create_asgi_runtime_state
@@ -55,13 +78,15 @@ def main(argv: list[str] | None = None) -> int:
 
     stop = threading.Event()
 
-    def request_stop(signum, _frame) -> None:
-        logger.info("Background worker stop requested (signal %s).", signum)
+    def request_stop(cause: str) -> None:
+        logger.info("Background worker stop requested (%s).", cause)
         stop.set()
 
     for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
         if hasattr(signal, name):
-            signal.signal(getattr(signal, name), request_stop)
+            signal.signal(getattr(signal, name), lambda signum, _frame: request_stop(f"signal {signum}"))
+    if args.stop_when_stdin_closes:
+        _stop_when_stdin_closes(request_stop)
 
     runner = build_runner(runtime.config, mode="worker", roles=roles, logger=logger)
     runner.start()

@@ -26,7 +26,11 @@ from music_app.worker.jobs import LEASE_SECONDS, Job, JobStore, LeaseLost
 POLL_SECONDS = 5.0
 HEARTBEAT_SECONDS = 15.0
 MAINTENANCE_SECONDS = 60.0
-STOP_TIMEOUT_SECONDS = 30.0
+# A stop hands back what it cannot finish: lanes stop at their next checkpoint and release their leases; a lane
+# still busy past this keeps its lease until it expires (LEASE_SECONDS) and the job runs again. 12 s keeps the
+# worker's stop inside the launcher's 15 s grace and the service watchdog's 20 s.
+STOP_TIMEOUT_SECONDS = 12.0
+SERVICE_START_TIMEOUT_SECONDS = 30.0
 _DEFAULT_RETRY_DELAYS = (1.0, 5.0, 30.0, 60.0, 300.0)
 
 _LOGGER = logging.getLogger("music_app.worker")
@@ -333,7 +337,7 @@ class BackgroundRunner:
                 async def on_loop():
                     return build_and_start()
 
-                hosted = asyncio.run_coroutine_threadsafe(on_loop(), self._event_loop()).result(STOP_TIMEOUT_SECONDS)
+                hosted = asyncio.run_coroutine_threadsafe(on_loop(), self._event_loop()).result(SERVICE_START_TIMEOUT_SECONDS)
             else:
                 hosted = build_and_start()
         except Exception:

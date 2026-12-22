@@ -7,7 +7,9 @@ A launcher (production `browse.py`, the sandbox launchers) that runs web in `wor
 * on Windows puts it in a Job Object with KILL_ON_JOB_CLOSE, so the worker never outlives the launcher
   (a crash or a Task Scheduler stop of the launcher ends both, and one deploy swaps one commit for both);
 * restarts it when it exits, after 1, 5, 30, then 60 s (the delay resets after 10 minutes of running);
-* stops it with CTRL_BREAK (SIGTERM elsewhere) and kills it if it has not exited within 35 s;
+* stops it by closing its stdin pipe, which needs no console (production runs the launcher under pythonw.exe,
+  where CTRL_BREAK cannot be sent), plus SIGTERM outside Windows, and kills it if it has not exited within 15 s;
+  the worker's own stop takes at most 12 s (lanes hand back their leases);
 * with its watchdog (owner Q34, 2026-12-21), restarts the worker only when the worker's library watcher reports it
   cannot recover (what /health answers 503 `library_watcher` for) at three checks in a row one minute apart, after
   checking the pid is still the worker it started (command line and OS start time). It then waits 5, 15 and 60
@@ -28,7 +30,7 @@ from pathlib import Path
 
 RESTART_DELAYS = (1.0, 5.0, 30.0, 60.0)
 HEALTHY_RUN_SECONDS = 600.0
-STOP_GRACE_SECONDS = 35.0
+STOP_GRACE_SECONDS = 15.0
 WATCHDOG_CHECK_SECONDS = 60.0
 WATCHDOG_FAILED_CHECKS = 3
 WATCHDOG_BACKOFF_SECONDS = (300.0, 900.0, 3600.0)
@@ -168,7 +170,8 @@ class WorkerSupervisor:
         identity_marker: str = WORKER_COMMAND_MARKER,
     ):
         self._command = list(command) if command is not None else [
-            python, "-m", "music_app.worker", *(["--roles", roles] if roles else []), *extra_arguments,
+            python, "-m", "music_app.worker", "--stop-when-stdin-closes", *(["--roles", roles] if roles else []),
+            *extra_arguments,
         ]
         self._source = Path(source)
         self._environment = dict(os.environ if environment is None else environment)
@@ -207,7 +210,7 @@ class WorkerSupervisor:
     def _spawn(self) -> subprocess.Popen:
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
         process = subprocess.Popen(
-            self._command, cwd=str(self._source), env=self._environment, stdin=subprocess.DEVNULL,
+            self._command, cwd=str(self._source), env=self._environment, stdin=subprocess.PIPE,
             stdout=self._stdout, stderr=self._stderr, creationflags=flags,
         )
         if self._job is not None:
@@ -236,6 +239,8 @@ class WorkerSupervisor:
                     next_check = time.monotonic() + WATCHDOG_CHECK_SECONDS
                     self.watchdog.check(self._process.pid)
             code = self._process.returncode
+            if self._process.stdin is not None:
+                self._process.stdin.close()  # the exited worker's stop channel; each start has its own
             failures = 0 if time.monotonic() - started >= HEALTHY_RUN_SECONDS else failures + 1
             delay = RESTART_DELAYS[min(max(failures, 1), len(RESTART_DELAYS)) - 1]
             self._logger.warning("Background worker pid=%s exited code=%s; restarting in %.0f s.",
@@ -244,7 +249,7 @@ class WorkerSupervisor:
                 return
 
     def _restart_worker(self) -> bool:
-        """Stops the running worker (CTRL_BREAK, then a kill after the grace) for the loop to start a new one;
+        """Stops the running worker (its stdin closed, then a kill after the grace) for the loop to start a new one;
         False, without touching it, when its pid no longer shows the command line and start time it started with,
         or once a stop has begun (a deploy or service stop owns the worker from then on)."""
         from music_app.worker.process_identity import process_identity, same_process
@@ -264,14 +269,21 @@ class WorkerSupervisor:
         self._signal_stop(process)
         return True
 
+    def _ask_to_stop(self, process: subprocess.Popen) -> None:
+        """Closes the worker's stdin, its stop channel. Never CTRL_BREAK: it needs a console both processes share,
+        which a launcher under pythonw.exe does not have, and there `os.kill` falls back to TerminateProcess,
+        killing the worker at once. Elsewhere SIGTERM is sent as well."""
+        if process.stdin is not None:
+            try:
+                process.stdin.close()
+            except OSError:
+                self._logger.warning("Background worker pid=%s: its stdin could not be closed.", process.pid)
+        if sys.platform != "win32":
+            process.terminate()
+
     def _signal_stop(self, process: subprocess.Popen, timeout_seconds: float = STOP_GRACE_SECONDS) -> int | None:
         try:
-            if sys.platform == "win32":
-                import signal
-
-                process.send_signal(signal.CTRL_BREAK_EVENT)
-            else:
-                process.terminate()
+            self._ask_to_stop(process)
             return process.wait(timeout_seconds)
         except subprocess.TimeoutExpired:
             self._logger.error("Background worker pid=%s did not stop within %.0f s; killing it.", process.pid, timeout_seconds)

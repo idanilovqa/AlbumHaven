@@ -21123,6 +21123,22 @@
       "proof": "static"
     },
     {
+      "id": "py:worker/__main__.py#_stop_when_stdin_closes.<locals>.watch",
+      "action": "Ask the worker to stop once the launcher closes its stdin (one blocking read, no database or library work)",
+      "entrypoints": [
+        "py:music_app/worker/__main__.py#_stop_when_stdin_closes.<locals>.watch:worker:lane:thread"
+      ],
+      "owners": [
+        "music_app/worker/__main__.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:worker/listener.py#JobNotificationListener._run",
       "action": "Wake the background lanes on each job notification (LISTEN on one session lease), reconnecting with back-off",
       "entrypoints": [

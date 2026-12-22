@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.201 - 2026-12-22
+
+- CI only, no change to the app (owner questions 40, 41, 47, 55 and 59). The functional E2E cases run as 38 packs on 22 runners. The 53 cases that check a time budget or load the CPU run alone, each on its own runner, and a scan fails any such case left untagged. Components, Phone and Phase 7 run in shards. The production-calibration performance shards restore a cached, prepared synthetic library on a cache hit, and build it on a miss without waiting for any other job. No case, budget, ceiling, timeout or assertion changed; every case still runs exactly once.
+
 ## 0.12.199 - 2026-12-21
 
 - CI and test harness only, no change to the app (owner-approved triage, question 32). No case, budget, ceiling, timeout or assertion changed, and no test measures anywhere new.

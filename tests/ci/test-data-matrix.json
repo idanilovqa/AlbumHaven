@@ -101281,7 +101281,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
-    "case": "FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and the listen is saved once the network returns",
+    "case": "FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and a Pause after the network returns saves one listen",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -101296,7 +101296,7 @@
       "pause-shows-play-within-500-ms",
       "no-listen-history-alert-offline",
       "offline-play-continues",
-      "listen-saved-after-reconnect"
+      "pause-after-reconnect-saves-one-listen"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:playback-pause-offline",
@@ -101313,7 +101313,7 @@
           "integration.lastfm_settings (account_id = shared worker account) timezone_name/settings_payload upsert via POST /utilities/integrations/lastfm {save_timezone_only} (music_app/routes/api_wave_b_asgi_routes.py:646-651 -> music_app/services/lastfm.py:174-180 -> music_app/services/lastfm_account_settings.py:33-44), sent by loadUtilityIntegrations -> reconcileLastfmTimeZoneDraft only when no timezone is saved (music_app/static/js/runtime/utility-loaders-and-cover-lookup.js:1403,1445-1500); functional-core is preloaded so the startup seed_fixture_lastfm_timezone is skipped (tests/e2e/support/isolatedLibraryApp.py:182-184,5789-5797,5987-5993)",
           "app.playback_claims (account_id+library_id of the shared worker account) upsert/renew via PUT /playback/state and delete via DELETE /playback/state music_app/routes/playback_control_asgi.py:182-221,445-452 -> music_app/services/playback_claims_postgres.py:273-339,519-533",
           "app.playback_last_played (account_id+library_id) deleted on every start (playback_claims_postgres.py:111-114,337-339), upserted when a gone claim is read (playback_claims_postgres.py:193-232)",
-          "integration.listen_history measured-listen row per (device_id, session_id) via POST /playback/session/complete music_app/routes/api_wave_b_asgi_routes.py:817-860 -> music_app/services/lastfm_sync_bridge.py:148-200 -> music_app/services/measured_listen_history.py:197, only for a listen measured > 10 s (music_app/services/listen_history.py:17,84); the offline Pause keeps the completion in the browser outbox (music_app/static/js/runtime/player-listen-outbox.js:56-115) and replays it when back, then the second Pause updates the same session row; the case asserts plays +1 (tests/e2e/specs/playbackNetworkOutage.spec.js:1170-1180)",
+          "integration.listen_history measured-listen row per (device_id, session_id) via POST /playback/session/complete music_app/routes/api_wave_b_asgi_routes.py:817-860 -> music_app/services/lastfm_sync_bridge.py:148-200 -> music_app/services/measured_listen_history.py:197, only for a listen measured > 10 s (music_app/services/listen_history.py:17,84); the offline Pause comes before 10 s were heard, so it keeps and sends nothing, and the second Pause inserts the session row; the case asserts plays +1 (tests/e2e/specs/playbackNetworkOutage.spec.js:1170-1180)",
           "library.local_track_waveform_peaks upsert on a miss via GET /playback/waveform music_app/routes/playback_stream_asgi.py:145 -> music_app/services/waveform_peak_cache_postgres.py:164 (derived)",
           "library.mp3_stream_maps upsert by the background prepare after POST /playback/refs music_app/routes/playback_control_asgi.py:111-139 -> music_app/services/mp3_stream_map.py:203-230 (derived)",
           "library.track_references / library.cover_references insert-on-conflict-do-nothing by the response reference boundary for paths a response names (music_app/services/track_references.py:38) (derived)",
@@ -101425,7 +101425,7 @@
               "account_id": "<worker account rendref>",
               "library_id": "<active library>"
             },
-            "keyNote": "one row per (device_id, session_id) of this context: inserted by the outbox replay, updated by the second Pause",
+            "keyNote": "one row per (device_id, session_id) of this context: inserted by the second Pause",
             "ops": [
               "insert",
               "update"
@@ -101551,6 +101551,32 @@
         "process": "shared"
       }
     }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
+    "case": "FTC-PLAYBACK-OFFLINE-011 a listen over ten seconds paused offline is kept on the device, sent once by the open page when the network returns, and saved once in the listening history",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "playback:offline-listen-resent-by-open-page"
+    ],
+    "filesystemScenarios": [
+      "audio-copy:playback-length-signals"
+    ],
+    "expectedContracts": [
+      "listen-kept-on-device-offline",
+      "open-page-sends-it-once-on-reconnect",
+      "listening-history-has-it-once"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-offline-listen-resend",
+      "filesystemCopy": "media/Playback Start Signals/Length And Repetition"
+    },
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",

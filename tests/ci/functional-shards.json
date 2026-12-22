@@ -4235,11 +4235,19 @@
               "case": "FTC-GALLERY-PUBLICATION-001 an artist opened before its gallery is published shows the tree once it is, asking once",
               "area": "gallery-search",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
+              "case": "FTC-PLAYBACK-OFFLINE-011 a listen over ten seconds paused offline is kept on the device, sent once by the open page when the network returns, and saved once in the listening history",
+              "area": "playback",
+              "suite": "cover-providers"
             }
           ]
         }
       ],
-      "predictedSeconds": 633.5
+      "predictedSeconds": 676.4
     },
     {
       "name": "functional-47",
@@ -4794,7 +4802,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
-              "case": "FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and the listen is saved once the network returns",
+              "case": "FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and a Pause after the network returns saves one listen",
               "area": "playback",
               "suite": "cover-providers",
               "runnerExclusive": true

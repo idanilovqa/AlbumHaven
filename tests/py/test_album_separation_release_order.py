@@ -151,18 +151,12 @@ def test_the_loop_ends_split_parts_matched_joined_matched_whole_then_nothing_cha
         assert (decided["album_keys"], moves, outcome["joins"], outcome["unjoins"]) == ([], [], {}, [])
 
 
-def test_a_join_record_lapses_when_the_files_or_the_release_decision_change():
+def test_a_join_record_lapses_when_the_files_change():
     record = {"source": "musicbrainz", "release": "r1",
               "files_signature": "0" * 40}  # the files it was joined with are not these
     rows = [{**row, "joined": record} for row in _rows([_base_pairs(delta=0.5)])]
     outcome = {}
     assert len(set(decide_album_separation(rows, outcome)[2]["indexes"])) == 2 and outcome["unjoins"] == [BASE]
-    from music_app.services.album_separation_postgres import files_signature
-
-    current = files_signature([row for row in rows if row["folder"] is not None])
-    other_release = [{**row, "joined": {**record, "files_signature": current}}
-                     for row in _rows([_base_pairs(delta=0.5, release="r2")])]
-    assert len(set(decide_album_separation(other_release)[2]["indexes"])) == 2
 
 
 def test_parts_whose_user_choices_differ_stay_separate_albums():
@@ -243,3 +237,45 @@ def test_differing_choices_hold_only_a_join_never_a_family_that_stays_split():
     outcome = {}
     _tracks, _stored, decided, _moves = decide_album_separation(rows, outcome)
     assert outcome["held"] == {} and len(set(decided["indexes"])) == 2, "nothing is joined, so nothing is held"
+
+
+def test_the_files_signature_is_the_same_whether_lengths_are_read_as_numeric_or_through_json():
+    from decimal import Decimal
+
+    from music_app.services.album_separation_postgres import files_signature
+
+    tracks = [{"track_id": 7, "folder": "1/A", "disc_number": 1, "track_number": 2, "title": "Song",
+               "duration_seconds": Decimal("180.500")}]
+    assert files_signature(tracks) == files_signature([{**tracks[0], "duration_seconds": 180.5}])
+    assert files_signature(tracks) != files_signature([{**tracks[0], "duration_seconds": 181.5}])
+
+
+def _joined_whole(rematch):
+    """The family joined by release r1 (its record stored), now one album whose whole-album rematch is ``rematch``
+    (None: no release at all)."""
+    from music_app.services.album_separation_postgres import files_signature
+
+    rows = [{**row, "current_key": BASE, "album_id": 5} for row in _rows([rematch] if rematch else [])]
+    record = {"source": "musicbrainz", "release": "r1",
+              "files_signature": files_signature([row for row in rows if row["folder"] is not None])}
+    return [{**row, "joined": record} for row in rows]
+
+
+def test_a_rematch_naming_another_release_or_none_never_undoes_the_join_over_two_cycles():
+    for rematch in (_base_pairs(delta=0.5, release="q"), None):
+        rows = _joined_whole(rematch)
+        for _ in range(2):
+            outcome = {}
+            _tracks, _stored, decided, moves = decide_album_separation(rows, outcome)
+            assert (decided["album_keys"], moves, outcome["unjoins"]) == ([], [], []), rematch
+
+
+def test_a_join_ends_on_a_release_chosen_by_hand_or_changed_files():
+    rows = _joined_whole(_base_pairs(delta=0.5, release="q"))
+    chosen = [{**row, "manual_decisions": [{"album_key": BASE, "state": "release", "release": "q",
+                                            "release_group": "g"}]} for row in rows]
+    outcome = {}
+    assert len(set(decide_album_separation(chosen, outcome)[2]["indexes"])) == 2 and outcome["unjoins"] == [BASE]
+    retitled = [{**row, "title": "Remaster 1 (edit)"} if row["track_id"] == 101 else row for row in rows]
+    outcome = {}
+    assert len(set(decide_album_separation(retitled, outcome)[2]["indexes"])) == 2 and outcome["unjoins"] == [BASE]

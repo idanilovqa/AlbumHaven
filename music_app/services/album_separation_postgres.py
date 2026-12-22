@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from decimal import Decimal
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 
@@ -35,7 +36,7 @@ def _waiting_sql() -> str:
         JOB_KIND, _ARTIST_WITH_IDENTITY_SQL, _TWO_SONGS_SQL)
 
     active = "jobs.state in ('queued', 'leased', 'retry_wait')"
-    ended = "jobs.state in ('needs_review', 'exhausted')"
+    ended = "jobs.state in ('succeeded', 'needs_review', 'exhausted')"
     return f"""(
     -- A source still working on the album: its artist's job or its own, waiting to retry included.
     exists (select 1 from ops.metadata_enrichment_jobs jobs
@@ -44,7 +45,8 @@ def _waiting_sql() -> str:
     or exists (select 1 from ops.metadata_enrichment_jobs jobs
                where jobs.library_id = family.library_id and jobs.local_album_id = family.id
                  and jobs.job_kind = any(%(waiting_job_kinds)s::text[]) and {active})
-    -- An album MusicBrainz compares and has not answered yet, whose job has not ended without an answer.
+    -- An album MusicBrainz compares and has not answered yet, and no matching job of it has ended (an ended job
+    -- that wrote no decision is its answer: no release).
     or (%(musicbrainz_answers)s
         and not exists (select 1 from library.local_album_musicbrainz_releases decisions
                         where decisions.library_id = family.library_id and decisions.album_key = family.album_key)
@@ -244,7 +246,7 @@ def decide_album_separation(rows: Iterable[Mapping[str, object]], outcome: dict[
         if covering:
             if album_key in stored_keys:
                 joins[album_key] = (*covering, signature)
-        elif record and _record_holds(record, album_key, signature, releases_by_album[album_key]):
+        elif record and _record_holds(record, signature, tracks[0].get("manual_decisions")):
             covering = (str(record.get("source")), str(record.get("release")))
         elif any(track.get("waiting") for track in tracks):
             held[album_key] = "waiting"
@@ -278,19 +280,30 @@ def decide_album_separation(rows: Iterable[Mapping[str, object]], outcome: dict[
 
 
 def files_signature(tracks: Iterable[Mapping[str, object]]) -> str:
-    """The family's files and tags as separation reads them (track, folder, disc, number, title, length)."""
-    lines = sorted("\x1f".join(str(track.get(name)) for name in (
-        "track_id", "folder", "disc_number", "track_number", "title", "duration_seconds")) for track in tracks)
-    return hashlib.sha1("\x1e".join(lines).encode("utf-8")).hexdigest()
+    """The family's files and tags as separation reads them (track, folder, disc, number, title, length), in one
+    canonical form whichever read they come from: a length is whole milliseconds, whether it arrives as numeric
+    or through JSON."""
+    def canonical(track: Mapping[str, object]) -> str:
+        length = track.get("duration_seconds")
+        milliseconds = None if length is None else int((Decimal(str(length)) * 1000).to_integral_value())
+        return json.dumps([_whole(track.get("track_id")), str(track.get("folder")), _whole(track.get("disc_number")),
+                           _whole(track.get("track_number")), str(track.get("title") or ""), milliseconds])
+
+    return hashlib.sha1("\n".join(sorted(map(canonical, tracks))).encode("utf-8")).hexdigest()
 
 
-def _record_holds(record: Mapping[str, object], base_key: str, signature: str,
-                  releases: list[Mapping[str, object]]) -> bool:
-    """A join record holds while the family's files and tags are those it was joined with and its base album's
-    decision still names the release that joined it."""
-    return record.get("files_signature") == signature and any(
-        decision.get("source") == record.get("source") and str(decision.get("release")) == record.get("release")
-        and decision.get("album_key") == base_key for decision in releases)
+def _whole(value: object) -> int | None:
+    return None if value is None else int(value)
+
+
+def _record_holds(record: Mapping[str, object], signature: str, manual_decisions: object) -> bool:
+    """A join record holds while the family's files and tags are those it was joined with and no release has
+    been chosen by hand other than the one that joined it. A later automatic match that names another release,
+    or none, does not end it: only a release that covers the family (checked first) replaces it."""
+    decisions = json.loads(manual_decisions) if isinstance(manual_decisions, str) else list(manual_decisions or [])
+    return record.get("files_signature") == signature and not any(
+        record.get("source") != "musicbrainz" or item.get("state") != "release"
+        or item.get("release") != record.get("release") for item in decisions)
 
 
 def _json_mapping(value: object) -> dict:

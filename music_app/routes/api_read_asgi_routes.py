@@ -1637,7 +1637,7 @@ def utilities_problematic_files(
             payload = _project_album_payload_for_request(request, payload)
             return JSONResponse(_attach_library_watch_health(request, payload),
                                 headers={"Cache-Control": "private, no-store"})
-        # Each phase of a page, logged once per page (owner, 2026-12-09: "PF is still seconds"); the
+        # Each phase of a page, logged once per page; the
         # track references, gzip and transfer that follow belong to the response middlewares.
         started_at = phase_started_at = time.perf_counter()
         phase_ms: dict[str, float] = {}

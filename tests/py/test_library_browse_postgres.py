@@ -1802,7 +1802,7 @@ def test_root_sidebar_answers_pending_without_recounting_while_its_scope_is_unpu
     with pytest.raises(GalleryProjectionPending) as pending:
         repository.build_root_sidebar_payload()
     assert inventory["queries"] == []
-    # The page waits for a later publication than the one it missed (owner, 2026-12-16).
+    # The page waits for a later publication than the one it missed.
     assert pending.value.publication_revision == 5
 
 

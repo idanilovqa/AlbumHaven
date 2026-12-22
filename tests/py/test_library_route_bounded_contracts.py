@@ -1560,7 +1560,7 @@ def test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_
 
     # BI-20 (audit 2026-12-09): the route's registered contract is the real-Postgres one
     # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets. sql_statements 21 and
-    # returned_rows 11 (owner, 2026-12-08): one keyed same-picture check per save.
+    # returned_rows 11: one keyed same-picture check per save.
     measure_in_process_proof(
         interaction_id="py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_additional_artwork", small=20, large=1_000, run=run,
         budgets={"candidate_rows": 0, "membership_rows": 0, "filesystem_enumerations": 0, "stat_calls": 15, "path_resolves": 27,

@@ -1,4 +1,4 @@
-"""Saved cover selections' sources, read by key in real Postgres (migration 0381, owner option C, 2026-12-15).
+"""Saved cover selections' sources, read by key in real Postgres (migration 0381).
 
 The row trigger keeps library.ordered_cover_sources in step with each album's saved selection; the background
 pass records each source's file identity; the cover replace/delete owner check reads only the albums whose

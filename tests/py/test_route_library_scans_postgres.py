@@ -3,7 +3,7 @@
 covers, a missing album's re-scan, and reverting a version exception.
 
 Each request runs on a throwaway Postgres library grown by cloned filler albums. The registry budgets only
-`scanned_rows` here, which must not grow (owner decision 2026-12-10); statements and filesystem work stay proved
+`scanned_rows` here, which must not grow; statements and filesystem work stay proved
 by each route's own contract with stand-ins.
 """
 from __future__ import annotations

@@ -29,7 +29,7 @@ _PROOFS = {
     _A + "rescan_missing_album": ((10, 400), {"sql_statements": 2, "stat_calls": 4, "filesystem_enumerations": 0}, "stat_calls"),
     _A + "tag_editor_fold_decision": ((20, 160000), {"sql_statements": 10, "returned_rows": 12, "candidate_rows": 2}, "returned_rows"),
     _A + "tag_editor_folder_files": ((20, 1000), {"filesystem_enumerations": 1, "stat_calls": 11, "media_parses": 3}, "stat_calls"),
-    # 11 statements (owner, 2026-12-08): one reservation statement for the Postgres save locks.
+    # 11 statements: one reservation statement for the Postgres save locks.
     _A + "utilities_edit_tags": (
         (20, 160000),
         {"sql_statements": 11, "returned_rows": 37, "affected_rows": 5, "builder_calls": 2, "candidate_rows": 0,

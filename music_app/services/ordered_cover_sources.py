@@ -1,4 +1,4 @@
-"""Albums whose saved cover selection uses a file, read by key (migration 0381, owner option C, 2026-12-15).
+"""Albums whose saved cover selection uses a file, read by key (migration 0381).
 
 A cover replace or delete must not touch an image that any album's saved selection uses, by path or by file
 identity (a hard or symbolic link reaching the same file). library.ordered_cover_sources holds each such album's

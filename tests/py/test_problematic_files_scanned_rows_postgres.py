@@ -17,7 +17,7 @@ from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
 from tests.py.test_ignored_repair_intents_bounded_postgres import SIZES, _analyzed, _counted, _entry
 from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip, _finish_live_startup
 
-# The detail routes' registered contract (owner, 2026-12-10): its cardinalities and its in-process budgets, which
+# The detail routes' registered contract: its cardinalities and its in-process budgets, which
 # tests/py/test_library_route_bounded_contracts.py measures, and scanned_rows, which only a real database measures.
 # This contract checks scanned_rows alone; it runs 16 statements, over the in-process contract's 5.
 DETAIL_SIZES = (20, 160000)

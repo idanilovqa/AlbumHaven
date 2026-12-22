@@ -417,7 +417,7 @@ def _registered_groups() -> dict[tuple[str, int, int], list[str]]:
 def test_live_library_routes_read_a_bounded_number_of_table_rows(published_library, monkeypatch, group):
     """BI-20: each route reads no more table rows than its registered scanned_rows budget, and they grow no more
     than its registered growth, at the entry's own cardinalities on a real migrated database. Real-Postgres
-    contracts hold scanned_rows only (owner, 2026-12-10); each route's other budgets are its fake-backed tests'."""
+    contracts hold scanned_rows only; each route's other budgets are its fake-backed tests'."""
     from tests.py.bounded_interactions import _checked_in_entries
 
     unit, small, production = group

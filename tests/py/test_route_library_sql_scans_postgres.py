@@ -445,7 +445,7 @@ def _measure(library, interaction_id: str) -> OperationCounts:
 
 @pytest.mark.parametrize("interaction_id", sorted(REQUESTS))
 def test_route_reads_library_tables_by_key_at_production_library_size(library, interaction_id):
-    # The entry's registered contract is this test; it budgets scanned_rows only (owner, 2026-12-10). A route
+    # The entry's registered contract is this test; it budgets scanned_rows only. A route
     # that also has a proof on doubles keeps that proof's own budgets there.
     entry = _checked_in_entries()[interaction_id]
 

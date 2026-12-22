@@ -1487,6 +1487,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
 function runImageVariantShard(validator, {
   buildResult = goldenImageBuilt(), mediaChanged = () => [], writeAllowlist, touchedTables = {}, rowAudit,
   firstStartCases, settleResult = { status: 0, signal: null }, startWrites = () => [], provesSettledStart,
+  expectedFullRescanWrites = [],
   writeDetail = true, backfills = () => ({}),
   playwright = () => ({ status: 0, signal: null }),
 } = {}) {
@@ -1517,6 +1518,7 @@ function runImageVariantShard(validator, {
       ...(writeAllowlist ? { writeAllowlist } : {}),
       ...(firstStartCases ? { firstStartCases } : {}),
       ...(provesSettledStart === undefined ? {} : { provesSettledStart }),
+      expectedFullRescanWrites,
       env: {
         RUNNER_TEMP: runnerTemp,
         ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT: path.join(runnerTemp, 'output'),
@@ -1595,11 +1597,26 @@ validatorTest('a settle-only start runs the default functional start with no cas
     .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
   assert.deepEqual(reports.map(({ start, variant, writes }) => [start, variant, writes.length]),
     [[1, 'ready', 1], [2, 'started', 0], [3, 'started', 0]]);
-  assert.match(output, /\[functional-shard-settled-start\] \{"shard":"invocation-isolation","settledInvocations":2,"secondStartWrites":0,"secondStartTables":\[\],"fullRescanWrites":0,"fullRescanTables":\[\]\}/);
+  assert.match(output, /\[functional-shard-settled-start\] \{"shard":"invocation-isolation","settledInvocations":2,"secondStartWrites":0,"secondStartTables":\[\],"fullRescanWrites":0,"fullRescanTables":\[\],"fullRescanChange":\{"added":\[\],"removed":\[\]\}\}/);
   // The backfills are read on the ready image and after the settled start.
   const backfills = output.split('\n').filter((line) => line.startsWith('[functional-shard-backfills] '))
     .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
   assert.deepEqual(backfills.map(({ phase, complete }) => [phase, complete]), [['ready', true], ['settled', true]]);
+});
+
+validatorTest('the settled-start line names how the Full Rescan\'s writes differ from the expected list', () => {
+  const validator = loadValidator();
+  const { result, output } = runImageVariantShard(validator, {
+    expectedFullRescanWrites: ['library.local_albums:update', 'library.local_tracks:update'],
+    startWrites: (args) => (args.includes('--variant=started') ? [
+      { table: 'library.local_tracks', op: 'update', rows: 2, owner: { kind: 'aggregate' }, samples: ['1'] },
+      { table: 'library.libraries', op: 'update', rows: 1, owner: { kind: 'global' }, samples: ['1'] },
+    ] : []),
+  });
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+  const line = output.split('\n').find((entry) => entry.startsWith('[functional-shard-settled-start] '));
+  assert.deepEqual(JSON.parse(line.slice(line.indexOf('{'))).fullRescanChange,
+    { added: ['library.libraries:update'], removed: ['library.local_albums:update'] });
 });
 
 validatorTest('a settled start that leaves a backfill unfinished or marks a track file missing builds no started image', () => {

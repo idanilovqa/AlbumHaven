@@ -292,6 +292,11 @@ function loadFunctionalWriteAllowlist(repoRoot) {
   return JSON.parse(fs.readFileSync(allowlistPath, 'utf8'));
 }
 
+// The table:op list the proving shard's Full Rescan is expected to write (report only, P9-CI-033).
+function loadExpectedFullRescanWrites(repoRoot) {
+  return JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests', 'ci', 'functional-full-rescan-writes.json'), 'utf8')).tables;
+}
+
 function lastJsonLine(output, accept) {
   return String(output || '').trim().split(/\r?\n/).reverse()
     .map((line) => { try { return JSON.parse(line); } catch { return null; } })
@@ -655,6 +660,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   const shard = filterFunctionalShardCases(ownedShard, options.focusedCases);
   const caseMatrix = options.caseMatrix || loadFunctionalCaseMatrix(repoRoot);
   const writeAllowlist = options.writeAllowlist || loadFunctionalWriteAllowlist(repoRoot);
+  const expectedFullRescanWrites = options.expectedFullRescanWrites || loadExpectedFullRescanWrites(repoRoot);
   const knownPolluters = options.knownPolluters || loadKnownPolluters();
   const firstStartCases = options.firstStartCases || loadFirstStartCases();
   const executionWaves = executionWavesForShard(shard, caseMatrix, isolatedFunctionalCases(knownPolluters, firstStartCases));
@@ -918,6 +924,10 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     return { ok: true, report };
   };
   // Each table and operation a start wrote, once, sorted: the settled-start line's comparable list.
+  const listChange = (expected, written) => ({
+    added: written.filter((entry) => !expected.includes(entry)),
+    removed: expected.filter((entry) => !written.includes(entry)),
+  });
   const writtenTables = (report) => [...new Set(report.writes.map(({ table, op }) => `${table}:${op}`))].sort();
   // The persisted completion of the app's one-time backfills and the track files marked missing
   // (functional-golden-image.py backfills), reported per phase.
@@ -987,6 +997,8 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       secondStartTables: secondWrites.ok ? writtenTables(secondWrites.report) : null,
       fullRescanWrites: fullRescanWrites.ok ? fullRescanWrites.report.writes.length : null,
       fullRescanTables: fullRescanWrites.ok ? writtenTables(fullRescanWrites.report) : null,
+      // Against tests/ci/functional-full-rescan-writes.json: what the rescan wrote beyond it, and what it no longer wrote.
+      fullRescanChange: fullRescanWrites.ok ? listChange(expectedFullRescanWrites, writtenTables(fullRescanWrites.report)) : null,
     })}\n`);
     return { ok: Boolean(secondWrites.ok && fullRescanWrites.ok) && !secondMedia.error && secondMedia.status === 0 };
   };

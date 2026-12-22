@@ -15,6 +15,7 @@
           "tests/components/artistInfoScrollAnchor.spec.js",
           "tests/components/artistTreeAllArtistsRow.spec.js",
           "tests/components/artistTreeFoldCardSharpness.spec.js",
+          "tests/components/artistTreeReplaceKeepsPlace.spec.js",
           "tests/components/bottomSheetSlide.spec.js",
           "tests/components/coverChosenDuringSearch.spec.js",
           "tests/components/coverLookupArtboxSamePicture.spec.js",

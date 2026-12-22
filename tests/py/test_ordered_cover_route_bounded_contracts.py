@@ -15,11 +15,11 @@ from music_app.services.library_roots import get_library_roots
 from tests.py.asgi_testing import decode_json, run_asgi_request
 from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
+from tests.py.in_process_route_proofs import in_process_proof
 from tests.py.test_library_route_bounded_contracts import (  # noqa: F401 - library_app is a fixture
     _COVER_LIBRARY_ID,
     _cover_lookup_library,
     _named_cover_path,
-    _registered,
     library_app,
 )
 
@@ -85,7 +85,7 @@ def test_selected_covers_read_route_contract_probes_only_the_selected_album_at_p
             request()
         return counts
 
-    measure_scale_pair(run=run, **_registered("py:routes/api_wave_d_asgi_routes.py#albums_selected_covers_read"))
+    measure_scale_pair(run=run, **in_process_proof("py:routes/api_wave_d_asgi_routes.py#albums_selected_covers_read"))
 
 
 def test_selected_covers_save_route_contract_checks_only_the_selected_album_at_production_library_size(
@@ -139,4 +139,4 @@ def test_selected_covers_save_route_contract_checks_only_the_selected_album_at_p
             request()
         return counts
 
-    measure_scale_pair(run=run, **_registered("py:routes/api_wave_d_asgi_routes.py#albums_selected_covers_save"))
+    measure_scale_pair(run=run, **in_process_proof("py:routes/api_wave_d_asgi_routes.py#albums_selected_covers_save"))

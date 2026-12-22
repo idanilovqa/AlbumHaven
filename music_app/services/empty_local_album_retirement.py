@@ -34,6 +34,8 @@ ALBUM_OWNED_CHILD_TABLES = frozenset(
         "library.local_album_cover_candidate_snapshots",
         "library.cover_lookup_pasted_images",
         "library.album_cover_save_orders",
+        # Derived from the album's own saved cover selection (0381); it goes with the album.
+        "library.ordered_cover_sources",
     }
 )
 # Tables whose foreign key to library.local_albums may hold a user decision;

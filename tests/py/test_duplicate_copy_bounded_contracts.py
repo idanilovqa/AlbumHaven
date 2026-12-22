@@ -17,7 +17,8 @@ from music_app.services.duplicate_copy_retirement import stored_modified_at
 from tests.py.asgi_testing import decode_json, run_asgi_request
 from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
-from tests.py.test_library_route_bounded_contracts import _registered, library_app  # noqa: F401 - fixture
+from tests.py.in_process_route_proofs import in_process_proof
+from tests.py.test_library_route_bounded_contracts import library_app  # noqa: F401 - fixture
 
 _ALBUM_KEY = "synthetic artist::duplicated album"
 _TRACKS = 6
@@ -142,7 +143,7 @@ def test_duplicate_copy_preview_route_contract_reads_only_the_stored_listing_at_
         return counts
 
     measure_scale_pair(
-        run=run, **_registered("py:routes/api_read_asgi_routes.py#utilities_duplicate_copy_preview"),
+        run=run, **in_process_proof("py:routes/api_read_asgi_routes.py#utilities_duplicate_copy_preview"),
     )
 
 
@@ -201,5 +202,5 @@ def test_duplicate_copy_remove_route_contract_removes_only_the_selected_copy_at_
         return counts
 
     measure_scale_pair(
-        run=run, **_registered("py:routes/api_wave_a_asgi_routes.py#utilities_remove_duplicate_copy"),
+        run=run, **in_process_proof("py:routes/api_wave_a_asgi_routes.py#utilities_remove_duplicate_copy"),
     )

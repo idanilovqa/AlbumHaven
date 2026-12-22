@@ -54,6 +54,15 @@
 
 - Covers: a library scan no longer erases a cover saved while it runs. The cover lookup runs during scans and saves its choice to Postgres only. A progressive scan batch, published while the scan was still walking, wrote back the album's cover as the walk had read it before that save, often none, and the album lost its new cover (seen as FTC-COVERS-027 failures when the fetch landed inside the scan). The batch now takes, under the inventory lock, every cover saved after the scan began, as the full scan save already did. A cover not changed during the scan is written as before. No case, budget, timeout or assertion changed.
 
+## 0.12.202 - 2026-12-21
+
+- Faster opening and browsing on large libraries: the screens and requests that read the whole library on every open now read only what they show. This fixes the high findings of the whole-library reads audit. The gallery, sidebar, Home counts, artist tree, rules, cover lookup and repair screens read one page or one album through an index. The artist tree loads a window of artists around the one shown instead of the whole tree. Ten new migrations (0368вЂ“0372, 0374, 0377вЂ“0381) add the indexes, counts and statistics these reads use.
+- Loose Tracks loads 100 tracks at a time (was 200) and loads the next page as you scroll, so the first page reads no more rows at 20,000 tracks than at a few hundred.
+- On first start, an empty library starts its first scan again, and a library whose gallery has never been prepared shows it about 3 seconds sooner. A library of 101 to 200 artists shows every artist in the sidebar again, not only the first 100, so an artist a scan adds there appears in the list.
+- Republishing a whole gallery scope numbers its artist tree by row address, so 20,000 new artists read about 10 rows each instead of every row against every row.
+- The status poll reads whether the Artists tree lags the gallery from one marker row instead of every published gallery scope, and a gallery builder upgrade removes the previous version's published scopes (migration 0461).
+- Waveforms look up ffmpeg off the request loop, so building or refilling a waveform no longer pauses other requests.
+- Tests: each route's row-count check now gives the same count on every run. Seeds are vacuumed and analyzed before measuring, and the cover lookup checks start from a clean in-memory task list.
 ## 0.12.201 - 2026-12-22
 
 - CI only, no change to the app (owner questions 40, 41, 47, 55 and 59). The functional E2E cases run as 38 packs on 22 runners. The 53 cases that check a time budget or load the CPU run alone, each on its own runner, and a scan fails any such case left untagged. Components, Phone and Phase 7 run in shards. The production-calibration performance shards restore a cached, prepared synthetic library on a cache hit, and build it on a miss without waiting for any other job. No case, budget, ceiling, timeout or assertion changed; every case still runs exactly once.

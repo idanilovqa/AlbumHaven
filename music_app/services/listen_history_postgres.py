@@ -476,30 +476,50 @@ def _load_listen_history_sql(*, include_provenance: bool = False) -> str:
 
 
 def _load_scrobbled_play_count_lookup_sql() -> str:
+    # Keyed by the requested names (audit 2026-12-09, H10): the tracks they name, by track key or by file path,
+    # then those tracks' other names, then only the listens that name one of them. Never every track's aliases.
     return (
         _bootstrap_context_sql()
         + f"""
-        , track_aliases as (
-          select t.id as track_id, t.track_key as track_ref
-          from library.local_tracks t join bootstrap_context b on b.library_id=t.library_id
+        , requested as (
+          select distinct track_ref from unnest(%(track_refs)s::text[]) as requested(track_ref)
+        ), requested_alias as (
+          select t.id as track_id, r.track_ref
+          from requested r join library.local_tracks t on t.track_key=r.track_ref
+          join bootstrap_context b on b.library_id=t.library_id
           union
-          select t.id, f.private_path
-          from library.local_tracks t join bootstrap_context b on b.library_id=t.library_id
-          join library.local_track_files f on f.track_id=t.id
+          select t.id, r.track_ref
+          from requested r join library.local_track_files f on f.private_path=r.track_ref
+          join library.local_tracks t on t.id=f.track_id
+          join bootstrap_context b on b.library_id=t.library_id
+        ), historical_alias as (
+          select a.track_id, t.track_key as track_ref
+          from requested_alias a join library.local_tracks t on t.id=a.track_id
+          union
+          select a.track_id, f.private_path
+          from requested_alias a join library.local_track_files f on f.track_id=a.track_id
         ), accepted as (
           select h.id,h.track_id,h.track_key,h.measurement_version
           from integration.listen_history h join bootstrap_context b
             on b.library_id=h.library_id and b.account_id=h.account_id
           where h.source_family in ('{_SOURCE}', '{_BACKFILL_SOURCE}', '{_MEASURED_SOURCE}')
             and h.scrobble_status='scrobbled'
+            and h.track_id in (select track_id from requested_alias)
+          union
+          select h.id,h.track_id,h.track_key,h.measurement_version
+          from integration.listen_history h join bootstrap_context b
+            on b.library_id=h.library_id and b.account_id=h.account_id
+          where h.source_family in ('{_SOURCE}', '{_BACKFILL_SOURCE}', '{_MEASURED_SOURCE}')
+            and h.scrobble_status='scrobbled' and h.measurement_version is null
+            and h.track_key in (select track_ref from requested union select track_ref from historical_alias)
         )
         select requested.track_ref as track_key,count(distinct h.id)::int as scrobble_count
-        from unnest(%(track_refs)s::text[]) as requested(track_ref)
+        from requested
         join accepted h on (h.measurement_version is null and h.track_key=requested.track_ref) or exists (
-          select 1 from track_aliases requested_alias
+          select 1 from requested_alias
           where requested_alias.track_ref=requested.track_ref
             and (requested_alias.track_id=h.track_id or (h.measurement_version is null and exists (
-              select 1 from track_aliases historical_alias
+              select 1 from historical_alias
               where historical_alias.track_id=requested_alias.track_id
                 and historical_alias.track_ref=h.track_key
             )))

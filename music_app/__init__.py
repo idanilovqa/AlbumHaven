@@ -73,6 +73,25 @@ class _LibraryWarmupHandle:
 
 
 
+
+def _relation_warmup_delay_seconds(runtime, gallery_header_missing) -> float:
+    """The relation warm-up waits before it starts, so the first page load does not compete with it; not while the
+    root gallery is unpublished, since every root page and tree read answers pending until this warm-up publishes it."""
+    if gallery_header_missing is not None:
+        try:
+            if gallery_header_missing(runtime):
+                return 0.0
+        except Exception:
+            runtime.logger.exception("Checking whether the gallery is published failed.")
+    return _POSTGRES_RELATION_WARMUP_DELAY_SECONDS
+
+
+def _root_gallery_header_missing(runtime) -> bool:
+    from music_app.services.gallery_projection_postgres import root_gallery_header_missing
+
+    return root_gallery_header_missing(runtime.config)
+
+
 def _start_library_warmup(
     runtime,
     hydrate,
@@ -85,6 +104,7 @@ def _start_library_warmup(
     acquire_metadata_repair_lease=None,
     freeze_startup_objects=None,
     preload_tag_formats=None,
+    gallery_header_missing=None,
 ):
     stop_requested = threading.Event()
     runtime.relation_projection_startup_started_at = datetime.now(timezone.utc)
@@ -142,7 +162,7 @@ def _start_library_warmup(
                     except Exception:
                         runtime.logger.exception("Preloading the tag format readers failed.")
                     _startup_timing(runtime.logger, "warmup-tag-formats")
-                if stop_requested.wait(_POSTGRES_RELATION_WARMUP_DELAY_SECONDS):
+                if stop_requested.wait(_relation_warmup_delay_seconds(runtime, gallery_header_missing)):
                     return
                 try:
                     # Each step starts between requests: a first search after load never waits on it (11-30).
@@ -517,6 +537,8 @@ def create_asgi_app():
         queue_watcher_cover_refresh_for_track_paths_for_state,
         start_background_refresh_for_state,
     )
+    from music_app.services.musicbrainz_artist_attention_backfill import MusicBrainzArtistAttentionBackfill
+    from music_app.services.musicbrainz_artist_sync import MusicBrainzArtistSync
     from music_app.services.musicbrainz_enrichment import MusicBrainzEnrichmentScheduler
     from music_app.services.musicbrainz_enrichment_api import (
         build_musicbrainz_enrichment_api_service,
@@ -715,6 +737,7 @@ def create_asgi_app():
             acquire_metadata_repair_lease=acquire_file_metadata_repair_lease_on_startup,
             freeze_startup_objects=freeze_startup_objects,
             preload_tag_formats=preload_tag_formats,
+            gallery_header_missing=_root_gallery_header_missing,
         )
         lastfm_started = False
         welcome_worker = None
@@ -746,6 +769,11 @@ def create_asgi_app():
                     "file identity backfill",
                     lambda: asyncio.to_thread(getattr(_app.state, "file_identity_backfill", None).stop)
                     if getattr(_app.state, "file_identity_backfill", None) is not None else None,
+                ),
+                (
+                    "cover source identity owner",
+                    lambda: asyncio.to_thread(getattr(_app.state, "cover_source_identity", None).stop)
+                    if getattr(_app.state, "cover_source_identity", None) is not None else None,
                 ),
                 (
                     "loose track store owner",
@@ -807,6 +835,16 @@ def create_asgi_app():
                     else None,
                 ),
                 (
+                    "MusicBrainz artist attention backfill",
+                    lambda: _app.state.musicbrainz_attention_backfill.stop()
+                    if getattr(_app.state, "musicbrainz_attention_backfill", None) is not None else None,
+                ),
+                (
+                    "MusicBrainz artist sync",
+                    lambda: _app.state.musicbrainz_artist_sync.stop()
+                    if getattr(_app.state, "musicbrainz_artist_sync", None) is not None else None,
+                ),
+                (
                     "MusicBrainz enrichment worker",
                     lambda: stop_musicbrainz_enrichment_worker(_app),
                 ),
@@ -860,6 +898,17 @@ def create_asgi_app():
                     # database error must not keep the application down.
                     runtime.logger.warning("MusicBrainz startup backfill could not be scheduled.")
             start_musicbrainz_enrichment_worker(_app)
+            if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+                # Counts the artists older than the attention rows once (migration 0369), then stops.
+                _app.state.musicbrainz_attention_backfill = MusicBrainzArtistAttentionBackfill(
+                    runtime.config, logger=runtime.logger,
+                )
+                _app.state.musicbrainz_attention_backfill.start()
+                # The owner's MusicBrainz sync runs here in batches, never inside its request.
+                _app.state.musicbrainz_artist_sync = MusicBrainzArtistSync(
+                    MusicBrainzEnrichmentPostgresRepository(runtime.config), logger=runtime.logger,
+                )
+                _app.state.musicbrainz_artist_sync.start()
             if web_hosts_background:
                 start_lastfm_retry_worker(runtime)
             welcome_worker = start_welcome_retry_worker(_app) if web_hosts_background else None
@@ -917,6 +966,14 @@ def create_asgi_app():
             logger=runtime.logger,
         )
         _app.state.file_identity_backfill.start()
+        # Migration 0381: the identities of saved cover selections' sources, recorded in the background so the
+        # cover replace/delete owner check reads matching albums by key.
+        from music_app.services.ordered_cover_sources import OrderedCoverSourceIdentityOwner
+
+        _app.state.cover_source_identity = OrderedCoverSourceIdentityOwner(
+            runtime.config, progress=runtime.library_state.update, logger=runtime.logger,
+        )
+        _app.state.cover_source_identity.start()
 
         _app.state.reconcile_library_root_changes = watch_host.reconcile_root_changes
         _app.state.library_watch_service = runtime.library_watch_service

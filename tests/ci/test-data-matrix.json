@@ -38394,6 +38394,134 @@
   {
     "config": "playwright.synthetic-large-library.config.cjs",
     "project": "synthetic-large-library",
+    "test": "tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js",
+    "case": "FTC-GALLERY-NAV-052 synthetic-large Artist Tree windows › a deep tree scrolls, selects and reloads by window without reading the whole tree",
+    "profile": "synthetic-large-library",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "large-library:root-continuation-prefetch"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-large-library"
+    ],
+    "expectedContracts": [
+      "exact-artist-content-alignment",
+      "artist-tree-window-reads"
+    ],
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-11",
+      "job": "synthetic-production-library",
+      "target": "artist-tree-scroll-navigation",
+      "profile": "synthetic-production-library",
+      "coldWarm": "Root HTML response measured on the first navigation (rootHtmlResponseMs); the app is the target's own process already used by earlier cases of the target; no fresh-app requirement",
+      "currentBoundary": "shared compatible invocation after one whole-database and whole-media restore and one app cold start",
+      "writes": {
+        "database": [
+          "none: GET / and GET /?artist=..., /library/artist-tree window GETs (by the page and through authenticatedPageGet), wheel scrolling and an artist selection (a /view-data GET) are reads (tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js:375-478); derived only: library.cover_references / app.generated_preview_inventory idempotent cache rows (music_app/services/cover_references.py:111-121; music_app/services/generated_preview_storage_postgres.py:470-490)"
+        ],
+        "filesystem": [
+          "derived: sized cover GETs for variants not yet cached write preview files under DATA_DIR/display-cover-cache (or the active generated-preview storage root) (music_app/routes/web_asgi.py:1494-1520; music_app/services/covers.py:432-443); the profile session data dir is kept across targets and not reloaded by Restore-PerformanceDatabase (scripts/ci/run-performance-shard.ps1:201-206,259-269)"
+        ],
+        "settings": [
+          "none written: no view switch and no fold toggle; layoutPreferenceIsolation/appearancePreferenceIsolation are not auto and not requested (tests/e2e/support/baseFixtures.js:364-372)",
+          "reads the shared web_desktop layout row: the gallery opens in the saved default presentation, which earlier desktop Covers cases of the same target leave at covers"
+        ],
+        "sessions": [
+          "login is the fixed per-worker performance login (tests/e2e/support/performanceAuthentication.js); no login/logout by the case",
+          "playbackClaimRelease auto fixture is a no-op: nothing plays, pauseToReleasePlaybackClaim returns early (tests/e2e/support/baseFixtures.js:550-553; tests/e2e/actions/globalPlayerActions.js:398-401)"
+        ],
+        "providers": [],
+        "background": [
+          "none started by the case"
+        ]
+      },
+      "ownedResources": [],
+      "cleanup": {
+        "owner": "none needed",
+        "mechanism": "no server-side write beyond idempotent derived caches",
+        "provesConsistency": true,
+        "evidence": "every action is a GET/read POST or client-only state; derived cover/preview caches hold the same content whoever writes first"
+      },
+      "integrity": "asserts the All artists total, the tree's exact rows at their rank with no gap after deep scrolls, every tree response at most one window, the selected artist in the gallery chrome and its unobscured row before and after a reload, and the Root HTML budget",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "shared-read-only",
+        "reason": "every action is a read; depends on the shared web_desktop layout row (presentation) that writer cases of the same target change without restoring it"
+      },
+      "evidence": [
+        "tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js:375-478",
+        "music_app/static/js/runtime/gallery-display-preference-helpers.js:41-52",
+        "music_app/static/js/runtime/gallery-main-interactions.js:544-545",
+        "tests/e2e/support/baseFixtures.js:364-372,550-553",
+        "scripts/run-performance-playwright.cjs:436",
+        "scripts/ci/resolve-ci-shard.cjs:53-64",
+        "scripts/ci/run-performance-shard.ps1:85-99,333-381"
+      ],
+      "classification": "verified",
+      "unverifiedReason": null,
+      "matchesCurrentMatrix": true,
+      "proposedChange": null,
+      "owns": {
+        "tables": [
+          {
+            "table": "library.cover_references",
+            "key": null,
+            "keyNote": "CoverReferenceBoundary registers refs for cover paths named in responses (music_app/services/cover_reference_boundary.py:1-15; music_app/services/cover_references.py:111-121); idempotent",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "app.generated_preview_inventory",
+            "key": null,
+            "keyNote": "display cover variant generated on a cache miss records its inventory row (music_app/routes/web_asgi.py:1494-1570; music_app/services/generated_preview_storage_postgres.py:470-490); idempotent",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          }
+        ],
+        "reads": {
+          "tables": [
+            {
+              "table": "app.user_client_layout_preferences",
+              "key": {
+                "account_id": "worker",
+                "client_profile": "web_desktop"
+              },
+              "keyNote": "saved galleryDisplayPreferences decides the presentation the page opens in (music_app/static/js/runtime/gallery-display-preference-helpers.js:41-52); in the target's file order artistTreeDesktopBack Covers cases leave it at covers before this spec runs and the target is not in $databaseMutatingTargets",
+              "shared": true
+            }
+          ]
+        },
+        "files": [
+          {
+            "root": "data",
+            "path": "display-cover-cache/**",
+            "ops": [
+              "write"
+            ],
+            "derived": true
+          }
+        ],
+        "users": [],
+        "settings": [],
+        "providers": [],
+        "process": "shared"
+      }
+    }
+  },
+  {
+    "config": "playwright.synthetic-large-library.config.cjs",
+    "project": "synthetic-large-library",
     "test": "tests/e2e/syntheticLargeLibrary/artistTreeMobileBack.spec.js",
     "case": "FTC-GALLERY-NAV-033 synthetic-large mobile anchored gallery restoration › mobile Cards › long-press Scroll, album, Back restores an artist beyond the first root page",
     "profile": "synthetic-large-library",
@@ -46798,6 +46926,66 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "artist-tree-all-artists-row-stays-mounted"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeReplaceKeepsPlace.spec.js",
+    "case": "FTC-GALLERY-NAV-052 a deep tree redraw keeps its place while its focused row is replaced › the click's redraw keeps the place when a focus listener reads layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-redraw-keeps-place-at-focus-loss"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeReplaceKeepsPlace.spec.js",
+    "case": "FTC-GALLERY-NAV-052 a deep tree redraw keeps its place while its focused row is replaced › the scroll listener's redraw keeps the place it was revealed at",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-redraw-keeps-place-at-focus-loss"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeReplaceKeepsPlace.spec.js",
+    "case": "FTC-GALLERY-NAV-052 a deep tree redraw keeps its place while its focused row is replaced › a redraw leaves focus outside the tree, and on All artists, where it was",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-redraw-keeps-unreplaced-focus"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeReplaceKeepsPlace.spec.js",
+    "case": "FTC-GALLERY-NAV-052 a deep tree redraw keeps its place while its focused row is replaced › a focused artist the new rows do not hold leaves focus on no other row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-redraw-keeps-unreplaced-focus"
     ],
     "ownerApproval": "approved"
   },

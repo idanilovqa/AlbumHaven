@@ -346,3 +346,35 @@ def test_live_a_large_reservation_waits_for_a_save_whose_grant_raced_it(queue, t
     assert len(larges) == 1
     assert _advisory_locks_of(fixture, larges[0]) == 0
     larges[0].release()
+
+
+def _overlap_checks_in_enqueue_plan(runtime_url, keys) -> int:
+    """How many times one enqueue looks for an earlier overlapping reservation: one plan alias per evaluation."""
+    with isolatedPostgres._connect(runtime_url) as connection:
+        plan = connection.execute(
+            "explain (analyze, format json) " + reservations._ENQUEUE_SQL.replace("__SESSION_LOCK__", "pg_advisory_lock"),
+            {"keys": keys},
+        ).fetchone()
+        connection.rollback()
+    aliases: set[str] = set()
+
+    def walk(node):
+        if node.get("Relation Name") == "media_write_reservations" and str(node.get("Alias", "")).startswith("earlier"):
+            aliases.add(node["Alias"])
+        for child in node.get("Plans", ()):
+            walk(child)
+
+    walk(next(iter(plan.values()))[0]["Plan"])
+    return len(aliases)
+
+
+@pytest.mark.parametrize("cardinality", [reservations.LOCKED_KEYS_MAX + 1, 20_000])
+def test_live_a_whole_root_enqueue_checks_for_overlapping_reservations_once(queue, tmp_path, cardinality):
+    """CI, 2026-12-21: a 163k-file catch-up's enqueue took 199 s, most of it the overlap check, which Postgres ran
+    once per use of its answer (three times) because the check was inlined. It runs once, however many keys."""
+    fixture, _media_writes = queue
+    keys = reservations._normalize_keys(
+        path_lock_key(tmp_path / "Root" / f"Artist {index // 1000}" / f"{index:06d}.flac") for index in range(cardinality)
+    )
+
+    assert _overlap_checks_in_enqueue_plan(fixture.runtime_url, keys) == 1

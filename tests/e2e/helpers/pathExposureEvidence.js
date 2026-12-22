@@ -13,6 +13,8 @@ const PATH_VALUE = new RegExp(
   + String.raw`|[?&](?:track_)?path=[^&]`
   + String.raw`|(?:^|[\s("'=])(?:[A-Za-z]:\\|\\\\[\w.$-]+\\)`,
 );
+// An answer read line by line while it arrives; Chrome may drop its body before anyone can ask for it whole.
+const STREAMED_TYPE = /ndjson/iu;
 const TEXT_TYPE = /json|javascript|ecmascript|html|xml|svg|css|^text\//iu;
 
 function namesPath(text) {
@@ -179,6 +181,105 @@ export async function observeWorkerBlobScripts(session, { waitMs = WORKER_SCRIPT
   };
 }
 
+// How long a streamed answer may stay open once the recording stops, before it counts as unread.
+const STREAM_END_WAIT_MS = 15000;
+
+// The findings of a streamed answer that ended inside a line: its whole lines as usual, and the strings of the
+// cut line, which is no JSON document any more.
+function findCutStreamExposures(text, contentType, markers) {
+  const wholeLines = text.slice(0, text.lastIndexOf('\n') + 1);
+  const cutLine = text.slice(wholeLines.length);
+  const findings = findPathExposures(wholeLines, contentType, markers);
+  const lowered = cutLine.toLowerCase();
+  for (const marker of markers) if (lowered.includes(marker)) findings.push({ kind: 'library-location', marker });
+  for (const [, value] of cutLine.matchAll(/"((?:[^"\\]|\\.)*)/gu)) {
+    if (namesPath(value.replaceAll('\\\\', '\\'))) findings.push({ kind: 'path-value', field: '$ (cut line)' });
+  }
+  return findings;
+}
+
+/**
+ * Records the body of every same-origin streamed answer (STREAMED_TYPE) as it arrives: Chrome sends what it
+ * already received, then each further piece with its data. Asking for such a body once it has ended failed with
+ * "No data found" (run 51035660632, GET /playback/waveform). Every byte the page received must be there: a
+ * piece without data, a refused stream whose body cannot be read whole either, or a stream still open at the end
+ * leaves its entry with a `readError`. A stream the page or the network ended early counts by what arrived.
+ */
+export function observeStreamedBodies(session, { origin, markers, requests, record, waitMs = STREAM_END_WAIT_MS }) {
+  const streams = new Map();
+  const onResponseReceived = ({ requestId, response }) => {
+    const contentType = String(response.mimeType || '');
+    if (!STREAMED_TYPE.test(contentType) || new URL(response.url).origin !== origin) return;
+    const entry = {
+      source: 'response', method: requests.get(requestId)?.method || '', url: response.url, status: response.status, contentType,
+    };
+    const stream = { entry, pieces: [], receivedBytes: 0 };
+    stream.ended = new Promise((resolve) => { stream.end = resolve; });
+    stream.started = session.send('Network.streamResourceContent', { requestId })
+      .then(({ bufferedData }) => ({ buffered: Buffer.from(bufferedData || '', 'base64') }), (error) => ({ error }));
+    // An answer that ended before its stream could be asked for is read whole, at once.
+    stream.whole = Promise.all([stream.started, stream.ended]).then(([{ error }]) => (
+      error ? session.send('Network.getResponseBody', { requestId }) : null)).catch((error) => ({ error }));
+    streams.set(requestId, stream);
+    record(entry);
+  };
+  const onDataReceived = ({ requestId, dataLength, data }) => {
+    const stream = streams.get(requestId);
+    if (!stream) return;
+    stream.receivedBytes += dataLength;
+    if (data) stream.pieces.push(Buffer.from(data, 'base64'));
+  };
+  const onFinished = ({ requestId }) => streams.get(requestId)?.end({ cut: false });
+  const onFailed = ({ requestId }) => streams.get(requestId)?.end({ cut: true });
+  session.on('Network.responseReceived', onResponseReceived);
+  session.on('Network.dataReceived', onDataReceived);
+  session.on('Network.loadingFinished', onFinished);
+  session.on('Network.loadingFailed', onFailed);
+
+  const read = async (stream) => {
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(resolve, waitMs, null); });
+    const end = await Promise.race([stream.ended, late]);
+    clearTimeout(timer);
+    if (!end) throw new Error(`the streamed answer was still open ${waitMs} ms after the recording stopped`);
+    const { buffered, error } = await stream.started;
+    let body;
+    if (error) {
+      const whole = await stream.whole;
+      if (whole.error) {
+        throw new Error(`Network.streamResourceContent: ${error.message}; Network.getResponseBody: ${whole.error.message}`);
+      }
+      body = Buffer.from(whole.body, whole.base64Encoded ? 'base64' : 'utf8');
+    } else {
+      body = Buffer.concat([buffered, ...stream.pieces]);
+    }
+    if (body.length !== stream.receivedBytes) {
+      throw new Error(`${body.length} bytes of the streamed answer were recorded, but the page received ${stream.receivedBytes}`);
+    }
+    return { text: body.toString('utf8'), cut: end.cut };
+  };
+  return {
+    /** Reads every stream's text into its entry; `bodies` gets each text. Answers the entries by address. */
+    async stop(bodies) {
+      session.off('Network.responseReceived', onResponseReceived);
+      await Promise.all([...streams.values()].map(async (stream) => {
+        const { entry } = stream;
+        try {
+          const { text, cut } = await read(stream);
+          bodies.set(entry, text);
+          entry.findings = (cut ? findCutStreamExposures : findPathExposures)(text, entry.contentType, markers);
+        } catch (error) {
+          entry.readError = String(error?.message || error);
+        }
+      }));
+      session.off('Network.dataReceived', onDataReceived);
+      session.off('Network.loadingFinished', onFinished);
+      session.off('Network.loadingFailed', onFailed);
+      return [...streams.values()].map(({ entry }) => entry);
+    },
+  };
+}
+
 /**
  * Records every same-origin response body, WebSocket text frame and live event-stream message the page
  * receives until `stop`.
@@ -192,10 +293,10 @@ export async function observePathExposure(page, { origin, markers }) {
   const bodies = new Map();
   // A live event stream never ends, so its body cannot be read whole: each message it delivers is scanned
   // as it arrives, as a WebSocket frame is.
-  const eventStreamUrls = new Map();
-  const onRequestWillBeSent = ({ requestId, request }) => { eventStreamUrls.set(requestId, request.url); };
+  const requests = new Map();
+  const onRequestWillBeSent = ({ requestId, request }) => { requests.set(requestId, { url: request.url, method: request.method }); };
   const onEventSourceMessage = ({ requestId, data }) => {
-    const url = eventStreamUrls.get(requestId);
+    const url = requests.get(requestId)?.url;
     if (!url || new URL(url).origin !== origin) return;
     const payload = String(data ?? '');
     const entry = { source: 'event-stream', url, findings: findPathExposures(payload, 'application/json', markers) };
@@ -204,10 +305,17 @@ export async function observePathExposure(page, { origin, markers }) {
   };
   session.on('Network.requestWillBeSent', onRequestWillBeSent);
   session.on('Network.eventSourceMessageReceived', onEventSourceMessage);
+  const streamedBodies = observeStreamedBodies(session, { origin, markers, requests, record: (entry) => received.push(entry) });
+  // Every streamed answer the page saw, held against those the DevTools session recorded.
+  const streamedResponses = [];
   await session.send('Network.enable');
   const onResponse = (response) => {
     if (new URL(response.url()).origin !== origin) return;
     const contentType = String(response.headers()['content-type'] || '');
+    if (STREAMED_TYPE.test(contentType)) {
+      streamedResponses.push({ source: 'response', method: response.request().method(), url: response.url(), status: response.status(), contentType });
+      return;
+    }
     const entry = {
       source: 'response',
       method: response.request().method(),
@@ -250,6 +358,12 @@ export async function observePathExposure(page, { origin, markers }) {
       page.off('response', onResponse);
       page.off('websocket', onWebSocket);
       await Promise.all(pending);
+      const recorded = (await streamedBodies.stop(bodies)).map(({ url }) => url);
+      for (const entry of streamedResponses) {
+        const at = recorded.indexOf(entry.url);
+        if (at >= 0) recorded.splice(at, 1);
+        else received.push({ ...entry, readError: 'the DevTools session did not record this streamed answer' });
+      }
       session.off('Network.requestWillBeSent', onRequestWillBeSent);
       session.off('Network.eventSourceMessageReceived', onEventSourceMessage);
       workerScripts.stop();

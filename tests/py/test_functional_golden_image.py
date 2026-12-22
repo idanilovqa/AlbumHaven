@@ -283,6 +283,24 @@ def test_freeze_takes_the_settled_ready_clone_as_the_started_image():
     assert 'alter database "album_haven_ci_f_1_img_started" with allow_connections false' in texts
 
 
+@pytest.mark.parametrize("variant", ["missing", "ready", "started"])
+def test_an_image_is_vacuumed_and_analyzed_before_it_is_cloned(variant):
+    # A TEMPLATE clone copies the source's dead rows but starts with empty statistics counters, so autovacuum
+    # never visits it: an image frozen right after the Full Rescan rewrote every row ran its cases' database
+    # work two to three times slower (P9-CI-033, run 49982287889).
+    server = _FakeServer(live={"library.local_albums": 2, "library.local_track_files": 3})
+    image.freeze_variant(
+        database_url=MIGRATOR_URL, cloner_url=CLONER_URL, key=KEY, variant=variant, guard_root=None,
+        connect=server.connect,
+    )
+    vacuum = next(i for i, (_, text) in enumerate(server.statements) if text.startswith("vacuum"))
+    clone = next(i for i, (_, text) in enumerate(server.statements) if f"_img_{variant}\" template" in text)
+    assert vacuum < clone
+    assert server.statements[vacuum] == (
+        MIGRATOR_URL, 'vacuum (analyze) "library"."local_albums", "library"."local_track_files"',
+    )
+
+
 def test_a_frozen_image_names_the_journal_rows_it_holds(capsys):
     class Connection:
         def execute(self, statement, *_args):
@@ -432,6 +450,8 @@ def test_playback_caches_are_built_for_the_listed_folders_by_the_app_writers(tmp
         (root / relative).parent.mkdir(parents=True, exist_ok=True)
         (root / relative).write_bytes(b"audio")
     rows = [(str(root / relative), str(root), relative) for relative in [*listed, "Other/Album/01.mp3"]]
+    # A scanned file (the started image after its Full Rescan) has no relative path: it is the private path's.
+    rows[1] = (rows[1][0], rows[1][1], None)
     monkeypatch.setattr(image.psycopg, "connect", lambda *args, **kwargs: _PlaybackConnection(rows))
     monkeypatch.setattr(image.loader, "validate_connected_identity", lambda *args: None)
     stream_maps, peaks, shut = [], [], []
@@ -489,6 +509,30 @@ def test_only_the_started_image_may_freeze_with_playback_caches(variant, refused
             image.refuse_cold_image_caches(Connection(), variant)
     else:
         image.refuse_cold_image_caches(Connection(), variant)
+
+
+@pytest.mark.parametrize(
+    ("row", "complete"),
+    [
+        (("completed", True, 0), True),
+        (("running", True, 0), False),
+        ((None, True, 0), False),  # not started yet: no state row, so not done
+        (("completed", False, 0), False),
+    ],
+)
+def test_backfills_reads_persisted_completion_so_a_backfill_not_started_is_not_done(row, complete):
+    class Connection:
+        def execute(self, query, params=None):
+            assert "library.file_identity_backfill_state" in query
+            assert "library.local_folder_file_count_backfills" in query
+            assert "scan_cache_stale" in query
+            return type("Result", (), {"fetchone": lambda _self: row})()
+
+    report = image.backfills(Connection())
+    assert report == {
+        "golden_image": "backfills", "complete": complete, "file_identity": row[0],
+        "folder_file_counts": row[1], "missing_track_files": row[2],
+    }
 
 
 # The performance shards' shared library image (P9-CI-047).

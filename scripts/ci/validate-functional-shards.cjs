@@ -301,10 +301,29 @@ function loadFunctionalWriteAllowlist(repoRoot) {
   return JSON.parse(fs.readFileSync(allowlistPath, 'utf8'));
 }
 
+// The table:op list the proving shard's Full Rescan is expected to write (report only, P9-CI-033).
+function loadExpectedFullRescanWrites(repoRoot) {
+  return JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests', 'ci', 'functional-full-rescan-writes.json'), 'utf8')).tables;
+}
+
 function lastJsonLine(output, accept) {
   return String(output || '').trim().split(/\r?\n/).reverse()
     .map((line) => { try { return JSON.parse(line); } catch { return null; } })
     .find(accept);
+}
+
+// A start report names at most this many folders per write, the busiest first: a scan can write every
+// seeded folder, and one report line must stay readable in a job log (P9-CI-033).
+const START_REPORT_FOLDER_LIMIT = 3;
+
+function boundedOwner(owner) {
+  const folders = owner?.folders;
+  if (!folders || typeof folders !== 'object') return owner;
+  const entries = Object.entries(folders);
+  if (entries.length <= START_REPORT_FOLDER_LIMIT) return owner;
+  const busiest = entries.sort(([leftName, left], [rightName, right]) => right - left || leftName.localeCompare(rightName))
+    .slice(0, START_REPORT_FOLDER_LIMIT);
+  return { ...owner, folders: Object.fromEntries(busiest), foldersOmitted: entries.length - busiest.length };
 }
 
 const TOUCHED_OPS = Object.freeze({ inserted: 'insert', updated: 'update', deleted: 'delete' });
@@ -663,6 +682,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   const shard = filterFunctionalShardCases(ownedShard, options.focusedCases);
   const caseMatrix = options.caseMatrix || loadFunctionalCaseMatrix(repoRoot);
   const writeAllowlist = options.writeAllowlist || loadFunctionalWriteAllowlist(repoRoot);
+  const expectedFullRescanWrites = options.expectedFullRescanWrites || loadExpectedFullRescanWrites(repoRoot);
   const knownPolluters = options.knownPolluters || loadKnownPolluters();
   const firstStartCases = options.firstStartCases || loadFirstStartCases();
   const executionWaves = executionWavesForShard(shard, caseMatrix, isolatedFunctionalCases(knownPolluters, firstStartCases));
@@ -782,7 +802,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     );
     const output = String(result.stdout || '');
     // The writes report can name every folder of the library; the runner prints its verdict instead.
-    if (output && mode !== 'writes') process.stdout.write(output);
+    if (output && mode !== 'writes' && mode !== 'backfills') process.stdout.write(output);
     if (mode === 'build' && !result.error && result.status === 0) {
       const summary = lastJsonLine(output, (line) => line?.golden_image === 'built');
       imageKey = /^[0-9a-f]{64}$/.test(String(summary?.key || '')) ? summary.key : '';
@@ -806,6 +826,8 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
         `--source-media-root=${variant === 'started' ? startedMediaRoot : path.join(immutableFixtureRoot, 'media')}`,
         `--writable-media-root=${path.join(sourceFixtureRoot, 'media')}`,
         ...(mode === 'capture' ? [`--target-media-root=${startedMediaRoot}`] : []),
+        // The source a restore returns to keeps its hashes here between restores (P9-CI-033).
+        ...(mode === 'restore' ? [`--source-inventory=${path.join(fixtureWorkRoot, 'media-inventory', `${variant}.json`)}`] : []),
       ],
       {
         cwd: repoRoot,
@@ -883,8 +905,9 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     return childEnv;
   };
   // One settle-only start (run-playwright.cjs ALBUM_HAVEN_E2E_SETTLE_ONLY): the default functional
-  // start of a test invocation, with no tests.
-  const settleStart = (label) => {
+  // start of a test invocation, with no tests, ended once its background work, the one-time backfills
+  // included, is idle. With `scan` ('full'), a Full Rescan follows.
+  const settleStart = (label, scan = '') => {
     const startedAt = performance.now();
     const result = spawnSyncFn(
       process.execPath,
@@ -894,7 +917,10 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       ],
       {
         cwd: repoRoot,
-        env: appChildEnv('started', { ALBUM_HAVEN_E2E_SETTLE_ONLY: '1' }),
+        env: appChildEnv('started', {
+          ALBUM_HAVEN_E2E_SETTLE_ONLY: '1',
+          ...(scan ? { ALBUM_HAVEN_E2E_SETTLE_SCAN: scan } : {}),
+        }),
         stdio: 'inherit',
         windowsHide: true,
       },
@@ -914,21 +940,52 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       variant,
       changedTables: report.changed_tables,
       writesMs: report.writes_ms,
-      writes: report.writes.map(({ table, op, rows, owner }) => ({ table, op, rows, owner })),
+      writes: report.writes.map(({ table, op, rows, owner }) => ({ table, op, rows, owner: boundedOwner(owner) })),
       details: report.details,
     })}\n`);
     return { ok: true, report };
   };
-  // Freezes ready after one settled start, with the shared albums' playback caches, as the started image,
-  // its rows and the media it wrote together. On the proving shard only, a second start then shows it writes nothing new (reported; a
-  // write there is startup work that never settles). Leaves the job database dirty and the media
-  // equal to the started image's.
+  // Each table and operation a start wrote, once, sorted: the settled-start line's comparable list.
+  const listChange = (expected, written) => ({
+    added: written.filter((entry) => !expected.includes(entry)),
+    removed: expected.filter((entry) => !written.includes(entry)),
+  });
+  const writtenTables = (report) => [...new Set(report.writes.map(({ table, op }) => `${table}:${op}`))].sort();
+  // The persisted completion of the app's one-time backfills and the track files marked missing
+  // (functional-golden-image.py backfills), reported per phase.
+  const reportBackfills = (phase) => {
+    const result = runImage('backfills');
+    if (result.signal) return { signal: result.signal };
+    const report = lastJsonLine(result.stdout, (line) => line?.golden_image === 'backfills');
+    if (result.error || result.status !== 0 || !report) return { ok: false };
+    const { golden_image: _kind, ...state } = report;
+    process.stdout.write(`[functional-shard-backfills] ${JSON.stringify({ shard: shardName, phase, ...state })}\n`);
+    return { ok: true, report };
+  };
+  // Freezes ready after one settled start (P9-CI-033 fix b), with the shared albums' playback caches, as the
+  // started image, its rows and the media it wrote together. The start must leave both one-time backfills
+  // complete in the database and mark no track file missing: no case then pays for a backfill, and the seeded
+  // tracks without a file stay as the fixture has them. On the proving shard only, a second start then
+  // shows it writes nothing new (reported; a write there is work that never settles), and a third start's
+  // Full Rescan reports, table by table, what only a Full Rescan writes. Leaves the job database dirty and
+  // the media equal to the started image's.
   const settleStartedImage = () => {
+    const before = reportBackfills('ready');
+    if (before.signal) return before;
+    if (!before.ok) return { ok: false };
     const first = settleStart('settle-start-1');
     if (first.signal) return { signal: first.signal };
     if (first.error || first.status !== 0) return { ok: false };
     const firstWrites = reportStartWrites(1, 'ready');
     if (firstWrites.signal) return firstWrites;
+    const settled = reportBackfills('settled');
+    if (settled.signal) return settled;
+    if (!settled.ok || !settled.report.complete
+      || settled.report.missing_track_files !== before.report.missing_track_files) {
+      process.stderr.write(`functional-shards: the settled start left ${JSON.stringify(settled.report || null)}; `
+        + `it needs both backfills complete and ${before.report.missing_track_files} missing track files.\n`);
+      return { ok: false };
+    }
     // The shared albums' playback caches, built by the app's own playback writers after the report so it
     // shows the start's writes alone (functional-golden-image.py PLAYBACK_CACHE_FOLDERS).
     const caches = runImage('prepare', '', ['--preparation=playback']);
@@ -947,14 +1004,25 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     if (second.error || second.status !== 0) return { ok: false };
     const secondWrites = reportStartWrites(2, 'started');
     if (secondWrites.signal) return secondWrites;
+    // Once per run: the rows a Full Rescan writes on top, since the started image (reported).
+    const fullRescan = settleStart('settle-start-3', 'full');
+    if (fullRescan.signal) return { signal: fullRescan.signal };
+    if (fullRescan.error || fullRescan.status !== 0) return { ok: false };
+    const fullRescanWrites = reportStartWrites(3, 'started');
+    if (fullRescanWrites.signal) return fullRescanWrites;
     const secondMedia = runMediaCheckpoint('restore', null, 'started');
     if (secondMedia.signal) return { signal: secondMedia.signal };
     process.stdout.write(`[functional-shard-settled-start] ${JSON.stringify({
       shard: shardName,
       settledInvocations: settledInvocations.length,
       secondStartWrites: secondWrites.ok ? secondWrites.report.writes.length : null,
+      secondStartTables: secondWrites.ok ? writtenTables(secondWrites.report) : null,
+      fullRescanWrites: fullRescanWrites.ok ? fullRescanWrites.report.writes.length : null,
+      fullRescanTables: fullRescanWrites.ok ? writtenTables(fullRescanWrites.report) : null,
+      // Against tests/ci/functional-full-rescan-writes.json: what the rescan wrote beyond it, and what it no longer wrote.
+      fullRescanChange: fullRescanWrites.ok ? listChange(expectedFullRescanWrites, writtenTables(fullRescanWrites.report)) : null,
     })}\n`);
-    return { ok: Boolean(secondWrites.ok) && !secondMedia.error && secondMedia.status === 0 };
+    return { ok: Boolean(secondWrites.ok && fullRescanWrites.ok) && !secondMedia.error && secondMedia.status === 0 };
   };
   // Report only (P9-CI-033): the rows the invocation changed that none of its cases owns. Returns the
   // signal that stopped the report, if any.

@@ -34,7 +34,9 @@ function sha256(filePath) {
   return hash.digest('hex');
 }
 
-function inventoryTree(root, { hash = true } = {}) {
+// `known`: hashes stored for this tree by path; a file that still has the stored size and modified time keeps
+// its stored hash instead of being read again.
+function inventoryTree(root, { hash = true, known = new Map() } = {}) {
   const files = new Map();
   const directories = [];
   const canonicalPaths = new Set();
@@ -59,13 +61,16 @@ function inventoryTree(root, { hash = true } = {}) {
         directories.push(relativePath);
         visit(absolutePath, relativePath);
       } else if (stats.isFile()) {
+        const stored = known.get(relativePath);
+        const reusable = stored && stored.size === Number(stats.size) && stored.mtimeNs === String(stats.mtimeNs);
         files.set(relativePath, {
           absolutePath,
           size: Number(stats.size),
           // Kept exactly: the app's playback caches key a file by its size and modified time, so a restored
           // file must keep both or the prepared cache rows go stale (P9-CI-033).
           mtimeNs: stats.mtimeNs,
-          sha256: hash ? sha256(absolutePath) : null,
+          sha256: !hash ? null : reusable ? stored.sha256 : sha256(absolutePath),
+          read: hash && !reusable,
         });
       } else {
         throw new Error(`functional media entry type is forbidden: ${relativePath}`);
@@ -133,9 +138,48 @@ function verifyMediaTree(sourceMediaRoot, writableMediaRoot) {
   return { files: source.files.size };
 }
 
-function restoreMediaTree({ sourceMediaRoot, writableMediaRoot }) {
+// The source tree a restore returns to is not written during a run, so its hashes are stored once beside the
+// run's work (`inventoryPath`, under RUNNER_TEMP) and read back by later restores (P9-CI-033). A file whose
+// size or modified time moved is read again, and the stored inventory follows it.
+function storedSourceInventory(sourceRoot, inventoryPath) {
+  if (!inventoryPath) return inventoryTree(sourceRoot);
+  let known = new Map();
+  if (fs.existsSync(inventoryPath)) {
+    const stored = JSON.parse(fs.readFileSync(inventoryPath, 'utf8'));
+    if (stored.root === sourceRoot) known = new Map(stored.files.map((file) => [file.path, file]));
+  }
+  const source = inventoryTree(sourceRoot, { known });
+  if (known.size !== source.files.size || [...source.files.values()].some((file) => file.read)) {
+    fs.mkdirSync(path.dirname(inventoryPath), { recursive: true });
+    fs.writeFileSync(inventoryPath, JSON.stringify({
+      root: sourceRoot,
+      files: [...source.files].map(([relativePath, file]) => ({
+        path: relativePath, size: file.size, mtimeNs: String(file.mtimeNs), sha256: file.sha256,
+      })),
+    }));
+  }
+  return source;
+}
+
+// After a restore, only what it changed is checked again: each removed path is gone and each repaired file
+// matches its source. The files it left alone were compared byte for byte a moment before.
+function verifyRestoredPaths(source, writableRoot, changed) {
+  for (const relativePath of changed) {
+    const destination = containedPath(writableRoot, relativePath);
+    const sourceFile = source.files.get(relativePath);
+    const stats = fs.lstatSync(destination, { bigint: true, throwIfNoEntry: false });
+    const matches = sourceFile
+      ? stats?.isFile() && sameFile({
+        size: Number(stats.size), mtimeNs: stats.mtimeNs, sha256: sha256(destination),
+      }, sourceFile)
+      : !stats;
+    if (!matches) throw new Error(`functional writable media differs: ${relativePath}`);
+  }
+}
+
+function restoreMediaTree({ sourceMediaRoot, writableMediaRoot, sourceInventory = '' }) {
   const { sourceRoot, writableRoot } = assertMediaRoots(sourceMediaRoot, writableMediaRoot);
-  const source = inventoryTree(sourceRoot);
+  const source = storedSourceInventory(sourceRoot, sourceInventory);
   const writable = inventoryTree(writableRoot);
   let restored = 0;
   let removed = 0;
@@ -163,7 +207,7 @@ function restoreMediaTree({ sourceMediaRoot, writableMediaRoot }) {
     changed.push(relativePath);
   }
   pruneEmptyDirectories(writableRoot, writable.directories);
-  verifyMediaTree(sourceRoot, writableRoot);
+  verifyRestoredPaths(source, writableRoot, changed);
   // Every restored or removed path, so the runner can check it against the invocation's ownership.
   return { restored, removed, unchanged, changed: changed.sort() };
 }
@@ -200,7 +244,8 @@ function main(argv = process.argv.slice(2)) {
   const sourceMediaRoot = argumentValue(argv, '--source-media-root');
   const writableMediaRoot = argumentValue(argv, '--writable-media-root');
   if (mode === 'restore') {
-    process.stdout.write(`${JSON.stringify(restoreMediaTree({ sourceMediaRoot, writableMediaRoot }))}\n`);
+    const sourceInventory = argumentValue(argv, '--source-inventory');
+    process.stdout.write(`${JSON.stringify(restoreMediaTree({ sourceMediaRoot, writableMediaRoot, sourceInventory }))}\n`);
     return 0;
   }
   if (mode === 'verify') {

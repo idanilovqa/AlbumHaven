@@ -55,6 +55,16 @@ function writesReport(writes = []) {
   return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'writes', writes, catalog_problems: [] })}\n` };
 }
 
+// What functional-golden-image.py backfills reports: both one-time backfills complete, the seeded tracks
+// without a file as the fixture marks them.
+function backfillsReport(state = {}) {
+  const report = {
+    golden_image: 'backfills', complete: true, file_identity: 'completed', folder_file_counts: true,
+    missing_track_files: 0, ...state,
+  };
+  return { status: 0, signal: null, stdout: `${JSON.stringify(report)}\n` };
+}
+
 function touchedReport(tables = {}) {
   return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'touched', tables })}\n` };
 }
@@ -570,6 +580,7 @@ validatorTest(name, () => {
       },
       spawnSyncFn(executable, args, options) {
         if (args.includes('--mode=writes')) return writesReport();
+        if (args.includes('--mode=backfills')) return backfillsReport();
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport();
@@ -751,6 +762,7 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
       },
       spawnSyncFn(executable, args, options) {
         if (args.includes('--mode=writes')) return writesReport();
+        if (args.includes('--mode=backfills')) return backfillsReport();
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport();
@@ -800,6 +812,13 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
       [path.join(sourceFixtureRoot, 'media'), startedMedia].includes(sourceOf(call))
       && call.args.includes(`--writable-media-root=${path.join(fixtureRoot, 'media')}`)
     )));
+    // Each restore keeps its source's hashes under the job's work root, one inventory per source (P9-CI-033).
+    const inventoryOf = (call) => call.args.find((arg) => arg.startsWith('--source-inventory='))?.split('=').slice(1).join('=');
+    for (const call of mediaCalls) {
+      const expected = sourceOf(call) === startedMedia ? 'started.json' : 'ready.json';
+      assert.equal(inventoryOf(call), call.args.includes('--mode=restore')
+        ? path.join(runnerTemp, 'fixture-work', 'media-inventory', expected) : undefined);
+    }
     // The job ends on the fixture's own media.
     assert.equal(sourceOf(mediaCalls.at(-2)), path.join(sourceFixtureRoot, 'media'));
     assert.equal(sourceOf(mediaCalls.at(-1)), path.join(sourceFixtureRoot, 'media'));
@@ -1463,6 +1482,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
       },
       spawnSyncFn(executable, args, options) {
         if (args.includes('--mode=writes')) return writesReport();
+        if (args.includes('--mode=backfills')) return backfillsReport();
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport();
@@ -1513,7 +1533,8 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
 function runImageVariantShard(validator, {
   buildResult = goldenImageBuilt(), mediaChanged = () => [], writeAllowlist, touchedTables = {}, rowAudit,
   firstStartCases, settleResult = { status: 0, signal: null }, startWrites = () => [], provesSettledStart,
-  writeDetail = true,
+  expectedFullRescanWrites = [],
+  writeDetail = true, backfills = () => ({}),
   playwright = () => ({ status: 0, signal: null }),
 } = {}) {
   const { shard, matrix } = invocationIsolationFixture();
@@ -1532,6 +1553,7 @@ function runImageVariantShard(validator, {
   const calls = [];
   const touchedCalls = [];
   const writesCalls = [];
+  const backfillsCalls = [];
   const output = [];
   const write = process.stdout.write;
   process.stdout.write = (chunk) => { output.push(String(chunk)); return true; };
@@ -1542,6 +1564,7 @@ function runImageVariantShard(validator, {
       ...(writeAllowlist ? { writeAllowlist } : {}),
       ...(firstStartCases ? { firstStartCases } : {}),
       ...(provesSettledStart === undefined ? {} : { provesSettledStart }),
+      expectedFullRescanWrites,
       env: {
         RUNNER_TEMP: runnerTemp,
         ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT: path.join(runnerTemp, 'output'),
@@ -1564,6 +1587,10 @@ function runImageVariantShard(validator, {
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport(touchedTables);
+        }
+        if (args.includes('--mode=backfills')) {
+          backfillsCalls.push(args);
+          return backfillsReport(backfills(backfillsCalls.length));
         }
         calls.push({ executable, args, options });
         if (args.includes('--mode=build')) return buildResult;
@@ -1596,23 +1623,83 @@ validatorTest('a settle-only start runs the default functional start with no cas
   });
   assert.deepEqual(result, { exitCode: 0, signal: null });
   const settles = calls.filter((call) => call.args[0].endsWith('run-playwright.cjs') && !isTestInvocation(call));
-  assert.equal(settles.length, 2);
+  assert.equal(settles.length, 3);
   for (const settle of settles) {
     assert.equal(settle.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY, '1');
     assert.ok(settle.args.includes('--config=playwright.config.js') && settle.args.includes('--project=functional'));
     assert.ok(!settle.args.some((arg) => arg.startsWith('tests/')), 'a settle-only start selects no spec');
     assert.equal(settle.options.env.DATABASE_IMAGE_CLONER_URL, undefined);
   }
-  assert.ok(calls.filter(isTestInvocation).every((call) => call.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY === undefined));
-  // The two start reports come first; the invocations' own reports (with detail too) follow.
+  // No settle start scans (a quick scan marked the fixture's seeded tracks without a file missing, P9-CI-033
+  // run 50984334316) except the proving shard's third, the run's one Full Rescan. Cases never scan from the runner.
+  assert.deepEqual(settles.map((settle) => settle.options.env.ALBUM_HAVEN_E2E_SETTLE_SCAN), [undefined, undefined, 'full']);
+  assert.ok(calls.filter(isTestInvocation).every((call) => call.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY === undefined
+    && call.options.env.ALBUM_HAVEN_E2E_SETTLE_SCAN === undefined));
+  // The three start reports come first; the invocations' own reports (with detail too) follow.
   const detailed = writesCalls.filter((args) => args.includes('--detail'));
-  assert.deepEqual(detailed.slice(0, 2).map((args) => args.find((arg) => arg.startsWith('--variant='))),
-    ['--variant=ready', '--variant=started']);
+  assert.deepEqual(detailed.slice(0, 3).map((args) => args.find((arg) => arg.startsWith('--variant='))),
+    ['--variant=ready', '--variant=started', '--variant=started']);
   const reports = output.split('\n').filter((line) => line.startsWith('[functional-shard-start-writes] '))
     .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
   assert.deepEqual(reports.map(({ start, variant, writes }) => [start, variant, writes.length]),
-    [[1, 'ready', 1], [2, 'started', 0]]);
-  assert.match(output, /\[functional-shard-settled-start\] \{"shard":"invocation-isolation","settledInvocations":2,"secondStartWrites":0\}/);
+    [[1, 'ready', 1], [2, 'started', 0], [3, 'started', 0]]);
+  assert.match(output, /\[functional-shard-settled-start\] \{"shard":"invocation-isolation","settledInvocations":2,"secondStartWrites":0,"secondStartTables":\[\],"fullRescanWrites":0,"fullRescanTables":\[\],"fullRescanChange":\{"added":\[\],"removed":\[\]\}\}/);
+  // The backfills are read on the ready image and after the settled start.
+  const backfills = output.split('\n').filter((line) => line.startsWith('[functional-shard-backfills] '))
+    .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
+  assert.deepEqual(backfills.map(({ phase, complete }) => [phase, complete]), [['ready', true], ['settled', true]]);
+});
+
+validatorTest('the settled-start line names how the Full Rescan\'s writes differ from the expected list', () => {
+  const validator = loadValidator();
+  const { result, output } = runImageVariantShard(validator, {
+    expectedFullRescanWrites: ['library.local_albums:update', 'library.local_tracks:update'],
+    startWrites: (args) => (args.includes('--variant=started') ? [
+      { table: 'library.local_tracks', op: 'update', rows: 2, owner: { kind: 'aggregate' }, samples: ['1'] },
+      { table: 'library.libraries', op: 'update', rows: 1, owner: { kind: 'global' }, samples: ['1'] },
+    ] : []),
+  });
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+  const line = output.split('\n').find((entry) => entry.startsWith('[functional-shard-settled-start] '));
+  assert.deepEqual(JSON.parse(line.slice(line.indexOf('{'))).fullRescanChange,
+    { added: ['library.libraries:update'], removed: ['library.local_albums:update'] });
+});
+
+validatorTest('a settled start that leaves a backfill unfinished or marks a track file missing builds no started image', () => {
+  const validator = loadValidator();
+  for (const settled of [
+    { complete: false, file_identity: 'running' },
+    { complete: false, file_identity: null },
+    { complete: false, folder_file_counts: false },
+    { missing_track_files: 6083 },
+  ]) {
+    const { result, calls, output } = runImageVariantShard(validator, {
+      backfills: (call) => (call === 1 ? {} : settled),
+    });
+    assert.deepEqual(result, { exitCode: 1, signal: null }, JSON.stringify(settled));
+    assert.ok(!imageSequence(calls).includes('--mode=freeze'), JSON.stringify(settled));
+    assert.match(output, /\[functional-shard-backfills\] \{"shard":"invocation-isolation","phase":"settled"/);
+  }
+});
+
+validatorTest('a start report names at most three folders per write, the busiest, with how many it left out', () => {
+  const validator = loadValidator();
+  // A scan can write every seeded folder (P9-CI-033): one line per start stays readable in a job log.
+  const folders = Object.fromEntries(Array.from({ length: 600 }, (_, index) => [`Artist ${index}/Album`, index + 1]));
+  const { result, output } = runImageVariantShard(validator, {
+    startWrites: (args) => (args.includes('--variant=started') ? [] : [{
+      table: 'library.local_tracks', op: 'update', rows: 7200, owner: { folders, match: 'prefix' }, samples: ['1'],
+    }]),
+  });
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+  const line = output.split('\n').find((entry) => entry.startsWith('[functional-shard-start-writes] '));
+  assert.ok(line.length < 2000, `start report is ${line.length} characters`);
+  const [write] = JSON.parse(line.slice(line.indexOf('{'))).writes;
+  assert.deepEqual(write.owner, {
+    folders: Object.fromEntries(Array.from({ length: 3 }, (_, index) => [`Artist ${599 - index}/Album`, 600 - index])),
+    foldersOmitted: 597,
+    match: 'prefix',
+  });
 });
 
 validatorTest('a shard that does not prove the settled start makes one settle-only start and keeps its media', () => {
@@ -1706,11 +1793,13 @@ validatorTest('start-up rebuild cases start on the missing-projection image and 
   assert.deepEqual(sequence, [
     'image:--mode=build',
     // One settled start on ready, its playback caches built, frozen as started with the media it wrote;
-    // this proving shard then makes a second start that must write nothing, and puts the started media back.
+    // this proving shard then makes a second start that must write nothing and a third whose Full Rescan
+    // is reported, and puts the started media back.
     'settle:1',
     'image:--mode=prepare',
     'media:--mode=capture',
     'image:--mode=freeze',
+    'settle:1',
     'settle:1',
     'media:--mode=restore:started',
     // The isolated before-shared rebuild case runs first, on the image taken before preparation and

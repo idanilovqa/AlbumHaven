@@ -367,6 +367,17 @@ function Assert-ProvisionPreflight([object]$Contract) {
     return $psql
 }
 
+# Names a query that waits on another's lock, which the app log shows only as a slow request (FTC-GALLERY-NAV-036, run
+# 50591244234). A wait is reported after deadlock_timeout, which is also when Postgres looks for a deadlock: a real one
+# ends sooner, and nothing else changes. Server-wide, so only on a GitHub runner's own server.
+function Enable-LockWaitLog([string]$Psql) {
+    if (-not $onGithubActions) { return }
+    foreach ($setting in @("log_lock_waits = on", "deadlock_timeout = '200ms'", "log_checkpoints = on")) {
+        Invoke-PsqlText $Psql $AdminRole 'postgres' "alter system set $setting;"
+    }
+    Invoke-PsqlText $Psql $AdminRole 'postgres' 'select pg_reload_conf();'
+}
+
 function Invoke-Provision([object]$Contract) {
     $previousAdminAuthentication = Set-AdminAuthentication
     try {
@@ -418,6 +429,7 @@ commit;
     }
     try {
         [IO.File]::WriteAllText($StatePath, ($state | ConvertTo-Json -Depth 8), (New-Object Text.UTF8Encoding($false)))
+        Enable-LockWaitLog $psql
         Invoke-PsqlText $psql $AdminRole 'postgres' $roleSql
         if ($TemplateDatabaseSuffix) {
             # A byte copy of the template, which ran every migration and the probes moments ago. Its objects belong

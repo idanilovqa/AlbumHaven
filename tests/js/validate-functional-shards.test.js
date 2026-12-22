@@ -2049,7 +2049,7 @@ test('functional workflow fetches the exact read-only fixture through a trusted 
   )?.[0] || '';
   assert.match(trustedCheckout, /TRUSTED_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha \|\| github\.event\.merge_group\.base_sha \|\| github\.event\.before\s*\}\}/);
   assert.match(trustedCheckout, /TRUSTED_ROOT:\s*\$\{\{\s*github\.workspace\s*\}\}\\\.trusted-ci\s/);
-  assert.match(trustedCheckout, /git archive --format=zip "--output=\$archive" \$env:TRUSTED_BASE_SHA -- scripts\/ci\s/);
+  assert.match(trustedCheckout, /git --no-replace-objects archive --format=zip "--output=\$archive" \$env:TRUSTED_BASE_SHA -- scripts\/ci\s/);
   assert.doesNotMatch(trustedCheckout, /secrets\./);
 
   const fetchStep = job.match(/- name:\s*Fetch functional fixture[\s\S]*?(?=\n\s+- name:)/i)?.[0] || '';
@@ -2796,12 +2796,14 @@ test('every trusted fixture downloader reads the base from its checkout and fetc
   const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
   const steps = workflow.match(/- name: Checkout trusted fixture downloader\n[\s\S]*?(?=\n\s+- name:)/g) || [];
   assert.equal(steps.length, 3);
-  const bodies = steps.map((step) => step.slice(step.indexOf('        run: |')));
+  // A step's body ends before the comment lines that introduce the next step.
+  const bodies = steps.map((step) => step.slice(step.indexOf('        run: |')).replace(/(?:\n(?:\s*|      #.*))+$/, ''));
   assert.equal(new Set(bodies).size, 1, 'the three trusted downloaders must stay identical');
   const [body] = bodies;
   // Run 51074597324: an anonymous fetch from github.com answered 403. The first parent needs no network.
   assert.doesNotMatch(body, /git init|sparse-checkout|--filter=blob:none/);
-  assert.match(body, /\$parent = git rev-parse HEAD\^1\n/);
+  assert.match(body, /\$parent = git --no-replace-objects rev-parse HEAD\^1\n/);
+  assert.match(body, /git --no-replace-objects archive /);
   const lagging = body.slice(body.indexOf('if ($parent -ne $env:TRUSTED_BASE_SHA) {'), body.indexOf('$archive = '));
   assert.match(lagging, /GIT_CONFIG_KEY_0 = 'http\.https:\/\/github\.com\/\.extraheader'/);
   assert.match(lagging, /git fetch --quiet --no-tags --depth=1 origin \$env:TRUSTED_BASE_SHA\n/);
@@ -2815,5 +2817,8 @@ test('every trusted fixture downloader reads the base from its checkout and fetc
     const start = workflow.indexOf(`\n  ${job}:\n`);
     const checkout = workflow.slice(start).match(/uses: actions\/checkout@v5\n\s+with:\n[\s\S]*?(?=\n\s+- name:)/)[0];
     assert.match(checkout, /^\s+fetch-depth: 2$/m, `${job} must check out the trusted base as the first parent`);
+    // Straight after the checkout, before any script of the tested commit could change what .git answers.
+    const names = workflow.slice(start + 1).split(/\n  [a-z_0-9]+:\n/)[0].match(/^      - name: .*$/gm).map((line) => line.slice(14));
+    assert.deepEqual(names.slice(0, 2), ['Checkout pull request', 'Checkout trusted fixture downloader'], job);
   }
 });

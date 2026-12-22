@@ -64,6 +64,40 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
 
+      # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
+      - name: Checkout trusted fixture downloader
+        env:
+          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          TRUSTED_ROOT: ${{ github.workspace }}\album-haven-trusted-ci
+          # Only this step's second path uses it, to fetch exactly the trusted base commit.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # The checkout (fetch-depth 2) already holds the trusted base when it is the tested commit's first parent:
+          # the merge ref's base, or main's previous tip for a merge pushed alone. Otherwise (the event's base lags
+          # the merge ref, or a push carried several commits) the step fetches exactly that commit, authenticated:
+          # an anonymous fetch from github.com can answer 403 (run 51074597324). It runs straight after the checkout,
+          # before any script of the tested commit could write refs/replace or .git/config.
+          $parent = git --no-replace-objects rev-parse HEAD^1
+          if ($LASTEXITCODE -ne 0) { throw "Could not read the tested commit's first parent" }
+          $source = 'the checkout'
+          if ($parent -ne $env:TRUSTED_BASE_SHA) {
+            $source = 'an authenticated fetch'
+            $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("x-access-token:$env:GITHUB_TOKEN"))
+            $env:GIT_CONFIG_COUNT = '1'
+            $env:GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader'
+            $env:GIT_CONFIG_VALUE_0 = "AUTHORIZATION: basic $basic"
+            git fetch --quiet --no-tags --depth=1 origin $env:TRUSTED_BASE_SHA
+            $fetched = $LASTEXITCODE
+            Remove-Item Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0
+            if ($fetched -ne 0) { throw "Could not fetch trusted base commit $env:TRUSTED_BASE_SHA" }
+          }
+          $archive = Join-Path $env:RUNNER_TEMP 'trusted-ci.zip'
+          git --no-replace-objects archive --format=zip "--output=$archive" $env:TRUSTED_BASE_SHA -- scripts/ci
+          if ($LASTEXITCODE -ne 0) { throw "Could not read scripts/ci from trusted base commit $env:TRUSTED_BASE_SHA" }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:TRUSTED_ROOT
+          Remove-Item -LiteralPath $archive
+          "Trusted base $env:TRUSTED_BASE_SHA (first parent $parent) from $source"
+
       - name: Refuse an untrusted ci timing contract
         run: node scripts/ci/performance-ci-trust.cjs
 
@@ -85,40 +119,6 @@ jobs:
         with:
           path: ${{ runner.temp }}\performance-library-raw-image
           key: performance-library-raw-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-loader-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/scripts/ci/functional_write_guard.py', 'album-haven-app/tests/e2e/support/localPostgresGuard.py', 'album-haven-app/tests/e2e/support/preloadedFixturePaths.py', 'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', 'album-haven-app/scripts/postgres/**') }}
-
-      # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
-      - name: Checkout trusted fixture downloader
-        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
-        env:
-          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-          TRUSTED_ROOT: ${{ github.workspace }}\album-haven-trusted-ci
-          # Only this step's second path uses it, to fetch exactly the trusted base commit.
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          # The checkout (fetch-depth 2) already holds the trusted base when it is the tested commit's first parent:
-          # the merge ref's base, or main's previous tip for a merge pushed alone. Otherwise (the event's base lags
-          # the merge ref, or a push carried several commits) the step fetches exactly that commit, authenticated:
-          # an anonymous fetch from github.com can answer 403 (run 51074597324).
-          $parent = git rev-parse HEAD^1
-          if ($LASTEXITCODE -ne 0) { throw "Could not read the tested commit's first parent" }
-          $source = 'the checkout'
-          if ($parent -ne $env:TRUSTED_BASE_SHA) {
-            $source = 'an authenticated fetch'
-            $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("x-access-token:$env:GITHUB_TOKEN"))
-            $env:GIT_CONFIG_COUNT = '1'
-            $env:GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader'
-            $env:GIT_CONFIG_VALUE_0 = "AUTHORIZATION: basic $basic"
-            git fetch --quiet --no-tags --depth=1 origin $env:TRUSTED_BASE_SHA
-            $fetched = $LASTEXITCODE
-            Remove-Item Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0
-            if ($fetched -ne 0) { throw "Could not fetch trusted base commit $env:TRUSTED_BASE_SHA" }
-          }
-          $archive = Join-Path $env:RUNNER_TEMP 'trusted-ci.zip'
-          git archive --format=zip "--output=$archive" $env:TRUSTED_BASE_SHA -- scripts/ci
-          if ($LASTEXITCODE -ne 0) { throw "Could not read scripts/ci from trusted base commit $env:TRUSTED_BASE_SHA" }
-          Expand-Archive -LiteralPath $archive -DestinationPath $env:TRUSTED_ROOT
-          Remove-Item -LiteralPath $archive
-          "Trusted base $env:TRUSTED_BASE_SHA (first parent $parent) from $source"
 
       - name: Fetch immutable performance fixture
         if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
@@ -1719,8 +1719,9 @@ jobs:
           # The checkout (fetch-depth 2) already holds the trusted base when it is the tested commit's first parent:
           # the merge ref's base, or main's previous tip for a merge pushed alone. Otherwise (the event's base lags
           # the merge ref, or a push carried several commits) the step fetches exactly that commit, authenticated:
-          # an anonymous fetch from github.com can answer 403 (run 51074597324).
-          $parent = git rev-parse HEAD^1
+          # an anonymous fetch from github.com can answer 403 (run 51074597324). It runs straight after the checkout,
+          # before any script of the tested commit could write refs/replace or .git/config.
+          $parent = git --no-replace-objects rev-parse HEAD^1
           if ($LASTEXITCODE -ne 0) { throw "Could not read the tested commit's first parent" }
           $source = 'the checkout'
           if ($parent -ne $env:TRUSTED_BASE_SHA) {
@@ -1735,7 +1736,7 @@ jobs:
             if ($fetched -ne 0) { throw "Could not fetch trusted base commit $env:TRUSTED_BASE_SHA" }
           }
           $archive = Join-Path $env:RUNNER_TEMP 'trusted-ci.zip'
-          git archive --format=zip "--output=$archive" $env:TRUSTED_BASE_SHA -- scripts/ci
+          git --no-replace-objects archive --format=zip "--output=$archive" $env:TRUSTED_BASE_SHA -- scripts/ci
           if ($LASTEXITCODE -ne 0) { throw "Could not read scripts/ci from trusted base commit $env:TRUSTED_BASE_SHA" }
           Expand-Archive -LiteralPath $archive -DestinationPath $env:TRUSTED_ROOT
           Remove-Item -LiteralPath $archive
@@ -1884,11 +1885,6 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
 
-      # The ci timing contract runs only on a pull request, a merge-queue group for main or the merged head pushed to main;
-      # anything else stops here, before a fixture is fetched or prepared.
-      - name: Refuse an untrusted ci timing contract
-        run: node scripts/ci/performance-ci-trust.cjs
-
       # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
       # Only that commit's scripts/ci is unpacked, from the checkout's own history, not a second full checkout.
       - name: Checkout trusted fixture downloader
@@ -1901,8 +1897,9 @@ jobs:
           # The checkout (fetch-depth 2) already holds the trusted base when it is the tested commit's first parent:
           # the merge ref's base, or main's previous tip for a merge pushed alone. Otherwise (the event's base lags
           # the merge ref, or a push carried several commits) the step fetches exactly that commit, authenticated:
-          # an anonymous fetch from github.com can answer 403 (run 51074597324).
-          $parent = git rev-parse HEAD^1
+          # an anonymous fetch from github.com can answer 403 (run 51074597324). It runs straight after the checkout,
+          # before any script of the tested commit could write refs/replace or .git/config.
+          $parent = git --no-replace-objects rev-parse HEAD^1
           if ($LASTEXITCODE -ne 0) { throw "Could not read the tested commit's first parent" }
           $source = 'the checkout'
           if ($parent -ne $env:TRUSTED_BASE_SHA) {
@@ -1917,11 +1914,16 @@ jobs:
             if ($fetched -ne 0) { throw "Could not fetch trusted base commit $env:TRUSTED_BASE_SHA" }
           }
           $archive = Join-Path $env:RUNNER_TEMP 'trusted-ci.zip'
-          git archive --format=zip "--output=$archive" $env:TRUSTED_BASE_SHA -- scripts/ci
+          git --no-replace-objects archive --format=zip "--output=$archive" $env:TRUSTED_BASE_SHA -- scripts/ci
           if ($LASTEXITCODE -ne 0) { throw "Could not read scripts/ci from trusted base commit $env:TRUSTED_BASE_SHA" }
           Expand-Archive -LiteralPath $archive -DestinationPath $env:TRUSTED_ROOT
           Remove-Item -LiteralPath $archive
           "Trusted base $env:TRUSTED_BASE_SHA (first parent $parent) from $source"
+
+      # The ci timing contract runs only on a pull request, a merge-queue group for main or the merged head pushed to main;
+      # anything else stops here, before a fixture is fetched or prepared.
+      - name: Refuse an untrusted ci timing contract
+        run: node scripts/ci/performance-ci-trust.cjs
 
       - name: Check out pinned artwork-diversity generator
         if: matrix.shard == 'gallery-artwork-diversity'

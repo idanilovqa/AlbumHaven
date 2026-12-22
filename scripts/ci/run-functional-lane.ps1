@@ -30,6 +30,13 @@ $laneTemp = [IO.Path]::GetFullPath((Join-Path $JobRunnerTemp "functional-lane-$S
 if (Test-Path -LiteralPath $laneTemp) { throw "Functional lane root must not already exist: $laneTemp" }
 New-Item -ItemType Directory -Path $laneTemp | Out-Null
 $env:RUNNER_TEMP = $laneTemp
+# Each lane compiles the tests into its own Playwright transform cache, which lives under TEMP. Two lanes starting
+# on one cold cache read each other's half-written entries ("does not provide an export named ...", run
+# 51058187926); a listing before the lanes used to warm it.
+$laneTmp = Join-Path $laneTemp 'tmp'
+New-Item -ItemType Directory -Path $laneTmp | Out-Null
+$env:TEMP = $laneTmp
+$env:TMP = $laneTmp
 $env:GITHUB_ENV = Join-Path $laneTemp 'postgres.env'
 $env:GITHUB_OUTPUT = Join-Path $laneTemp 'shard.out'
 $statePath = Join-Path $laneTemp 'postgres.state.json'

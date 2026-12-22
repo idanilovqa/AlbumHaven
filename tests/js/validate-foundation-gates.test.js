@@ -246,7 +246,7 @@ test('foundation validator enforces the approved portable and Windows gate contr
       /bounded interaction inventory/i,
     ],
     [
-      replaceInJob(workflow, 'test_js', /run: node scripts\/run-bounded-interactions\.cjs --node-only/, 'run: node scripts/run-bounded-interactions.cjs --node-only --changed-paths none.txt'),
+      replaceInJob(workflow, 'test_js', /run: node scripts\/run-bounded-interactions\.cjs --node-evidence/, 'run: node scripts/run-bounded-interactions.cjs --changed-paths none.txt'),
       /skip-free bounded interaction JavaScript contracts/i,
     ],
     [workflow.replaceAll('node-version: "22"', 'node-version: "20"'), /Node(?:\.js)? 22/i],
@@ -349,4 +349,61 @@ test('foundation validator rejects every test family losing its review-success d
       replaceInJob(workflow, job, /!cancelled\(\)/, 'always()'),
       /cancellable job condition/);
   }
+});
+
+test('the short jobs start in wave two, after the long jobs have taken the first slots', () => {
+  const validator = require(validatorPath);
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  assert.deepEqual(validator.validateWorkflowContract(workflow), []);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'test_python', /      - start_wave_two\r?\n/, ''),
+    /test_python must start in wave two/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'e2e_mobile', /needs\.start_wave_two\.result == 'success' && /, ''),
+    /e2e_mobile must start in wave two/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'e2e_functional', /      - codex_review\r?\n/, '      - codex_review\n      - start_wave_two\n'),
+    /e2e_functional is a long job and must not wait for start_wave_two/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'start_wave_two', /run: sleep 45/, 'run: npm ci && sleep 45'),
+    /start_wave_two must only wait, on ubuntu-latest/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'start_wave_two', /  start_wave_two:/, '  start_wave_2:'),
+    /must keep the start_wave_two job/);
+});
+
+test('workflow rules find each job by name, so reordering jobs changes no result', () => {
+  const validator = require(validatorPath);
+  const workflow = fs.readFileSync(workflowPath, 'utf8').replace(/\r\n/g, '\n');
+  const header = /^ {2}e2e_functional:\n/m.exec(workflow);
+  const next = /^ {2}[A-Za-z0-9_-]+:\n/m.exec(workflow.slice(header.index + header[0].length));
+  const end = header.index + header[0].length + next.index;
+  const functional = workflow.slice(header.index, end);
+  const without = workflow.slice(0, header.index) + workflow.slice(end);
+  const jobs = without.indexOf('\njobs:\n') + '\njobs:\n'.length;
+  const moved = `${without.slice(0, jobs)}${functional}${without.slice(jobs)}`;
+  assert.notEqual(moved, workflow);
+  assert.deepEqual(validator.validateWorkflowContract(moved), []);
+});
+
+test('the ownership checks run once, in ci_ownership, on Windows, and nothing but the gate waits for them', () => {
+  const validator = require(validatorPath);
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  assert.deepEqual(validator.validateWorkflowContract(workflow), []);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'ci_ownership', /runs-on: windows-2025/, 'runs-on: ubuntu-latest'),
+    /ci_ownership must list the tests on windows-2025/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'ci_ownership', / \|\| needs\.review_scope\.outputs\.run_performance == 'true'/, ''),
+    /ci_ownership must run whenever functional or performance runs/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'e2e_functional', /      - name: Run functional lanes\r?\n/,
+      '      - name: Validate functional shard ownership\n        run: node scripts/ci/validate-functional-shards.cjs --list\n\n      - name: Run functional lanes\n'),
+    /only ci_ownership runs node scripts\/ci\/validate-functional-shards\.cjs --list, once/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'ci_ownership', /      - name: Validate performance matrix ownership\r?\n        run: [^\n]+\n/, ''),
+    /only ci_ownership runs node scripts\/ci\/validate-performance-matrix\.cjs --list, once/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'e2e_functional', /      - codex_review\r?\n/, '      - codex_review\n      - ci_ownership\n'),
+    /no job but the Cloud Verification Gate may wait for ci_ownership/);
 });

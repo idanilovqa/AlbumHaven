@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { spawnSyncWithFileStdout } = require('./playwright-list.cjs');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('../playwright-exit-codes.cjs');
 const { readZipEntries } = require('./flake-report.cjs');
 const { RUNNER_EXCLUSIVE_TAG, helperInventoryErrors, runnerExclusiveScanErrors } = require('./runner-exclusive-scan.cjs');
@@ -77,8 +78,15 @@ function functionalCaseAreas(ownedCase) {
 
 function parseListOutput(output, config) {
   const cases = [];
+  let reported = 0;
+  let end = null;
   for (const line of String(output || '').split(/\r?\n/)) {
+    if (line.startsWith('ALBUM_HAVEN_FUNCTIONAL_LIST_END=')) {
+      end = JSON.parse(line.slice('ALBUM_HAVEN_FUNCTIONAL_LIST_END='.length));
+      continue;
+    }
     if (line.startsWith('ALBUM_HAVEN_FUNCTIONAL_CASE=')) {
+      reported += 1;
       cases.push({
         config,
         ...JSON.parse(line.slice('ALBUM_HAVEN_FUNCTIONAL_CASE='.length)),
@@ -94,12 +102,18 @@ function parseListOutput(output, config) {
       case: match[3].trim(),
     });
   }
+  // The functional list reporter ends with the count it listed; a listing cut short has no end line or another count.
+  if (reported && (end === null || end.count !== reported)) {
+    throw new Error(`Playwright discovery for ${config} is incomplete: listed ${reported} cases, `
+      + `${end === null ? 'without the end-of-list line' : `but the reporter ended at ${end.count}`}.`);
+  }
   return cases;
 }
 
 function discoverFunctionalCases(options = {}) {
   const repoRoot = path.resolve(options.repoRoot || path.join(__dirname, '..', '..'));
-  const spawnSyncFn = options.spawnSyncFn || spawnSync;
+  // The listing goes through a file, not a pipe (playwright-list.cjs says why).
+  const spawnSyncFn = options.spawnSyncFn || spawnSyncWithFileStdout;
   const cliPath = path.join(repoRoot, 'node_modules', '@playwright', 'test', 'cli.js');
   const reporterPath = path.join(repoRoot, 'scripts', 'ci', 'playwright-functional-list-reporter.cjs');
   const discovered = [];
@@ -116,8 +130,8 @@ function discoverFunctionalCases(options = {}) {
       },
     );
     if (result.error || result.signal || result.status !== 0) {
-      const detail = String(result.stderr || result.stdout || result.error?.message || '').trim();
-      throw new Error(`Playwright discovery failed for ${config}${detail ? `: ${detail}` : '.'}`);
+      const detail = [result.stderr, result.stdout, result.error?.message].filter(Boolean).join('\n').trim();
+      throw new Error(`Playwright discovery failed for ${config} (status ${result.status}${result.signal ? `, ${result.signal}` : ''})${detail ? `: ${detail}` : '.'}`);
     }
     discovered.push(...parseListOutput(result.stdout, config));
   }
@@ -390,7 +404,7 @@ const FUNCTIONAL_SUITES = Object.freeze({
 // other case, because cases with different environments never share an invocation.
 const APP_ENVIRONMENT_KEYS = Object.freeze(['ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE']);
 const WRITE_DETAIL_ENV = 'ALBUM_HAVEN_FUNCTIONAL_WRITE_DETAIL';
-const MAXIMUM_FUNCTIONAL_SHARDS = 40;
+const MAXIMUM_FUNCTIONAL_SHARDS = 60;
 // Tags written into a title (@area:<name>, @runner-exclusive) that Playwright keeps as part of it.
 const INLINE_TAGS = '(?:\\s+@[a-z-]+(?::[a-z-]+)?)*';
 

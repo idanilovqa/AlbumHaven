@@ -37,6 +37,8 @@ test('review waiver permits complete tests but skipped tests never authorize rel
   for (const name of ANDROID_JOBS) jobResults[name] = 'success';
   // The production-calibration performance shards restore the image its own job builds (P9-CI-047).
   jobResults.e2e_performance_library_image = 'success';
+  jobResults.ci_ownership = 'success';
+  jobResults.start_wave_two = 'success';
   const selectedJobs = [...REQUIRED_JOBS, ...ANDROID_JOBS].filter(name => name.startsWith('test_') || name.startsWith('e2e_'));
   const input = { mode: 'trusted', pipelineMode: 'full', reviewMode: 'none', isDraft: false, changeClass: 'full', selectedJobs, functionalJobs: FUNCTIONAL_JOBS, performanceShards: Object.keys(PERFORMANCE_SHARDS), jobResults };
   assert.equal(validateCloudVerificationGate(input).conclusion, 'success');
@@ -101,7 +103,7 @@ test('CLI emits independent controls while retaining every full test family', ()
     assert.equal(values.skip_tests, String(labels.includes('skip_tests')));
     assert.equal(values.pipeline_mode, 'full');
     assert.equal(values.functional_change, 'true');
-    assert.equal(JSON.parse(values.functional_shards_json).length, 38);
+    assert.equal(JSON.parse(values.functional_shards_json).length, 56);
     assert.equal(JSON.parse(values.performance_shards_json).length, 9);
     assert.equal(values.run_phase7_auth, 'true');
     assert.equal(values.run_phase7_admin, 'true');

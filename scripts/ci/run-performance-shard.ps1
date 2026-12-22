@@ -30,7 +30,14 @@ param(
     # The run's shared synthetic-library image (P9-CI-047): -LibraryImageExport builds and dumps it and runs no
     # target (the image job); -LibraryImage restores it instead of loading and preparing the library (a shard).
     [string]$LibraryImageExport = '',
-    [string]$LibraryImage = ''
+    [string]$LibraryImage = '',
+    # Its raw level, the fixture as loaded (the prepared image is cached under the app code, the raw one only under
+    # the fixture, migrations and loader): -RawLibraryImage restores it and prepares the library from it instead of
+    # loading the fixture; -RawLibraryImageExport has the image job dump it beside the prepared image.
+    [string]$RawLibraryImage = '',
+    [string]$RawLibraryImageExport = '',
+    # gallery-artwork-diversity's derivative cache (P9-CI-056), handed to prepare-artwork-diversity-fixture.ps1.
+    [string]$ArtworkDiversityCache = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,12 +49,18 @@ $targetNames = @($Targets.Split(',') | ForEach-Object { $_.Trim() } | Where-Obje
 # Hosted runs use the per-target test timeouts measured on hosted runners (tests/ci/performance-test-timeouts.json);
 # a local machine keeps the spec or default timeouts because those measurements do not describe it.
 [string[]]$measuredTimeoutArgument = if ($env:GITHUB_ACTIONS -ceq 'true') { @('--measured-test-timeouts') } else { @() }
-if ($LibraryImageExport -or $LibraryImage) {
+if ($LibraryImageExport -or $LibraryImage -or $RawLibraryImage -or $RawLibraryImageExport) {
     if ($LibraryImageExport -and $LibraryImage) { throw 'A shard either exports or restores the library image, not both.' }
+    if ($LibraryImage -and $RawLibraryImage) { throw 'A shard restores the prepared or the raw library image, not both.' }
+    if ($RawLibraryImageExport -and (-not $LibraryImageExport -or $RawLibraryImage)) {
+        throw 'Only the image job exports the raw library image, and only when it loaded the fixture itself.'
+    }
     if ($FixtureMode -ne 'preloaded-release' -or $FixtureProfile -ne 'synthetic-large-library') {
         throw 'The library image holds only the released synthetic-large-library fixture.'
     }
-    if (-not [IO.Path]::IsPathRooted("$LibraryImageExport$LibraryImage")) { throw 'The library image path must be absolute.' }
+    foreach ($path in @($LibraryImageExport, $LibraryImage, $RawLibraryImage, $RawLibraryImageExport) | Where-Object { $_ }) {
+        if (-not [IO.Path]::IsPathRooted($path)) { throw 'The library image path must be absolute.' }
+    }
 }
 if ($LibraryImageExport) {
     if ($targetNames.Count -ne 0) { throw 'The library image export runs no performance target.' }
@@ -61,6 +74,9 @@ if ([string]::IsNullOrWhiteSpace($RunnerTemp)) { throw 'RUNNER_TEMP is required.
 if ([string]::IsNullOrWhiteSpace($GithubEnv)) { throw 'GITHUB_ENV is required.' }
 if ([string]::IsNullOrWhiteSpace($Pgbin)) { throw 'PGBIN is required.' }
 if ([string]::IsNullOrWhiteSpace($PythonPath)) { throw 'PLAYWRIGHT_PYTHON is required.' }
+if ($ArtworkDiversityCache -and $FixtureMode -ne 'preloaded-derived') {
+    throw 'ArtworkDiversityCache is only for the preloaded-derived fixture mode.'
+}
 if ($FixtureMode -eq 'preloaded-derived') {
     if ($targetNames.Count -ne 1 -or $targetNames[0] -ne 'gallery-artwork-diversity') {
         throw 'The preloaded-derived fixture mode is reserved for gallery-artwork-diversity.'
@@ -252,7 +268,8 @@ function Prepare-PerformanceFixture {
             -GeneratorCommit $GeneratorCommit `
             -VariantCount $VariantCount `
             -SourceMaxEdge $SourceMaxEdge `
-            -PythonPath $PythonPath
+            -PythonPath $PythonPath `
+            -Cache $ArtworkDiversityCache
         Set-Item -LiteralPath 'Env:ALBUM_HAVEN_FIXTURE_ROOT' -Value $derivedRoot
         Set-Item -LiteralPath 'Env:ALBUM_HAVEN_MEDIA_ROOT' -Value (Join-Path $derivedRoot 'media')
         Set-Item `
@@ -267,7 +284,7 @@ function Prepare-PerformanceFixture {
             Export-PerformanceLibraryImage
         } elseif ($LibraryImage) {
             Restore-PerformanceLibraryImage
-        } elseif ($FixtureMode -eq 'preloaded-release' -and $restoresDatabase) {
+        } elseif ($RawLibraryImage -or ($FixtureMode -eq 'preloaded-release' -and $restoresDatabase)) {
             Build-PerformanceImage
         } else {
             Restore-PerformanceDatabase
@@ -352,11 +369,21 @@ function Invoke-PerformanceImage([string[]]$Arguments) {
 # A shard whose targets change the database loads the fixture once and freezes it as golden images
 # (scripts/ci/functional-golden-image.py); every later restore is a verified clone instead of a reload.
 function Build-PerformanceImage {
-    Import-FixtureIntoDatabase 'missing'
     $arguments = @(
         '--mode=build', "--cloner-url=$imageClonerUrl", "--fixture-root=$env:ALBUM_HAVEN_FIXTURE_ROOT",
         "--profile=$FixtureProfile"
     )
+    if ($RawLibraryImage) {
+        # The raw image restores, is proved against its dump and is frozen as missing; the build only prepares it.
+        [void](Invoke-PerformanceImage @(
+            '--mode=restore-library-image', '--kind=raw', '--variants=missing', "--cloner-url=$imageClonerUrl",
+            "--library-image=$RawLibraryImage", "--pgbin=$Pgbin", "--fixture-root=$env:ALBUM_HAVEN_FIXTURE_ROOT",
+            "--profile=$FixtureProfile"
+        ))
+        $arguments += '--from-library-image'
+    } else {
+        Import-FixtureIntoDatabase 'missing'
+    }
     # The cold-start target starts from the deploy step's state; the library image carries it for every shard.
     if ($targetNames -contains 'cold-start' -or $LibraryImageExport) { $arguments += '--with-deploy-variant' }
     $built = Invoke-PerformanceImage $arguments
@@ -364,12 +391,18 @@ function Build-PerformanceImage {
     [void](Invoke-PerformanceImage @('--mode=verify', "--expected-key=$($built.key)"))
 }
 
-# The image job: dumps the built deploy and ready images with the inventory each shard's restore is proved against.
+# The image job: dumps the built deploy and ready images, and after a load the raw missing image, each with the
+# inventory a shard's restore is proved against.
 function Export-PerformanceLibraryImage {
-    [void](Invoke-PerformanceImage @(
-        '--mode=dump-library-image', "--cloner-url=$imageClonerUrl", "--library-image=$LibraryImageExport",
-        "--pgbin=$Pgbin", "--expected-key=$env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY"
-    ))
+    $exports = [ordered]@{ prepared = $LibraryImageExport }
+    if ($RawLibraryImageExport) { $exports.raw = $RawLibraryImageExport }
+    foreach ($kind in $exports.Keys) {
+        [void](Invoke-PerformanceImage @(
+            '--mode=dump-library-image', "--kind=$kind", "--cloner-url=$imageClonerUrl",
+            "--library-image=$($exports[$kind])", "--pgbin=$Pgbin",
+            "--expected-key=$env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY"
+        ))
+    }
 }
 
 # A shard given the run's library image restores it instead of loading and preparing the library, and freezes each

@@ -107324,6 +107324,81 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/artistsDrawerMidSlideTap.spec.js",
+    "case": "a tap over an album 0 ms into the drawer's slide only closes the drawer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a tap over an album 0 ms into the drawer's slide only closes the drawer"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistsDrawerMidSlideTap.spec.js",
+    "case": "a tap over an album 30 ms into the drawer's slide only closes the drawer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a tap over an album 30 ms into the drawer's slide only closes the drawer"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistsDrawerMidSlideTap.spec.js",
+    "case": "a tap over an album 90 ms into the drawer's slide only closes the drawer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a tap over an album 90 ms into the drawer's slide only closes the drawer"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistsDrawerMidSlideTap.spec.js",
+    "case": "a tap over an album 150 ms into the drawer's slide only closes the drawer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a tap over an album 150 ms into the drawer's slide only closes the drawer"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistsDrawerMidSlideTap.spec.js",
+    "case": "a tap over an album 400 ms into the drawer's slide only closes the drawer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a tap over an album 400 ms into the drawer's slide only closes the drawer"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/buttonLabelCentering.spec.js",
     "case": "settings (dark): every Button label and icon sits in the middle of its button",
     "profile": null,

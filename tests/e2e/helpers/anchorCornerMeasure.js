@@ -1,3 +1,6 @@
+import { expect } from '@playwright/test';
+import { waitForSettledMotion } from './settledMotion.js';
+
 /**
  * Reads each joined corner of an open trigger/panel pair from a device-pixel screenshot of the running app
  * (the real-app counterpart of tests/components/anchorJoinMeasure.js). A side is flush (the panel continues
@@ -6,8 +9,12 @@
  */
 export async function measureAnchorCorners(page, anchor, surface) {
   await page.mouse.move(1, 1);
-  // The cap colour animates back from the hover colour (220 ms).
-  await page.waitForTimeout(320);
+  // The cap colour animates back from the hover colour (220 ms): once the trigger is no longer hovered, that
+  // transition and the panel's motion finish.
+  // parity-check: allow-read-only-measurement-evaluate -- read whether the pointer still hovers the trigger
+  await expect.poll(() => anchor.evaluate((element) => element.matches(':hover'))).toBe(false);
+  await waitForSettledMotion(anchor);
+  await waitForSettledMotion(surface);
   const screenshot = await page.screenshot({ animations: 'disabled', scale: 'device' });
   const anchorHandle = await anchor.elementHandle();
   const surfaceHandle = await surface.elementHandle();

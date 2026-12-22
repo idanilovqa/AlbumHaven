@@ -56,6 +56,7 @@
           "tests/components/anchorJoinGeometry.spec.js",
           "tests/components/appCopy.spec.js",
           "tests/components/artistHeaderTwoLines.spec.js",
+          "tests/components/artistsDrawerMidSlideTap.spec.js",
           "tests/components/buttonBusySpinner.spec.js",
           "tests/components/clientLayoutPrepaint.spec.js",
           "tests/components/compactPlayerFocus.spec.js",

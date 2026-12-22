@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { MARKS_FILE_ENV, markInvocation, readInvocationMarks } = require('./invocation-marks.cjs');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('../playwright-exit-codes.cjs');
 const { readZipEntries } = require('./flake-report.cjs');
 const { RUNNER_EXCLUSIVE_TAG, helperInventoryErrors, runnerExclusiveScanErrors } = require('./runner-exclusive-scan.cjs');
@@ -747,9 +748,12 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   }
   // The write guard's row fingerprints: harness data beside the image, never uploaded.
   const guardRoot = path.join(fixtureWorkRoot, 'write-guard');
+  // Outside the uploaded blob folder, whose files are merged as reports.
+  const marksRoot = path.join(fixtureWorkRoot, 'invocation-marks');
   fs.mkdirSync(outputRoot, { recursive: true });
   fs.mkdirSync(blobRoot, { recursive: true });
   fs.mkdirSync(fixtureWorkRoot, { recursive: true });
+  fs.mkdirSync(marksRoot, { recursive: true });
   const portBase = Number(env.ALBUM_HAVEN_FUNCTIONAL_PORT_BASE);
   if (!Number.isInteger(portBase) || portBase < 1025 || portBase > 65532) {
     throw new Error('ALBUM_HAVEN_FUNCTIONAL_PORT_BASE must be a safe TCP port base');
@@ -1122,6 +1126,11 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     const testPaths = [...new Set(invocation.cases.map((ownedCase) => normalizeTestPath(ownedCase.test)))];
     const titlePattern = `(?:${invocation.cases.map((ownedCase) => regexEscape(ownedCase.case)).join('|')})${INLINE_TAGS}$`;
     const blobFile = path.join(blobRoot, `${invocationName}.zip`);
+    // Diagnostics: every process of the invocation appends its wall-clock marks here (invocation-marks.cjs).
+    const marksFile = path.join(marksRoot, `${invocationName}.jsonl`);
+    const marksEnv = { [MARKS_FILE_ENV]: marksFile };
+    fs.rmSync(marksFile, { force: true });
+    markInvocation('runner-spawn', { env: marksEnv });
     const invocationStartedAt = performance.now();
     const result = spawnSyncFn(
       process.execPath,
@@ -1142,14 +1151,25 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       ],
       {
         cwd: repoRoot,
-        env: { ...childEnv, PLAYWRIGHT_BLOB_OUTPUT_FILE: blobFile },
+        env: { ...childEnv, PLAYWRIGHT_BLOB_OUTPUT_FILE: blobFile, ...marksEnv },
         stdio: 'inherit',
         windowsHide: true,
       },
     );
+    markInvocation('runner-saw-exit', { env: marksEnv });
     timing('invocation', invocationStartedAt, {
       invocation: invocationName, cases: invocation.cases.length, variant: invocation.imageVariant,
     });
+    // One line per invocation with every mark, once its guard is done (the last mark).
+    const reportMarks = () => {
+      markInvocation('guard-done', { env: marksEnv });
+      const marks = readInvocationMarks(marksFile);
+      if (marks) {
+        process.stdout.write(`[functional-shard-timing] ${JSON.stringify({
+          shard: shardName, phase: 'invocation-marks', invocation: invocationName, ...marks,
+        })}\n`);
+      }
+    };
     // Run 50587190619: a wrapper that ended before Playwright's onBegin left no blob and no line naming
     // how it ended. Every invocation names its exit and which of its cases reached a result.
     const outcome = functionalCaseResults(blobFile, invocation.cases);
@@ -1162,7 +1182,10 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       casesWithResult: invocation.cases.length - outcome.withoutResult.length,
       casesWithoutResult: outcome.withoutResult.length,
     })}\n`);
-    if (result.signal || result.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) return { result, outcome };
+    if (result.signal || result.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
+      reportMarks();
+      return { result, outcome };
+    }
     // Report only, until each case's owned rows are declared (P9-CI-011): the application tables this
     // invocation, its fixture scenario and its app wrote since the clone.
     const touchedResult = runImage('touched');
@@ -1184,6 +1207,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       }
     }
     const writesSignal = reportInvocationWrites(invocation, invocationName);
+    reportMarks();
     return { result: writesSignal ? { signal: writesSignal } : result, outcome };
   };
 

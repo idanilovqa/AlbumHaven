@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { getProductionViewObserver } from '../helpers/productionViewObserver.js';
 import { expect, test as base } from '@playwright/test';
+import invocationMarks from '../../../scripts/ci/invocation-marks.cjs';
 import {
   readAuthenticatedStartupRelationProjectionReadiness,
   warmFunctionalBrowser,
@@ -362,7 +363,27 @@ const functionalBrowserWarmupFixtures = (
     : {}
 );
 
+// A functional invocation's diagnostic marks (scripts/ci/invocation-marks.cjs): the worker loads this module with
+// its first spec, and the worker's exit comes after its browser has closed.
+if (process.env.TEST_WORKER_INDEX !== undefined) {
+  invocationMarks.markInvocation('worker-spec-loaded');
+  process.once('exit', () => invocationMarks.markInvocation('worker-exit'));
+}
+
 export const test = base.extend({
+  // Diagnostics only, before any other worker fixture: when the worker's fixtures start and end.
+  invocationWorkerMarks: [async ({}, use) => {
+    invocationMarks.markInvocation('worker-fixtures-begin');
+    await use();
+    invocationMarks.markInvocation('worker-fixtures-end');
+  }, { scope: 'worker', auto: true }],
+  // The built-in browser, marked when a test first needs it and when its last user releases it (Playwright closes
+  // it next). Overriding it launches nothing new: a case that never uses it still launches none.
+  browser: [async ({ browser }, use) => {
+    invocationMarks.markInvocation('browser-launched');
+    await use(browser);
+    invocationMarks.markInvocation('browser-released');
+  }, { scope: 'worker' }],
   // First, and with no dependencies, so it captures before anything acts and restores after every
   // page and context of the test has closed (P9-CI-033 fix d; helpers/workerAccountReset.js).
   workerAccountReset: [async ({}, use, testInfo) => {

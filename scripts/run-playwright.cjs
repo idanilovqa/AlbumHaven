@@ -6,6 +6,7 @@ const http = require('node:http');
 const { randomBytes } = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('./playwright-exit-codes.cjs');
+const { markInvocation, markProcessStart } = require('./ci/invocation-marks.cjs');
 const { resolveRuntimeFlags } = require('./playwright-runtime-flags.cjs');
 const { assertNoStructuredStoreFiles } = require('./playwright-data-dir-check.cjs');
 const { isProblematicIndexReady } = require('./problematic-index-readiness.cjs');
@@ -338,6 +339,7 @@ function finalizeMainResult(result, options = {}) {
     exitCode,
   });
   stderr.write(`[playwright-wrapper-final-decision] ${JSON.stringify(diagnostic)}\n`);
+  markInvocation('wrapper-final-decision');
   processObject.exitCode = exitCode;
   return exitCode;
 }
@@ -1711,6 +1713,7 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
       ...options,
       getLaunchErrorFn: () => launchError,
     });
+    markInvocation('app-healthy', { env: childEnv });
     if (String(childEnv.ALBUM_HAVEN_FIXTURE_PROFILE || '').trim() === 'functional-core') {
       const authenticateFunctionalFixtureFn = options.authenticateFunctionalFixtureFn
         || authenticateFunctionalFixture;
@@ -1718,6 +1721,7 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
         fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
         sessionFile: childEnv[WORKER_SESSION_FILE_ENV],
       });
+      markInvocation('session-ready', { env: childEnv });
       const prewarmFunctionalFixtureFn = options.prewarmFunctionalFixtureFn
         || prewarmFunctionalFixture;
       const warmed = await prewarmFunctionalFixtureFn(port, {
@@ -1730,6 +1734,7 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
           `Managed functional fixture did not complete its gallery and cover warmup on port ${port}.`,
         );
       }
+      markInvocation('app-prewarmed', { env: childEnv });
       const waitForFunctionalFixtureBackgroundIdleFn = (
         options.waitForFunctionalFixtureBackgroundIdleFn
         || waitForFunctionalFixtureBackgroundIdle
@@ -1738,6 +1743,7 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
         fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
         requestHeaders,
       });
+      markInvocation('app-background-idle', { env: childEnv });
       const settleScan = String(childEnv[SETTLE_SCAN_ENV] || '').trim();
       if (settleScan && !SETTLE_SCAN_MODES.includes(settleScan)) {
         throw new Error(`${SETTLE_SCAN_ENV} must be one of ${SETTLE_SCAN_MODES.join(', ')}, not ${settleScan}.`);
@@ -3988,6 +3994,7 @@ async function runManagedPlaywrightAttempt(options = {}) {
       const resolvedIsolatedProviderPort = Number(
         isolatedProviderPort || childEnv.PLAYWRIGHT_PROVIDER_PORT || resolvedIsolatedAppPort + 2,
       );
+      markInvocation('app-start-begin', { env: childEnv });
       managedIsolatedChild = await startManagedIsolatedAppFn(childEnv, {
         port: resolvedIsolatedAppPort,
         providerPort: resolvedIsolatedProviderPort,
@@ -3998,6 +4005,7 @@ async function runManagedPlaywrightAttempt(options = {}) {
         },
       });
       managedIsolatedAppStarted = true;
+      markInvocation('app-ready', { env: childEnv });
       const managedRestartControlRoot = resolveManagedRestartControlRoot(
         childEnv,
         ownedIsolatedTempRoot,
@@ -4031,6 +4039,7 @@ async function runManagedPlaywrightAttempt(options = {}) {
       }
     }
     const playwrightAbortController = new AbortController();
+    markInvocation('playwright-spawn', { env: childEnv });
     const playwrightRunPromise = Promise.resolve().then(
       () => runPlaywrightProcessFn(
         passthroughArgv,
@@ -4074,6 +4083,7 @@ async function runManagedPlaywrightAttempt(options = {}) {
           }),
         ])
         : await playwrightRunPromise;
+      markInvocation('playwright-exit-seen', { env: childEnv });
     } catch (error) {
       if (managedAppFailure) throw preserveManagedAppFailure(error);
       throw error;
@@ -4137,6 +4147,7 @@ async function runManagedPlaywrightAttempt(options = {}) {
         // An app that stopped cleanly and exited 0 has released its database lock and closed its sessions itself.
         cleanAppExit = await stopManagedIsolatedAppFn(managedIsolatedChild, managedPorts) === 'clean'
           && managedIsolatedChild.exitCode === 0;
+        markInvocation('app-stopped', { env: childEnv });
         managedAttempt.isolatedAppCleanup.status = 'completed';
       } catch (error) {
         managedAttempt.isolatedAppCleanup.status = 'failed';
@@ -4268,6 +4279,8 @@ function wrapperStartedLine(pid = process.pid, now = new Date()) {
 
 async function main() {
   process.stdout.write(wrapperStartedLine());
+  markProcessStart('wrapper-process-start');
+  markInvocation('wrapper-main');
   let childEnv = loadDotEnvFile({
     ...process.env,
   });

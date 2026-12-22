@@ -1867,8 +1867,9 @@ def _link_duplicate_album_sources(
 ) -> list[dict[str, object]]:
     """Link physical copies across edition records without changing their queues. ``related_artists``:
     the pairs of folded album artists the stored Artist Family links (``_cross_artist_copies``).
-    ``separate_copy_keys``: albums linked as incomplete copies of another album (copy_folder_links); each one's
-    files are a container of their own within their folder, so the unrelated files beside them never hide it."""
+    ``separate_copy_keys``: albums linked as stray or incomplete copies of another album (copy_folder_links);
+    each one's files are a container of their own within their folder, so the unrelated files beside them never
+    hide it."""
     containers: dict[str, dict[str, Track]] = {}
     folder_paths: dict[str, str] = {}
     album_folder_keys: list[list[str]] = []

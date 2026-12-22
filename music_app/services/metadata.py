@@ -1108,7 +1108,9 @@ def _cd_image_tags(path: Path) -> dict[str, object]:
     sheet = cd_image.cue_sheet(image, file_name=path.name, album=first_tag(tags, ["album"]) or path.stem,
                                performer=first_tag(tags, ["albumartist", "artist"]) or "")
     return {**tags, "cuesheet": [sheet], "musicbrainz_disc_id": cd_image.musicbrainz_disc_id(image),
-            "duration_seconds": image.audio_sectors / cd_image.SECTORS_PER_SECOND, "codec": "CD-DA",
+            # Whole seconds, as every file's length; its sectors are its exact CUE frames (1/75 s each).
+            "duration_seconds": image.audio_sectors // cd_image.SECTORS_PER_SECOND,
+            "cd_image_frames": image.audio_sectors, "codec": "CD-DA",
             "sample_rate": cd_image.CD_SAMPLE_RATE, "bit_depth": 16, "bitrate": cd_image.CD_SAMPLE_RATE * 32}
 
 
@@ -1126,7 +1128,7 @@ def _with_cue_album_tags(path: Path, tags: dict[str, object]) -> dict[str, objec
     return filled
 
 
-CD_IMAGE_FIELDS = ("musicbrainz_disc_id", "cd_image_problem")
+CD_IMAGE_FIELDS = ("musicbrainz_disc_id", "cd_image_frames", "cd_image_problem")
 
 
 def _read_metadata_for_file(path: Path) -> dict[str, object]:
@@ -1157,8 +1159,7 @@ def _read_metadata_for_file(path: Path) -> dict[str, object]:
     disc_number = safe_int(disc_value)
     total_discs = safe_int(total_discs_value)
     disc_subtitle = first_tag(tags, ["discsubtitle", "disc subtitle", "disctitle", "disc title", "tsst"]) or first_custom_tag(tags, ["discsubtitle", "disc subtitle", "disctitle", "disc title", "tsst"])
-    # A CD image's length is exact to the frame (its sectors), so its last CUE track ends where its audio does.
-    duration_seconds = tags["duration_seconds"] if "musicbrainz_disc_id" in tags else safe_int(tags.get("duration_seconds"))
+    duration_seconds = safe_int(tags.get("duration_seconds"))
     year = extract_year(tags)
     release_date = extract_release_date(tags)
     edition = first_tag(tags, ["edition", "album edition", "albumedition", "version"]) or first_custom_tag(tags, ["edition", "album edition", "albumedition"])

@@ -3,7 +3,7 @@ import { MobileTouchFeedbackPage } from '../poms/mobileTouchFeedbackPage.js';
 import { waitForSettledMotion } from '../helpers/settledMotion.js';
 
 for (const palette of ['black', 'parchment-pine']) {
-  test(`phone touch boundaries, shared drawers and compact footer in ${palette}`, async ({ page, app, snapshot }) => {
+  test(`FTC-PHONE-FEEDBACK-042 phone touch boundaries, shared drawers and compact footer in ${palette}`, async ({ page, app, snapshot }) => {
     const phone = new MobileTouchFeedbackPage(page);
     await page.setViewportSize({ width: 390, height: 650 });
     await phone.usePalette(palette);
@@ -40,7 +40,7 @@ for (const palette of ['black', 'parchment-pine']) {
   });
 }
 
-test('album ratings precede tracks on one line; scrolled identity is top-aligned and initial scrollbars wait for touch', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-043 album ratings precede tracks on one line; scrolled identity is top-aligned and initial scrollbars wait for touch', async ({ page, app, snapshot }) => {
   const phone = new MobileTouchFeedbackPage(page);
   await phone.browseArtist();
   for (const mode of ['list', 'cards']) {
@@ -68,7 +68,7 @@ test('album ratings precede tracks on one line; scrolled identity is top-aligned
 
 
 for (const [width, palette] of [[390, 'black'], [320, 'parchment-pine']]) {
-  test(`mobile search retains query, reserves Settings and restores collapsed state at ${width}px`, async ({ page, app, snapshot }) => {
+  test(`FTC-PHONE-FEEDBACK-044 mobile search retains query, reserves Settings and restores collapsed state at ${width}px`, async ({ page, app, snapshot }) => {
     const phone = new MobileTouchFeedbackPage(page);
     await page.setViewportSize({ width, height: 844 });
     await phone.usePalette(palette);
@@ -123,7 +123,7 @@ for (const [width, palette] of [[390, 'black'], [320, 'parchment-pine']]) {
 
 
 for (const palette of ['black', 'parchment-pine']) {
-  test(`gallery counts retain the family-name column across narrow and roomy phones in ${palette}`, async ({ page, app, snapshot }) => {
+  test(`FTC-PHONE-FEEDBACK-045 gallery counts retain the family-name column across narrow and roomy phones in ${palette}`, async ({ page, app, snapshot }) => {
     const phone = new MobileTouchFeedbackPage(page);
     await phone.usePalette(palette);
     await phone.browseArtist();
@@ -146,7 +146,7 @@ for (const palette of ['black', 'parchment-pine']) {
 
 
 for (const palette of ['black', 'parchment-pine']) {
-  test(`Find Better Art glows without expanding its footer on phone and desktop in ${palette}`, async ({ page, app, snapshot }) => {
+  test(`FTC-PHONE-FEEDBACK-046 Find Better Art glows without expanding its footer on phone and desktop in ${palette}`, async ({ page, app, snapshot }) => {
     const phone = new MobileTouchFeedbackPage(page);
     await phone.usePalette(palette);
     for (const width of [390, 1440]) {

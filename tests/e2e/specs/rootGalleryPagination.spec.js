@@ -338,6 +338,24 @@ const PREPEND_DRIFT_SAMPLE_AFTER_PREPEND_MS = 11_000;
 const PREPEND_DRIFT_SAMPLE_CAP_MS = 45_000;
 const PREPEND_DRIFT_MAX_SAMPLES = 1200;
 
+// What the drift dump adds for an event: which anchor a restore followed, and which rows a measurement resized.
+function prependDriftEventDetails(event) {
+  if (event?.type === 'scroll-anchor-restored') {
+    const { albumKey, sectionOccurrenceKey, offsetTop, capturedScrollTop, from, caller } = event;
+    return { sequence: event.sequence, albumKey, sectionOccurrenceKey, offsetTop, capturedScrollTop, from, caller };
+  }
+  if (event?.type === 'measure-completed') {
+    return {
+      sequence: event.sequence,
+      changed: event.changed,
+      // The grid resizes a row when its measured height is at least 1/64 px off the modeled one.
+      changedRowMeasurements: (event.rowMeasurements || []).filter(row => row.measuredHeight > 0
+        && Math.abs(row.measuredHeight - row.modeledHeight) >= 1 / 64),
+    };
+  }
+  return undefined;
+}
+
 // The frames where the topmost card, its top, the render generation or artist_groups changed.
 function prependDriftTransitions(samples) {
   const transitions = [];
@@ -527,14 +545,6 @@ test('FTC-GALLERY-NAV-031 Artist Tree jump stays local when mounted and supports
 
     let resolvePrependAnchor;
     let rejectPrependAnchor;
-    let prependRequested = false;
-    const markPrependRequest = request => {
-      const url = new URL(request.url());
-      if (url.pathname === '/view-data'
-        && url.searchParams.get('gallery_page_direction') === 'previous') {
-        prependRequested = true;
-      }
-    };
     const prependAnchorAtResponse = new Promise((resolve, reject) => {
       resolvePrependAnchor = resolve;
       rejectPrependAnchor = reject;
@@ -556,8 +566,9 @@ test('FTC-GALLERY-NAV-031 Artist Tree jump stays local when mounted and supports
             top: card.getBoundingClientRect().top - scrollTop,
             bottom: card.getBoundingClientRect().bottom - scrollTop,
           }))
-          .filter(item => item.cardKey && item.sectionKey && item.bottom > 0 && item.top < scroll.clientHeight)
-          .sort((left, right) => left.top - right.top)[0];
+          // The grid's own anchor rule (VirtualArtistGrid.captureScrollAnchor): the first card in DOM order whose
+          // bottom is at least 1 px into view. A card showing less is one the grid does not hold.
+          .find(item => item.cardKey && item.sectionKey && item.bottom >= 1 && item.top < scroll.clientHeight);
         if (!visible) return null;
         return {
           cardKey: visible.cardKey,
@@ -567,7 +578,6 @@ test('FTC-GALLERY-NAV-031 Artist Tree jump stays local when mounted and supports
       }, { scrollSelector: '#albums-scroll', cardSelector: '.album-card[data-gallery-card-key]' });
       resolvePrependAnchor(anchor);
     };
-    page.on('request', markPrependRequest);
     page.on('response', capturePrependAnchor);
     const prependTimeout = setTimeout(() => {
       rejectPrependAnchor(new Error('Timed out waiting for a previous-page request'));
@@ -643,22 +653,12 @@ test('FTC-GALLERY-NAV-031 Artist Tree jump stays local when mounted and supports
       capMs: PREPEND_DRIFT_SAMPLE_CAP_MS,
       maxSamples: PREPEND_DRIFT_MAX_SAMPLES,
     }).catch(error => ({ samplerError: String(error?.message || error) }));
-    for (let attempt = 0; attempt < 40; attempt += 1) {
-      const box = await ui.galleryScroll.boundingBox();
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-      await page.mouse.wheel(0, -Math.max(500, Math.floor(box.height * 1.5)));
-      await page.waitForTimeout(40);
-      if (prependRequested) break;
-      // parity-check: allow-read-only-measurement-evaluate -- stop after reaching production's previous-page buffer
-      const reachedTopBuffer = await ui.galleryScroll.evaluate(element => (
-        element.scrollTop <= element.clientHeight * 2
-      ));
-      if (reachedTopBuffer) break;
-    }
-      [retainedAnchor] = await Promise.all([prependAnchorAtResponse, previousResponse]);
+    // The response below records the album that must not move, so no wheel may land once its page is requested.
+    [retainedAnchor] = await Promise.all([
+      prependAnchorAtResponse, previousResponse, galleryActions.galleryPage.wheelUpUntilPreviousPageRequested(),
+    ]);
     } finally {
       clearTimeout(prependTimeout);
-      page.off('request', markPrependRequest);
       page.off('response', capturePrependAnchor);
     }
     expect(retainedAnchor?.cardKey, 'Previous-page request must retain a visible album anchor').toBeTruthy();
@@ -718,7 +718,11 @@ test('FTC-GALLERY-NAV-031 Artist Tree jump stays local when mounted and supports
           renderGeneration: event.renderGeneration,
           scrollTop: event.scrollTop,
           viewportTop: event.viewportTop,
+          ...prependDriftEventDetails(event),
         })),
+        // The latest of each, in case a burst has turned the bounded event list over.
+        latestAnchorRestore: prependDriftEventDetails(gridDiagnostics?.lastByType?.['scroll-anchor-restored']),
+        latestMeasurement: prependDriftEventDetails(gridDiagnostics?.lastByType?.['measure-completed']),
       })}`);
       throw prependDriftFailure;
     }

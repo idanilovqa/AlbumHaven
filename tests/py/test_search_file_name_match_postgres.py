@@ -40,6 +40,10 @@ def _seed(connection) -> None:
         ).fetchone()["id"]
         for name in ("Neal Morse", "Calibration Artist")
     ]
+    # Each inserted track and file fires row triggers that journal it for projections this search never reads, most
+    # of this test's time. Both tables have AFTER triggers only, so their rows are the same without them.
+    for table in ("local_tracks", "local_track_files"):
+        connection.execute(f"alter table library.{table} disable trigger user")
     # Fifteen tracks an album, as on the owner's library (163k files, 14,782 albums).
     connection.execute(
         """insert into library.local_albums (library_id, artist_id, album_key, title)
@@ -72,6 +76,8 @@ def _seed(connection) -> None:
             where tracks.library_id = %(library_id)s and tracks.track_key like 'calibration-track-%%'""",
         {"library_id": library_id, "named": _NAMED_FILES, "folder": _FOLDER_FILES},
     )
+    for table in ("local_tracks", "local_track_files"):
+        connection.execute(f"alter table library.{table} enable trigger user")
     connection.execute("analyze library.local_albums")
     connection.execute("analyze library.local_tracks")
     connection.execute("analyze library.local_track_files")
@@ -116,6 +122,7 @@ def test_live_a_file_name_match_reads_only_matching_names_at_library_scale(monke
         assert file_name_matches["Actual Loops"] == 1, "the search did not run its file-name match"
         assert file_name_matches["Actual Rows"] == _NAMED_FILES
         rows_read = _rows_read(file_name_matches, "local_track_files")
+        print(f"file-name match: {file_name_matches['Actual Rows']} rows, {rows_read} rows read")
         # Not the 612 files of the matching folders, and not growing with the library's 163k files.
         assert rows_read <= _NAMED_FILES + 64, f"{rows_read} rows read:\n" + "\n".join(map(str, _nodes(file_name_matches)))
     finally:

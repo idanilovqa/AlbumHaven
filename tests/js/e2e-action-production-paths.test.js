@@ -3382,16 +3382,18 @@ test('FTC-OPS-003C proves the enabled cover cancel action is rendered only while
     { covers_in_progress: true },
   ];
   const observedPaths = [];
+  // Only polling moves this clock, so a busy machine cannot use up the limit.
+  let currentTime = 0;
   const activeStatus = await waitForStatusCoverScan({
     async get(url) {
       observedPaths.push(url);
-      const payload = payloads.shift();
+      const payload = payloads.shift() ?? { covers_in_progress: false };
       return {
         ok: () => true,
         async json() { return payload; },
       };
     },
-  }, { timeoutMs: 100, pollMs: 1 });
+  }, { timeoutMs: 100, pollMs: 1, now: () => currentTime, sleep: async (milliseconds) => { currentTime += milliseconds; } });
   assert.equal(activeStatus.covers_in_progress, true);
   assert.deepEqual(observedPaths, ['/status', '/status']);
 
@@ -4679,6 +4681,7 @@ test('gallery album scroll accepts a target that intersects after the final atta
   let targetLookups = 0;
   let viewportReads = 0;
   const actions = new GalleryActions({
+    readModeledAlbumDirection: async () => 0,
     async waitForGalleryScrollMovement(previousScrollTop, direction) {
       movementWaits.push([previousScrollTop, direction]);
     },
@@ -4748,6 +4751,7 @@ test('gallery album scroll observes an exact target after the final explicit whe
   let scrollTop = 0;
   let targetLookups = 0;
   const actions = new GalleryActions({
+    readModeledAlbumDirection: async () => 0,
     async waitForGalleryScrollMovement(previousScrollTop, direction) {
       movementWaits.push([previousScrollTop, direction]);
     },
@@ -4802,6 +4806,7 @@ test('gallery album scroll reaches an exact target beyond sixteen virtual window
   let scrollTop = 0;
   let targetLookups = 0;
   const actions = new GalleryActions({
+    readModeledAlbumDirection: async () => 0,
     async waitForGalleryScrollMovement(previousScrollTop, direction) {
       movementWaits.push([previousScrollTop, direction]);
       assert.ok(scrollTop > previousScrollTop);
@@ -4858,6 +4863,7 @@ test('gallery album scroll stops after exhausting the measured scroll boundary',
   let scrollTop = 0;
   let targetLookups = 0;
   const actions = new GalleryActions({
+    readModeledAlbumDirection: async () => 0,
     async waitForGalleryScrollMovement(previousScrollTop, direction) {
       movementWaits.push([previousScrollTop, direction]);
       assert.ok(scrollTop > previousScrollTop);
@@ -5210,6 +5216,7 @@ test('gallery traversal reverses from a settled virtual boundary instead of poll
     },
   };
   const actions = new GalleryActions({
+    readModeledAlbumDirection: async () => 0,
     async readAlbumTargetState() {
       return {
         activeLoader: false,
@@ -5328,8 +5335,11 @@ test('track modal cover readiness rejects loading placeholders and requires a fi
 
   assert.match(trackModal, /naturalWidth\s*>\s*0/);
   assert.match(trackModal, /getBoundingClientRect\(\)\.width\s*>\s*0/);
-  assert.match(trackModal, /albumCoverImage\.evaluateAll/);
-  assert.match(trackModal, /coverPlaceholder\.getAttribute\('data-album-artbox-state'\)\s*===\s*'empty'/);
+  const readSummary = trackModal.slice(trackModal.indexOf('  async readSummary() {'), trackModal.indexOf('  async waitForLoadedSummary('));
+  // One page read answers for the cover and its placeholder; track-modal-actions.test.js proves what it reports.
+  assert.equal(readSummary.match(/\.evaluate\(/g)?.length, 1);
+  assert.doesNotMatch(readSummary, /evaluateAll|(?:coverPlaceholder|missingArtbox)\.(?:isVisible|getAttribute)/);
+  assert.match(trackModal, /coverPlaceholder\.getAttribute\('data-album-artbox-state'\)\s*===\s*'empty'/, 'the load wait accepts only an empty box');
   assert.doesNotMatch(trackModal, /return coverLoaded \|\| coverPlaceholderVisible/);
 });
 
@@ -6727,6 +6737,7 @@ test('gallery traversal waits for a pending root page before treating the loaded
   let boundaryWaits = 0;
   const target = { count: async () => pageArrived ? 1 : 0 };
   const actions = new GalleryActions({
+    readModeledAlbumDirection: async () => 0,
     sectionByArtistHeading: () => ({ getByRole: () => ({ first: () => target }) }),
     async waitForRootGalleryBoundaryProgress(previous) {
       boundaryWaits += 1;
@@ -6908,6 +6919,7 @@ test('direct gallery traversal preserves finite deadlines across boundary reconc
     await assert.rejects(method.call({
       galleryPage: {
         sectionByArtistHeading: () => ({ getByRole: () => ({ first: () => ({ count: async () => 0 }) }) }),
+        readModeledAlbumDirection: async () => 0,
         readAlbumTargetState: async () => ({ busy: true }),
       },
       async readGalleryScrollState() {

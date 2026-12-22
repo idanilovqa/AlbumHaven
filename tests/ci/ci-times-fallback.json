@@ -3,7 +3,8 @@
   "savedBy": {
     "source": "tests/ci/ci-times-fallback.json",
     "measuredFrom": "pr-gates runs 51022548035, 51035660632, 51058187926, 51068145093, 51074597324, 51077114128, 51135583709, 51138201776 (2026-12-22)",
-    "note": "Read only when no store can be restored. Shared-app batch members share their batch's measured span equally."
+    "note": "Read only when no store can be restored. Shared-app batch members share their batch's measured span equally.",
+    "browserMeasuredFrom": "pr-gates runs 51163929914 (attempt 1), 51154232605, 51153287462, 51153258270: each spec file's summed test durations from the list reporter; a job's setup is its wall time less its tests over its workers, the middle five samples kept"
   },
   "units": {
     "performance:album-title-search": [
@@ -285,6 +286,456 @@
       6.5,
       6.2,
       7.7
+    ],
+    "components:tests/components/albumAdditionalArtbox.spec.js": [
+      4.6
+    ],
+    "components:tests/components/albumArtworkFit.spec.js": [
+      3.6
+    ],
+    "components:tests/components/albumDetailsArtboxIndependentStep.spec.js": [
+      51.3
+    ],
+    "components:tests/components/albumDetailsCoverShuffle.spec.js": [
+      40.3
+    ],
+    "components:tests/components/albumDetailsFrontCover.spec.js": [
+      5.0
+    ],
+    "components:tests/components/albumDetailsOrderedCovers.spec.js": [
+      0.8
+    ],
+    "components:tests/components/albumSecondArtboxSize.spec.js": [
+      0.5
+    ],
+    "components:tests/components/albumTrackPlayingSpectrum.spec.js": [
+      4.7
+    ],
+    "components:tests/components/albumTrackTable.spec.js": [
+      14.9
+    ],
+    "components:tests/components/albumTrackTableTouch.spec.js": [
+      1.4
+    ],
+    "components:tests/components/alertActionStability.spec.js": [
+      0.6
+    ],
+    "components:tests/components/anchorJoinGeometry.spec.js": [
+      65.6
+    ],
+    "components:tests/components/androidUpdateMenu.spec.js": [
+      4.4
+    ],
+    "components:tests/components/appBarSettingsIcon.spec.js": [
+      0.2
+    ],
+    "components:tests/components/appCopy.spec.js": [
+      39.6
+    ],
+    "components:tests/components/appearanceWorkspace.spec.js": [
+      34.5
+    ],
+    "components:tests/components/artQualityAlert.spec.js": [
+      2.9
+    ],
+    "components:tests/components/artistHeaderLabelsBeforeActions.spec.js": [
+      2.8
+    ],
+    "components:tests/components/artistHeaderLabelsFit.spec.js": [
+      6.5
+    ],
+    "components:tests/components/artistHeaderTwoLines.spec.js": [
+      14.0
+    ],
+    "components:tests/components/artistInfoMobileSheet.spec.js": [
+      0.8
+    ],
+    "components:tests/components/artistInfoScrollAnchor.spec.js": [
+      9.0
+    ],
+    "components:tests/components/artistTreeAllArtistsRow.spec.js": [
+      0.3
+    ],
+    "components:tests/components/artistTreeFoldCardSharpness.spec.js": [
+      192.7
+    ],
+    "components:tests/components/artistTreeReflow.spec.js": [
+      4.6
+    ],
+    "components:tests/components/artistsDrawerMidSlideTap.spec.js": [
+      2.4
+    ],
+    "components:tests/components/bottomSheetSlide.spec.js": [
+      1.8
+    ],
+    "components:tests/components/buttonBusySpinner.spec.js": [
+      2.9
+    ],
+    "components:tests/components/buttonInteractionOutline.spec.js": [
+      3.7
+    ],
+    "components:tests/components/buttonLabelCentering.spec.js": [
+      6.7
+    ],
+    "components:tests/components/calendarPicker.spec.js": [
+      0.6
+    ],
+    "components:tests/components/clientLayoutPrepaint.spec.js": [
+      1.0
+    ],
+    "components:tests/components/closeButtonConsistency.spec.js": [
+      0.5
+    ],
+    "components:tests/components/compactPlayerFocus.spec.js": [
+      3.3
+    ],
+    "components:tests/components/coverChosenDuringSearch.spec.js": [
+      1.9
+    ],
+    "components:tests/components/coverLookupAlbumPage.spec.js": [
+      1.0
+    ],
+    "components:tests/components/coverLookupArtboxSamePicture.spec.js": [
+      5.5
+    ],
+    "components:tests/components/coverLookupDrawerFocus.spec.js": [
+      2.3
+    ],
+    "components:tests/components/coverLookupDrawerHeader.spec.js": [
+      2.0
+    ],
+    "components:tests/components/coverLookupDrawerKeyboard.spec.js": [
+      6.1
+    ],
+    "components:tests/components/coverLookupFrames.spec.js": [
+      0.5
+    ],
+    "components:tests/components/coverLookupLongPress.spec.js": [
+      12.0
+    ],
+    "components:tests/components/coverLookupMobileHeader.spec.js": [
+      2.0
+    ],
+    "components:tests/components/coverLookupMutationBusy.spec.js": [
+      1.6
+    ],
+    "components:tests/components/coverLookupPasteRealModal.spec.js": [
+      15.0
+    ],
+    "components:tests/components/coverLookupPastedAfterSave.spec.js": [
+      6.3
+    ],
+    "components:tests/components/coverLookupPastedDelete.spec.js": [
+      1.0
+    ],
+    "components:tests/components/coverLookupPastedDuplicate.spec.js": [
+      5.8
+    ],
+    "components:tests/components/coverLookupPastedKept.spec.js": [
+      1.9
+    ],
+    "components:tests/components/coverLookupSelectionDuringUpdate.spec.js": [
+      1.6
+    ],
+    "components:tests/components/coverLookupSuggestedGlow.spec.js": [
+      0.8
+    ],
+    "components:tests/components/coverLookupTaskCard.spec.js": [
+      1.9
+    ],
+    "components:tests/components/coverLookupTaskOpening.spec.js": [
+      0.9
+    ],
+    "components:tests/components/coverLookupTwoArtboxSelection.spec.js": [
+      5.2
+    ],
+    "components:tests/components/coverSourceBadge.spec.js": [
+      6.8
+    ],
+    "components:tests/components/customCollections.spec.js": [
+      12.2
+    ],
+    "components:tests/components/dropdownControl.spec.js": [
+      1.5
+    ],
+    "components:tests/components/duplicateFolderAlert.spec.js": [
+      0.9
+    ],
+    "components:tests/components/editTagsLayoutVisibility.spec.js": [
+      1.3
+    ],
+    "components:tests/components/galleryBarAlignment.spec.js": [
+      1.9
+    ],
+    "components:tests/components/galleryCardHoverYear.spec.js": [
+      0.8
+    ],
+    "components:tests/components/galleryCardIdentity.spec.js": [
+      2.3
+    ],
+    "components:tests/components/galleryCardKeyboard.spec.js": [
+      1.9
+    ],
+    "components:tests/components/galleryCardMetadataMotion.spec.js": [
+      11.6
+    ],
+    "components:tests/components/galleryCardStacking.spec.js": [
+      0.8
+    ],
+    "components:tests/components/galleryHeaderMobileActions.spec.js": [
+      2.2
+    ],
+    "components:tests/components/galleryPlayerBoundary.spec.js": [
+      0.4
+    ],
+    "components:tests/components/galleryViewCluster.spec.js": [
+      1.2
+    ],
+    "components:tests/components/integrationsSectionHeadings.spec.js": [
+      3.2
+    ],
+    "components:tests/components/librarySourceCard.spec.js": [
+      3.0
+    ],
+    "components:tests/components/libraryStatusPage.spec.js": [
+      3.6
+    ],
+    "components:tests/components/logHistoryRelationRetry.spec.js": [
+      0.7
+    ],
+    "components:tests/components/loginKeyboard.spec.js": [
+      1.5
+    ],
+    "components:tests/components/loopRangeControls.spec.js": [
+      2.0
+    ],
+    "components:tests/components/looseTracksFoundRowBlink.spec.js": [
+      3.0
+    ],
+    "components:tests/components/looseTracksHeaderAlignment.spec.js": [
+      0.6
+    ],
+    "components:tests/components/looseTracksNavigationCycles.spec.js": [
+      54.0
+    ],
+    "components:tests/components/looseTracksPageOverLoader.spec.js": [
+      0.5
+    ],
+    "components:tests/components/looseTracksPerformance.spec.js": [
+      6.5
+    ],
+    "components:tests/components/looseTracksPlaybackTick.spec.js": [
+      1.1
+    ],
+    "components:tests/components/looseTracksProblemAndPreparation.spec.js": [
+      1.1
+    ],
+    "components:tests/components/looseTracksTableDensity.spec.js": [
+      1.0
+    ],
+    "components:tests/components/mobileAlbumDetailsMarkers.spec.js": [
+      5.4
+    ],
+    "components:tests/components/mobileGalleryHeaderTruncation.spec.js": [
+      0.5
+    ],
+    "components:tests/components/mobileLibraryModeButtons.spec.js": [
+      1.0
+    ],
+    "components:tests/components/modalEscape.spec.js": [
+      2.1
+    ],
+    "components:tests/components/navigationTreeReconciliation.spec.js": [
+      0.2
+    ],
+    "components:tests/components/navigationTreeStickyHeader.spec.js": [
+      0.5
+    ],
+    "components:tests/components/pageHeaderAlignment.spec.js": [
+      0.9
+    ],
+    "components:tests/components/phoneHeaderSlots.spec.js": [
+      1.8
+    ],
+    "components:tests/components/playerViews.spec.js": [
+      9.8
+    ],
+    "components:tests/components/playerWaveformBusy.spec.js": [
+      10.1
+    ],
+    "components:tests/components/problemExclusionRuleOrder.spec.js": [
+      0.5
+    ],
+    "components:tests/components/problemFilterMenuScroll.spec.js": [
+      1.2
+    ],
+    "components:tests/components/problematicFilesVirtualFocus.spec.js": [
+      1.2
+    ],
+    "components:tests/components/problematicListSelectionLeaves.spec.js": [
+      0.9
+    ],
+    "components:tests/components/radioOptionDot.spec.js": [
+      1.4
+    ],
+    "components:tests/components/ruleRevertConfirm.spec.js": [
+      11.0
+    ],
+    "components:tests/components/savedLoopLightTheme.spec.js": [
+      2.6
+    ],
+    "components:tests/components/searchInput.spec.js": [
+      11.3
+    ],
+    "components:tests/components/searchSettlesAcrossPolls.spec.js": [
+      3.8
+    ],
+    "components:tests/components/secondArtboxDuplicatePicture.spec.js": [
+      1.4
+    ],
+    "components:tests/components/settingsHeaderSurface.spec.js": [
+      2.9
+    ],
+    "components:tests/components/settingsPageFooter.spec.js": [
+      1.2
+    ],
+    "components:tests/components/settingsResponsivePrimitives.spec.js": [
+      1.0
+    ],
+    "components:tests/components/sharedSpinner.spec.js": [
+      0.5
+    ],
+    "components:tests/components/sidebarPlayer.spec.js": [
+      54.5
+    ],
+    "components:tests/components/smallAlertOverlay.spec.js": [
+      14.4
+    ],
+    "components:tests/components/sourceBadgeUnified.spec.js": [
+      3.6
+    ],
+    "components:tests/components/sourceMarkerHover.spec.js": [
+      10.3
+    ],
+    "components:tests/components/startupProgress.spec.js": [
+      9.1
+    ],
+    "components:tests/components/statisticsAfterListen.spec.js": [
+      1.2
+    ],
+    "components:tests/components/tagFieldEdgeCaret.spec.js": [
+      11.7
+    ],
+    "components:tests/components/textOnlyControls.spec.js": [
+      1.6
+    ],
+    "components:tests/components/triggerAnchorSurface.spec.js": [
+      22.6
+    ],
+    "components:tests/components/versionPickerTreeItem.spec.js": [
+      0.2
+    ],
+    "components:tests/components/virtualGalleryAnchorRule.spec.js": [
+      0.6
+    ],
+    "components:tests/components/virtualGalleryCardRetention.spec.js": [
+      1.0
+    ],
+    "components:tests/components/virtualGalleryPrependRequestAnchor.spec.js": [
+      2.8
+    ],
+    "components:tests/components/virtualGalleryResize.spec.js": [
+      2.3
+    ],
+    "components:tests/components/virtualGalleryResizeAnchor.spec.js": [
+      31.8
+    ],
+    "components:tests/components/virtualGallerySpacerGeometry.spec.js": [
+      3.7
+    ],
+    "mobile-feedback:tests/e2e/mobile-feedback/appearanceRecovery.spec.js": [
+      29.4
+    ],
+    "mobile-feedback:tests/e2e/mobile-feedback/approvedOptions.spec.js": [
+      80.9
+    ],
+    "mobile-feedback:tests/e2e/mobile-feedback/artistTreeDrawer.spec.js": [
+      80.1
+    ],
+    "mobile-feedback:tests/e2e/mobile-feedback/galleryPinchPreview.spec.js": [
+      254.4
+    ],
+    "mobile-feedback:tests/e2e/mobile-feedback/mobileFeedback.spec.js": [
+      87.5
+    ],
+    "mobile-feedback:tests/e2e/mobile-feedback/mobileHeader.spec.js": [
+      26.0
+    ],
+    "mobile-feedback:tests/e2e/mobile-feedback/mobileHeaderRegression.spec.js": [
+      28.7
+    ],
+    "mobile-feedback:tests/e2e/mobile-feedback/mobileLoops.spec.js": [
+      67.0
+    ],
+    "mobile-feedback:tests/e2e/mobile-feedback/mobilePolish.spec.js": [
+      65.5
+    ],
+    "mobile-feedback:tests/e2e/mobile-feedback/mobileTouchFeedback.spec.js": [
+      101.6
+    ],
+    "mobile-feedback:tests/e2e/mobile-feedback/ownerFeedback.spec.js": [
+      114.3
+    ],
+    "mobile-feedback:tests/e2e/mobile-feedback/responsiveTransitions.spec.js": [
+      28.1
+    ],
+    "mobile-feedback:tests/e2e/mobile-feedback/settingsFeedback.spec.js": [
+      84.8
+    ],
+    "mobile-feedback:tests/e2e/mobile-feedback/settingsInteractions.spec.js": [
+      72.5
+    ],
+    "mobile-feedback:tests/e2e/mobile-feedback/surfaceDismissal.spec.js": [
+      53.5
+    ],
+    "mobile-feedback:tests/e2e/mobile-feedback/trackTablePinch.spec.js": [
+      43.0
+    ],
+    "mobile-layout:tests/e2e/mobile-layout/mobileLayout.spec.js": [
+      119.3
+    ],
+    "phase7-admin:tests/e2e/phase7/admin-management/adminManagement.spec.js": [
+      72.0
+    ],
+    "phase7-admin:tests/e2e/phase7/admin-management/capabilityBoundary.spec.js": [
+      356.0
+    ],
+    "phase7-admin:tests/e2e/phase7/admin-management/capabilityEditor.spec.js": [
+      103.0
+    ],
+    "phase7-admin:tests/e2e/phase7/admin-management/capabilityMixedTheme.spec.js": [
+      24.4
+    ],
+    "phase7-admin:tests/e2e/phase7/admin-management/capabilityPresentation.spec.js": [
+      13.9
+    ],
+    "phase7-admin:tests/e2e/phase7/admin-management/capabilityTvCovers.spec.js": [
+      17.9
+    ],
+    "phase7-admin:tests/e2e/phase7/admin-management/capabilityUnavailable.spec.js": [
+      11.2
+    ],
+    "phase7-admin:tests/e2e/phase7/admin-management/capabilityVisibility.spec.js": [
+      56.0
+    ],
+    "phase7-admin:tests/e2e/phase7/admin-management/persistentSettings.spec.js": [
+      21.0
+    ],
+    "phase7-admin:tests/e2e/phase7/admin-management/roleAssignment.spec.js": [
+      26.5
+    ],
+    "phase7-auth:tests/e2e/phase7/auth-lifecycle/authLifecycle.spec.js": [
+      89.2
     ]
   },
   "setups": {
@@ -357,6 +808,26 @@
       60.8,
       72.4,
       70.5
+    ],
+    "components:job": [
+      87.0,
+      93.5,
+      194.3,
+      204.0,
+      211.9
+    ],
+    "phase7:job": [
+      101.3,
+      113.8,
+      130.7,
+      169.2
+    ],
+    "mobile:job": [
+      127.0,
+      127.6,
+      129.4,
+      156.2,
+      159.6
     ]
   },
   "plan": null

@@ -132,9 +132,13 @@ test('a cancelled run saves no times, every tier merges only what it ran, and on
   const job = workflow.slice(start, workflow.indexOf('\n  ci_ownership:\n'));
   assert.ok(start > 0);
   // Not after a cancelled run: its jobs' reports may be missing or partial, and none of them is saved.
-  assert.match(job, /\n    if: \$\{\{ !cancelled\(\) && needs\.review_scope\.result == 'success' && needs\.review_scope\.outputs\.run_performance == 'true'/);
+  assert.match(job, /\n    if: \$\{\{ !cancelled\(\) && needs\.review_scope\.result == 'success' && needs\.review_scope\.outputs\.ci_plan == 'true'/);
+  // After every planned job: the performance and the browser suites.
+  for (const need of ['e2e_performance_ci', 'test_components', 'e2e_mobile', 'e2e_phase7', 'e2e_phase7_boundary']) {
+    assert.match(job.slice(0, job.indexOf('\n    if:')), new RegExp(`\\n      - ${need}$`, 'm'), need);
+  }
   // The reports of this run (an intermediate run's are only its selected units) and the store saved per attempt.
-  assert.match(job, /pattern: ci-times-performance-\*/);
+  assert.match(job, /pattern: ci-times-\*\n/);
   assert.match(job, /key: ci-times-v1-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/);
   assert.match(job, /\$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && '--plan /);
   assert.match(job, /--run-plan "\$RUNNER_TEMP\/ci-plan\/ci-plan\.json"\n\s+--summary "\$GITHUB_STEP_SUMMARY"/);
@@ -153,4 +157,82 @@ test('the times are saved under the path and key prefix both restores use, or no
   for (const step of restores) assert.match(workflow.slice(step.index, step.index + 400), /restore-keys: ci-times-v1-\n/);
   // ci_times writes the merged store over the path it restored and saved.
   assert.match(workflow, /--store "\$RUNNER_TEMP\/ci-times\/ci-times\.json"\n\s+--out "\$RUNNER_TEMP\/ci-times\/ci-times\.json"/);
+});
+
+const BROWSER_SELECTION = { ...SELECTION, browser: ['components', 'mobile-layout', 'mobile-feedback', 'phase7-auth', 'phase7-admin'] };
+
+test('a run plans the selected browser groups with the performance suite, and their matrices come from the plan', () => {
+  const planned = plan({ selection: BROWSER_SELECTION, store: { ...times.readStore(null).store } });
+  const groups = [...new Set(planned.jobs.filter((job) => job.suite === 'browser').map((job) => job.group))];
+  assert.deepEqual(groups, ['components', 'mobile', 'phase7']);
+  const outputs = planCi.matrixOutputs(planned);
+  assert.deepEqual(JSON.parse(outputs.components_shards_json), ['1']);
+  assert.deepEqual(JSON.parse(outputs.mobile_shards_json), ['1', '2']);
+  const files = JSON.parse(outputs.browser_plan_json);
+  assert.deepEqual(Object.keys(files).sort(), planned.jobs.filter((job) => job.suite === 'browser').map((job) => job.id).sort());
+  assert.deepEqual(files['phase7:boundary'], { 'phase7-admin': ['tests/e2e/phase7/admin-management/capabilityBoundary.spec.js'] });
+  // Without a browser selection nothing of it is planned.
+  assert.deepEqual(JSON.parse(planCi.matrixOutputs(plan()).components_shards_json), []);
+});
+
+test('a job reads its own files of one suite from the plan, and an unknown job fails', () => {
+  const planned = plan({ selection: BROWSER_SELECTION, store: { ...times.readStore(null).store } });
+  const env = { BROWSER_PLAN_JSON: planCi.matrixOutputs(planned).browser_plan_json };
+  const lines = [];
+  planCi.main(['files', '--job', 'mobile:2', '--suite', 'mobile-feedback'], { env, write: (text) => lines.push(text) });
+  assert.deepEqual(lines.join('').trim().split('\n'), planned.jobs.find((job) => job.id === 'mobile:2').files['mobile-feedback']);
+  // A suite the job has no files of prints nothing, so the job skips that suite's step.
+  const none = [];
+  planCi.main(['files', '--job', 'phase7:boundary', '--suite', 'phase7-auth'], { env, write: (text) => none.push(text) });
+  assert.equal(none.join(''), '');
+  assert.throws(() => planCi.main(['files', '--job', 'components:9', '--suite', 'components'], { env, write: () => {} }),
+    /the run's plan has no browser job components:9/);
+});
+
+test('main takes over a plan with browser jobs only when it holds exactly today\'s spec files', () => {
+  const planned = plan({ selection: BROWSER_SELECTION, store: { ...times.readStore(null).store } });
+  assert.equal(planCi.inheritPlan(planned, { selection: BROWSER_SELECTION }).ok, true);
+  const dropped = { ...planned, jobs: planned.jobs.map((job) => (job.id === 'components:1' ? { ...job, units: job.units.slice(1) } : job)) };
+  assert.match(planCi.inheritPlan(dropped, { selection: BROWSER_SELECTION }).reason, /^the plan does not hold components:tests\/components\//);
+  assert.deepEqual(planCi.inheritPlan(planned, { selection: SELECTION }),
+    { ok: false, reason: 'the plan holds the components suite, which is not selected' });
+});
+
+test('the jobs main reused from the pull request run are named from its reuse claim', () => {
+  const planned = plan({ selection: BROWSER_SELECTION, store: { ...times.readStore(null).store } });
+  const performance = planned.jobs.filter((job) => job.suite === 'performance').map((job) => job.shard);
+  const claim = { runId: '7', jobs: ['test_components', 'e2e_phase7', 'e2e_phase7_boundary'], functionalLegs: [], performanceLegs: [performance[0]] };
+  assert.deepEqual(planCi.reusedJobIds(planned, claim).sort(),
+    ['components:1', 'phase7:boundary', 'phase7:main', `performance:${performance[0]}`].sort());
+  assert.deepEqual(planCi.reusedJobIds(planned, null), []);
+  // A whole reused performance job reuses every performance job of the plan.
+  assert.deepEqual(planCi.reusedJobIds(planned, { ...claim, jobs: ['e2e_performance_ci'], performanceLegs: [] }).sort(),
+    performance.map((shard) => `performance:${shard}`).sort());
+});
+
+test('the reused command names the reused job ids and their run for the times merge', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-plan-reused-'));
+  try {
+    const planned = plan({ selection: BROWSER_SELECTION, store: { ...times.readStore(null).store } });
+    fs.writeFileSync(path.join(directory, 'plan.json'), JSON.stringify(planned));
+    const output = path.join(directory, 'output');
+    planCi.main(['reused', '--plan', path.join(directory, 'plan.json'), '--reuse', JSON.stringify({ runId: '7', jobs: ['e2e_mobile'] }),
+      '--github-output', output]);
+    planCi.main(['reused', '--plan', path.join(directory, 'plan.json'), '--reuse', 'null', '--github-output', output]);
+    assert.equal(fs.readFileSync(output, 'utf8'), 'run_id=7\njobs=["mobile:1","mobile:2"]\nrun_id=\njobs=[]\n');
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('a focused job\'s partial report may leave its planned files out, never run one twice or elsewhere', () => {
+  const planned = plan();
+  const [first] = planned.jobs;
+  const reports = reportsFor(planned).map((report) => (report.job === first.id ? { ...report, partial: true, units: [] } : report));
+  assert.deepEqual(planCi.verifyRan(planned, reports), []);
+  const twice = { ...reports[0], units: [{ unit: first.units[0], passed: true }, { unit: first.units[0], passed: true }] };
+  assert.deepEqual(planCi.verifyRan(planned, [twice, ...reports.slice(1)]), [`${first.units[0]} ran 2 times`]);
 });

@@ -150,14 +150,14 @@ test('the merge command takes this run\'s reports and, on main, the reused jobs\
     const out = path.join(directory, 'store.json');
     times.main(['merge', '--store', path.join(directory, 'none.json'), '--out', out, '--run', '2',
       '--reports', path.join(directory, 'ours'), '--reused-reports', path.join(directory, 'theirs'),
-      '--reused-jobs', JSON.stringify(['playback-media']), '--plan', path.join(directory, 'plan.json')]);
+      '--reused-jobs', JSON.stringify(['performance:playback-media']), '--plan', path.join(directory, 'plan.json')]);
     const store = JSON.parse(fs.readFileSync(out, 'utf8'));
     // scan-library ran again on main: only main's own sample; playback-media was reused: the pull request run's.
     assert.deepEqual(store.units['performance:scan-cold'].slice(-1), [71]);
     assert.equal(store.units['performance:scan-cold'].includes(69), false);
     assert.deepEqual(store.units['performance:playback-start'].slice(-1), [120]);
     assert.deepEqual(store.plan, { schemaVersion: 1, jobs: [] });
-    assert.deepEqual(store.savedBy, { run: '2', reusedJobs: ['playback-media'] });
+    assert.deepEqual(store.savedBy, { run: '2', reusedJobs: ['performance:playback-media'] });
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -204,4 +204,12 @@ test('the drift table marks a job over 18 min and one more than 20% off, each jo
   ]);
   assert.match(summary, /\| performance:a \(attempt 2\) \| prepared \| 600 \| 780 \| \+180 \(\+30%\) \| more than 20% off \|/);
   assert.match(summary, /\| performance:b \| built \| 1000 \| 1100 \| \+100 \(\+10%\) \| over 18 min \|/);
+});
+
+test('a partial (focused) report gives no samples but is recorded as merged', () => {
+  const report = { run: '3', attempt: '1', job: 'components:1', partial: true, units: [{ unit: 'components:a', seconds: 4, passed: true }], setups: { 'components:job': 9 } };
+  const merged = times.mergeReports(times.emptyStore(), [report]);
+  assert.equal(merged.units['components:a'], undefined);
+  assert.equal(merged.setups['components:job'], undefined);
+  assert.deepEqual(merged.merged, ['3:components:1:1']);
 });

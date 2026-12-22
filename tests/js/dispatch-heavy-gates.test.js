@@ -297,9 +297,10 @@ test('the gate runner selects focused cases by the same rule as the helper', () 
 
 test('--plan <run> --job <shard> replays one planned performance job: its units, pieces included, as focused targets', () => {
   const plan = { schemaVersion: 1, jobs: [
-    { id: 'performance:synthetic-production-library-1', shard: 'synthetic-production-library-1',
+    { id: 'performance:synthetic-production-library-1', suite: 'performance', shard: 'synthetic-production-library-1',
       targets: [{ name: 'artist-family', groups: null }, { name: 'artist-tree-scroll-navigation', groups: ['back-and-scroll'] }] },
-    { id: 'performance:scan-library', shard: 'scan-library', targets: [{ name: 'scan-cold', groups: null }] },
+    { id: 'performance:scan-library', suite: 'performance', shard: 'scan-library', targets: [{ name: 'scan-cold', groups: null }] },
+    { id: 'components:1', suite: 'browser', group: 'components', shard: '1', units: ['components:tests/components/a.spec.js'] },
   ] };
   const reads = [];
   const { gh, calls } = fakeGh([]);
@@ -314,7 +315,11 @@ test('--plan <run> --job <shard> replays one planned performance job: its units,
   assert.match(lines.join('\n'), /replaying synthetic-production-library-1 of run 8765/);
   assert.throws(() => main(['--ref', SHA, '--plan', '8765', '--job', 'missing'], {
     gh, resolveCommit: () => SHA, log: () => {}, approvedTitles: () => TITLES, readPlan: () => plan,
-  }), /run 8765's plan has no performance job missing; it has synthetic-production-library-1, scan-library/);
+  }), /run 8765's plan has no performance job missing; it has synthetic-production-library-1, scan-library$/);
+  // A browser job's shard is not a performance job.
+  assert.throws(() => main(['--ref', SHA, '--plan', '8765', '--job', '1'], {
+    gh, resolveCommit: () => SHA, log: () => {}, approvedTitles: () => TITLES, readPlan: () => plan,
+  }), /run 8765's plan has no performance job 1;/);
   assert.throws(() => main(['--ref', SHA, '--plan', '8765'], { gh, resolveCommit: () => SHA, log: () => {}, readPlan: () => plan }),
     /--plan and --job go together/);
 });

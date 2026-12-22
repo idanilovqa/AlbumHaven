@@ -136,9 +136,10 @@ function decide(selection, runs, limit = MAX_ACTIVE_HEAVY_RUNS) {
 
 // One planned performance job's units, as the focused gate's targets.
 function planJobTargets(plan, runId, shard) {
-  const job = (plan.jobs || []).find((entry) => entry.shard === shard);
+  const performance = (plan.jobs || []).filter((entry) => entry.suite === 'performance');
+  const job = performance.find((entry) => entry.shard === shard);
   if (!job) {
-    throw new Error(`run ${runId}'s plan has no performance job ${shard}; it has ${(plan.jobs || []).map((entry) => entry.shard).join(', ')}`);
+    throw new Error(`run ${runId}'s plan has no performance job ${shard}; it has ${performance.map((entry) => entry.shard).join(', ')}`);
   }
   return job.targets.map((target) => (target.groups ? `${target.name}#${target.groups.join('+')}` : target.name));
 }

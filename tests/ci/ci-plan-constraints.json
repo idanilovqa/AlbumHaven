@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "purpose": "What the CI planner (scripts/ci/plan-ci.cjs) must respect; it holds no placement. Every spec file under a suite's testDir is planned exactly once, from the measured times (tests/ci/ci-times-fallback.json until a store restores).",
+  "browser": {
+    "components": {
+      "reason": "Component tests split by spec file; two Playwright workers in a job.",
+      "workers": 2,
+      "suites": {
+        "components": { "config": "playwright.component.config.js", "testDir": "tests/components" }
+      }
+    },
+    "mobile": {
+      "reason": "The phone layout and feedback suites share each job: one provisioning, the layout suite first, then feedback.",
+      "workers": 1,
+      "suites": {
+        "mobile-layout": { "config": "playwright.mobile-layout.config.js", "testDir": "tests/e2e/mobile-layout" },
+        "mobile-feedback": { "config": "playwright.mobile-feedback.config.js", "testDir": "tests/e2e/mobile-feedback" }
+      }
+    },
+    "phase7": {
+      "reason": "Two fixed jobs with their own gate results: the capability boundary file in its own job, the auth suite and the rest of the admin suite in the other (P9-CI-051, question 41).",
+      "workers": 1,
+      "fixedJobs": ["main", "boundary"],
+      "pinned": {
+        "boundary": ["tests/e2e/phase7/admin-management/capabilityBoundary.spec.js"]
+      },
+      "otherwise": "main",
+      "suites": {
+        "phase7-auth": { "config": "playwright.phase7-auth.config.js", "testDir": "tests/e2e/phase7/auth-lifecycle" },
+        "phase7-admin": { "config": "playwright.phase7-admin.config.js", "testDir": "tests/e2e/phase7/admin-management" }
+      }
+    }
+  }
+}

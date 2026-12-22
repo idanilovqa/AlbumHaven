@@ -724,12 +724,12 @@ jobs:
     if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_components == 'true' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_components') }}
     runs-on: windows-2025
     timeout-minutes: 30
-    # Question 41 (owner-approved): three shards of spec files balanced by measured time
-    # (tests/ci/browser-suite-shards.json); the gates read the matrix's combined result.
+    # The CI plan's component jobs, each with its spec files (scripts/ci/plan-browser-suites.cjs, from measured
+    # times); the gates read the matrix's combined result.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: ${{ fromJSON(needs.review_scope.outputs.components_shards_json) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -771,17 +771,35 @@ jobs:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_chrome.outputs.chrome-path }}
         run: node scripts/ci/write-foundation-version-manifest.cjs --profile=component --output=${{ runner.temp }}/foundation-version-manifest-component.json
 
-      - name: Validate browser suite shards
-        run: node scripts/ci/browser-suite-shard.cjs --validate
-
       - name: Run component tests
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_chrome.outputs.chrome-path }}
           PLAYWRIGHT_PYTHON: ${{ env.pythonLocation }}\python.exe
+          BROWSER_PLAN_JSON: ${{ needs.review_scope.outputs.browser_plan_json }}
+          CI_TIMES_PARTS_DIR: ${{ runner.temp }}\ci-times-parts
         run: |
-          $files = @(node scripts/ci/browser-suite-shard.cjs components ${{ matrix.shard }})
-          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Component shard ${{ matrix.shard }} has no files." }
+          $files = @(node scripts/ci/plan-ci.cjs files --job "components:${{ matrix.shard }}" --suite components)
+          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Component job ${{ matrix.shard }} has no files." }
           npm run test:component -- @files
+
+      # The job's time report (scripts/ci/playwright-times-reporter.cjs): each spec file it ran, and its time from
+      # the runner's start of the job, for the gate's exactly-once check and the ci_times store.
+      - name: Write the job's time report
+        if: ${{ !cancelled() }}
+        run: |
+          $worker = Get-Process -Name Runner.Worker | Sort-Object StartTime -Descending | Select-Object -First 1
+          node scripts/ci/playwright-times-reporter.cjs finish --parts "$env:RUNNER_TEMP\ci-times-parts" --job "components:${{ matrix.shard }}" `
+            --started-at $worker.StartTime.ToUniversalTime().ToString('o') --out "$env:RUNNER_TEMP\ci-times-report\ci-times-report.json"
+          if ($LASTEXITCODE -ne 0) { throw 'The job time report was not written.' }
+
+      - name: Upload the job's time report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-times-components-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\ci-times-report\ci-times-report.json
+          if-no-files-found: ignore
+          retention-days: 7
 
       # Screenshot failures keep their expected, actual and diff images for owner review.
       - name: Upload component test failure results
@@ -1286,8 +1304,8 @@ jobs:
   # P9-CI-051: the short auth suite runs in the admin suite's job instead of paying a job's setup of
   # its own. Each suite keeps its own database, step, diagnostics artifact and gate result: the
   # outputs report each suite's own outcome, under its own name, to the verification gates.
-  # Question 41 (owner-approved): Phase 7 runs in two jobs. This one runs the auth suite and the admin
-  # suite's shard 1; e2e_phase7_boundary runs admin shard 2 (tests/ci/browser-suite-shards.json).
+  # Question 41 (owner-approved): Phase 7 runs in two jobs. This one runs the auth suite and the admin suite but
+  # its capability boundary file, which e2e_phase7_boundary runs (tests/ci/ci-plan-constraints.json).
   e2e_phase7:
     name: "E2E: Phase 7 Auth and Admin"
     needs:
@@ -1359,6 +1377,7 @@ jobs:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_phase7_chrome.outputs.chrome-path }}
           FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
           FOCUSED_EXACT_CASES_JSON: ${{ needs.review_scope.outputs.focused_exact_cases_json }}
+          CI_TIMES_PARTS_DIR: ${{ runner.temp }}\ci-times-parts
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
@@ -1418,11 +1437,13 @@ jobs:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_phase7_chrome.outputs.chrome-path }}
           FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
           FOCUSED_EXACT_CASES_JSON: ${{ needs.review_scope.outputs.focused_exact_cases_json }}
+          BROWSER_PLAN_JSON: ${{ needs.review_scope.outputs.browser_plan_json }}
+          CI_TIMES_PARTS_DIR: ${{ runner.temp }}\ci-times-parts
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
-          $files = @(node scripts/ci/browser-suite-shard.cjs phase7-admin 1)
-          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Phase 7 admin shard 1 has no files." }
+          $files = @(node scripts/ci/plan-ci.cjs files --job phase7:main --suite phase7-admin)
+          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Phase 7 job phase7:main has no admin files." }
           if ($env:FOCUSED_STAGE -eq "exact") {
             $caseIds = @($env:FOCUSED_EXACT_CASES_JSON | ConvertFrom-Json)
             if ($caseIds.Count -gt 0) {
@@ -1454,6 +1475,30 @@ jobs:
           name: phase7-admin-debug-${{ github.run_attempt }}
           path: test-results/playwright-artifacts/phase7-admin
           if-no-files-found: warn
+          retention-days: 7
+
+      # The job's time report (scripts/ci/playwright-times-reporter.cjs): each spec file it ran, and its time from
+      # the runner's start of the job, for the gate's exactly-once check and the ci_times store.
+      - name: Write the job's time report
+        if: ${{ !cancelled() }}
+        env:
+          FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
+          FOCUSED_EXACT_CASES_JSON: ${{ needs.review_scope.outputs.focused_exact_cases_json }}
+        run: |
+          $worker = Get-Process -Name Runner.Worker | Sort-Object StartTime -Descending | Select-Object -First 1
+          $focused = $env:FOCUSED_STAGE -eq 'exact' -and @($env:FOCUSED_EXACT_CASES_JSON | ConvertFrom-Json).Count -gt 0
+          $partial = if ($focused) { @('--partial') } else { @() }
+          node scripts/ci/playwright-times-reporter.cjs finish --parts "$env:RUNNER_TEMP\ci-times-parts" --job "phase7:main" `
+            --started-at $worker.StartTime.ToUniversalTime().ToString('o') --out "$env:RUNNER_TEMP\ci-times-report\ci-times-report.json" @partial
+          if ($LASTEXITCODE -ne 0) { throw 'The job time report was not written.' }
+
+      - name: Upload the job's time report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-times-phase7-main-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\ci-times-report\ci-times-report.json
+          if-no-files-found: ignore
           retention-days: 7
 
       # Each suite's gate result is its own step's outcome, except that a passing suite fails with the
@@ -1544,11 +1589,13 @@ jobs:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_phase7_chrome.outputs.chrome-path }}
           FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
           FOCUSED_EXACT_CASES_JSON: ${{ needs.review_scope.outputs.focused_exact_cases_json }}
+          BROWSER_PLAN_JSON: ${{ needs.review_scope.outputs.browser_plan_json }}
+          CI_TIMES_PARTS_DIR: ${{ runner.temp }}\ci-times-parts
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
-          $files = @(node scripts/ci/browser-suite-shard.cjs phase7-admin 2)
-          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Phase 7 admin shard 2 has no files." }
+          $files = @(node scripts/ci/plan-ci.cjs files --job phase7:boundary --suite phase7-admin)
+          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Phase 7 job phase7:boundary has no admin files." }
           if ($env:FOCUSED_STAGE -eq "exact") {
             $caseIds = @($env:FOCUSED_EXACT_CASES_JSON | ConvertFrom-Json)
             if ($caseIds.Count -gt 0) {
@@ -1582,6 +1629,30 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+      # The job's time report (scripts/ci/playwright-times-reporter.cjs): each spec file it ran, and its time from
+      # the runner's start of the job, for the gate's exactly-once check and the ci_times store.
+      - name: Write the job's time report
+        if: ${{ !cancelled() }}
+        env:
+          FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
+          FOCUSED_EXACT_CASES_JSON: ${{ needs.review_scope.outputs.focused_exact_cases_json }}
+        run: |
+          $worker = Get-Process -Name Runner.Worker | Sort-Object StartTime -Descending | Select-Object -First 1
+          $focused = $env:FOCUSED_STAGE -eq 'exact' -and @($env:FOCUSED_EXACT_CASES_JSON | ConvertFrom-Json).Count -gt 0
+          $partial = if ($focused) { @('--partial') } else { @() }
+          node scripts/ci/playwright-times-reporter.cjs finish --parts "$env:RUNNER_TEMP\ci-times-parts" --job "phase7:boundary" `
+            --started-at $worker.StartTime.ToUniversalTime().ToString('o') --out "$env:RUNNER_TEMP\ci-times-report\ci-times-report.json" @partial
+          if ($LASTEXITCODE -ne 0) { throw 'The job time report was not written.' }
+
+      - name: Upload the job's time report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-times-phase7-boundary-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\ci-times-report\ci-times-report.json
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Report Phase 7 suite results
         id: phase7_results
         if: ${{ always() }}
@@ -1605,11 +1676,11 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 45
     # Question 41 (owner-approved): four shards of the layout and feedback spec files, balanced by
-    # measured time (tests/ci/browser-suite-shards.json); the gates read the matrix's combined result.
+    # measured time (scripts/ci/plan-browser-suites.cjs); the gates read the matrix's combined result.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON(needs.review_scope.outputs.mobile_shards_json) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -1660,12 +1731,12 @@ jobs:
 
       - name: Select this shard's phone spec files
         id: mobile_files
+        env:
+          BROWSER_PLAN_JSON: ${{ needs.review_scope.outputs.browser_plan_json }}
         run: |
-          node scripts/ci/browser-suite-shard.cjs --validate
-          if ($LASTEXITCODE -ne 0) { throw "Browser suite shards are invalid." }
           foreach ($suite in @('layout', 'feedback')) {
-            $files = @(node scripts/ci/browser-suite-shard.cjs "mobile-$suite" ${{ matrix.shard }})
-            if ($LASTEXITCODE -ne 0) { throw "Could not read the mobile-$suite shard." }
+            $files = @(node scripts/ci/plan-ci.cjs files --job "mobile:${{ matrix.shard }}" --suite "mobile-$suite")
+            if ($LASTEXITCODE -ne 0) { throw "Could not read job ${{ matrix.shard }}'s mobile-$suite files." }
             "$suite=$($files -join ' ')" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
 
@@ -1676,6 +1747,7 @@ jobs:
           PLAYWRIGHT_BROWSER: chrome
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_mobile_chrome.outputs.chrome-path }}
           SHARD_FILES: ${{ steps.mobile_files.outputs.layout }}
+          CI_TIMES_PARTS_DIR: ${{ runner.temp }}\ci-times-parts
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
@@ -1688,6 +1760,7 @@ jobs:
           PLAYWRIGHT_BROWSER: chrome
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_mobile_chrome.outputs.chrome-path }}
           SHARD_FILES: ${{ steps.mobile_files.outputs.feedback }}
+          CI_TIMES_PARTS_DIR: ${{ runner.temp }}\ci-times-parts
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
@@ -1725,6 +1798,25 @@ jobs:
             test-results/mobile-layout
             test-results/mobile-feedback
           if-no-files-found: warn
+          retention-days: 7
+
+      # The job's time report (scripts/ci/playwright-times-reporter.cjs): each spec file it ran, and its time from
+      # the runner's start of the job, for the gate's exactly-once check and the ci_times store.
+      - name: Write the job's time report
+        if: ${{ !cancelled() }}
+        run: |
+          $worker = Get-Process -Name Runner.Worker | Sort-Object StartTime -Descending | Select-Object -First 1
+          node scripts/ci/playwright-times-reporter.cjs finish --parts "$env:RUNNER_TEMP\ci-times-parts" --job "mobile:${{ matrix.shard }}" `
+            --started-at $worker.StartTime.ToUniversalTime().ToString('o') --out "$env:RUNNER_TEMP\ci-times-report\ci-times-report.json"
+          if ($LASTEXITCODE -ne 0) { throw 'The job time report was not written.' }
+
+      - name: Upload the job's time report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-times-mobile-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\ci-times-report\ci-times-report.json
+          if-no-files-found: ignore
           retention-days: 7
 
   e2e_functional:
@@ -2182,13 +2274,14 @@ jobs:
         run: .\scripts\ci\write-postgres-server-log.ps1
 
       # The units this job ran, for the gate's exactly-once check and the ci_times store.
+      # hashFiles reads only the workspace; a job that wrote no report uploads nothing and the gate names its units.
       - name: Upload the job's time report
-        if: ${{ always() && hashFiles(format('{0}/ci-times-report.json', runner.temp)) != '' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: ci-times-performance-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}\ci-times-report.json
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 7
 
       - name: Upload performance foundation 1 foundation-versions-performance-${{ steps.shard.outputs.target1 }}
@@ -2731,11 +2824,16 @@ jobs:
       binary_functional_change: ${{ steps.classify.outputs.binary_functional_change }}
       functional_shards_json: ${{ steps.classify.outputs.functional_shards_json }}
       functional_jobs_json: ${{ steps.classify.outputs.functional_jobs_json }}
-      # The CI plan (scripts/ci/plan-ci.cjs): the performance jobs and each one's targets. A rerun of failed jobs
+      # The CI plan (scripts/ci/plan-ci.cjs): the performance and browser jobs and each one's units. A rerun of failed jobs
       # keeps these outputs, so it runs the same plan.
       performance_selection_json: ${{ steps.classify.outputs.performance_selection_json }}
       performance_shards_json: ${{ steps.plan.outputs.performance_shards_json || '[]' }}
       performance_plan_json: ${{ steps.plan.outputs.performance_plan_json || '{}' }}
+      # The browser suites' jobs and each one's spec files (scripts/ci/plan-browser-suites.cjs).
+      components_shards_json: ${{ steps.plan.outputs.components_shards_json || '[]' }}
+      mobile_shards_json: ${{ steps.plan.outputs.mobile_shards_json || '[]' }}
+      browser_plan_json: ${{ steps.plan.outputs.browser_plan_json || '{}' }}
+      ci_plan: ${{ steps.plan.outcome == 'success' }}
       # Main-run reuse (scripts/ci/main-reuse.cjs): on a push to main, what the pull request's run already proved,
       # and the functional and performance legs still to run. Elsewhere nothing is reused.
       reuse_json: ${{ steps.reuse.outputs.reuse_json || 'null' }}
@@ -2824,7 +2922,7 @@ jobs:
       # A push to main takes over the plan of the pull request run main reuse would take jobs from, so that main
       # reuse compares the same jobs (scripts/ci/main-reuse.cjs candidate, scripts/ci/plan-ci.cjs inheritPlan).
       - name: Find the pull request run whose plan main takes over
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.classify.outputs.pipeline_mode == 'full' && steps.classify.outputs.run_performance == 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.classify.outputs.pipeline_mode == 'full' && (steps.classify.outputs.run_performance == 'true' || steps.classify.outputs.run_components == 'true' || steps.classify.outputs.run_mobile_e2e == 'true' || steps.classify.outputs.run_phase7_auth == 'true' || steps.classify.outputs.run_phase7_admin == 'true') }}
         id: candidate
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -2867,7 +2965,7 @@ jobs:
       # The measured times (scripts/ci/ci-times.cjs): a pull request reads its own entries, then main's; main reads
       # only its own. Without an entry the plan uses tests/ci/ci-times-fallback.json and says so.
       - name: Restore the measured CI times
-        if: ${{ steps.classify.outputs.run_performance == 'true' }}
+        if: ${{ (steps.classify.outputs.run_performance == 'true' || steps.classify.outputs.run_components == 'true' || steps.classify.outputs.run_mobile_e2e == 'true' || steps.classify.outputs.run_phase7_auth == 'true' || steps.classify.outputs.run_phase7_admin == 'true') }}
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ci-times/ci-times.json
@@ -2875,10 +2973,15 @@ jobs:
           restore-keys: ci-times-v1-
 
       - name: Plan the run
-        if: ${{ steps.classify.outputs.run_performance == 'true' }}
+        if: ${{ (steps.classify.outputs.run_performance == 'true' || steps.classify.outputs.run_components == 'true' || steps.classify.outputs.run_mobile_e2e == 'true' || steps.classify.outputs.run_phase7_auth == 'true' || steps.classify.outputs.run_phase7_admin == 'true') }}
         id: plan
         env:
           PLAN_SELECTION_JSON: ${{ steps.classify.outputs.performance_selection_json }}
+          PLAN_BROWSER_SUITES: >-
+            ${{ steps.classify.outputs.run_components == 'true' && 'components' || '' }},
+            ${{ steps.classify.outputs.run_mobile_e2e == 'true' && 'mobile-layout,mobile-feedback' || '' }},
+            ${{ steps.classify.outputs.run_phase7_auth == 'true' && 'phase7-auth' || '' }},
+            ${{ steps.classify.outputs.run_phase7_admin == 'true' && 'phase7-admin' || '' }}
         run: >-
           node scripts/ci/plan-ci.cjs plan
           --store "$RUNNER_TEMP/ci-times/ci-times.json"
@@ -3661,7 +3764,11 @@ jobs:
     needs:
       - review_scope
       - e2e_performance_ci
-    if: ${{ !cancelled() && needs.review_scope.result == 'success' && needs.review_scope.outputs.run_performance == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      - test_components
+      - e2e_mobile
+      - e2e_phase7
+      - e2e_phase7_boundary
+    if: ${{ !cancelled() && needs.review_scope.result == 'success' && needs.review_scope.outputs.ci_plan == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -3686,41 +3793,39 @@ jobs:
           key: ci-times-v1-${{ github.run_id }}
           restore-keys: ci-times-v1-
 
-      # A run whose performance jobs wrote no report (all reused, or none reached a target) has nothing to download.
+      # A run whose planned jobs wrote no report (all reused, or none reached a test) has nothing to download.
       - name: Download this run's time reports
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          pattern: ci-times-performance-*
+          pattern: ci-times-*
           path: ${{ runner.temp }}/ci-times-reports
-
-      - name: Name the jobs main reused
-        id: reused
-        env:
-          REUSE_JSON: ${{ needs.review_scope.outputs.reuse_json }}
-          PERFORMANCE_SHARDS_JSON: ${{ needs.review_scope.outputs.performance_shards_json }}
-        run: |
-          node -e '
-            const reuse = JSON.parse(process.env.REUSE_JSON || "null");
-            const shards = reuse?.jobs.includes("e2e_performance_ci") ? JSON.parse(process.env.PERFORMANCE_SHARDS_JSON) : (reuse?.performanceLegs || []);
-            require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, `run_id=${reuse && shards.length ? reuse.runId : ""}\njobs=${JSON.stringify(shards)}\n`);
-          '
-
-      - name: Download the reused jobs' time reports
-        if: ${{ steps.reused.outputs.run_id != '' }}
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          pattern: ci-times-performance-*
-          run-id: ${{ steps.reused.outputs.run_id }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/ci-times-reused-reports
 
       - name: Download the run's plan
         uses: actions/download-artifact@v4
         with:
           name: ci-plan
           path: ${{ runner.temp }}/ci-plan
+
+      - name: Name the jobs main reused
+        id: reused
+        env:
+          REUSE_JSON: ${{ needs.review_scope.outputs.reuse_json }}
+        run: >-
+          node scripts/ci/plan-ci.cjs reused
+          --plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
+          --reuse "$REUSE_JSON"
+          --github-output "$GITHUB_OUTPUT"
+
+      - name: Download the reused jobs' time reports
+        if: ${{ steps.reused.outputs.run_id != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ci-times-*
+          run-id: ${{ steps.reused.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ci-times-reused-reports
 
       - name: Merge the measured times
         env:
@@ -3938,28 +4043,28 @@ jobs:
 
       # Every unit the plan gave a job that ran here ran exactly once, in that job (scripts/ci/plan-ci.cjs verifyRan).
       - name: Download the plan
-        if: ${{ needs.review_scope.outputs.run_performance == 'true' && needs.e2e_performance_ci.result != 'skipped' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        if: ${{ needs.review_scope.outputs.ci_plan == 'true' && needs.review_scope.outputs.skip_tests != 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: actions/download-artifact@v4
         with:
           name: ci-plan
           path: ${{ runner.temp }}/ci-plan
 
-      - name: Download the performance jobs' time reports
-        if: ${{ needs.review_scope.outputs.run_performance == 'true' && needs.e2e_performance_ci.result != 'skipped' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      - name: Download the planned jobs' time reports
+        if: ${{ needs.review_scope.outputs.ci_plan == 'true' && needs.review_scope.outputs.skip_tests != 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: actions/download-artifact@v4
         with:
-          pattern: ci-times-performance-*
+          pattern: ci-times-*
           path: ${{ runner.temp }}/ci-times-reports
 
       - name: Check each planned unit ran exactly once
-        if: ${{ needs.review_scope.outputs.run_performance == 'true' && needs.e2e_performance_ci.result != 'skipped' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        if: ${{ needs.review_scope.outputs.ci_plan == 'true' && needs.review_scope.outputs.skip_tests != 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
         env:
-          PERFORMANCE_SHARDS_RUN_JSON: ${{ needs.review_scope.outputs.performance_shards_run_json }}
+          REUSE_JSON: ${{ needs.review_scope.outputs.reuse_json }}
         run: >-
           node scripts/ci/plan-ci.cjs verify
           --plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
           --reports "$RUNNER_TEMP/ci-times-reports"
-          --jobs "$PERFORMANCE_SHARDS_RUN_JSON"
+          --reuse "$REUSE_JSON"
 
       - name: Validate trusted cloud conclusion
         if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}

@@ -1,15 +1,21 @@
 // The CI planner: one plan per run, made in review_scope from the units the run selected and the measured
 // times (scripts/ci/ci-times.cjs). Every job runs exactly its plan's units, writes which it ran, and the
 // Cloud Verification Gate checks each planned unit ran exactly once in its planned job (verifyRan). A rerun
-// of failed jobs reads the same plan (review_scope is not rerun); a push to main takes over the merged pull request run's plan when it fits (inheritPlan), so main reuse
-// compares like with like. `dispatch-heavy-gates.cjs --plan <run> --job <shard>` reads a run's ci-plan artifact
-// to replay one job on the heavy runner. Only constraints are checked in; no placement is.
+// of failed jobs reads the same plan (review_scope is not rerun); a push to main takes over the merged pull
+// request run's plan when it fits (inheritPlan), so main reuse compares like with like.
+// `dispatch-heavy-gates.cjs --plan <run> --job <shard>` reads a run's ci-plan artifact to replay one job on the
+// heavy runner. The planned suites are the performance targets (pack-performance-shards.cjs) and the browser
+// suites' spec files (plan-browser-suites.cjs). Only constraints are checked in (tests/ci/ci-plan-constraints.json
+// and the performance target registry); no placement is.
 //
 // Usage:
 //   node scripts/ci/plan-ci.cjs plan [--selection <file>] --out <file> [--store <file>] [--inherit <file>]
 //                                    [--github-output <file>] [--summary <file>]
 //     (without --selection, PLAN_SELECTION_JSON holds the classifier's performance selection)
-//   node scripts/ci/plan-ci.cjs verify --plan <file> --reports <dir> [--jobs <json list of shards that ran>]
+//     (PLAN_BROWSER_SUITES: the selected browser suites, comma-separated, of tests/ci/ci-plan-constraints.json)
+//   node scripts/ci/plan-ci.cjs files --job <id> --suite <suite>   (BROWSER_PLAN_JSON: the plan's browser files)
+//   node scripts/ci/plan-ci.cjs reused --plan <file> --reuse <main reuse claim json> --github-output <file>
+//   node scripts/ci/plan-ci.cjs verify --plan <file> --reports <dir> [--reuse <main reuse claim json>]
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -17,6 +23,7 @@ const ciTimes = require('./ci-times.cjs');
 const { planPerformance } = require('./pack-performance-shards.cjs');
 const { PERFORMANCE_PROFILES } = require('./resolve-ci-shard.cjs');
 const { targetVariants } = require('../run-performance-playwright.cjs');
+const { BROWSER_CONSTRAINTS, browserSpecFiles, groupOf, planBrowser } = require('./plan-browser-suites.cjs');
 
 const SCHEMA_VERSION = 1;
 
@@ -26,7 +33,14 @@ function planSuites({ selection, store, previousPlan }) {
     if (!PERFORMANCE_PROFILES[profile]) throw new Error(`unknown performance profile ${profile}`);
     if (targets.length) profiles[profile] = { libraryImage: PERFORMANCE_PROFILES[profile].libraryImage === true, targets };
   }
-  return planPerformance({ profiles, store, previousPlan });
+  const performance = planPerformance({ profiles, store, previousPlan });
+  const browser = planBrowser({ suites: selection.browser || [], store, previousPlan });
+  return {
+    jobs: [...performance.jobs, ...browser.jobs],
+    moves: [...performance.moves, ...browser.moves],
+    warnings: [...performance.warnings, ...browser.warnings],
+    estimated: [...performance.estimated, ...browser.estimated],
+  };
 }
 
 function planRun({ selection, store, storeSource, run = {} }) {
@@ -47,13 +61,33 @@ function selectedTargets(selection) {
   return [...new Set(Object.values(selection.performance || {}).flat())];
 }
 
+// Why a plan's browser jobs cannot be taken over, or null: they must be the selected suites' and hold exactly
+// today's spec files, each once.
+function inheritBrowser(plan, selection) {
+  const suites = selection.browser || [];
+  const units = plan.jobs.filter((job) => job.suite === 'browser').flatMap((job) => job.units);
+  const extra = [...new Set(units.map((unit) => unit.slice(0, unit.indexOf(':'))))].find((suite) => !suites.includes(suite));
+  if (extra) return `the plan holds the ${extra} suite, which is not selected`;
+  for (const suite of suites) {
+    const wanted = browserSpecFiles(BROWSER_CONSTRAINTS[groupOf(suite)].suites[suite].testDir).map((file) => `${suite}:${file}`);
+    const missing = wanted.find((unit) => !units.includes(unit));
+    if (missing) return `the plan does not hold ${missing}`;
+    const stale = units.find((unit) => unit.startsWith(`${suite}:`) && !wanted.includes(unit));
+    if (stale) return `the plan holds ${stale}, which no longer exists`;
+  }
+  if (new Set(units).size !== units.length) return 'the plan runs a spec file twice';
+  return null;
+}
+
 // Takes over another run's plan when it runs exactly the selected targets, each whole or as one declared way to
 // split it. Main uses it for the merged pull request run's plan.
 function inheritPlan(plan, { selection }) {
   if (!plan || plan.schemaVersion !== SCHEMA_VERSION || !Array.isArray(plan.jobs)) {
     return { ok: false, reason: 'the plan cannot be read' };
   }
-  const pieces = plan.jobs.flatMap((job) => job.units.map((unit) => {
+  const browser = inheritBrowser(plan, selection);
+  if (browser) return { ok: false, reason: browser };
+  const pieces = plan.jobs.filter((job) => job.suite === 'performance').flatMap((job) => job.units.map((unit) => {
     const [target, groups] = unit.slice('performance:'.length).split('#');
     return { target, groups: groups ? groups.split('+') : null };
   }));
@@ -92,9 +126,11 @@ function verifyRan(plan, reports, { jobs } = {}) {
       seen.set(unit, (seen.get(unit) || 0) + 1);
     }
   }
+  // A focused run (--grep) of a job runs only its matching files; it may leave planned units out, never run one twice.
+  const partial = new Set(reports.filter((report) => report.partial === true).map((report) => report.job));
   for (const unit of plannedJob.keys()) {
     const count = seen.get(unit) || 0;
-    if (count === 0) errors.push(`${unit} did not run`);
+    if (count === 0 && !partial.has(plannedJob.get(unit))) errors.push(`${unit} did not run`);
     else if (count > 1) errors.push(`${unit} ran ${count} times`);
   }
   return errors;
@@ -110,6 +146,23 @@ function latestAttempts(reports) {
   return [...latest.values()];
 }
 
+// The plan's jobs main reused from the pull request run (scripts/ci/main-reuse.cjs claim): a whole job family, or
+// performance legs one by one. Their units were proved in that run, and their times come from its reports.
+const REUSED_FAMILIES = Object.freeze({
+  test_components: (job) => job.group === 'components',
+  e2e_mobile: (job) => job.group === 'mobile',
+  e2e_phase7: (job) => job.id === 'phase7:main',
+  e2e_phase7_boundary: (job) => job.id === 'phase7:boundary',
+  e2e_performance_ci: (job) => job.suite === 'performance',
+});
+
+function reusedJobIds(plan, claim) {
+  if (!claim) return [];
+  const legs = (claim.performanceLegs || []).map((shard) => `performance:${shard}`);
+  return plan.jobs.filter((job) => legs.includes(job.id)
+    || (claim.jobs || []).some((family) => REUSED_FAMILIES[family]?.(job))).map((job) => job.id);
+}
+
 // Each job's sorted units: main reuse reuses a job only with the same id and the same units.
 function jobUnits(plan) {
   return Object.fromEntries(plan.jobs.map((job) => [job.id, [...job.units].sort()]));
@@ -121,7 +174,12 @@ function targetSpec(target) {
 
 function matrixOutputs(plan) {
   const performance = plan.jobs.filter((job) => job.suite === 'performance');
+  const browser = plan.jobs.filter((job) => job.suite === 'browser');
+  const shards = (group) => JSON.stringify(browser.filter((job) => job.group === group).map((job) => job.shard));
   return {
+    components_shards_json: shards('components'),
+    mobile_shards_json: shards('mobile'),
+    browser_plan_json: JSON.stringify(Object.fromEntries(browser.map((job) => [job.id, job.files]))),
     performance_shards_json: JSON.stringify(performance.map((job) => job.shard)),
     performance_plan_json: JSON.stringify(Object.fromEntries(performance.map((job) => [job.shard, {
       profile: job.profile,
@@ -139,10 +197,13 @@ function formatSummary(plan) {
   const times = plan.times.source === 'store' ? 'times: measured store' : `times: fallback (${plan.times.reason || 'no store'})`;
   lines.push(`- ${times}`);
   if (plan.inheritedFrom) lines.push(`- plan taken over from run ${plan.inheritedFrom}`);
-  lines.push('', '| job | units | prepared hit | raw hit | both missed |', '|---|---|---|---|---|');
-  for (const { id, units, predicted } of plan.jobs) {
-    lines.push(`| ${id} | ${units.map((unit) => unit.slice(unit.indexOf(':') + 1)).join(', ')} | `
-      + `${minutes(predicted.prepared)} | ${minutes(predicted.raw)} | ${minutes(predicted.built)} |`);
+  // A performance job is predicted for each image case; a browser job for its usual run, its files counted.
+  lines.push('', '| job | units | predicted min |', '|---|---|---|');
+  for (const { id, suite, units, predicted } of plan.jobs) {
+    const named = suite === 'browser' ? `${units.length} spec file${units.length === 1 ? '' : 's'}` : units.map((unit) => unit.slice(unit.indexOf(':') + 1)).join(', ');
+    const cases = suite === 'browser' ? minutes(predicted.usual)
+      : `prepared ${minutes(predicted.prepared)} · raw ${minutes(predicted.raw)} · both missed ${minutes(predicted.built)}`;
+    lines.push(`| ${id} | ${named} | ${cases} |`);
   }
   if (plan.estimated.length) {
     lines.push('', 'Estimated (no measured time yet):');
@@ -161,12 +222,23 @@ function argument(args, name) {
   return at >= 0 ? args[at + 1] : undefined;
 }
 
-function main(args = process.argv.slice(2)) {
+function main(args = process.argv.slice(2), { env = process.env, write = (text) => process.stdout.write(text) } = {}) {
   const [command, ...rest] = args;
+  if (command === 'files') {
+    const job = argument(rest, '--job');
+    const files = JSON.parse(env.BROWSER_PLAN_JSON || '{}')[job];
+    if (!files) throw new Error(`the run's plan has no browser job ${job}`);
+    for (const file of files[argument(rest, '--suite')] || []) write(`${file}\n`);
+    return 0;
+  }
   if (command === 'plan') {
-    // The classifier's performance selection (profile -> targets), from a file or the workflow's env.
+    // The classifier's performance selection (profile -> targets), from a file or the workflow's env, and the
+    // selected browser suites.
     const selectionFile = argument(rest, '--selection');
-    const selection = { performance: JSON.parse(selectionFile ? fs.readFileSync(selectionFile, 'utf8') : (process.env.PLAN_SELECTION_JSON || '{}')) };
+    const selection = {
+      performance: JSON.parse(selectionFile ? fs.readFileSync(selectionFile, 'utf8') : (env.PLAN_SELECTION_JSON || '{}')),
+      browser: String(env.PLAN_BROWSER_SUITES || '').split(',').map((suite) => suite.trim()).filter(Boolean),
+    };
     const { store, source, reason } = ciTimes.readStore(argument(rest, '--store'));
     let plan = null;
     const inherit = argument(rest, '--inherit');
@@ -179,7 +251,7 @@ function main(args = process.argv.slice(2)) {
       selection,
       store,
       storeSource: { source, reason },
-      run: { runId: process.env.GITHUB_RUN_ID, headSha: process.env.GITHUB_SHA },
+      run: { runId: env.GITHUB_RUN_ID, headSha: env.GITHUB_SHA },
     });
     const out = argument(rest, '--out');
     fs.mkdirSync(path.dirname(out), { recursive: true });
@@ -192,15 +264,22 @@ function main(args = process.argv.slice(2)) {
     if (summary) fs.appendFileSync(summary, formatSummary(plan), 'utf8');
     return 0;
   }
+  if (command === 'reused') {
+    // The plan's job ids main reused, for ci-times.cjs merge --reused-jobs, and the run they come from.
+    const reuse = JSON.parse(argument(rest, '--reuse') || 'null');
+    const ids = reusedJobIds(JSON.parse(fs.readFileSync(argument(rest, '--plan'), 'utf8')), reuse);
+    fs.appendFileSync(argument(rest, '--github-output'), `run_id=${ids.length ? reuse.runId : ''}\njobs=${JSON.stringify(ids)}\n`, 'utf8');
+    return 0;
+  }
   if (command === 'verify') {
     const plan = JSON.parse(fs.readFileSync(argument(rest, '--plan'), 'utf8'));
-    const jobs = argument(rest, '--jobs');
+    const reused = reusedJobIds(plan, JSON.parse(argument(rest, '--reuse') || 'null'));
     const errors = verifyRan(plan, latestAttempts(ciTimes.readReports(argument(rest, '--reports'))),
-      jobs ? { jobs: JSON.parse(jobs).map((shard) => `performance:${shard}`) } : {});
+      { jobs: plan.jobs.map((job) => job.id).filter((id) => !reused.includes(id)) });
     for (const error of errors) process.stderr.write(`[ci-plan] ${error}\n`);
     return errors.length ? 1 : 0;
   }
-  throw new Error('Usage: plan-ci.cjs <plan|verify> ...');
+  throw new Error('Usage: plan-ci.cjs <plan|files|reused|verify> ...');
 }
 
 if (require.main === module) process.exitCode = main();
@@ -211,7 +290,9 @@ module.exports = {
   inheritPlan,
   jobUnits,
   latestAttempts,
+  main,
   matrixOutputs,
   planRun,
+  reusedJobIds,
   verifyRan,
 };

@@ -117,9 +117,10 @@ function reportId(report) {
 function mergeReports(store, reports, { savedBy = null, plan } = {}) {
   const done = new Set(store.merged || []);
   const fresh = reports.filter((report) => !done.has(reportId(report)));
-  // A unit two reports ran (a failed job's earlier attempt) gives one sample from each.
+  // A unit two reports ran (a failed job's earlier attempt) gives one sample from each. A focused (partial) report
+  // ran only some tests of its files and gives no samples.
   const measurements = { units: [], setups: {} };
-  for (const report of fresh) {
+  for (const report of fresh.filter((entry) => entry.partial !== true)) {
     for (const { unit, seconds, passed } of report.units || []) measurements.units.push([unit, { seconds, passed }]);
     for (const [key, seconds] of Object.entries(report.setups || {})) {
       measurements.setups[key] = [...(measurements.setups[key] || []), ...(Array.isArray(seconds) ? seconds : [seconds])];
@@ -187,11 +188,12 @@ function argument(args, name) {
 function main(args = process.argv.slice(2)) {
   const [command, ...rest] = args;
   if (command !== 'merge') throw new Error('Usage: ci-times.cjs merge --store <file> --out <file> --run <id> --reports <dir> ...');
-  const reusedJobs = JSON.parse(argument(rest, '--reused-jobs') || '[]').map((shard) => `performance:${shard}`);
+  // --reused-jobs: the plan's job ids main reused (plan-ci.cjs reused); their reports come from the reused run.
+  const reusedJobs = JSON.parse(argument(rest, '--reused-jobs') || '[]');
   const reused = readReports(argument(rest, '--reused-reports')).filter((report) => reusedJobs.includes(report.job));
   const planFile = argument(rest, '--plan');
   const merged = mergeReports(readStore(argument(rest, '--store')).store, [...readReports(argument(rest, '--reports')), ...reused], {
-    savedBy: { run: String(argument(rest, '--run') || ''), ...(reusedJobs.length ? { reusedJobs: reusedJobs.map((job) => job.slice('performance:'.length)) } : {}) },
+    savedBy: { run: String(argument(rest, '--run') || ''), ...(reusedJobs.length ? { reusedJobs } : {}) },
     plan: planFile && fs.existsSync(planFile) ? JSON.parse(fs.readFileSync(planFile, 'utf8')) : undefined,
   });
   const out = argument(rest, '--out');

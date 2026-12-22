@@ -20213,7 +20213,8 @@
           }
         ],
         "process": "shared"
-      }
+      },
+      "runsAlone": "Saves or deletes covers of the shared album media/Mastodon/Crack The Skye in place. A cover save also changes library-wide rows the running app caches in memory (cover inventories and contexts, candidate snapshots, gallery membership), so no test-side restore can put them back exactly under a live app, and every numbered copy (Fixture 02–10) is used by other specs. Alone, the whole-image restore before it is its exact restore (P9-CI-031, orchestrator 2026-12-22, option B)."
     }
   },
   {
@@ -24299,7 +24300,8 @@
           }
         ],
         "process": "shared"
-      }
+      },
+      "runsAlone": "Saves or deletes covers of the shared album media/Mastodon/Crack The Skye in place. A cover save also changes library-wide rows the running app caches in memory (cover inventories and contexts, candidate snapshots, gallery membership), so no test-side restore can put them back exactly under a live app, and every numbered copy (Fixture 02–10) is used by other specs. Alone, the whole-image restore before it is its exact restore (P9-CI-031, orchestrator 2026-12-22, option B)."
     }
   },
   {
@@ -29733,7 +29735,8 @@
         "settings": [],
         "providers": [],
         "process": "shared"
-      }
+      },
+      "runsAlone": "Edits the shared album media/ДДТ/Ремиксы in place with structural Edit Tags saves (split, merge back, moves). Those saves also change library-wide rows the running app caches in memory (projection revisions, membership change logs, relation and search projections), so no test-side restore can put them back exactly under a live app, and a copy of the album would put a second Ремиксы on the ДДТ artist page the case asserts. Alone, the whole-image restore before it is its exact restore (P9-CI-031, orchestrator 2026-12-22, option B)."
     }
   },
   {
@@ -30151,7 +30154,8 @@
         "settings": [],
         "providers": [],
         "process": "shared"
-      }
+      },
+      "runsAlone": "Edits the shared album media/ДДТ/Ремиксы in place with structural Edit Tags saves (split, merge back, moves). Those saves also change library-wide rows the running app caches in memory (projection revisions, membership change logs, relation and search projections), so no test-side restore can put them back exactly under a live app, and a copy of the album would put a second Ремиксы on the ДДТ artist page the case asserts. Alone, the whole-image restore before it is its exact restore (P9-CI-031, orchestrator 2026-12-22, option B)."
     }
   },
   {
@@ -42854,7 +42858,8 @@
           }
         ],
         "process": "shared"
-      }
+      },
+      "runsAlone": "Saves or deletes covers of the shared album media/Mastodon/Crack The Skye in place. A cover save also changes library-wide rows the running app caches in memory (cover inventories and contexts, candidate snapshots, gallery membership), so no test-side restore can put them back exactly under a live app, and every numbered copy (Fixture 02–10) is used by other specs. Alone, the whole-image restore before it is its exact restore (P9-CI-031, orchestrator 2026-12-22, option B)."
     }
   },
   {
@@ -88747,7 +88752,8 @@
           }
         ],
         "process": "shared"
-      }
+      },
+      "runsAlone": "Edits the shared album media/ДДТ/Ремиксы in place with structural Edit Tags saves (split, merge back, moves). Those saves also change library-wide rows the running app caches in memory (projection revisions, membership change logs, relation and search projections), so no test-side restore can put them back exactly under a live app, and a copy of the album would put a second Ремиксы on the ДДТ artist page the case asserts. Alone, the whole-image restore before it is its exact restore (P9-CI-031, orchestrator 2026-12-22, option B)."
     }
   },
   {
@@ -89245,7 +89251,8 @@
           }
         ],
         "process": "shared"
-      }
+      },
+      "runsAlone": "Edits the shared album media/ДДТ/Ремиксы in place with structural Edit Tags saves (split, merge back, moves). Those saves also change library-wide rows the running app caches in memory (projection revisions, membership change logs, relation and search projections), so no test-side restore can put them back exactly under a live app, and a copy of the album would put a second Ремиксы on the ДДТ artist page the case asserts. Alone, the whole-image restore before it is its exact restore (P9-CI-031, orchestrator 2026-12-22, option B)."
     }
   },
   {
@@ -89594,7 +89601,8 @@
         "settings": [],
         "providers": [],
         "process": "shared"
-      }
+      },
+      "runsAlone": "Edits the shared album media/ДДТ/Ремиксы in place with structural Edit Tags saves (split, merge back, moves). Those saves also change library-wide rows the running app caches in memory (projection revisions, membership change logs, relation and search projections), so no test-side restore can put them back exactly under a live app, and a copy of the album would put a second Ремиксы on the ДДТ artist page the case asserts. Alone, the whole-image restore before it is its exact restore (P9-CI-031, orchestrator 2026-12-22, option B)."
     }
   },
   {
@@ -90089,7 +90097,8 @@
           }
         ],
         "process": "shared"
-      }
+      },
+      "runsAlone": "Edits the shared album media/ДДТ/Ремиксы in place with structural Edit Tags saves (split, merge back, moves). Those saves also change library-wide rows the running app caches in memory (projection revisions, membership change logs, relation and search projections), so no test-side restore can put them back exactly under a live app, and a copy of the album would put a second Ремиксы on the ДДТ artist page the case asserts. Alone, the whole-image restore before it is its exact restore (P9-CI-031, orchestrator 2026-12-22, option B)."
     }
   },
   {
@@ -90570,7 +90579,8 @@
           }
         ],
         "process": "shared"
-      }
+      },
+      "runsAlone": "Edits the shared album media/ДДТ/Ремиксы in place with structural Edit Tags saves (split, merge back, moves). Those saves also change library-wide rows the running app caches in memory (projection revisions, membership change logs, relation and search projections), so no test-side restore can put them back exactly under a live app, and a copy of the album would put a second Ремиксы on the ДДТ artist page the case asserts. Alone, the whole-image restore before it is its exact restore (P9-CI-031, orchestrator 2026-12-22, option B)."
     }
   },
   {
@@ -91051,7 +91061,8 @@
           }
         ],
         "process": "shared"
-      }
+      },
+      "runsAlone": "Edits the shared album media/ДДТ/Ремиксы in place with structural Edit Tags saves (split, merge back, moves). Those saves also change library-wide rows the running app caches in memory (projection revisions, membership change logs, relation and search projections), so no test-side restore can put them back exactly under a live app, and a copy of the album would put a second Ремиксы on the ДДТ artist page the case asserts. Alone, the whole-image restore before it is its exact restore (P9-CI-031, orchestrator 2026-12-22, option B)."
     }
   },
   {

@@ -90,10 +90,10 @@ const MANAGED_ISOLATED_APP_ENV = 'PLAYWRIGHT_MANAGED_APP';
 // Set by the functional shard runner only: start the managed app exactly as a test run would (sign-in,
 // prewarm, background idle), run no tests, then stop it. The golden image freezes the settled result.
 const SETTLE_ONLY_ENV = 'ALBUM_HAVEN_E2E_SETTLE_ONLY';
-// Set with it by the shard runner (P9-CI-033 fix b): once background work is idle, one scan through the app's
-// own route, `quick` (the status button's) or `full` (Full Rescan), so the image holds the library a scan leaves.
+// Set with it, to `full`, by the shard runner's once-per-run proving start (P9-CI-033): once background work
+// is idle, a Full Rescan through the app's own route, so the run reports what a rescan writes on top.
 const SETTLE_SCAN_ENV = 'ALBUM_HAVEN_E2E_SETTLE_SCAN';
-const SETTLE_SCAN_MODES = Object.freeze(['quick', 'full']);
+const SETTLE_SCAN_MODES = Object.freeze(['full']);
 const MANAGED_SETTLE_SCAN_TIMEOUT_MS = 10 * 60 * 1000;
 const MANAGED_ISOLATED_RESTART_CONTROL_DIR_ENV = 'ALBUM_HAVEN_E2E_RESTART_CONTROL_DIR';
 const MANAGED_ISOLATED_PRESERVE_ON_SHUTDOWN_ENV = 'ALBUM_HAVEN_E2E_PRESERVE_ON_SHUTDOWN';
@@ -1437,15 +1437,14 @@ async function prewarmFunctionalFixture(port, options = {}) {
   return true;
 }
 
-// Starts one scan as the app bar does (POST /refresh-api, the session's CSRF token from a read), a Full Rescan
-// when `options.fullRescan`, and waits until that scan has finished and every background owner is idle again.
+// Starts a Full Rescan as the app bar does (POST /refresh-api, the session's CSRF token from a read) and waits
+// until it has finished and every background owner is idle again.
 async function settleScanFunctionalFixture(child, port, options = {}) {
   const fetchHttpResponseCompleteFn = options.fetchHttpResponseCompleteFn || fetchHttpResponseComplete;
   const sleepFn = options.sleepFn || sleep;
   const nowFn = options.nowFn || Date.now;
   const timeoutMs = Number(options.timeoutMs || MANAGED_SETTLE_SCAN_TIMEOUT_MS);
-  const fullRescan = options.fullRescan === true;
-  const scanName = fullRescan ? 'Full Rescan' : 'quick scan';
+  const scanName = 'Full Rescan';
   const baseUrl = `http://127.0.0.1:${port}`;
   const requestHeaders = options.requestHeaders || {};
   const readStatus = async () => {
@@ -1476,7 +1475,7 @@ async function settleScanFunctionalFixture(child, port, options = {}) {
       Origin: baseUrl,
       'x-album-haven-csrf': csrfPair.slice(csrfPair.indexOf('=') + 1),
     },
-    body: JSON.stringify({ full_rescan: fullRescan }),
+    body: JSON.stringify({ full_rescan: true }),
   });
   if (!refresh?.ok) {
     throw new Error(`Managed functional fixture ${scanName} was refused with HTTP ${Number(refresh?.statusCode || 0)}.`);
@@ -1542,9 +1541,12 @@ async function waitForFunctionalFixtureBackgroundIdle(child, port, options = {})
       && lastStatus.pending_cover_refresh_after_scan === false
       // Absent on an app without the Problematic Files index (older fixtures).
       && lastStatus.problematic_index_in_progress !== true
-      // The one-time file identity backfill (migration 0358) stats every file after start-up; the started
-      // image keeps its completion, so no case pays for it. Absent on an app without it.
+      // The one-time file identity backfill (migration 0358) stats every file after start-up, and the folder
+      // file count backfill (migration 0362) walks every root; the started image keeps both completions, so
+      // no case pays for them. Absent on an app without them; the shard runner checks their persisted
+      // completion (functional-golden-image.py backfills), so a backfill not yet started never reads as done.
       && lastStatus.file_identity_backfill_in_progress !== true
+      && (lastStatus.folder_file_counts_backfill === null || lastStatus.folder_file_counts_backfill === undefined)
     );
     consecutiveIdlePolls = idle ? consecutiveIdlePolls + 1 : 0;
     if (consecutiveIdlePolls >= stablePollCount) return;
@@ -1742,7 +1744,6 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
       }
       if (String(childEnv[SETTLE_ONLY_ENV] || '').trim() === '1' && settleScan) {
         await (options.settleScanFunctionalFixtureFn || settleScanFunctionalFixture)(child, port, {
-          fullRescan: settleScan === 'full',
           fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
           waitForFunctionalFixtureBackgroundIdleFn,
           requestHeaders,

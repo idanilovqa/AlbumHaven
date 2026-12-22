@@ -3404,7 +3404,7 @@ test('a settle start runs the scan the runner names after background idle, and a
     PLAYWRIGHT_PORT: '4324',
     PLAYWRIGHT_PROVIDER_PORT: '4326',
     ALBUM_HAVEN_FIXTURE_PROFILE: 'functional-core',
-    ALBUM_HAVEN_E2E_SETTLE_SCAN: 'quick',
+    ALBUM_HAVEN_E2E_SETTLE_SCAN: 'full',
   }, {
     spawnFn: () => createFakeChildProcess(5460),
     readProcessCreationIdentityFn: () => 'python-functional-start',
@@ -3438,7 +3438,7 @@ test('a settle start runs the scan the runner names after background idle, and a
       prewarmFunctionalFixtureFn: async () => true,
       waitForFunctionalFixtureBackgroundIdleFn: waitIdle,
       settleScanFunctionalFixtureFn: async (managedChild, port, options) => {
-        events.push(options.fullRescan ? 'full-rescan' : 'quick-scan');
+        events.push('full-rescan');
         assert.equal(managedChild, child);
         assert.equal(port, 4324);
         assert.deepEqual(options.requestHeaders, requestHeaders);
@@ -3449,10 +3449,10 @@ test('a settle start runs the scan the runner names after background idle, and a
     });
     return events;
   };
-  assert.deepEqual(await settle('quick'), ['background-idle', 'quick-scan']);
   assert.deepEqual(await settle('full'), ['background-idle', 'full-rescan']);
   assert.deepEqual(await settle(null), ['background-idle']);
-  await assert.rejects(settle('everything'), /ALBUM_HAVEN_E2E_SETTLE_SCAN must be one of quick, full, not everything/);
+  // The quick scan marked the fixture's seeded tracks without a file missing (P9-CI-033 run 50984334316).
+  await assert.rejects(settle('quick'), /ALBUM_HAVEN_E2E_SETTLE_SCAN must be one of full, not quick/);
 });
 
 function settleScanFetch(statuses, { refreshStatus = 200 } = {}) {
@@ -3473,36 +3473,33 @@ function settleScanFetch(statuses, { refreshStatus = 200 } = {}) {
 }
 
 test('a settle scan posts as the app bar does and waits for that scan to complete, then for background idle', async () => {
-  for (const fullRescan of [false, true]) {
-    const child = createFakeChildProcess(5458);
-    const { requests, fetchHttpResponseCompleteFn } = settleScanFetch([
-      { scan_generation: 4, scan_in_progress: false, scan_outcome: 'completed' },
-      { scan_generation: 4, scan_in_progress: false, scan_outcome: 'completed' },
-      { scan_generation: 5, scan_in_progress: true, scan_outcome: 'running' },
-      { scan_generation: 5, scan_in_progress: false, scan_outcome: 'completed' },
-    ]);
-    let idle = null;
-    let now = 0;
-    await _private.settleScanFunctionalFixture(child, 4324, {
-      fullRescan,
-      requestHeaders: { Cookie: 'session=test' },
-      fetchHttpResponseCompleteFn,
-      waitForFunctionalFixtureBackgroundIdleFn: async (managedChild, port, options) => { idle = { managedChild, port, options }; },
-      nowFn: () => now,
-      sleepFn: async (milliseconds) => { now += milliseconds; },
-    });
-    const post = requests.find((request) => request.url.endsWith('/refresh-api'));
-    assert.equal(post.options.method, 'POST');
-    assert.equal(post.options.body, JSON.stringify({ full_rescan: fullRescan }));
-    assert.equal(post.options.headers.Cookie, 'session=test; __Host-album_haven_csrf=token-1');
-    assert.equal(post.options.headers['x-album-haven-csrf'], 'token-1');
-    assert.equal(post.options.headers.Origin, 'http://127.0.0.1:4324');
-    // The status read before the POST, and two after it: the one generation-4 read still counts as unfinished.
-    assert.equal(requests.filter((request) => request.url.endsWith('/status')).length, 4);
-    assert.equal(idle.managedChild, child);
-    assert.equal(idle.port, 4324);
-    assert.deepEqual(idle.options.requestHeaders, { Cookie: 'session=test' });
-  }
+  const child = createFakeChildProcess(5458);
+  const { requests, fetchHttpResponseCompleteFn } = settleScanFetch([
+    { scan_generation: 4, scan_in_progress: false, scan_outcome: 'completed' },
+    { scan_generation: 4, scan_in_progress: false, scan_outcome: 'completed' },
+    { scan_generation: 5, scan_in_progress: true, scan_outcome: 'running' },
+    { scan_generation: 5, scan_in_progress: false, scan_outcome: 'completed' },
+  ]);
+  let idle = null;
+  let now = 0;
+  await _private.settleScanFunctionalFixture(child, 4324, {
+    requestHeaders: { Cookie: 'session=test' },
+    fetchHttpResponseCompleteFn,
+    waitForFunctionalFixtureBackgroundIdleFn: async (managedChild, port, options) => { idle = { managedChild, port, options }; },
+    nowFn: () => now,
+    sleepFn: async (milliseconds) => { now += milliseconds; },
+  });
+  const post = requests.find((request) => request.url.endsWith('/refresh-api'));
+  assert.equal(post.options.method, 'POST');
+  assert.equal(post.options.body, JSON.stringify({ full_rescan: true }));
+  assert.equal(post.options.headers.Cookie, 'session=test; __Host-album_haven_csrf=token-1');
+  assert.equal(post.options.headers['x-album-haven-csrf'], 'token-1');
+  assert.equal(post.options.headers.Origin, 'http://127.0.0.1:4324');
+  // The status read before the POST, and two after it: the one generation-4 read still counts as unfinished.
+  assert.equal(requests.filter((request) => request.url.endsWith('/status')).length, 4);
+  assert.equal(idle.managedChild, child);
+  assert.equal(idle.port, 4324);
+  assert.deepEqual(idle.options.requestHeaders, { Cookie: 'session=test' });
 });
 
 test('a settle scan that is refused, ends other than completed, or never ends fails the settle start', async () => {
@@ -3709,7 +3706,7 @@ test('functional fixture startup waits for a stable idle production status befor
   );
 });
 
-test('functional fixture background idle waits for the file identity backfill to finish', async () => {
+test('functional fixture background idle waits for the file identity and folder file count backfills', async () => {
   const child = createFakeChildProcess(5458);
   const idle = {
     scan_in_progress: false,
@@ -3718,9 +3715,11 @@ test('functional fixture background idle waits for the file identity backfill to
     pending_cover_refresh_after_scan: false,
   };
   const responses = [
-    { ...idle, file_identity_backfill_in_progress: true },
-    { ...idle, file_identity_backfill_in_progress: true },
-    { ...idle, file_identity_backfill_in_progress: false },
+    { ...idle, file_identity_backfill_in_progress: true, folder_file_counts_backfill: null },
+    { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: { roots_done: 0, roots_total: 1 } },
+    { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: null },
+    { ...idle, file_identity_backfill_in_progress: true, folder_file_counts_backfill: null },
+    { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: null },
     { ...idle, file_identity_backfill_in_progress: false },
   ];
   let reads = 0;
@@ -3729,7 +3728,8 @@ test('functional fixture background idle waits for the file identity backfill to
     sleepFn: async () => {},
     stablePollCount: 2,
   });
-  assert.equal(reads, 4);
+  // Idle only on two reads in a row with neither running (a missing field is an app without that backfill).
+  assert.equal(reads, 6);
 });
 
 const FIXTURE_COVER_REF = 'fixtureCoverRef0000000';

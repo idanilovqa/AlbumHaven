@@ -509,3 +509,27 @@ def test_only_the_started_image_may_freeze_with_playback_caches(variant, refused
             image.refuse_cold_image_caches(Connection(), variant)
     else:
         image.refuse_cold_image_caches(Connection(), variant)
+
+
+@pytest.mark.parametrize(
+    ("row", "complete"),
+    [
+        (("completed", True, 0), True),
+        (("running", True, 0), False),
+        ((None, True, 0), False),  # not started yet: no state row, so not done
+        (("completed", False, 0), False),
+    ],
+)
+def test_backfills_reads_persisted_completion_so_a_backfill_not_started_is_not_done(row, complete):
+    class Connection:
+        def execute(self, query, params=None):
+            assert "library.file_identity_backfill_state" in query
+            assert "library.local_folder_file_count_backfills" in query
+            assert "scan_cache_stale" in query
+            return type("Result", (), {"fetchone": lambda _self: row})()
+
+    report = image.backfills(Connection())
+    assert report == {
+        "golden_image": "backfills", "complete": complete, "file_identity": row[0],
+        "folder_file_counts": row[1], "missing_track_files": row[2],
+    }

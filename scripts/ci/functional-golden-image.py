@@ -380,6 +380,42 @@ def prepare_playback_caches(database_url: str, folders: tuple[str, ...] = PLAYBA
     return {"tracks": len(paths), "folders": len(found), "ms": round((time.perf_counter() - started) * 1000)}
 
 
+_BACKFILLS_SQL = """
+    with library as (
+      select libraries.id
+      from app.bootstrap_owners owners
+      join library.libraries libraries
+        on libraries.owner_account_id = owners.account_id
+       and libraries.name = 'Local Library'
+       and libraries.library_kind = 'local'
+      where owners.owner_key = 'local-bootstrap-owner'
+      limit 1
+    )
+    select (select state.status from library.file_identity_backfill_state state
+            join library on state.library_id = library.id) as file_identity,
+           coalesce((select backfills.completed_at is not null from library.local_folder_file_count_backfills backfills
+                     join library on backfills.library_id = library.id), false) as folder_file_counts,
+           (select count(*) from library.local_track_files files
+            join library.local_tracks tracks on tracks.id = files.track_id
+            join library on tracks.library_id = library.id
+            where files.scan_cache_stale) as missing_track_files
+"""
+
+
+def backfills(connection: Any) -> dict[str, Any]:
+    """The persisted completion of the app's one-time start-up backfills (the file identity backfill's state row
+    and the folder file counts' completion row) and how many track files are marked missing. A backfill that
+    has not started yet has no completion, so it never reads as done."""
+    file_identity, folder_file_counts, missing = connection.execute(_BACKFILLS_SQL).fetchone()
+    return {
+        "golden_image": "backfills",
+        "complete": file_identity == "completed" and bool(folder_file_counts),
+        "file_identity": file_identity,
+        "folder_file_counts": bool(folder_file_counts),
+        "missing_track_files": int(missing),
+    }
+
+
 def stale_playback_caches(connection: Any) -> dict[str, Any]:
     """The image's playback cache rows whose file no longer has the size and modified time they were built
     for. Media restores keep both (restore-functional-media.cjs); a row that went stale would make the next
@@ -673,7 +709,7 @@ def touched(*, database_url: str, connect: Callable[..., Any] = psycopg.connect)
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", required=True, choices=("build", "freeze", "restore", "verify", "touched", "writes", "prepare",
-                                                             "playback-caches"))
+                                                             "playback-caches", "backfills"))
     parser.add_argument("--database-url", required=True)
     parser.add_argument("--cloner-url")
     parser.add_argument("--fixture-root")
@@ -721,6 +757,10 @@ def main() -> int:
         if result["stale_count"] or not result["rows"]:
             print(json.dumps(result), flush=True)
             raise SystemExit("the started image's playback caches are missing or stale for their files")
+    elif args.mode == "backfills":
+        with psycopg.connect(args.database_url, autocommit=True) as connection:
+            loader.validate_connected_identity(connection, args.database_url)
+            result = backfills(connection)
     elif args.mode == "touched":
         result = touched(database_url=args.database_url)
     elif args.mode == "writes":

@@ -55,6 +55,16 @@ function writesReport(writes = []) {
   return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'writes', writes, catalog_problems: [] })}\n` };
 }
 
+// What functional-golden-image.py backfills reports: both one-time backfills complete, the seeded tracks
+// without a file as the fixture marks them.
+function backfillsReport(state = {}) {
+  const report = {
+    golden_image: 'backfills', complete: true, file_identity: 'completed', folder_file_counts: true,
+    missing_track_files: 0, ...state,
+  };
+  return { status: 0, signal: null, stdout: `${JSON.stringify(report)}\n` };
+}
+
 function touchedReport(tables = {}) {
   return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'touched', tables })}\n` };
 }
@@ -552,6 +562,7 @@ validatorTest(name, () => {
       },
       spawnSyncFn(executable, args, options) {
         if (args.includes('--mode=writes')) return writesReport();
+        if (args.includes('--mode=backfills')) return backfillsReport();
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport();
@@ -733,6 +744,7 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
       },
       spawnSyncFn(executable, args, options) {
         if (args.includes('--mode=writes')) return writesReport();
+        if (args.includes('--mode=backfills')) return backfillsReport();
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport();
@@ -1407,8 +1419,6 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
       caseMatrix: matrix,
       // Grouping alone: the committed known-polluter list isolates its own cases (tested apart).
       knownPolluters: { schemaVersion: 1, enforced: false, entries: [] },
-      // Likewise the committed first-start list, which starts its cases on their own image (tested apart).
-      firstStartCases: new Set(),
       provesSettledStart: false,
       env: {
         RUNNER_TEMP: runnerTemp,
@@ -1426,6 +1436,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
       },
       spawnSyncFn(executable, args, options) {
         if (args.includes('--mode=writes')) return writesReport();
+        if (args.includes('--mode=backfills')) return backfillsReport();
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport();
@@ -1476,7 +1487,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
 function runImageVariantShard(validator, {
   buildResult = goldenImageBuilt(), mediaChanged = () => [], writeAllowlist, touchedTables = {}, rowAudit,
   firstStartCases, settleResult = { status: 0, signal: null }, startWrites = () => [], provesSettledStart,
-  writeDetail = true,
+  writeDetail = true, backfills = () => ({}),
   playwright = () => ({ status: 0, signal: null }),
 } = {}) {
   const { shard, matrix } = invocationIsolationFixture();
@@ -1495,6 +1506,7 @@ function runImageVariantShard(validator, {
   const calls = [];
   const touchedCalls = [];
   const writesCalls = [];
+  const backfillsCalls = [];
   const output = [];
   const write = process.stdout.write;
   process.stdout.write = (chunk) => { output.push(String(chunk)); return true; };
@@ -1527,6 +1539,10 @@ function runImageVariantShard(validator, {
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
           return touchedReport(touchedTables);
+        }
+        if (args.includes('--mode=backfills')) {
+          backfillsCalls.push(args);
+          return backfillsReport(backfills(backfillsCalls.length));
         }
         calls.push({ executable, args, options });
         if (args.includes('--mode=build')) return buildResult;
@@ -1566,9 +1582,9 @@ validatorTest('a settle-only start runs the default functional start with no cas
     assert.ok(!settle.args.some((arg) => arg.startsWith('tests/')), 'a settle-only start selects no spec');
     assert.equal(settle.options.env.DATABASE_IMAGE_CLONER_URL, undefined);
   }
-  // The start the started image freezes after and the proving start each run a quick scan; the proving shard's
-  // third start runs the run's one Full Rescan. Cases never scan from the runner.
-  assert.deepEqual(settles.map((settle) => settle.options.env.ALBUM_HAVEN_E2E_SETTLE_SCAN), ['quick', 'quick', 'full']);
+  // No settle start scans (a quick scan marked the fixture's seeded tracks without a file missing, P9-CI-033
+  // run 50984334316) except the proving shard's third, the run's one Full Rescan. Cases never scan from the runner.
+  assert.deepEqual(settles.map((settle) => settle.options.env.ALBUM_HAVEN_E2E_SETTLE_SCAN), [undefined, undefined, 'full']);
   assert.ok(calls.filter(isTestInvocation).every((call) => call.options.env.ALBUM_HAVEN_E2E_SETTLE_ONLY === undefined
     && call.options.env.ALBUM_HAVEN_E2E_SETTLE_SCAN === undefined));
   // The three start reports come first; the invocations' own reports (with detail too) follow.
@@ -1579,7 +1595,28 @@ validatorTest('a settle-only start runs the default functional start with no cas
     .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
   assert.deepEqual(reports.map(({ start, variant, writes }) => [start, variant, writes.length]),
     [[1, 'ready', 1], [2, 'started', 0], [3, 'started', 0]]);
-  assert.match(output, /\[functional-shard-settled-start\] \{"shard":"invocation-isolation","settledInvocations":2,"secondStartWrites":0,"fullRescanWrites":0\}/);
+  assert.match(output, /\[functional-shard-settled-start\] \{"shard":"invocation-isolation","settledInvocations":2,"secondStartWrites":0,"secondStartTables":\[\],"fullRescanWrites":0,"fullRescanTables":\[\]\}/);
+  // The backfills are read on the ready image and after the settled start.
+  const backfills = output.split('\n').filter((line) => line.startsWith('[functional-shard-backfills] '))
+    .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
+  assert.deepEqual(backfills.map(({ phase, complete }) => [phase, complete]), [['ready', true], ['settled', true]]);
+});
+
+validatorTest('a settled start that leaves a backfill unfinished or marks a track file missing builds no started image', () => {
+  const validator = loadValidator();
+  for (const settled of [
+    { complete: false, file_identity: 'running' },
+    { complete: false, file_identity: null },
+    { complete: false, folder_file_counts: false },
+    { missing_track_files: 6083 },
+  ]) {
+    const { result, calls, output } = runImageVariantShard(validator, {
+      backfills: (call) => (call === 1 ? {} : settled),
+    });
+    assert.deepEqual(result, { exitCode: 1, signal: null }, JSON.stringify(settled));
+    assert.ok(!imageSequence(calls).includes('--mode=freeze'), JSON.stringify(settled));
+    assert.match(output, /\[functional-shard-backfills\] \{"shard":"invocation-isolation","phase":"settled"/);
+  }
 });
 
 validatorTest('a start report names at most three folders per write, the busiest, with how many it left out', () => {

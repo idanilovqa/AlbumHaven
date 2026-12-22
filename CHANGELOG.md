@@ -6,6 +6,7 @@
 - FTC-COVERS-046 (owner-approved question 54): Album Details' summary reads the cover image and the empty or missing box in one page read. Before, a background cover that arrived between two reads left a state-qualified locator matching nothing, and the read waited out the whole test. The background cover fetch is unchanged, and so is every assertion.
 - The event-loop stall message (owner-approved question 61) now also gives the loop thread's CPU time and how many samples were request work, importing or idle, so a failure shows which rule it met. No limit or rule changed.
 - The 15,000-album journal replay test (owner-approved question 56) names its slowest batch when it breaks the 15 s limit: its index, the batches around it, the saves' lock waits that ended in it, and whether the latest checkpoint or any autovacuum or autoanalyze fell inside it. It reads these only after the replay, outside the measured batches; the limit is unchanged.
+- A component test pins the gallery's prepend anchor rule (triage item 25): through a previous-page prepend the grid holds the first card at least 1 px into view, never a top row showing less, and that card keeps its top while the artist's rows reflow. FTC-GALLERY-NAV-031 takes its anchor by the same rule. No app code or assertion changed.
 
 ## 0.12.199 - 2026-12-21
 

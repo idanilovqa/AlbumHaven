@@ -20928,6 +20928,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/scan_state.py#publish_scan_folders",
+      "action": "Publish one progressive scan batch under the inventory lock",
+      "entrypoints": [
+        "py:music_app/services/scan_state.py#publish_scan_folders:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/scan_state.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/scan_state.py#refresh_library_state",
       "action": "Run refresh refresh_library_state",
       "entrypoints": [

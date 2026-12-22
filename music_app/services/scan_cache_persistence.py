@@ -1278,7 +1278,9 @@ class PostgresScanCacheAdapter:
         latest persisted entries of the mutation's paths, loaded under the
         inventory lock, and returns the entries to publish. Every inventory and
         cover writer takes that lock, so nothing can land between that load and
-        this write, and the mutation is never superseded.
+        this write, and the mutation is never superseded. With it, an expected
+        cover revision that has moved keeps each path's newer stored cover
+        choice instead of rejecting the mutation.
         """
         normalized_root_id = str(root_id or "").strip()
         if not normalized_root_id:
@@ -1347,6 +1349,23 @@ class PostgresScanCacheAdapter:
                     for path, entry in rebase_under_lock(latest).items()
                     if str(path).strip() and isinstance(entry, dict)
                 })
+                if (
+                    file_cache and expected_cover_mutation_revision is not None
+                    and _load_cover_mutation_revision(connection) != expected_cover_mutation_revision
+                ):
+                    # A cover saved after the caller read these entries wins over the older read (the cover
+                    # lookup runs during scans): take its choice, as the full scan save does (P9-CI-033).
+                    file_cache = _with_newer_cover_selections(file_cache, dict(
+                        hydrated
+                        for row in connection.execute(
+                            _load_file_entries_sql(targeted_paths=True, cover_changed_after=True),
+                            {
+                                "source": _SOURCE, "paths": sorted(file_cache),
+                                "cover_changed_after": expected_cover_mutation_revision,
+                            },
+                        ).fetchall()
+                        if (hydrated := _hydrated_file_entry(_row_mapping(row))) is not None
+                    ))
                 if set(file_cache) - incoming_track_paths:
                     raise ValueError("A rebased targeted mutation may only publish its own paths.")
                 incoming_track_paths = set(file_cache)

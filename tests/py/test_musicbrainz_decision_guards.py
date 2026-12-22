@@ -70,3 +70,7 @@ def test_among_editions_of_another_count_fitting_the_files_alike_the_earliest_wi
     assert _edition_rank(first, album, "2001-04-18") > _edition_rank(reissue, album, "2004")
     assert _edition_rank(reissue, album, "1999") > _edition_rank(first, album, "2001-04-18")
     assert _edition_rank(first, album, "2001-04-18") > _edition_rank(first, album, None)
+    # A year-only date is as early as a full date of that year: the closest release kept holds it.
+    assert _edition_rank(reissue, album, "2001", kept=True) > _edition_rank(first, album, "2001-04-18")
+    assert _edition_rank(first, album, "2001-04-18", kept=True) > _edition_rank(reissue, album, "2001")
+    assert _edition_rank(reissue, album, "2000") > _edition_rank(first, album, "2001-04-18", kept=True)

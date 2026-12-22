@@ -373,3 +373,83 @@ def test_a_later_edition_chosen_on_fit_still_shows_the_groups_original_year():
              "release_group_mbid": GROUP, "release_mbid": chosen["id"]}
     row = storage._album_row(album, groups, {chosen["id"]: chosen}, datetime(2026, 12, 21, tzinfo=timezone.utc))
     assert (row["original_year"], row["edition_year"], row["edition_kind"]) == (1972, None, None)
+
+
+def _timed(edition_id, date, offsets, titles=TITLES, seconds=SECONDS):
+    return {"id": edition_id, "date": date, "title": "Vela", "media": [{"position": 1, "tracks": [
+        {**track, "length": None if offset is None else track["length"] + offset * 1000}
+        for track, offset in zip(_tracks(titles, seconds), offsets)]}]}
+
+
+def test_more_files_within_3_s_outrank_an_edition_whose_lengths_agree_less_closely():
+    # Long tracks: the original-year edition has five files to the second and one track 22 s off; a
+    # reissue's lengths agree (within 1 % of each long track), every one 4.5 s off: the files are the original's.
+    from music_app.services.musicbrainz_release_identity import preferred_release
+
+    seconds = [610, 540, 720, 480, 655, 590]
+    original = _timed(CLOSEST, "1972-03-01", [0, 0, 0, 0, 0, 22], seconds=seconds)
+    reissue = _timed(FITTING, "2003", [4.5] * 6, seconds=seconds)
+    album = _local(seconds=seconds)
+    assert preferred_release(album, reissue, [reissue, original], ("", ""), original_year=1972) == original
+    assert preferred_release(album, original, [reissue, original], ("", ""), original_year=1972) is None
+
+
+def test_every_file_within_3_s_outranks_an_original_year_edition_with_one_file_off():
+    from music_app.services.musicbrainz_release_identity import preferred_release
+
+    original, undated = _timed(CLOSEST, "1972-03-01", [0, 0, 0, 0, 0, 5]), _timed(FITTING, "", [1] * 6)
+    album = _local()
+    assert preferred_release(album, original, [original, undated], ("", ""), original_year=1972) == undated
+
+
+def test_a_track_listing_no_length_is_no_evidence_against_the_edition():
+    # Ten tracks: the original lists nine lengths, all to the second, and none for one track; a reissue
+    # lists every length, two of them 5 s off: nine files within 3 s against eight.
+    from music_app.services.musicbrainz_release_identity import preferred_release
+
+    titles = [f"{word} Song" for word in ("Rain", "Kiln", "Moth", "Dune", "Fern", "Gale", "Husk", "Isle", "Jade", "Knot")]
+    seconds = [200 + 13 * n for n in range(10)]
+    original = _timed(CLOSEST, "1972-03-01", [0, 0, None, 0, 0, 0, 0, 0, 0, 0], titles, seconds)
+    reissue = _timed(FITTING, "2002-06-01", [0, 5, 0, 0, 5, 0, 0, 0, 0, 0], titles, seconds)
+    album = _local(titles, seconds)
+    assert preferred_release(album, reissue, [reissue, original], ("", ""), original_year=1972) == original
+
+
+def test_among_equal_fits_the_closer_median_then_the_original_year_decides():
+    from music_app.services.musicbrainz_release_identity import preferred_release
+
+    album = _local()
+    close, closer = _timed(CLOSEST, "1972-03-01", [2.4] * 6), _timed(FITTING, "2002-06-01", [1] * 6)
+    assert preferred_release(album, close, [close, closer], ("", ""), original_year=1972) == closer
+    original, reissue = _timed(CLOSEST, "1972-03-01", [1] * 6), _timed(FITTING, "2002-06-01", [1] * 6)
+    assert preferred_release(album, reissue, [reissue, original], ("", ""), original_year=1972) == original
+
+
+def test_medians_within_a_second_of_the_best_fit_alike_and_the_original_year_decides():
+    # Rounding and rip differences move a median by tenths of a second: no reason for a reissue.
+    from music_app.services.musicbrainz_release_identity import preferred_release
+
+    album = _local()
+    original, reissue = _timed(CLOSEST, "1972-03-01", [1] * 6), _timed(FITTING, "2026-06-01", [0] * 6)
+    for first in (original, reissue):
+        chosen = preferred_release(album, first, [reissue, original], ("", ""), original_year=1972) or first
+        assert chosen == original
+    # Measured from the best edition: 0 and 0.9 s fit alike, 1.8 s does not, though it is near the second.
+    middle, far = _timed(BOX, "1980", [0.9] * 6), _timed(CLOSEST, "1972-03-01", [1.8] * 6)
+    for editions in ([far, middle, reissue], [reissue, middle, far], [middle, far, reissue]):
+        assert (preferred_release(album, far, editions, ("", ""), original_year=1972) or far) == middle
+    # More files within 3 s still come first, however near the medians.
+    fewer = _timed(CLOSEST, "1972-03-01", [0, 0, 0, 0, 0, 5])
+    assert preferred_release(album, fewer, [fewer, middle], ("", ""), original_year=1972) == middle
+
+
+def test_a_year_only_date_and_a_full_date_of_that_year_are_alike_early():
+    # "2007" is no later than "2007-12-04": the release first chosen keeps it; an earlier year still wins.
+    from music_app.services.musicbrainz_release_identity import preferred_release
+
+    album = _local()
+    year_only, dated = _timed(CLOSEST, "2007", [1] * 6), _timed(FITTING, "2007-12-04", [1] * 6)
+    assert preferred_release(album, year_only, [dated, year_only], ("", "")) is None
+    assert preferred_release(album, dated, [dated, year_only], ("", "")) is None
+    earlier = _timed(BOX, "2006", [1] * 6)
+    assert preferred_release(album, dated, [dated, earlier], ("", "")) == earlier

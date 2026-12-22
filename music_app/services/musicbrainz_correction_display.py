@@ -4,7 +4,7 @@ applied or waiting for approval, at once; approval decides only the write.
 Where a shown correction reaches a payload: album details and its track table, and gallery
 cards, get ``display_title`` and ``display_artist`` beside the unchanged tag fields, only where
 they differ, and an album's original year as its shown ``display_year`` (``year`` stays the tag).
-Beside the original year, a remaster or remix year is ``display_edition_year``, shown in
+Beside the original year, a remix's own year is ``display_edition_year``, shown in
 parentheses after it: "1976 (2001)". It is never written.
 Album keys, sorting and the tag editor keep the real tags; search matches both
 (the corrected values are stored and indexed beside the tags, 0198).
@@ -74,7 +74,7 @@ def credit_links(credit: object, artists: object) -> list[dict[str, object]] | N
 
 
 def _apply_edition_year(album: MutableMapping[str, object], original: object, edition: object) -> None:
-    """A remaster or remix year, only beside the original year it follows: not beside a tag year
+    """A remix's own year, only beside the original year it follows: not beside a tag year
     shown because the year correction was undone."""
     shown = str(album.get("display_year") or album.get("year") or "")
     if edition and original and shown == str(original):

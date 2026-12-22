@@ -1165,7 +1165,8 @@ def _store_manual_years(connection, album_ids: list[int]) -> None:
     years = []
     for row in map(_row_mapping, rows):
         original, edition, kind = album_years(
-            {"first_release_date": row.get("first_release_date")} if row.get("first_release_date") else None,
+            {"first_release_date": row.get("first_release_date"), "title": row.get("group_title"),
+             "secondary_types": row.get("secondary_types") or []} if row.get("first_release_date") else None,
             {"date": row.get("release_date"), "title": row.get("release_title"),
              "disambiguation": row.get("release_disambiguation")} if row.get("release_title") else None,
             album_title=row.get("album_title"), tag_year=row.get("tag_year"))
@@ -1177,7 +1178,8 @@ def _store_manual_years(connection, album_ids: list[int]) -> None:
 
 _MANUAL_YEAR_SOURCES = """
     select decision.library_id, decision.album_key, albums.title as album_title, albums.release_year as tag_year,
-           release_groups.first_release_date, releases.release_date, releases.title as release_title,
+           release_groups.first_release_date, release_groups.title as group_title, release_groups.secondary_types,
+           releases.release_date, releases.title as release_title,
            releases.disambiguation as release_disambiguation
     from library.local_albums albums
     join library.local_album_musicbrainz_releases decision

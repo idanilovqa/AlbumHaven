@@ -1283,9 +1283,11 @@ def _release_by_track_titles(album, evidence, artist_mbid, credit, names, mirror
                             track_count=len(tracks), **by_name)
         if found is None:
             return None
-        hits.update({mbid for recording in found.get("recordings") or []
-                     if not credit or any(related(name, credit_name) for name in recording.get("artist_names") or [])
-                     for mbid in recording.get("release_mbids") or []})
+        # Once per title, in MusicBrainz's order: releases found alike keep that order (never a set's).
+        hits.update(dict.fromkeys(
+            mbid for recording in found.get("recordings") or []
+            if not credit or any(related(name, credit_name) for name in recording.get("artist_names") or [])
+            for mbid in recording.get("release_mbids") or []).keys())
     for release_id, count in hits.most_common(_RELEASES_FETCHED_BY_TITLES):
         if count < 2:
             break
@@ -1465,7 +1467,7 @@ def _every_edition(album: dict[str, object], best: dict[str, object], mirror) ->
                 continue
             trial = {**best, "remote": remote, "signals": signals, "level": album_level(best["title"], signals),
                      "release_id": edition["id"], "disc": disc}
-            rank = _edition_rank(trial, album, edition.get("date"))
+            rank = _edition_rank(trial, album, edition.get("date"), kept=edition["id"] == best.get("release_id"))
             if found is None or rank > found_rank:
                 found, found_rank = trial, rank
     return found
@@ -1485,17 +1487,40 @@ def _date_order(date: object) -> int:
     return int("".join(part.zfill(width) if part.isdigit() else "9" * width for part, width in zip(parts, (4, 2, 2))))
 
 
-def _edition_rank(trial: dict[str, object], album: dict[str, object], date: object) -> tuple:
+class _Earliness:
+    """A release date in a rank, earlier higher: a year-only date ("2007") is as early as any date of its year, so
+    the next rule decides; dates of other years, or two dated within a year, by ``_date_order``."""
+
+    __slots__ = ("year", "order", "dated")
+
+    def __init__(self, date: object) -> None:
+        self.year, self.order = year_of(date), _date_order(date)
+        self.dated = len(str(date or "")) > 4
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Earliness) and self.year == other.year and (
+            not (self.dated and other.dated) or self.order == other.order)
+
+    def __lt__(self, other: _Earliness) -> bool:
+        return self != other and self.order > other.order
+
+    def __gt__(self, other: _Earliness) -> bool:
+        return self != other and self.order < other.order
+
+    __hash__ = None
+
+
+def _edition_rank(trial: dict[str, object], album: dict[str, object], date: object, *, kept: bool = False) -> tuple:
     """``album_rank``, then among editions of another count the one pairing the most files (matcher 12: one whose
     second disc is the album's own second disc before one leaving that disc as extras), then the one closest to
-    the files' count, then the earliest: with nothing else to tell equally fitting editions apart, the earliest
-    is the album's."""
+    the files' count, then the earliest (``_Earliness``): with nothing else to tell equally fitting editions
+    apart, the earliest is the album's; the closest release (``kept``) keeps a tie, else the dated one."""
     if _CERTAIN_SIGNALS <= trial["signals"]:
-        return (*album_rank(trial), 0, 0, 0)
+        return (*album_rank(trial), 0, 0, _Earliness(None), False, 0)
     paired = len(pair_tracks(album.get("tracks") or [],
                              {"media": [{"position": 1, "tracks": trial["remote"]["tracks"]}]})["pairing"])
     return (*album_rank(trial), paired, -abs(len(trial["remote"]["tracks"]) - len(album.get("tracks") or [])),
-            -_date_order(date))
+            _Earliness(date), kept, -_date_order(date))
 
 
 def _match_box_set_discs(candidate, albums, local_name, mirror) -> None:

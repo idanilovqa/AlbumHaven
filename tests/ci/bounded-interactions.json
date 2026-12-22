@@ -4457,7 +4457,8 @@
       "action": "Navigate Home, to an artist with repeated presses, to a queued search, and to a pending search",
       "entrypoints": [
         "js:music_app/static/js/runtime/gallery-refresh-and-status.js#fetchAndRender:request:fetchAndRender",
-        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#fetchAndRender:request:fetchGalleryViewResponse"
+        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#fetchAndRender:request:fetchGalleryViewResponse",
+        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#fetchAndRender:request:fetchArtistTree"
       ],
       "owners": [
         "music_app/static/js/runtime/gallery-refresh-and-status.js",
@@ -4608,9 +4609,10 @@
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree",
-      "action": "fetchRetryingPendingProjection requests installed by loadDeferredRootArtistTree",
+      "action": "Load the paged root's whole artist tree through the one tree loader (fetchArtistTree): a scope not yet published answers pending and the read waits for /status to report a later gallery_publication_revision, then asks once; polls reporting the same publication ask nothing",
       "entrypoints": [
-        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree:request:fetchRetryingPendingProjection"
+        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree:request:fetchArtistTree",
+        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#fetchArtistTree:request:fetchProjectionOnce"
       ],
       "owners": [
         "music_app/static/js/runtime/gallery-refresh-and-status.js"
@@ -4620,14 +4622,33 @@
         "BI-13"
       ],
       "workClass": "constant",
-      "proof": "static",
+      "proof": "contract",
       "requestOwnership": {
         "allowed": [
           "/home-data",
           "/view-data"
         ],
         "forbidden": []
-      }
+      },
+      "unrelatedChange": true,
+      "cardinalities": {
+        "small": 1,
+        "production": 100
+      },
+      "budgets": {
+        "requests": 2
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/gallery-refresh-and-status.test.js",
+      "testIdentity": "request capture: a pending root tree asks again once per publication, never per poll",
+      "performanceTargets": [
+        "selected-artist",
+        "artist-tree-scroll-navigation"
+      ],
+      "rollback": "Owner 2026-12-16 (All recs): revert to fetchRetryingPendingProjection, which repeats a pending tree read once per second for 60 s and then gives up."
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#loadNextRootGalleryPage",
@@ -4846,9 +4867,9 @@
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#refreshArtistTreeAfterInventoryMutation",
-      "action": "Refresh the open artist tree after status polls: a moved tree revision reads it once; album-only work moves the inventory revision without reading it",
+      "action": "Refresh the open artist tree after status polls: a moved tree revision reads it once; album-only work moves the inventory revision without reading it; a pending scope waits for its publication",
       "entrypoints": [
-        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#refreshArtistTreeAfterInventoryMutation:request:fetch"
+        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#refreshArtistTreeAfterInventoryMutation:request:fetchArtistTree"
       ],
       "owners": [
         "music_app/static/js/runtime/gallery-refresh-and-status.js"
@@ -6440,8 +6461,9 @@
         "js:music_app/static/js/runtime/pending-projection-fetch.js#fetchGivingUpWhenUnreachable:event:abort",
         "js:music_app/static/js/runtime/pending-projection-fetch.js#schedule:event:abort",
         "js:music_app/static/js/runtime/pending-projection-fetch.js#fetchGivingUpWhenUnreachable:request:fetch",
-        "js:music_app/static/js/runtime/pending-projection-fetch.js#fetchRetryingPendingProjection:request:fetchGivingUpWhenUnreachable",
-        "js:music_app/static/js/runtime/pending-projection-fetch.js#fetchRetryingPendingProjection:timer:setTimeout"
+        "js:music_app/static/js/runtime/pending-projection-fetch.js#fetchRetryingPendingProjection:timer:setTimeout",
+        "js:music_app/static/js/runtime/pending-projection-fetch.js#fetchProjectionOnce:request:fetchGivingUpWhenUnreachable",
+        "js:music_app/static/js/runtime/pending-projection-fetch.js#fetchRetryingPendingProjection:request:fetchProjectionOnce"
       ],
       "owners": [
         "music_app/static/js/runtime/pending-projection-fetch.js"

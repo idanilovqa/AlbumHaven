@@ -350,3 +350,38 @@ test('foundation validator rejects every test family losing its review-success d
       /cancellable job condition/);
   }
 });
+
+test('the short jobs start in wave two, after the long jobs have taken the first slots', () => {
+  const validator = require(validatorPath);
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  assert.deepEqual(validator.validateWorkflowContract(workflow), []);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'test_python', /      - start_wave_two\r?\n/, ''),
+    /test_python must start in wave two/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'e2e_mobile', /needs\.start_wave_two\.result == 'success' && /, ''),
+    /e2e_mobile must start in wave two/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'e2e_functional', /      - codex_review\r?\n/, '      - codex_review\n      - start_wave_two\n'),
+    /e2e_functional is a long job and must not wait for start_wave_two/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'start_wave_two', /run: sleep 45/, 'run: npm ci && sleep 45'),
+    /start_wave_two must only wait, on ubuntu-latest/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'start_wave_two', /  start_wave_two:/, '  start_wave_2:'),
+    /must keep the start_wave_two job/);
+});
+
+test('workflow rules find each job by name, so reordering jobs changes no result', () => {
+  const validator = require(validatorPath);
+  const workflow = fs.readFileSync(workflowPath, 'utf8').replace(/\r\n/g, '\n');
+  const header = /^ {2}e2e_functional:\n/m.exec(workflow);
+  const next = /^ {2}[A-Za-z0-9_-]+:\n/m.exec(workflow.slice(header.index + header[0].length));
+  const end = header.index + header[0].length + next.index;
+  const functional = workflow.slice(header.index, end);
+  const without = workflow.slice(0, header.index) + workflow.slice(end);
+  const jobs = without.indexOf('\njobs:\n') + '\njobs:\n'.length;
+  const moved = `${without.slice(0, jobs)}${functional}${without.slice(jobs)}`;
+  assert.notEqual(moved, workflow);
+  assert.deepEqual(validator.validateWorkflowContract(moved), []);
+});

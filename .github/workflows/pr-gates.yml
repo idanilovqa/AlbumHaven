@@ -533,7 +533,8 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_test_js == 'true' }}
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_test_js == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -638,7 +639,8 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_components == 'true' }}
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_components == 'true' }}
     runs-on: windows-2025
     timeout-minutes: 30
     # Question 41 (owner-approved): three shards of spec files balanced by measured time
@@ -712,7 +714,8 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_node_windows == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_node_windows == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -819,7 +822,8 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_python == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_python == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 30
     strategy:
@@ -1151,7 +1155,8 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_production_parity == 'true' }}
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_production_parity == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -1480,7 +1485,8 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 45
     # Question 41 (owner-approved): four shards of the layout and feedback spec files, balanced by
@@ -3262,6 +3268,23 @@ jobs:
           $input | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $inputPath -Encoding utf8
           node scripts/ci/validate-focused-e2e-gate.cjs $inputPath
           "## Focused E2E Verification`n$env:FOCUSED_STAGE hosted E2E selection passed. This run is non-authoritative. An authenticated release operator must verify this run belongs to the current PR head before advancing the next stage through a pull-request label event." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+  # Start order (P9 CI follow-up): GitHub has no job priority, and jobs created together start in no set order
+  # (run 50980247423 started the functional matrix last). The account runs 40 jobs at once, so the long jobs
+  # must take the first slots. The jobs listed in WAVE_TWO of validate-foundation-gates.cjs need this job, so
+  # GitHub creates them, and queues them behind the long jobs, about a minute later.
+  start_wave_two:
+    name: Start Wave Two
+    needs:
+      - review_scope
+      - review_prerequisites
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Let the long jobs queue first
+        run: sleep 45
 
   cloud_verification_gate:
     name: ${{ ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run_reviews' && github.event.label.name != 'skip_tests' && !startsWith(github.event.label.name, 'ci:')) && 'Ignored label event' || 'Cloud Verification Gate' }}

@@ -64,7 +64,7 @@ def test_runtime_shutdown_tests_do_not_use_flask_fixtures_or_app_context():
 def test_library_watch_shutdown_closes_a_plain_executor_without_waiting(failing_stage):
     # A startup that failed before the scheduler existed leaves only the bare executor.
     from contextlib import nullcontext
-    from music_app import _stop_library_watch_runtime
+    from music_app.services.library_watch_host import stop_library_watch_runtime as _stop_library_watch_runtime
 
     calls: list[object] = []
 
@@ -108,7 +108,7 @@ def _scheduler_for_shutdown(scheduler_type, reconcile, problems):
 
 def test_library_watch_shutdown_lets_an_in_flight_reconciliation_finish_before_executors_close():
     """A reconciliation already publishing at shutdown records no false reconciliation_failed."""
-    from music_app import _stop_library_watch_runtime
+    from music_app.services.library_watch_host import stop_library_watch_runtime as _stop_library_watch_runtime
     from music_app.services.library_event_coordinator import TargetedReconciliationRequest
     from music_app.services.targeted_reconciliation_scheduler import TargetedReconciliationScheduler
 
@@ -157,12 +157,12 @@ def test_library_watch_shutdown_lets_an_in_flight_reconciliation_finish_before_e
 def test_library_watch_shutdown_logs_when_a_reconciliation_outlasts_its_bound(monkeypatch, caplog):
     import logging
 
-    import music_app
-    from music_app import _stop_library_watch_runtime
+    from music_app.services import library_watch_host
+    from music_app.services.library_watch_host import stop_library_watch_runtime as _stop_library_watch_runtime
     from music_app.services.library_event_coordinator import TargetedReconciliationRequest
     from music_app.services.targeted_reconciliation_scheduler import TargetedReconciliationScheduler
 
-    monkeypatch.setattr(music_app, "TARGETED_RECONCILIATION_SHUTDOWN_SECONDS", 0.05)
+    monkeypatch.setattr(library_watch_host, "TARGETED_RECONCILIATION_SHUTDOWN_SECONDS", 0.05)
     reconciling = threading.Event()
     release = threading.Event()
 
@@ -190,7 +190,7 @@ def test_library_watch_shutdown_logs_when_a_reconciliation_outlasts_its_bound(mo
 
 
 def test_targeted_reconciliation_admission_bounds_outstanding_work():
-    from music_app import _BoundedExecutorAdmission
+    from music_app.services.library_watch_host import BoundedExecutorAdmission as _BoundedExecutorAdmission
 
     class PendingFuture:
         def __init__(self) -> None:

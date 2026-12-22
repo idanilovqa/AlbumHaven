@@ -1137,6 +1137,52 @@ test('delayed startup hydration clears readiness when cached artist navigation s
   assert.equal(context.state.awaitingInitialDataRefresh, false);
 });
 
+// A start-up tree hydration that never applies leaves the first-start preview's few artists in the sidebar; the
+// root tree's first window is then read at once (mobile drawer opened right after an artist click).
+function createTreeHydrationOutcomeHarness(hydrationResult) {
+  const treeLoads = [];
+  const harness = createDelayedStartupHydrationHarness({
+    prepare(context) {
+      context.loadDeferredRootArtistTree = () => {
+        treeLoads.push(context.state.ui.rootArtistTreeDeferred);
+        return Promise.resolve();
+      };
+      if (hydrationResult !== undefined) {
+        const recordFetch = context.fetchAndRender;
+        context.fetchAndRender = (...args) => {
+          recordFetch(...args);
+          return Promise.resolve(hydrationResult);
+        };
+      }
+    },
+  });
+  return { ...harness, treeLoads };
+}
+
+test('a start-up tree hydration superseded before it starts reads the root tree at once', () => {
+  const { context, fetchedEndpoints, scheduledTimeouts, treeLoads } = createTreeHydrationOutcomeHarness();
+
+  context.state.ui.viewStateRevision += 1;
+  context.state.view.selected_artist = 'Broadcast';
+  scheduledTimeouts.find(({ delayMs }) => delayMs === 0).callback();
+
+  assert.deepEqual(fetchedEndpoints, []);
+  assert.deepEqual(treeLoads, [true]);
+});
+
+test('a start-up tree hydration that does not apply reads the root tree once; one that applies reads none', async () => {
+  for (const [applied, expectedLoads] of [[false, [true]], [true, []]]) {
+    const { context, fetchedEndpoints, scheduledTimeouts, treeLoads } = createTreeHydrationOutcomeHarness(applied);
+    context.state.awaitingInitialDataRefresh = true;
+    scheduledTimeouts.find(({ delayMs }) => delayMs === 0).callback();
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(fetchedEndpoints.length, 1, `applied=${applied}`);
+    assert.deepEqual(treeLoads, expectedLoads, `applied=${applied}`);
+    assert.equal(context.state.ui.rootArtistTreeDeferred === true, !applied, `applied=${applied}`);
+  }
+});
+
 test('bootstrap init still queues the embedded sidebar-first hydration request while busy', () => {
   const scheduledTimeouts = [];
   let fetchedEndpoint = null;

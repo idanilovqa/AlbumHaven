@@ -873,10 +873,11 @@ def test_selected_startup_sidebar_uses_only_current_gallery_projection(monkeypat
         connect=lambda _url: Connection(),
         album_ratings_service=_EmptyAlbumRatingsService(),
     )
+    monkeypatch.setattr(projection, "gallery_projection_context", lambda _connection: {"library_id": 1})
     monkeypatch.setattr(
         projection,
         "load_gallery_projection_sidebar",
-        lambda _connection, _state: (
+        lambda _connection, _state, **_kwargs: (
             [
                 {"artist": "Broadcast", "artist_display": "Broadcast", "count": 2},
                 {"artist": "Stereolab", "artist_display": "Stereolab", "count": 1},

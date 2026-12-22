@@ -102,10 +102,16 @@ class TargetedLibraryReconciler:
         root_healthy: bool = True,
         publication_guard: object = _DEFAULT_PUBLICATION_GUARD,
         reuse_unchanged_entries: bool = False,
+        publish_unchanged: bool = True,
         interrupted: Callable[[], bool] | None = None,
         require_stable_writes: bool = True,
     ) -> TargetedReconciliationResult:
         """``interrupted`` stops the read and publication with health "deferred".
+
+        ``publish_unchanged=False`` (with ``reuse_unchanged_entries``; the worker's watcher, background-worker
+        slice 5): when every file's stored size and mtime already match the disk and nothing was deleted or
+        moved, nothing is published (health "unchanged"). The app's own saves publish before they release their
+        media-write reservation, which this pass waits for, so their watcher events end here.
 
         ``require_stable_writes=False`` (a root added in Settings, owner 2026-12-01): no watcher event says
         its files are being written, so the stable-size sampling a watcher event needs is skipped."""
@@ -421,6 +427,7 @@ class TargetedLibraryReconciler:
                 else self._exception_overrides
             )
             active_entries: dict[str, dict[str, object]] = {}
+            files_read = 0
             # A whole-root catch-up re-reads only files whose size, mtime or
             # reader schema changed, exactly as a full scan does; on a slow
             # disk re-reading every tag kept catch-ups running for hours.
@@ -441,6 +448,7 @@ class TargetedLibraryReconciler:
                     # An untagged image indexed before its CUE sheet takes the sheet's album and artist (CUE-ARTIST-01).
                     entry = None
                 if entry is None:
+                    files_read += 1
                     with known_cue_sheets(folder_cue_sheets):
                         entry = self._metadata_reader(path)
                 enriched = enrich_library_file_entry(
@@ -454,6 +462,11 @@ class TargetedLibraryReconciler:
                 )
                 active_entries[str(path)] = enriched
 
+            if (
+                not publish_unchanged and reuse_unchanged_entries and not files_read
+                and not deleted_paths and not deleted_subtrees and not normalized_moves
+            ):
+                return TargetedReconciliationResult(0, (), "unchanged")
             clear_ambiguous_folder_covers(active_entries)
             if self._stop_event.is_set():
                 return TargetedReconciliationResult(0, (), "cancelled")

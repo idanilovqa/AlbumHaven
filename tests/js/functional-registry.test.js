@@ -68,3 +68,16 @@ test('the registry lists each file\'s cases in Playwright\'s order, and a case o
     + 'FTC-C-002 second of the group (tests/e2e/specs/c.spec.js, as Playwright declares them)',
   ]);
 });
+
+test('a case count off by one names the constant, its file and the number to set', () => {
+  const validator = require('../../scripts/ci/validate-functional-shards.cjs');
+  const root = path.join(__dirname, '..', '..');
+  const contract = JSON.parse(fs.readFileSync(path.join(root, 'tests', 'ci', 'functional-shards.json'), 'utf8'));
+  const extra = { ...contract.shards[0].invocations[0].cases[0], case: 'FTC-NEW-001 a case added to the spec' };
+  contract.shards[0].invocations[0].cases.push(extra);
+  contract.cases.push({ ...extra, config: contract.shards[0].invocations[0].config, project: contract.shards[0].invocations[0].project });
+  const errors = validator.validateFunctionalShardContract(contract, []);
+  assert.ok(errors.includes(`functional contract owns 426 cases; expected 425: if the new case is meant, set FUNCTIONAL_CASE_COUNT in scripts/ci/validate-functional-shards.cjs to 426`), errors.join('\n'));
+  assert.ok(errors.includes(`functional suite ${extra.suite} owns ${validator.FUNCTIONAL_SUITES[extra.suite].cases + 1} cases; expected ${validator.FUNCTIONAL_SUITES[extra.suite].cases}: `
+    + `if the new case is meant, set FUNCTIONAL_SUITES['${extra.suite}'].cases in scripts/ci/validate-functional-shards.cjs to ${validator.FUNCTIONAL_SUITES[extra.suite].cases + 1}`), errors.join('\n'));
+});

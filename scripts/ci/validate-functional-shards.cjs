@@ -274,7 +274,10 @@ function validateFunctionalShardContract(contract, discoveredCases, matrixRows =
   }
   for (const [suite, { cases }] of Object.entries(FUNCTIONAL_SUITES)) {
     const count = owned.filter((ownedCase) => ownedCase.suite === suite).length;
-    if (count !== cases) errors.push(`functional suite ${suite} owns ${count} cases; expected ${cases}`);
+    if (count !== cases) {
+      errors.push(`functional suite ${suite} owns ${count} cases; expected ${cases}: if the ${count > cases ? 'new' : 'removed'} case is meant, `
+        + `set FUNCTIONAL_SUITES['${suite}'].cases in scripts/ci/validate-functional-shards.cjs to ${count}`);
+    }
   }
   if (matrixRows) errors.push(...invocationGroupErrors(shards, owned, matrixRows));
 
@@ -307,7 +310,10 @@ function validateFunctionalShardContract(contract, discoveredCases, matrixRows =
   for (const key of ownedKeys) {
     if (!discoveredKeys.has(key)) errors.push(`orphan or unknown owned functional case: ${key.replaceAll('\u0000', ' | ')}`);
   }
-  if (owned.length !== 425) errors.push(`functional contract owns ${owned.length} cases; expected 425`);
+  if (owned.length !== FUNCTIONAL_CASE_COUNT) {
+    errors.push(`functional contract owns ${owned.length} cases; expected ${FUNCTIONAL_CASE_COUNT}: if the `
+      + `${owned.length > FUNCTIONAL_CASE_COUNT ? 'new' : 'removed'} case is meant, set FUNCTIONAL_CASE_COUNT in scripts/ci/validate-functional-shards.cjs to ${owned.length}`);
+  }
   if (repoRoot) {
     errors.push(...runnerExclusiveScanErrors(owned, { repoRoot }), ...helperInventoryErrors({ repoRoot }));
   }
@@ -417,6 +423,9 @@ function loadFunctionalCaseMatrix(repoRoot) {
 // Each case keeps the suite of the area shard that owned it before measured-runtime packing
 // (P9-CI-034). Gates and focused labels select by suite, and each suite keeps its approved
 // execution-wave budget wherever the packer places its cases.
+// Fixed on purpose: a case that leaves both its spec and the registry is caught only here. Adding or removing
+// a case raises or lowers these by hand, as a visible line in the diff.
+const FUNCTIONAL_CASE_COUNT = 425;
 const FUNCTIONAL_SUITES = Object.freeze({
   'gallery-search-visual': { cases: 165, maximumWave: 4 },
   'cover-providers': { cases: 74, maximumWave: 4 },

@@ -167,10 +167,11 @@ def test_the_track_path_detail_reads_the_known_artist_on_its_own_lease(monkeypat
                 return SimpleNamespace(fetchall=lambda: [])
             if "local_album_artist_identities" in text:
                 counts["artist_reads"] += 1
-                return SimpleNamespace(fetchall=lambda: [{
+                # Album details' one MusicBrainz statement: the artist block beside the others.
+                return SimpleNamespace(fetchall=lambda: [{"artist": {
                     "album_id": 1, "mbid": "00000000-0000-4000-8000-000000000001", "canonical_name": "ДДТ",
                     "disambiguation": None, "discogs_artist_id": None, "tag_differs": False, "split": False,
-                }])
+                }, "release": None, "pages": None, "series": None, "shown": None}])
             raise AssertionError(f"an unexpected statement: {text[:160]}")
 
     @contextlib.contextmanager

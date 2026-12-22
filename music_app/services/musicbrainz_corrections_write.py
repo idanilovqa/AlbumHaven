@@ -1,0 +1,240 @@
+"""Write to files: one album's MusicBrainz corrections as an Edit Tags payload.
+
+The Edits Queue writes the rows applied automatically and the rows approved. Each album is one save through
+the Edit Tags pipeline, so it has its reservation, intent, save task, History and undo like a user's edit.
+Nothing here touches a file: this only turns stored rows into the tag updates of the album's files.
+"""
+from __future__ import annotations
+
+import ntpath
+import os
+import posixpath
+import re
+from collections.abc import Callable, Iterable, Mapping
+
+from music_app.services.cue_corrections import EDITABLE_METADATA_FIELDS as CUE_TRACK_FIELDS
+# An album in one file: its CUE sheet and split rows are file steps of their own (musicbrainz_one_file_steps).
+from music_app.services.musicbrainz_one_file import FIELDS as ONE_FILE_FIELDS
+
+# A correction row's field as the Edit Tags field it writes.
+TAG_FIELDS = {"album": "album", "album_artist": "album_artist", "title": "title", "artist": "artist",
+              "year": "year", "track_number": "track_number", "disc_number": "disc_number",
+              "disc_total": "total_discs", "disc_subtitle": "disc_subtitle"}
+# The bonus-disc item's row: applied by musicbrainz_bonus_disc_apply, never as a tag of its own.
+BONUS_DISC_FIELD = "bonus_disc"
+# A picked row is named by its change (the Edits Queue's row identity).
+ROW_IDENTITY = ("field", "disc_number", "track_number", "current_value", "proposed_value")
+
+
+# A file name's leading track number ("08 - Song.flac", "8 Song.mp3", "(08) - Song.mp3"): a written track order
+# renumbers it, keeping its brackets.
+_LEADING_NUMBER = re.compile(r"^\(?(\d+)(?=\D)")
+_NUMBER_TITLE = re.compile(r"^(\(?\d+\)?) - (.*)$")
+
+
+class AlbumNotWritable(ValueError):
+    """The album's rows cannot be written as they are; the message says why."""
+
+
+def row_identity(row: Mapping[str, object]) -> tuple[object, ...]:
+    return tuple(row.get(name) for name in ROW_IDENTITY)
+
+
+def album_updates(album: Mapping[str, object], picked: Iterable[Mapping[str, object]] | None = None, *,
+                  cue: dict[int, dict[str, object]] | None = None) -> tuple[dict[str, dict[str, object]], int]:
+    """The tag updates of ``album`` (its rows and compared tracks, as ``album_write`` reads them) by file path,
+    and how many rows they write. ``picked`` limits them to those rows. An album row (track 0) applies to every
+    track, or with a disc to that disc's tracks; a track row to the track at its place (every copy there, as
+    the comparison counts copies at one place as one track), or to the one track it names where two different
+    tracks share the place. A track a CUE sheet plays has no file of its own: given ``cue``, its fields go there by
+    its track id, for its sheet (cue_corrections); without it, the album is refused."""
+    wanted = None if picked is None else {row_identity(row) for row in picked}
+    # A broken file's row writes no tag: the file step removes its file. A bonus disc's item is its own write, and
+    # a found track's folder row its own move.
+    rows = [row for row in album.get("rows") or ()
+            if (wanted is None or row_identity(row) in wanted) and row.get("kind") != "broken_file"
+            and row["field"] not in (BONUS_DISC_FIELD, "folder", *ONE_FILE_FIELDS)]
+    tracks = list(album.get("tracks") or ())
+    updates: dict[str, dict[str, object]] = {}
+    for row in rows:
+        field = TAG_FIELDS.get(str(row["field"]))
+        if field is None:
+            raise AlbumNotWritable(f"{row['field']} cannot be written to files.")
+        disc, number = int(row["disc_number"] or 0), int(row["track_number"] or 0)
+        if number:  # A track's place as the comparison addresses it (tracklist_sections.local_disc_number).
+            targets = [track for track in tracks if _at(track, row, disc, number)]
+            if not targets:
+                raise AlbumNotWritable(f"The album has no disc {disc} track {number}.")
+        else:
+            targets = [track for track in tracks if not disc or int(track["disc_number"] or 0) == disc]
+            if not targets:
+                raise AlbumNotWritable("The album has no tracks to write.")
+        for track in targets:
+            if track.get("path"):
+                tags = updates.setdefault(str(track["path"]), {})
+            elif track.get("cue") and cue is not None:
+                if field not in CUE_TRACK_FIELDS:
+                    raise AlbumNotWritable(f"{row['field']} cannot be written to a CUE sheet.")
+                tags = cue.setdefault(int(track["track_id"]), {})
+            elif track.get("cue"):
+                raise AlbumNotWritable("A CUE sheet's track has no file of its own to write.")
+            else:
+                raise AlbumNotWritable("A track has no file to write.")
+            # An artist rename also renames the track's own artist where it still holds the old name, in any case:
+            # lower(), as the store's shown value matches the same tracks.
+            renamed = (row.get("kind") == "artist_rename"
+                       and str(track.get("artist") or "").lower() == str(row["current_value"]).lower())
+            for written in (field, "artist") if renamed else (field,):
+                if tags.get(written, row["proposed_value"]) != row["proposed_value"]:
+                    raise AlbumNotWritable(f"Two changes write different values to one track's {written}.")
+                tags[written] = row["proposed_value"]
+    return updates, len(rows)
+
+
+def _at(track: Mapping[str, object], row: Mapping[str, object], disc: int, number: int) -> bool:
+    """Whether a track row writes ``track``: the track it names, else every track at its place."""
+    if row.get("local_track_id"):
+        return int(track.get("track_id") or 0) == int(row["local_track_id"])
+    return int(track["disc_number"] or 0) == disc and int(track["track_number"] or 0) == number
+
+
+def broken_files(album: Mapping[str, object],
+                 picked: Iterable[Mapping[str, object]] | None = None) -> list[Mapping[str, object]]:
+    """The tracks of the album's approved broken-file rows (the picked ones, when given) that have a file."""
+    wanted = None if picked is None else {row_identity(row) for row in picked}
+    places = {(int(row["disc_number"] or 0), int(row["track_number"] or 0)) for row in album.get("rows") or ()
+              if row.get("kind") == "broken_file" and (wanted is None or row_identity(row) in wanted)}
+    return [track for track in album.get("tracks") or ()
+            if track.get("path") and (int(track["disc_number"] or 0), int(track["track_number"] or 0)) in places]
+
+
+def folder_moves(album: Mapping[str, object],
+                 picked: Iterable[Mapping[str, object]] | None = None) -> list[dict[str, object]]:
+    """The found tracks the album's approved folder rows (the picked ones, when given) move, each with the folder
+    the user named: its file into ``<parent>/<folder name>``, named as the release's track ("07 - Title.flac"). A
+    row with no folder named moves nothing."""
+    from music_app.services.musicbrainz_release_folders import moved_file_name
+
+    wanted = None if picked is None else {row_identity(row) for row in picked}
+    files = {int(track["track_id"]): track for track in album.get("tracks") or () if track.get("path")}
+    moves = []
+    for row in album.get("rows") or ():
+        track = files.get(int(row.get("local_track_id") or 0))
+        if row.get("kind") != "release_folder" or not row.get("move_parent") or track is None \
+                or (wanted is not None and row_identity(row) not in wanted):
+            continue
+        source = str(track["path"])
+        position = int(str(row["proposed_value"]).rsplit(":", 1)[-1])
+        moves.append({"track_id": int(track["track_id"]), "source": source, "parent_path": str(row["move_parent"]),
+                      "folder_name": str(row["move_folder"]),
+                      "file_name": moved_file_name(position, str(track.get("title") or ""), os.path.splitext(source)[1])})
+    return moves
+
+
+def _paths(path: str):
+    return ntpath if "\\" in path else posixpath
+
+
+def album_folder_moves(album: Mapping[str, object],
+                       picked: Iterable[Mapping[str, object]] | None = None) -> list[dict[str, object]]:
+    """The files the album's approved outside-folder rows (the picked ones, when given) move: each outside
+    folder's files into the album folder, or the folder the user named, keeping their names and any disc folder
+    inside it. The folders are found again from the files as they are now; a row whose folders no longer hold the
+    album apart moves nothing."""
+    from music_app.services.album_separation import album_folder_groups
+    from music_app.services.musicbrainz_correction_kinds import ALBUM_FOLDER_KIND, folder_base_name
+
+    wanted = None if picked is None else {row_identity(row) for row in picked}
+    rows = [row for row in album.get("rows") or () if row.get("kind") == ALBUM_FOLDER_KIND
+            and (wanted is None or row_identity(row) in wanted)]
+    tracks = [{**track, "folder": track.get("folder") or _paths(str(track["path"])).dirname(str(track["path"]))}
+              for track in album.get("tracks") or () if track.get("path")]
+    if not rows or not tracks:
+        return []
+    groups = album_folder_groups(tracks)
+    tops = {folder_base_name(min(group, key=len)): min(group, key=len) for group in groups}
+    sizes = {min(group, key=len): sum(1 for track in tracks if track["folder"] in group) for group in groups}
+    moves = []
+    for row in rows:
+        outside, home = tops.get(str(row["current_value"])), tops.get(str(row["proposed_value"]))
+        if outside is None or home is None or outside == home or sizes[home] < sizes[outside]:
+            continue
+        target = str(row.get("move_parent") or home)
+        group = next(group for group in groups if outside in group)
+        for track in tracks:
+            if track["folder"] not in group:
+                continue
+            source = str(track["path"])
+            paths = _paths(source)
+            inside = paths.relpath(track["folder"], outside)
+            moves.append({"track_id": int(track["track_id"]), "source": source, "parent_path": target,
+                          "folder_name": "" if inside == "." else inside, "file_name": paths.basename(source)})
+    return moves
+
+
+def file_renames(album: Mapping[str, object], picked: Iterable[Mapping[str, object]] | None = None, *,
+                 exists: Callable[[str], bool]) -> list[tuple[str, str]]:
+    """The files a written track order or title renames, as (from, to) paths. A moved track's file takes its new
+    number in place of its leading one, with the same padding ("12 - Song.flac" becomes "08 - Song.flac"); a
+    retitled track's "NN - Title" file takes the new title, made safe for the file system ("09 - .mp3" becomes
+    "09 - Song.mp3"). Other names are left as they are. A name another file keeps (``exists`` says, beyond the
+    album's renamed files), or two files taking one name, stops the album's write. Renames that swap names are
+    both made. The album's own song renumbered (at a place it shared with a release song, or after a gap) is renamed only
+    from the number it leaves: a file already saying another number keeps its name. A track moving to another disc
+    of the release keeps its name. An untagged file's row leaves
+    the number of its place."""
+    from music_app.services.move_planner import safe_path_name
+
+    wanted = None if picked is None else {row_identity(row) for row in picked}
+    # Each change by its track's place, or by ("track", id) for a row naming its track.
+    numbers: dict[tuple[object, int], tuple[int, int | None]] = {}
+    titles: dict[tuple[object, int], str] = {}
+
+    def place_of(row):
+        named = row.get("local_track_id")
+        return ("track", int(named)) if named else (int(row["disc_number"] or 0), int(row["track_number"] or 0))
+
+    # A track moving to another disc of the release keeps its name: the discs share the folder.
+    split = {place_of(row) for row in album.get("rows") or () if row["field"] == "disc_number"}
+    for row in album.get("rows") or ():
+        if wanted is not None and row_identity(row) not in wanted:
+            continue
+        named, place = row.get("local_track_id"), place_of(row)
+        if row["field"] == "track_number" and row.get("kind") == "track_order":
+            numbers[place] = (int(row["proposed_value"]),
+                              int(row["current_value"] or row["track_number"]) if named else None)
+        elif row["field"] == "track_number" and row.get("kind") == "disc_track_number" and place not in split:
+            # The album's own song renumbered (after a gap, or off a release song's number): from the number it leaves.
+            numbers[place] = (int(row["proposed_value"]), int(row["current_value"] or row["track_number"]))
+        elif row["field"] == "title" and int(row["track_number"] or 0) > 0 and str(row["proposed_value"] or "").strip():
+            titles[place] = str(row["proposed_value"])
+    renames: list[tuple[str, str]] = []
+    for track in album.get("tracks") or ():
+        by_id = ("track", int(track.get("track_id") or 0))
+        place = (int(track["disc_number"] or 0), int(track["track_number"] or 0))
+        path = str(track.get("path") or "")
+        number, title = numbers.get(by_id) or numbers.get(place), titles.get(by_id) or titles.get(place)
+        if not path or (number is None and title is None):
+            continue
+        paths = ntpath if "\\" in path else posixpath
+        folder, name = paths.split(path)
+        stem, extension = posixpath.splitext(name)
+        titled = _NUMBER_TITLE.match(stem) if title is not None else None
+        if titled:
+            name = f"{titled.group(1)} - {safe_path_name(title)}{extension}"
+        leading = _LEADING_NUMBER.match(name) if number is not None else None
+        if leading and number[1] in (None, int(leading.group(1))):
+            name = name[:leading.start(1)] + str(number[0]).zfill(len(leading.group(1))) + name[leading.end(1):]
+        renamed = paths.join(folder, name)
+        if renamed != path:
+            renames.append((path, renamed))
+    freed = {source for source, _target in renames}
+    kept = {str(track.get("path") or "") for track in album.get("tracks") or ()} - freed
+    targets: set[str] = set()
+    for source, target in renames:
+        if target in targets or target in kept or (target not in freed and exists(target)):
+            raise AlbumNotWritable(f"Renaming {posixpath.basename(source.replace(chr(92), '/'))} to "
+                                   f"{posixpath.basename(target.replace(chr(92), '/'))} would replace another file.")
+        targets.add(target)
+    return renames
+

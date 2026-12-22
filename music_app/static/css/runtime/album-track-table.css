@@ -51,7 +51,6 @@
 .album-track-table__disc-count { color: var(--appearance-muted, var(--muted)); font-size: .78rem; }
 .album-track-table__disc--collapsible:not([open]) > summary { border-bottom: 1px solid color-mix(in srgb, var(--appearance-line, var(--border)) 80%, transparent); }
 .album-track-table__title[data-title-prefix]::before { content: attr(data-title-prefix); }
-.album-track-table [data-track-row-path] { user-select: none; }
 /* Loading skeleton rows sized like real rows. */
 @keyframes album-track-table-skeleton { to { background-position: -200% 0; } }
 .album-track-table__skeleton { display: block; height: 10px; border-radius: 999px; background: linear-gradient(90deg, color-mix(in srgb, var(--appearance-ink, var(--text)) 8%, transparent) 25%, color-mix(in srgb, var(--appearance-ink, var(--text)) 16%, transparent) 50%, color-mix(in srgb, var(--appearance-ink, var(--text)) 8%, transparent) 75%); background-size: 200% 100%; animation: album-track-table-skeleton 1.2s ease-in-out infinite; }
@@ -66,15 +65,16 @@
 :root[data-appearance-mode='light'] :is(.utility-detected-table, .utility-track-problem-table) .compact-data-table {
   border-color: color-mix(in srgb, var(--appearance-line, var(--border)) 72%, transparent);
   border-radius: 9px;
-  overflow: visible;
   background: var(--appearance-table-surface, color-mix(in srgb, var(--appearance-card, var(--panel, #101a29)) 94%, var(--appearance-ink, var(--text, #f3f6fa))));
   color: var(--appearance-ink, var(--text));
 }
-/* Each summary (main-album total and final total) receives the table edge handoff. */
+/* Each summary (a disc's length, main-album total and final total) receives the table edge handoff. */
+.album-track-table__disc .compact-data-table:has(+ .album-track-table__total),
 .album-track-table__frame:has(.album-track-table__total) .album-track-table__disc:is(:last-of-type, :has(> .album-track-table__total)) .compact-data-table {
   position: relative;
   border-bottom-right-radius: 0;
 }
+.album-track-table__disc .compact-data-table:has(+ .album-track-table__total)::after,
 .album-track-table__frame:has(.album-track-table__total) .album-track-table__disc:is(:last-of-type, :has(> .album-track-table__total)) .compact-data-table::after {
   content: '';
   pointer-events: none;
@@ -122,8 +122,8 @@
 }
 @media (hover: hover) { .album-track-table .album-track-table__row--search-match:hover { background: color-mix(in srgb, var(--album-track-accent) 15%, transparent); } }
 /* The track a cleared search had found blinks exactly twice in the full list, slowly, then goes plain
-   (LOOSE-SEARCH-CLEAR-01, owner; it was three 0.8 s blinks, owner 2026-11-21). LOOSE_TRACKS_FOUND_FLASH_MS in
-   modal-and-overlay-helpers.js is the whole animation, 2 x 1.2 s. */
+   (LOOSE-SEARCH-CLEAR-01, owner; it was three 0.8 s blinks, owner 2026-11-21), as does the Edits Queue row it is
+   opened at. ALBUM_TRACK_TABLE_FOUND_FLASH_MS in album-track-table.js is the whole animation, 2 x 1.2 s. */
 .album-track-table__row--found { animation: album-track-table-found 1.2s ease-in-out 2; }
 @keyframes album-track-table-found {
   50% { background: color-mix(in srgb, currentColor 22%, transparent); box-shadow: inset 3px 0 0 var(--album-track-accent); }
@@ -228,8 +228,40 @@
 }
 .album-track-table .album-track-table__section-row { min-height: 0; padding-block: 7px; background: color-mix(in srgb, var(--appearance-ink, var(--text)) 6%, transparent); }
 .album-track-table__section-title { font-weight: 750; color: var(--appearance-ink, var(--text)); }
+/* A heading and its edition's MusicBrainz icon share one centre line. */
+.album-track-table__section-heading { display: inline-flex; align-items: center; gap: 8px; }
 .album-track-table__title { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A title's Latin form after the album details' "•" separator, dimmed (S7, 1A). */
+.album-track-table__transliteration { color: var(--appearance-muted, var(--muted)); }
+.album-track-table__transliteration > [aria-hidden="true"] { margin: 0 8px; }
+/* Settings "Exclude languages" (D2 row 21) hides a shown Latin form at once; the next render drops it. */
+:root[data-excluded-latin-languages~="jpn"] .album-track-table__transliteration[data-latin-language="jpn"],
+:root[data-excluded-latin-languages~="zho"] .album-track-table__transliteration[data-latin-language="zho"],
+:root[data-excluded-latin-languages~="kor"] .album-track-table__transliteration[data-latin-language="kor"],
+:root[data-excluded-latin-languages~="ell"] .album-track-table__transliteration[data-latin-language="ell"],
+:root[data-excluded-latin-languages~="ara"] .album-track-table__transliteration[data-latin-language="ara"],
+:root[data-excluded-latin-languages~="heb"] .album-track-table__transliteration[data-latin-language="heb"],
+:root[data-excluded-latin-languages~="tha"] .album-track-table__transliteration[data-latin-language="tha"],
+:root[data-excluded-latin-languages~="other"] .album-track-table__transliteration[data-latin-language="other"] { display: none; }
+/* The credit line is dimmed, its artist names, "feat." and a year alike, in every track table; a featured artist is
+   told apart by an underline alone (a linked one by the text link's underlined variant). */
 .album-track-table__secondary { display: block; color: var(--appearance-muted, var(--muted)); font-size: 0.7rem; line-height: 1.15; }
+.album-track-table__credit-guest { text-decoration-line: underline; text-underline-offset: .18em; }
+/* A title sharing its text line with a badge ("Local only") or an edition's icon: they sit centred on the title's
+   line and stay in view, the title ellipsizing before them. The line's own height is the font's (normal), so the
+   title text's box is its glyphs' box and centring the two centres the glyphs. */
+.album-track-table__title-line {
+  display: inline-flex; align-items: center; gap: 8px; max-inline-size: 100%; line-height: normal; vertical-align: top;
+}
+.album-track-table__title-line > * { flex: none; }
+.album-track-table__title-line > .album-track-table__title-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A title's translation (matcher 12): dimmed and italic on a line of its own, so it never reads as the credit line. */
+.album-track-table__translation {
+  display: block; overflow: hidden; color: var(--appearance-muted, var(--muted)); font-size: 0.7rem; font-style: italic;
+  line-height: 1.15; text-overflow: ellipsis; white-space: nowrap;
+}
+.album-track-table:not([data-density='default']) .album-track-table__row--translated [data-cdt-column="title"] { max-block-size: none; }
+.album-track-table__row--translated .album-track-table__title { padding-block: 3px; }
 .album-track-table__mobile-meta { display: none; }
 .album-track-table__metric { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .album-track-table__metric-empty { color: var(--appearance-muted, var(--muted)); }
@@ -252,6 +284,16 @@
 /* Default density (pages of loose tracks): between Album Details' compact rows and the earlier roomy rows
    (owner, 11-29: those felt enormous). Normal text size and a small gap between the title and its second line. */
 .album-track-table[data-density='default'] .album-track-table__secondary { margin-top: 3px; font-size: max(.78em, .7rem); line-height: 1.25; }
+/* Phone: the Latin form stays on the title's line after its dot, as on a desktop; that line wraps where it runs out
+   of room instead of cutting the Latin form off, and the translation and the credit keep their lines below.
+   Only a row with a Latin form may grow; a credit alone keeps sharing the compact row (INT-036). */
+@media (max-width: 900px) {
+  .album-track-table:not([data-density='default']) .album-track-table__row--latin [data-cdt-column="title"] { max-block-size: none; }
+  .album-track-table__row--latin .album-track-table__title { padding-block: 3px; white-space: normal; line-height: 1.25; }
+  /* A word joiner keeps the dot on the title's last character, which a CJK title could otherwise break after. */
+  .album-track-table__transliteration > [aria-hidden="true"]::before { content: '\2060'; }
+  .album-track-table__row--latin .album-track-table__secondary { margin-top: 2px; }
+}
 /* Two-line rows keep within the approved 50px at the app's 16px root (a row read 51.8px with the default 7px). */
 .album-track-table[data-density='default'] .album-track-table__row--secondary { padding-top: 6px; padding-bottom: 6px; }
 .album-track-table[data-density='default'] .album-track-table__disc--collapsible .album-track-table__row { contain-intrinsic-block-size: auto 34px; }
@@ -327,7 +369,6 @@
   .album-track-table__row:hover .album-track-table__number { visibility: hidden; }
   .album-track-table__row:hover .album-track-table__play { opacity: 1; }
 }
-.album-track-table__title, .album-track-table__path { user-select: text; }
 .album-track-table__row, .album-track-table__title, .album-track-table__path { cursor: pointer; }
 
 @media (max-width: 720px) {

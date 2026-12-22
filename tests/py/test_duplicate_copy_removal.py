@@ -332,6 +332,8 @@ def test_removal_route_requires_both_delete_actions_and_exact_confirmation(monke
         "album_key": "album:key",
         "copy_ref": "dcr1.7.copy",
         "confirmation_ref": "dcc1.7.confirmation",
+        # Extra files (artwork, booklets) move with the kept copy only when the request asks.
+        "copy_extra_files": False,
     }]
     assert response.status_code == 200
     assert response.headers["cache-control"] == "private, no-store"

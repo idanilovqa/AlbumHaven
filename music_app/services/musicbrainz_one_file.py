@@ -1,0 +1,164 @@
+"""An album held as one file that is its whole decided release (the matcher's 'whole_release_in_one_file').
+
+Two Edits Queue rows follow from it. The CUE sheet row (kind 'one_file_cue') applies on its own: Write to files writes
+a new external CUE sheet beside the file from the release's titles and lengths, never touching the audio, so the album
+shows as its tracks. The app records what it wrote (0459), so Undo removes exactly that sheet while it is unchanged,
+and the album is one file again. The split row (kind 'one_file_split') waits for approval, only for the formats in
+SPLIT_FORMATS: Write to files cuts the file into the release's tracks.
+
+Nothing here touches a file: this builds the rows, the CUE text and the part names.
+"""
+from __future__ import annotations
+
+import hashlib
+import posixpath
+from collections.abc import Mapping
+
+from music_app.services.cue_program import parse_cue_program
+
+# The matcher's signal on an album decided as one file holding its whole release, under the release's exact title.
+WHOLE_RELEASE_SIGNAL = "whole_release_in_one_file"
+CUE_KIND = "one_file_cue"
+SPLIT_KIND = "one_file_split"
+CUE_FIELD = "cue"
+# A CUE sheet already beside the file under its name that the app does not play as the album (another FILE, or
+# broken): written over it only once approved, its old bytes kept so Undo puts it back.
+CUE_REPLACE_FIELD = "cue_replace"
+SPLIT_FIELD = "split"
+FIELDS = frozenset({CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD})
+# The formats a split cuts, by the end of the file name: the one place to extend. Each names how its parts are made
+# (musicbrainz_one_file_steps): an MP3's frames are copied as they are; a disc image wrapping a PCM WavPack stream
+# (".iso.wv") is re-encoded losslessly, each part a plain WavPack file. FLAC, WAV, other WavPack, TTA and APE stay whole.
+SPLIT_FORMATS = {".mp3": "copy", ".iso.wv": "wavpack"}
+# Why a new CUE sheet was not written: one is already there under its name. Its row then waits as a replacement.
+CUE_EXISTS = "A CUE sheet for this file already exists."
+# The file step kinds (0459) of a written CUE sheet and of a split.
+CUE_STEP = "cue"
+SPLIT_STEP = "split"
+_FRAMES = 75
+
+
+def file_name(path: str) -> str:
+    return posixpath.basename(str(path).replace("\\", "/"))
+
+
+def extension(path: str) -> str:
+    return posixpath.splitext(file_name(path))[1].casefold()
+
+
+def split_format(path: str) -> str | None:
+    """How a split makes the file's parts (SPLIT_FORMATS), or None for a file the app does not split."""
+    name = file_name(path).casefold()
+    return next((how for ending, how in SPLIT_FORMATS.items() if name.endswith(ending)), None)
+
+
+def splits(path: str) -> bool:
+    return split_format(path) is not None
+
+
+def one_file_rows(album: Mapping[str, object], *, source: str,
+                  exceptions: Mapping[tuple, str]) -> list[dict[str, object]]:
+    """The album's CUE sheet and split rows. ``one_file`` ({file_name, track_count, fits, cue_present}) is set while the
+    album is one file holding its whole decided release; ``written_cue`` ({file_name, track_count, replaced}) while a
+    CUE sheet the app wrote for it is recorded, so its row stays (written) with its Undo, and the file can still be
+    split. Each is one row waiting for approval (its Split): a file the app can cut is split, any other gets a CUE
+    sheet, written over a sheet the app does not play already there (``cue_present``; written: ``replaced``). There is
+    no CUE sheet row when the release's lengths do not fit the file (``fits`` false). A row the user removed from the
+    queue stays removed. A written sheet is always listed, so its Undo stays reachable."""
+    written = album.get("written_cue")
+    found = written or album.get("one_file")
+    if not isinstance(found, Mapping) or (not written and int(found.get("track_count") or 0) < 2):
+        return []
+    name, count = str(found["file_name"]), str(int(found["track_count"]))
+    if written or not splits(name):
+        if found.get("fits") is False:
+            return []
+        field = CUE_REPLACE_FIELD if found.get("cue_present") or found.get("replaced") else CUE_FIELD
+        kind = CUE_KIND
+    else:
+        field, kind = SPLIT_FIELD, SPLIT_KIND
+    if (field, 0, 0, name, count) in exceptions:
+        return []
+    return [{"field": field, "disc_number": 0, "track_number": 0, "current_value": name, "proposed_value": count,
+             "kind": kind, "source": source, "extra": False, "mode": "review"}]
+
+
+def release_tracks(media: object) -> list[dict[str, object]]:
+    """The release's tracks in order, each with its disc, position, title, artist credit and length (ms, 0 unknown)."""
+    from music_app.services.musicbrainz_correction_kinds import credited_album_artist
+
+    tracks = []
+    for medium in media if isinstance(media, list) else ():
+        for track in medium.get("tracks") or ():
+            artist = credited_album_artist(list(track.get("artist_credit") or []))
+            tracks.append({"disc_number": int(medium.get("position") or 1),
+                           "track_number": int(track.get("position") or len(tracks) + 1),
+                           "title": str(track.get("title") or ""), "artist": artist,
+                           "length_ms": int(track.get("length") or 0)})
+    return tracks
+
+
+def track_starts(tracks: list[Mapping[str, object]], duration_seconds: float) -> list[int]:
+    """Each track's start in CUE frames: the release lengths summed, every start kept inside the file. None when a
+    length is unknown or the starts do not fit the file."""
+    starts, at = [], 0
+    limit = int(float(duration_seconds or 0) * _FRAMES)
+    for track in tracks:
+        if int(track["length_ms"]) <= 0:
+            return []
+        starts.append(at)
+        at += round(int(track["length_ms"]) * _FRAMES / 1000)
+    return starts if starts and starts[-1] < limit else []
+
+
+def _quoted(value: object) -> str:
+    # A CUE value is one quoted line: quotes and line breaks cannot be held, so they become plain characters.
+    return '"' + " ".join(str(value or "").replace('"', "'").split()) + '"'
+
+
+def _timestamp(frame: int) -> str:
+    minutes, remainder = divmod(int(frame), 60 * _FRAMES)
+    seconds, frames = divmod(remainder, _FRAMES)
+    return f"{minutes:02d}:{seconds:02d}:{frames:02d}"
+
+
+def render_release_cue(*, audio_name: str, album_title: str, album_artist: str,
+                       tracks: list[Mapping[str, object]], starts: list[int]) -> bytes:
+    """A CUE sheet playing ``audio_name`` as the release's tracks: UTF-8 with a BOM and CRLF lines, as players read
+    it. Refused (ValueError) unless it parses back with no problem as exactly these tracks."""
+    file_type = "MP3" if extension(audio_name) == ".mp3" else "WAVE"
+    lines = [f"PERFORMER {_quoted(album_artist)}", f"TITLE {_quoted(album_title)}",
+             f"FILE {_quoted(audio_name)} {file_type}"]
+    for number, (track, start) in enumerate(zip(tracks, starts), start=1):
+        lines.append(f"  TRACK {number:02d} AUDIO")
+        lines.append(f"    TITLE {_quoted(track['title'])}")
+        lines.append(f"    PERFORMER {_quoted(track.get('artist') or album_artist)}")
+        lines.append(f"    INDEX 01 {_timestamp(start)}")
+    text = "\r\n".join(lines) + "\r\n"
+    program = parse_cue_program(text, source_name=posixpath.splitext(audio_name)[0] + ".cue")
+    if program.problems or len(program.tracks) != len(tracks):
+        raise ValueError("The CUE sheet could not be written.")
+    return b"\xef\xbb\xbf" + text.encode("utf-8")
+
+
+def digest(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
+def cue_path_for(audio_path: str) -> str:
+    """The CUE sheet beside the file, under its name."""
+    stem, _extension = posixpath.splitext(str(audio_path).replace("\\", "/"))
+    path = stem + ".cue"
+    return path.replace("/", "\\") if "\\" in str(audio_path) else path
+
+
+def part_names(audio_path: str, tracks: list[Mapping[str, object]]) -> list[str]:
+    """Each part's file name, as Combine names a moved file ("07 - Title.mp3"; "2-07 - Title.mp3" on a multi-disc
+    release), made safe for the file system."""
+    from music_app.services.album_folder_combine import combined_file_name
+
+    suffix = posixpath.splitext(file_name(audio_path))[1]
+    multi_disc = len({int(track["disc_number"]) for track in tracks}) > 1
+    return [combined_file_name({"path": f"part{suffix}", "title": track["title"],
+                                "track_number": track["track_number"], "disc_number": track["disc_number"]},
+                               (2, " - "), multi_disc=multi_disc) for track in tracks]

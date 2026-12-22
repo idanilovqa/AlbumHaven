@@ -416,6 +416,30 @@ def test_refresh_scheduled_during_publication_runs_once_afterward(monkeypatch):
     assert projection._PENDING == {}
 
 
+def test_only_a_run_that_published_advances_the_process_revision(monkeypatch):
+    """Open pages reload their tree once per publication; a refresh that found the gallery
+    current, or failed, gives them nothing to reload."""
+    from music_app.services import cache, gallery_projection_postgres as projection
+    submitted = []
+    class Executor:
+        def submit(self, action):
+            future = Future()
+            submitted.append((action, future))
+            return future
+    monkeypatch.setattr(cache, "_CACHE_WRITE_EXECUTOR", Executor())
+    monkeypatch.setattr(projection, "_PENDING", {})
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "owned-test"}
+    before = projection.gallery_process_revision()
+    for outcome in ({"built": 0}, RuntimeError("failed"), {"built": 2}, True, False):
+        projection._queue(config, "probe", lambda: None)
+        if isinstance(outcome, Exception):
+            submitted[-1][1].set_exception(outcome)
+        else:
+            submitted[-1][1].set_result(outcome)
+    assert projection.gallery_process_revision() == before + 2
+    assert projection._PENDING == {}
+
+
 @pytest.mark.parametrize("generations, expected", [(range(100), [0, 99]), ([0, 2, 1], [0, 2])])
 def test_snapshot_queue_keeps_only_latest_generation_per_scope(monkeypatch, generations, expected):
     from music_app.services import cache, gallery_projection_postgres as projection
@@ -608,7 +632,7 @@ def test_active_scan_can_render_last_compatible_gallery_snapshot():
             if "source_generation = %(generation)s" in sql:
                 return Cursor([])
             if "order by source_generation desc" in sql:
-                assert params["builder_version"] == "root-gallery-v5"
+                assert params["builder_version"] == projection.BUILDER_VERSION
                 return Cursor([header])
             if "gallery_projection_occurrences" in sql:
                 return Cursor([{"payload": membership("Artist", "album-1")}])
@@ -883,6 +907,7 @@ def test_selected_startup_sidebar_uses_only_current_gallery_projection(monkeypat
                 {"artist": "Stereolab", "artist_display": "Stereolab", "count": 1},
             ],
             3,
+            False,
         ),
         raising=False,
     )
@@ -1116,6 +1141,161 @@ def test_persisted_gallery_anchor_resolves_published_artist_alias(monkeypatch, s
     assert metadata["anchor_artist"] == "Artist alias"
     assert metadata["anchor_group_artist"] == displayed_artist
 
+
+
+def test_builder_bump_serves_the_previous_builders_snapshot_from_its_own_scope(monkeypatch):
+    from music_app.services import gallery_projection_postgres as projection
+
+    monkeypatch.setattr(projection, "BUILDER_VERSION", "root-gallery-next")
+    monkeypatch.setattr(projection, "SERVABLE_PREVIOUS_BUILDER_VERSIONS", ("root-gallery-previous",))
+    previous_scope = projection.gallery_projection_scope_key({}, "root-gallery-previous")
+    header = {"source_generation": 9, "revision": "b" * 64, "album_count": 1, "occurrence_count": 1,
+              "sidebar": [{"artist": "Artist", "artist_display": "Artist", "count": 1}]}
+    header_versions, occurrence_scopes = [], []
+
+    class Cursor:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+
+        def fetchall(self):
+            return self.rows
+
+    class Connection:
+        def execute(self, sql, params=None):
+            if "source_generation = %(generation)s" in sql:
+                return Cursor([])
+            if "order by source_generation desc" in sql:
+                header_versions.append(params["builder_version"])
+                assert params["scope_key"] == projection.gallery_projection_scope_key({}, params["builder_version"])
+                return Cursor([header] if params["builder_version"] == "root-gallery-previous" else [])
+            if "gallery_projection_occurrences" in sql:
+                occurrence_scopes.append(params["scope_key"])
+                return Cursor([{"payload": membership("Artist", "album-1")}])
+            raise AssertionError(sql)
+
+    context = {"library_id": 1, "generation": 10}
+    page, sidebar, _count, metadata = projection.load_gallery_projection_page(
+        Connection(), {}, {"gallery_page_size": "8"}, context=context, allow_stale=True)
+
+    assert header_versions == ["root-gallery-next", "root-gallery-previous"]
+    assert occurrence_scopes == [previous_scope]
+    assert page == [membership("Artist", "album-1")] and sidebar == header["sidebar"]
+    assert metadata["projection_stale"] is True
+    # The tree serves the previous builder's sidebar for the current library generation, and once an edit has
+    # moved the generation past it only to a caller that allows a stale tree.
+    assert projection.load_gallery_projection_sidebar(Connection(), {}, context=context) is None
+    assert projection.load_gallery_projection_sidebar(Connection(), {}, context=context, allow_stale=True)[2] is True
+    current = {**context, "generation": header["source_generation"]}
+    assert projection.load_gallery_projection_sidebar(Connection(), {}, context=current)[2] is True
+
+
+def test_builder_bump_serves_the_previous_builders_membership_from_its_own_scope(monkeypatch):
+    """The incremental membership path: a previous builder's header serves its own scope's entries."""
+    from music_app.services import gallery_projection_postgres as projection
+
+    monkeypatch.setattr(projection, "BUILDER_VERSION", "root-gallery-next")
+    monkeypatch.setattr(projection, "SERVABLE_PREVIOUS_BUILDER_VERSIONS", ("root-gallery-previous",))
+    previous_scope = projection.gallery_projection_scope_key({}, "root-gallery-previous")
+    header = {"source_generation": 9, "revision": "b" * 64, "album_count": 1, "occurrence_count": 1,
+              "sidebar": [{"artist": "Artist", "artist_display": "Artist", "count": 1}]}
+    header_versions, entry_scopes = [], []
+
+    class Cursor:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+
+        def fetchall(self):
+            return self.rows
+
+    class Connection:
+        def execute(self, sql, params=None):
+            if "from library.gallery_membership_headers header" in sql:
+                if "source_generation = %(generation)s" in sql:
+                    return Cursor([])
+                header_versions.append(params["builder_version"])
+                assert params["scope_key"] == projection.gallery_projection_scope_key({}, params["builder_version"])
+                return Cursor([header] if params["builder_version"] == "root-gallery-previous" else [])
+            if "from library.gallery_membership_entries" in sql:
+                entry_scopes.append(params["scope_key"])
+                return Cursor([{"artist_id": "1", "album_key": "album-1", "payload": membership("Artist", "album-1")}])
+            if "select revision from library.gallery_membership_headers" in sql:
+                assert params["scope_key"] == previous_scope
+                return Cursor([{"revision": header["revision"]}])
+            raise AssertionError(sql)
+
+    context = {"library_id": 1, "generation": 10, "incremental_membership": True}
+    page, sidebar, _count, metadata = projection.load_gallery_projection_page(
+        Connection(), {}, {"gallery_page_size": "8"}, context=context, allow_stale=True)
+
+    assert header_versions == ["root-gallery-next", "root-gallery-previous"]
+    assert entry_scopes and set(entry_scopes) == {previous_scope}
+    assert page == [membership("Artist", "album-1")] and sidebar == header["sidebar"]
+    assert metadata["projection_stale"] is True
+
+
+def test_a_refresh_queued_during_a_run_runs_after_it_whether_or_not_the_run_failed(monkeypatch):
+    """A change committed during a running refresh is published by the run after it (FTC-SEARCH-NAV-033);
+    a failed run never drops it, and only a run that built something advances the publication revision."""
+    from music_app.services import cache, gallery_projection_postgres as projection
+    submitted, events = [], []
+
+    class Executor:
+        def submit(self, action):
+            future = Future()
+            submitted.append((action, future))
+            return future
+
+    monkeypatch.setattr(cache, "_CACHE_WRITE_EXECUTOR", Executor())
+    monkeypatch.setattr(projection, "_PENDING", {})
+    monkeypatch.setattr(projection, "_PROCESS_REVISION", 0)
+    monkeypatch.setattr(projection, "ensure_gallery_projection_ready",
+                        lambda *args, **kwargs: events.append("run") or {"built": 1})
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "owned-test"}
+
+    projection.schedule_full_gallery_projection_refresh(config)
+    projection.schedule_full_gallery_projection_refresh(config)
+    assert len(submitted) == 1, "the second call waits for the run already going"
+    submitted[0][0]()
+    submitted[0][1].set_exception(RuntimeError("refresh failed"))
+    assert len(submitted) == 2, "a failed run still starts the run that includes the later change"
+    assert projection.gallery_process_revision() == 0
+    submitted[1][1].set_result(submitted[1][0]())
+    assert events == ["run", "run"]
+    assert projection.gallery_process_revision() == 1
+    assert not projection._PENDING
+
+
+def test_a_refresh_without_a_database_queues_nothing(monkeypatch):
+    from music_app.services import gallery_projection_postgres as projection
+    monkeypatch.setattr(projection, "_PENDING", {})
+    assert projection.schedule_full_gallery_projection_refresh({"ALBUM_HAVEN_APP_DATABASE_URL": ""}) is None
+    assert not projection._PENDING
+
+
+def test_status_revision_is_the_committed_one_and_each_watcher_change_queues_its_drain(monkeypatch):
+    """A watcher change publishes its albums or journals them for the keyed drain, so /status reports the
+    committed revision at once and no change waits for a whole-library refresh."""
+    from music_app.services import state
+    drains = []
+    monkeypatch.setattr(state, "queue_journaled_relation_drain", lambda config, **_options: drains.append(config))
+    for name in ("invalidate_problematic_albums_payload_cache", "invalidate_utility_rules_payload_cache",
+                 "invalidate_postgres_utility_projection_cache", "library_browse_postgres_is_effective"):
+        monkeypatch.setattr(state, name, lambda *args, **kwargs: False)
+    library_state = {"inventory_mutation_revision": 4}
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "owned-test"}
+
+    state.invalidate_targeted_library_projections(library_state, config, revision=5, affected_album_keys=("a",))
+    state.invalidate_targeted_library_projections(library_state, config, revision=6, affected_album_keys=("b",))
+
+    assert library_state["inventory_mutation_revision"] == 6
+    assert state.status_inventory_mutation_revision(library_state) == 6
+    assert drains == [config, config]
 
 
 def test_full_relation_publication_reads_missing_albums_once_for_every_header(monkeypatch):

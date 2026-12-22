@@ -64,7 +64,9 @@ function buildCompactDataTableRowsHtml(config = {}) {
     }).join('');
     if (Object.prototype.hasOwnProperty.call(row || {}, 'fullSpanContent')) {
       const fullSpanLabel = String(row?.ariaLabel || '').trim();
-      return `<div role="row" class="compact-data-table-row compact-data-table-row--full-span${rowClassName ? ` ${rowClassName}` : ''}" data-cdt-row-key="${escapeHtml(row?.key || '')}"${dataAttributes}${fullSpanLabel ? ` aria-label="${escapeHtml(fullSpanLabel)}"` : ''}><div role="cell" data-cdt-full-span>${row.fullSpanContent || ''}</div></div>`;
+      // attached: the row above's sub-line (no divider between them, indented, joined by a connector).
+      const attached = row?.attached === true ? ' compact-data-table-row--attached' : '';
+      return `<div role="row" class="compact-data-table-row compact-data-table-row--full-span${attached}${rowClassName ? ` ${rowClassName}` : ''}" data-cdt-row-key="${escapeHtml(row?.key || '')}"${dataAttributes}${fullSpanLabel ? ` aria-label="${escapeHtml(fullSpanLabel)}"` : ''}><div role="cell" data-cdt-full-span>${row.fullSpanContent || ''}</div></div>`;
     }
     return `<div role="row" class="compact-data-table-row${rowClassName ? ` ${rowClassName}` : ''}" data-cdt-row-key="${escapeHtml(row?.key || '')}"${dataAttributes}${selected}${disabled}${busy}>${columns.map((column) => (
       buildCell(column, row?.cells?.[column.key] || '', 'cell')
@@ -88,6 +90,9 @@ function buildCompactDataTable(config = {}) {
   if (actionTrack) styleParts.push(`--cdt-action-track: ${actionTrack}`);
   const style = styleParts.length ? ` style="${escapeHtml(styleParts.join('; '))}"` : '';
   const selection = config.selection === 'single' ? 'single' : 'none';
+  // mobileHeaders 'hidden': a phone layout whose rows read on their own (one summary cell) keeps its headers for
+  // screen readers only.
+  const mobileHeaders = config.mobileHeaders === 'hidden' ? ' data-cdt-mobile-headers="hidden"' : '';
 
   const header = headerMode === 'absent'
     ? ''
@@ -103,7 +108,7 @@ function buildCompactDataTable(config = {}) {
     ? `<div data-cdt-empty>${config.emptyHtml || ''}</div>`
     : '';
   const helper = config.helperHtml ? `<div data-cdt-helper>${config.helperHtml}</div>` : '';
-  return `<div class="compact-data-table" id="${escapeHtml(tableId)}" role="table"${ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : ''} data-cdt-headers="${headerMode}" data-cdt-density="${density}" data-cdt-overflow="${overflow}" data-cdt-mobile="${mobile}" data-cdt-frame="${frame}" data-cdt-selection="${selection}"${style}>${header}<div role="rowgroup" class="compact-data-table-body">${body}</div>${empty}${helper}</div>`;
+  return `<div class="compact-data-table" id="${escapeHtml(tableId)}" role="table"${ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : ''} data-cdt-headers="${headerMode}" data-cdt-density="${density}" data-cdt-overflow="${overflow}" data-cdt-mobile="${mobile}" data-cdt-frame="${frame}" data-cdt-selection="${selection}"${mobileHeaders}${style}>${header}<div role="rowgroup" class="compact-data-table-body">${body}</div>${empty}${helper}</div>`;
 }
 
 function buildCompactDataTableDisclosure(config = {}) {
@@ -117,4 +122,12 @@ function buildCompactDataTableDisclosure(config = {}) {
     /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(name) ? ` ${name}="${escapeHtml(value)}"` : ''
   )).join('');
   return `<details${className ? ` class="${className}"` : ''}${config.open ? ' open' : ''}${attributes}><summary class="utility-section-toggle${summaryClassName ? ` ${summaryClassName}` : ''}"${summaryAttributes}><svg class="utility-section-chevron" viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="m5 4 6 4-6 4z"/></svg>${config.summaryHtml || ''}</summary><div${contentClassName ? ` class="${contentClassName}"` : ''}>${config.contentHtml || ''}</div></details>`;
+}
+
+// One choice of a single-selection table: a native radio (keyboard and form state) drawn as the app's blue
+// selection check, the cover picker's mark, beside the row's label. `attributes` go on the radio.
+function buildCompactDataTableChoice({ name, value, checked = false, labelHtml = '', ariaLabel = '', attributes = {} } = {}) {
+  const extra = Object.entries(attributes).map(([key, attribute]) => (
+    /^[a-z0-9-]+$/.test(key) ? ` ${key}="${escapeHtml(attribute ?? '')}"` : '')).join('');
+  return `<label class="compact-data-table-choice"><input class="compact-data-table-choice__input" type="radio" name="${escapeHtml(name)}" value="${escapeHtml(value)}"${checked ? ' checked' : ''}${ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : ''}${extra}><span class="compact-data-table-check" aria-hidden="true">&#10003;</span><span class="compact-data-table-choice__label">${labelHtml}</span></label>`;
 }

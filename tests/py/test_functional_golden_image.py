@@ -514,10 +514,11 @@ def test_only_the_started_image_may_freeze_with_playback_caches(variant, refused
 @pytest.mark.parametrize(
     ("row", "complete"),
     [
-        (("completed", True, 0), True),
-        (("running", True, 0), False),
-        ((None, True, 0), False),  # not started yet: no state row, so not done
-        (("completed", False, 0), False),
+        (("completed", True, True, 0), True),
+        (("running", True, True, 0), False),
+        ((None, True, True, 0), False),  # not started yet: no state row, so not done
+        (("completed", False, True, 0), False),
+        (("completed", True, False, 0), False),
     ],
 )
 def test_backfills_reads_persisted_completion_so_a_backfill_not_started_is_not_done(row, complete):
@@ -525,13 +526,14 @@ def test_backfills_reads_persisted_completion_so_a_backfill_not_started_is_not_d
         def execute(self, query, params=None):
             assert "library.file_identity_backfill_state" in query
             assert "library.local_folder_file_count_backfills" in query
+            assert "library.empty_album_retirement_backfill" in query
             assert "scan_cache_stale" in query
             return type("Result", (), {"fetchone": lambda _self: row})()
 
     report = image.backfills(Connection())
     assert report == {
         "golden_image": "backfills", "complete": complete, "file_identity": row[0],
-        "folder_file_counts": row[1], "missing_track_files": row[2],
+        "folder_file_counts": row[1], "empty_album_retirement": row[2], "missing_track_files": row[3],
     }
 
 

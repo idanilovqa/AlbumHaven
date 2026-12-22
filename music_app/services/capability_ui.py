@@ -14,6 +14,8 @@ from music_app.services.cover_provider_candidates import PROVIDER_LOOKUP_GROUPS
 
 UTILITY_TAB_ACTIONS = MappingProxyType({
     "problematic-files": "library.problems.read",
+    # MusicBrainz corrections and lookups waiting for the library owner (Delivery 2, S4).
+    "edits-queue": "library.metadata_matches.review",
     "rules": "library.rules.read",
     "loops": "library.loops.read",
     "log-history": "library.logs.read",
@@ -35,7 +37,8 @@ ACTION_SELECTORS = MappingProxyType({
     "library.inventory.manage": ("[data-remove-missing-album]",),
     # Readable file paths in track tables are owner-only; the server also omits loose-track display paths.
     "library.paths.read": ('.album-track-table [data-cdt-column="path"]',),
-    "library.files.move": (
+    # The older album move tool stays unavailable (capabilities.UNAVAILABLE_ACTIONS).
+    "library.albums.move": (
         "[data-move-problematic-album]",
         '[data-album-card-action="move_to_library"]', '[data-album-card-action="move_to_hoard"]',
     ),

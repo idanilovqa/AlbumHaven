@@ -1586,6 +1586,34 @@ def test_asgi_view_data_omit_sidebar_skips_cached_library_hydration_for_follow_u
     assert build_calls == [[]]
 
 
+def test_a_page_loaded_before_its_track_moved_plays_it_from_its_new_file(app, monkeypatch):
+    # The page still names the old path; the track's moved-path row points it at the file the track has now.
+    _authorize_loop_fixture(monkeypatch)
+    from music_app.services.library_roots import normalize_library_root_settings
+
+    settings = normalize_library_root_settings(
+        {}, fallback_main_root=Path(app.config["MUSIC_DIR"]).expanduser().resolve(strict=False))
+    app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
+    monkeypatch.setattr("music_app.services.library_roots.PostgresLibraryRootSettingsStore",
+                        lambda config: SimpleNamespace(load_settings=lambda: dict(settings)))
+    old_path = (Path(app.config["MUSIC_DIR"]) / "Shared Album" / "05 - Lantern.mp3").resolve()
+    new_path = (Path(app.config["MUSIC_DIR"]) / "2019 - Various Artists - Northern Tales"
+                / "07 - Lantern Song.mp3").resolve()
+    new_path.parent.mkdir(parents=True, exist_ok=True)
+    new_path.write_bytes(b"moved-track")
+    asgi_app = _make_asgi_app(app)
+    asgi_app.state.flask_app = _FatalFlaskBridge()
+    name_track_file(asgi_app, new_path)
+    asgi_app.state.track_reference_store.moved[(1, str(old_path))] = str(new_path)
+
+    status, _headers, body = _run_asgi_request(asgi_app, "GET", "/track", query={"path": str(old_path)})
+    unknown_status, *_rest = _run_asgi_request(
+        asgi_app, "GET", "/track", query={"path": str(old_path.with_name("never.mp3"))})
+
+    assert (status, body) == (200, b"moved-track")
+    assert unknown_status == 404
+
+
 def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monkeypatch):
     _authorize_loop_fixture(monkeypatch)
     from music_app.services.library_roots import normalize_library_root_settings
@@ -2276,14 +2304,17 @@ def test_active_scan_keeps_persisted_root_gallery_in_bootstrap(monkeypatch):
     assert startup_preview["mode"] == "full_view"
 
 
-def test_bootstrap_reports_the_inventory_revision_read_before_its_view(monkeypatch):
+def test_bootstrap_reports_the_revisions_read_before_its_view(monkeypatch):
     from music_app.routes import web_asgi
+    from music_app.services import gallery_projection_postgres as gallery
     from starlette.datastructures import QueryParams
 
     library_state = {"inventory_mutation_revision": 41}
+    monkeypatch.setattr(gallery, "_PROCESS_REVISION", 7)
 
     def build_view_while_a_mutation_commits(**_kwargs):
         library_state["inventory_mutation_revision"] = 42
+        gallery._PROCESS_REVISION = 8  # a stale tree served here is republished meanwhile
         return {"artist_groups": [], "album_count": 0, "artist_count": 0}, None, 1.0
 
     monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
@@ -2304,8 +2335,9 @@ def test_bootstrap_reports_the_inventory_revision_read_before_its_view(monkeypat
         request_started_epoch_ms=1,
     )
 
-    # The first status poll then sees 42 as newer and refreshes the rendered view.
+    # The first status poll then sees 42 (or publication 8) as newer and refreshes the rendered view.
     assert payload["bootstrap"]["inventoryMutationRevision"] == 41
+    assert payload["bootstrap"]["galleryProcessRevision"] == 7
 
 
 def test_explicit_home_startup_keeps_legacy_hydration(monkeypatch):

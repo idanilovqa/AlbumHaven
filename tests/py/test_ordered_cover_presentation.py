@@ -110,6 +110,8 @@ def test_album_detail_owner_preserves_the_same_concrete_selection(monkeypatch):
     monkeypatch.setattr(repository, "_load_album_detail_rows", lambda *args, **kwargs: [deepcopy(row)])
     monkeypatch.setattr(repository, "_attach_duplicate_sources", lambda *args, **kwargs: None)
     monkeypatch.setattr(repository, "_apply_private_album_rating_overlays", lambda *args, **kwargs: None)
+    # The MusicBrainz and Discogs blocks are one keyed read of their own, unrelated to the saved selection.
+    monkeypatch.setattr(browse, "_album_musicbrainz_detail", lambda *args, **kwargs: {})
     monkeypatch.setattr(browse, "_album_musicbrainz_artist", lambda *args, **kwargs: None)
     # Main's outside-copy annotation is its own keyed read, unrelated to the saved selection.
     monkeypatch.setattr(browse, "_annotate_album_tracks_with_outside_copies", lambda *args, **kwargs: None)

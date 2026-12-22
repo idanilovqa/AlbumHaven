@@ -48,11 +48,14 @@ CAPABILITY_ACTIONS = MappingProxyType({
         "library.rules.read", "library.rules.manage", "library.versions.manage",
         "library.logs.read", "library.logs.export",
     }),
-    "move": frozenset({"library.files.move"}),
+    "move": frozenset({"library.files.move", "library.albums.move"}),
 })
 CAPABILITY_KEYS = frozenset(f"capability.{key}" for key in CAPABILITY_ACTIONS)
-UNAVAILABLE_CAPABILITIES = MappingProxyType({
-    "capability.move": "Not implemented. Moving music is unavailable.",
+UNAVAILABLE_CAPABILITIES = MappingProxyType({})
+# Actions refused to everyone, owners included, though their capability is available: the older album move tool
+# (Move to Library or Hoard) is not complete.
+UNAVAILABLE_ACTIONS = MappingProxyType({
+    "library.albums.move": "Not implemented. Moving music is unavailable.",
 })
 # Stored pre-merge Rules grants still work; new assignments use one canonical key.
 CAPABILITY_ALIASES = MappingProxyType({"capability.rules": "capability.repair"})
@@ -109,7 +112,10 @@ ROLE_PRESETS = MappingProxyType({
 
 # Compatibility for fine-grained grants assigned before the artwork/custom-cover
 # split. These aliases never expand audio authority from a browse-only grant.
+# Album identity is no key of its own: the match-review grant carries it, and its
+# policy also admits administrators, unlike that key's routes.
 ACTION_GRANT_ALIASES = MappingProxyType({
+    "library.album_identity.edit": frozenset({"library.metadata_matches.review"}),
     "library.artwork.read": frozenset({"library.media.read", "library.browse.read"}),
     "library.covers.upload": frozenset({"library.covers.write"}),
     "library.covers.link": frozenset({"library.covers.write"}),
@@ -175,15 +181,18 @@ def client_allows_action(action: str, surface: str, *, administrator: bool) -> b
     if action.startswith(("system.preview_storage.", "system.library_watch_recovery.")):
         return administrator and surface in {"private_web", "desktop"}
     capabilities = action_capabilities(action)
-    if any(f"capability.{name}" in UNAVAILABLE_CAPABILITIES for name in capabilities):
+    if action in UNAVAILABLE_ACTIONS or any(f"capability.{name}" in UNAVAILABLE_CAPABILITIES for name in capabilities):
         return False
-    if surface in {"mobile", "tv"} and capabilities & {"edit", "delete", "create_loop"}:
+    if surface in {"mobile", "tv"} and capabilities & {"edit", "delete", "create_loop", "move"}:
         return False
     if surface == "tv" and capabilities & {"practice", "admin"}:
         return False
     # Owner 2026-11-17: covers are never edited on TV. Looking them up stays available.
     if surface == "tv" and action in TV_DENIED_COVER_ACTIONS:
         return False
+    if surface == "tv" and action == "library.album_identity.edit":
+        return False
+    # Moving files is the owner preset's alone, on the web and the desktop alike; editing on the web needs administrator.
     if surface in {"private_web", "cloud_web"} and "edit" in capabilities and not administrator:
         return False
     return True

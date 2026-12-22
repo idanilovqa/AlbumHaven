@@ -16,7 +16,7 @@ function loadComponents() {
     fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'button-component.js'), 'utf8'),
     context,
   );
-  for (const filename of ['gallery-main-components.js', 'alert-components.js', 'player-track-source.js', 'album-track-table.js', 'album-details-components.js']) {
+  for (const filename of ['gallery-main-components.js', 'gallery-card-component.js', 'alert-components.js', 'player-track-source.js', 'album-track-table.js', 'album-details-components.js']) {
     vm.runInContext(
       fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', filename), 'utf8'),
       context,
@@ -229,6 +229,30 @@ test('Album Details headers never render library source markers', () => {
 
   assert.doesNotMatch(html, /album-details-source-markers|aria-label="Hoard"|aria-label="New Arrivals"/);
   assert.match(html, /album-details-header__actions/);
+});
+
+test('the web header shows the album genres beside its type on one line: at most four compact pills, then "…"', () => {
+  const context = loadComponents();
+  const genres = ['experimental', 'electronic', 'art pop', 'beatboxing', 'ambient', 'indie <rock>'];
+  for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
+    const header = context.buildAlbumDetailsHeaderHtml({ layout, artist: 'Sandy Alex G', album: 'Rocket', year: '2017', releaseType: 'Album', genres });
+    assert.match(header, /album-details-header__release-type">Album<\/span><div class="ui-metadata-pill-list album-details-header__genres" data-metadata-pill-list data-metadata-pill-side="below" data-metadata-pill-tone="gold"/, layout);
+    assert.equal((header.match(/ui-metadata-pill--genre"/g) || []).length, 4, layout);
+    assert.match(header, /aria-label="Show all 6 genres">…<\/button>/, layout);
+    assert.match(header, /indie &lt;rock&gt;/, 'the popover values are escaped');
+    assert.doesNotMatch(context.buildAlbumDetailsHeaderHtml({ layout, album: 'Rocket', releaseType: 'Album', genres: ['  '] }), /ui-metadata-pill/, layout);
+  }
+});
+
+test('the phone shows the genres under the cover, never in the page header', () => {
+  const context = loadComponents();
+  const html = context.buildAlbumDetailsGenresHtml({ musicbrainz_genres: ['experimental', 'electronic', 'art pop', 'idm', 'pop'] });
+  assert.match(html, /^<div class="album-details-genres" data-album-details-genres><div class="ui-metadata-pill-list" data-metadata-pill-list data-metadata-pill-side="below" data-metadata-pill-tone="gold"/);
+  assert.equal((html.match(/ui-metadata-pill--genre"/g) || []).length, 4);
+  assert.equal(context.buildAlbumDetailsGenresHtml({}), '');
+  const source = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'album-details-components.js'), 'utf8');
+  assert.match(source, /syncAlbumDetailsGenres\(album, \{ cover, mobile \}\);/);
+  assert.match(source, /fitMetadataPillLists\(overlay\);/);
 });
 
 test('UI-ARTQ: the poor-art warning leaves the header and sits on the album art', () => {
@@ -581,34 +605,82 @@ test('missing Album Details host does not draw a second alert surface', () => {
 
 test('an album whose tag names another artist shows its MusicBrainz artist, display only', () => {
   const context = loadComponents();
-  const greyAlbum = {
-    album_artist: 'Jay-Z',
-    musicbrainz_artist: { canonical_name: 'Danger Mouse', tag_differs: true },
+  const retaggedAlbum = {
+    album_artist: 'Stage Name',
+    musicbrainz_artist: { canonical_name: 'Main Name', tag_differs: true },
   };
 
-  assert.equal(context.albumDisplayArtist(greyAlbum), 'Danger Mouse');
-  assert.equal(context.albumTaggedArtistNote(greyAlbum), 'Tagged as Jay-Z');
-  // An identity that agrees with the tag, or none, keeps the tag and adds no note.
-  // A split artist's album names its own MusicBrainz artist.
-  assert.equal(context.albumTaggedArtistNote({ album_artist: 'Amarok', musicbrainz_artist: {
-    canonical_name: 'Amarok', disambiguation: 'Spanish fusion band', tag_differs: false, split: true } }),
-  'MusicBrainz: Amarok (Spanish fusion band)');
-  for (const album of [{ album_artist: 'Amarok', musicbrainz_artist: { canonical_name: 'Amarok', tag_differs: false } },
-    { album_artist: 'Amarok' }]) {
-    assert.equal(context.albumDisplayArtist(album), 'Amarok');
-    assert.equal(context.albumTaggedArtistNote(album), '');
+  assert.equal(context.albumDisplayArtist(retaggedAlbum), 'Main Name');
+  // An identity that agrees with the tag, or none, keeps the tag.
+  for (const album of [{ album_artist: 'Twin Name', musicbrainz_artist: { canonical_name: 'Twin Name', tag_differs: false } },
+    { album_artist: 'Twin Name' }]) {
+    assert.equal(context.albumDisplayArtist(album), 'Twin Name');
   }
 });
 
+// The Album Details header carries no artist notes, in any layout.
+function renderReleaseHeader(layout, album) {
+  const context = loadComponents();
+  const source = fs.readFileSync(
+    path.join(repoRoot, 'music_app/static/js/runtime/tag-editor-and-optimistic-updates.js'), 'utf8',
+  ).replaceAll('\r\n', '\n');
+  const start = source.indexOf('const renderedTrackModalHeaderHtml = new WeakMap();');
+  const release = source.indexOf('function renderTrackModalRelease(album) {', start);
+  const els = { overlay: {}, header: {}, cover: {}, list: {} };
+  Object.assign(context, {
+    document: { documentElement: { getAttribute: () => layout } },
+    syncMobileAlbumComposition: () => {},
+    state: { modalReleases: [], ui: {} },
+    getTrackModalElements: () => els,
+    getTrackModalAlbumRequestKey: () => 'album-key',
+    buildAlbumCoverSourceMarkersHtml: () => '',
+    buildAlbumArtboxHtml: () => '',
+    albumHasDisplayCover: () => false,
+    getAlbumDuplicateSources: () => [],
+    getTrackModalDuplicateSourceIndex: () => 0,
+    groupAlbumTracks: () => ({ groups: [] }),
+    formatAlbumDuration: () => '',
+    buildTrackListHtml: () => '',
+    renderTrackModalTabs: () => {},
+    refreshTrackModalPlaybackState: () => {},
+    // The album cover's stack shows its first cover.
+    getTrackModalSelectedCoverIndex: () => 0,
+  });
+  vm.runInContext(source.slice(start, source.indexOf('\n}\n', release) + 3), context);
+  context.renderTrackModalRelease(album);
+  return els.header.innerHTML;
+}
+
+for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
+  for (const [name, identity, tagged, shown] of [
+    ['split', { canonical_name: 'Twin Name', disambiguation: 'northern band', split: true, tag_differs: false }, 'Twin Name', 'Twin Name'],
+    ['retagged', { canonical_name: 'Main Name', tag_differs: true }, 'Stage Name', 'Main Name'],
+  ]) {
+    test(`a ${name} album's details show no artist note in the ${layout} layout`, () => {
+      const html = renderReleaseHeader(layout, {
+        album_artist: tagged, name: 'First Album', edition: 'Deluxe', year: '2005', musicbrainz_artist: identity,
+      });
+
+      assert.ok(html.includes(`data-album-details-layout="${layout}"`), html);
+      assert.ok(html.includes(shown) && html.includes('First Album'), html);
+      assert.deepEqual(
+        [...html.matchAll(/<span class="album-details-header__tag[^"]*">([^<]*)</g)].map((match) => match[1]),
+        ['Deluxe'],
+      );
+      assert.doesNotMatch(html, /MusicBrainz:|Tagged as/);
+    });
+  }
+}
+
 test('an artist matched under another name is titled with its MusicBrainz name, display only', () => {
   const context = loadComponents();
-  const credited = { canonical_name: 'Danger Mouse', credited_as: 'Jay-Z' };
+  const credited = { canonical_name: 'Main Name', credited_as: 'Stage Name' };
 
-  assert.equal(context.galleryArtistDisplayName('Jay-Z', credited), 'Danger Mouse');
-  assert.equal(context.galleryArtistDisplayName('Amarok', { canonical_name: 'Amarok' }), 'Amarok');
-  assert.equal(context.galleryArtistDisplayName('Amarok', { identities: [] }), 'Amarok');
-  assert.match(context.buildGalleryBarHtml({ contextKind: 'artist', artist: 'Jay-Z', albumCount: 1, artist_musicbrainz: credited }),
-    /data-gallery-context-name>Danger Mouse<\/span>.*data-artist="Jay-Z"/s, 'the info trigger still names the tag');
+  assert.equal(context.galleryArtistDisplayName('Stage Name', credited), 'Main Name');
+  assert.equal(context.galleryArtistDisplayName('Twin Name', { canonical_name: 'Twin Name' }), 'Twin Name');
+  assert.equal(context.galleryArtistDisplayName('Twin Name', { identities: [] }), 'Twin Name');
+  assert.match(context.buildGalleryBarHtml({ contextKind: 'artist', artist: 'Stage Name', albumCount: 1, artist_musicbrainz: credited }),
+    /data-gallery-context-name>Main Name<\/span>.*data-artist="Stage Name"/s, 'the info trigger still names the tag');
 });
 
 test('a split artist\'s panel lists each MusicBrainz artist with its albums and link', () => {
@@ -619,22 +691,38 @@ test('a split artist\'s panel lists each MusicBrainz artist with its albums and 
     context,
   );
   const html = context.buildGalleryArtistIdentitiesHtml({ identities: [
-    { artist_mbid: '75d43a2e-ba60-427c-b2c7-bb666053d2f1', musicbrainz_url: 'https://musicbrainz.org/artist/75d43a2e-ba60-427c-b2c7-bb666053d2f1', canonical_name: 'Amarok',
-      disambiguation: 'Polish progressive rock band', album_count: 4 },
-    { artist_mbid: 'b42d111d-5932-4c00-8562-8bbf7203f850', musicbrainz_url: 'https://musicbrainz.org/artist/b42d111d-5932-4c00-8562-8bbf7203f850', canonical_name: 'Amarok',
-      disambiguation: 'Spanish fusion band', album_count: 1 },
+    { artist_mbid: '00000000-0000-4000-8000-000000000a01', musicbrainz_url: 'https://musicbrainz.org/artist/00000000-0000-4000-8000-000000000a01', canonical_name: 'Twin Name',
+      disambiguation: 'northern band', album_count: 4 },
+    { artist_mbid: '00000000-0000-4000-8000-000000000a02', musicbrainz_url: 'https://musicbrainz.org/artist/00000000-0000-4000-8000-000000000a02', canonical_name: 'Twin Name',
+      disambiguation: 'southern band', album_count: 1 },
   ] });
 
   assert.match(html, /Your albums belong to 2 MusicBrainz artists:/);
-  assert.match(html, /Amarok \(Polish progressive rock band\) · 4 albums.*href="https:\/\/musicbrainz\.org\/artist\/75d43a2e-ba60-427c-b2c7-bb666053d2f1"/s);
-  assert.match(html, /Amarok \(Spanish fusion band\) · 1 album<.*href="https:\/\/musicbrainz\.org\/artist\/b42d111d-5932-4c00-8562-8bbf7203f850"/s);
-  assert.equal(context.buildGalleryArtistIdentitiesHtml({ canonical_name: 'Amarok' }), '');
+  assert.match(html, /Twin Name \(northern band\) · 4 albums.*href="https:\/\/musicbrainz\.org\/artist\/00000000-0000-4000-8000-000000000a01"/s);
+  assert.match(html, /Twin Name \(southern band\) · 1 album<.*href="https:\/\/musicbrainz\.org\/artist\/00000000-0000-4000-8000-000000000a02"/s);
+  assert.equal(context.buildGalleryArtistIdentitiesHtml({ canonical_name: 'Twin Name' }), '');
 
   // Owner 2026-11-14: a person and their same-named band are separate artists; nothing
   // lists a band "also on MusicBrainz" under the person any more.
   assert.equal(context.buildGalleryArtistIdentitiesHtml({ canonical_name: 'Alice Cooper', associated: [
     { artist_mbid: '4d7928cd-7ed2-4282-8c29-c0c9f966f1bd', canonical_name: 'Alice Cooper', album_count: 7 },
   ] }), '');
+});
+
+test('a collaboration\'s panel links each credited member, in credit order with its join phrase', () => {
+  const context = loadComponents();
+  context.document = { querySelector: () => null, getElementById: () => null, addEventListener() {} };
+  vm.runInContext(
+    fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'gallery-main-interactions.js'), 'utf8'),
+    context,
+  );
+  const html = context.buildGalleryArtistIdentitiesHtml({ collaboration: [
+    { name: 'Ada North', join_phrase: ' & ', musicbrainz_url: 'https://musicbrainz.org/artist/00000000-0000-4000-8000-0000000000b1' },
+    { name: 'Ben South', join_phrase: '', musicbrainz_url: 'https://musicbrainz.org/artist/00000000-0000-4000-8000-0000000000b2' },
+  ] });
+
+  assert.match(html, /MusicBrainz credits this name as:/);
+  assert.match(html, /Ada North &amp;<.*href="https:\/\/musicbrainz\.org\/artist\/00000000-0000-4000-8000-0000000000b1".*Ben South<.*href="https:\/\/musicbrainz\.org\/artist\/00000000-0000-4000-8000-0000000000b2"/s);
 });
 
 test('Editorial Album Details wraps long titles without covering header actions', () => {
@@ -690,6 +778,31 @@ test('duplicate copy tabs carry their folder and Problematic Files icons as sibl
   assert.match(denied, /data-open-track-problematic="1"/);
 });
 
+// Copies may carry different ratings. Each copy's tab shows its own (the album rating its files
+// carry), and a second alert says the copies' ratings differ, beside the duplicates alert. No chooser.
+test('copy tabs show each copy rating and differing ratings add their own alert', () => {
+  const context = loadComponents();
+  const copy = (folder, rating, format) => ({ folder_path: folder, copy_format: format,
+    tracks: [{ path: `${folder}/1`, album_rating: 0 }, { path: `${folder}/2`, album_rating: rating }] });
+  const differing = [copy('A', 9, 'FLAC'), copy('B', 7), copy('C', 0)];
+
+  assert.deepEqual([...context.duplicateCopyRatings(differing)], [9, 7, null]);
+  const tabs = context.buildDuplicateCopyTabsHtml(differing, { activeIndex: 0, albumKey: 'k' });
+  assert.match(tabs, />Copy 1 · FLAC · 9\/10<\/button>/);
+  assert.match(tabs, />Copy 2 · 7\/10<\/button>/);
+  assert.match(tabs, />Copy 3<\/button>/);
+
+  const alerts = context.buildDuplicateCopyAlertsHtml(differing);
+  assert.match(alerts, /Duplicate album files/);
+  assert.match(alerts, /Duplicate copies have different ratings/);
+  assert.equal((alerts.match(/data-on-page-alert="warning"/g) || []).length, 2);
+
+  // One rating (an unrated copy has none to differ from): the duplicates alert alone.
+  const same = context.buildDuplicateCopyAlertsHtml([copy('A', 8), copy('B', 8), copy('C', 0)]);
+  assert.match(same, /Duplicate album files/);
+  assert.doesNotMatch(same, /different ratings/);
+});
+
 test('Album Details callers use presentation-only title and year values', () => {
   const runtimeRoot = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime');
   const tagEditorSource = fs.readFileSync(
@@ -698,10 +811,170 @@ test('Album Details callers use presentation-only title and year values', () => 
   );
   const mobileSource = fs.readFileSync(path.join(runtimeRoot, 'album-details-components.js'), 'utf8');
 
-  assert.match(tagEditorSource, /album:\s*album\.display_name\s*\|\|\s*album\.name/);
-  assert.match(tagEditorSource, /year:\s*album\.display_year\s*\|\|\s*album\.year/);
-  assert.match(mobileSource, /title:\s*album\.display_name\s*\|\|\s*album\.name/);
-  assert.match(mobileSource, /album\.display_year\s*\|\|\s*album\.year/);
+  // An applied MusicBrainz data correction (display_title) comes first (S4).
+  assert.match(tagEditorSource, /album:\s*album\.display_title\s*\|\|\s*album\.display_name\s*\|\|\s*album\.name/);
+  assert.match(tagEditorSource, /year:\s*albumShownYear\(album\)/);
+  assert.match(mobileSource, /title:\s*album\.display_title\s*\|\|\s*album\.display_name\s*\|\|\s*album\.name/);
+  assert.equal((mobileSource.match(/\[(?:artist, )?albumShownYear\(album\)/g) || []).length, 2, 'both mobile header layouts');
+  assert.doesNotMatch(mobileSource, /album\.display_year\s*\|\|\s*album\.year/, 'no caller bypasses the helper');
+});
+
+test('an album shows its remaster or remix year in parentheses after the original year', () => {
+  const context = loadComponents();
+  assert.equal(context.albumShownYear({ year: '1976', display_edition_year: '2001' }), '1976 (2001)');
+  assert.equal(context.albumShownYear({ year: '2011', display_year: '1977', display_edition_year: '2011' }), '1977 (2011)');
+  assert.equal(context.albumShownYear({ year: '1970' }), '1970');
+  assert.equal(context.albumShownYear({ display_edition_year: '2001' }), '', 'no second year without a first');
+  assert.equal(context.albumShownYear({}), '');
+});
+
+test('cards show the second year through the same helper', () => {
+  const gridSource = fs.readFileSync(
+    path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'virtual-artist-grid.js'), 'utf8');
+  assert.match(gridSource, /const displayYear = albumShownYear\(album\);/);
+  assert.match(gridSource, /String\(album\?\.display_edition_year \|\| ''\)/, 'the card re-renders when it changes');
+});
+
+test('album details show the MusicBrainz release type, else the local tag', () => {
+  const context = loadComponents();
+  assert.equal(context.albumDetailsReleaseType({ release_type: 'ALBUM', musicbrainz_release: { type_label: 'Live' } }), 'Live');
+  assert.equal(context.albumDetailsReleaseType({ release_type: 'EP', musicbrainz_release: { type_label: null } }), 'EP');
+  assert.equal(context.albumDetailsReleaseType({ release_type: 'EP' }), 'EP');
+  assert.equal(context.albumDetailsReleaseType({}), 'ALBUM');
+  const tagEditorSource = fs.readFileSync(
+    path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'tag-editor-and-optimistic-updates.js'), 'utf8');
+  assert.match(tagEditorSource, /releaseType:\s*albumDetailsReleaseType\(album\)/);
+});
+
+test('gallery artist headers show the romanized name in parentheses beside the name, outside it (J3)', () => {
+  const context = loadComponents();
+  context.romanizedArtistLabel = (name) => (name === '星門' ? '(Seimon)' : '');
+  const bar = context.buildGalleryBarHtml({ contextKind: 'artist', artist: '星門', albumCount: 5 });
+  assert.match(bar, /<span data-gallery-context-name>星門<\/span><span class="gallery-artist-romanized" data-gallery-context-romanized>\(Seimon\)<\/span><button class="gallery-info-button"/);
+  assert.match(context.buildFamilyArtistHeaderHtml({ artist: '星門', albumCount: 5 }),
+    /<h2 class="artist-name">星門 <span class="gallery-artist-romanized">\(Seimon\)<\/span><\/h2>/);
+  assert.match(context.buildGalleryBarHtml({ contextKind: 'artist', artist: 'Avlen', albumCount: 16 }),
+    /<span class="gallery-artist-romanized" data-gallery-context-romanized hidden><\/span>/);
+  assert.doesNotMatch(context.buildFamilyArtistHeaderHtml({ artist: 'Avlen', albumCount: 16 }), /romanized/);
+});
+
+test('romanized names load once per ten minutes and redraw the tree and gallery only on change (J3)', async () => {
+  const context = loadComponents();
+  const calls = [];
+  let names = { '星門': 'Seimon' };
+  context.fetch = async (url) => { calls.push(url); return { ok: true, json: async () => ({ names }) }; };
+  context.setRomanizedArtistNames = (value) => calls.push(['set', value]);
+  context.renderSidebar = () => calls.push('sidebar');
+  context.updateGalleryMainChrome = () => calls.push('chrome');
+  assert.equal(await context.refreshRomanizedArtistNames(), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), ['/api/musicbrainz/artists/romanized-names', ['set', { '星門': 'Seimon' }], 'sidebar', 'chrome']);
+  assert.equal(await context.refreshRomanizedArtistNames(), false, 'not asked again within ten minutes');
+  assert.equal(calls.length, 4);
+  context.Date = { now: () => Date.now() + 600001 };
+  names = { '星門': 'Seimon' };
+  assert.equal(await context.refreshRomanizedArtistNames(), false, 'unchanged names redraw nothing');
+  assert.equal(calls.length, 5);
+});
+
+// Main's status-poll budget: an unchanged poll fetches nothing more. Only an artist status that
+// changed after the first read (a new match) asks for romanized names again.
+test('a changed artist status after the first read refreshes romanized names; the first read does not', async () => {
+  const context = loadComponents();
+  const urls = [];
+  let artists = [{ local_artist_name: 'Varnok', gallery_artist: 'Varnok', match_state: 'pending' }];
+  context.state = { status: { allowed_actions: { 'catalogue.enrichment.request': true } } };
+  context.fetch = async (url) => {
+    urls.push(url);
+    return { ok: true, headers: { get: () => '' }, json: async () => (url.includes('romanized') ? { names: {} } : { artists }) };
+  };
+  await context.refreshGalleryArtistMusicBrainzStatus({ force: true });
+  assert.deepEqual(urls, ['/api/musicbrainz/artists/status']);
+  artists = [];
+  await context.refreshGalleryArtistMusicBrainzStatus({ force: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(urls, ['/api/musicbrainz/artists/status', '/api/musicbrainz/artists/status',
+    '/api/musicbrainz/artists/romanized-names']);
+});
+
+test('album details carry the romanized artist name as hover text on desktop and a line on phones (J3)', () => {
+  const context = loadComponents();
+  for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
+    const html = context.buildAlbumDetailsHeaderHtml({ layout, artist: '星門', album: 'Hoshi no Uta', year: '2002', artistRomanized: 'Seimon' });
+    assert.match(html, /<span title="Seimon">星門<\/span>/, layout);
+    assert.equal((html.match(/class="album-details-header__romanized">\(Seimon\)</g) || []).length, 1, layout);
+  }
+  const copy = context.buildAlbumDetailsHeaderHtml({ variant: 'copy', title: 'Hoshi no Uta', eyebrow: '星門', eyebrowRomanized: 'Seimon' });
+  assert.match(copy, /album-details-header__eyebrow">星門<\/div><div class="album-details-header__romanized">\(Seimon\)<\/div>/);
+  const plain = context.buildAlbumDetailsHeaderHtml({ layout: 'classic_bar', artist: 'Avlen', album: 'Amber Cry' });
+  assert.doesNotMatch(plain, /title=|album-details-header__romanized/);
+  context.romanizedArtistName = (name) => (name === '星門' ? 'Seimon' : '');
+  assert.equal(context.albumDetailsRomanizedArtist({ album_artist: '星門' }), 'Seimon');
+  assert.equal(context.albumDetailsRomanizedArtist({ album_artist: 'Кипелов' }), '');
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-details-components.css'), 'utf8');
+  assert.match(css, /\.album-details-header__romanized \{ display: none;/);
+  const phone = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'mobile-layout.css'), 'utf8');
+  assert.match(phone.slice(phone.indexOf('@media (max-width: 900px)')), /\.album-details-header__romanized \{ display: block;/);
+  const callers = ['tag-editor-and-optimistic-updates.js', 'album-details-components.js'].map((file) => fs.readFileSync(
+    path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', file), 'utf8')).join('\n');
+  assert.match(callers, /artistRomanized: albumDetailsRomanizedArtist\(album\)/);
+  assert.match(callers, /eyebrowRomanized: albumDetailsRomanizedArtist\(album\)/);
+});
+
+// Regression: the page's Gallery Bar comes from the server template, which has no
+// romanized slot, so "(Seimon)" never showed beside 星門 at the top of the artist's gallery.
+test('the server-rendered Gallery Bar gains the romanized slot right after the name (J3)', () => {
+  const context = loadComponents();
+  const html = [];
+  const made = { hidden: true, textContent: '' };
+  const name = { insertAdjacentHTML(where, markup) { html.push([where, markup]); } };
+  const bar = { querySelector(selector) {
+    if (selector === '[data-gallery-context-name]') return name;
+    if (selector === '[data-gallery-context-romanized]') return html.length ? made : null;
+    return null;
+  } };
+  assert.equal(context.galleryContextRomanizedElement(bar), made);
+  assert.deepEqual(html, [['afterend', '<span class="gallery-artist-romanized" data-gallery-context-romanized hidden></span>']]);
+  assert.equal(context.galleryContextRomanizedElement(bar), made);
+  assert.equal(html.length, 1, 'added once');
+  assert.equal(context.galleryContextRomanizedElement({ querySelector: () => null }), null);
+  const chrome = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'gallery-main-interactions.js'), 'utf8');
+  assert.match(chrome, /const romanized = galleryContextRomanizedElement\(bar\);/);
+});
+
+// Regression: on a phone the Series block sat under the cover. Album details render
+// before the album page is presented (is-mobile-page), so placement decided at render time saw
+// a desktop modal. Placement now follows the mobile composition, which runs after presentation
+// and on every breakpoint change.
+test('phone album details place Series after the track table once the page is presented (4A)', () => {
+  const context = loadComponents();
+  const placed = [];
+  const element = (name) => ({
+    name, classList: { contains: (token) => token === 'is-mobile-page' && mobilePage, add() {}, remove() {} },
+    dataset: {}, closest: () => body, querySelector: () => null, appendChild() {},
+    insertAdjacentHTML: (where, html) => placed.push([name, where, html.match(/data-album-details-series="(\w+)"/)[1]]),
+  });
+  let mobilePage = false;
+  const body = { querySelector: () => null };
+  const overlay = element('overlay');
+  const cover = element('cover');
+  const list = element('list');
+  context.usesMobilePageLayout = () => true;
+  context.document = {
+    documentElement: { getAttribute: () => 'classic_bar' },
+    getElementById: (id) => ({ 'track-modal': overlay, 'track-modal-cover': cover, 'track-modal-list': list }[id] || null),
+    querySelectorAll: () => [],
+  };
+  context.mobilePageState = { pages: [] };
+  context.syncMobilePageShell = () => {};
+  const album = { name: 'Open The Iron Gate', musicbrainz_series: [{ mbid: 's', name: 'Example Weekly: 10/10', kind: 'series' }] };
+
+  context.syncMobileAlbumComposition(album);
+  assert.deepEqual(placed.at(-1), ['cover', 'beforeend', 'series'], 'a desktop modal: under the cover');
+  mobilePage = true;
+  context.syncMobileAlbumComposition(album);
+  assert.deepEqual(placed.at(-1), ['list', 'afterend', 'series'], 'the presented phone page: after the track table');
+  const tagEditor = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'tag-editor-and-optimistic-updates.js'), 'utf8');
+  assert.doesNotMatch(tagEditor, /syncAlbumDetailsSeries\(/, 'render time no longer decides the placement');
 });
 
 test('cover arrows never flash a ring when the cursor leaves them', () => {
@@ -715,4 +988,59 @@ test('cover arrows never flash a ring when the cursor leaves them', () => {
   assert.match(rule, /outline: none !important;/);
   assert.match(rule, /outline-color: transparent !important;/);
   assert.match(rule, /transition: none;/);
+});
+
+// Album Details links each credited artist on every layout, phones included.
+test('Album Details names each credited artist as a link to its gallery, on desktop and in the phone identity', () => {
+  const context = loadComponents();
+  context.ButtonComponent = context.window.ButtonComponent || context.ButtonComponent;
+  context.usesMobilePageLayout = () => true;
+  const credit = [{ name: 'Harbor Lights', join: ' & ', artist: 'Harbor Lights' }, { name: 'Quay Choir', join: '', artist: null }];
+  const strip = (html) => html.replace(/<span class="ui-button__content">([^<]*)<\/span>/g, '$1');
+  for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
+    const html = strip(context.buildAlbumDetailsHeaderHtml({ layout, artist: 'Harbor Lights & Quay Choir', artistCredit: credit, album: 'Night', year: '2001' }));
+    assert.match(html, /<button[^>]*ui-text-link[^>]*data-open-artist="Harbor Lights"[^>]*>Harbor Lights<\/button> &amp; <span title="Not in your library">Quay Choir<\/span>/, layout);
+  }
+  const phone = strip(context.buildAlbumDetailsHeaderHtml({ variant: 'copy', title: 'Night', eyebrow: 'Harbor Lights & Quay Choir • 2001',
+    artist: 'Harbor Lights & Quay Choir', artistCredit: credit }));
+  assert.match(phone, /album-details-header__eyebrow"><button[^>]*data-open-artist="Harbor Lights"[^>]*>Harbor Lights<\/button> &amp; <span title="Not in your library">Quay Choir<\/span> • 2001</);
+});
+
+test('A bonus disc of another album shows one line naming the main album, as a link to it, and its disc', () => {
+  const context = loadComponents();
+  const album = {
+    musicbrainz_release: {
+      bonus_disc_of: { album_key: 'lanternfish orchard::ten floors below', title: 'Ten Floors Below <Deluxe>',
+                       disc_position: 2, disc_title: 'Nine Nights After' },
+    },
+  };
+  const link = '<button type="button" class="ui-text-link album-details-series__link" title="Open this album" data-open-album-key="lanternfish orchard::ten floors below" data-open-album-title="Ten Floors Below &lt;Deluxe&gt;">Ten Floors Below &lt;Deluxe&gt;</button>';
+  const inline = context.buildAlbumDetailsBonusDiscHtml(album, { inline: true });
+  assert.equal(inline, `<div class="album-details-series album-details-series--inline" data-album-details-bonus-disc><span class="album-details-series__label">Bonus disc of</span> <span class="album-details-series__names">${link}, CD 2 • Nine Nights After</span></div>`);
+  const stacked = context.buildAlbumDetailsBonusDiscHtml(album, { inline: false });
+  assert.equal(stacked, `<div class="album-details-series" data-album-details-bonus-disc><div class="section-split-label">Bonus disc of</div><span class="album-details-series__names">${link}, CD 2 • Nine Nights After</span></div>`);
+  // No medium title: the disc number alone.
+  const untitled = { musicbrainz_release: { bonus_disc_of: { album_key: 'k', title: 'Ten Floors Below', disc_position: 3 } } };
+  assert.match(context.buildAlbumDetailsBonusDiscHtml(untitled, { inline: true }), /<\/button>, CD 3<\/span>/);
+  assert.equal(context.buildAlbumDetailsBonusDiscHtml({ musicbrainz_release: {} }, { inline: true }), '');
+  assert.equal(context.buildAlbumDetailsBonusDiscHtml({}, { inline: true }), '');
+});
+
+test('The bonus disc link opens the main album through the gallery click owner', () => {
+  const source = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'gallery-main-interactions.js'), 'utf8');
+  const context = loadComponents();
+  const opened = [];
+  context.openTrackModal = (album, options) => opened.push([album, options]);
+  context.document = { querySelector: () => null, addEventListener() {} };
+  vm.runInContext(source, context, { filename: 'gallery-main-interactions.js' });
+  const button = { dataset: { openAlbumKey: 'lanternfish orchard::ten floors below', openAlbumTitle: 'Ten Floors Below' } };
+  let prevented = false;
+  const event = { preventDefault: () => { prevented = true; },
+                  target: { closest: (selector) => (selector === '[data-open-album-key]' ? button : null) } };
+  assert.equal(context.handleGalleryMainClick(event), true);
+  assert.equal(prevented, true);
+  assert.equal(opened.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(opened[0][0])), {
+    album_key: 'lanternfish orchard::ten floors below', key: 'lanternfish orchard::ten floors below',
+    title: 'Ten Floors Below', preview_only: true, tracks: [] });
 });

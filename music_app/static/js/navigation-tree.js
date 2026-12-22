@@ -4,7 +4,7 @@
   if (window.NavigationTree) return;
   const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
   // HTML slots contain component-rendered markup; resource text uses escaped fields.
-  function renderItem({ label, href = '#', key = '', selected = false, icon = '', count = null, variant = 'artists', attributes = {}, action = false, artworkHtml = '', subtitle = '', year = '', countHidden = false, trailingHtml = '', draggable = false, className = '', disabled = false } = {}) {
+  function renderItem({ label, href = '#', key = '', selected = false, icon = '', count = null, variant = 'artists', attributes = {}, action = false, artworkHtml = '', subtitle = '', year = '', countHidden = false, trailingHtml = '', draggable = false, className = '', secondaryLabel = '', expanded = null, disabled = false } = {}) {
     const template = document.getElementById('navigation-tree-item-template')?.textContent;
     if (!template) throw new Error('NavigationTreeItem template is missing.');
     const settings = variant === 'settings';
@@ -28,12 +28,14 @@
       if (/^data-[a-z0-9-]+$/.test(name) && !name.startsWith('data-navigation-tree-')) values[name] = value;
     }
     if (selected) values['aria-current'] = settings ? 'page' : 'true';
+    // A collapsible heading made from the item says whether its group is open.
+    if (typeof expanded === 'boolean') values['aria-expanded'] = String(expanded);
     // Rows keep one line and truncate (owner 2026-11-18); the full name shows on hover.
     if (!wide && String(label || '').trim()) values.title = String(label);
     const attrs = Object.entries(values).map(([name, value]) => name + '="' + escape(value) + '"').join(' ');
-    const identity = wide || (panel && (subtitle || year)) ? '<span class="utility-list-item-title">' + escape(label) + '</span><span class="utility-list-item-meta">' + (subtitle ? '<span class="utility-list-item-subtitle">' + escape(subtitle) + '</span>' : '') + (year ? '<span class="utility-list-item-year">' + escape(year) + '</span>' : '') + '</span>' : escape(label);
+    const identity = wide || (panel && (subtitle || year)) ? '<span class="utility-list-item-title">' + escape(label) + '</span><span class="utility-list-item-meta">' + (subtitle ? '<span class="utility-list-item-subtitle">' + escape(subtitle) + '</span>' : '') + (year ? '<span class="utility-list-item-year">' + escape(year) + '</span>' : '') + '</span>' : escape(label) + (secondaryLabel ? ' <span class="navigation-tree-label-secondary">' + escape(secondaryLabel) + '</span>' : '');
     const slots = [tag, attrs, wide ? '<span class="navigation-tree-artwork">' + artworkHtml + '</span>' : icon ? '<span class="navigation-tree-icon" aria-hidden="true">' + escape(icon) + '</span>' : '', identity,
-      (count === null ? '' : '<span class="navigation-tree-count artist-count"' + (countHidden ? ' hidden' : '') + '>' + escape(count) + '</span>') + (wide ? trailingHtml : ''), tag];
+      (count === null ? '' : '<span class="navigation-tree-count artist-count"' + (countHidden ? ' hidden' : '') + '>' + escape(count) + '</span>') + trailingHtml, tag];
     let index = 0;
     return template.replace(/%s/g, () => slots[index++]);
   }
@@ -44,11 +46,15 @@
   function renderEmpty({ text } = {}) {
     return '<p class="navigation-tree-empty" role="status">' + escape(text) + '</p>';
   }
-  // Placeholder rows where items will appear while a tree's catalog is still loading.
-  function renderSkeleton({ count = 4 } = {}) {
+  // Placeholder rows where items will appear while a tree's catalog is still loading; a `status` (a catalog
+  // being prepared, with its progress) stands above them in the empty answer's style.
+  function renderSkeleton({ count = 4, status = '' } = {}) {
     const row = '<div class="navigation-tree-skeleton" data-navigation-tree-skeleton aria-hidden="true">'
       + '<span class="navigation-tree-skeleton__label"></span><span class="navigation-tree-skeleton__count"></span></div>';
-    return '<div class="navigation-tree-skeletons" role="status" aria-label="Loading">' + row.repeat(Math.max(1, count)) + '</div>';
+    const label = status ? escape(status) : 'Loading';
+    const text = status ? '<p class="navigation-tree-empty" aria-hidden="true">' + label + '</p>' : '';
+    return '<div class="navigation-tree-skeletons" role="status" aria-label="' + label + '">' + text
+      + row.repeat(Math.max(1, count)) + '</div>';
   }
   function setItemSelected(item, selected) {
     if (!item?.classList) return;

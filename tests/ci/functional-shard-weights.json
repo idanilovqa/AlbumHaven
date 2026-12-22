@@ -34,7 +34,7 @@
     "playwright.config.js | functional | albumSourceOwnership.spec.js | FTC-COVERS-029 duplicate physical sources keep Cover Lookup and saved cover inside the selected release folder": 104.5,
     "playwright.config.js | functional | albumSourceOwnership.spec.js | FTC-COVERS-043 differently tagged CD siblings expose only their own local cover": 87.3,
     "playwright.config.js | functional | albumSourceOwnership.spec.js | SMALL-SOUNDTRACK-GUEST a guest copy stays off the gallery and beside its soundtrack source in Problematic Files": 103.4,
-    "playwright.config.js | functional | albumTagRename.spec.js | FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser": 38.9,
+    "playwright.config.js | functional | albumTagRename.spec.js | FTC-ALBUM-DETAILS-029 an open Album Details whose album is regrouped into several albums elsewhere asks which one to open and opens it; one merged back follows its album; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the chooser": 33.7,
     "playwright.config.js | functional | albumTagRename.spec.js | FTC-COVERS-038 persisted lookup survives an album identity rename and app restart": 18.8,
     "playwright.config.js | functional | albumTagRename.spec.js | FTC-LIVE-UPDATES-001 a split and a merge saved in one browser show in another open browser on the same artist within 2 s, without a reload": 8.5,
     "playwright.config.js | functional | albumTagRename.spec.js | FTC-TAGS-008 completes an album rename before reporting the save task complete": 23.7,
@@ -262,6 +262,8 @@
     "playwright.config.js | functional | musicbrainzArtistIdentity.spec.js | FTC-MBID-001 a matched artist shows its MusicBrainz name, country, genres and links": 45.9,
     "playwright.config.js | functional | musicbrainzArtistIdentity.spec.js | FTC-MBID-002 a split name lists each MusicBrainz artist; a person and their band are separate artists": 6,
     "playwright.config.js | functional | musicbrainzArtistIdentity.spec.js | FTC-MBID-003 an Unconfirmed match and its filter are in the first Problematic Files page": 66.6,
+    "playwright.config.js | functional | musicbrainzAlbumInfo.spec.js | FTC-MBID-009 MusicBrainz Info shows each album's release, suggestions or none, and a pasted release moves the album to its band": 30,
+    "playwright.config.js | functional | musicbrainzArtistIdentity.spec.js | FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it": 12,
     "playwright.config.js | functional | nonAlbumRarity.spec.js | FTC-NON-ALBUM-010 / FTC-NON-ALBUM-009 / FTC-NON-ALBUM-008 / FTC-NON-ALBUM-007 / FTC-NON-ALBUM-006 / FTC-TAGS-007 / FTC-NON-ALBUM-005 keeps rarity modal transitions and sibling album state canonical": 20.3,
     "playwright.config.js | functional | nonAlbumRarity.spec.js | FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problematic Files": 19.2,
     "playwright.config.js | functional | nonAlbumRarity.spec.js | FTC-NON-ALBUM-012 renders exception groups as the approved compact track table": 19.3,
@@ -425,6 +427,12 @@
     "playwright.cover-rescan.config.js | cover-rescan | coverLookup.spec.js | FTC-COVERS-011 selected local art remains authoritative after rescan and app restart": 52,
     "playwright.cover-rescan.config.js | cover-rescan | coverLookup.spec.js | FTC-COVERS-035 persisted notification candidates remain visible and save after app restart": 25.1,
     "playwright.lastfm-auto-timezone.config.js | lastfm-auto-timezone | lastfmAutoTimezone.spec.js | FTC-PLAYBACK-LASTFM-015 browser timezone is auto-detected and persisted exactly once": 4.1,
-    "playwright.non-album-rescan.config.js | non-album-rescan | nonAlbumRarity.spec.js | FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and Album Details": 31
+    "playwright.non-album-rescan.config.js | non-album-rescan | nonAlbumRarity.spec.js | FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and Album Details": 31,
+    "playwright.config.js | functional | albumTrackCredits.spec.js | FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist's gallery from its name under the track title": 3.5,
+    "playwright.config.js | functional | coverLookup.spec.js | FTC-COVERS-040 failed accepted save restores prior art and keeps its notification": 20.3,
+    "playwright.config.js | functional | instantReturnBrowser.spec.js | FTC-IAR-W14 a navigation with no answer shows the saved library with the Offline line after 10 s, never sooner, and goes live in place when the answer comes": 21,
+    "playwright.config.js | functional | instantReturnHeldConnections.spec.js | FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Offline. Can't load the details, check your network or try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload": 13.4,
+    "playwright.config.js | functional | selectableText.functional.spec.js | FTC-TEXT-SELECT-001 gallery cards, Album Details and Loose Tracks rows highlight and copy their text while clicks, holds and row drags still work": 25,
+    "playwright.config.js | functional | editsQueueUnsavedEditTags.spec.js | FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as an applied Manual edit, and Write to files writes it": 30
   }
 }

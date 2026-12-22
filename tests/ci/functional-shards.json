@@ -707,14 +707,6 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/albumTagRename.spec.js",
-              "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser",
-              "area": "tag-edit",
-              "suite": "metadata-mutations"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
               "test": "tests/e2e/specs/settingsIntegrationsLayout.functional.spec.js",
               "case": "FTC-SETTINGS-I04 Integrations tabs use PF section headings and golden Library subsections at 1440 px",
               "area": "integrations",
@@ -759,6 +751,22 @@
               "case": "FTC-COVERS-016 lookup matching rejects larger false Metallica releases before provider autoselection",
               "area": "cover-providers",
               "suite": "cover-providers"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/albumTagRename.spec.js",
+              "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is regrouped into several albums elsewhere asks which one to open and opens it; one merged back follows its album; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the chooser",
+              "area": "tag-edit",
+              "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/musicbrainzAlbumInfo.spec.js",
+              "case": "FTC-MBID-009 MusicBrainz Info shows each album's release, suggestions or none, and a pasted release moves the album to its band",
+              "area": "album-details",
+              "suite": "playback-utilities"
             }
           ]
         },
@@ -778,7 +786,7 @@
           ]
         }
       ],
-      "predictedSeconds": 637
+      "predictedSeconds": 688.3
     },
     {
       "name": "functional-9",
@@ -2594,11 +2602,19 @@
               "case": "FTC-GALLERY-NAV-051 context menus opened just above the player open above it",
               "area": "gallery-search",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
+              "case": "FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it",
+              "area": "problematic-files",
+              "suite": "playback-utilities"
             }
           ]
         }
       ],
-      "predictedSeconds": 636.5
+      "predictedSeconds": 675
     },
     {
       "name": "functional-28",
@@ -2681,11 +2697,19 @@
               "case": "FTC-TAGS-066 after a split that leaves a missing file unsaved, choosing Ремиксы2 in the chooser opens Cover Look Up of Ремиксы2",
               "area": "tag-edit",
               "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/albumTrackCredits.spec.js",
+              "case": "FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist's gallery from its name under the track title",
+              "area": "album-details",
+              "suite": "gallery-search-visual"
             }
           ]
         }
       ],
-      "predictedSeconds": 636.5
+      "predictedSeconds": 640
     },
     {
       "name": "functional-29",
@@ -2778,11 +2802,19 @@
               "case": "FTC-APPEARANCE-ANCHOR-001 the phone Appearance section picker joins its menu with square corners and no grey or rounded bits",
               "area": "settings",
               "suite": "playback-utilities"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+              "case": "FTC-MBTW-005 \"Save anyway & Unlink\" in the one dialog saves the new title and removes this album's match",
+              "area": "tag-edit",
+              "suite": "metadata-mutations"
             }
           ]
         }
       ],
-      "predictedSeconds": 636.4
+      "predictedSeconds": 679.3
     },
     {
       "name": "functional-30",
@@ -2792,7 +2824,9 @@
         "approved cover pool and Joseph fixture mounted read-only",
         "visual snapshots use pinned Chrome for Testing",
         "approved cover pool mounted read-only with per-case writable media copies",
-        "loopback provider services started before Playwright discovery"
+        "loopback provider services started before Playwright discovery",
+        "each owned mutation receives its declared database identity and writable media copy",
+        "tag-write failure fixtures prepared before the suite"
       ],
       "invocations": [
         {
@@ -2858,11 +2892,19 @@
               "case": "FTC-MOBILE-HOME-006 phone empty search submit restores the full Artists tree and keeps the selected band instead of going Home",
               "area": "gallery-search",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+              "case": "FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album's match and queues its MusicBrainz look up",
+              "area": "tag-edit",
+              "suite": "metadata-mutations"
             }
           ]
         }
       ],
-      "predictedSeconds": 636.2
+      "predictedSeconds": 679.1
     },
     {
       "name": "functional-31",
@@ -2945,11 +2987,19 @@
               "case": "FTC-APPEARANCE-001 applies every Appearance control family to real UI and preserves it across reload",
               "area": "responsive-visual",
               "suite": "playback-utilities"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+              "case": "FTC-MBTW-004 a rename to a title the band has nowhere that also leaves MusicBrainz asks once: No keeps it unsaved, a chosen suggestion turns Save anyway into Save",
+              "area": "tag-edit",
+              "suite": "metadata-mutations"
             }
           ]
         }
       ],
-      "predictedSeconds": 636.2
+      "predictedSeconds": 679.1
     },
     {
       "name": "functional-32",
@@ -3045,11 +3095,19 @@
               "case": "FTC-TAGS-059 disc folders that sort backwards stay one album in disc order with a named disc length and loading the rest of the folder adds the second disc after the first",
               "area": "tag-edit",
               "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+              "case": "FTC-MBTW-002 an album artist change that no longer matches MusicBrainz asks first: No keeps the edit unsaved, Continue writes it and keeps the match",
+              "area": "tag-edit",
+              "suite": "metadata-mutations"
             }
           ]
         }
       ],
-      "predictedSeconds": 636.2
+      "predictedSeconds": 679.1
     },
     {
       "name": "functional-33",
@@ -3129,11 +3187,19 @@
               "appEnvironment": {
                 "ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE": "2000"
               }
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+              "case": "FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big difference in one panel, and explains an opened difference in the footer",
+              "area": "tag-edit",
+              "suite": "metadata-mutations"
             }
           ]
         }
       ],
-      "predictedSeconds": 636.1
+      "predictedSeconds": 679
     },
     {
       "name": "functional-34",
@@ -3208,11 +3274,19 @@
               "case": "FTC-SEARCH-NAV-035 a pasted search URL without an artist loads its results while a full rescan runs",
               "area": "gallery-search",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+              "case": "FTC-SERIES-NAV-004 on a desktop the collapsed side bar marks the tree of the page on screen, not a tree only opened",
+              "area": "series",
+              "suite": "metadata-mutations"
             }
           ]
         }
       ],
-      "predictedSeconds": 635.9
+      "predictedSeconds": 678.8
     },
     {
       "name": "functional-35",
@@ -3289,11 +3363,19 @@
               "case": "FTC-TAGS-050 saves edits while relations await reconciliation and rebuilds a parked index in the background",
               "area": "tag-edit",
               "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+              "case": "FTC-SERIES-NAV-003 on a desktop a tree marks only the entry for the view on screen",
+              "area": "series",
+              "suite": "metadata-mutations"
             }
           ]
         }
       ],
-      "predictedSeconds": 635.7
+      "predictedSeconds": 678.6
     },
     {
       "name": "functional-36",
@@ -3304,8 +3386,9 @@
         "visual snapshots use pinned Chrome for Testing",
         "approved cover pool mounted read-only with per-case writable media copies",
         "loopback provider services started before Playwright discovery",
-        "functional-core and playback media prepared before application startup",
         "each owned mutation receives its declared database identity and writable media copy",
+        "tag-write failure fixtures prepared before the suite",
+        "functional-core and playback media prepared before application startup",
         "special autoplay, timezone, and non-album rescan configs run as independent invocations"
       ],
       "invocations": [
@@ -3377,11 +3460,19 @@
               "case": "FTC-UTIL-LOOPS-021 / FTC-UTIL-LOOPS-023 / FTC-UTIL-LOOPS-024 / FTC-UTIL-LOOPS-026 / FTC-PLAYER-017 / FTC-PLAYER-011 fake-data bottom-player loop save and Utility Loops playback stay grouped under one track",
               "area": "loops",
               "suite": "playback-utilities"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+              "case": "FTC-SERIES-NAV-002 on a phone each tree tap opens its view, closes the tree and marks only that entry",
+              "area": "series",
+              "suite": "metadata-mutations"
             }
           ]
         }
       ],
-      "predictedSeconds": 635.6
+      "predictedSeconds": 678.5
     },
     {
       "name": "functional-37",
@@ -3466,11 +3557,19 @@
               "case": "FTC-NON-ALBUM-014 clears Album durably and refreshes Problematic Files",
               "area": "album-details",
               "suite": "playback-utilities"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+              "case": "FTC-MBID-008 a Discogs release's changes apply or wait in the Edits Queue exactly as MusicBrainz ones",
+              "area": "problematic-files",
+              "suite": "playback-utilities"
             }
           ]
         }
       ],
-      "predictedSeconds": 635.5
+      "predictedSeconds": 678.4
     },
     {
       "name": "functional-38",
@@ -3579,11 +3678,19 @@
               "case": "FTC-PLAYBACK-LASTFM-013 production UI connects and scrobbles through the signed Last.fm provider path",
               "area": "playback",
               "suite": "cover-providers"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+              "case": "FTC-MBID-006 Album Details shows a Discogs-only album's release type and genres",
+              "area": "gallery-search",
+              "suite": "playback-utilities"
             }
           ]
         }
       ],
-      "predictedSeconds": 635.2
+      "predictedSeconds": 678.1
     },
     {
       "name": "functional-39",
@@ -3669,11 +3776,19 @@
               "case": "FTC-TAGS-037 A copy that a save unfolds gets its own card at Save",
               "area": "tag-edit",
               "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+              "case": "FTC-MBID-005 Album Details links the Discogs release an album lookup found",
+              "area": "gallery-search",
+              "suite": "playback-utilities"
             }
           ]
         }
       ],
-      "predictedSeconds": 635.2
+      "predictedSeconds": 678.1
     },
     {
       "name": "functional-40",
@@ -3756,11 +3871,19 @@
               "case": "FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings",
               "area": "album-details",
               "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
+              "case": "FTC-MBID-007 the Gallery header shows a Discogs-only artist's country, top genre and Discogs page",
+              "area": "gallery-search",
+              "suite": "playback-utilities"
             }
           ]
         }
       ],
-      "predictedSeconds": 635.2
+      "predictedSeconds": 678.1
     },
     {
       "name": "functional-41",
@@ -3845,11 +3968,19 @@
               "case": "FTC-MBID-003 an Unconfirmed match and its filter are in the first Problematic Files page",
               "area": "problematic-files",
               "suite": "playback-utilities"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/genrePills.functional.spec.js",
+              "case": "FTC-GENRE-PILLS-002 on a phone cards keep their height with genres on the bottom line, and Album Details shows genres only under the cover",
+              "area": "gallery",
+              "suite": "metadata-mutations"
             }
           ]
         }
       ],
-      "predictedSeconds": 634.7
+      "predictedSeconds": 677.6
     },
     {
       "name": "functional-42",
@@ -3926,11 +4057,19 @@
               "case": "FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split",
               "area": "tag-edit",
               "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/genrePills.functional.spec.js",
+              "case": "FTC-GENRE-PILLS-001 on a desktop cards and Album Details show four compact genre pills, then \"…\" opening the rest over the page",
+              "area": "gallery",
+              "suite": "metadata-mutations"
             }
           ]
         }
       ],
-      "predictedSeconds": 634.5
+      "predictedSeconds": 677.4
     },
     {
       "name": "functional-43",
@@ -4002,11 +4141,19 @@
               "case": "FTC-ALBUM-DETAILS-035 a cover dragged far while zoomed drifts back as the wheel zooms out and is centred at fit",
               "area": "album-details",
               "suite": "playback-utilities"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/galleryHeaderLayout.functional.spec.js",
+              "case": "FTC-GALLERY-HDR-002 on a phone artist and series headers keep one name line, move the actions beside the count when long and show no Family button on a series",
+              "area": "series",
+              "suite": "metadata-mutations"
             }
           ]
         }
       ],
-      "predictedSeconds": 634.3
+      "predictedSeconds": 677.2
     },
     {
       "name": "functional-44",
@@ -4076,11 +4223,19 @@
               "case": "FTC-TAGS-022 derives Start at from filename then deterministic editor position",
               "area": "tag-edit",
               "suite": "metadata-mutations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/albumTagRename.spec.js",
+              "case": "FTC-TAGS-071 Edit Tags writes only the files still in the album",
+              "area": "tag-edit",
+              "suite": "metadata-mutations"
             }
           ]
         }
       ],
-      "predictedSeconds": 634.2
+      "predictedSeconds": 677.1
     },
     {
       "name": "functional-45",
@@ -4155,11 +4310,19 @@
               "case": "FTC-PLAYER-017 / FTC-UTIL-LOOPS-024 loop creation expires through the shared production session controller",
               "area": "loops",
               "suite": "playback-utilities"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/galleryHeaderLayout.functional.spec.js",
+              "case": "FTC-GALLERY-HDR-001 on a desktop artist and series headers keep one name line, the count under it and no Family button on a series",
+              "area": "series",
+              "suite": "metadata-mutations"
             }
           ]
         }
       ],
-      "predictedSeconds": 634.2
+      "predictedSeconds": 677.1
     },
     {
       "name": "functional-46",
@@ -4235,11 +4398,19 @@
               "case": "FTC-GALLERY-PUBLICATION-001 an artist opened before its gallery is published shows the tree once it is, asking once",
               "area": "gallery-search",
               "suite": "gallery-search-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/selectableText.functional.spec.js",
+              "case": "FTC-TEXT-SELECT-001 gallery cards, Album Details and Loose Tracks rows highlight and copy their text while clicks, holds and row drags still work",
+              "area": "gallery-search",
+              "suite": "gallery-search-visual"
             }
           ]
         }
       ],
-      "predictedSeconds": 633.5
+      "predictedSeconds": 685
     },
     {
       "name": "functional-47",
@@ -4950,11 +5121,20 @@
               "area": "playback",
               "suite": "playback-utilities",
               "runnerExclusive": true
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/editsQueueUnsavedEditTags.spec.js",
+              "case": "FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as an applied Manual edit, and Write to files writes it",
+              "area": "tag-edit",
+              "suite": "metadata-mutations",
+              "runnerExclusive": true
             }
           ]
         }
       ],
-      "predictedSeconds": 612.8
+      "predictedSeconds": 669.3
     }
   ],
   "jobs": [

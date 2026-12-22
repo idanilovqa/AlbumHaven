@@ -45,6 +45,15 @@ test('shared Button renderer exposes a reusable quiet interaction modifier', () 
   assert.match(html, /class="button ui-button ui-button--secondary ui-button--medium ui-button--quiet"/);
 });
 
+test('a small Button is 26 px on every width: a phone layout never makes it taller', () => {
+  const button = require(componentPath);
+  assert.match(button.renderButton({ label: 'Undo', size: 'small', touch: true }),
+    /class="button ui-button ui-button--secondary ui-button--small"/);
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
+  assert.match(css, /\.ui-button--small \{[^}]*height: 26px;[^}]*min-height: 26px;/);
+  assert.doesNotMatch(css, /ui-button--touch/);
+});
+
 test('shared Button CSS centers content on both axes and EditorFooter composes the renderer', () => {
   const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
   const editor = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'editor-page.js'), 'utf8');
@@ -225,7 +234,34 @@ test('external service links render safe plain anchors with a decorative icon sl
   assert.match(button.renderExternalServiceLink({ service: 'discogs', href: 'https://www.discogs.com/artist/309345' }),
     /^<a class="ui-external-link ui-external-link--discogs" href="https:\/\/www\.discogs\.com\/artist\/309345"[^>]*aria-label="Open on Discogs">/);
   assert.equal(button.renderExternalServiceLink({ service: 'discogs', href: 'https://evil.example/artist/1' }), '');
+  // Release pages, and the icon-only variant: no visible text, the name as aria-label and tooltip.
+  assert.equal(
+    button.renderExternalServiceLink({ service: 'musicbrainz', href: `https://musicbrainz.org/release/${mbid}`, subject: 'this release', variant: 'icon' }),
+    `<a class="ui-external-link ui-external-link--musicbrainz ui-external-link--icon-only" href="https://musicbrainz.org/release/${mbid}" target="_blank" rel="noopener noreferrer" aria-label="Open this release on MusicBrainz" title="MusicBrainz">`
+      + '<span class="ui-external-link__icon" aria-hidden="true"></span></a>',
+  );
+  assert.match(button.renderExternalServiceLink({ service: 'discogs', href: 'https://www.discogs.com/release/4401', variant: 'icon' }),
+    /ui-external-link--icon-only[^>]*title="Discogs"><span class="ui-external-link__icon" aria-hidden="true"><\/span><\/a>$/);
+  assert.equal(button.renderExternalServiceLink({ service: 'discogs', href: 'https://www.discogs.com/label/4401' }), '');
+  // A MusicBrainz series page, for a series' info panel; other MusicBrainz shapes render nothing.
+  assert.match(button.renderExternalServiceLink({ service: 'musicbrainz', href: `https://musicbrainz.org/series/${mbid}`, subject: 'Berlin Trilogy' }),
+    new RegExp(`^<a class="ui-external-link ui-external-link--musicbrainz" href="https://musicbrainz\\.org/series/${mbid}"[^>]*aria-label="Open Berlin Trilogy on MusicBrainz">`));
+  for (const href of [`https://musicbrainz.org/label/${mbid}`, `https://musicbrainz.org/series/${mbid}/edit`, 'https://musicbrainz.org/series/x']) {
+    assert.equal(button.renderExternalServiceLink({ service: 'musicbrainz', href }), '', href);
+  }
   assert.throws(() => button.renderExternalServiceLink({ service: 'invented', href: 'https://example.com' }), /Unknown external service/);
+});
+
+test('a Wikipedia article link has its icon, for any Wikipedia language; other hosts and shapes render nothing', () => {
+  const button = require(componentPath);
+  assert.equal(button.renderExternalServiceLink({ service: 'wikipedia', href: 'https://en.wikipedia.org/wiki/Halo_(series)' }),
+    '<a class="ui-external-link ui-external-link--wikipedia" href="https://en.wikipedia.org/wiki/Halo_(series)" target="_blank" rel="noopener noreferrer" aria-label="Open on Wikipedia">'
+      + '<span class="ui-external-link__icon" aria-hidden="true"></span><span class="ui-external-link__text">Wikipedia</span></a>');
+  assert.match(button.renderExternalServiceLink({ service: 'wikipedia', href: 'https://ja.wikipedia.org/wiki/%E5%A4%A9%E9%96%80' }), /href="https:\/\/ja\.wikipedia\.org\/wiki\//);
+  for (const href of ['https://en.wikipedia.org.evil.example/wiki/X', 'http://en.wikipedia.org/wiki/X', 'https://en.wikipedia.org/w/index.php?title=X',
+    'https://en.wikipedia.org/wiki/X" onclick="x', 'https://en.wikiquote.org/wiki/X', '', undefined]) {
+    assert.equal(button.renderExternalServiceLink({ service: 'wikipedia', href }), '', String(href));
+  }
 });
 
 test('external service link CSS uses panel text, a non-colour cue and the real service favicons', () => {
@@ -238,7 +274,7 @@ test('external service link CSS uses panel text, a non-colour cue and the real s
   };
   assert.match(rule('.ui-external-link'), /color:\s*inherit;/, 'link text uses the surrounding text colour, not the link accent');
   assert.match(rule('.ui-external-link'), /text-decoration:\s*none;/);
-  assert.match(rule('.ui-external-link:hover'), /text-decoration:\s*underline/);
+  assert.match(rule('.ui-external-link:not(.ui-external-link--icon-only):hover'), /text-decoration:\s*underline/);
   assert.match(rule('.ui-external-link:focus-visible'), /text-decoration:\s*underline;\s*text-decoration-thickness:\s*2px/,
     'keyboard focus shows a thicker underline');
   assert.match(rule('.ui-external-link'), /outline:\s*none/, 'no outline box in any state, including the browser focus ring');
@@ -258,7 +294,7 @@ test('external service link CSS uses panel text, a non-colour cue and the real s
   }
 
   const icons = path.join(repoRoot, 'music_app', 'static', 'images', 'icons');
-  for (const service of ['musicbrainz', 'discogs']) {
+  for (const service of ['musicbrainz', 'discogs', 'wikipedia']) {
     assert.ok(rule(`.ui-external-link--${service}`).includes(`url("/static/images/icons/${service}-favicon-32.png")`));
     const png = fs.readFileSync(path.join(icons, `${service}-favicon-32.png`));
     assert.equal(png.subarray(1, 4).toString('ascii'), 'PNG');
@@ -269,10 +305,17 @@ test('external service link CSS uses panel text, a non-colour cue and the real s
 
   assert.match(rule(":root:not([data-appearance-mode='light']) .ui-external-link--discogs .ui-external-link__icon"), /^\s*filter:\s*invert\(1\);\s*$/,
     'dark themes, including the default, show the Discogs record in white');
-  assert.equal((css.match(/invert\(/g) || []).length, 1, 'only the dark Discogs icon is inverted');
+  assert.equal((css.match(/invert\(/g) || []).length, 1, 'only the dark Discogs icon is inverted; the white Wikipedia tile shows on every theme');
   for (const [selector, body] of externalLinkRules.filter(([selector]) => selector.includes('--musicbrainz'))) {
     assert.doesNotMatch(body, /filter/, `${selector}: the MusicBrainz hexagon is never recoloured`);
   }
+});
+
+test('tonal Button is a catalog variant for the half-hollow choice between quiet and primary', () => {
+  const button = require(componentPath);
+  const html = button.renderButton({ label: 'Continue', variant: 'tonal' });
+  assert.match(html, /class="button ui-button ui-button--tonal ui-button--medium"/);
+  assert.match(html, /<span class="ui-button__content">Continue<\/span>/);
 });
 
 test('the indicator dot is one solid fill with no ring and leaves an open trigger its own pseudo-element', () => {
@@ -285,4 +328,70 @@ test('the indicator dot is one solid fill with no ring and leaves an open trigge
     'an open trigger keeps the open-anchor interior it draws with ::before');
   const mobileCss = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'mobile-layout.css'), 'utf8');
   assert.doesNotMatch(mobileCss, /#mobile-search-button::before/, 'no page-local copy of the dot rule');
+});
+
+test('a text link reads as the text around it and is underlined, with a pointer, only on hover', () => {
+  // Clickable names are never blue, underlined or hover-filled at rest; hover adds an underline
+  // and the pointer, nothing else; keyboard focus keeps a visible ring.
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = new Map([...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => [selector.trim(), body]));
+  const rest = rules.get('.ui-text-link');
+  assert.match(rest, /color:\s*inherit;/);
+  assert.match(rest, /font:\s*inherit;/);
+  assert.match(rest, /text-decoration:\s*none;/);
+  assert.match(rest, /background:\s*transparent;/);
+  const hover = rules.get('.ui-text-link:hover:not(:disabled)');
+  assert.ok(hover, 'a hover rule of its own');
+  assert.match(hover, /text-decoration-line:\s*underline;/);
+  assert.match(hover, /cursor:\s*pointer;/);
+  assert.doesNotMatch(hover, /color|background|box-shadow/, 'hover changes nothing but the underline and cursor');
+  const focus = rules.get('.ui-text-link:focus-visible:not(:disabled)');
+  assert.ok(focus, 'a keyboard focus rule of its own');
+  assert.match(focus, /outline:\s*2px solid/);
+  assert.doesNotMatch(focus, /text-decoration-line/);
+  for (const [selector, body] of rules) {
+    if (selector.includes('.ui-text-link')) assert.doesNotMatch(body, /color:\s*var\(--text/, `${selector}: no colour change`);
+  }
+});
+
+test('a full text switch renders the state it is given', () => {
+  const button = require(componentPath);
+  const html = button.renderTextSwitch({ label: 'View', attribute: 'data-view', onLabel: 'Grouped', offLabel: 'Flat',
+    onValue: 'grouped', offValue: 'flat', on: false });
+  assert.match(html, /data-view="grouped" aria-pressed="false">Grouped/);
+  assert.match(html, /data-view="flat" aria-pressed="true">Flat/);
+  assert.match(button.renderTextSwitch({ label: 'View', attribute: 'data-view' }), /data-view="on" aria-pressed="false"/);
+});
+
+test('an external link may name the linked band or release, and MusicBrainz release group pages are accepted', () => {
+  const button = require(componentPath);
+  const mbid = '11111111-1111-4111-8111-111111111111';
+  const html = button.renderExternalServiceLink({
+    service: 'musicbrainz', href: `https://musicbrainz.org/release-group/${mbid}`, subject: 'Harbour Lights', text: 'Harbour Lights (1998)' });
+  assert.match(html, /aria-label="Open Harbour Lights on MusicBrainz"/);
+  assert.match(html, /<span class="ui-external-link__text">Harbour Lights \(1998\)<\/span><\/a>$/);
+  assert.match(button.renderExternalServiceLink({ service: 'musicbrainz', href: `https://musicbrainz.org/artist/${mbid}`, text: '<b>' }),
+    /&lt;b&gt;/, 'the text is escaped');
+});
+
+test('only a choice text switch is marked as a pair of peer options', () => {
+  const button = require(componentPath);
+  assert.match(button.renderTextSwitch({ label: 'View', attribute: 'data-view', choice: true }),
+    /class="ui-text-switch ui-text-switch--full ui-text-switch--choice"/);
+  assert.doesNotMatch(button.renderTextSwitch({ label: 'View', attribute: 'data-view' }), /--choice/);
+});
+
+test('a service badge (icon-only external link) shows no underline or fill on hover; only keyboard focus marks it', () => {
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
+  const hoverRules = [...css.matchAll(/([^{}]*\.ui-external-link[^{}]*:hover[^{}]*)\{([^}]*)\}/g)];
+  assert.ok(hoverRules.length > 0);
+  for (const [, selector, body] of hoverRules) {
+    if (/--icon-only/.test(selector.replace(/:not\([^)]*\)/g, ''))) assert.fail(`icon-only hover rule: ${selector.trim()}`);
+    if (/text-decoration\s*:\s*underline/.test(body)) {
+      assert.match(selector, /:not\(\.ui-external-link--icon-only\)/, `${selector.trim()} underlines a badge`);
+    }
+    assert.doesNotMatch(body, /background(-color)?\s*:/, `${selector.trim()} fills on hover`);
+  }
+  assert.match(css, /\.ui-external-link--icon-only:focus-visible\s*\{[^}]*background-size:\s*100% 2px/);
 });

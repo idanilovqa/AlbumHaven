@@ -4648,7 +4648,7 @@ test('switching Cards to No info invalidates mounted card markup without replaci
   const cardsMarkup = containerEl.innerHTML;
   const cardsRenderKey = context.getAlbumCardRenderKey(album, { displayMode: 'cards' });
   assert.match(cardsMarkup, /data-gallery-display="cards"/);
-  assert.match(cardsMarkup, /class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist"><span data-gallery-metadata-text>Broadcast<\/span><\/span><span class="gallery-card__year">· 2005<\/span><\/div>/);
+  assert.match(cardsMarkup, /class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist" data-hover-label><span data-gallery-metadata-text>Broadcast<\/span><\/span><span class="gallery-card__year">· 2005<\/span><\/div>/);
   assert.doesNotMatch(cardsMarkup, /class="album-year"/);
 
   context.state.gallery.mainState = context.reduceGalleryMainState(
@@ -5508,6 +5508,8 @@ test('row measurement waits to restore its anchor until the pointer-deferred ren
   const enqueueCountBeforeActivation = context.galleryCoverSchedulerEnqueues.length;
   const retainedRoot = {
     querySelectorAll(selector) {
+      // The rendered window also fits its new genre lists; this root has none.
+      if (selector === '[data-metadata-pill-list]:not([data-metadata-pill-shown])') return [];
       assert.equal(selector, 'img[data-gallery-cover-src]');
       return inFlightImage.getAttribute('data-gallery-cover-src') ? [inFlightImage] : [];
     },
@@ -6723,6 +6725,7 @@ test('gallery cover activation schedules visible images before overscan images',
 
   virtualGrid.activateGalleryCoverImages({
     querySelectorAll(selector) {
+      if (selector === '[data-metadata-pill-list]:not([data-metadata-pill-shown])') return [];
       assert.equal(selector, 'img[data-gallery-cover-src]');
       return images;
     },
@@ -6759,7 +6762,7 @@ test('gallery cover activation shows a cover the startup preview decoded and sti
   const preview = image('preview');
   const other = image('other');
 
-  virtualGrid.activateGalleryCoverImages({ querySelectorAll: () => [preview, other] });
+  virtualGrid.activateGalleryCoverImages({ querySelectorAll: (selector) => (selector.startsWith('img') ? [preview, other] : []) });
 
   assert.equal(preview.getAttribute('src'), 'http://127.0.0.1/cover/preview');
   assert.equal(preview.getAttribute('data-gallery-cover-src') || null, null);

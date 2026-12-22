@@ -22,6 +22,13 @@ function setAlbumCardSurface(surface, cardKey = '') {
     .forEach((card) => card.setAttribute('data-album-surface-open', ''));
 }
 
+// The year an album shows: its original year (a MusicBrainz correction, else the tag), then a
+// remix's own year in parentheses, "1976 (2001)". Display only; cards and Album Details.
+function albumShownYear(album) {
+  const year = String(album?.display_year || album?.year || '');
+  return year && album?.display_edition_year ? `${year} (${album.display_edition_year})` : year;
+}
+
 function buildGalleryCardHtml(config = {}) {
   const displayMode = ['list', 'cards', 'covers'].includes(config.displayMode) ? config.displayMode : 'cards';
   const releaseYear = displayMode === 'covers' ? String(config.year ?? '').trim() : '';
@@ -32,8 +39,9 @@ function buildGalleryCardHtml(config = {}) {
     ? `conic-gradient(${sourceCategories.map((category, index) => `${sourceColors[category]} ${index * 100 / sourceCategories.length}% ${(index + 1) * 100 / sourceCategories.length}%`).join(', ')})`
     : 'none';
   // The artbox trigger is the card's only Tab stop; these hover controls repeat its open action. Owner (round 12):
-  // they are the Album Details source badge, the shared SmallAlert, at its size and roundness on every layout.
-  const badgePresentation = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'badge' : '';
+  // they are the shared SmallAlert. On a phone each is its glyph alone over the cover (D2 rows 38/39): the source at
+  // the top-left, the warning's triangle at the bottom-right.
+  const badgePresentation = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'glyph' : '';
   const sourceAction = (category, label, glyphHtml) => buildSmallAlertHtml({
     severity: category === 'duplicate' ? 'warning' : 'info',
     tone: category,
@@ -69,18 +77,21 @@ function buildGalleryCardHtml(config = {}) {
       ${releaseYear ? `<span class="gallery-card__hover-year" aria-hidden="true">${escapeHtml(releaseYear)}</span>` : ''}
       ${displayMode === 'covers'
         ? `<span class="gallery-card__focus-title">${escapeHtml(config.title || '')}</span>`
-        : buildGalleryCardInfoHtml({
-            ...config,
-            openAttributes,
-            sourceActionsHtml: sourceActions
-            ? `<div class="gallery-card__source-actions gallery-card__source-actions--details" data-badges-fixed>${sourceActions}</div>`
-              : '',
-          })}
+        : buildGalleryCardInfoHtml({ ...config, openAttributes })}
     </section>
   `;
 }
 
 let galleryCardMetadataMotion = null;
+// A cards-mode title cut at its two lines breaks inside words so both lines fill (D2 U2); a title that fits keeps
+// whole words. Measured with word wrapping for the dirty titles only: all writes, then all reads, then all writes.
+const CLAMPED_TITLE_SELECTOR = '.album-card[data-gallery-display="cards"] .album-title-button';
+function syncClampedTitles(titles) {
+  if (!titles.length) return;
+  titles.forEach((title) => title.classList.remove('gallery-card__title--clamped'));
+  const clamped = titles.map((title) => title.scrollHeight > title.clientHeight + 1);
+  titles.forEach((title, index) => title.classList.toggle('gallery-card__title--clamped', clamped[index]));
+}
 function syncGalleryCardMetadataMotion(root) {
   const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
   if (!mobile) { galleryCardMetadataMotion?.dispose(); galleryCardMetadataMotion = null; return; }
@@ -101,6 +112,7 @@ function syncGalleryCardMetadataMotion(root) {
         row.classList.toggle('is-card-text-overflowing', motion.overflowing);
         applyRunningLineMotion(row, motion);
       }
+      syncClampedTitles([...dirty].filter((row) => row.isConnected && row.matches(CLAMPED_TITLE_SELECTOR)));
       dirty.clear();
     };
     const schedule = () => { if (!disposed && !frame) frame = requestAnimationFrame(refresh); };

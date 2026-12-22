@@ -30,6 +30,8 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.sidebarListItems = page.locator(`${this.sidebarListSelector} ${this.listItemSelector}`);
     // "Loading more results…" under the last row while more pages follow.
     this.listFooter = page.locator(`${this.sidebarListSelector} [data-problematic-list-footer]`);
+    // Albums listed only for a MusicBrainz data correction (Delivery 2, S4).
+    this.musicBrainzCorrectionListItems = page.locator('[data-problematic-album-key^="musicbrainz-correction:"]');
     this.activeListItem = page.locator(this.activeListItemSelector);
     this.listEmptyState = page.locator(this.listEmptyStateSelector).first();
     this.detailEmptyState = page.locator('#utility-problematic-detail .utility-empty-state').first();
@@ -94,6 +96,9 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.musicBrainzIdentityRows = this.musicBrainzIdentityTable.locator('.compact-data-table-row');
     this.musicBrainzAssignedToast = page.locator('#toast-layer .toast').filter({ hasText: 'MBID assigned.' });
     this.musicBrainzKeptToast = page.locator('#toast-layer .toast').filter({ hasText: 'Current MBID kept.' });
+    // "MusicBrainz: artist undecided" files one album under the chosen artist.
+    this.musicBrainzAssignAlbumArtistButton = this.mainBody.detail.getByRole('button', { name: 'Assign artist', exact: true });
+    this.musicBrainzAlbumArtistAssignedToast = page.locator('#toast-layer .toast').filter({ hasText: 'Artist assigned.' });
     this.duplicateCopies = page.locator('.duplicate-copy-review__copy');
     this.deleteDuplicateCopyDialog = page.getByRole('dialog', { name: 'Delete duplicate copy?' });
     this.deleteDuplicateCopyConfirmButton = this.deleteDuplicateCopyDialog.getByRole('button', { name: 'Delete copy' });
@@ -559,5 +564,15 @@ export class UtilityProblematicFilesTab extends BasePage {
     return this.listItems.filter({
       has: this.page.locator(this.listItemTitleSelector).filter({ hasText: albumTitleWithOptionalYear(albumTitle) }),
     }).first();
+  }
+
+  listItemByKey(key) {
+    return this.page.locator(`[data-problematic-album-key="${key}"]`).first();
+  }
+
+  // The selected album's "MusicBrainz has no info" label (S5); list rows carry no issue line.
+  get detailMusicBrainzHasNoInfoLabel() {
+    return this.page.locator('#utility-problematic-detail .utility-album-problem-labels .alert-label')
+      .filter({ hasText: 'MusicBrainz has no info' });
   }
 }

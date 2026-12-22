@@ -33,6 +33,8 @@
     onNearEnd,
     rowStride = DEFAULT_ROW_STRIDE,
     overscan = DEFAULT_OVERSCAN,
+    // Called after each render with the rendered end and the row count (paging ahead).
+    onRangeRendered = null,
   }) {
     if (!list || typeof renderRow !== 'function') {
       throw new TypeError('Problematic Files virtualization requires a list and row renderer.');
@@ -159,6 +161,7 @@
           return;
         }
       }
+      if (typeof onRangeRendered === 'function') onRangeRendered(range.end, items.length);
       if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.();
     };
 

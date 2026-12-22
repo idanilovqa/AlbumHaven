@@ -836,6 +836,35 @@ export class TagEditorActions {
     return { alertText, payload, status: response.status() };
   }
 
+  // Applies the edit and waits for the alert it ends with: its severity (the on-page alert's
+  // data-on-page-alert) and its exact text. beforeConfirm runs with the confirm dialog open.
+  async applyAndWaitForEditAlert({ severity, message, beforeConfirm, timeout = 60000 }) {
+    const editResponsePromise = this.tagEditor.page.waitForResponse((response) => (
+      response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/utilities/edit-tags'
+    ), { timeout });
+    await this.tagEditor.applyButton.click();
+    await expect(this.tagEditor.confirmDialog).toBeVisible({ timeout });
+    if (typeof beforeConfirm === 'function') await beforeConfirm();
+    await this.tagEditor.confirmButton.click();
+    const response = await editResponsePromise;
+    const payload = await response.json();
+    await expect(this.tagEditor.repairAlertMessage).toHaveText(message, { timeout });
+    await expect(this.tagEditor.repairAlertSeverity).toHaveAttribute('data-on-page-alert', severity, { timeout });
+    return { payload, status: response.status() };
+  }
+
+  // Confirms a save the server never answers (beforeConfirm takes the device off the network): the editor closes and
+  // the save is kept on the device, which the toast says.
+  async applyWithoutServerAnswer({ beforeConfirm, timeout = 60000 }) {
+    await this.tagEditor.applyButton.click();
+    await expect(this.tagEditor.confirmDialog).toBeVisible({ timeout });
+    await beforeConfirm();
+    await this.tagEditor.confirmButton.click();
+    await expect(this.tagEditor.keptSaveNotice).toBeVisible({ timeout });
+    await expect(this.tagEditor.overlay).toBeHidden({ timeout });
+  }
+
   async readFailureAlertPresentation() {
     const selectors = {
       link: this.tagEditor.repairAlertLogHistorySelector,
@@ -1015,8 +1044,10 @@ export class TagEditorActions {
         response.request().method() === 'POST'
         && new URL(response.url()).pathname === '/utilities/edit-tags'
       ), { timeout });
-      await this.tagEditor.applyButton.click();
-      await expect(this.tagEditor.confirmDialog).toBeVisible({ timeout });
+      // A MusicBrainz question (rows 7–8, row 11) is answered by its own button in place of the plain confirm;
+      // ``alreadyApplied`` answers a question already on screen.
+      if (options.alreadyApplied !== true) await this.tagEditor.applyButton.click();
+      await expect(options.confirmButton || this.tagEditor.confirmDialog).toBeVisible({ timeout });
       if (options.expectNonAlbumRarityWarning === true) {
         await expect(this.tagEditor.nonAlbumRarityWarningText).toHaveText(
           'Applying non-album rarity exception to this track will remove it from the album. You sure?',
@@ -1035,7 +1066,7 @@ export class TagEditorActions {
           surfaceSelector: '#library-loader',
         });
       }
-      await this.tagEditor.confirmButton.click();
+      await (options.confirmButton || this.tagEditor.confirmButton).click();
       const response = await editResponsePromise;
       const payload = await response.json();
       if (!response.ok() || payload?.ok !== true) {

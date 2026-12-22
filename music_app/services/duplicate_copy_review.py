@@ -1,6 +1,7 @@
 """Read-only, request-scoped presentation of already materialized copies."""
 
 import base64
+from collections import Counter
 from collections.abc import Mapping
 import hmac
 import json
@@ -90,11 +91,13 @@ def project_duplicate_copy_review(
     *,
     include_paths: bool,
     copy_reference=None,
+    copy_integers: tuple[str, ...] = (),
 ) -> list[dict[str, object]]:
     """Allowlist scalar display data without changing sources or reading media.
 
     Copy numbers belong only to this response, never to a physical-file action.
     A file extension is a format label, not evidence of a codec or audio quality.
+    ``copy_integers`` names the integer fields a source carries onto its copy (an edition folder's disc).
     """
     if not isinstance(sources, list):
         return []
@@ -131,13 +134,18 @@ def project_duplicate_copy_review(
             continue
         durations = [track["duration_seconds"] for track in tracks]
         folder_path = _text(source.get("folder_path"))
+        # The album its files name (the most common tag): a copy says which album it is.
+        album_titles = Counter(title for track in source["tracks"]
+                               if isinstance(track, Mapping) and (title := _text(track.get("album"))))
         copy = {
             "copy_number": len(copies) + 1,
+            "album_title": album_titles.most_common(1)[0][0] if album_titles else None,
             "folder_name": _basename(folder_path or source.get("folder_name")),
             "track_count": len(tracks),
             "total_duration_seconds": _number(sum(durations)) if all(value is not None for value in durations) else None,
             "tracks": tracks,
         }
+        copy.update({name: _integer(source.get(name)) for name in copy_integers})
         if include_paths:
             copy["folder_path"] = folder_path
         if copy_reference is not None:

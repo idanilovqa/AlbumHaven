@@ -525,6 +525,10 @@ STRAY_RULE_CTES = """        ), paired_albums as materialized (
                     source_sizes.track_count > small_sizes.track_count
                     and stray_track.title_identity <> ''
                     and source_track.title_identity=stray_track.title_identity
+                    -- A separate file still carries its track number: the song is a copy
+                    -- at its own place on the album only; a missing number never matches.
+                    and source_track.track_number=stray_track.track_number
+                    and source_track.disc=stray_track.disc
                     and stray_track.duration_seconds > 0
                     and source_track.duration_seconds > 0
                     and abs(source_track.duration_seconds-stray_track.duration_seconds) <= 2
@@ -595,7 +599,7 @@ def _refresh_stray_duplicate_ownership(connection, library_id, album_ids):
         ), active_tracks as materialized (
           select tracks.id, tracks.album_id,
             library.duplicate_identity_text(tracks.title) as title_identity,
-            tracks.duration_seconds,
+            tracks.duration_seconds, tracks.track_number, coalesce(nullif(tracks.disc_number, 0), 1) as disc,
             row_number() over (
               partition by tracks.album_id
               order by coalesce(tracks.disc_number, 1),
@@ -643,6 +647,16 @@ def _refresh_stray_duplicate_ownership(connection, library_id, album_ids):
     return {int(row['id']) for row in rows}
 
 
+def separation_tracks_select(batch_ids: str, *, whole_journal: bool) -> str:
+    """The facts read's column of the batch's separation tracks (album_separation_postgres), as one JSON array;
+    null for a replay of the whole journal, which may name every album of the library and leaves separation to
+    the one-time regroup backfill."""
+    if whole_journal:
+        return "null::jsonb"
+    from music_app.services.album_separation_postgres import separation_tracks_sql
+    return f"(select coalesce(jsonb_agg(to_jsonb(tracks)), '[]'::jsonb) from ({separation_tracks_sql(batch_ids)}) tracks)"
+
+
 def publish_affected_relation_projection(connection, *, album_ids=(), album_keys=(), track_paths=(), reason='structural_tag_edit', config=None, cancel_requested=None, expected_gallery_generation=None, prepare_compatibility=False, compatibility_preparer=None, keyed_only=False, replay_batch_albums=None, context=None):
     """``context`` is ``_CONTEXT`` as the caller read it in this transaction, under both publication locks."""
     from music_app.services import relation_projection_postgres as relations
@@ -673,6 +687,7 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
     ids = set(album_ids)
     keys = set(album_keys)
     legacy_views = None
+    whole_journal = False
     if replay_pending:
         # A batch of the journal by key; a library-wide replay (a marker, changed evidence) proves the whole of it.
         batch = replay_batch_albums and not (fingerprint_changed or prepare_compatibility)
@@ -686,7 +701,8 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
                                        (library_id,)).fetchall()
         ids.update(row['album_id'] for row in dirty)
         keys.update(key for row in dirty for key in row['album_keys'])
-        if fingerprint_changed or any(row['album_id'] < 0 for row in dirty) or prepare_compatibility:
+        whole_journal = bool(fingerprint_changed or any(row['album_id'] < 0 for row in dirty) or prepare_compatibility)
+        if whole_journal:
             if keyed_only:
                 # The reconciliation job replays by key only; proving the legacy contract is the backfill's.
                 raise relations.RelationReconciliationRequired(
@@ -755,9 +771,36 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
         {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys), 'paths': sorted({variant for path in track_paths for variant in (str(path), str(Path(path)))})}).fetchall()
     ids.update(row['id'] for row in current_albums)
     ids.update(_refresh_stray_duplicate_ownership(connection, library_id, ids))
-    old = connection.execute("""select * from library.local_relation_album_facts
-        where library_id=%s and (album_id=any(%s::bigint[]) or album_key=any(%s::text[]))""",
-        (library_id, sorted(ids), sorted(keys))).fetchall()
+    from music_app.services.album_separation_postgres import store_album_separation_parts
+    from music_app.services.copy_folder_links import COPY_LINK_CTES
+
+    # The copy links of these albums (copy_folder_links) are refreshed in this read, which they never change: the
+    # albums they relink are read with the rest, and named in the last row, whose facts are null. That row also
+    # carries the batch's tracks for its separation parts (0422), decided from the tracks alone. A replay of the
+    # whole journal (a library-wide marker, changed evidence) may name every album: it leaves separation to the
+    # one-time regroup backfill, so no read aggregates the library's tracks.
+    batch_ids = "array(select unnest(%(album_ids)s::bigint[]) union select id from copy_linked)"
+    separation_tracks = separation_tracks_select(batch_ids, whole_journal=whole_journal)
+    rows = connection.execute(f"""with {COPY_LINK_CTES}
+        select facts.*, null::bigint[] as copy_linked_ids, null::jsonb as separation_tracks
+        from library.local_relation_album_facts facts
+        where facts.library_id=%(library_id)s and (facts.album_key=any(%(album_keys)s::text[])
+          or facts.album_id=any({batch_ids}))
+        union all
+        select (null::library.local_relation_album_facts).*, array(select id from copy_linked), {separation_tracks}""",
+        {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys),
+         'copy_album_ids': sorted(album_id for album_id in ids if album_id and album_id > 0)}).fetchall()
+    old = [{key: value for key, value in row.items() if key not in ('copy_linked_ids', 'separation_tracks')}
+           for row in rows if row['copy_linked_ids'] is None]
+    last = next(row for row in rows if row['copy_linked_ids'] is not None)
+    ids.update(last['copy_linked_ids'])
+    if last['separation_tracks'] is not None and (
+            changed := store_album_separation_parts(connection, library_id, last['separation_tracks'])):
+        # The albums whose parts changed, a part album its tracks were moved to included, are published with
+        # this batch: the journal rows the move wrote are consumed here, not left for another drain.
+        ids.update(row['id'] for row in connection.execute(
+            'select id from library.local_albums where library_id=%s and album_key=any(%s::text[])',
+            (library_id, list(changed))).fetchall())
     ids.update(row['album_id'] for row in old)
     keys.update(row['album_key'] for row in old)
     if not replay_pending:

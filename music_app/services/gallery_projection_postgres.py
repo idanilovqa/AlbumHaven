@@ -13,10 +13,21 @@ from psycopg.types.json import Jsonb
 
 from music_app.services.library_roots import library_category_slugs
 
-BUILDER_VERSION = "root-gallery-v5"
+# v6: two branches each moved v4 to a "v5" of their own (main's artist sort and New Arrivals
+# missing albums; Delivery 2's same-name split labels), so the builder holding both is newer than either.
+BUILDER_VERSION = "root-gallery-v6"
+# Earlier builders whose stored occurrences and sidebar this code still reads. While a new
+# builder's first snapshot is prepared, the newest of theirs keeps serving (marked stale), so a
+# builder bump never answers "Gallery is being prepared." when a snapshot exists. A bump that
+# changes what an occurrence or sidebar entry holds leaves its predecessor out. Either v5 holds
+# the fields v6 holds; only artist names and order differ.
+SERVABLE_PREVIOUS_BUILDER_VERSIONS = ("root-gallery-v5",)
 _LOGGER = logging.getLogger(__name__)
 _PENDING = {}
 _PENDING_LOCK = Lock()
+# Counts the queued runs that published a snapshot in this process. /status reports it, so an
+# open page reloads its tree once per publication, whatever changed the gallery's sources.
+_PROCESS_REVISION = 0
 _PREPARATIONS: dict[str | tuple[str, str], Future] = {}
 _PREPARATIONS_LOCK = Lock()
 _OCCURRENCE_FIELDS = frozenset({
@@ -25,9 +36,9 @@ _OCCURRENCE_FIELDS = frozenset({
 })
 
 
-def gallery_projection_scope_key(view_state):
+def gallery_projection_scope_key(view_state, builder_version=None):
     scope = {
-        "builder_version": BUILDER_VERSION,
+        "builder_version": builder_version or BUILDER_VERSION,
         **{key: view_state.get(key) for key in ("gallery_scope", "visible_library_categories")},
     }
     selected_categories = set(scope.get("visible_library_categories") or ())
@@ -80,10 +91,12 @@ def _membership_installed(connection):
     return isinstance(row, dict) and row.get("installed") is True
 
 
-def _membership_header(connection, context, view_state, *, allow_stale=False, include_sidebar=True):
+def _membership_header(connection, context, view_state, *, allow_stale=False, include_sidebar=True,
+                       builder_version=None):
+    builder_version = builder_version or BUILDER_VERSION
     generation = "" if allow_stale else "and source_generation = %(generation)s"
-    params = {**context, "scope_key": gallery_projection_scope_key(view_state),
-              "builder_version": BUILDER_VERSION}
+    params = {**context, "scope_key": gallery_projection_scope_key(view_state, builder_version),
+              "builder_version": builder_version}
     # The sidebar aggregates every artist of the scope: only a request that shows it reads it.
     sidebar = "null::jsonb"
     if include_sidebar:
@@ -386,9 +399,11 @@ def _ready_header(connection, context, view_state, *, include_sidebar=True):
     """, {**context, "scope_key": gallery_projection_scope_key(view_state), "builder_version": BUILDER_VERSION}))
 
 
-def _latest_compatible_header(connection, context, view_state, *, include_sidebar=True):
+def _latest_compatible_header(connection, context, view_state, builder_version=None, *, include_sidebar=True):
+    builder_version = builder_version or BUILDER_VERSION
     if context.get("incremental_membership"):
-        return _membership_header(connection, context, view_state, allow_stale=True, include_sidebar=include_sidebar)
+        return _membership_header(connection, context, view_state, allow_stale=True, include_sidebar=include_sidebar,
+                                  builder_version=builder_version)
     return _first(connection.execute("""
         select source_generation, revision, sidebar, album_count, occurrence_count
         from library.gallery_projection_snapshots
@@ -396,31 +411,50 @@ def _latest_compatible_header(connection, context, view_state, *, include_sideba
           and builder_version = %(builder_version)s
         order by source_generation desc
         limit 1
-    """, {**context, "scope_key": gallery_projection_scope_key(view_state), "builder_version": BUILDER_VERSION}))
+    """, {**context, "scope_key": gallery_projection_scope_key(view_state, builder_version),
+          "builder_version": builder_version}))
+
+
+def _servable_header(connection, context, view_state, *, allow_stale, include_sidebar=True):
+    """The snapshot or membership header to serve, its scope key and whether it is stale: the
+    current one, else (when stale is allowed) this builder's newest, else the newest of a
+    servable previous builder."""
+    header = _ready_header(connection, context, view_state, include_sidebar=include_sidebar)
+    if header or not allow_stale:
+        return header, gallery_projection_scope_key(view_state), False
+    for builder_version in (BUILDER_VERSION, *SERVABLE_PREVIOUS_BUILDER_VERSIONS):
+        header = _latest_compatible_header(connection, context, view_state, builder_version,
+                                           include_sidebar=include_sidebar)
+        if header:
+            return header, gallery_projection_scope_key(view_state, builder_version), True
+    return None, gallery_projection_scope_key(view_state), False
 
 
 def load_gallery_projection_sidebar(connection, view_state, *, context=None, allow_stale=False):
-    """The scope's tree and album count. With ``allow_stale`` a header an edit has moved the generation past
-    still answers, as it does for the page (``load_gallery_projection_page``) until its owner republishes it."""
+    """The scope's tree, its album count and whether it is stale: the current snapshot, else a servable
+    previous builder's of the current library generation while the new builder's is prepared. With
+    ``allow_stale`` a header an edit has moved the generation past still answers too, as it does for the page
+    (``load_gallery_projection_page``) until its owner republishes it (FTC-GALLERY-STARTUP-005Q)."""
     context = context if context is not None else gallery_projection_context(connection)
     if not context:
         return None
-    header = _ready_header(connection, context, view_state)
-    if not header and allow_stale:
-        header = _latest_compatible_header(connection, context, view_state)
-    if not header:
+    header, _scope_key, stale = _servable_header(connection, context, view_state, allow_stale=True)
+    if not header or (stale and not allow_stale and header.get("source_generation") != context.get("generation")):
         return None
     return (
         [dict(item) for item in list(header.get("sidebar") or [])],
         int(header["album_count"]),
+        stale,
     )
 
 
-def _load_membership_page(connection, context, view_state, params, header, *, stale=False):
+def _load_membership_page(connection, context, view_state, params, header, *, stale=False, scope_key=None):
+    """``scope_key`` names the header's scope: a servable previous builder's while the current one is prepared."""
     from music_app.services.library_browse_postgres import GalleryProjectionPending
 
+    scope_key = scope_key or gallery_projection_scope_key(view_state)
     try:
-        return _read_membership_page(connection, context, view_state, params, header, stale=stale)
+        return _read_membership_page(connection, context, view_state, params, header, stale=stale, scope_key=scope_key)
     except ValueError:
         # A writer may commit between the header, boundaries and page queries.
         # Use the existing retryable response instead of blaming the client's
@@ -428,8 +462,7 @@ def _load_membership_page(connection, context, view_state, params, header, *, st
         current = _first(connection.execute("""
             select revision from library.gallery_membership_headers
             where library_id = %(library_id)s and scope_key = %(scope_key)s
-        """, {"library_id": context["library_id"],
-                "scope_key": gallery_projection_scope_key(view_state)}))
+        """, {"library_id": context["library_id"], "scope_key": scope_key}))
         if not current or current.get("revision") != header["revision"]:
             raise GalleryProjectionPending("Gallery is being updated.") from None
         raise
@@ -508,11 +541,11 @@ def _membership_entries_before_in_artist(connection, base, key):
     return int(row["preceding"])
 
 
-def _read_membership_page(connection, context, view_state, params, header, *, stale=False):
+def _read_membership_page(connection, context, view_state, params, header, *, stale=False, scope_key=None):
     from music_app.services import library_browse_postgres as browse
     from music_app.services.library_inventory_postgres import local_inventory_identity_key
 
-    base = {"library_id": context["library_id"], "scope_key": gallery_projection_scope_key(view_state),
+    base = {"library_id": context["library_id"], "scope_key": scope_key or gallery_projection_scope_key(view_state),
             "revision": header["revision"]}
     count = int(header["occurrence_count"])
     requested = str(params.get("gallery_anchor_artist") or "").strip()
@@ -662,15 +695,12 @@ def load_gallery_projection_page(connection, view_state, params, *, context=None
     context = context if context is not None else gallery_projection_context(connection)
     if not context:
         return None
-    header = _ready_header(connection, context, view_state, include_sidebar=include_sidebar)
-    stale = False
-    if not header and allow_stale:
-        header = _latest_compatible_header(connection, context, view_state, include_sidebar=include_sidebar)
-        stale = header is not None
+    header, scope_key, stale = _servable_header(
+        connection, context, view_state, allow_stale=allow_stale, include_sidebar=include_sidebar)
     if not header:
         return None
     if header.get("incremental_membership"):
-        return _load_membership_page(connection, context, view_state, params, header, stale=stale)
+        return _load_membership_page(connection, context, view_state, params, header, stale=stale, scope_key=scope_key)
     count = int(header["occurrence_count"])
     anchor_artist = str(params.get("gallery_anchor_artist") or "").strip()
     requested_artist = anchor_artist
@@ -689,7 +719,7 @@ def load_gallery_projection_page(connection, view_state, params, *, context=None
               and payload->>'artist_name' = %(anchor_artist)s
         """, {
             "library_id": context["library_id"],
-            "scope_key": gallery_projection_scope_key(view_state),
+            "scope_key": scope_key,
             "revision": header["revision"],
             "anchor_artist": anchor_artist,
         }))
@@ -703,7 +733,6 @@ def load_gallery_projection_page(connection, view_state, params, *, context=None
         count,
         anchor_offset=anchor_offset,
     )
-    scope_key = gallery_projection_scope_key(view_state)
 
     def artist_bounds(ordinal):
         if not count:
@@ -742,7 +771,7 @@ def load_gallery_projection_page(connection, view_state, params, *, context=None
           and revision = %(revision)s
           and ordinal >= %(offset)s and ordinal < %(end)s
         order by ordinal
-    """, {"library_id": context["library_id"], "scope_key": gallery_projection_scope_key(view_state),
+    """, {"library_id": context["library_id"], "scope_key": scope_key,
             "revision": header["revision"], "offset": offset, "end": end}).fetchall()
     page = [dict(row["payload"]) for row in rows]
     if len(page) != end - offset:
@@ -822,10 +851,15 @@ def _queue(config, key, action, *, trailing=False, generation=None, allow_shared
         return None
 
     def finished(completed):
+        global _PROCESS_REVISION
         with _PENDING_LOCK:
             following, following_generation = _PENDING.pop(identity)
         try:
-            completed.result()
+            result = completed.result()
+            # A run that published advances the revision /status reports (split-name labels, 0258).
+            if (result.get("built") if isinstance(result, dict) else result):
+                with _PENDING_LOCK:
+                    _PROCESS_REVISION += 1
         except Exception:
             _LOGGER.exception("Gallery projection publication failed; a later request may retry")
         # A follow-up was queued by a later write, not by this run: it runs whether or not this one failed.
@@ -833,6 +867,31 @@ def _queue(config, key, action, *, trailing=False, generation=None, allow_shared
             _queue(config, key, following, trailing=trailing, generation=following_generation, allow_shared=allow_shared)
     future.add_done_callback(finished)
     return future
+
+
+def gallery_process_revision() -> int:
+    """Lock-free, for /status: the queued runs that published a snapshot in this process."""
+    return _PROCESS_REVISION
+
+
+def refresh_gallery_projection_if_out_of_date(config, *, connect=None) -> bool:
+    """Queue a refresh when the library gallery's sources changed since it was published, as a
+    MusicBrainz match that labels a split name does. Three small reads when it is current."""
+    from music_app.services.library_browse_postgres import _connect, _root_sidebar_view_state
+
+    if config.get("SHARED_LIBRARY_BROWSE_ONLY") or not config.get("ALBUM_HAVEN_APP_DATABASE_URL"):
+        return False
+    with (connect or _connect)(config["ALBUM_HAVEN_APP_DATABASE_URL"]) as connection:
+        context = gallery_projection_context(connection)
+        if not context or _ready_header(connection, context, _root_sidebar_view_state({})):
+            return False
+    # Off the request path (the enrichment worker's pass). A change that journaled its albums is published by
+    # the keyed drain, which catches every header up; the full refresh leaves journaled albums to that drain and
+    # publishes nothing while they wait, so it alone left such a gallery out of date. The full refresh still
+    # catches up a header behind a change that journaled nothing.
+    queue_journaled_relation_drain(config, connect=connect)
+    schedule_full_gallery_projection_refresh(config, connect=connect)
+    return True
 
 
 def queue_gallery_projection_snapshot(config, context, view_state, snapshot, *, connect=None):
@@ -883,7 +942,10 @@ def drain_journaled_relations(config, *, connect=None, progress=None):
     from music_app.services.relation_projection_postgres import RelationReconciliationRequired
     from music_app.services.relation_reconciliation import request_relation_reconciliation
     from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
+    from music_app.services import series_tree_projection
 
+    # The Series tree's marked albums (0398) go to its own background pass: one queue call.
+    series_tree_projection.queue_maintenance(config)
     try:
         # By key only: proving the legacy contract is the reconciliation owner's one-time, parkable backfill.
         result = ensure_pending_relation_projection_ready(config, connect=connect, keyed_only=True, progress=progress)

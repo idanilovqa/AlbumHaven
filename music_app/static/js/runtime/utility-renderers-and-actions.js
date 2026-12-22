@@ -41,6 +41,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     : globalThis.ProblematicFilesVirtualList;
   const mountedRows = preserveProblematicTree && !virtualListApi?.create
     ? Array.from(els.list.querySelectorAll?.('[data-problematic-album-key]') || []) : [];
+  if (typeof syncMusicBrainzCorrectionRows === 'function') syncMusicBrainzCorrectionRows();
   const albumsByKey = getProblematicItemsByKey();
   const mountedItems = mountedRows.map(row => albumsByKey.get(row.getAttribute('data-problematic-album-key')));
   const retainTree = mountedRows.length > 0 && mountedItems.every(Boolean);
@@ -60,6 +61,9 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
           void loadNextProblematicFilesPage();
           void loadNextProblematicArtistPage();
         },
+        onRangeRendered: (end, count) => {
+          if (typeof loadMoreMusicBrainzCorrectionRows === 'function') loadMoreMusicBrainzCorrectionRows(end, count);
+        },
       });
     }
     if (problematicFilesVirtualList) {
@@ -69,6 +73,8 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     } else if (!retainTree) {
       replaceListContents(items.map(album => buildProblematicAlbumListItem(album, album.key === selectedKey)).join('')
         + (moreToLoad ? `<div class="utility-empty-state compact" data-problematic-list-footer>${PROBLEMATIC_LOADING_MORE_TEXT}</div>` : ''));
+      // Without virtualization every row is rendered: the next page follows.
+      if (typeof loadMoreMusicBrainzCorrectionRows === 'function') loadMoreMusicBrainzCorrectionRows(items.length, items.length);
     }
     Array.from(els.list.querySelectorAll?.('[data-problematic-album-key]') || []).forEach(row => {
       const album = albumsByKey.get(row.getAttribute('data-problematic-album-key'));
@@ -235,12 +241,25 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     els.list.querySelector?.('.utility-list-item.is-active')
       ?.scrollIntoView?.({ block: 'nearest' });
   }
-  // An entry that is not an album shows its own detail (one read of its kind per render).
+  // An entry that is not an album shows its own detail. Its kind is read once: every read of the album counts
+  // against the list's render budget.
   const selectedEntityKind = selectedAlbum?.entity_kind;
+  const entryKind = { entity_kind: selectedEntityKind };
   if (selectedEntityKind === 'artist') {
     els.detail.innerHTML = buildMusicBrainzArtistProblemDetail(selectedAlbum);
     if (!selectedAlbum.musicbrainz_detail && !selectedAlbum.musicbrainz_detail_failed) {
       void loadMusicBrainzArtistProblemDetail(selectedAlbum);
+    }
+    return;
+  }
+  if (typeof isMusicBrainzAlbumProblem === 'function' && isMusicBrainzAlbumProblem(entryKind)) {
+    els.detail.innerHTML = buildMusicBrainzAlbumProblemDetail(selectedAlbum);
+    return;
+  }
+  if (typeof isMusicBrainzCorrectionProblem === 'function' && isMusicBrainzCorrectionProblem(entryKind)) {
+    els.detail.innerHTML = buildMusicBrainzCorrectionProblemDetail(selectedAlbum);
+    if (!selectedAlbum.musicbrainz_correction?.corrections && !selectedAlbum.musicbrainz_correction_failed) {
+      void loadMusicBrainzCorrectionDetail(selectedAlbum);
     }
     return;
   }
@@ -1136,6 +1155,8 @@ function renderUtilityModalContent(options = {}) {
     renderUtilityAppearance();
   } else if (activeTab === 'android') {
     renderUtilityAndroid();
+  } else if (activeTab === 'edits-queue') {
+    renderUtilityEditsQueue();
   } else {
     renderProblematicFiles(options);
   }

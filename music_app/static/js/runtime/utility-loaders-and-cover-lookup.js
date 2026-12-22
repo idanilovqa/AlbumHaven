@@ -194,6 +194,7 @@ async function loadProblematicFiles(force = false, options = {}) {
           return item === selectedSummary ? selectedDetail : item;
         }).concat(pinnedAlbum ? [pinnedAlbum] : []);
         state.utility.libraryWatchHealthProblems = operationalItems;
+        state.utility.musicBrainzCorrectionAlbumCount = Number(data.musicbrainz_correction_album_count || 0);
         state.utility.detailLoadPromises = selectedPendingDetail
           ? { [selectedKey]: selectedPendingDetail } : {};
         previousSummaryItems = summaryItems.map(item => ({ ...item }));
@@ -568,9 +569,15 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
   if (currentAlbum?.detail_loaded === true && !force) {
     return currentAlbum;
   }
-  // MusicBrainz artist rows load their own detail from the MusicBrainz API; a CUE sheet without album is its own.
-  if ((typeof isMusicBrainzArtistProblem === 'function' && isMusicBrainzArtistProblem(currentAlbum))
+  // MusicBrainz artist rows load their own detail from the MusicBrainz API; an album row
+  // listed only because MusicBrainz has no info on it is its own detail, and so is a CUE sheet without album.
+  if ((typeof isMusicBrainzArtistProblem === 'function'
+      && (isMusicBrainzArtistProblem(currentAlbum) || isMusicBrainzAlbumProblem(currentAlbum)))
     || (typeof isCueSheetProblem === 'function' && isCueSheetProblem(currentAlbum))) {
+    return currentAlbum;
+  }
+  // An album listed only for its data correction is its own detail.
+  if (typeof isMusicBrainzCorrectionProblem === 'function' && isMusicBrainzCorrectionProblem(currentAlbum)) {
     return currentAlbum;
   }
   if (currentAlbum?.detail_load_failed === true && !force) {
@@ -625,8 +632,7 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
         state.utility[owner] = (state.utility[owner] || []).map((item) => (
           String(item?.key || '') === normalizedKey
             ? {
-              ...item,
-              ...detail,
+              ...(typeof withRowMusicBrainzLabels === 'function' ? withRowMusicBrainzLabels(item, detail) : { ...item, ...detail }),
               detail_loaded: true,
               detail_load_failed: false,
             }
@@ -960,9 +966,31 @@ async function performDuplicateCopyRemoval(album, copy) {
     const counting = !counted && preview.folder_counting
       ? ` Other files are still being counted (${Number(preview.folder_counting.folders_counted || 0)} folders so far).`
       : '';
+    // A copy holding songs the remaining copy lacks offers to copy those music files first.
+    const extraFiles = Array.isArray(preview.extra_files) ? preview.extra_files.map(String) : [];
+    const extraTarget = String(preview.extra_target_folder || '').trim();
+    let copyExtraFiles = false;
+    if (extraFiles.length) {
+      const many = extraFiles.length > 1;
+      copyExtraFiles = await showAppFormDialog({
+        title: `Copy the extra ${many ? 'files' : 'file'} to the remaining folder?`,
+        description: `The remaining copy is in "${extraTarget}".`,
+        contentHtml: buildUtilityCompactTable({
+          id: 'duplicate-copy-extra-files', ariaLabel: 'Extra music files',
+          headers: 'screen-reader', density: 'compact', frame: 'outline', overflow: 'none',
+          columns: 'minmax(0,1fr)', columnsConfig: [{ key: 'file', label: 'File' }],
+          rows: extraFiles.map((name, index) => ({ key: String(index + 1), cells: { file: escapeHtml(name) } })),
+        }),
+        submitLabel: 'Yes',
+        cancelLabel: 'No',
+      }) === true;
+    }
+    const copied = copyExtraFiles
+      ? ` ${extraFiles.length} extra music ${extraFiles.length === 1 ? 'file is' : 'files are'} copied to "${extraTarget}" first.`
+      : '';
     const confirmed = await showAppConfirmDialog({
       title: 'Delete duplicate copy?',
-      message: `Delete the folder "${folderName}" with its ${contents}? This cannot be undone; ${survivingCopies} other ${survivingCopies === 1 ? 'copy remains' : 'copies remain'}.${counting}`,
+      message: `Delete the folder "${folderName}" with its ${contents}? This cannot be undone; ${survivingCopies} other ${survivingCopies === 1 ? 'copy remains' : 'copies remain'}.${counting}${copied}`,
       cancelLabel: 'Cancel',
       acceptLabel: 'Delete copy',
       danger: true,
@@ -986,6 +1014,7 @@ async function performDuplicateCopyRemoval(album, copy) {
         copy_ref: copyRef,
         confirmation_ref: String(preview.confirmation_ref || ''),
         confirmed: true,
+        ...(extraFiles.length ? { copy_extra_files: copyExtraFiles } : {}),
       }),
     });
     const payload = await response.json().catch(() => ({}));
@@ -1022,6 +1051,122 @@ async function performDuplicateCopyRemoval(album, copy) {
     return false;
   } finally {
     duplicateCopyRemovalBusy = false;
+  }
+}
+
+// A disc's track numbers as the dialog lists them: runs joined ("1–12, 14").
+function albumCombineTrackRuns(numbers) {
+  const runs = [];
+  for (const number of numbers) {
+    const last = runs.at(-1);
+    if (last && number === last[1] + 1) last[1] = number;
+    else runs.push([number, number]);
+  }
+  return runs.map(([first, end]) => (first === end ? `${first}` : `${first}–${end}`)).join(', ');
+}
+
+function postAlbumCombine(body) {
+  return fetch('/utilities/problematic-files/album-combine', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+// The confirm dialog of an edition's Combine, from the server's preview: what moves where, the album the files
+// become, and each disc's resulting track numbers. Null (with a toast) when the server refuses the plan.
+async function albumEditionCombineDialog(albumKey, keepRef) {
+  let preview = null;
+  try {
+    const response = await postAlbumCombine({ album_key: albumKey, keep_ref: keepRef, edition: true, confirmed: false });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload.ok || !payload.preview) throw new Error(payload.error || 'Unable to combine the albums.');
+    preview = payload.preview;
+  } catch (error) {
+    showToast(error.message || 'Unable to combine the albums.', 'error', 4000);
+    return null;
+  }
+  const files = Number(preview.moved || 0);
+  const discs = Number(preview.total_discs || 0);
+  const numbers = (preview.discs || []).map(disc => `disc ${disc.disc_number}: ${albumCombineTrackRuns(disc.track_numbers || [])}`).join('; ');
+  return {
+    title: 'Combine the albums of this edition?',
+    message: `Move ${files} music ${files === 1 ? 'file' : 'files'} into "${preview.kept_folder}" and make the albums one album, "${preview.title}", with ${discs} ${discs === 1 ? 'disc' : 'discs'}? Every file takes that album title, its disc number and the disc count. Track numbers: ${numbers}. Folders left empty are removed.`,
+  };
+}
+
+// An edition Combine's tag saves, followed to their end: null once every album's tags are written, else the
+// reason (naming the album whose save failed). Polled while the job runs; never left at "being written".
+async function followAlbumCombineTags(jobId) {
+  for (;;) {
+    let job;
+    try {
+      const response = await fetch(`/utilities/album-combine-tags/${encodeURIComponent(jobId)}`, { headers: { Accept: 'application/json' } });
+      job = await response.json().catch(() => ({}));
+      if (!response.ok || !job.ok) return job.error || 'Unable to follow the Combine. Refresh Problematic Files.';
+    } catch (error) {
+      return error.message || 'Unable to follow the Combine. Refresh Problematic Files.';
+    }
+    if (!job.running) return job.error || null;
+    await waitForBrowserTimeout(500);
+  }
+}
+
+// Combine: the other folders' music files move into the kept folder, named like its files, and folders left
+// empty go. The server re-reads the album's folders and moves nothing when they changed or a name is taken.
+// An edition's Combine asks the server for its plan first, and sends edition: true.
+async function performAlbumFolderCombine(album, keptFolder) {
+  const albumKey = String(album?.key || '').trim();
+  const keepRef = String(keptFolder?.copy_ref || '').trim();
+  if (!albumKey || !keepRef || state.utility.albumCombinePending) return false;
+  const edition = album.folder_review_edition === true;
+  let dialog;
+  if (edition) {
+    dialog = await albumEditionCombineDialog(albumKey, keepRef);
+    if (!dialog) return false;
+  } else {
+    const others = (album.folder_review || []).filter(folder => folder !== keptFolder);
+    const files = others.reduce((total, folder) => total + Number(folder.track_count || 0), 0);
+    const keptPath = String(keptFolder.folder_path || keptFolder.folder_name || '').trim();
+    dialog = {
+      title: 'Combine album folders?',
+      message: `Move ${files} music ${files === 1 ? 'file' : 'files'} from ${others.length} other ${others.length === 1 ? 'folder' : 'folders'} into "${keptPath}" and rename ${files === 1 ? 'it' : 'them'} like its files? Folders left empty are removed.`,
+    };
+  }
+  const confirmed = await showAppConfirmDialog({ ...dialog, cancelLabel: 'Cancel', acceptLabel: 'Combine' });
+  if (!confirmed) return false;
+  state.utility.albumCombinePending = { albumKey };
+  if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+  try {
+    const response = await postAlbumCombine({ album_key: albumKey, keep_ref: keepRef, ...(edition ? { edition: true } : {}), confirmed: true });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload.ok) throw new Error(payload.error || 'Unable to combine the album folders.');
+    state.utility.albumCombine = null;
+    // The files moved; an edition's tags are written next, one album after another, and followed to their end.
+    let tagsFailed = null;
+    if (edition && payload.tags_job) {
+      showToast('Albums combined; their tags are being written.', 'info', 8000);
+      tagsFailed = await followAlbumCombineTags(payload.tags_job);
+    }
+    state.utility.albumCombinePending = null;
+    await loadProblematicFiles(true);
+    if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+    // The gallery catches up in the background; the result never waits for it.
+    void Promise.resolve(fetchAndRender(buildApiUrl(state.view), true)).catch(() => {});
+    if (tagsFailed) {
+      showToast(tagsFailed, 'error', 8000);
+      return false;
+    }
+    const kept = Number(payload.kept_folder_count || 0);
+    const done = edition ? 'Albums combined.' : 'Album folders combined.';
+    showToast(`${done}${kept ? ` ${kept} ${kept === 1 ? 'folder still holds' : 'folders still hold'} other files.` : ''}`, 'success', 4000);
+    return true;
+  } catch (error) {
+    console.error('[AlbumHaven][Utilities] Failed to combine album folders.', error);
+    state.utility.albumCombinePending = null;
+    if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+    showToast(error.message || 'Unable to combine the album folders.', 'error', 4000);
+    return false;
   }
 }
 
@@ -1802,6 +1947,7 @@ function loadActiveUtilityTab(force = false) {
     renderUtilityModalContent();
     return null;
   }
+  if (state.utility.activeTab === 'edits-queue') return loadUtilityEditsQueue(force);
   const freshPrefetch = state.utility.loaded
     && Date.now() - Number(state.utility.problematicPrefetchedAt || 0) < PROBLEMATIC_PREFETCH_FRESH_MS;
   return loadProblematicFiles(force && !freshPrefetch);
@@ -3061,6 +3207,7 @@ function syncTagEditorPendingChanges() {
       marker.remove();
     }
   });
+  if (typeof syncTagEditorMusicBrainzHints === 'function') syncTagEditorMusicBrainzHints();
   return pending;
 }
 

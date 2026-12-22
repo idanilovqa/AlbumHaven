@@ -1796,6 +1796,21 @@ test('non-album artist scope expands only aliases of the displayed family', () =
     'retained aliases must not authorize tracks after the displayed artist changes');
 });
 
+test('a loose track shows its Latin form on the title\'s line, its translation under it and "Main feat. Guest • year" below', () => {
+  const { context } = loadHelper();
+  const title = (item) => context.buildNonAlbumTrackSectionsMarkup([{ path: 'C:/Music/Loose/One.mp3', duration_seconds: 200,
+    exception_type: 'Non-album rarity', ...item }]).match(/<span class="album-track-table__title">[\s\S]*?<\/span><\/span><\/span><\/div>/)[0];
+  const all = title({ title: '星の港', title_transliteration: 'Hoshi no Minato', title_transliteration_language: 'jpn',
+    title_translation: 'Harbor of Stars', artist: 'Aoyama Mio feat. Rin Takamori', year_label: '2004' });
+  assert.match(all, /^<span class="album-track-table__title">星の港<span class="album-track-table__transliteration" data-latin-language="jpn"><span aria-hidden="true">•<\/span>Hoshi no Minato<\/span><span class="album-track-table__translation">Harbor of Stars<\/span><span class="album-track-table__secondary" title="Aoyama Mio feat\. Rin Takamori • 2004"><span>Aoyama Mio feat\. <span class="album-track-table__credit-guest">Rin Takamori<\/span> • 2004<\/span><\/span>/);
+  // Today's row: no Latin form, no translation, the dimmed artist and year.
+  const plain = title({ title: 'Morning Static', artist: 'Velvet Harbor', year_label: '2001' });
+  assert.doesNotMatch(plain, /transliteration|translation|credit-guest/);
+  assert.match(plain, /<span>Velvet Harbor • 2001<\/span>/);
+  assert.match(title({ title: 'Burning Cold', artist: 'Лесной Маяк feat. K.R.V.', year_label: '1998' }),
+    /<span>Лесной Маяк feat\. <span class="album-track-table__credit-guest">K\.R\.V\.<\/span> • 1998<\/span>/);
+});
+
 test('non-album modal adapts ordered exception groups into one shared AlbumTrackTable', () => {
   const { context } = loadHelper();
   const markup = context.buildNonAlbumTrackSectionsMarkup([
@@ -1835,7 +1850,7 @@ test('non-album modal adapts ordered exception groups into one shared AlbumTrack
     markup,
     /compact-data-table-header"><div role="columnheader" data-cdt-column="number"[^>]*>#<\/div><div role="columnheader" data-cdt-column="title"[^>]*>Track<\/div><div role="columnheader" data-cdt-column="path"[^>]*>File path<\/div><div role="columnheader" data-cdt-column="duration"[^>]*>Length<\/div>/,
   );
-  assert.match(markup, /class="album-track-table__title">Rare Song<span class="album-track-table__secondary" title="Main Artist feat\. Guest"><span>Main Artist feat\. Guest<\/span>/);
+  assert.match(markup, /class="album-track-table__title">Rare Song<span class="album-track-table__secondary" title="Main Artist feat\. Guest"><span>Main Artist feat\. <span class="album-track-table__credit-guest">Guest<\/span><\/span>/);
   // Owner (11-29): the section header carries no length; the totals below the table already give it.
   assert.match(markup, /album-track-table__disc-title">Non-album rarity<\/span><span class="album-track-table__disc-count">1 track<\/span><\/summary>/);
   assert.doesNotMatch(markup, /album-track-table__disc-length/);
@@ -3126,6 +3141,44 @@ test('artist tree context menu retains its artist and exposes the scroll action'
   assert.equal(menu.hidden, false);
 });
 
+// MusicBrainz Delivery 2, 5B: the Series tree's menu marks a series.
+const SERIES_TREE = [
+  { mbid: 'cendrel', name: 'Cendrel Projects', count: 4, kind: 'series', owner_kind: null },
+  { mbid: 'pitchfork', name: 'Pitchfork: 10/10', count: 6, kind: 'series', owner_kind: 'series' },
+];
+
+test('5B: a series menu offers Series and Featured In, its current kind disabled, and no Hidden', () => {
+  const { context } = loadHelper();
+  context.resolveSeriesTreeItems = () => SERIES_TREE;
+  assert.equal(context.showSeriesTreeContextMenu(18, 36, 'cendrel'), true);
+  const menu = context.document.getElementById('artist-tree-context-menu');
+  assert.equal(menu.dataset.series, 'cendrel');
+  assert.equal(menu.dataset.artist, '');
+  assert.equal(menu.hidden, false);
+  assert.match(menu.innerHTML, /data-series-tree-kind="series" disabled aria-disabled="true">Mark as Series</);
+  assert.match(menu.innerHTML, /data-series-tree-kind="featured_in">Mark as Featured In</);
+  assert.doesNotMatch(menu.innerHTML, /MusicBrainz default|Hidden|Hide|scroll-to-artist/);
+});
+
+test('5B: the MusicBrainz default is offered only once the library owner has chosen a kind', () => {
+  const { context } = loadHelper();
+  context.resolveSeriesTreeItems = () => SERIES_TREE;
+  context.showSeriesTreeContextMenu(18, 36, 'pitchfork');
+  const menu = context.document.getElementById('artist-tree-context-menu');
+  assert.match(menu.innerHTML, /data-series-tree-kind="">Use MusicBrainz default</);
+  // The same menu then serves an artist again, without the series' choices.
+  context.showArtistTreeContextMenu(18, 36, 'Agalloch');
+  assert.equal(menu.dataset.series, '');
+  assert.doesNotMatch(menu.innerHTML, /data-series-tree-kind/);
+});
+
+test('5B: a series not in the tree opens no menu', () => {
+  const { context } = loadHelper();
+  context.resolveSeriesTreeItems = () => SERIES_TREE;
+  assert.equal(context.showSeriesTreeContextMenu(18, 36, 'unknown'), false);
+  assert.equal(context.document.getElementById('artist-tree-context-menu'), null);
+});
+
 test('artist tree context menu preserves an open mobile artists drawer', () => {
   const { context } = loadHelper();
   context.state.ui.artistsDrawerOpen = true;
@@ -3190,14 +3243,41 @@ test('the album card a context menu opened from keeps its hover frame until the 
   );
 });
 
-test('album context menus are unavailable for narrow layouts and wide mobile clients', () => {
+test('D2 row 37: on narrow layouts and mobile clients a long press offers only "Go to artist", one entry per credited artist', () => {
   for (const [mobile, narrow] of [[true, false], [false, true]]) {
     const { context } = loadHelper();
     context.isMobileClient = () => mobile;
     context.usesMobilePageLayout = () => narrow;
-    context.ensureAlbumCardContextMenu = () => { throw new Error('Mobile must not build desktop actions'); };
-    context.showAlbumCardContextMenu(10, 20, { key: 'generated' });
+    const menu = () => context.document.getElementById('album-card-context-menu');
+    context.showAlbumCardContextMenu(10, 20, {
+      key: 'northlight & mira vale::between two skies', artist: 'Northlight & Mira Vale', album_artist: 'Northlight & Mira Vale',
+      artist_credit_links: [{ name: 'Northlight', artist: 'Northlight', join: ' & ' }, { name: 'Mira Vale', artist: 'Mira Vale' }],
+    });
+    const items = [...menu().innerHTML.matchAll(/<button[^>]*data-album-card-action="([^"]+)"[^>]*data-go-to-artist="([^"]*)"[^>]*>([^<]*)</g)]
+      .map((match) => match.slice(1));
+    assert.deepEqual(items, [
+      ['go-to-artist', 'Northlight', 'Go to artist: Northlight'],
+      ['go-to-artist', 'Mira Vale', 'Go to artist: Mira Vale'],
+    ]);
+    assert.doesNotMatch(menu().innerHTML, /open-explorer|edit-tags|move_to_/);
+    // Not the gallery's generic artist link, which would navigate without closing the menu.
+    assert.doesNotMatch(menu().innerHTML, /data-open-artist/);
+    assert.equal(menu().hidden, false);
+    // One artist: one entry, named by the album artist.
+    context.showAlbumCardContextMenu(10, 20, { key: 'northlight::night atlas', artist: 'Northlight', album_artist: 'Northlight' });
+    assert.match(menu().innerHTML, /^<button[^>]*data-album-card-action="go-to-artist"[^>]*data-go-to-artist="Northlight"[^>]*>Go to artist: Northlight<\/button>$/);
+    // A credit part outside the library has no gallery to go to.
+    context.showAlbumCardContextMenu(10, 20, { key: 'x', artist: 'A & B', album_artist: 'A & B',
+      artist_credit_links: [{ name: 'A', artist: 'A', join: ' & ' }, { name: 'B' }] });
+    assert.equal((menu().innerHTML.match(/data-album-card-action="go-to-artist"/g) || []).length, 1);
   }
+});
+
+test('D2 row 37: "Go to artist" opens that artist\'s gallery', () => {
+  assert.match(
+    bootstrapGalleryHandlersSource,
+    /if \(action === 'go-to-artist'\) \{\s*openArtistGallery\(albumAction\.getAttribute\('data-go-to-artist'\) \|\| ''\);\s*return;\s*\}/,
+  );
 });
 
 test('backdrop tap retains its pointer origin through delayed touch click, but image drag does not close', () => {
@@ -5403,4 +5483,16 @@ test('choosing an artist in the tree retires the Loose Tracks page without movin
   assert.deepEqual(history, [], 'the artist click owns history; Back from it returns to Loose Tracks');
   assert.equal(overlay.hidden, true, 'Loose Tracks is no longer the page');
   assert.equal(vm.runInContext('mobilePageState.pages.length', context), 0);
+});
+
+test('the album menu asks MusicBrainz about the album by its key, not by its loaded track paths', () => {
+  const { context } = loadHelper();
+  const asked = [];
+  context.isMobileClient = () => false;
+  context.usesMobilePageLayout = () => false;
+  context.appendAlbumMenuMusicBrainzSearchItems = (menu, album) => asked.push([menu.albumContext === album, album?.key]);
+  const album = { key: 'band::fog signals', album: 'Fog Signals', artist: 'Harbourline',
+    tracks: [{ path: 'tok-1' }, { path: 'tok-2' }] };
+  context.showAlbumCardContextMenu(10, 10, album);
+  assert.deepEqual(asked, [[true, 'band::fog signals']]);
 });

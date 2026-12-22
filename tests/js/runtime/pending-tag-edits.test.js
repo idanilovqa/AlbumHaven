@@ -77,6 +77,20 @@ test('a save the server never received is sent again under the same id and leave
   assert.equal(calls.refreshes, 1, 'the view shows what the library now holds');
 });
 
+test('the Edits Queue reads the saves the server has not taken with their album and edits, and sends them again', async () => {
+  const OTHER = '9c2e7b63-4d5e-4f60-8b1c-2d3e4f5a6b7c';
+  const { api, timers } = loadPendingTagEdits({ answers: [] });
+  api.add({ id: SAVE_ID, payload, album: { key: 'a::b', name: 'Album' }, trackCount: 1 });
+  api.addFinishing({ id: OTHER, payload: { ...payload, client_request_id: OTHER }, album: { key: 'c::d', name: 'Other', tracks: [] } });
+  assert.deepEqual(JSON.parse(JSON.stringify(api.unsaved())),
+    [{ id: SAVE_ID, state: 'waiting', album: { name: 'Album' }, updates: { 'a.mp3': { year: '2006' } } }],
+    'a finishing save is already held by the server');
+  timers.length = 0;
+  api.resend([SAVE_ID]);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 0, 'sent again at once');
+});
+
 test('a save the server reports as rolled back stays in the queue as failed and is not resent', async () => {
   const { api, requests, calls, runNext, timers } = loadPendingTagEdits({
     answers: [known(true, 'rolled_back')],

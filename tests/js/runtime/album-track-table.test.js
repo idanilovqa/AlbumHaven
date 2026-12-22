@@ -11,9 +11,11 @@ function loadTrackTable() {
     escapeHtml: (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'),
     encodeURIComponent,
     ButtonComponent: require(path.join(repoRoot, 'music_app', 'static', 'js', 'button-component.js')),
+    // player-and-waveform.js owns the runtime formatter.
+    formatTrackDuration: (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`,
   };
   vm.createContext(context);
-  for (const filename of ['compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
+  for (const filename of ['alert-components.js', 'compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
     vm.runInContext(
       fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', filename), 'utf8'),
       context,
@@ -160,6 +162,34 @@ test('AlbumTrackTable composes CompactDataTable compact rows and preserves playb
   assert.doesNotMatch(html, />Tracks</);
   assert.doesNotMatch(html, /album-track-table__disc-heading/);
   assert.match(html, /class="album-track-table__total"/);
+});
+
+test('the names after "feat." are the featured artists, up to a " / " or " • " join; nothing else is marked', () => {
+  const context = loadTrackTable();
+  const line = (credit) => context.buildAlbumTrackCreditHtml(credit).match(/^<span class="album-track-table__secondary"[^>]*><span>([\s\S]*)<\/span><\/span>$/)[1];
+  const guest = (names) => `<span class="album-track-table__credit-guest">${names}</span>`;
+  // Loose Tracks' line ends in the year, which is no guest.
+  assert.equal(line('Лесной Маяк feat. K.R.V. • 1998'), `Лесной Маяк feat. ${guest('K.R.V.')} • 1998`);
+  assert.equal(line('A feat. B / feat. C'), `A feat. ${guest('B')} / feat. ${guest('C')}`);
+  assert.equal(line('Remixer / feat. Ada North, Ben Sol'), `Remixer / feat. ${guest('Ada North, Ben Sol')}`);
+  assert.equal(line('feat. B &amp; C'.replace('&amp;', '&')), `feat. ${guest('B &amp; C')}`);
+  assert.equal(line('Defeat. Later'), 'Defeat. Later');
+  assert.equal(line('Velvet Harbor • 2001'), 'Velvet Harbor • 2001');
+});
+
+test('a title in another script shows its Latin form after a dot, dimmed; a title without one shows none (1A)', () => {
+  const context = loadTrackTable();
+  const title = (track) => context.buildAlbumTrackTableRow(track).cells.title.content;
+
+  // Its language (D2 row 21) lets Settings "Exclude languages" hide it at once.
+  assert.equal(title({ path: 'a.flac', title: '夜明け', titleTransliteration: 'Yoake', titleTransliterationLanguage: 'jpn', secondaryArtist: '星門' }),
+    '<span class="album-track-table__title">夜明け<span class="album-track-table__transliteration" data-latin-language="jpn">'
+    + '<span aria-hidden="true">•</span>Yoake</span><span class="album-track-table__secondary" title="星門"><span>星門</span></span></span>');
+  assert.equal(title({ path: 'b.flac', title: 'Kiss', titleTransliteration: '  ' }),
+    '<span class="album-track-table__title">Kiss</span>');
+  assert.match(title({ path: 'c.flac', title: 'x', titleTransliteration: '<b>' }), /•<\/span>&lt;b&gt;<\/span>/);
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'), 'utf8');
+  assert.match(css, /\.album-track-table__transliteration\s*\{\s*color:\s*var\(--appearance-muted, var\(--muted\)\);\s*\}/);
 });
 
 test('AlbumTrackTable renders shared loading rows with the real table geometry', () => {
@@ -869,6 +899,93 @@ test('AlbumTrackTable shows a later disc rating on its heading only when both ar
   }
 });
 
+// Tracklist sub-sections (MusicBrainz Delivery 2, S8; visuals approved in
+// mrb-album-details-features v001 section A).
+const VELMORA_MAIN = [
+  ['At the Quiet Shoals', 238], ["Night's Lantern", 401], ['Unmoored', 323], ['Where Pale Lanterns Sleep', 350],
+  ["Reckoning – Harbour of the Night's Ember", 308], ['Thorns of Amber Dusk', 375], ['Tidewalker', 360],
+  ['No Lamps Burn in Breathless Fog', 279],
+];
+const VELMORA_SECTION = [
+  ['Where Pale Lanterns Sleep (demo version)', 301], ['Elsabet Morrow', 263], ['Anti Tide', 233],
+  ['Feathers Drift', 200], ['Son of the Morning Tide', 269],
+];
+
+function velmoraTracks() {
+  return [...VELMORA_MAIN, ...VELMORA_SECTION].map(([title, seconds], index) => ({
+    path: `velmora-${index + 1}`,
+    title,
+    trackNumber: index + 1,
+    durationSeconds: seconds,
+    duration: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`,
+    section: index >= 8 ? 'Where Pale Lanterns Sleep' : '',
+  }));
+}
+
+// A sub-section inside a disc is a shaded heading row in the one continuous
+// table, like a named section, never a break that looks like another CD, and it has no length line.
+test('a sub-section is a shaded heading row inside the one continuous table, with no length line of its own', () => {
+  const context = loadTrackTable();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [{ discNumber: 1, discLabel: 'CD 1', isBonus: false, tracks: velmoraTracks() }],
+    multiDisc: false,
+    mainLength: '1h 5m',
+    totalLength: '1h 5m',
+  });
+
+  assert.equal(html.match(/class="compact-data-table"/g).length, 1, 'one table: the sub-section never breaks it');
+  assert.doesNotMatch(html, /<h4 class="album-track-table__disc-heading">/);
+  assert.doesNotMatch(html, /section-total|Where Pale Lanterns Sleep Length/);
+  assert.equal(html.match(/album-track-table__section-row"/g).length, 1, 'one heading where the section starts');
+  assert.match(html, new RegExp([
+    'No Lamps Burn in Breathless Fog',
+    'album-track-table__section-row"[^>]*aria-label="Where Pale Lanterns Sleep"',
+    'Where Pale Lanterns Sleep \\(demo version\\)',
+    'Son of the Morning Tide',
+  ].join('[\\s\\S]*')));
+  const numbers = [...html.matchAll(/album-track-table__number">(\d+)</g)].map((match) => Number(match[1]));
+  assert.deepEqual(numbers, Array.from({ length: 13 }, (_, index) => index + 1));
+  assert.equal(html.match(/album-track-table__total"/g).length, 1, 'the album totals alone close the table');
+});
+
+test('a sub-section split across render batches keeps one heading at its first row', () => {
+  const context = loadTrackTable();
+  const { bodies, container, runFrames } = createProgressiveHarness(context);
+  const tracks = Array.from({ length: 12 }, (_, i) => ({
+    path: `/m/${i}.flac`, title: `T${i + 1}`, section: i >= 4 && i < 9 ? 'Kestova Suite' : (i >= 9 ? 'Cendrel Suite' : ''),
+  }));
+  context.renderAlbumTrackTableProgressively(container, { groups: [{ tracks }], idPrefix: 'parts' }, { initialRows: 6, batchRows: 3 });
+  runFrames();
+  const html = container.innerHTML + bodies.get('#parts-tracks-1 .compact-data-table-body').appended.join('');
+  const headings = [...html.matchAll(/section-row"[^>]*aria-label="([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(headings, ['Kestova Suite', 'Cendrel Suite']);
+  assert.ok(html.indexOf('aria-label="Cendrel Suite"') < html.indexOf('>T10<'));
+});
+
+test('a real CD 2 stays "CD 2 • Name" and tracks without a section add no length lines', () => {
+  const context = loadTrackTable();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [
+      { discNumber: 1, discLabel: 'CD 1', tracks: [{ path: 'one', title: 'One', durationSeconds: 60 }] },
+      { discNumber: 2, discLabel: 'CD 2 • Alien Live', tracks: [{ path: 'two', title: 'Two', durationSeconds: 60 }] },
+    ],
+    multiDisc: true,
+    totalLength: '2:00',
+  });
+  assert.match(html, /<h4 class="album-track-table__disc-heading">CD 2 • Alien Live<\/h4>/);
+  assert.doesNotMatch(html, /section-total|main-total/);
+  assert.equal(html.match(/album-track-table__total"/g).length, 1);
+});
+
+test('a disc length line closes its rows like the album total does, and no sub-section rule remains', () => {
+  const css = fs.readFileSync(
+    path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'),
+    'utf8',
+  );
+  assert.match(css, /\.album-track-table__disc \.compact-data-table:has\(\+ \.album-track-table__total\),\s*\.album-track-table__frame:has/);
+  assert.doesNotMatch(css, /\.album-track-table__total \+ \.album-track-table__disc-heading/);
+});
+
 function createProgressiveHarness(context) {
   const frames = [];
   context.scheduleBrowserAnimationFrame = (callback) => frames.push(callback);
@@ -1167,4 +1284,208 @@ test('bounded interaction: each progressive track-table frame appends one batch 
     growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
   });
   assert.deepEqual(large, small);
+});
+
+// A track's guest shows as "feat. X" under its title, and each
+// credited name with a gallery in the library is a plain-text link to it; a name not in the library is text with a
+// tooltip. The joins stay text.
+test('AlbumTrackTable links each credited name under the title to its gallery, the rest stays text', () => {
+  const context = loadTrackTableWithRating();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [{ discNumber: 1, tracks: [{
+      path: 'C:/Music/One.flac', title: 'Signal', trackNumber: 1, duration: '3:00',
+      secondaryArtist: 'Remixer One / feat. Ada North, Ben Sol',
+      secondaryCredit: [
+        { name: 'Remixer One', join: ' / ', artist: null },
+        { lead: 'feat. ', name: 'Ada North', join: ', ', artist: 'Ada North' },
+        { name: 'Ben Sol', join: '', artist: 'Ben Sol (UK)' },
+      ],
+    }] }],
+  });
+  const line = html.match(/<span class="album-track-table__secondary"[^>]*><span>([\s\S]*?)<\/span><\/span><\/span><\/div>/)?.[1] || '';
+  const text = line.replace(/<span class="ui-button__content">([^<]*)<\/span>/g, '$1');
+  // The featured artists (after "feat.", up to a " / " join) are marked and their links underlined; the joins stay
+  // outside the mark.
+  assert.match(text, /^<span title="Not in your library">Remixer One<\/span> \/ feat\. <span class="album-track-table__credit-guest"><button[^>]*ui-text-link ui-text-link--underlined[^>]*data-open-artist="Ada North"[^>]*>Ada North<\/button><\/span>, <span class="album-track-table__credit-guest"><button[^>]*ui-text-link ui-text-link--underlined[^>]*data-open-artist="Ben Sol \(UK\)"[^>]*>Ben Sol<\/button><\/span>$/);
+  assert.doesNotMatch(text.split(' / ')[0], /credit-guest|--underlined/);
+  assert.match(html, /album-track-table__row--secondary/);
+  // MusicBrainz's "A feat. B": the join before the guest names it; a later " / " ends the guests.
+  const mb = context.buildAlbumTrackCreditHtml('Aster Lane feat. Mira Vale / Remixer One', [
+    { name: 'Aster Lane', join: ' feat. ', artist: 'Aster Lane' },
+    { name: 'Mira Vale', join: ' / ', artist: null },
+    { name: 'Remixer One', join: '', artist: 'Remixer One' },
+  ]).replace(/<span class="ui-button__content">([^<]*)<\/span>/g, '$1');
+  assert.match(mb, /<button[^>]*class="[^"]*ui-text-link"[^>]*>Aster Lane<\/button> feat\. <span class="album-track-table__credit-guest"><span title="Not in your library">Mira Vale<\/span><\/span> \/ <button[^>]*class="[^"]*ui-text-link"[^>]*>Remixer One<\/button>/);
+});
+
+test('AlbumTrackTable shows a credit without parts as the text it was', () => {
+  const context = loadTrackTableWithRating();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [{ discNumber: 1, tracks: [{ path: 'C:/Music/One.flac', title: 'Signal', trackNumber: 1, duration: '3:00',
+      secondaryArtist: 'feat. Ada North' }] }],
+  });
+  assert.match(html, /<span class="album-track-table__secondary" title="feat\. Ada North"><span>feat\. <span class="album-track-table__credit-guest">Ada North<\/span><\/span><\/span>/);
+  assert.doesNotMatch(html, /data-open-artist/);
+});
+
+test('a track whose title is empty or only question marks shows "[unknown]"; a title of its own shows as it is', () => {
+  const context = loadTrackTable();
+  const titleOf = (title) => {
+    const html = context.buildAlbumTrackTableHtml({
+      groups: [{ discNumber: 1, tracks: [{ path: 'C:/Music/09.mp3', title, trackNumber: 9, duration: '4:41' }] }],
+      multiDisc: false,
+    });
+    return html.match(/<span class="album-track-table__title"[^>]*>([^<]*)/)[1];
+  };
+  assert.equal(titleOf('?'), '[unknown]');
+  assert.equal(titleOf(' ?? '), '[unknown]');
+  assert.equal(titleOf(''), '[unknown]');
+  assert.equal(titleOf('Why?'), 'Why?');
+});
+
+test('rows written after render keep a shown title when a row carries none, and show "[unknown]" for an unreadable one', () => {
+  const context = loadTrackTable();
+  const rowFor = (shown) => {
+    const text = { nodeType: 3, nodeValue: shown };
+    const title = { firstChild: text, querySelector: () => null, insertAdjacentHTML() {} };
+    const row = { getAttribute: () => 'C:/Music/09.mp3', querySelector: () => title, classList: { add() {} } };
+    return { row, text };
+  };
+  const kept = rowFor('Harbour Song');
+  context.applyAlbumTrackRows({ querySelectorAll: () => [kept.row] }, [{ path: 'C:/Music/09.mp3' }]);
+  assert.equal(kept.text.nodeValue, 'Harbour Song');
+  const unreadable = rowFor('?');
+  context.applyAlbumTrackRows({ querySelectorAll: () => [unreadable.row] }, [{ path: 'C:/Music/09.mp3', title: '?' }]);
+  assert.equal(unreadable.text.nodeValue, '[unknown]');
+});
+
+test('a local-only track kept in the album order shows a "Local only" StatusBadge with its tooltip beside its title', () => {
+  const context = loadTrackTable();
+  const row = (track) => context.buildAlbumTrackTableRow({ path: 'C:/Music/02.mp3', title: 'Salt Bell', trackNumber: 2,
+    ...track }, 1, {});
+  const title = (track) => row(track).cells.title.content;
+  // The compact badge shares the title's text line, centred on it, before the transliteration and the lines below.
+  assert.match(title({ localOnly: true, titleTransliteration: 'Saruto Beru', titleTranslation: 'Salt Bell (English)' }),
+    /^<span class="album-track-table__title"><span class="album-track-table__title-line"><span class="album-track-table__title-text">Salt Bell<\/span><span class="ui-status-badge ui-status-badge--neutral ui-status-badge--compact" title="Not on the MusicBrainz release.">Local only<\/span><\/span><span class="album-track-table__transliteration"/);
+  assert.match(title({}), /^<span class="album-track-table__title">Salt Bell</);
+  assert.doesNotMatch(title({}), /Local only|title-line/);
+});
+
+test('a row whose title shares its line with a badge still takes a renamed title', () => {
+  const context = loadTrackTable();
+  const text = { nodeType: 3, nodeValue: 'Salt Bell' };
+  const line = { firstChild: text };
+  const title = { firstChild: line, querySelector: (selector) => (selector === '.album-track-table__title-text' ? line : null),
+    insertAdjacentHTML() {} };
+  const row = { getAttribute: () => 'C:/Music/02.mp3', querySelector: () => title, classList: { add() {} } };
+  context.applyAlbumTrackRows({ querySelectorAll: () => [row] }, [{ path: 'C:/Music/02.mp3', title: 'Salt Bells' }]);
+  assert.equal(text.nodeValue, 'Salt Bells');
+});
+
+test('bonus tracks from another edition sit under one heading per edition, the heading linking it on MusicBrainz', () => {
+  const context = loadTrackTable();
+  const BONUS = 'BONUS FROM ANOTHER EDITION';
+  const first = '00000000-0000-4000-8000-0000000000c4';
+  const second = '00000000-0000-4000-8000-0000000000c5';
+  const tracks = [
+    { path: 'a', title: 'Harbour Lights', trackNumber: 1 },
+    { path: 'b', title: 'Night Ferry', trackNumber: 2, section: BONUS, editionReleaseMbid: first },
+    { path: 'c', title: 'Salt Bells', trackNumber: 3, section: BONUS, editionReleaseMbid: first },
+    { path: 'd', title: 'Glass Tide', trackNumber: 4, section: BONUS, editionReleaseMbid: second },
+  ];
+  const html = context.buildAlbumTrackTableHtml({ groups: [{ discNumber: 1, tracks }], multiDisc: false });
+  const headings = [...html.matchAll(/album-track-table__section-row"[^>]*>([\s\S]*?)<\/span>(<a [^>]*>)?/g)];
+  assert.equal(headings.length, 2, 'one heading per edition');
+  for (const [index, mbid] of [first, second].entries()) {
+    const heading = html.split('album-track-table__section-row"')[index + 1].split('data-track-row-path')[0];
+    assert.match(heading, new RegExp(`section-title">${BONUS}</span><a class="ui-external-link ui-external-link--musicbrainz ui-external-link--icon-only" href="https://musicbrainz.org/release/${mbid}"`));
+    assert.match(heading, /aria-label="Open this edition on MusicBrainz"/);
+  }
+  assert.ok(html.indexOf(second) > html.indexOf('>Salt Bells<') && html.indexOf(second) < html.indexOf('>Glass Tide<'));
+  // The songs carry no badge of their own.
+  const row = JSON.stringify(context.buildAlbumTrackTableRow({ ...tracks[1] }, 1, {}));
+  assert.doesNotMatch(row, /ui-external-link|title-line/);
+  // A section split across render batches keeps one heading per edition.
+  const { bodies, container, runFrames } = createProgressiveHarness(context);
+  context.renderAlbumTrackTableProgressively(container, { groups: [{ tracks }], idPrefix: 'bonus' }, { initialRows: 2, batchRows: 1 });
+  runFrames();
+  const progressive = container.innerHTML + bodies.get('#bonus-tracks-1 .compact-data-table-body').appended.join('');
+  assert.equal(progressive.match(/album-track-table__section-row"/g).length, 2);
+});
+
+test('a set on the album\'s Discogs release is headed EXTRA - [the cover\'s Discogs badge] (its title), the badge in place of the word', () => {
+  const context = loadTrackTable();
+  context.URL = URL;
+  vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'album-details-components.js'), 'utf8'), context);
+  const section = 'EXTRA - Discogs (Live at Lantern Hall)';
+  const tracks = [
+    { path: 'a', title: 'Harbour Lights', trackNumber: 1 },
+    { path: 'b', title: 'Night Ferry', trackNumber: 2, section, editionDiscogsReleaseId: '900006' },
+    { path: 'c', title: 'Salt Bells', trackNumber: 3, section, editionDiscogsReleaseId: '900006' },
+  ];
+  const html = context.buildAlbumTrackTableHtml({ groups: [{ discNumber: 1, tracks }], multiDisc: false });
+  assert.equal(html.match(/album-track-table__section-row"/g).length, 1, 'one heading for the set');
+  const heading = html.split('album-track-table__section-row"')[1].split('data-track-row-path')[0];
+  // The badge the album art shows (icon and "Discogs"), opening the release in a new tab.
+  const badge = context.buildAlbumServiceLinkHtml({ provider: 'discogs', url: 'https://www.discogs.com/release/900006' });
+  assert.match(badge, /^<a class="album-details-service-link" href="https:\/\/www\.discogs\.com\/release\/900006" target="_blank" rel="noopener noreferrer"><img class="album-details-service-link__icon" src="\/static\/images\/icons\/service-discogs\.png"/);
+  assert.ok(heading.includes(`<span class="album-track-table__section-heading"><span class="album-track-table__section-title">EXTRA -</span>${badge}<span class="album-track-table__section-title">(Live at Lantern Hall)</span></span>`));
+  assert.equal(heading.match(/Discogs/g).length, 2, 'the badge\'s label (and its icon\'s file) only: no word Discogs of its own, no second badge');
+  assert.doesNotMatch(JSON.stringify(context.buildAlbumTrackTableRow({ ...tracks[1] }, 1, {})), /service-link/);
+  // No stored title: "EXTRA - [badge]".
+  const untitled = context.buildAlbumTrackTableHtml({ groups: [{ discNumber: 1, tracks: [
+    { ...tracks[1], section: 'EXTRA - Discogs' }] }], multiDisc: false });
+  assert.ok(untitled.includes(`<span class="album-track-table__section-title">EXTRA -</span>${badge}</span>`));
+});
+
+test('a title in another script shows its translation as a dimmed line of its own under it, apart from the credit line', () => {
+  const context = loadTrackTable();
+  const row = (track) => context.buildAlbumTrackTableRow({ path: 'C:/Music/01.mp3', title: '森の歌', trackNumber: 1,
+    titleTransliteration: 'Mori no Uta', ...track }, 0, {});
+  const html = JSON.stringify(row({ titleTranslation: 'Song of the Forest', secondaryArtist: 'Guest Voice' }));
+  assert.match(html, /Mori no Uta<\/span><span class=\\"album-track-table__translation\\">Song of the Forest<\/span><span class=\\"album-track-table__secondary\\"/);
+  assert.match(JSON.stringify(row({ titleTranslation: 'Song of the Forest' })), /album-track-table__row--translated/);
+  assert.doesNotMatch(JSON.stringify(row({})), /album-track-table__translation|row--translated/);
+});
+
+test('a credit line is dimmed, its artist names and "feat." alike, and a featured artist is underlined, in every track table and at every width', () => {
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'), 'utf8');
+  // Top-level rules only: the emphasis is not a narrow-screen exception.
+  const topLevel = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@media[^{]*\{(?:[^{}]*\{[^}]*\})*[^{}]*\}/g, '');
+  const rule = (selector) => [...topLevel.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+    .filter(([, selectors]) => selectors.split(',').some((item) => item.trim() === selector)).map(([, , body]) => body).join(';');
+  assert.match(rule('.album-track-table__secondary'), /color:\s*var\(--appearance-muted, var\(--muted\)\)/);
+  // Nothing on the line, at any width or density, gives the names the text colour or a heavier weight.
+  for (const [, selectors, body] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!/album-track-table__(secondary|credit-guest)/.test(selectors)) continue;
+    assert.doesNotMatch(body, /font-weight|--appearance-ink|--text\b/, selectors.trim());
+  }
+  // A featured artist is told apart by an underline alone.
+  assert.match(rule('.album-track-table__credit-guest'), /text-decoration-line:\s*underline/);
+});
+
+test('line 1 holds the title and its transliteration at every width; the translation and the credit follow it', () => {
+  const context = loadTrackTable();
+  const title = context.buildAlbumTrackTableRow({ path: 'a.flac', title: '森の歌', titleTransliteration: 'Mori no Uta',
+    titleTranslation: 'Song of the Forest', secondaryArtist: 'feat. Guest Voice' }).cells.title.content;
+  // The title text, then its Latin form after the dot, before either line below.
+  assert.match(title, /^<span class="album-track-table__title">森の歌<span class="album-track-table__transliteration"[^>]*><span aria-hidden="true">•<\/span>Mori no Uta<\/span><span class="album-track-table__translation">Song of the Forest<\/span><span class="album-track-table__secondary"/);
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
+  // No rule, at any width, puts the Latin form on a line of its own or drops its dot (Settings "Exclude languages"
+  // alone hides the whole form).
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, selectors]) =>
+    selectors.includes('album-track-table__transliteration') && !selectors.includes('data-excluded-latin-languages'));
+  assert.ok(rules.length);
+  for (const [, selectors, body] of rules) {
+    assert.doesNotMatch(body, /display:\s*(block|flex|grid|none)/, selectors.trim());
+  }
+  assert.doesNotMatch(css, /album-track-table__transliteration::(before|after)/);
+  // A phone lets that line wrap where it runs out of room, and the row grows to hold it.
+  const phone = [...css.matchAll(/@media \(max-width: 900px\) \{((?:[^{}]*\{[^}]*\})*)[^{}]*\}/g)]
+    .map(([, body]) => body).join('\n');
+  assert.match(phone, /\.album-track-table__row--latin \.album-track-table__title \{[^}]*white-space: normal;/);
+  assert.match(phone, /\.album-track-table__row--latin \[data-cdt-column="title"\] \{ max-block-size: none; \}/);
+  // The line never breaks between the title and the dot, so the wrap cannot leave the Latin form a line of its own.
+  assert.match(phone, /\.album-track-table__transliteration > \[aria-hidden="true"\]::before \{ content: '\\2060'; \}/);
 });

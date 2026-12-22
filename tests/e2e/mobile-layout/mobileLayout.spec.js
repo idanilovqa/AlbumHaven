@@ -22,6 +22,9 @@ async function login(app) {
 test.beforeEach(async () => {
   const response = await fetch(`${process.env.MOBILE_LAYOUT_CONTROL_URL}/reset`, { method: 'POST' });
   expect(response.ok).toBeTruthy();
+  // The fixture's gallery must never be silently empty: wait for the start-up publication to list its albums.
+  await expect.poll(async () => (await (await fetch(`${process.env.MOBILE_LAYOUT_CONTROL_URL}/state`)).json()).gallery_album_count,
+    { timeout: 60000, message: 'the reset fixture publishes a gallery with albums' }).toBeGreaterThan(0);
 });
 
 test('FTC-PHONE-LAYOUT-001 mobile Home and empty Search restore the unfiltered artist tree', async ({ page }) => {
@@ -77,7 +80,7 @@ test('FTC-PHONE-LAYOUT-002 mobile login, Home rows, artist drawer, search and ri
   await expect(app.artistPlaceholderTabs).toHaveCount(0);
   await app.allArtists.click();
   await app.expectGalleryAlbumInventory([
-    'Another Shore', 'First Light', 'The Quiet Hours', 'Paper Satellites',
+    'Another Shore', 'First Light', 'The Quiet Hours', 'Fuyu no Minato ni Tomoru, Chiisana Mado',
     'Night Atlas', 'After the Rain', 'Blue Frequency', 'Between Two Skies',
   ], 'Between Two Skies');
   await expect(app.artistRail).not.toHaveClass(/is-mobile-drawer-open/);
@@ -346,4 +349,164 @@ test('FTC-PHONE-LAYOUT-011 an artist with no albums in the selected sources says
   await expect(app.galleryCards.getByRole('button', { name: 'After the Rain', exact: true })).toBeVisible();
   await expect(app.galleryContextName).toHaveText('Northlight');
   await app.expectSourcesDot(false);
+});
+
+// D2: the fixture stores MusicBrainz answers for two albums (seed_mobile_d2_musicbrainz): a credit naming two
+// library artists and a Latin pseudo-release; one track has a Japanese title and a featured artist.
+test('FTC-PHONE-LAYOUT-012 D2 row 37: a long press offers "Go to artist" once per credited artist and opens that artist', async ({ page }) => {
+  const app = new MobileLayoutPage(page);
+  await login(app);
+  await app.browseArtist('Northlight & Mira Vale');
+  await app.longPressAlbum('Between Two Skies');
+  await expect(app.albumContextMenuItems).toHaveText(['Go to artist: Northlight', 'Go to artist: Mira Vale']);
+  await capture(page, '37-go-to-artist');
+  await app.albumContextMenu.getByRole('button', { name: 'Go to artist: Mira Vale', exact: true }).click();
+  await expect(app.albumContextMenu).toBeHidden();
+  await expect(app.galleryContextName).toHaveText('Mira Vale');
+  await expect(app.galleryCards.getByRole('button', { name: 'First Light', exact: true })).toBeVisible();
+  // An album credited to one artist offers that artist alone.
+  await app.longPressAlbum('First Light');
+  await expect(app.albumContextMenuItems).toHaveText(['Go to artist: Mira Vale']);
+});
+
+test('FTC-PHONE-LAYOUT-013 D2 row 20: a phone tracklist keeps the Latin form on the title\'s line and puts the dimmed credit below', async ({ page }) => {
+  const app = new MobileLayoutPage(page);
+  await login(app);
+  await app.browseArtist('Northlight & Mira Vale');
+  await app.galleryCards.getByRole('button', { name: 'Blue Frequency', exact: true }).click();
+  await expect(app.trackTable).toBeVisible();
+  const row = app.trackTable.locator('[data-track-row-path]').filter({ hasText: '夜明けの歌' });
+  const latin = row.locator('.album-track-table__transliteration');
+  const credit = row.locator('.album-track-table__secondary');
+  await expect(latin).toBeVisible();
+  await expect(latin).toContainText('Yoake no Uta');
+  await expect(credit).toHaveText('Aster Lane / feat. Mira Vale');
+  // The featured artist is underlined on the dimmed line; a credited library artist is a link.
+  await expect(credit.locator('.album-track-table__credit-guest')).toHaveText('Mira Vale');
+  const link = credit.getByRole('button', { name: 'Mira Vale', exact: true });
+  await expect(link).toHaveAttribute('data-open-artist', 'Mira Vale');
+  await expect(credit.locator('[title="Not in your library"]')).toHaveText('Aster Lane');
+  expect(await credit.innerHTML()).not.toMatch(/="[^"]*<span/);
+  // The Latin form starts on the title's own line, after its dot; it may wrap on but never starts a line of its own.
+  await expect(latin.locator('[aria-hidden="true"]')).toBeVisible();
+  const [titleLine, latinFirstLine] = await Promise.all([
+    row.locator('.album-track-table__title').evaluate((node) => { const range = document.createRange(); range.selectNodeContents(node.firstChild); return range.getBoundingClientRect().toJSON(); }),
+    latin.evaluate((node) => node.getClientRects()[0].toJSON())]);
+  expect(latinFirstLine.top).toBeLessThan(titleLine.bottom);
+  const [latinBox, creditBox, rowBox] = await Promise.all([latin.boundingBox(), credit.boundingBox(), row.boundingBox()]);
+  expect(creditBox.y).toBeGreaterThanOrEqual(latinBox.y + latinBox.height - 1);
+  expect(creditBox.y + creditBox.height).toBeLessThanOrEqual(rowBox.y + rowBox.height);
+  const plain = app.trackTable.locator('[data-track-row-path]').filter({ hasText: 'Open Water' });
+  expect(rowBox.height).toBeGreaterThan((await plain.boundingBox()).height);
+  await capture(page, '20-tracklist-latin-credit');
+});
+
+test('FTC-PHONE-LAYOUT-014 D2 row 21: Settings excludes Japanese with a grey removable pill and the tracklist drops its Latin form', async ({ page }) => {
+  const app = new MobileLayoutPage(page);
+  await login(app);
+  await app.openSettings();
+  await app.selectSubsection('album-page');
+  await app.customAppearance.click();
+  await app.latinLanguagesButton.click();
+  await expect(app.latinLanguageSwitch('Japanese')).toHaveAttribute('aria-checked', 'false');
+  await app.latinLanguageSwitch('Japanese').click();
+  await expect(app.latinLanguageSwitch('Japanese')).toHaveAttribute('aria-checked', 'true');
+  await expect(app.latinLanguageSwitch('Japanese')).toBeVisible(); // a switch row keeps the menu open
+  await app.latinLanguageSwitch('Korean').click();
+  await capture(page, '21-choose-languages');
+  await page.keyboard.press('Escape');
+  await expect(app.latinLanguageSwitch('Japanese')).toBeHidden();
+  await expect(app.latinLanguagePills).toHaveText(['Japanese×', 'Korean×']);
+  // One chip-input section: the pills sit directly under the control, inside its block, from its left edge;
+  // there is no second "Excluded languages" row.
+  const picker = page.locator('.appearance-album-page .appearance-transliteration-picker');
+  await expect(picker).toHaveCount(1);
+  await expect(picker.locator('[data-latin-language-pills] .ui-metadata-pill--removable')).toHaveCount(2);
+  await expect(page.locator('.appearance-album-page')).not.toContainText('Excluded languages');
+  const [label, control, firstPill] = await Promise.all([picker.locator('strong').first().boundingBox(),
+    app.latinLanguagesButton.boundingBox(), app.latinLanguagePills.first().boundingBox()]);
+  expect(firstPill.y).toBeGreaterThanOrEqual(control.y + control.height);
+  expect(firstPill.y - (control.y + control.height)).toBeLessThanOrEqual(16);
+  expect(Math.abs(firstPill.x - label.x)).toBeLessThanOrEqual(1);
+  // Grey: the shared neutral metadata pill, with no tone (country violet, genre gold).
+  await expect(app.latinLanguagePills.first()).toHaveClass('ui-metadata-pill ui-metadata-pill--removable');
+  const [removable, neutral] = await app.latinLanguagePills.first().evaluate((pill) => {
+    const plain = Object.assign(document.createElement('span'), { className: 'ui-metadata-pill', textContent: 'x' });
+    pill.after(plain);
+    const colors = (element) => { const style = getComputedStyle(element); return [style.backgroundColor, style.borderTopColor, style.color]; };
+    const result = [colors(pill), colors(plain)];
+    plain.remove();
+    return result;
+  });
+  expect(removable).toEqual(neutral);
+  await app.latinLanguagePills.filter({ hasText: 'Korean' }).getByRole('button', { name: 'Remove Korean' }).click();
+  await expect(app.latinLanguagePills).toHaveText(['Japanese×']);
+  await expect(page.locator('[data-latin-preview="jpn"]')).toBeHidden();
+  await expect(page.locator('[data-latin-preview="kor"]')).toBeVisible();
+  await app.latinLanguagePills.first().scrollIntoViewIfNeeded();
+  await capture(page, '21-exclude-languages');
+  await app.saveAppearanceChanges();
+  await expect(page.locator('html')).toHaveAttribute('data-excluded-latin-languages', 'jpn');
+  await app.backButton.click();
+
+  await app.browseArtist('Northlight & Mira Vale');
+  await app.galleryCards.getByRole('button', { name: 'Blue Frequency', exact: true }).click();
+  const row = app.trackTable.locator('[data-track-row-path]').filter({ hasText: '夜明けの歌' });
+  await expect(row).toBeVisible();
+  await expect(row.locator('.album-track-table__transliteration')).toHaveCount(0);
+  await expect(row).not.toContainText('Yoake no Uta');
+  await capture(page, '21-tracklist-without-latin');
+
+  // Removing the pill brings the Latin form back after a reload.
+  await app.openSettings();
+  await app.selectSubsection('album-page');
+  await app.latinLanguagePills.first().getByRole('button', { name: 'Remove Japanese' }).click();
+  await expect(app.latinLanguagePills).toHaveCount(0);
+  // With none chosen the section is the control alone: no placeholder and no empty row under it.
+  await expect(page.locator('.appearance-album-page [data-latin-language-pills]')).toBeHidden();
+  await expect(page.locator('.appearance-album-page .appearance-transliteration-picker')).not.toContainText('None');
+  await app.saveAppearanceChanges();
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-excluded-latin-languages', '');
+  await app.backButton.click(); // back to Blue Frequency, the view Settings opened from
+  await expect(app.pageTitle).toHaveText('Blue Frequency');
+  await expect(app.trackTable.locator('[data-track-row-path]').filter({ hasText: '夜明けの歌' })
+    .locator('.album-track-table__transliteration')).toContainText('Yoake no Uta');
+});
+
+test('FTC-PHONE-LAYOUT-015 D2 U2: a phone card title cut at two lines fills both lines; a title that fits keeps whole words', async ({ page }) => {
+  const long = 'Fuyu no Minato ni Tomoru, Chiisana Mado';
+  const app = new MobileLayoutPage(page);
+  await login(app);
+  await app.browseArtist();
+  await app.selectView('cards');
+  await app.selectColumns(3);
+  await expect.poll(async () => (await app.cardTitleLines(long)).clamped).toBe(true);
+  const cut = await app.cardTitleLines(long);
+  expect(cut.visible).toHaveLength(2);
+  for (const width of cut.visible) expect(width).toBeGreaterThan(cut.width * 0.85);
+  expect((await app.cardTitleLines('Night Atlas')).clamped).toBe(false);
+  await capture(page, 'u2-clamped-title');
+});
+
+test('FTC-PHONE-LAYOUT-016 D2 rows 38/39: a phone card and list row show the source as a frameless glyph on the cover, not in the card text', async ({ page }) => {
+  const app = new MobileLayoutPage(page);
+  await login(app);
+  await app.browseArtist('Echo Harbor');
+  for (const view of ['cards', 'list']) {
+    await app.selectView(view);
+    const card = app.galleryCards.filter({ has: page.getByRole('button', { name: 'Another Shore', exact: true }) });
+    const glyph = card.getByRole('button', { name: 'New Arrivals', exact: true });
+    await expect(glyph).toBeVisible();
+    await expect(card.locator('.gallery-card-info .gallery-source-action')).toHaveCount(0);
+    const [cover, box] = await Promise.all([card.locator('.album-card__artbox-trigger').boundingBox(), glyph.boundingBox()]);
+    expect(box.x - cover.x).toBeGreaterThanOrEqual(0);
+    expect(box.x - cover.x).toBeLessThanOrEqual(4);
+    expect(box.y - cover.y).toBeGreaterThanOrEqual(0);
+    expect(box.y - cover.y).toBeLessThanOrEqual(4);
+    expect([Math.round(box.width), Math.round(box.height)]).toEqual([24, 24]);
+    expect(await glyph.evaluate((node) => { const style = getComputedStyle(node); return [style.borderTopWidth, style.backgroundColor, style.boxShadow]; }))
+      .toEqual(['0px', 'rgba(0, 0, 0, 0)', 'none']);
+    await capture(page, `38-source-glyph-${view}`);
+  }
 });

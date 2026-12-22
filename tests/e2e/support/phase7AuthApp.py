@@ -453,7 +453,12 @@ def _database_state(setup_database_url: str) -> dict[str, object]:
             from app.mail_outbox order by id
             """
         ).fetchall()
+        # Albums the widest gallery scope lists; a fixture whose tracks lose their albums publishes 0.
+        gallery = connection.execute(
+            "select coalesce(max(album_count), 0) as albums from library.gallery_membership_headers"
+        ).fetchone()
     return {
+        "gallery_album_count": int(gallery["albums"]),
         "owner": dict(owner or {}),
         "owner_membership_role": (
             owner_membership["membership_role"] if owner_membership else None
@@ -672,7 +677,7 @@ def main() -> None:
         # when the auth-only suite intentionally has no playable media.
         playback_inventory = {}
         if args.mobile_layout_media:
-            from mobileLayoutFixture import prepare_mobile_layout_media, seed_mobile_recent_history, seed_mobile_demo_loops, seed_mobile_demo_ratings
+            from mobileLayoutFixture import prepare_mobile_layout_media, seed_mobile_recent_history, seed_mobile_demo_loops, seed_mobile_demo_ratings, seed_mobile_d2_musicbrainz
             playback_inventory = prepare_mobile_layout_media(temp_root / "media", extended=args.extended_mobile_media)
         elif args.playback_media:
             playback_inventory = prepare_settings_playback_media(temp_root / "media")
@@ -695,6 +700,7 @@ def main() -> None:
             )
             if args.mobile_layout_media:
                 seed_mobile_demo_ratings(setup_database_url)
+                seed_mobile_d2_musicbrainz(setup_database_url)
                 if args.extended_mobile_media:
                     seed_mobile_demo_loops(runtime_database_url, playback_inventory, temp_root / "app-data")
             database_snapshot.capture()

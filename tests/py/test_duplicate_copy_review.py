@@ -14,15 +14,15 @@ def copies():
     return [
         {"folder_path": "/private/root/雪 release", "folder_name": "unsafe/raw/root",
          "total_duration_seconds": 999, "root_id": 7, "cover_path": "/private/cover",
-         "tracks": [{"path": "/private/root/雪 release/01 song.FLAC", "title": "雪 song",
+         "tracks": [{"path": "/private/root/雪 release/01 song.FLAC", "title": "雪 song", "album": "雪 album",
                      "artist": "Artist", "year": 2024, "track_number": 1, "disc_number": 2,
                      "duration_seconds": 0, "track_ref": "secret-ref", "id": 78,
                      "cover": {"url": "secret-cover"}}]},
         {"folder_path": "C:\\private\\second copy\\", "tracks": [
-            {"path": "C:\\private\\second copy\\01 song.mp3", "title": "Other song",
+            {"path": "C:\\private\\second copy\\01 song.mp3", "title": "Other song", "album": "Loose",
              "duration_seconds": 61.5, "codec": "mp3", "bitrate": 320000,
              "sample_rate": 44100, "bit_depth": 16},
-            {"path": "C:\\private\\second copy\\02 song.mp3", "title": "Second song",
+            {"path": "C:\\private\\second copy\\02 song.mp3", "title": "Second song", "album": "Kept",
              "duration_seconds": None}]},
     ]
 
@@ -79,8 +79,10 @@ class DuplicateCopyReviewTests(unittest.TestCase):
         self.assertEqual([r["copy_number"] for r in result], [1, 2])
         self.assertEqual([r["folder_name"] for r in result], ["雪 release", "second copy"])
         self.assertEqual([r["track_count"] for r in result], [1, 2])
+        # Each copy names the album its files carry (the first, on a tie).
+        self.assertEqual([r["album_title"] for r in result], ["雪 album", "Loose"])
         for copy in result:
-            self.assertEqual(set(copy), {"copy_number", "folder_name", "track_count", "total_duration_seconds", "tracks"})
+            self.assertEqual(set(copy), {"copy_number", "album_title", "folder_name", "track_count", "total_duration_seconds", "tracks"})
             for track in copy["tracks"]:
                 self.assertEqual(set(track), {"title", "file_name", "track_number", "disc_number", "artist", "year", "duration_seconds", "format", "codec", "bitrate", "sample_rate", "bit_depth"})
         track = result[0]["tracks"][0]

@@ -2651,6 +2651,7 @@ async function pollStatus() {
     'inventory_mutation_revision',
   );
   const knownInventoryRevision = Number(knownStatus.inventory_mutation_revision || 0);
+  const knownGalleryProcessRevision = knownStatus.gallery_process_revision;
   const knownBusy = Boolean(
     knownStatus.scan_in_progress
     || knownStatus.relations_in_progress
@@ -2725,6 +2726,13 @@ async function pollStatus() {
       state.ui.appliedArtistTreeRevision = statusTreeRevision;
     } else if (statusTreeRevision ? statusTreeRevision !== state.ui.appliedArtistTreeRevision : inventoryAdvanced) {
       state.ui.pendingArtistTreeRefresh = true;
+    }
+    // A republished gallery (a MusicBrainz label for a split name, say) reloads the tree once.
+    // Any change counts: the server's count restarts with its process.
+    if (Number.isSafeInteger(knownGalleryProcessRevision)
+      && Number.isSafeInteger(normalizedStatus.gallery_process_revision)
+      && normalizedStatus.gallery_process_revision !== knownGalleryProcessRevision) {
+      state.ui.pendingInventoryMutationViewRefresh = true;
     }
     // A tree read answered pending asks again only now that a later publication is reported: the deferred root tree
     // and the inventory tree from this poll's own calls below, a view's tree through its resume.
@@ -2919,6 +2927,8 @@ async function pollStatus() {
       && inventoryRefreshAllowed
       && !coverBusyNow
       && !state.busy
+      // The reload would cancel a gallery page in flight: a later poll runs it.
+      && !isRootGalleryPageRequestLoading()
       && !hasPendingSidebarNavigation()
     ) {
       state.ui.pendingInventoryMutationViewRefresh = false;

@@ -183,3 +183,77 @@ test('anchored form owns cleanup before positioning and same-trigger dismissal s
   pending = h.context.showAppFormDialog({ anchor });
   events.get('pointerdown')({ target: {} }); assert.equal(await pending, null);
 });
+
+function classes() {
+  const set = new Set();
+  return { set, add: (...names) => names.forEach((name) => set.add(name)), remove: (...names) => names.forEach((name) => set.delete(name)),
+    contains: (name) => set.has(name), toggle: (name, on) => (on ? set.add(name) : set.delete(name)) };
+}
+
+test('a phone sheet form opens as the shared bottom sheet only at phone widths', async () => {
+  for (const [width, sheet] of [[390, true], [1440, false]]) {
+    const h = setup();
+    const modal = h.nodes.get('app-form-modal'); modal.classList = classes();
+    h.context.window.innerWidth = width;
+    const pending = h.context.showAppFormDialog({ title: 'MusicBrainz Info', phoneSheet: true });
+    assert.equal(modal.classList.contains('app-form-sheet'), sheet, `${width}px`);
+    h.fire('app-form-cancel', 'click'); await pending;
+    assert.equal(modal.classList.contains('app-form-sheet'), false, 'a closed form keeps no sheet class for the next one');
+  }
+});
+
+test('a phone sheet slides back down through the shared sheet exit before it settles', async () => {
+  const h = setup();
+  const modal = h.nodes.get('app-form-modal'); modal.classList = classes();
+  h.context.window.innerWidth = 390;
+  const exits = [];
+  h.context.runBottomSheetExit = (sheet, done) => { exits.push({ sheet, done }); return true; };
+  let settled = false;
+  const pending = h.context.showAppFormDialog({ phoneSheet: true }).then((value) => { settled = true; return value; });
+  h.fire('app-form-cancel', 'click');
+  await Promise.resolve();
+  assert.equal(exits.length, 1); assert.equal(exits[0].sheet, modal);
+  assert.equal(settled, false); assert.equal(modal.hidden, false, 'the sheet stays up while it slides down');
+  exits[0].done();
+  assert.equal(await pending, null); assert.equal(modal.hidden, true);
+});
+
+test('the sheet look belongs to the shared dialog stylesheet and reuses the bottom-sheet motion', () => {
+  const css = fs.readFileSync(path.resolve(__dirname, '../../../music_app/static/css/dialog-component.css'), 'utf8');
+  const sheet = css.match(/#app-form-modal\.app-form-sheet \.confirm-modal-dialog\s*\{([^}]*)\}/s)?.[1] || '';
+  assert.match(sheet, /bottom:\s*0/); assert.match(sheet, /width:\s*100%/); assert.match(sheet, /border-radius:\s*18px 18px 0 0/);
+  assert.match(css, /#app-form-modal\.app-form-sheet \.confirm-modal-dialog\s*\{[^}]*animation:\s*bottom-sheet-enter/s);
+  assert.match(css, /#app-form-modal\.app-form-sheet\.is-sheet-closing \.confirm-modal-dialog\s*\{[^}]*animation:\s*bottom-sheet-exit/s);
+  assert.doesNotMatch(css, /@keyframes bottom-sheet-(?:enter|exit)/, 'the motion stays defined once, beside the other sheets');
+});
+
+test('a tonal submit (an undoing choice such as Unapprove) is drawn tonal, and the next dialog is primary again', async () => {
+  const h = setup();
+  const classes = new Set(['button', 'ui-button', 'ui-button--primary', 'ui-button--medium']);
+  h.nodes.get('app-form-submit').classList = { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)),
+    remove: (...names) => names.forEach((name) => classes.delete(name)), add: (name) => classes.add(name) };
+  const tonal = h.context.showAppFormDialog({ submitLabel: 'Unapprove', submitVariant: 'tonal' });
+  assert.ok(classes.has('ui-button--tonal') && !classes.has('ui-button--primary'));
+  h.fire('app-form-cancel', 'click'); await tonal;
+  assert.ok(classes.has('ui-button--primary') && !classes.has('ui-button--tonal'), 'closing restores the primary');
+  const plain = h.context.showAppFormDialog({ submitLabel: 'Approve' });
+  assert.ok(classes.has('ui-button--primary') && !classes.has('ui-button--tonal'));
+  h.fire('app-form-cancel', 'click'); await plain;
+});
+
+test('small actions (beside a surface whose own buttons are small) are drawn small, and the next dialog is medium again', async () => {
+  const h = setup();
+  const sets = ['app-form-cancel', 'app-form-submit'].map((id) => {
+    const classes = new Set(['button', 'ui-button', 'ui-button--medium']);
+    h.nodes.get(id).classList = { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)),
+      remove: (...names) => names.forEach((name) => classes.delete(name)), add: (name) => classes.add(name) };
+    return classes;
+  });
+  const small = h.context.showAppFormDialog({ submitLabel: 'Approve', buttonSize: 'small' });
+  for (const classes of sets) assert.ok(classes.has('ui-button--small') && !classes.has('ui-button--medium'));
+  h.fire('app-form-cancel', 'click'); await small;
+  for (const classes of sets) assert.ok(classes.has('ui-button--medium') && !classes.has('ui-button--small'), 'closing restores medium');
+  const plain = h.context.showAppFormDialog({ submitLabel: 'Apply' });
+  for (const classes of sets) assert.ok(classes.has('ui-button--medium') && !classes.has('ui-button--small'));
+  h.fire('app-form-cancel', 'click'); await plain;
+});

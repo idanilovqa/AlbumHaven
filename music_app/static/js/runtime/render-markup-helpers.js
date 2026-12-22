@@ -42,17 +42,6 @@ function resolveSidebarSelectedArtist(view = {}, options = {}) {
   return '';
 }
 
-function resolveSidebarSurface(view = {}) {
-  if (typeof resolveViewSurface === 'function') {
-    return resolveViewSurface(view);
-  }
-  const normalizedSurface = String(view?.surface?.active ?? '').trim().toLowerCase();
-  if (normalizedSurface === 'home' || normalizedSurface === 'albums' || normalizedSurface === 'playlists') {
-    return normalizedSurface;
-  }
-  return 'home';
-}
-
 function resolveSidebarArtistCount(view = {}, sidebarArtists = []) {
   const explicitArtistCount = Number(view?.artist_count);
   if (Number.isFinite(explicitArtistCount) && explicitArtistCount >= 0) {
@@ -123,6 +112,63 @@ function resolveSidebarVirtualWindow(sidebarArtists = [], options = {}) {
   };
 }
 
+// Romanized artist names (J3): the Latin form MusicBrainz gives an
+// original-script name, shown in parentheses beside it. Display only.
+let romanizedArtistNames = new Map();
+let romanizedArtistLanguages = new Map();
+// Bumped whenever either label map is replaced, so a drawn tree knows to redraw.
+let artistDisplayLabelsVersion = 0;
+
+// Settings "Exclude languages" (D2 row 21): applyTheme lists the excluded languages on the root.
+function excludedLatinLanguages() {
+  return String(document?.documentElement?.getAttribute?.('data-excluded-latin-languages') || '');
+}
+
+// Whether a Latin form from this language shows; a form with no language always does.
+function latinFormShown(language) {
+  const code = String(language || '').trim();
+  return !code || !excludedLatinLanguages().split(' ').includes(code);
+}
+
+function setRomanizedArtistNames(names = {}, languages = {}) {
+  romanizedArtistNames = new Map(Object.entries(names || {}).map(([name, latin]) => [String(name).trim(), String(latin || '').trim()]));
+  romanizedArtistLanguages = new Map(Object.entries(languages || {}).map(([name, language]) => [String(name).trim(), String(language || '')]));
+  artistDisplayLabelsVersion += 1;
+}
+
+// "Yoake" for "夜明け" (hover text); empty for every other name and for an excluded language.
+function romanizedArtistName(name) {
+  const key = String(name || '').trim();
+  const latin = romanizedArtistNames.get(key) || '';
+  return latin && latinFormShown(romanizedArtistLanguages.get(key)) ? latin : '';
+}
+
+// "(Yoake)" for "夜明け" (visible text); empty for every other name.
+function romanizedArtistLabel(name) {
+  const latin = romanizedArtistName(name);
+  return latin ? `(${latin})` : '';
+}
+
+// Same-name artists MusicBrainz splits per album: the server names
+// each group "Twin Name (Poland)" and lists its qualifier here, dimmed like a romanized name.
+let splitArtistQualifiers = new Map();
+
+function setSplitArtistQualifiers(qualifiers = {}) {
+  splitArtistQualifiers = new Map(Object.entries(qualifiers || {}).map(([label, qualifier]) => [String(label).trim(), String(qualifier || '').trim()]));
+  artistDisplayLabelsVersion += 1;
+}
+
+// The one way an artist name is drawn: { name: 'Twin Name', qualifier: '(Poland)', secondary:
+// the dimmed text after the name } for a split group label, which ends in " (qualifier)";
+// any other name is drawn whole, with its romanized form (if any) as the dimmed text.
+function artistDisplayParts(artist) {
+  const label = String(artist ?? '');
+  const qualifier = splitArtistQualifiers.get(label.trim());
+  if (!qualifier) return { name: label, qualifier: '', secondary: romanizedArtistLabel(label) };
+  const name = label.trim().slice(0, -(qualifier.length + 3));
+  return { name, qualifier: `(${qualifier})`, secondary: [romanizedArtistLabel(name), `(${qualifier})`].filter(Boolean).join(' ') };
+}
+
 // The tree's leading All artists row, or null when the tree shows none.
 function resolveSidebarAllArtistsRow(view = {}, sidebarArtists = [], options = {}) {
   const showAllArtistsLink = Object.prototype.hasOwnProperty.call(options, 'showAllArtistsOverride')
@@ -134,8 +180,7 @@ function resolveSidebarAllArtistsRow(view = {}, sidebarArtists = [], options = {
     count: resolveSidebarArtistCount(view, sidebarArtists),
     selected: Object.prototype.hasOwnProperty.call(options, 'allArtistsActiveOverride')
       ? Boolean(options.allArtistsActiveOverride)
-      : Boolean(resolveSidebarSurface(view) === 'albums'
-        && (view.all_artists_active || (!view.query && !resolveSidebarSelectedArtist(view, options)))),
+      : !resolveSidebarSelectedArtist(view, options) && isAllArtistsViewShown(view),
     disabled: !sidebarArtists.length && Boolean(String(view.query || '').trim()),
   };
 }
@@ -184,7 +229,8 @@ function buildSidebarArtistRowsHtml(view = {}, sidebarArtists = [], options = {}
     html += `<div class="sidebar-virtual-spacer" data-sidebar-virtual-spacer="before" aria-hidden="true" style="height:${virtualWindow.before}px"></div>`;
   }
   html += visibleArtists.map((item, offset) => renderItem({
-    label: item.artist_display || item.artist, key: 'artist:' + item.artist,
+    label: artistDisplayParts(item.artist_display || item.artist).name,
+    secondaryLabel: artistDisplayParts(item.artist_display || item.artist).secondary, key: 'artist:' + item.artist,
     count: item.count, selected: item.artist === selectedArtist,
     href: buildUrl({
       ...view,
@@ -204,6 +250,46 @@ function buildSidebarArtistRowsHtml(view = {}, sidebarArtists = [], options = {}
   }
   if (options.treeBuilding) html += window.NavigationTree.renderSkeleton();
   return html;
+}
+
+// The Series tree (one "Series" heading): the artist tree's own items,
+// the series directly under the panel's heading, then a separator (where NavigationTree draws one) and Featured In
+// under a collapsible heading made from the same item and never selected.
+// The tree is the Series mode's own read for every gallery, a series gallery included (null until it is read).
+function resolveSeriesTreeItems() {
+  return Array.isArray(state.ui?.seriesTree) ? state.ui.seriesTree : null;
+}
+
+function buildSeriesSidebarHtml(view = {}, collapsedGroups = state.ui?.seriesTreeCollapsedGroups || {}) {
+  const tree = window.NavigationTree;
+  const items = resolveSeriesTreeItems();
+  if (items === null) {
+    const indexing = state.ui?.seriesTreeIndexing;
+    const status = indexing?.total
+      ? `Preparing Series: ${Number(indexing.done).toLocaleString('en-US')} of ${Number(indexing.total).toLocaleString('en-US')} albums`
+      : (indexing ? 'Preparing Series…' : '');
+    return tree.renderSkeleton?.({ count: 4, status }) || '';
+  }
+  const selected = String(view.selected_series || '');
+  const browse = { surface_request: 'albums', visible_library_categories: view.visible_library_categories };
+  const rows = (members) => members.map((item) => tree.renderItem({
+    label: item.name, href: buildUrl({ ...browse, selected_series: item.mbid }), key: `series:${item.mbid}`,
+    count: item.count, selected: item.mbid === selected,
+    attributes: { 'data-nav': '1', 'data-sidebar-series': item.mbid },
+  })).join('');
+  const series = rows(items.filter((item) => item.kind !== 'featured_in'));
+  const featured = items.filter((item) => item.kind === 'featured_in');
+  if (!featured.length) return series;
+  const collapsed = collapsedGroups.featured_in === true;
+  // The artist tree's own fold arrow, turned to show whether the group is open.
+  const chevron = document.getElementById('artist-tree-fold-button')?.querySelector?.('svg')?.outerHTML || '';
+  const label = 'Featured In';
+  return series + (series && typeof tree.renderSeparator === 'function' ? tree.renderSeparator({ label }) : '')
+    + tree.renderItem({
+      label, key: 'series-group:featured_in', action: true, variant: 'panel', expanded: !collapsed,
+      className: 'navigation-tree-group-heading', attributes: { 'data-series-tree-group': 'featured_in' },
+      trailingHtml: chevron && `<span class="navigation-tree-group-heading__chevron">${chevron}</span>`,
+    }) + (collapsed ? '' : rows(featured));
 }
 
 // Sidebar artist lists are replaced, never edited in place, so each list's
@@ -241,7 +327,8 @@ function buildSidebarStructureSignature(sidebarArtists = [], options = {}) {
     : 'all';
   // An empty search answer shows "No match found", so whether a search is on is part of an empty tree's shape.
   const emptySearch = !sidebarArtists.length && String(options.view?.query || '').trim() ? '1' : '0';
-  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${virtualWindow}:${emptySearch}:${options.treeBuilding ? '1' : '0'}`;
+  // The dimmed text (romanized names, split qualifiers) arrives apart from the list.
+  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${artistDisplayLabelsVersion}:${excludedLatinLanguages()}:${virtualWindow}:${emptySearch}:${options.treeBuilding ? '1' : '0'}`;
 }
 
 function applySidebarSelectionMarkup(container, options = {}) {

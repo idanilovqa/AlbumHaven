@@ -26,6 +26,7 @@ from music_app.services.album_local_membership import physical_album_folder, phy
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.library_reachability import missing_reasons
+from music_app.services.moved_track_files import adopt_moved_files
 from music_app.services.missing_album_auto_removal import remove_untouched_deleted
 from music_app.services.album_ratings_postgres import tag_disc_rating_candidates
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members, track_artist_credit_members
@@ -33,7 +34,7 @@ from music_app.services.cover_mutation import (
     CoverMutationEffect, CoverMutationFinalizationError, CoverMutationCommitUncertainError,
     cover_source_keys, assert_ordered_sources_untouched, PreparedCoverTarget,
 )
-from music_app.services.cue_program import CueProgram
+from music_app.services.cue_program import CueProgram, index_one_frame
 from music_app.services.artist_family_postgres import (
     replace_artist_family_projection_in_transaction,
 )
@@ -44,6 +45,7 @@ from music_app.services.cache import (
     serialize_file_entry,
     serialize_relation_views,
 )
+from music_app.services.album_separation_postgres import record_edit_tags_keep_together
 from music_app.services.empty_local_album_retirement import HOLDS_ALBUM_IDENTITY_SQL, retire_vacated_local_albums
 from music_app.services.library import (
     _is_various_artist,
@@ -172,6 +174,19 @@ def edit_save_lock_wait(seconds: float | None):
         _edit_save_lock_wait.reset(token)
 
 
+_edit_save_actor: ContextVar[int | None] = ContextVar("album_haven_edit_save_actor", default=None)
+
+
+@contextmanager
+def edit_save_actor(account_id: int | None):
+    """The account whose Edit Tags save this thread persists: its keep-together decisions name it."""
+    token = _edit_save_actor.set(account_id)
+    try:
+        yield
+    finally:
+        _edit_save_actor.reset(token)
+
+
 def _take_inventory_lock_for_a_save(connection: Any) -> None:
     seconds = _edit_save_lock_wait.get()
     if seconds is None:
@@ -229,7 +244,8 @@ def _cue_track_rows(program: CueProgram) -> list[dict[str, object]]:
                 _cue_identity_text(program.album_title),
                 _cue_identity_text(track.performer or program.performer),
                 _cue_identity_text(track.title),
-                track.end_frame - track.start_frame,
+                # From the sheet's INDEX 01, so track 1 keeps its identity when a short pregap folds into it.
+                track.end_frame - index_one_frame(track),
             )
             duplicate_ordinal = duplicate_counts.get(evidence, 0)
             duplicate_counts[evidence] = duplicate_ordinal + 1
@@ -1003,19 +1019,39 @@ class PostgresScanCacheAdapter:
                 ]}),
             })
 
+        # One image, one track set: another active program that plays this program's media (the image's embedded
+        # sheet once its external sheet wins) is retired with its segments, in the same statement.
         retired_rows = connection.execute("""
             /* cue_retired_tracks */
-            with retired as (
+            with superseded as (
+              select distinct segment.program_id
+              from library.cue_track_segments segment
+              join library.cue_programs program on program.id = segment.program_id and program.is_active is true
+              where segment.media_source_id = any(%(media_source_ids)s::bigint[])
+                and segment.program_id not in (%(program_id)s, %(previous_program_id)s)
+            ), superseded_programs as (
+              update library.cue_programs set is_active = false, updated_at = now()
+              where id in (select program_id from superseded)
+            ), retired as (
               delete from library.cue_track_segments
-              where program_id = %(previous_program_id)s
-                and track_id <> all(%(active_track_ids)s::bigint[])
+              where (program_id = %(previous_program_id)s and track_id <> all(%(active_track_ids)s::bigint[]))
+                 or program_id in (select program_id from superseded)
               returning track_id
             ) select track_id from retired order by track_id;
         """, {
             "previous_program_id": previous.get("id") or program_id,
+            "program_id": program_id,
+            "media_source_ids": list(media_ids.values()),
             "active_track_ids": persisted_ids,
         }).fetchall()
         retired_ids = tuple(int(_row_mapping(row)["track_id"]) for row in retired_rows)
+        if retired_ids:
+            # A track left with no segment and no file has nothing to play: it goes, unless the owner gave it
+            # something (migration 0431).
+            connection.execute("""
+                /* cue_retire_unplayable_tracks */
+                select library.retire_unplayable_cue_tracks(%(track_ids)s::bigint[]);
+            """, {"track_ids": list(retired_ids)})
         connection.execute("""
             /* cue_deactivate_program */
             update library.cue_programs
@@ -1410,6 +1446,10 @@ class PostgresScanCacheAdapter:
                     (publication_guard or guard_destructive_library_publication)(connection, sorted(affected_roots))
                 )
             separate_release_keys = _load_separate_release_keys(connection)
+            if retirement is None:
+                # A moved file's rows take its new path before anything reads them, so this publication and every
+                # later one see the file as it always was there.
+                adopt_moved_files(connection, _identities(file_cache.values()))
             lap("targeted.prepare")
             context_seed_paths = set(file_cache)
             stale_context_paths: set[str] = set()
@@ -1504,16 +1544,30 @@ class PostgresScanCacheAdapter:
             }
             physical_roots = sorted({physical_album_root(path).replace('\\', '/') for path in context_paths})
             membership_context = {}
-            for raw_row in connection.execute(_targeted_membership_context_sql(), {
-                "source": _SOURCE, "album_identities": incoming_album_identities,
-                "identity_artists": sorted({identity.split("\x1f", 1)[0] for identity in incoming_album_identities}),
-                "identity_albums": sorted({identity.split("\x1f", 1)[1] for identity in incoming_album_identities}),
-                "physical_roots": physical_roots,
-            }).fetchall():
-                context_row = _row_mapping(raw_row)
-                context_entry = context_row.get("file_entry") or _fallback_file_entry(context_row)
-                if isinstance(context_entry, dict) and context_entry.get("path"):
-                    membership_context[str(context_entry["path"])] = dict(context_entry)
+            # An identity match in another folder brings its folder along (one more keyed read, never
+            # transitive): rebuilt without its neighbours, a guest's song there would become an album of its own.
+            # That read takes only the folders newly reached. A file at a move's source is the moved file before
+            # its move: the folder it leaves is not brought along.
+            moved_from = [Path(str(move.get("source_path") or "").strip()) for move in moves
+                          if str(move.get("source_path") or "").strip()]
+            identities = incoming_album_identities
+            for _hop in range(2):
+                for raw_row in connection.execute(_targeted_membership_context_sql(), {
+                    "source": _SOURCE, "album_identities": identities,
+                    "identity_artists": sorted({identity.split("\x1f", 1)[0] for identity in identities}),
+                    "identity_albums": sorted({identity.split("\x1f", 1)[1] for identity in identities}),
+                    "physical_roots": physical_roots,
+                }).fetchall():
+                    context_row = _row_mapping(raw_row)
+                    context_entry = context_row.get("file_entry") or _fallback_file_entry(context_row)
+                    if isinstance(context_entry, dict) and context_entry.get("path"):
+                        membership_context[str(context_entry["path"])] = dict(context_entry)
+                reached = {physical_album_root(path).replace('\\', '/') for path in membership_context
+                           if not any(Path(path) == source or Path(path).is_relative_to(source)
+                                      for source in moved_from)}
+                physical_roots, identities = sorted(reached - {*physical_roots}), []
+                if not physical_roots:
+                    break
             lap("targeted.membership_context")
             file_cache = _restore_structurally_inherited_covers(
                 file_cache,
@@ -2392,6 +2446,7 @@ class PostgresScanCacheAdapter:
         blank_album_evidence: Callable[[set[str]], Mapping[str, dict[str, object]]] | None,
         delta_fields_by_path=None,
         identity_repairs_by_path=None,
+        vacated_album_moves: list[tuple[int, int | None]] | None = None,
     ) -> dict[str, object]:
         # Membership is kept only on sibling evidence: every entry sharing an
         # edited track's album container, the edited tracks' own entries updated.
@@ -2491,6 +2546,14 @@ class PostgresScanCacheAdapter:
                 if rebuild_relation_projection
                 else None
             )
+            source_album_id = int(result.get("source_album_id") or 0)
+            if source_album_id and not retain_album_membership:
+                # Blanked tracks leave for Loose Tracks: the row they emptied goes with them, unless it holds a
+                # user decision (the scan's own rule, in the same transaction; a multi-group save's last group).
+                if vacated_album_moves is None:
+                    retire_vacated_local_albums(connection, [(source_album_id, None)])
+                else:
+                    vacated_album_moves.append((source_album_id, None))
             if before_commit is not None:
                 before_commit(connection)
             if commit_guard is not None:
@@ -2724,6 +2787,7 @@ class PostgresScanCacheAdapter:
             # its remainder as whole); the cards are rebound after the last group, with the final tracks.
             whole_source_groups = _whole_source_album_groups(connection, groups)
             cover_lookup_rebinds = []
+            vacated_album_moves = []
             for index, paths in enumerate(groups):
                 group_fields = set(changed_field_names) & set().union(*(delta_fields[path] for path in paths))
                 result = scoped._persist_structural_tag_edit_group(
@@ -2732,7 +2796,7 @@ class PostgresScanCacheAdapter:
                     updated_file_entries={path: updated_file_entries[path] for path in paths},
                     changed_field_names=group_fields, commit_guard=lambda _commit: None,
                     rebuild_relation_projection=False, rebind_cover_lookup_tasks=index in whole_source_groups,
-                    cover_lookup_rebinds=cover_lookup_rebinds,
+                    cover_lookup_rebinds=cover_lookup_rebinds, vacated_album_moves=vacated_album_moves,
                     pending_file_entries=updated_file_entries, delta_fields_by_path=delta_fields,
                     unchanged_group=not group_fields, identity_repairs_by_path=identity_repairs,
                     blank_album_evidence=blank_album_evidence)
@@ -2741,6 +2805,7 @@ class PostgresScanCacheAdapter:
                     inherited_destination_ids.add(int(result["destination_album_id"]))
             for rebind in cover_lookup_rebinds:
                 connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
+            retire_vacated_local_albums(connection, vacated_album_moves)
             affected_ids = source_ids | {int(result[field]) for result in results
                 for field in ("source_album_id", "destination_album_id") if result.get(field)}
             selected_paths = {str(Path(value)) for path in changed_paths
@@ -2818,6 +2883,7 @@ class PostgresScanCacheAdapter:
         blank_album_evidence: Callable[[set[str]], Mapping[str, dict[str, object]]] | None = None,
         rebind_cover_lookup_tasks: bool = True,
         cover_lookup_rebinds: list[dict[str, object]] | None = None,
+        vacated_album_moves: list[tuple[int, int | None]] | None = None,
         pending_file_entries: dict[str, dict[str, object]] | None = None,
         delta_fields_by_path=None,
         unchanged_group: bool = False,
@@ -2976,6 +3042,7 @@ class PostgresScanCacheAdapter:
                 blank_album_evidence=blank_album_evidence,
                 delta_fields_by_path=delta_fields,
                 identity_repairs_by_path=identity_repairs,
+                vacated_album_moves=vacated_album_moves,
             )
         if (
             (
@@ -3209,6 +3276,11 @@ class PostgresScanCacheAdapter:
                 destination_album_key = str(canonical["canonical_album_key"])
                 if rebind is not None:  # a multi-group save rebinds after its last group
                     rebind.update(destination_album_id=destination_album_id, destination_album_key=destination_album_key)
+            with persistence_stage("album_keep_together"):
+                # Tracks the user put on another album: folders now on one album stay one album.
+                record_edit_tags_keep_together(
+                    connection, source_album_id=source_album_id, destination_album_id=destination_album_id,
+                    account_id=_edit_save_actor.get())
             with persistence_stage("album_credit_refresh"):
                 # Moved tracks change who the albums they leave and join credit: an artist whose
                 # last track left is no longer credited, and neither album inherits the other's.
@@ -3247,6 +3319,15 @@ class PostgresScanCacheAdapter:
                 if rebuild_relation_projection
                 else None
             )
+            if source_album_id and source_album_id != destination_album_id:
+                # Tracks joined another album: the row they emptied goes, unless it holds a user decision; its
+                # ratings and artist identity move with the tracks first (the scan's rule, in this transaction).
+                # A multi-group save retires after its last group, once the Cover Look Up cards moved on and
+                # every destination is known (a split carries nothing).
+                if vacated_album_moves is None:
+                    retire_vacated_local_albums(connection, [(source_album_id, destination_album_id)])
+                else:
+                    vacated_album_moves.append((source_album_id, destination_album_id))
             retired_album_keys = _retired_album_keys(connection, {
                 **{album_id: str(merged["redundant_album_key"]) for album_id, merged in merged_albums.items()},
                 **({source_album_id: source_album_key} if source_album_id != destination_album_id else {}),
@@ -3683,6 +3764,11 @@ class PostgresScanCacheAdapter:
                 raise ScanCacheInventorySuperseded(
                     "Inventory changed through a structural tag edit while the scan snapshot was being prepared."
                 )
+            # A moved file's rows take its new path before the upserts, so its track and album carry over. A new path
+            # is never an unchanged row, so only the rows this publication writes are looked up.
+            adopt_moved_files(connection, _identities(
+                row for row in track_file_rows if _row_fingerprint(row) not in unchanged_track_file_rows
+            ))
             from music_app.services.scoped_relation_projection import pending_scan_baseline, record_pending_scan_receipt
             pending_baseline = pending_scan_baseline(connection) if not rebuild_relation_projection else None
             # Relations belong to the library, not to one root's file snapshot: with a proven baseline, a fresh
@@ -4578,7 +4664,7 @@ def _withhold_file_aliases(
         try:
             existing = stat(existing_path)
         except OSError:
-            continue  # the file moved here: its old row is retired as missing
+            continue  # moved here unproven (adopt_moved_files took the proven moves): its old row is marked missing
         if existing.st_ino and (int(existing.st_dev), str(int(existing.st_ino))) == (
             int(row["file_volume_id"]), str(row["file_object_id"]),
         ):
@@ -6259,7 +6345,9 @@ def _raw_tag_album_rating_from_file_entries(
     album: object,
     file_entries_by_path: dict[str, dict[str, object]],
 ) -> object:
+    # The first rating read, a Main Music Library copy's first, for duplicate copies.
     matched_file_entry = False
+    first_rating = None
     for track in getattr(album, "tracks", []) or []:
         track_path = str(getattr(track, "path", "") or "").strip()
         file_entry = file_entries_by_path.get(track_path)
@@ -6268,10 +6356,14 @@ def _raw_tag_album_rating_from_file_entries(
         matched_file_entry = True
         raw_rating = file_entry.get("album_rating")
         # 0 is how taggers write "not rated" (foobar2000 among them).
-        if raw_rating not in (None, 0, "0"):
+        if raw_rating in (None, 0, "0"):
+            continue
+        if file_entry.get("library_root_category") == "main_library":
             return raw_rating
+        if first_rating is None:
+            first_rating = raw_rating
     if matched_file_entry:
-        return None
+        return first_rating
     return _valid_tag_album_rating(getattr(album, "album_rating", None))
 
 
@@ -7282,7 +7374,19 @@ def _hydrated_file_entry(row_payload: dict[str, object]) -> tuple[str, dict[str,
     )
     _hydrate_ordered_album_cover(hydrated_entry, row_payload)
     hydrated_entry["album_id"] = row_payload.get("album_id")
+    # A track on a separated part's own album (0429) keeps that album when albums are built from the cache.
+    if "::part::" in (album_key := str(row_payload.get("album_key") or "")):
+        hydrated_entry["album_part_key"] = album_key
     return path, hydrated_entry
+
+
+def _identities(entries: Iterable[Mapping[str, object]]) -> list[tuple[str, object, object]]:
+    """(path, volume id, object id) of file entries or track file rows; the identity is null unless read from disk."""
+    return [
+        (str(entry.get("private_path") or entry.get("path") or ""), entry.get("file_volume_id"),
+         entry.get("file_object_id"))
+        for entry in entries
+    ]
 
 
 def _file_identity_columns(file_entry: dict[str, object]) -> dict[str, object]:
@@ -11837,7 +11941,10 @@ def _targeted_missing_candidates_sql() -> str:
                   nullif(library.library_roots.metadata ->> 'root_id', ''),
                   library.local_track_files.metadata ->> 'library_root_id'
                 ) = %(root_id)s
-            and library.local_track_files.metadata #>> '{scan_cache,source}' = %(source)s
+            -- A row written before the scan cache recorded its source is the scan's own, as the full scan's
+            -- candidates take it; otherwise a folder deleted outside the app never reaches "Album not found".
+            and coalesce(nullif(btrim(library.local_track_files.metadata #>> '{scan_cache,source}'), ''), %(source)s)
+              = %(source)s
             and library.local_track_files.private_path
               <> all(%(active_paths)s::text[])
             and (

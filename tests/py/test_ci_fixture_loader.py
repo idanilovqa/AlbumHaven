@@ -1912,6 +1912,8 @@ def test_loader_reset_targets_only_application_tables_and_preserves_migration_au
             return [
                 ("app", "accounts"),
                 ("app", "client_surface_classes"),
+                ("integration", "musicbrainz_tag_classes"),
+                ("library", "change_event_watermark"),
                 ("library", "local_tracks"),
                 ("ops", "schema_migrations"),
             ]
@@ -1934,6 +1936,18 @@ def test_loader_reset_targets_only_application_tables_and_preserves_migration_au
     assert "client_surface_classes" not in reset_statement
     assert "generated_preview_storage" not in reset_statement
     assert "schema_migrations" not in reset_statement
+    # Migration-seeded rows the isolated baseline keeps (0412's reviewed tag classes, 0189's watermark) survive
+    # a fixture load too: both read the one list.
+    assert "musicbrainz_tag_classes" not in reset_statement
+    assert "change_event_watermark" not in reset_statement
+
+
+def test_loader_and_isolated_baseline_keep_the_same_migration_owned_tables() -> None:
+    from tests.e2e.support import isolatedPostgres
+    from tests.e2e.support.migrationOwnedTables import MIGRATION_OWNED_TABLES
+
+    assert _load_fixture_loader_module().MIGRATION_OWNED_TABLES is MIGRATION_OWNED_TABLES
+    assert isolatedPostgres.MIGRATION_OWNED_TABLES is MIGRATION_OWNED_TABLES
 
 
 def test_loader_cli_exposes_explicit_replace_existing_flag(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -286,6 +286,23 @@ test('retained navigation metadata keeps subtitle and year structure through upd
   assert.equal(meta.children.length, 0);
 });
 
+test('an artist row shows its secondary label dimmed after the escaped label (approved J3)', () => {
+  const tree = harness();
+  const html = tree.renderItem({ label: '星門', secondaryLabel: '(Seimon <b>)', key: 'artist:星門', count: 5 });
+  assert.match(html, /<span class="navigation-tree-label artist-name-label">星門 <span class="navigation-tree-label-secondary">\(Seimon &lt;b&gt;\)<\/span><\/span>/);
+  assert.doesNotMatch(tree.renderItem({ label: 'Avlen', key: 'artist:Avlen' }), /navigation-tree-label-secondary/);
+});
+
+test('1D-1: a row with a romanized name stays one line at its normal height, cut with an ellipsis', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/navigation-tree.css'), 'utf8');
+  assert.match(css, /\.artist-link \.navigation-tree-label:has\(> \.navigation-tree-label-secondary\) \{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis; \}/);
+  // The plain artist label keeps the shared rule (base.css), untouched here: under the shared rule every
+  // tree row keeps one line and truncates.
+  const base = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/base.css'), 'utf8');
+  assert.match(base, /\.artist-link \.artist-name-label \{[^}]*white-space: nowrap;/);
+  assert.doesNotMatch(css, /\.artist-name-label \{[^}]*nowrap/);
+});
+
 test('a disabled row cannot be opened and the empty answer is a compact status (owner 2026-11-21)', () => {
   const tree = harness();
   const button = tree.renderItem({ label: 'All Loose Tracks', key: 'all', action: true, variant: 'panel', count: 0, disabled: true });

@@ -18,6 +18,7 @@ from music_app.services.library_indexing import discover_cue_sources, enrich_lib
 from music_app.services.folder_file_counts import FolderReading, utc_now
 from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers
 from music_app.services.library_roots import get_library_roots
+from music_app.services.library_trash import is_trash_folder
 from music_app.services.metadata import entry_awaits_cue_album_tags, known_cue_sheets, read_metadata_for_file
 from music_app.services.save_tasks import structural_tag_edit_resource_keys
 
@@ -711,7 +712,8 @@ class TargetedLibraryReconciler:
                     if self._stop_event.is_set():
                         return ()
                     if entry.is_dir(follow_symlinks=False):
-                        pending.append(Path(entry.path))
+                        if not is_trash_folder(entry.name):
+                            pending.append(Path(entry.path))
                         continue
                     suffix = Path(entry.name).suffix.casefold()
                     if counted:

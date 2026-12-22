@@ -303,6 +303,9 @@ class _EmptyMissingAlbumConnection:
             "requested_identities as materialized",
             "candidate_containers as materialized",
             "library.local_album_artist_identities",
+            "library.local_album_musicbrainz_releases",
+            "library.local_album_musicbrainz_series",
+            "library.local_album_musicbrainz_correction_rows",
         )):
             return _InventoryCursor()
         from music_app.services.library_browse_postgres import _OUTSIDE_COPIES_SQL
@@ -1703,7 +1706,7 @@ def test_inventory_backed_root_sidebar_uses_visible_non_album_candidate_scope(
     )
     monkeypatch.setattr(
         "music_app.services.gallery_projection_postgres.load_gallery_projection_sidebar",
-        lambda _connection, _view_state, **_kwargs: ([], 0),
+        lambda _connection, _view_state, **_kwargs: ([], 0, False),
     )
 
     payload = repository.build_root_sidebar_payload()
@@ -1745,7 +1748,7 @@ def test_root_sidebar_takes_the_tree_from_its_published_gallery_projection_even_
     monkeypatch.setattr(gallery_projection_postgres, "gallery_projection_context", lambda _connection: None)
     monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
                         lambda _connection, _view_state, *, context, allow_stale:
-                        stale_reads.append(allow_stale) or (projected, 3))
+                        stale_reads.append(allow_stale) or (projected, 3, False))
     previewed = []
     monkeypatch.setattr(repository, "_load_root_startup_preview_rows",
                         lambda _state, *, candidate_artists, connection: previewed.append(candidate_artists) or [])
@@ -2736,7 +2739,7 @@ def test_root_sidebar_does_not_queue_settings_work_and_closes_database(monkeypat
     )
     monkeypatch.setattr(
         "music_app.services.gallery_projection_postgres.load_gallery_projection_sidebar",
-        lambda _connection, _view_state, **_kwargs: ([], 0),
+        lambda _connection, _view_state, **_kwargs: ([], 0, False),
     )
     monkeypatch.setattr(
         repository,
@@ -2846,7 +2849,7 @@ def test_postgres_root_source_totals_use_ready_projection_for_every_scope(monkey
         assert context == {"library_id": 1}
         projected_scopes.append(tuple(view_state["visible_library_categories"]))
         count = len(projected_scopes)
-        return ([{"artist": str(index)} for index in range(count)], count + 10)
+        return ([{"artist": str(index)} for index in range(count)], count + 10, False)
 
     monkeypatch.setattr(
         projection_module,
@@ -2897,7 +2900,7 @@ def test_postgres_root_source_totals_report_an_unpublished_scope_pending_without
         if scope == ("hoard",):
             return None
         count = len(projected_scopes)
-        return ([{"artist": str(index)} for index in range(count)], count + 10)
+        return ([{"artist": str(index)} for index in range(count)], count + 10, False)
 
     monkeypatch.setattr(
         projection_module,
@@ -3004,7 +3007,7 @@ def test_postgres_root_sidebar_reads_one_repeatable_read_snapshot_and_rolls_it_b
 
     def projected_sidebar(connection, _view_state, **_kwargs):
         read_connections.append(connection)
-        return [{"artist": "Canonical", "artist_display": "Canonical", "count": 3}], 3
+        return [{"artist": "Canonical", "artist_display": "Canonical", "count": 3}], 3, False
 
     def preview_rows(_view_state, *, candidate_artists, connection):
         read_connections.append(connection)
@@ -6257,6 +6260,7 @@ def test_postgres_library_browse_builds_direct_album_search_payload(monkeypatch,
     )
     assert executed[search_sql_index + 1] == {
         "query_like": "%tender%",
+        "query_latin_like": "%tender%",
         "query_utf8_prefilter": "tender",
         "include_missing": True,
         "search_artist_keys": [],
@@ -9313,6 +9317,7 @@ def test_postgres_search_rows_query_authoritative_database_on_every_request():
     assert [executed[0], executed[2]] == [
         {
             "query_like": "%Ария%",
+            "query_latin_like": None,
             "query_utf8_prefilter": "Ария",
             "include_missing": True,
             "search_artist_keys": [],
@@ -9321,6 +9326,7 @@ def test_postgres_search_rows_query_authoritative_database_on_every_request():
         },
         {
             "query_like": "%Ария%",
+            "query_latin_like": None,
             "query_utf8_prefilter": "Ария",
             "include_missing": True,
             "search_artist_keys": [],
@@ -10327,7 +10333,8 @@ def test_postgres_album_detail_payload_loads_tracks_for_album_key(monkeypatch):
             return False
 
         def execute(self, sql, params=None):
-            if _is_missing_album_query(sql):
+            if _is_missing_album_query(sql) or any(table in str(sql) for table in (
+                    "library.local_album_musicbrainz_series", "library.local_album_musicbrainz_correction_rows")):
                 return _InventoryCursor()
             executed.extend([sql, params])
             return FakeCursor()
@@ -11347,9 +11354,19 @@ def test_postgres_direct_search_scans_each_indexed_base_table_once_before_album_
 
     sql = " ".join(_search_preview_sql().split())
 
-    # Album title, track title, file basename, file stem, disc subtitle.
-    assert sql.count("like lower(%(query_like)s)") == 5
+    # Album title, track title, file basename, file stem, disc subtitle; artist names fold accents.
+    # Delivery 2 adds, in the same indexed scans: applied MusicBrainz corrections (S4) of album
+    # title and album artist and of track title and track artist, the small MusicBrainz series
+    # table (S6), and one indexed scan of the few releases credited under another name than the
+    # artist's main one (0275), never of the albums.
+    assert sql.count("like lower(%(query_like)s)") == 11
     assert sql.count("like library.fold_search_accents(%(query_like)s)") == 4
+    assert sql.count("from library.local_albums where") == (
+        sql.count("from library.local_albums where lower(btrim(coalesce(")
+        + sql.count("from library.local_albums where library.fold_search_accents("))
+    assert sql.count("from integration.musicbrainz_releases releases") == 1
+    assert sql.count("from library.local_tracks where") == 1
+    assert "where lower(btrim(integration.musicbrainz_series.name)) like lower(%(query_like)s)" in sql
     assert "album_title_matches as materialized (" in sql
     assert "display_artist_matches as materialized (" in sql
     assert "credited_album_artist_matches as materialized (" in sql
@@ -11658,6 +11675,7 @@ def test_postgres_album_payloads_by_track_paths_applies_separate_release_split_t
     assert "scan_cache,file_entry" in str(executed[0])
     assert payload == [
         {
+            "album_id": 501,
             "key": "split artist::split album::year::1999",
             "album_ref": "split artist::split album::year::1999",
             "_persisted_album_key": "split artist::split album",
@@ -11834,6 +11852,7 @@ def test_postgres_album_payloads_by_track_paths_excludes_exception_track_and_kee
 
     assert payload == [
         {
+            "album_id": 601,
             "key": "exception-artist-exception-album",
             "album_ref": "exception-artist-exception-album",
             "_persisted_album_key": "exception-artist-exception-album",
@@ -12842,11 +12861,13 @@ def test_problematic_summary_matches_detail_reason_order_and_exclusions(kind, ex
             assert "Missing track artist" not in reasons
             assert "Missing year" not in reasons
         else:
-            expected = ["Missing track artist", "Missing year", "Missing album artist", "Missing track title"]
+            # Its four tracks sit in four unrelated folders: one album in multiple folders.
+            expected = ["Album in multiple folders", "Missing track artist", "Missing year", "Missing album artist",
+                        "Missing track title"]
             if kind == "ordinary":
                 assert reasons == expected
             else:
-                assert reasons[0] == "Missing track title"
+                assert reasons[:2] == ["Album in multiple folders", "Missing track title"]
                 assert any(reason.startswith("Incomplete track order") for reason in reasons)
 
 
@@ -16475,13 +16496,15 @@ def test_problematic_active_header_discovery_is_bounded_before_mapping():
     candidate_cte = sql.split("candidate_album_ids as (", 1)[1].split(
         "select library.local_albums.id as album_id", 1
     )[0]
-    # Eleven bounded sources, each with three sort keys: CUE problem albums are one of them, and a file found
-    # under another path is another (2026-12-08).
-    assert candidate_cte.count("limit %(limit)s::integer") == 11
-    assert candidate_cte.count("join library.local_albums candidate_album") == 11
+    # Thirteen bounded sources, each with three sort keys: CUE problem albums are one of them, a file found
+    # under another path is another (2026-12-08), an album in two or more folders another, and the copies the
+    # stored duplicate results hold another.
+    assert candidate_cte.count("limit %(limit)s::integer") == 13
+    assert candidate_cte.count("join library.local_albums candidate_album") == 13
+    assert "from library.album_duplicate_results results" in candidate_cte
     assert "(select album_id from cue_problem_album_ids) candidate_source" in candidate_cte
     assert "select active_candidate_ids.album_id from active_candidate_ids union" not in candidate_cte
-    assert candidate_cte.count('collate "und-x-icu")') == 33
+    assert candidate_cte.count('collate "und-x-icu")') == 39
     assert (
         'lower(coalesce(candidate_album.title, \'\') collate "und-x-icu") collate "c"'
         in candidate_cte
@@ -20375,8 +20398,8 @@ def test_problematic_detail_for_track_path_reads_only_that_track_album(monkeypat
     assert repository.build_problematic_file_detail_payload_for_track_path(track_path) == {
         "key": "art zoyd::musique pour l'odyssée",
     }
-    # The track's album, then that album's MusicBrainz artist (keyed by its id).
-    assert executed == [{"path": track_path}, {"album_id": 42}]
+    # The track's album, then that album's MusicBrainz blocks (keyed by its id; no track credits a name here).
+    assert executed == [{"path": track_path}, {"album_id": 42, "credit_keys": []}]
     assert loaded_ids == [[42]]
     assert repository.build_problematic_file_detail_payload_for_track_path("  ") is None
 
@@ -20609,7 +20632,7 @@ def _record_browse_connections(monkeypatch):
 
     monkeypatch.setattr(browse, "_pooled_connection", pooled)
     monkeypatch.setattr(browse, "_connect", fresh)
-    monkeypatch.setattr(gallery_projection, "load_gallery_projection_sidebar", lambda *_a, **_k: ([], 0))
+    monkeypatch.setattr(gallery_projection, "load_gallery_projection_sidebar", lambda *_a, **_k: ([], 0, False))
     monkeypatch.setattr(gallery_projection, "gallery_projection_context", lambda _connection: None)
     return browse, opened
 
@@ -20746,10 +20769,11 @@ def test_visible_album_clause_and_membership_sql_keep_their_exact_default_text()
     assert digest(browse._visible_album_clause("library.local_albums")) == "1bbd452d9d7a4220"
     # FTC-LIBROOTS-026 (11-29): the shared eligibility skips files under an inactive (removed) root.
     # CUE logical tracks (no file row) are eligible through an active CUE program and media source, and
-    # their media source's root decides whether they are shown.
-    assert digest(browse._root_gallery_membership_sql())[:12] == "3edb2b9b9ff3"
+    # their media source's root decides whether they are shown. Both membership forms file a split name's
+    # proven albums under their labels (MusicBrainz D2 S2).
+    assert digest(browse._root_gallery_membership_sql())[:12] == "81a4b5447a47"
     # 12-09: the candidate albums' tracks are read by album alone, never beside a library_id predicate.
-    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "4b2e7d853e9a"
+    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "b7bc09036d57"
 
 
 def test_rules_projection_marks_rules_whose_target_is_gone_and_names_failed_changes():
@@ -21094,9 +21118,9 @@ def test_album_musicbrainz_artist_carries_known_discogs_artist_page() -> None:
 
         def execute(self, sql, params):
             self.sql = sql
-            return Rows([{"mbid": "0d2b2d0a-0000-4000-8000-000000000001", "canonical_name": "Dreamscape",
-                          "disambiguation": None, "discogs_artist_id": self.discogs_id,
-                          "tag_differs": False, "split": False}])
+            return Rows([{"artist": {"mbid": "0d2b2d0a-0000-4000-8000-000000000001", "canonical_name": "Dreamscape",
+                                     "disambiguation": None, "discogs_artist_id": self.discogs_id,
+                                     "tag_differs": False, "split": False}}])
 
     connection = Connection(12345)
     known = browse._album_musicbrainz_artist(connection, 7)

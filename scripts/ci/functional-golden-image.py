@@ -401,6 +401,8 @@ _BACKFILLS_SQL = """
             join library on state.library_id = library.id) as file_identity,
            coalesce((select backfills.completed_at is not null from library.local_folder_file_count_backfills backfills
                      join library on backfills.library_id = library.id), false) as folder_file_counts,
+           coalesce((select retirement.completed_at is not null from library.empty_album_retirement_backfill retirement
+                     join library on retirement.library_id = library.id), false) as empty_album_retirement,
            (select count(*) from library.local_track_files files
             join library.local_tracks tracks on tracks.id = files.track_id
             join library on tracks.library_id = library.id
@@ -409,15 +411,16 @@ _BACKFILLS_SQL = """
 
 
 def backfills(connection: Any) -> dict[str, Any]:
-    """The persisted completion of the app's one-time start-up backfills (the file identity backfill's state row
-    and the folder file counts' completion row) and how many track files are marked missing. A backfill that
+    """The persisted completion of the app's one-time start-up backfills (the file identity backfill's state row,
+    the folder file counts' completion row and the empty album retirement's) and how many track files are marked missing. A backfill that
     has not started yet has no completion, so it never reads as done."""
-    file_identity, folder_file_counts, missing = connection.execute(_BACKFILLS_SQL).fetchone()
+    file_identity, folder_file_counts, empty_album_retirement, missing = connection.execute(_BACKFILLS_SQL).fetchone()
     return {
         "golden_image": "backfills",
-        "complete": file_identity == "completed" and bool(folder_file_counts),
+        "complete": file_identity == "completed" and bool(folder_file_counts) and bool(empty_album_retirement),
         "file_identity": file_identity,
         "folder_file_counts": bool(folder_file_counts),
+        "empty_album_retirement": bool(empty_album_retirement),
         "missing_track_files": int(missing),
     }
 

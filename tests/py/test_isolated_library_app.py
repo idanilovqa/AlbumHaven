@@ -6553,3 +6553,68 @@ def test_provider_storage_policy_seed_fails_unless_it_resolves_one_album(monkeyp
         isolatedLibraryApp.persist_provider_storage_policy_candidates(
             "postgresql://fixture", 4175, {"cover_id": "c"}, fixture_profile="functional-core",
         )
+
+
+def test_provider_fixture_answers_a_pasted_musicbrainz_info_release_or_group_as_the_real_client_reads_it(
+    tmp_path,
+):
+    """MusicBrainz Info's verify, through the real client, against the fake provider: a pasted release
+    or its group resolves to the fixture release credited to another artist, and its tracks fit the
+    album the FTC-MBID-009 seed gives the same tracks; an unknown id is not found."""
+    from music_app.services.musicbrainz_album_info import verify_reference
+    from music_app.services.musicbrainz_client import MusicBrainzClient
+
+    cover_path = tmp_path / "fixture.jpg"
+    cover_path.write_bytes(b"fixture-image")
+    service = isolatedLibraryApp.ProviderFixtureService(
+        0, [{"cover_id": "fixture", "staged_path": str(cover_path), "other_art_staged_path": str(cover_path),
+             "artist": "Fixture Artist",
+             "album": "Fixture Album", "year": 2024, "width": 1200, "height": 1200}],
+        itunes_search_delay_seconds=0,
+    )
+    service.start()
+    try:
+        port = service._server.server_address[1]
+
+        def loopback_get_json(url, _user_agent):
+            # The client's own parsing over this test's fixture-owned loopback server (urlopen is blocked).
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                connection.request("GET", urlparse(url)._replace(scheme="", netloc="").geturl())
+                response = connection.getresponse()
+                body = response.read()
+            finally:
+                connection.close()
+            if response.status != 200:
+                return None, {"status": f"http_{response.status}", "http_status": response.status}
+            return json.loads(body), {"status": "ok", "http_status": 200}
+
+        client = MusicBrainzClient(base_url=f"http://127.0.0.1:{port}/musicbrainz", user_agent="Album Haven E2E test",
+                                   get_json=loopback_get_json)
+        album = {"title": isolatedLibraryApp.MUSICBRAINZ_INFO_TITLE, "year": 1998, "tracks": [
+            {"title": title, "duration_seconds": seconds, "disc_number": 1, "track_number": number}
+            for number, (title, seconds) in enumerate(isolatedLibraryApp.MUSICBRAINZ_INFO_TRACKS, start=1)]}
+
+        for pasted, entity in ((isolatedLibraryApp.MUSICBRAINZ_INFO_RELEASE_MBID, "release"),
+                               (isolatedLibraryApp.MUSICBRAINZ_INFO_GROUP_MBID, "release_group")):
+            answer = verify_reference(pasted, client=client, album=album)
+            assert (answer["status"], answer["entity"], answer["title"], answer["year"]) == (
+                "ok", entity, isolatedLibraryApp.MUSICBRAINZ_INFO_TITLE, 1998)
+            assert [(credit["artist_mbid"], credit["artist_name"]) for credit in answer["credits"]] == [
+                (isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST_MBID, isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST)]
+            count = len(isolatedLibraryApp.MUSICBRAINZ_INFO_TRACKS)
+            assert answer["tracklist"] == {"local_count": count, "remote_count": count, "agrees": True}
+            assert (answer["decision"]["state"], answer["decision"]["release_group_mbid"],
+                    answer["decision"]["release_mbid"]) == (
+                "release", isolatedLibraryApp.MUSICBRAINZ_INFO_GROUP_MBID,
+                isolatedLibraryApp.MUSICBRAINZ_INFO_RELEASE_MBID)
+
+        # Saving files the album under that band, looked up when the library has not stored it yet.
+        found = client.lookup_artist(isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST_MBID)
+        assert (found["classification"], found["artist"]["mbid"], found["artist"]["canonical_name"]) == (
+            "matched", isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST_MBID, isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST)
+
+        unknown = "0e2e0001-0000-4000-8000-0000000009ff"
+        assert verify_reference(unknown, client=client, album=album) == {"status": "not_found"}
+    finally:
+        service.stop()

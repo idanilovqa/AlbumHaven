@@ -74,6 +74,17 @@ jobs:
           key: performance-library-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}
           lookup-only: true
 
+      # The raw level, the fixture as loaded: loading runs only SQL, never music_app (functional-golden-image.py,
+      # LIBRARY_IMAGE_KINDS), so its key leaves the app code out and an app change still finds it. On a hit the job
+      # only prepares the library; on a miss it loads the fixture and saves both levels.
+      - name: Restore the cached raw library image
+        id: raw_library_image_cache
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}\performance-library-raw-image
+          key: performance-library-raw-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-loader-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/scripts/ci/functional_write_guard.py', 'album-haven-app/tests/e2e/support/localPostgresGuard.py', 'album-haven-app/tests/e2e/support/preloadedFixturePaths.py', 'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', 'album-haven-app/scripts/postgres/**') }}
+
       # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
       - name: Checkout trusted fixture downloader
         if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
@@ -145,6 +156,11 @@ jobs:
         if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
         run: |
           $env:PGPASSWORD = $null
+          $rawImage = if ("${{ steps.raw_library_image_cache.outputs.cache-hit }}" -eq "true") {
+            @{ RawLibraryImage = "${{ runner.temp }}\performance-library-raw-image" }
+          } else {
+            @{ RawLibraryImageExport = "${{ runner.temp }}\performance-library-raw-image" }
+          }
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
           .\scripts\ci\run-performance-shard.ps1 `
             -FixtureProfile synthetic-large-library `
@@ -152,7 +168,8 @@ jobs:
             -BasePort 4373 `
             -DatabaseSuffixBase "pimg_${{ github.run_id }}_${{ github.run_attempt }}" `
             -ShardName performance-library-image `
-            -LibraryImageExport "${{ runner.temp }}\performance-library-image"
+            -LibraryImageExport "${{ runner.temp }}\performance-library-image" `
+            @rawImage
 
       - name: Print Postgres server log
         if: ${{ failure() && steps.library_image_cache.outputs.cache-hit != 'true' }}
@@ -164,6 +181,13 @@ jobs:
         with:
           path: ${{ runner.temp }}\performance-library-image
           key: ${{ steps.library_image_cache.outputs.cache-primary-key }}
+
+      - name: Save the raw library image to the cache
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' && steps.raw_library_image_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}\performance-library-raw-image
+          key: ${{ steps.raw_library_image_cache.outputs.cache-primary-key }}
 
   test_android:
     name: Android Build, Lint and Unit Tests
@@ -1935,7 +1959,8 @@ jobs:
             -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # The cached prepared library (e2e_performance_library_image saves it): on a hit the shard restores it instead
-      # of loading and preparing the library; on a miss it builds its own, as it always did.
+      # of loading and preparing the library. On a miss the shard restores the raw library (the fixture as loaded,
+      # cached without the app code) and only prepares it; without either it loads the fixture, as it always did.
       - name: Restore the cached library image
         id: library_image_cache
         if: ${{ startsWith(matrix.shard, 'synthetic-production-library-') }}
@@ -1943,6 +1968,14 @@ jobs:
         with:
           path: ${{ runner.temp }}\performance-library-image
           key: performance-library-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}
+
+      - name: Restore the cached raw library image
+        id: raw_library_image_cache
+        if: ${{ startsWith(matrix.shard, 'synthetic-production-library-') && steps.library_image_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}\performance-library-raw-image
+          key: performance-library-raw-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-loader-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/scripts/ci/functional_write_guard.py', 'album-haven-app/tests/e2e/support/localPostgresGuard.py', 'album-haven-app/tests/e2e/support/preloadedFixturePaths.py', 'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', 'album-haven-app/scripts/postgres/**') }}
 
       - name: Run sequential isolated performance shard
         env:
@@ -1962,6 +1995,8 @@ jobs:
           }
           if ("${{ steps.library_image_cache.outputs.cache-hit }}" -eq "true") {
             $runnerArguments += @{ LibraryImage = "${{ runner.temp }}\performance-library-image" }
+          } elseif ("${{ steps.raw_library_image_cache.outputs.cache-hit }}" -eq "true") {
+            $runnerArguments += @{ RawLibraryImage = "${{ runner.temp }}\performance-library-raw-image" }
           }
           if ("${{ steps.shard.outputs.fixture_mode }}" -eq "preloaded-derived") {
             $generatorCheckout = Join-Path "${{ github.workspace }}" "album-haven-test-data"

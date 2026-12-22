@@ -469,6 +469,48 @@ test('the production-calibration shards restore the cached library image on a hi
     EXPECTED_SHARDS.map(({ shard }) => shard).filter((shard) => shard.startsWith('synthetic-production-library-')).sort());
 });
 
+test('an app change still finds the raw library image, which only the image job saves after its own load', () => {
+  const lf = workflow.replace(/\r\n/g, '\n');
+  const broken = (from, to) => {
+    assert.ok(lf.includes(from), from);
+    const changed = lf.split(from).join(to);
+    return validator.validateLibraryImage(changed, validator.performanceJobSource(changed));
+  };
+  const imageJob = lf.slice(lf.indexOf('\n  e2e_performance_library_image:'), lf.indexOf('\n  test_android:'));
+  const rawKey = validator.namedWorkflowStep(imageJob, 'Restore the cached raw library image').match(/\n\s+key: (.+)/)[1];
+  assert.ok(rawKey.startsWith('performance-library-raw-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-'));
+  assert.doesNotMatch(rawKey, /music_app/);
+  const shardJob = lf.slice(lf.indexOf('\n  e2e_performance_ci:'));
+  assert.equal(validator.namedWorkflowStep(shardJob, 'Restore the cached raw library image').match(/\n\s+key: (.+)/)[1], rawKey);
+  for (const [from, to, message] of [
+    // The app code in the raw key would make every app change a raw miss too.
+    ["'album-haven-app/scripts/postgres/**') }}", "'album-haven-app/scripts/postgres/**', 'album-haven-app/music_app/**') }}", 'never the app code'],
+    // Every input of the load must be in the key, or a changed load restores a stale raw image.
+    ["'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', ", '', 'never the app code'],
+    ["          key: performance-library-raw-image-", "          lookup-only: true\n          key: performance-library-raw-image-", 'never the app code'],
+    // A raw image restored after it was built (prepared hit) or saved after a raw hit would carry nothing new.
+    ["steps.library_image_cache.outputs.cache-hit != 'true' && steps.raw_library_image_cache.outputs.cache-hit != 'true' }}",
+      "steps.library_image_cache.outputs.cache-hit != 'true' }}", 'only after the image job loaded the fixture'],
+    ['key: ${{ steps.raw_library_image_cache.outputs.cache-primary-key }}', 'key: ${{ steps.library_image_cache.outputs.cache-primary-key }}',
+      'only after the image job loaded the fixture'],
+    ['@{ RawLibraryImageExport = ', '@{ Unused = ', 'export it after its own load'],
+    ["if: ${{ startsWith(matrix.shard, 'synthetic-production-library-') && steps.library_image_cache.outputs.cache-hit != 'true' }}",
+      "if: ${{ startsWith(matrix.shard, 'synthetic-production-library-') }}", 'only on a prepared miss'],
+    ['$runnerArguments += @{ RawLibraryImage = ', '$unused = @{ RawLibraryImage = ', 'only a raw hit may pass -RawLibraryImage'],
+  ]) {
+    assert.ok(broken(from, to).some((error) => error.includes(message)), `${from} -> ${message}`);
+  }
+});
+
+test('the shard runner prepares the library from a raw image instead of loading the fixture', () => {
+  const runner = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'run-performance-shard.ps1'), 'utf8').replace(/\r\n/g, '\n');
+  const build = runner.slice(runner.indexOf('function Build-PerformanceImage {'), runner.indexOf('\n}\n', runner.indexOf('function Build-PerformanceImage {')));
+  assert.match(build, /if \(\$RawLibraryImage\) \{[\s\S]*'--mode=restore-library-image', '--kind=raw', '--variants=missing'[\s\S]*\$arguments \+= '--from-library-image'\s*\n\s*\} else \{\s*\n\s*Import-FixtureIntoDatabase 'missing'/);
+  assert.match(runner, /\} elseif \(\$RawLibraryImage -or \(\$FixtureMode -eq 'preloaded-release' -and \$restoresDatabase\)\) \{\s*\n\s*Build-PerformanceImage/);
+  assert.match(runner, /if \(\$RawLibraryImageExport\) \{ \$exports\.raw = \$RawLibraryImageExport \}/);
+  assert.match(runner, /throw 'Only the image job exports the raw library image, and only when it loaded the fixture itself\.'/);
+});
+
 test('the shard runner restores a given library image instead of building one and freezes it per target', () => {
   const runner = fs.readFileSync(shardRunnerPath, 'utf8');
   assert.match(runner, /if \(\$LibraryImageExport\) \{\s*Build-PerformanceImage\s*Export-PerformanceLibraryImage\s*\} elseif \(\$LibraryImage\) \{\s*Restore-PerformanceLibraryImage\s*\}/);

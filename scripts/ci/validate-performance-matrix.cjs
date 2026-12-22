@@ -114,6 +114,50 @@ const LIBRARY_IMAGE_KEY_INPUTS = Object.freeze([
   "hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**')",
 ]);
 
+// The raw level (the fixture as loaded, functional-golden-image.py LIBRARY_IMAGE_KINDS): loading runs only SQL, so
+// its key names every input of the load and the dump format and never the app code, and an app change still finds it.
+const RAW_LIBRARY_IMAGE_KEY_INPUTS = Object.freeze([
+  "hashFiles('album-haven-app/migrations/postgres/**')",
+  "hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', "
+    + "'album-haven-app/scripts/ci/functional_write_guard.py', 'album-haven-app/tests/e2e/support/localPostgresGuard.py', "
+    + "'album-haven-app/tests/e2e/support/preloadedFixturePaths.py', 'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', "
+    + "'album-haven-app/scripts/postgres/**')",
+]);
+
+function validateRawLibraryImage(job, performanceJob, release, manifest) {
+  const errors = [];
+  const restore = namedWorkflowStep(job, 'Restore the cached raw library image');
+  const key = restore.match(/\n\s+key:\s*(.+)/)?.[1] || '';
+  if (!/uses:\s*actions\/cache\/restore@v4/.test(restore) || /lookup-only/.test(restore)
+    || !/\n\s+id:\s*raw_library_image_cache\s/.test(restore)
+    || !/if:\s*\$\{\{\s*steps\.library_image_cache\.outputs\.cache-hit != 'true'\s*\}\}/.test(restore)
+    || !key.startsWith('performance-library-raw-image-') || !release || !manifest
+    || !key.includes(release) || !key.includes(manifest) || /music_app/.test(key)
+    || !RAW_LIBRARY_IMAGE_KEY_INPUTS.every((input) => key.includes(input))
+    || (key.match(/\$\{\{/g) || []).length !== RAW_LIBRARY_IMAGE_KEY_INPUTS.length) {
+    errors.push('the image job must restore the raw library image on a prepared miss, under the fixture release and manifest, the migrations and the loader, never the app code');
+  }
+  const build = namedWorkflowStep(job, 'Build and dump the library image');
+  if (!/if \("\$\{\{ steps\.raw_library_image_cache\.outputs\.cache-hit \}\}" -eq "true"\) \{\s*\n\s*@\{ RawLibraryImage = [^\n]*\n\s*\} else \{\s*\n\s*@\{ RawLibraryImageExport = /.test(build)
+    || !/\n\s+@rawImage\s*\n/.test(build)) {
+    errors.push('the image job must prepare from the raw image on a hit and export it after its own load on a miss');
+  }
+  const save = namedWorkflowStep(job, 'Save the raw library image to the cache');
+  if (!/if:\s*\$\{\{\s*steps\.library_image_cache\.outputs\.cache-hit != 'true' && steps\.raw_library_image_cache\.outputs\.cache-hit != 'true'\s*\}\}/.test(save)
+    || !/key:\s*\$\{\{\s*steps\.raw_library_image_cache\.outputs\.cache-primary-key\s*\}\}/.test(save)) {
+    errors.push('the raw library image is saved only after the image job loaded the fixture, under the key it was restored with');
+  }
+  const shardRestore = namedWorkflowStep(performanceJob, 'Restore the cached raw library image');
+  if (!/uses:\s*actions\/cache\/restore@v4/.test(shardRestore) || /lookup-only/.test(shardRestore)
+    || !/\n\s+id:\s*raw_library_image_cache\s/.test(shardRestore)
+    || !/if:\s*\$\{\{\s*startsWith\(matrix\.shard,\s*'synthetic-production-library-'\) && steps\.library_image_cache\.outputs\.cache-hit != 'true'\s*\}\}/.test(shardRestore)
+    || (shardRestore.match(/\n\s+key:\s*(.+)/)?.[1] || '') !== key
+    || !/\} elseif \("\$\{\{ steps\.raw_library_image_cache\.outputs\.cache-hit \}\}" -eq "true"\) \{\s*\n\s*\$runnerArguments \+= @\{ RawLibraryImage = /.test(performanceJob)) {
+    errors.push('production-calibration shards must restore the raw library image under the image job\'s raw key only on a prepared miss, and only a raw hit may pass -RawLibraryImage');
+  }
+  return errors;
+}
+
 function workflowJob(workflow, name) {
   const start = workflow.indexOf(`\n  ${name}:`);
   if (start === -1) return '';
@@ -185,6 +229,7 @@ function validateLibraryImage(workflow, performanceJob) {
     || !/if \("\$\{\{ steps\.library_image_cache\.outputs\.cache-hit \}\}" -eq "true"\) \{\s*\n\s*\$runnerArguments \+= @\{ LibraryImage = /.test(performanceJob)) {
     errors.push('production-calibration shards must restore the cached library image under the image job\'s key, and only a hit may pass -LibraryImage');
   }
+  errors.push(...validateRawLibraryImage(job, performanceJob, release, manifest));
   return errors;
 }
 

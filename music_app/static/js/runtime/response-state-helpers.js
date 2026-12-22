@@ -1739,6 +1739,7 @@ function applyStatusPayload(payload, fallbackStatus = null) {
   if (typeof syncLooseTracksPartialNote === 'function') syncLooseTracksPartialNote();
   if (typeof syncLooseTracksPreparationNote === 'function') syncLooseTracksPreparationNote();
   if (typeof syncOpenLooseTracksToInventory === 'function') syncOpenLooseTracksToInventory();
+  if (typeof syncLooseTracksSearchToStatus === 'function') syncLooseTracksSearchToStatus();
   const loopCreateAllowed = nextStatus.allowed_actions?.['library.loops.create'] === true;
   const loopCreateCapabilityChanged = state.loopCreateAllowed !== loopCreateAllowed;
   state.loopCreateAllowed = loopCreateAllowed;

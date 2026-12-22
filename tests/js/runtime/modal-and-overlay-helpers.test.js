@@ -784,7 +784,7 @@ test('a search opening Loose Tracks reveals a match that only a later chunk adds
   const revealed = [];
   context.revealAlbumTrackTableDisc = (section) => revealed.push(section);
 
-  const opened = context.openLooseTracksForLooseOnlySearch('loose-only-search');
+  const opened = context.openLooseTracksForLooseOnlySearch();
 
   assert.doesNotMatch(page.pageHtml(), /Needle song/);
   await flushLooseTracksFrames(flushAnimationFrame);
@@ -3602,7 +3602,9 @@ test('Mark As A Version Save keeps the single-change message and reports a faile
 
 // Request-capture contract (tests/ci/bounded-interactions.json): loose-track hydration builds its
 // URL with the real view helpers, coalesces repeated opens, and never asks again once hydrated.
-const { createRequestCapture, jsonResponse, measureInteractionContract } = require('../helpers/request-capture');
+const {
+  assertInteractionRequests, createRequestCapture, jsonResponse, measureInteractionContract,
+} = require('../helpers/request-capture');
 const viewStateHelpersPath = path.join(path.dirname(helperPath), 'view-state-helpers.js');
 
 test('request capture: loose-track hydration requests each scope once', async () => {
@@ -3659,6 +3661,80 @@ test('request capture: loose-track hydration requests each scope once', async ()
       return { requests: capture.urls().slice(before) };
     },
   });
+});
+
+// FTC-TAGS-051 (run 51003377001): a search sent before the first status poll asks for its loose tracks with no
+// revision. When that poll then named the Loose Tracks revision, the search's scope key moved, the loader went back
+// to "Searching", and nothing asked again. The probe answer names its revision, and the poll that follows it asks
+// nothing when it names that revision and once when it names a newer one.
+function loadLooseSearchBeforeFirstStatus({ tracks = [] } = {}) {
+  const { context } = loadHelper();
+  context.URL = URL;
+  context.URLSearchParams = URLSearchParams;
+  context.updateGalleryMainControls = () => {};
+  context.renderLibraryLoader = () => {};
+  const session = { revision: 'loose.1' };
+  const capture = createRequestCapture(() => jsonResponse({ library_non_album_tracks: tracks, loose_tracks_revision: session.revision }));
+  context.fetch = capture.fetch;
+  context.state.status = {};
+  context.state.view = { surface_request: 'albums', query: 'No Such Song', selected_artist: '' };
+  return { capture, context, session };
+}
+
+async function pollLooseTracksRevision(context, revision) {
+  context.state.status = { ...context.state.status, loose_tracks_revision: revision };
+  // applyStatusPayload's Loose Tracks hooks, in its order.
+  context.syncOpenLooseTracksToInventory();
+  context.syncLooseTracksSearchToStatus?.();
+  await new Promise(resolve => setImmediate(resolve));
+}
+
+test('request capture: a search probed before the first status asks nothing when that status names its revision', async () => {
+  const { capture, context } = loadLooseSearchBeforeFirstStatus();
+  await context.hydrateDeferredNonAlbumTracks({ libraryWide: true });
+  assert.equal(new URL(capture.urls()[0], 'http://localhost').searchParams.has('loose_revision'), false);
+  assert.equal(context.isLibraryLooseTracksSearchPending(), false, 'the empty probe settles the search');
+  for (let poll = 0; poll < 3; poll += 1) await pollLooseTracksRevision(context, 'loose.1');
+  assert.equal(context.isLibraryLooseTracksSearchPending(), false, 'the poll names the revision the probe answered for');
+  assert.equal(capture.requests.length, 1, 'nothing is asked again');
+  assertInteractionRequests('js:runtime/modal-and-overlay-helpers.js#fetchNonAlbumPayload', capture.urls());
+});
+
+test('request capture: a search probed before the first status asks once when that status names a newer revision', async () => {
+  const { capture, context, session } = loadLooseSearchBeforeFirstStatus();
+  await context.hydrateDeferredNonAlbumTracks({ libraryWide: true });
+  session.revision = 'loose.2';
+  for (let poll = 0; poll < 3; poll += 1) await pollLooseTracksRevision(context, 'loose.2');
+  assert.deepEqual(capture.urls().slice(1).map(url => new URL(url, 'http://localhost').searchParams.get('loose_revision')),
+    ['loose.2'], 'one read for the newer revision, none for the polls after it');
+  assert.equal(context.isLibraryLooseTracksSearchPending(), false, 'that read settles the search again');
+  assertInteractionRequests('js:runtime/modal-and-overlay-helpers.js#fetchNonAlbumPayload', capture.urls());
+});
+
+// Item 29: a search whose loose match opened Loose Tracks, with that page then closed by the user, went back to
+// "Searching" once the list's revision moved, with nothing asking. The poll asks once, and the answer never opens
+// the page again for the same search.
+test('request capture: a matched search whose page was closed asks once for a newer revision and stays closed', async () => {
+  const match = { path: 'D:/Music/Loose/needle.flac', title: 'Needle song', artist: 'Loose Artist' };
+  const { capture, context, session } = loadLooseSearchBeforeFirstStatus({ tracks: [match] });
+  const opened = [];
+  context.openLooseTracksPage = () => opened.push(context.state.status.loose_tracks_revision);
+  context.revealLooseTracksSearchMatch = () => Promise.resolve();
+  context.state.view.album_count = 0;
+  context.state.view.artist_groups = [];
+  context.state.ui.looseOnlySearchSubmittedQuery = 'No Such Song';
+  context.state.status = { loose_tracks_revision: 'loose.1' };
+  await context.hydrateDeferredNonAlbumTracks({ libraryWide: true });
+  assert.equal(context.isLibraryLooseTracksSearchPending(), false, 'the match settles the search');
+  assert.deepEqual(opened, ['loose.1'], 'the loose-only match opens Loose Tracks once');
+  // The user closes the page (no open overlay here); the list's revision then moves.
+  session.revision = 'loose.2';
+  for (let poll = 0; poll < 3; poll += 1) await pollLooseTracksRevision(context, 'loose.2');
+  assert.equal(context.isLibraryLooseTracksSearchPending(), false, 'the newer revision is asked and settles again');
+  assert.deepEqual(capture.urls().slice(1).map(url => new URL(url, 'http://localhost').searchParams.get('loose_revision')),
+    ['loose.2'], 'one read for the newer revision, none for the polls after it');
+  assert.deepEqual(opened, ['loose.1'], 'the page the user closed is not opened again');
+  assertInteractionRequests('js:runtime/modal-and-overlay-helpers.js#fetchNonAlbumPayload', capture.urls());
 });
 
 // A server that keeps answering "deferred": every armed retry is fired in turn, as the browser would.

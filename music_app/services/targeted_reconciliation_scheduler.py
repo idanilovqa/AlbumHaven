@@ -134,6 +134,14 @@ class TargetedReconciliationScheduler:
             self._advance()
         return True
 
+    def retry_failed_catch_ups(self, *, exclude: frozenset[str]) -> frozenset[str]:
+        """Queue again the root catch-ups that failed, except `exclude` (roots still unreadable); their ids."""
+        with self._lock:
+            roots = frozenset(self._failed_catch_up_roots - set(exclude))
+        if roots:
+            self.request_catch_up(roots)
+        return roots
+
     def wait_for_idle(self, *, timeout: float | None = None) -> bool:
         return self._idle.wait(timeout)
 

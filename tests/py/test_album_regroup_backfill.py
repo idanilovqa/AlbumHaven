@@ -112,7 +112,7 @@ def test_applying_stores_the_split_publishes_and_queues_only_the_changed_albums_
     connection = Connection([5, 6])
     refreshed, published, queued = [], [], []
 
-    def refresh(_connection, library_id, ids):
+    def refresh(_connection, library_id, ids, _config):
         refreshed.append(list(ids))
         return (BASE, BASE + "::part::abc") if 5 in ids else ()
 
@@ -137,7 +137,7 @@ def test_a_stopped_run_resumes_after_its_last_committed_batch():
                                               "last_album_id": 5, "done": 1, "total": 3})
     refreshed = []
     backfill.apply(connection, {}, report=lambda _line: None, batch_albums=1,
-                   refresh=lambda _c, _library, ids: refreshed.append(list(ids)) or (),
+                   refresh=lambda _c, _library, ids, _config: refreshed.append(list(ids)) or (),
                    publish=lambda *_a, **_k: pytest.fail("nothing changed"),
                    queue=lambda *_a: pytest.fail("nothing changed"))
     assert refreshed == [[6], [7]]
@@ -154,7 +154,7 @@ def test_a_ready_backfill_does_nothing_and_an_older_version_starts_again():
     older = Connection([5], state={"library_id": 1, "version": backfill.VERSION - 1, "status": "ready",
                                    "last_album_id": 5, "done": 1, "total": 1})
     refreshed = []
-    backfill.apply(older, {}, report=lambda _line: None, refresh=lambda _c, _l, ids: refreshed.append(ids) or ())
+    backfill.apply(older, {}, report=lambda _line: None, refresh=lambda _c, _l, ids, _config: refreshed.append(ids) or ())
     assert refreshed == [[5]] and older.state["version"] == backfill.VERSION
 
 
@@ -188,7 +188,7 @@ def _script():
 def test_the_script_is_a_dry_run_by_default(monkeypatch):
     script = _script()
     calls = []
-    monkeypatch.setattr(backfill, "dry_run", lambda connection, report: calls.append("dry"))
+    monkeypatch.setattr(backfill, "dry_run", lambda connection, report, config: calls.append("dry"))
     monkeypatch.setattr(backfill, "apply", lambda *a, **k: calls.append("apply"))
 
     class Open:

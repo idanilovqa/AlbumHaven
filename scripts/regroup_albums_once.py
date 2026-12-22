@@ -38,7 +38,7 @@ def main(argv: Sequence[str] | None = None, *, config: dict[str, object] | None 
     report = lambda line: print(line, flush=True)
     with connect() as connection:
         if not arguments.apply:
-            album_regroup_backfill.dry_run(connection, report=report)
+            album_regroup_backfill.dry_run(connection, report=report, config=config)
             report("Dry run only; pass --apply to regroup them.")
             return 0
         try:

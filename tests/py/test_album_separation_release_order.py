@@ -107,13 +107,37 @@ def test_musicbrainz_comes_first_and_discogs_answers_only_when_musicbrainz_names
     assert _split(_base_and_part(*discogs)) == (0, 10)
 
 
-def test_a_joined_familys_whole_match_cannot_hold_it_together_by_its_pairs():
-    """The open loop (join, match, split, match): matched whole after a join, the base's pairs name the places
-    both folders hold, so they cannot tell the folders apart and the folder rule splits the family again. This
-    stays so until rejoining keeps the parts' evidence (an open design choice)."""
+def test_a_joined_family_matched_whole_stays_joined_when_the_release_pairs_each_folders_track():
+    """No join, match, split loop: matched whole after a join, both folders' tracks at each place are paired,
+    each to its own release track, so the family stays one album."""
     whole = _decision([(1, n, 1, n) for n in range(1, 10)] + [(1, n, 2, n) for n in range(1, 11)])
-    assert _split(_rows([whole])) == (2, 10), (
-        "unsplit, the Live tracks share the Remaster tracks' places, so their pairs cannot tell the folders apart")
+    assert _split(_rows([whole])) == (0, 0)
+
+
+def test_one_pair_for_two_folders_tracks_at_a_place_pairs_neither():
+    one_each = _decision([(1, n, 1, n) for n in range(1, 11)], release_tracks=40)
+    assert _split(_rows([one_each])) == (2, 10)
+
+
+def test_a_family_matching_is_still_working_on_is_left_as_it_is():
+    waiting = [{**row, "waiting": True} for row in _rows()]
+    assert decide_album_separation(waiting)[2]["album_keys"] == [] and decide_album_separation(waiting)[3] == []
+    split = [{**row, "waiting": True, "stored": True} for row in _base_and_part()]
+    _tracks, stored, decided, moves = decide_album_separation(split)
+    assert (stored, decided["album_keys"], moves) == ([], [], []), "its stored parts are not rewritten either"
+
+
+def test_a_release_covering_the_family_joins_it_even_while_another_answer_is_awaited():
+    rows = [{**row, "waiting": True, "stored": True} for row in _base_and_part(_base_pairs(), _part_pairs())]
+    assert _split(rows) == (0, 10)
+
+
+def test_once_split_a_base_decision_covering_only_its_own_folder_leaves_the_family_split_every_time():
+    """Match, split, part matched to another release: each publication decides the same parts and moves nothing."""
+    rows = [{**row, "stored": True} for row in _base_and_part(_base_pairs(), _part_pairs(release="r2"))]
+    first = decide_album_separation(rows)
+    assert len(set(first[2]["indexes"])) == 2 and first[3] == []
+    assert decide_album_separation(rows)[2:] == first[2:]
 
 
 def test_the_folder_rules_other_readers_carry_the_tracks_lengths():
@@ -124,3 +148,15 @@ def test_the_folder_rules_other_readers_carry_the_tracks_lengths():
 
     assert "tracks.duration_seconds" in _EDITION_TRACKS_SQL
     assert "tracks.duration_seconds" in _ALBUM_WRITE_FILES_SQL
+
+
+def test_a_switched_off_source_is_not_waited_for():
+    from music_app.services.album_separation_postgres import matching_parameters
+
+    on = {"MUSICBRAINZ_ENRICHMENT_ENABLED": True, "DISCOGS_CONSUMER_KEY": "k", "DISCOGS_CONSUMER_SECRET": "s"}
+    assert matching_parameters(on) == {"waiting_job_kinds": ["musicbrainz_album_releases", "album_discogs_lookup"],
+                                       "musicbrainz_answers": True}
+    assert matching_parameters({**on, "DISCOGS_CONSUMER_SECRET": ""})["waiting_job_kinds"] == [
+        "musicbrainz_album_releases"]
+    assert matching_parameters({**on, "MUSICBRAINZ_ENRICHMENT_ENABLED": False}) == {
+        "waiting_job_kinds": [], "musicbrainz_answers": False}

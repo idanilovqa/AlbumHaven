@@ -110,3 +110,80 @@ def test_equal_lengths_at_every_shared_position_keep_the_folders_one_album(libra
             where album_id = %s""", (solenium["id"],))
         assert refresh_album_separation_parts(connection, library_id, [solenium["id"]]) == ()
         assert _family(connection, library_id, solenium["album_key"]) == {solenium["album_key"]: 19}
+
+
+def _job(connection, library_id, album_id, state, kind="musicbrainz_album_releases"):
+    artist_id = connection.execute("select artist_id from library.local_albums where id = %s",
+                                   (album_id,)).fetchone()["artist_id"]
+    now = datetime.now(timezone.utc)
+    connection.execute("""insert into ops.metadata_enrichment_jobs
+        (library_id, local_artist_id, target_kind, job_kind, reason, state, next_attempt_at, created_at, updated_at)
+        values (%s, %s, 'artist', %s, 'test', %s, %s, %s, %s)""",
+                       (library_id, artist_id, kind, state, now, now, now))
+
+
+def _jobs(connection, library_id):
+    return connection.execute("select count(*) as jobs from ops.metadata_enrichment_jobs where library_id = %s",
+                              (library_id,)).fetchone()["jobs"]
+
+
+MATCHING_ON = {"MUSICBRAINZ_ENRICHMENT_ENABLED": True, "DISCOGS_CONSUMER_KEY": "k", "DISCOGS_CONSUMER_SECRET": "s"}
+
+
+def test_the_folder_rule_waits_while_a_source_is_working_on_the_album_retry_included(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    for state, kind in (("queued", "musicbrainz_album_releases"), ("retry_wait", "album_discogs_lookup")):
+        with isolatedPostgres._connect(setup_url) as connection:
+            _job(connection, library_id, solenium["id"], state, kind)
+            assert refresh_album_separation_parts(connection, library_id, [solenium["id"]], MATCHING_ON) == ()
+            assert _family(connection, library_id, solenium["album_key"]) == {solenium["album_key"]: 19}
+            connection.rollback()
+
+
+def test_a_switched_off_source_or_an_ended_job_never_answers_so_the_folder_rule_decides(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        _job(connection, library_id, solenium["id"], "queued", "album_discogs_lookup")
+        refresh_album_separation_parts(connection, library_id, [solenium["id"]], {"MUSICBRAINZ_ENRICHMENT_ENABLED": True})
+        assert sorted(_family(connection, library_id, solenium["album_key"]).values()) == [9, 10]
+        connection.rollback()
+    with isolatedPostgres._connect(setup_url) as connection:
+        _job(connection, library_id, solenium["id"], "exhausted")
+        refresh_album_separation_parts(connection, library_id, [solenium["id"]], MATCHING_ON)
+        assert sorted(_family(connection, library_id, solenium["album_key"]).values()) == [9, 10]
+
+
+def test_match_split_part_matched_then_two_publications_change_nothing_and_queue_no_matching(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        family = _split(connection, library_id, solenium)
+        for album_key, tracks in family.items():
+            _musicbrainz_release(connection, library_id, {album_key: tracks})  # each part its own release
+        jobs = _jobs(connection, library_id)
+        for _ in range(2):
+            assert refresh_album_separation_parts(connection, library_id, [solenium["id"]], MATCHING_ON) == ()
+        assert _family(connection, library_id, solenium["album_key"]) == family
+        assert _jobs(connection, library_id) == jobs
+
+
+def test_a_rejoin_queues_one_rematch_and_waits_on_it(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        family = _split(connection, library_id, solenium)
+        _musicbrainz_release(connection, library_id, family)
+        # An artist MusicBrainz compares: only such a family's join is matched again.
+        connection.execute("""insert into library.local_artist_musicbrainz_matches
+            (library_id, local_artist_id, state, decision_source, evidence_summary)
+            select library_id, artist_id, 'not_found', 'automatic', 'test' from library.local_albums
+            where id = %s""", (solenium["id"],))
+        jobs = _jobs(connection, library_id)
+        refresh_album_separation_parts(connection, library_id, [solenium["id"]], MATCHING_ON)
+        assert _family(connection, library_id, solenium["album_key"]) == {solenium["album_key"]: 19}
+        assert _jobs(connection, library_id) == jobs + 1
+        # The part's decision went with it; the base's names one folder, but the family waits on its match.
+        assert refresh_album_separation_parts(connection, library_id, [solenium["id"]], MATCHING_ON) == ()
+        assert _jobs(connection, library_id) == jobs + 1

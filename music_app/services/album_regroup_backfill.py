@@ -75,16 +75,18 @@ def _name(folder: object) -> str:
     return re.split(r"[\\/]", str(folder or "").rstrip("\\/"))[-1]
 
 
-def planned_changes(connection, library_id: int, album_ids: Iterable[int]) -> list[dict[str, object]]:
+def planned_changes(connection, library_id: int, album_ids: Iterable[int],
+                    config: Mapping[str, object] | None = None) -> list[dict[str, object]]:
     """How the batch's families would change, nothing written: each family whose stored parts or track places
     the folder rule would change, with its album id, its parts (folder names and track counts) and how many of
     its tracks would move to another album. Two keyed reads: the families' tracks and their stored parts."""
-    from music_app.services.album_separation_postgres import _TRACKS_SQL, decide_album_separation
+    from music_app.services.album_separation_postgres import _TRACKS_SQL, decide_album_separation, matching_parameters
 
     ids = sorted({int(album_id) for album_id in album_ids})
     if not ids:
         return []
-    rows = connection.execute(_TRACKS_SQL, {"library_id": int(library_id), "album_ids": ids}).fetchall()
+    rows = connection.execute(_TRACKS_SQL, {"library_id": int(library_id), "album_ids": ids,
+                                            **matching_parameters(config)}).fetchall()
     tracks_by_album, stored_keys, decided, moves = decide_album_separation(rows)
     stored: dict[str, set[tuple]] = {}
     if stored_keys:
@@ -139,14 +141,15 @@ def _batches(connection, library_id: int, after: int, limit: int):
         after = ids[-1]
 
 
-def dry_run(connection, *, report: Callable[[str], None], batch_albums: int = BATCH_ALBUMS) -> dict[str, object]:
+def dry_run(connection, *, report: Callable[[str], None], batch_albums: int = BATCH_ALBUMS,
+            config: Mapping[str, object] | None = None) -> dict[str, object]:
     """Every family that would change, batch by batch from the first album, nothing written."""
     library_id = int(connection.execute(_ACTIVE_LIBRARY_SQL).fetchone()["library_id"])
     total = int(connection.execute(_ALBUM_COUNT_SQL, {"library_id": library_id}).fetchone()["total"])
     seen: set[str] = set()
     changed, done = [], 0
     for ids in _batches(connection, library_id, 0, batch_albums):
-        for plan in planned_changes(connection, library_id, ids):
+        for plan in planned_changes(connection, library_id, ids, config):
             if plan["album_key"] not in seen:  # A family whose albums fall in two batches is listed once.
                 seen.add(plan["album_key"])
                 changed.append(plan)
@@ -157,9 +160,10 @@ def dry_run(connection, *, report: Callable[[str], None], batch_albums: int = BA
     return {"total": total, "changed": changed}
 
 
-def queue_matching(connection, library_id: int, albums: Iterable[Mapping[str, object]], now: datetime) -> None:
+def queue_matching(connection, library_id: int, albums: Iterable[Mapping[str, object]], now: datetime,
+                   reason: str = REASON) -> None:
     """Queue MusicBrainz matching for these albums only: their artists' jobs (matching runs per artist) and an
-    album job for an album with no local artist, in the batch's own transaction."""
+    album job for an album with no local artist, in the caller's transaction."""
     from music_app.services.musicbrainz_release_identity_postgres import (
         _ENQUEUE_ALBUMS, JOB_KIND, _enqueue_params)
 
@@ -167,11 +171,11 @@ def queue_matching(connection, library_id: int, albums: Iterable[Mapping[str, ob
     artist_ids = sorted({int(album["artist_id"]) for album in albums if album.get("artist_id") is not None})
     album_ids = sorted({int(album["id"]) for album in albums if album.get("artist_id") is None})
     if artist_ids:
-        connection.execute(_ENQUEUE_ALBUMS, _enqueue_params(reason=REASON, observed_at=now, force=True,
+        connection.execute(_ENQUEUE_ALBUMS, _enqueue_params(reason=reason, observed_at=now, force=True,
                                                             local_artist_ids=artist_ids))
     if album_ids:
         connection.execute(_QUEUE_ALBUM_JOBS_SQL, {"library_id": library_id, "album_ids": album_ids,
-                                                   "job_kind": JOB_KIND, "reason": REASON, "now": now})
+                                                   "job_kind": JOB_KIND, "reason": reason, "now": now})
 
 
 def apply(connection, config, *, report: Callable[[str], None], batch_albums: int = BATCH_ALBUMS,
@@ -211,7 +215,7 @@ def apply(connection, config, *, report: Callable[[str], None], batch_albums: in
             report(f"Done: {changed_total} albums changed; the backfill is marked ready.")
             return {"done": int(state["done"]), "total": int(state["total"]), "changed": changed_total,
                     "ready": True}
-        changed = refresh(connection, library_id, ids)
+        changed = refresh(connection, library_id, ids, config)
         if changed:
             albums = connection.execute(_CHANGED_ALBUMS_SQL, {"library_id": library_id,
                                                               "album_keys": list(changed)}).fetchall()

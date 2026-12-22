@@ -5,8 +5,10 @@ folder) and their stored release decisions in one keyed statement, decides each 
 album's rows in library.album_separation_parts equal the decision: rows only for an album that separates into
 two or more parts. The order: a stored MusicBrainz release whose pairs hold most of every folder's tracks, no
 release track taken by two folders, keeps the family one album; when MusicBrainz names no release, a Discogs
-release holding them so does; only when neither says anything does the folder rule (album_separation) decide. One read however many albums are given
-(the relation pass sends it inside its facts read), and a write only when any of them separates or had parts.
+release holding them so does; only when neither says anything, both having finished, does the folder rule
+(album_separation) decide: a family MusicBrainz or Discogs is still working on is left as it is. One read
+however many albums are given (the relation pass sends it inside its facts read), and a write only when any of
+them separates or had parts.
 Nothing reads the whole library, and nothing reads stored ratings, covers, Rules or earlier rows to decide.
 """
 from __future__ import annotations
@@ -26,6 +28,51 @@ _FOLDER = physical_album_folder_sql("files.private_path")
 
 
 
+def _waiting_sql() -> str:
+    from music_app.services.musicbrainz_release_identity_postgres import (
+        JOB_KIND, _ARTIST_WITH_IDENTITY_SQL, _TWO_SONGS_SQL)
+
+    active = "jobs.state in ('queued', 'leased', 'retry_wait')"
+    ended = "jobs.state in ('needs_review', 'exhausted')"
+    return f"""(
+    -- A source still working on the album: its artist's job or its own, waiting to retry included.
+    exists (select 1 from ops.metadata_enrichment_jobs jobs
+            where jobs.library_id = family.library_id and jobs.local_artist_id = family.artist_id
+              and jobs.job_kind = any(%(waiting_job_kinds)s::text[]) and {active})
+    or exists (select 1 from ops.metadata_enrichment_jobs jobs
+               where jobs.library_id = family.library_id and jobs.local_album_id = family.id
+                 and jobs.job_kind = any(%(waiting_job_kinds)s::text[]) and {active})
+    -- An album MusicBrainz compares and has not answered yet, whose job has not ended without an answer.
+    or (%(musicbrainz_answers)s
+        and not exists (select 1 from library.local_album_musicbrainz_releases decisions
+                        where decisions.library_id = family.library_id and decisions.album_key = family.album_key)
+        and (case when family.artist_id is null
+                  then (select count(*) from library.local_tracks tracks
+                        where tracks.library_id = family.library_id and tracks.album_id = family.id) >= 2
+                  else {_ARTIST_WITH_IDENTITY_SQL} end)
+        and not exists (select 1 from ops.metadata_enrichment_jobs jobs
+                        where jobs.library_id = family.library_id and jobs.job_kind = '{JOB_KIND}' and {ended}
+                          and (jobs.local_artist_id = family.artist_id or jobs.local_album_id = family.id))))"""
+
+
+def matching_parameters(config: Mapping[str, object] | None) -> dict[str, object]:
+    """The sources whose answer the folder rule waits for: MusicBrainz while its worker runs, Discogs while that
+    worker has Discogs credentials. A source switched off never answers, so the folder rule decides at once.
+    Without a config (a caller that has none) both are taken to answer."""
+    from music_app.services.musicbrainz_album_discogs_lookup_postgres import JOB_KIND as DISCOGS_JOB_KIND
+    from music_app.services.musicbrainz_release_identity_postgres import JOB_KIND as MUSICBRAINZ_JOB_KIND
+
+    if config is None:
+        musicbrainz = discogs = True
+    else:
+        musicbrainz = config.get("MUSICBRAINZ_ENRICHMENT_WORKER_ENABLED",
+                                 config.get("MUSICBRAINZ_ENRICHMENT_ENABLED")) is True
+        discogs = musicbrainz and all(str(config.get(name) or "").strip()
+                                      for name in ("DISCOGS_CONSUMER_KEY", "DISCOGS_CONSUMER_SECRET"))
+    kinds = [kind for kind, on in ((MUSICBRAINZ_JOB_KIND, musicbrainz), (DISCOGS_JOB_KIND, discogs)) if on]
+    return {"waiting_job_kinds": kinds, "musicbrainz_answers": musicbrainz}
+
+
 def separation_tracks_sql(album_ids: str) -> str:
     """The family of every album of the SQL array `album_ids` (its base key's album and that album's part
     albums, read through local_albums_part_family_idx), each family album once with its active tracks (none for
@@ -34,7 +81,10 @@ def separation_tracks_sql(album_ids: str) -> str:
     together (album_keep_together). A family whose albums hold stored release decisions has one more row, with
     no folder: `releases`, each decision's source ('musicbrainz' or 'discogs'), album key, release, match
     quality, stored pairs ([{disc_number, track_number, release_disc, release_position}]) and the matched
-    tracklist's length. `%(library_id)s` names the library."""
+    tracklist's length. `waiting` is true on every row of a family whose matching has not finished
+    (_WAITING_SQL). `%(library_id)s` names the library and `%(waiting_job_kinds)s` and `%(musicbrainz_answers)s`
+    the sources that answer (matching_parameters)."""
+    _WAITING_SQL = _waiting_sql()
     return f"""
 with families as (
   select distinct split_part(album_key, '::part::', 1) as base_key from library.local_albums
@@ -66,15 +116,28 @@ with families as (
     where lookups.library_id = family.library_id and lookups.album_key = family.album_key and lookups.state = 'found'
   ) decided
   group by families.base_key
+), family_waiting as (
+  select families.base_key, bool_or({_WAITING_SQL}) as waiting
+  from families
+  join library.local_albums family
+    on family.library_id = %(library_id)s and split_part(family.album_key, '::part::', 1) = families.base_key
+  left join library.local_artists artists on artists.id = family.artist_id
+  left join library.local_artist_musicbrainz_matches matches
+    on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+  where exists (select 1 from library.local_tracks tracks
+                where tracks.album_id = family.id and tracks.library_id = family.library_id)
+  group by families.base_key
 )
 select families.base_key as album_key, albums.album_key as current_key, albums.id as album_id, tracks.id as track_id,
   tracks.title, tracks.disc_number, tracks.track_number, tracks.duration_seconds, null::jsonb as releases,
+  coalesce(family_waiting.waiting, false) as waiting,
   files.library_root_id::text || '/' || {_FOLDER} as folder,
   exists(select 1 from library.album_separation_parts stored
          where stored.library_id = albums.library_id and stored.album_key = families.base_key) as stored,
   exists(select 1 from library.album_keep_together kept
          where kept.library_id = albums.library_id and kept.album_key = families.base_key) as kept
 from families
+left join family_waiting on family_waiting.base_key = families.base_key
 join library.local_albums albums
   on albums.library_id = %(library_id)s and split_part(albums.album_key, '::part::', 1) = families.base_key
 -- Each album's own tracks by album_id: without statistics a join may read the library's tracks.
@@ -85,7 +148,7 @@ left join lateral (
 ) tracks on true
 left join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
 union all
-select base_key, null, null, null, null, null, null, null, releases, null, false, false from family_releases
+select base_key, null, null, null, null, null, null, null, releases, false, null, false, false from family_releases
 order by album_key, folder nulls first, disc_number nulls first, track_number nulls first, track_id
 """
 
@@ -116,14 +179,16 @@ select album_key from dropped union select album_key from written
 """
 
 
-def refresh_album_separation_parts(connection, library_id: int, album_ids: Iterable[int]) -> tuple[str, ...]:
+def refresh_album_separation_parts(connection, library_id: int, album_ids: Iterable[int],
+                                   config: Mapping[str, object] | None = None) -> tuple[str, ...]:
     """Decide and store the parts of the given albums; returns the album keys whose rows changed, so a
-    repeat call changes nothing."""
+    repeat call changes nothing. ``config`` says which matching sources answer (matching_parameters)."""
     ids = sorted({int(album_id) for album_id in album_ids})
     if not ids:
         return ()
     with connection.cursor(row_factory=dict_row) as cursor:
-        rows = cursor.execute(_TRACKS_SQL, {"library_id": int(library_id), "album_ids": ids}).fetchall()
+        rows = cursor.execute(_TRACKS_SQL, {"library_id": int(library_id), "album_ids": ids,
+                                            **matching_parameters(config)}).fetchall()
     return store_album_separation_parts(connection, library_id, rows)
 
 
@@ -146,10 +211,16 @@ def decide_album_separation(rows: Iterable[Mapping[str, object]]):
             tracks_by_album[album_key].append(row)
         releases_by_album[album_key].extend(_json_list(row.get("releases")))
     decided: dict[str, list[object]] = {"album_keys": [], "folders": [], "indexes": [], "counts": []}
-    for album_key, tracks in tracks_by_album.items():
+    for album_key, tracks in list(tracks_by_album.items()):
         # A user's Edit Tags merge is never split back, and a family one stored release covers is that release:
         # either stays one album.
         if any(track.get("kept") for track in tracks) or release_covers(tracks, releases_by_album[album_key]):
+            continue
+        # A family MusicBrainz or Discogs is still working on is left as it is, split or not, until both answer.
+        if any(track.get("waiting") for track in tracks):
+            del tracks_by_album[album_key]
+            if album_key in stored_keys:
+                stored_keys.remove(album_key)
             continue
         parts = folder_separation_parts(tracks)
         if len(parts) < 2:
@@ -182,8 +253,9 @@ def _release_holds(tracks: list[Mapping[str, object]], decisions: list[Mapping[s
     """True when one release's stored pairs (``decisions``: the family albums' decisions naming it) hold most of
     every folder's tracks and no two folders' tracks take one release track. A pair names its local track by
     disc and number, so it is the album's own track at that place; two folders' tracks there take one release
-    track. A decision whose pairs were never stored counts only when its tracklist pairs in order, is long
-    enough for the album's tracks, and those tracks hold one place each."""
+    track; tracks of several folders at one place count only when the release pairs each to its own track. A
+    decision whose pairs were never stored counts only when its tracklist pairs in order, is long enough for the
+    album's tracks, and those tracks hold one place each."""
     taken: dict[tuple, str] = {}
     paired: dict[str, set[int]] = defaultdict(set)
     for decision in decisions:
@@ -196,9 +268,16 @@ def _release_holds(tracks: list[Mapping[str, object]], decisions: list[Mapping[s
             for track in own:
                 if (position := _local_position(track.get("disc_number"), track.get("track_number"))) is not None:
                     at[position].append(track)
-            matched = [(track, ("release", pair.get("release_disc"), pair.get("release_position")))
-                       for pair in pairs for track in at.get(_local_position(
-                           pair.get("disc_number"), pair.get("track_number")), ())]
+            slots: dict[tuple[int, int] | None, list[tuple]] = defaultdict(list)
+            for pair in pairs:
+                slot = ("release", pair.get("release_disc"), pair.get("release_position"))
+                position = _local_position(pair.get("disc_number"), pair.get("track_number"))
+                if slot not in slots[position]:
+                    slots[position].append(slot)
+            # Tracks of several folders at one place are paired only when the release gives each its own track;
+            # which one a single pair names is unknown, so then none is.
+            matched = [match for position, held in at.items() if len(slots.get(position, ())) >= len(held)
+                       for match in zip(held, slots[position])]
         elif (decision.get("quality") == "order_exact" and int(decision.get("release_tracks") or 0) >= len(own)
               and len({_local_position(t.get("disc_number"), t.get("track_number")) for t in own}) == len(own)):
             matched = [(track, ("order", decision.get("album_key"), index)) for index, track in enumerate(own)]
@@ -247,7 +326,22 @@ def store_album_separation_parts(connection, library_id: int, rows: Iterable[Map
             # carried to the album its tracks joined when that one holds none, and a row still holding a choice
             # is kept. An album that keeps tracks is never touched.
             retire_vacated_local_albums(connection, sorted({(move[2], move[3]) for move in moves}))
+        joined = sorted(set(stored_keys) - set(decided["album_keys"]))
+        if joined:
+            # A family made one album again is matched again as a whole: its decision named one part's tracks.
+            # It waits on that match (decide_album_separation), so a join is not undone before the answer.
+            from datetime import datetime, timezone
+
+            from music_app.services.album_regroup_backfill import queue_matching
+
+            albums = cursor.execute("select id, artist_id from library.local_albums"
+                                    " where library_id = %(library_id)s and album_key = any(%(keys)s::text[])",
+                                    {"library_id": int(library_id), "keys": joined}).fetchall()
+            queue_matching(connection, int(library_id), albums, datetime.now(timezone.utc), reason=REJOIN_REASON)
     return tuple(sorted(changed))
+
+
+REJOIN_REASON = "album_separation_rejoin"
 
 
 def part_album_key(base_key: str, first_folder: str) -> str:

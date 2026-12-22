@@ -14,7 +14,7 @@ const TAB_DATA = {
   'problematic-files': [],
 };
 
-test('FTC-SETTINGS-TABS-001 every Settings tab opens at once and reads only its own data, once', { tag: '@area:settings' }, async ({
+test('FTC-SETTINGS-TABS-001 every Settings tab opens at once and reads only its own data, once', { tag: ['@area:settings', '@runner-exclusive'] }, async ({
   galleryActions,
   page,
   settingsModalAppBarActions,

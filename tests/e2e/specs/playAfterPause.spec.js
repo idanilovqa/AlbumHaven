@@ -24,7 +24,7 @@ const CONDITIONS = [
 // The press-to-sound time is report-only for now: no budget. Each sample must carry its evidence. There is no
 // pause hold: a pause gives the claim back once its listen writes are done, well before the 12 s an earlier
 // hold kept it, so its next Play asks the server, whose answer comes before the resumed song sounds.
-test(`${CASE_ID} Pressing Play after Pause asks the server and plays the paused song on from its place, on a normal and a 4x slower processor`, { tag: '@area:playback' }, async ({
+test(`${CASE_ID} Pressing Play after Pause asks the server and plays the paused song on from its place, on a normal and a 4x slower processor`, { tag: ['@area:playback', '@runner-exclusive'] }, async ({
   galleryActions,
   globalPlayerActions,
   page,

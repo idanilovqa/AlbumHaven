@@ -41,7 +41,7 @@ from music_app.services.auth_invitation_models import (
     INVITATION_URL_PURPOSE,
     InvitationCompletionOutcome,
 )
-from music_app.services.auth_passwords import PasswordPolicyError
+from music_app.services.auth_passwords import PasswordPolicyError, PasswordScreeningUnavailable
 from music_app.services.auth_preauth_postgres import PostgresPreAuthCsrfService
 from music_app.services.auth_sessions_postgres import PostgresAuthSessionService
 from music_app.services.auth_sessions_postgres import SessionRevocationReason
@@ -140,6 +140,7 @@ def _render_reset(
     csrf_token: str | None,
     completed: bool = False,
     password_invalid: bool = False,
+    screening_unavailable: bool = False,
 ) -> Response:
     templates = getattr(request.app.state, "templates", _FALLBACK_TEMPLATES)
     password_minlength, password_maxlength = _password_form_constraints(request)
@@ -151,6 +152,7 @@ def _render_reset(
             "csrf_token": csrf_token,
             "completed": completed,
             "password_invalid": password_invalid,
+            "screening_unavailable": screening_unavailable,
             "password_minlength": password_minlength,
             "password_maxlength": password_maxlength,
         },
@@ -166,6 +168,7 @@ def _render_invitation(
     csrf_token: str | None = None,
     completed: bool = False,
     password_invalid: bool = False,
+    screening_unavailable: bool = False,
     status_code: int = 200,
 ) -> Response:
     templates = getattr(request.app.state, "templates", _FALLBACK_TEMPLATES)
@@ -179,6 +182,7 @@ def _render_invitation(
             "csrf_token": csrf_token,
             "completed": completed,
             "password_invalid": password_invalid,
+            "screening_unavailable": screening_unavailable,
             "password_minlength": password_minlength,
             "password_maxlength": password_maxlength,
         },
@@ -792,13 +796,16 @@ async def post_reset_password(request: Request) -> Response:
             new_password=payload["new_password"],
             request_ref=uuid4().hex,
         )
-    except PasswordPolicyError:
+    except PasswordPolicyError as exc:
+        # Screening that could not finish judged nothing: the same password may be submitted again.
+        unavailable = isinstance(exc, PasswordScreeningUnavailable)
         response = _render_reset(
             request,
             csrf_token=payload["csrf_token"],
-            password_invalid=True,
+            password_invalid=not unavailable,
+            screening_unavailable=unavailable,
         )
-        response.status_code = 400
+        response.status_code = 503 if unavailable else 400
         return _no_store(response)
     except Exception:
         return _generic_reset_unavailable()
@@ -981,13 +988,16 @@ async def accept_invitation_post(request: Request) -> Response:
             new_password=payload["new_password"],
             request_ref=uuid4().hex,
         )
-    except PasswordPolicyError:
+    except PasswordPolicyError as exc:
+        # Screening that could not finish judged nothing: the same password may be submitted again.
+        unavailable = isinstance(exc, PasswordScreeningUnavailable)
         return _render_invitation(
             request,
             valid=True,
             csrf_token=payload["csrf_token"],
-            password_invalid=True,
-            status_code=400,
+            password_invalid=not unavailable,
+            screening_unavailable=unavailable,
+            status_code=503 if unavailable else 400,
         )
     except Exception:
         return _generic_invitation_unavailable()

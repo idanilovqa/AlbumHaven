@@ -423,3 +423,57 @@ test('a performance quarantine entry must name its reason, owning pull request, 
   ]);
   assert.deepEqual(quarantineProblems(true), ['quarantine must be an object']);
 });
+
+test('the production-calibration shards restore the cached library image on a hit and wait for no image job', () => {
+  const performanceJob = validator.performanceJobSource(workflow);
+  assert.deepEqual(validator.validateLibraryImage(workflow, performanceJob), []);
+  const imageJob = workflow.slice(workflow.indexOf('\n  e2e_performance_library_image:'), workflow.indexOf('\n  test_android:'));
+  // The cache key is the fixture release and manifest, the migration set and the preparation code, nothing else.
+  const key = imageJob.match(/\n\s+key: (performance-library-image-.+)/)[1];
+  assert.equal(key.replace(/\r$/, ''), "performance-library-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}");
+  const lf = workflow.replace(/\r\n/g, '\n');
+  const broken = (from, to) => {
+    assert.ok(lf.includes(from), from);
+    const changed = lf.replace(from, to);
+    return validator.validateLibraryImage(changed, validator.performanceJobSource(changed));
+  };
+  for (const [from, to, message] of [
+    ["-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}", '', 'cache key'],
+    ['-migrations-${{', '-migrations-${{ github.sha }}-${{', 'cache key'],
+    ['          lookup-only: true\n', '', 'lookup-only'],
+    ['  e2e_performance_ci:\n    name: "E2E Performance: ${{ matrix.shard }}"\n    needs:\n',
+      '  e2e_performance_ci:\n    name: "E2E Performance: ${{ matrix.shard }}"\n    needs:\n      - e2e_performance_library_image\n',
+      'must not wait for'],
+    ['          key: ${{ steps.library_image_cache.outputs.cache-primary-key }}\n',
+      '          key: ${{ steps.library_image_cache.outputs.cache-primary-key }}\n\n      - name: Upload the library image\n        uses: actions/upload-artifact@v4\n',
+      'never as a run artifact'],
+    ['-LibraryImageExport "', '-LibraryImage "', '-LibraryImageExport'],
+    ['if ("${{ steps.library_image_cache.outputs.cache-hit }}" -eq "true") {', 'if ("${{ matrix.shard }}".StartsWith("synthetic-production-library-")) {', 'only a hit may pass -LibraryImage'],
+    ["$runnerArguments += @{ LibraryImage = ", '$unused = @{ LibraryImage = ', 'only a hit may pass -LibraryImage'],
+  ]) {
+    assert.ok(broken(from, to).some((error) => error.includes(message)), `${from} -> ${message}`);
+  }
+  const buildStep = validator.namedWorkflowStep(imageJob.replace(/\r\n/g, '\n'), 'Build and dump the library image');
+  assert.ok(broken(buildStep, buildStep.replace(/\n\s+if: .+/, '')).some((error) => error.includes('only on a cache miss')));
+  // Without the fixed fixture path in either job, a restored image stores another runner's media root.
+  for (const condition of ["if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}\n        run: |\n          $fixed",
+    "if: ${{ startsWith(matrix.shard, 'synthetic-production-library-') }}\n        run: |\n          $fixed"]) {
+    const from = `${condition} = Join-Path "\${{ runner.temp }}" 'album-haven-fixtures-production-calibration'`;
+    assert.ok(broken(from, from.replace('production-calibration', 'random')).some((error) => error.includes('fixed path')), condition);
+  }
+  // A shard's restore key that drifts from the image job's would never hit what that job saved.
+  const shardRestore = validator.namedWorkflowStep(lf.slice(lf.indexOf('\n  e2e_performance_ci:')), 'Restore the cached library image');
+  assert.ok(broken(shardRestore, shardRestore.replace('-migrations-${{', '-migrations-v2-${{')).some((error) => error.includes("under the image job's key")));
+  const { PERFORMANCE_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
+  assert.deepEqual(Object.keys(PERFORMANCE_SHARDS).filter((shard) => PERFORMANCE_SHARDS[shard].libraryImage).sort(),
+    EXPECTED_SHARDS.map(({ shard }) => shard).filter((shard) => shard.startsWith('synthetic-production-library-')).sort());
+});
+
+test('the shard runner restores a given library image instead of building one and freezes it per target', () => {
+  const runner = fs.readFileSync(shardRunnerPath, 'utf8');
+  assert.match(runner, /if \(\$LibraryImageExport\) \{\s*Build-PerformanceImage\s*Export-PerformanceLibraryImage\s*\} elseif \(\$LibraryImage\) \{\s*Restore-PerformanceLibraryImage\s*\}/);
+  assert.match(runner, /'--mode=restore-library-image'/);
+  assert.match(runner, /\$variants = if \(\$targetNames -contains 'cold-start'\) \{ 'deploy,ready' \} else \{ 'ready' \}/);
+  assert.match(runner, /\$env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY = \[string\]\$restored\.key\s*\r?\n\s*\[void\]\(Invoke-PerformanceImage @\('--mode=verify'/);
+  assert.match(runner, /The library image holds only the released synthetic-large-library fixture/);
+});

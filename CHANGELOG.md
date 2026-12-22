@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.201 - 2026-12-22
+
+- CI only, no change to the app (owner questions 40, 41, 47, 55 and 59). The functional E2E cases run as 38 packs on 22 runners. The 53 cases that check a time budget or load the CPU run alone, each on its own runner, and a scan fails any such case left untagged. Components, Phone and Phase 7 run in shards. The production-calibration performance shards restore a cached, prepared synthetic library on a cache hit, and build it on a miss without waiting for any other job. No case, budget, ceiling, timeout or assertion changed; every case still runs exactly once.
+
+## 0.12.200 - 2026-12-21
+
+- Password screening that can't finish no longer reads as a rejected password. When the breached-password check times out or fails, account invitations, password reset and the account password form now answer 503 with a warning: "Password screening is temporarily unavailable, so the password was not saved. Try the same password again in a moment." The form stays on screen. Before, these pages said to choose a different password, though the password was never judged (FTC-PATH-VIS-002). Each password the policy doesn't accept now logs a WARNING with only a reason code (`length`, `policy-rule`, `breached`, `screening-timeout`, `screening-error`), never the password or its digest. The 3 s screening deadline is unchanged.
+- The cover and track reference boundary no longer decodes and scans large bodies on the event loop. A response or request body of 200 KB or more is decoded, scanned, rewritten and re-encoded in the threadpool; smaller bodies are handled as before. On a 2.9 MB poll answer the scans had held the loop for 256 ms on a loaded runner.
+- A local cover delete that the file system refuses still answers 503, and now logs the error's type, `errno` and Windows error code (32 is a file still open elsewhere), never the cover's path (FTC-COVERS-037).
+- Test harness: a start-up progress sample taken while the page is still being parsed, before the overlay's bar and label exist, now counts as no overlay yet instead of failing the read (FTC-GALLERY-STARTUP-009). No assertion changed.
+
 ## 0.12.199 - 2026-12-21
 
 - CI and test harness only, no change to the app (owner-approved triage, question 32). No case, budget, ceiling, timeout or assertion changed, and no test measures anywhere new.

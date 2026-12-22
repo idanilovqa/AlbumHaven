@@ -24,7 +24,11 @@ _SUFFIX_LINE = re.compile(r"^([0-9A-F]{35}):([0-9]+)$")
 
 
 class BreachedPasswordCheckError(RuntimeError):
-    """Password screening could not produce a trustworthy answer."""
+    """Password screening could not produce a trustworthy answer; `timed_out` when it ran out of time."""
+
+    def __init__(self, message: str, *, timed_out: bool = False) -> None:
+        super().__init__(message)
+        self.timed_out = timed_out
 
 
 class _RejectRedirects(HTTPRedirectHandler):
@@ -78,9 +82,13 @@ class HibpRangePasswordChecker:
             suffixes = _parse_range_response(body)
         except BreachedPasswordCheckError:
             raise
-        except Exception:
+        except Exception as exc:
+            # The subprocess deadline, or a socket timeout in the direct transport (bare or wrapped by urllib).
+            timed_out = isinstance(exc, (subprocess.TimeoutExpired, TimeoutError)) or isinstance(
+                getattr(exc, "reason", None), TimeoutError
+            )
             raise BreachedPasswordCheckError(
-                "Breached-password screening unavailable."
+                "Breached-password screening unavailable.", timed_out=timed_out
             ) from None
 
         matched_count = 0

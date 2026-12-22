@@ -162,3 +162,42 @@ def test_a_launcher_with_no_console_stops_its_worker_cleanly(tmp_path):
     assert result["seconds"] < 5
     assert cause.read_text() == "stdin closed"
     assert not _alive(_pids(pids)[0])
+
+
+# The worker's stdin helper running, then a child that inherits stdin (only its stdout is redirected).
+_CHILD_STARTS_A_CHILD = """
+import subprocess, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from music_app.worker.__main__ import _stop_when_stdin_closes
+_stop_when_stdin_closes(lambda cause: None)
+time.sleep(0.5)  # the helper's read is pending
+started = time.monotonic()
+try:
+    out = subprocess.run([sys.executable, "-c", "print('ready')"], stdout=subprocess.PIPE, timeout=10).stdout
+    Path(sys.argv[2]).write_text("started %.2f %s" % (time.monotonic() - started, out.decode().strip()))
+except subprocess.TimeoutExpired:
+    Path(sys.argv[2]).write_text("hung")
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="The pending-read hang is a Windows pipe behaviour.")
+@pytest.mark.parametrize("executable", ["python.exe", "pythonw.exe"])
+def test_a_child_the_worker_starts_does_not_hang_on_the_worker_stop_pipe(tmp_path, executable):
+    """A child that inherits a synchronous pipe as stdin blocks at start while another thread has a read
+    pending on it (GetFileType). The worker reads its stop pipe from a private copy; children inherit NUL."""
+    python = Path(sys.executable).with_name(executable)
+    if not python.exists():
+        pytest.skip(f"{executable} is not next to this Python")
+    report = tmp_path / "report"
+    worker = subprocess.Popen(
+        [str(python), "-c", _CHILD_STARTS_A_CHILD, str(REPO_ROOT), str(report)], cwd=str(REPO_ROOT),
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        assert _wait(lambda: report.exists(), timeout=60)  # the stop pipe stays open meanwhile
+    finally:
+        worker.stdin.close()
+        worker.wait(30)
+
+    assert report.read_text().endswith("ready"), report.read_text()

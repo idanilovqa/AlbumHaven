@@ -34,16 +34,41 @@ def _lower_priority(logger: logging.Logger) -> None:
         logger.warning("Background worker could not lower its priority.", exc_info=True)
 
 
+def _take_stdin() -> int:
+    """Moves the launcher's pipe off the standard input: returns a private, non-inheritable copy of it and points
+    fd 0 and the Windows standard input handle at NUL. On Windows a child that inherits a synchronous pipe as its
+    stdin calls GetFileType on it while its C runtime starts, which blocks while another thread has a read
+    pending on that pipe; every child the worker starts without its own stdin (ffmpeg, a library's Popen) would
+    hang until the worker stops. Children now inherit NUL."""
+    private = os.dup(0)  # non-inheritable (PEP 446)
+    null = os.open(os.devnull, os.O_RDONLY)
+    try:
+        os.dup2(null, 0)
+    finally:
+        os.close(null)
+    if sys.platform == "win32":
+        import ctypes
+        import msvcrt
+
+        std_input_handle = -10
+        ctypes.windll.kernel32.SetStdHandle(std_input_handle, msvcrt.get_osfhandle(0))
+    return private
+
+
 def _stop_when_stdin_closes(request_stop: Callable[[str], None]) -> threading.Thread:
     """Asks the worker to stop once its stdin pipe closes: the launcher closes it to stop the worker, and it
-    closes by itself when the launcher dies. Needs no console, so it works under pythonw.exe."""
+    closes by itself when the launcher dies. Needs no console, so it works under pythonw.exe. Call it before
+    the worker starts any thread or child: it takes the pipe off the standard input first (`_take_stdin`)."""
+    pipe = _take_stdin()
 
     def watch() -> None:
         try:
-            while os.read(0, 4096):
+            while os.read(pipe, 4096):
                 pass
         except OSError:
             pass
+        finally:
+            os.close(pipe)
         request_stop("stdin closed")
 
     thread = threading.Thread(target=watch, name="albumhaven-worker-stop-pipe", daemon=True)
@@ -59,11 +84,20 @@ def main(argv: list[str] | None = None) -> int:
                         help="Stop when stdin closes (the launcher's stop; needs no console).")
     args = parser.parse_args(argv)
 
+    logger = logging.getLogger("music_app.worker")
+    stop = threading.Event()
+
+    def request_stop(cause: str) -> None:
+        logger.info("Background worker stop requested (%s).", cause)
+        stop.set()
+
+    if args.stop_when_stdin_closes:
+        _stop_when_stdin_closes(request_stop)  # first: before anything starts a thread or a child
+
     from music_app import _create_asgi_runtime_state
     from music_app.worker import build_runner, parse_roles, worker_roles
 
     runtime = _create_asgi_runtime_state()
-    logger = logging.getLogger("music_app.worker")
     roles = parse_roles(args.roles) if args.roles is not None else worker_roles(runtime.config)
     if not args.normal_priority:
         _lower_priority(logger)
@@ -76,17 +110,11 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("Background worker refuses to start: %s", refusal)
         return 3
 
-    stop = threading.Event()
-
-    def request_stop(cause: str) -> None:
-        logger.info("Background worker stop requested (%s).", cause)
-        stop.set()
-
     for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), lambda signum, _frame: request_stop(f"signal {signum}"))
-    if args.stop_when_stdin_closes:
-        _stop_when_stdin_closes(request_stop)
+    if stop.is_set():
+        return 0  # stopped while it was getting ready: no runner to start
 
     runner = build_runner(runtime.config, mode="worker", roles=roles, logger=logger)
     runner.start()

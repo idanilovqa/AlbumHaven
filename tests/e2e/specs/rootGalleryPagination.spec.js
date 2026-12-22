@@ -548,8 +548,9 @@ test('FTC-GALLERY-NAV-031 Artist Tree jump stays local when mounted and supports
             top: card.getBoundingClientRect().top - scrollTop,
             bottom: card.getBoundingClientRect().bottom - scrollTop,
           }))
-          .filter(item => item.cardKey && item.sectionKey && item.bottom > 0 && item.top < scroll.clientHeight)
-          .sort((left, right) => left.top - right.top)[0];
+          // The grid's own anchor rule (VirtualArtistGrid.captureScrollAnchor): the first card in DOM order whose
+          // bottom is at least 1 px into view. A card showing less is one the grid does not hold.
+          .find(item => item.cardKey && item.sectionKey && item.bottom >= 1 && item.top < scroll.clientHeight);
         if (!visible) return null;
         return {
           cardKey: visible.cardKey,

@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // FTC-GALLERY-NAV-052: replacing the rows of a deep tree removed the clicked row while it had focus. Its blur and
 // focusout ran with the list part-emptied, and a layout read there let the browser clamp the tree's scroll to 0.

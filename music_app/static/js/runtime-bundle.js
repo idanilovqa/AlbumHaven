@@ -7256,9 +7256,22 @@ function albumDetailsCoverSignature(album) {
 }
 
 const drawnAlbumDetailsCovers = new WeakMap();
+// The last redraws of Album Details' cover column: when, who asked, and whether its covers had changed. A redraw
+// replaces the Cover Look Up button, and a press that met one says only that the button went (FTC-COVERS-019P).
+const albumDetailsRedraws = [];
+const ALBUM_DETAILS_REDRAWS_KEPT = 12;
+if (typeof window !== 'undefined') window.__ALBUM_HAVEN_ALBUM_DETAILS_REDRAWS__ = albumDetailsRedraws;
 
 function rememberDrawnAlbumDetailsCovers(cover, album) {
-  if (cover) drawnAlbumDetailsCovers.set(cover, albumDetailsCoverSignature(album));
+  if (!cover) return;
+  const signature = albumDetailsCoverSignature(album);
+  albumDetailsRedraws.push({
+    at: typeof performance === 'object' ? Math.round(performance.now()) : 0,
+    changed: drawnAlbumDetailsCovers.get(cover) !== signature,
+    callers: typeof diagnosticCallers === 'function' ? diagnosticCallers() : '',
+  });
+  if (albumDetailsRedraws.length > ALBUM_DETAILS_REDRAWS_KEPT) albumDetailsRedraws.shift();
+  drawnAlbumDetailsCovers.set(cover, signature);
 }
 
 function albumDetailsShowsCovers(cover, album) {

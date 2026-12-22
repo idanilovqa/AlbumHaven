@@ -1359,4 +1359,6 @@ require('node:test')('reading saved covers Album Details already shows redraws n
   album.cover_ref = 'ref-back';
   await context.loadOrderedCoverSelectionForAlbum(album);
   assert.equal(redraws, 3);
+  // The page keeps its last redraws, so a press that met one can name it.
+  assert.deepEqual([...context.window.__ALBUM_HAVEN_ALBUM_DETAILS_REDRAWS__].map(({ changed }) => changed), [true, true, true]);
 });

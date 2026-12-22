@@ -189,6 +189,14 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
       } finally {
         samples = await coverLookupActions.coverLookup.finishOpeningObservation(reopening);
       }
+      // Read after the measured opening: which redraw of Album Details replaced the button a press was waiting for.
+      // parity-check: allow-read-only-measurement-evaluate -- read the page's own record of its redraws
+      const redraws = await page.evaluate(() => ({
+        now: Math.round(performance.now()), last: [...(window.__ALBUM_HAVEN_ALBUM_DETAILS_REDRAWS__ || [])],
+      }));
+      console.log(`Album Details redraws before the reopening ended: ${JSON.stringify(redraws.last.map(
+        ({ at, ...redraw }) => ({ msBefore: redraws.now - at, ...redraw }),
+      ))}`);
       await coverLookupActions.closeModal();
       return allCardsShownAtMs(samples, { includeRemote: true });
     });

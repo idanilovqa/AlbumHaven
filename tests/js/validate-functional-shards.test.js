@@ -2169,18 +2169,25 @@ for (const selector of [
     };
     const discoveryCalls = [];
     const spawnCalls = [];
-    const localRequire = (name) => name === 'node:child_process' ? {
-      spawnSync(_executable, args) {
-        if (args.includes('--list')) {
-          discoveryCalls.push(args);
-          const config = args.find((arg) => arg.startsWith('--config=')).slice(9);
-          const cases = ownedCases(contract).filter((ownedCase) => ownedCase.config === config);
-          return { status: 0, stdout: cases.map((ownedCase) => `ALBUM_HAVEN_FUNCTIONAL_CASE=${JSON.stringify(ownedCase)}`).join('\n') };
-        }
-        spawnCalls.push(args);
-        throw new Error('Unexpected fixture or test subprocess');
-      },
-    } : nativeRequire(name);
+    const spawnSync = (_executable, args) => {
+      if (args.includes('--list')) {
+        discoveryCalls.push(args);
+        const config = args.find((arg) => arg.startsWith('--config=')).slice(9);
+        const cases = ownedCases(contract).filter((ownedCase) => ownedCase.config === config);
+        return { status: 0, stdout: [
+          ...cases.map((ownedCase) => `ALBUM_HAVEN_FUNCTIONAL_CASE=${JSON.stringify(ownedCase)}`),
+          `ALBUM_HAVEN_FUNCTIONAL_LIST_END=${JSON.stringify({ count: cases.length })}`,
+        ].join('\n') };
+      }
+      spawnCalls.push(args);
+      throw new Error('Unexpected fixture or test subprocess');
+    };
+    // Discovery lists through playwright-list.cjs's file-backed spawn; every other subprocess uses child_process.
+    const localRequire = (name) => {
+      if (name === 'node:child_process') return { spawnSync };
+      if (name === './playwright-list.cjs') return { spawnSyncWithFileStdout: spawnSync };
+      return nativeRequire(name);
+    };
     localRequire.main = moduleObject;
     const output = { write() {} };
     try {
@@ -2198,6 +2205,30 @@ for (const selector of [
     }
   });
 }
+
+validatorTest('discovery refuses a functional listing that was cut off or lost its end-of-list line', () => {
+  const line = (title) => `ALBUM_HAVEN_FUNCTIONAL_CASE=${JSON.stringify({ project: 'functional', test: 'tests/e2e/specs/a.spec.js', case: title })}`;
+  const discover = (stdout) => loadValidator().discoverFunctionalCases({
+    repoRoot,
+    spawnSyncFn: () => ({ status: 0, stdout, stderr: '' }),
+  });
+  assert.throws(() => discover(`${line('FTC-A one')}\n${line('FTC-B two')}\n`), /incomplete: listed 2 cases, without the end-of-list line/);
+  assert.throws(() => discover(`${line('FTC-A one')}\nALBUM_HAVEN_FUNCTIONAL_LIST_END={"count":2}\n`),
+    /incomplete: listed 1 cases, but the reporter ended at 2/);
+  const complete = discover(`${line('FTC-A one')}\nALBUM_HAVEN_FUNCTIONAL_LIST_END={"count":1}\n`);
+  assert.equal(complete.length, EXPECTED_FUNCTIONAL_CONFIGS.length);
+});
+
+test('the file-backed spawn returns everything a child wrote before it exited', () => {
+  const { spawnSyncWithFileStdout } = require('../../scripts/ci/playwright-list.cjs');
+  const lines = 20000;
+  const result = spawnSyncWithFileStdout(process.execPath, ['-e',
+    `for (let i = 0; i < ${lines}; i += 1) process.stdout.write('line ' + i + '\\n'); process.exit(0);`]);
+  assert.equal(result.status, 0);
+  const written = result.stdout.trimEnd().split('\n');
+  assert.equal(written.length, lines);
+  assert.equal(written.at(-1), `line ${lines - 1}`);
+});
 
 validatorTest('the row guard names writes outside declared ownership and enforces only fully verified invocations', () => {
   const validator = loadValidator();

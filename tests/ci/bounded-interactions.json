@@ -19484,11 +19484,12 @@
     },
     {
       "id": "py:services/musicbrainz_enrichment_worker.py#MusicBrainzEnrichmentWorker._run",
-      "action": "Enrich artists from MusicBrainz, lane by lane",
+      "action": "Enrich artists from MusicBrainz, lane by lane (owner via Phase 9 orchestrator, 2026-12-22: first measured budget; one pass of a batch of 4 artists, 10 statements, 4 rows, 3 written rows and 4 pool leases per artist, no lease open across the provider call; every counter equal at 20 and 5000 artists)",
       "entrypoints": [
         "py:music_app/services/musicbrainz_enrichment_worker.py#MusicBrainzEnrichmentWorker._run:background:task"
       ],
       "owners": [
+        "music_app/services/musicbrainz_enrichment_postgres.py",
         "music_app/services/musicbrainz_enrichment_worker.py"
       ],
       "rules": [
@@ -19496,7 +19497,33 @@
         "BI-08"
       ],
       "workClass": "background-batch",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 5000
+      },
+      "budgets": {
+        "sql_statements": 40,
+        "returned_rows": 16,
+        "affected_rows": 12,
+        "pool_leases": 16,
+        "leases_held_across_io": 0,
+        "provider_calls": 4,
+        "builder_calls": 0,
+        "candidate_rows": 0,
+        "membership_rows": 0,
+        "filesystem_enumerations": 0,
+        "stat_calls": 0,
+        "open_calls": 0,
+        "media_parses": 0
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_worker_bounded_contracts.py::test_musicbrainz_worker_contract_enriches_a_batch_alike_at_20_and_5000_artists",
+      "testIdentity": "test_musicbrainz_worker_contract_enriches_a_batch_alike_at_20_and_5000_artists",
+      "rollback": "Revert the MusicBrainz worker contract; the entry returns to its static proof, which fails on the per-artist pooled connection the task-loop discovery reaches."
     },
     {
       "id": "py:services/page_resource_seams.py#build_visit_refresh_payload",

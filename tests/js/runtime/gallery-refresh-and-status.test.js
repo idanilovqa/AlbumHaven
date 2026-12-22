@@ -9200,6 +9200,40 @@ test('the root tree reads a window it does not hold once, by rank, and drops one
   assert.equal(context.state.view.artists_sidebar_start, 14900);
 });
 
+test('an artist the published tree does not list keeps the held rows and is asked for again only at another tree revision', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  vm.runInContext(navigationTreeSource, context);
+  context.applyPendingArtistTreeEditsToView = view => view;
+  Object.assign(context.state.view, {
+    query: '', selected_artist: 'Artist Not Yet Published',
+    artists_sidebar: treeRows(5000, 200), artists_sidebar_start: 5000, artist_count: 6344,
+    gallery_scope: 'all', visible_library_categories: ['main_library'],
+  });
+  context.state.status = { artist_tree_revision: '41-behind' };
+  const heldRows = context.state.view.artists_sidebar;
+
+  const asked = context.loadSidebarArtistWindow(0, 0, { artist: 'Artist Not Yet Published' });
+  assert.equal(pendingRequests.length, 1);
+  pendingRequests[0].resolveWith({ artists: [], start: null, artist_count: 6344, artist_rank: null,
+    artist_found: false, tree_behind: true, artist_tree_revision: '41-behind' });
+  await asked;
+  assert.equal(context.state.view.artists_sidebar, heldRows, 'the held rows stay: no first window replaces them');
+  assert.equal(context.state.view.artists_sidebar_start, 5000);
+  assert.equal(calls.renderSidebar || 0, 0);
+
+  await context.loadSidebarArtistWindow(0, 0, { artist: 'Artist Not Yet Published' });
+  assert.equal(pendingRequests.length, 1, 'the same tree revision is not asked again: no timer, no retry');
+
+  context.state.status = { artist_tree_revision: '41' };
+  const again = context.loadSidebarArtistWindow(0, 0, { artist: 'Artist Not Yet Published' });
+  assert.equal(pendingRequests.length, 2, 'another tree revision asks once more');
+  pendingRequests[1].resolveWith({ artists: treeRows(6100, 200), start: 6100, artist_count: 6345, artist_rank: 6200,
+    artist_found: true });
+  await again;
+  assert.equal(context.state.view.artists_sidebar_start, 6100);
+  assert.equal(context.state.view.artist_count, 6345);
+});
+
 test('a gallery page that replaces the view while its tree window is read shows that window (FTC-GALLERY-NAV-032)', async () => {
   const { context, calls, pendingRequests } = createContext();
   vm.runInContext(navigationTreeSource, context);

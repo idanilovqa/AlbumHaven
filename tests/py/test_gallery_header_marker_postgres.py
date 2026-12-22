@@ -318,3 +318,25 @@ def test_a_header_write_marks_the_library_without_reading_its_albums(watcher_rep
     assert all(not reads.get(table) for table in per_album), reads
     # Finding the written header and the trigger's lowest-generation read: at most every header, twice.
     assert reads.get("gallery_membership_headers", 0) <= 2 * len(headers), reads
+
+
+def test_a_publication_that_moves_the_headers_generation_stays_a_hot_update(watcher_repair_inventory):
+    """No index of the headers names source_generation, so moving it (every publication) is a HOT update: the
+    rows a publication writes find one header version by key, never the dead versions a non-HOT update leaves
+    behind (a whole-scope rewrite read about six header rows per artist with such an index)."""
+    fixture = watcher_repair_inventory
+    _seed(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        indexed = [_values(row)[0] for row in connection.execute("""
+            select indexdef from pg_catalog.pg_indexes
+            where schemaname = 'library' and tablename = 'gallery_membership_headers'""").fetchall()]
+        assert indexed and not any("source_generation" in definition for definition in indexed), indexed
+        headers = len(_scope_keys(connection))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.gallery_membership_headers set source_generation = source_generation + 1")
+        updated, hot = _values(connection.execute("""
+            select n_tup_upd, n_tup_hot_upd from pg_catalog.pg_stat_xact_user_tables
+            where schemaname = 'library' and relname = 'gallery_membership_headers'""").fetchone())
+        connection.rollback()
+    assert (updated, hot) == (headers, headers)
+

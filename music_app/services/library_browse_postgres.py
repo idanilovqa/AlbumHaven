@@ -5722,6 +5722,7 @@ def _read_artist_tree_window(connection, params: Mapping[str, object], *, artist
     from music_app.services.gallery_projection_postgres import (
         gallery_projection_context,
         gallery_projection_scope_key,
+        gallery_tree_revision,
     )
 
     size = _artist_tree_window_int(params.get("size"), tree.ARTIST_TREE_WINDOW_LIMIT, "size")
@@ -5740,8 +5741,18 @@ def _read_artist_tree_window(connection, params: Mapping[str, object], *, artist
     if artist:
         rank = tree.artist_tree_rank(connection, library_id, scope_key, artist_name=artist)
         payload["artist_rank"] = rank
+        payload["artist_found"] = rank is not None
+        if rank is None:
+            # Not in the published tree: said so, never answered with another window, which the page could not
+            # tell from the artist's own. The tree revision read here tells a tree an edit has not published
+            # yet (behind) from one that lists no such artist; the page asks once more when /status reports
+            # another tree revision, never on a timer.
+            revision = gallery_tree_revision(connection, context)
+            payload.update({"artist_tree_revision": revision, "tree_behind": revision.endswith("-behind"),
+                            "start": None, "artists": []})
+            return payload
         before = _artist_tree_window_int(params.get("before"), 0, "before")
-        start = 0 if rank is None else max(rank - before, 0)
+        start = max(rank - before, 0)
     else:
         start = _artist_tree_window_int(params.get("start"), 0, "start")
     rows = tree.artist_tree_window(connection, library_id, scope_key, rank=start, size=size)

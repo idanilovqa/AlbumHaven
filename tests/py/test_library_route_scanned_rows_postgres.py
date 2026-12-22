@@ -476,7 +476,8 @@ def test_live_artist_tree_windows_are_the_trees_rows_in_gallery_order(published_
     assert [row["artist"] for row in around["artists"]] == names[150:170]
     assert all(row["count"] == 1 for row in around["artists"])
     absent = window({"artist": "Nobody At All"})
-    assert (absent["artist_rank"], absent["start"]) == (None, 0)
+    assert (absent["artist_found"], absent["artist_rank"], absent["artists"]) == (False, None, [])
+    assert around["artist_found"] is True
     assert window({"start": "-1"}, status=400)["ok"] is False
     assert window({"size": "many"}, status=400)["ok"] is False
 
@@ -488,6 +489,35 @@ def test_live_artist_tree_windows_are_the_trees_rows_in_gallery_order(published_
     assert selected["artist_count"] == artists
     assert selected["artists_sidebar_start"] == 170, "the window around the selection, from 80 rows above it"
     assert "Artist 00250" in [row["artist"] for row in selected["artists_sidebar"]]
+
+
+def test_live_an_artist_missing_from_the_tree_is_said_so_never_answered_with_its_first_window(published_library):
+    """A window asked around an artist the published tree does not list answers that it does not, with no rows
+    and the tree revision it read, never the first window: the page keeps the rows it holds and asks once more
+    only when /status reports another tree revision. An artist an edit has not published yet answers with the
+    tree behind; one the library does not have answers with the tree current."""
+    app = published_library(albums=300, artists=300)
+
+    def window(query):
+        return _json(_request(app, "/library/artist-tree", query)[1])
+
+    missing = window({"artist": "Nobody At All", "before": "100", "size": "200"})
+    assert (missing["artist_found"], missing["artist_rank"], missing["artists"]) == (False, None, [])
+    assert missing["tree_behind"] is False
+    assert missing["artist_count"] == 300
+    current_revision = missing["artist_tree_revision"]
+    assert current_revision and not current_revision.endswith("-behind")
+
+    # An edit moves the generation past the published headers before its publication (the tree is behind).
+    with isolatedPostgres._connect(app.state.published["setup_url"]) as connection:
+        connection.execute("update library.gallery_projection_state set generation = generation + 1")
+    unpublished = window({"artist": "Artist Not Yet Published", "before": "100", "size": "200"})
+    assert (unpublished["artist_found"], unpublished["artists"]) == (False, [])
+    assert unpublished["tree_behind"] is True
+    assert unpublished["artist_tree_revision"].endswith("-behind")
+    assert unpublished["artist_tree_revision"] != current_revision
+    found = window({"artist": "Artist 00250", "before": "100", "size": "20"})
+    assert (found["artist_found"], found["artist_rank"], found["start"]) == (True, 250, 150)
 
 
 # ---- Library-wide Loose Tracks pages (0361) ---------------------------------------------------------------------

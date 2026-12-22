@@ -30374,6 +30374,11 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
     ? { artist, before: Math.floor(SIDEBAR_ARTIST_WINDOW_SIZE / 2), size: SIDEBAR_ARTIST_WINDOW_SIZE }
     : { start, size });
   const scope = sidebarArtistWindowScope(view);
+  // An artist the published tree does not list was answered so at a tree revision: the same question waits for
+  // /status to report another one (the publication of an edit that adds it), never for a timer.
+  const notInTree = state.ui.sidebarArtistNotInTree;
+  if (artist && notInTree && notInTree.url === url
+    && notInTree.revision === (artistTreeStatusRevision() ?? notInTree.revision)) return;
   const answered = state.ui.sidebarArtistWindowAnswered;
   if (state.ui.sidebarArtistWindowLoading === url
     || (answered && answered.url === url && answered.count === count && answered.rows === view.artists_sidebar)) {
@@ -30400,6 +30405,12 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
   const current = state.view;
   if (!data || !current || String(current.query || '').trim() || sidebarArtistWindowScope(current) !== scope
     || !Number.isSafeInteger(current.artists_sidebar_start)) return;
+  if (artist && data.artist_found === false) {
+    // The tree keeps the rows it holds and the selection shows without a row: the first window is not this
+    // artist's, and replacing the held rows with it would move the tree away from where it is.
+    state.ui.sidebarArtistNotInTree = { url, revision: data.artist_tree_revision ?? null };
+    return;
+  }
   Object.assign(current, withPendingArtistTreeEditsInView({
     artists_sidebar: data.artists,
     artists_sidebar_start: Number(data.start) || 0,

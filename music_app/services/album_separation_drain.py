@@ -9,7 +9,9 @@ The pass takes the queued albums by key, ``BATCH_ALBUMS`` at a time, each batch 
 publication locks: it decides their families (album_separation_postgres), publishes the albums whose parts
 changed, and clears the rows it took and the rows its own moves queued. A row another writer queued again
 meanwhile (a newer marked_xid) stays for the next batch. A family MusicBrainz or Discogs is still working on is
-set waiting, which the pass does not read: the end of that matching job, or a new decision, makes it due again.
+set waiting, which the pass does not read: the end of a matching job of any album in the family, a change
+of its artist's MusicBrainz match or an album's identity, a new decision, or a source switched off makes the
+whole family due again (0464), with a newer mark that a batch in flight neither clears nor parks.
 Between batches the pass steps aside for requests in flight, as the relation journal drain does.
 """
 from __future__ import annotations
@@ -53,10 +55,28 @@ _CLEAR_SQL = """
       and not (due.album_id = any(%(waiting_ids)s::bigint[]))
 """
 # A family still being matched: out of the pass's reads until its job ends or a decision changes.
+# Only the rows this batch took, with the mark it took them at: a row a job's end or another writer marked
+# since stays due (wake_album_separation_families gives it a newer mark).
 _WAIT_SQL = """
     update library.album_separation_due due set waiting = true
     where due.library_id = %(library_id)s and due.album_id = any(%(waiting_ids)s::bigint[])
-      and (due.marked_xid::text = any(%(marked_xids)s::text[]) or due.marked_xid = pg_current_xact_id())
+      and (due.album_id, due.marked_xid::text) in (
+            select * from unnest(%(album_ids)s::bigint[], %(marked_xids)s::text[]))
+"""
+# The sources the pass waits for, kept per library: when one is switched off, every album waiting on it is
+# due again, once.
+_SOURCES_SQL = """
+    with previous as (
+      select sources from library.album_separation_sources where library_id = %(library_id)s for update
+    ), stored as (
+      insert into library.album_separation_sources (library_id, sources) values (%(library_id)s, %(sources)s)
+      on conflict (library_id) do update set sources = excluded.sources, updated_at = now()
+        where library.album_separation_sources.sources is distinct from excluded.sources
+      returning 1
+    )
+    update library.album_separation_due due set waiting = false, marked_xid = pg_current_xact_id()
+    where due.library_id = %(library_id)s and due.waiting
+      and exists (select 1 from previous where not (previous.sources <@ %(sources)s::text[]))
 """
 _FAMILY_ALBUMS_SQL = """
     select id from library.local_albums
@@ -116,6 +136,23 @@ def drain_batch(connection: Any, config: Mapping[str, object], *, limit: int = B
             "remaining": max(int(taken[0]["remaining"]) - len(album_ids), 0)}
 
 
+def wake_for_switched_off_sources(connection: Any, config: Mapping[str, object]) -> None:
+    """Record the sources the pass waits for; when one was switched off since, the albums waiting on it are
+    due again. One keyed upsert, and the update only when a source went away. Committed on its own, before
+    any batch, so no batch clears what it woke."""
+    from music_app.services.album_separation_postgres import matching_parameters
+    from music_app.services.scoped_relation_projection import _CONTEXT, _first_row
+
+    context = _first_row(connection.execute(_CONTEXT))
+    if context is None:
+        connection.rollback()
+        return
+    matching = matching_parameters(config)
+    sources = sorted(matching["waiting_job_kinds"]) + (["musicbrainz_answers"] if matching["musicbrainz_answers"] else [])
+    connection.execute(_SOURCES_SQL, {"library_id": int(context["library_id"]), "sources": sources})
+    connection.commit()
+
+
 def drain(config: Mapping[str, object], *, connect=None, report: Callable[[dict[str, int]], None] = lambda _step: None,
           checkpoint: Callable[[], None] = lambda: None, limit: int = BATCH_ALBUMS) -> dict[str, int]:
     """Every due album, batch by batch on one connection, stepping aside between batches; the totals."""
@@ -125,6 +162,7 @@ def drain(config: Mapping[str, object], *, connect=None, report: Callable[[dict[
     connector = connect or relations._connect
     totals = {"albums": 0, "changed": 0, "batches": 0}
     with connector(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
+        wake_for_switched_off_sources(connection, config)
         while (step := drain_batch(connection, config, limit=limit)) is not None:
             totals["albums"] += step["albums"]
             totals["changed"] += step["changed"]

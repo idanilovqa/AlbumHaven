@@ -156,3 +156,133 @@ def test_a_joined_familys_rematch_that_pairs_one_folder_changes_nothing_and_star
             _drain(connection, MATCHING_ON)
             assert _family(connection, library_id, solenium["album_key"]) == {solenium["album_key"]: 19}
         assert _jobs(connection, library_id) == jobs, "no matching started again"
+
+
+def _as_the_relation_pass_reads(connection, library_id, album_ids, config=OFF):
+    """Decide and store the albums' separation from the relation pass's own read (its JSON facts column)."""
+    from music_app.services.album_separation_postgres import matching_parameters, store_album_separation_parts
+    from music_app.services.scoped_relation_projection import separation_tracks_select
+
+    rows = connection.execute(
+        f"select {separation_tracks_select('%(album_ids)s::bigint[]', whole_journal=False)} as tracks",
+        {"library_id": library_id, "album_ids": album_ids, **matching_parameters(config)}).fetchone()["tracks"]
+    return store_album_separation_parts(connection, library_id, rows)
+
+
+def test_a_join_the_drain_recorded_holds_through_the_relation_passs_read_of_fractional_lengths(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set duration_seconds = 180.5 + id % 7"
+                           " where album_id = %s", (solenium["id"],))
+        connection.commit()
+        _drain(connection)
+        family = _family(connection, library_id, key)
+        _musicbrainz_release(connection, library_id, family)
+        connection.commit()
+        _drain(connection)
+        assert _family(connection, library_id, key) == {key: 19}
+        # The whole album's rematch pairs only its first folder: only the record holds it.
+        connection.execute("""update library.local_album_musicbrainz_releases
+            set track_pairing = (select jsonb_agg(pair) from jsonb_array_elements(track_pairing) pair
+                                 where (pair ->> 'track_number')::int <= 4)
+            where library_id = %s and album_key = %s""", (library_id, key))
+        connection.execute("delete from library.local_album_musicbrainz_releases where library_id = %s"
+                           " and album_key <> %s and split_part(album_key, '::part::', 1) = %s", (library_id, key, key))
+        assert _as_the_relation_pass_reads(connection, library_id, [solenium["id"]]) == ()
+        assert _family(connection, library_id, key) == {key: 19}
+        assert connection.execute("select count(*) as n from library.album_separation_joins where library_id = %s"
+                                  " and album_key = %s", (library_id, key)).fetchone()["n"] == 1
+        connection.rollback()
+
+
+def test_a_job_that_ends_while_a_batch_decides_its_family_waiting_wakes_it(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    with isolatedPostgres._connect(setup_url) as connection, isolatedPostgres._connect(setup_url) as writer:
+        from music_app.services.album_separation_postgres import refresh_album_separation_parts
+
+        _job(connection, library_id, solenium["id"], "queued")
+        connection.commit()
+
+        def decide_then_the_job_ends(*arguments):
+            changed = refresh_album_separation_parts(*arguments)
+            writer.execute("update ops.metadata_enrichment_jobs set state = 'exhausted'"
+                           " where library_id = %s and state = 'queued'", (library_id,))
+            writer.commit()
+            return changed
+
+        while separation.drain_batch(connection, MATCHING_ON, limit=500, refresh=decide_then_the_job_ends,
+                                     publish=lambda _c, **_values: None) is not None:
+            if solenium["id"] in _due(connection, library_id) | _due(connection, library_id, waiting=True):
+                break
+        assert solenium["id"] in _due(connection, library_id), "due again, not parked as waiting"
+        _drain(connection, MATCHING_ON)
+        assert sorted(_family(connection, library_id, solenium["album_key"]).values()) == [9, 10]
+
+
+def test_a_family_waiting_on_a_siblings_own_job_wakes_when_that_job_ends(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        _drain(connection)
+        (part_key,) = set(_family(connection, library_id, key)) - {key}
+        connection.execute("update library.local_albums set artist_id = null where library_id = %s"
+                           " and split_part(album_key, '::part::', 1) = %s", (library_id, key))
+        part_id = connection.execute("select id from library.local_albums where library_id = %s and album_key = %s",
+                                     (library_id, part_key)).fetchone()["id"]
+        now = datetime.now(timezone.utc)
+        connection.execute("""insert into ops.metadata_enrichment_jobs
+            (library_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at, created_at, updated_at)
+            values (%s, %s, 'album', 'musicbrainz_album_releases', 'test', 'queued', %s, %s, %s)""",
+                           (library_id, part_id, now, now, now))
+        connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
+        connection.execute("select library.queue_album_separation(array[%s]::bigint[], array[%s]::bigint[])",
+                           (library_id, solenium["id"]))
+        connection.commit()
+        _drain(connection, MATCHING_ON)
+        assert _due(connection, library_id, waiting=True) == {solenium["id"]}, "only the base was queued"
+        connection.execute("update ops.metadata_enrichment_jobs set state = 'succeeded' where library_id = %s"
+                           " and local_album_id = %s", (library_id, part_id))
+        connection.commit()
+        assert solenium["id"] in _due(connection, library_id), "the sibling's job ended: the family is due"
+
+
+def test_a_switched_off_source_or_a_changed_artist_match_wakes_waiting_families(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        _job(connection, library_id, solenium["id"], "queued")
+        connection.commit()
+        _drain(connection, MATCHING_ON)
+        separation.wake_for_switched_off_sources(connection, MATCHING_ON)
+        assert solenium["id"] in _due(connection, library_id, waiting=True)
+        separation.wake_for_switched_off_sources(connection, OFF)
+        assert solenium["id"] in _due(connection, library_id), "MusicBrainz switched off: due again"
+
+        _drain(connection, MATCHING_ON)
+        assert solenium["id"] in _due(connection, library_id, waiting=True)
+        artist_id = connection.execute("select artist_id from library.local_albums where id = %s",
+                                       (solenium["id"],)).fetchone()["artist_id"]
+        connection.execute("""insert into library.local_artist_musicbrainz_matches
+            (library_id, local_artist_id, state, decision_source, evidence_summary)
+            values (%s, %s, 'not_found', 'automatic', 'x')""", (library_id, artist_id))
+        connection.commit()
+        assert solenium["id"] in _due(connection, library_id), "the artist's match changed: due again"
+
+
+def test_a_job_that_succeeded_without_a_decision_does_not_hold_the_family(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        artist_id = connection.execute("select artist_id from library.local_albums where id = %s",
+                                       (solenium["id"],)).fetchone()["artist_id"]
+        connection.execute("""insert into library.local_artist_musicbrainz_matches
+            (library_id, local_artist_id, state, decision_source, evidence_summary)
+            values (%s, %s, 'not_found', 'automatic', 'x')""", (library_id, artist_id))
+        _job(connection, library_id, solenium["id"], "succeeded")
+        connection.commit()
+        _drain(connection, MATCHING_ON)
+        assert sorted(_family(connection, library_id, solenium["album_key"]).values()) == [9, 10]

@@ -102,6 +102,29 @@ function createChromeFailureDiagnostics() {
   };
 }
 
+// The same evidence for the component and phone suites (ownedBrowserTest.cjs), whose tests share one browser: only
+// when that browser went away before or during the test, which no test asks for. Chrome's log is not repeated here:
+// the component config uploads it.
+export function watchForLostBrowser(browser) {
+  const startedAt = Date.now();
+  let lostAt = browser.isConnected() ? null : 'before the test';
+  const onDisconnected = () => { lostAt = new Date().toISOString(); };
+  browser.once('disconnected', onDisconnected);
+  return {
+    async attachIfLost(testInfo) {
+      browser.off('disconnected', onDisconnected);
+      if (!lostAt) return;
+      const body = [
+        `Chrome went away: ${lostAt} (test started ${new Date(startedAt).toISOString()})`,
+        '--- browser processes ---',
+        await browserProcessLog({ browserGone: true }),
+        windowsEvidence(startedAt),
+      ].join('\n');
+      await testInfo.attach('chrome-lost.txt', { body: Buffer.from(body), contentType: 'text/plain' });
+    },
+  };
+}
+
 // A spec opts in with test.use({ launchOptions: chromeLoggingLaunchOptions }), so its browsers log to
 // chromeLogFile in a worker of their own and no other spec's browser pays for it (only test.use may replace an
 // option the project config sets), and with base.extend(chromeFailureDiagnosticsFixtures) to watch its page.

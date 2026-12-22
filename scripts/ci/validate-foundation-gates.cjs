@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const { pipelineTriggerErrors } = require('./pipeline-change-class.cjs');
+const { listPlaywrightTests } = require('./playwright-list.cjs');
 const { discoverNodeTestFiles } = require('./run-node-tests.cjs');
 
 const MINIMUM_PYTEST_CASES = 3037;
@@ -22,27 +22,8 @@ function parsePlaywrightList(output) {
   );
 }
 
-function discoverComponentCases(repoRoot, options = {}) {
-  const spawnSyncFn = options.spawnSyncFn || spawnSync;
-  const cliPath = path.join(repoRoot, 'node_modules', '@playwright', 'test', 'cli.js');
-  const result = spawnSyncFn(process.execPath, [
-    cliPath,
-    'test',
-    '--list',
-    '--reporter=line',
-    `--config=${COMPONENT_CONFIG}`,
-  ], {
-    cwd: repoRoot,
-    env: { ...process.env, ALBUM_HAVEN_PLAYWRIGHT_INVENTORY_DISCOVERY: '1' },
-    encoding: 'utf8',
-    stdio: 'pipe',
-    windowsHide: true,
-  });
-  if (result.error || result.signal || result.status !== 0) {
-    const detail = String(result.stderr || result.stdout || result.error?.message || '').trim();
-    throw new Error(`Playwright component discovery failed${detail ? `: ${detail}` : ''}`);
-  }
-  return parsePlaywrightList(result.stdout);
+function discoverComponentCases(repoRoot) {
+  return parsePlaywrightList(listPlaywrightTests(repoRoot, COMPONENT_CONFIG));
 }
 
 // The test-data matrix contract checks case names; this count stops the

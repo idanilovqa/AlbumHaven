@@ -18,7 +18,7 @@ annotation class PlaybackJob
 @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
 annotation class NetworkDownloadsJob
 
-/** API 36: the shell and its page, leaving for Settings, and returning to the app; the in-app update runs after them. */
+/** API 36: the shell and its page, leaving for Settings, and returning to the app; the in-app update runs first, on the fresh emulator. */
 @Retention(AnnotationRetention.RUNTIME)
 @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
 annotation class ShellJob

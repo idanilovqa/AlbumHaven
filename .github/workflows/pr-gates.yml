@@ -178,9 +178,8 @@ jobs:
       ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL: postgresql://album_haven_migrator@127.0.0.1:5432/album_haven_fake_e2e
       ALBUM_HAVEN_FAKE_E2E_DATABASE_URL: postgresql://album_haven_app@127.0.0.1:5432/album_haven_fake_e2e
       REAL_SERVER_LEG: ${{ matrix.job == 'api36-real-server' }}
-      # The update cases pass only after the shell's cases on the same emulator (run 50984342845:
-      # after the battery cases alone, the app never checked for the offered update). Which state
-      # they need is not named yet; until it is, they run where they passed.
+      # The update cases run first on this leg's fresh emulator, so they never lean on state another
+      # case left behind (run 50984342845: after the battery cases, the page never got updates.state).
       UPDATE_LEG: ${{ matrix.job == 'api36-shell-update' }}
     steps:
       # The head commit android-promote builds, as in test_android.
@@ -247,11 +246,19 @@ jobs:
           mkdir -p "$RUNNER_TEMP/update-e2e"
           ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765
           cp app/build/outputs/apk/stable/debug/app-stable-debug.apk "$RUNNER_TEMP/update-e2e/installed.apk"
+          # Without a compiled update certificate the installed build has no updater, and its page never
+          # gets updates.state (run 50984342845). Name what Gradle compiled and what the key holds.
+          compiled=$(grep -ho 'UPDATE_CERTIFICATE_SHA256 = "[^"]*"' app/build/generated/source/buildConfig/stable/debug/org/albumhaven/shell/BuildConfig.java)
+          echo "installed build: $compiled"
+          env | grep '^ANDROID' | sort
+          ls -la "$HOME/.android"
+          keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android | grep -E 'Alias name|SHA256:'
+          case "$compiled" in *'"'[0-9a-f]*'"') ;; *) echo "::error::The installed update APK was built without an update certificate"; exit 1;; esac
           ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765 -PalbumHavenVersionCode=2 -PalbumHavenVersionName=0.10.1
           cp app/build/outputs/apk/stable/debug/app-stable-debug.apk "$RUNNER_TEMP/update-e2e/offered.apk"
 
       # The API 29 image's WebView predates the bridge, so the cases that need the page run on API 36.
-      # The shell leg then runs the in-app update with Android's real package replacement.
+      # The shell leg first runs the in-app update with Android's real package replacement.
       - name: The leg's cases on an API 36 emulator
         if: ${{ matrix.api == 36 && env.REAL_SERVER_LEG != 'true' }}
         uses: reactivecircus/android-emulator-runner@v2
@@ -267,7 +274,7 @@ jobs:
           # A slow software-rendered System UI must not cover the app with "isn't responding".
           script: |
             adb shell settings put global hide_error_dialogs 1
-            status=0; python3 ../../scripts/ci/android_connected_job.py run --job ${{ matrix.job }} --reports "$RUNNER_TEMP/reports/${{ matrix.job }}" || status=$?; if [ "$UPDATE_LEG" = true ]; then python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk" || status=1; fi; exit "$status"
+            status=0; if [ "$UPDATE_LEG" = true ]; then python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk" || status=1; fi; python3 ../../scripts/ci/android_connected_job.py run --job ${{ matrix.job }} --reports "$RUNNER_TEMP/reports/${{ matrix.job }}" || status=$?; exit "$status"
         env:
           # A failed update case keeps its full logs and job state here.
           UPDATE_E2E_REPORTS: ${{ runner.temp }}/reports/api-36-update

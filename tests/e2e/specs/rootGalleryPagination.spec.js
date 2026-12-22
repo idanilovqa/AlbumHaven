@@ -338,6 +338,24 @@ const PREPEND_DRIFT_SAMPLE_AFTER_PREPEND_MS = 11_000;
 const PREPEND_DRIFT_SAMPLE_CAP_MS = 45_000;
 const PREPEND_DRIFT_MAX_SAMPLES = 1200;
 
+// What the drift dump adds for an event: which anchor a restore followed, and which rows a measurement resized.
+function prependDriftEventDetails(event) {
+  if (event?.type === 'scroll-anchor-restored') {
+    const { albumKey, sectionOccurrenceKey, offsetTop, capturedScrollTop, from, caller } = event;
+    return { sequence: event.sequence, albumKey, sectionOccurrenceKey, offsetTop, capturedScrollTop, from, caller };
+  }
+  if (event?.type === 'measure-completed') {
+    return {
+      sequence: event.sequence,
+      changed: event.changed,
+      // The grid resizes a row when its measured height is at least 1/64 px off the modeled one.
+      changedRowMeasurements: (event.rowMeasurements || []).filter(row => row.measuredHeight > 0
+        && Math.abs(row.measuredHeight - row.modeledHeight) >= 1 / 64),
+    };
+  }
+  return undefined;
+}
+
 // The frames where the topmost card, its top, the render generation or artist_groups changed.
 function prependDriftTransitions(samples) {
   const transitions = [];
@@ -700,7 +718,11 @@ test('FTC-GALLERY-NAV-031 Artist Tree jump stays local when mounted and supports
           renderGeneration: event.renderGeneration,
           scrollTop: event.scrollTop,
           viewportTop: event.viewportTop,
+          ...prependDriftEventDetails(event),
         })),
+        // The latest of each, in case a burst has turned the bounded event list over.
+        latestAnchorRestore: prependDriftEventDetails(gridDiagnostics?.lastByType?.['scroll-anchor-restored']),
+        latestMeasurement: prependDriftEventDetails(gridDiagnostics?.lastByType?.['measure-completed']),
       })}`);
       throw prependDriftFailure;
     }

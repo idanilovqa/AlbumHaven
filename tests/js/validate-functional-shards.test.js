@@ -251,17 +251,21 @@ test('functional shard contract is the stable packer assignment of all 424 cases
   assert.equal(autoplayInvocation.cases[0].suite, 'playback-utilities');
 });
 
-// P9-CI-041 (owner-approved 2026-12-19): 40 shards run two to a job on 20 runners.
+// Owner questions 40 and 55: 38 shards on 22 runners, 32 shared two to a job and 6 runner-exclusive one to a job.
 test('functional jobs pair the longest shard with the shortest, two lanes to a runner', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.assignment.lanesPerJob, LANES_PER_JOB);
   assert.equal(LANES_PER_JOB, 2);
-  assert.equal(contract.shards.length, 40);
-  assert.equal(contract.jobs.length, 20);
+  assert.equal(contract.shards.length, 38);
+  assert.equal(contract.assignment.runnerExclusiveShardCount, 6);
+  assert.equal(contract.jobs.length, 22);
   // The pairing is the approved assignment: an incremental pack keeps it while shard predictions drift.
-  assert.ok(contract.jobs.every((job) => job.lanes.length === LANES_PER_JOB));
-  assert.deepEqual(contract.jobs[0], { name: 'functional-job-1', lanes: ['functional-1', 'functional-40'] });
-  assert.deepEqual(contract.jobs[19], { name: 'functional-job-20', lanes: ['functional-20', 'functional-21'] });
+  assert.ok(contract.jobs.slice(0, 16).every((job) => job.lanes.length === LANES_PER_JOB));
+  assert.deepEqual(contract.jobs[0], { name: 'functional-job-1', lanes: ['functional-1', 'functional-32'] });
+  assert.deepEqual(contract.jobs[15], { name: 'functional-job-16', lanes: ['functional-16', 'functional-17'] });
+  // Question 27: each runner-exclusive pack runs alone on its runner.
+  assert.deepEqual(contract.jobs.slice(16), [33, 34, 35, 36, 37, 38].map((shard, index) => (
+    { name: `functional-job-${17 + index}`, lanes: [`functional-${shard}`] })));
   assert.deepEqual(loadValidator().validateFunctionalShardContract(contract, null).filter((error) => /job|lane/.test(error)), []);
 
   const odd = pairShardsIntoJobs([
@@ -272,6 +276,19 @@ test('functional jobs pair the longest shard with the shortest, two lanes to a r
     { name: 'functional-job-1', lanes: ['functional-1', 'functional-3'] },
     { name: 'functional-job-2', lanes: ['functional-2'] },
   ], 'an odd shard out runs alone');
+
+  const withCases = (name, predictedSeconds, runnerExclusive) => ({
+    name, predictedSeconds, invocations: [{ cases: [{ case: `${name} case`, runnerExclusive }] }],
+  });
+  assert.deepEqual(pairShardsIntoJobs([
+    withCases('functional-1', 40, false), withCases('functional-2', 30, false), withCases('functional-3', 20, false),
+    withCases('functional-4', 10, false), withCases('functional-5', 50, true), withCases('functional-6', 45, true),
+  ]), [
+    { name: 'functional-job-1', lanes: ['functional-1', 'functional-4'] },
+    { name: 'functional-job-2', lanes: ['functional-2', 'functional-3'] },
+    { name: 'functional-job-3', lanes: ['functional-5'] },
+    { name: 'functional-job-4', lanes: ['functional-6'] },
+  ], 'runner-exclusive shards never pair and follow the shared jobs');
 });
 
 test('functional job validation rejects a shard run twice, a missing shard, an unknown lane and too many lanes', () => {
@@ -282,7 +299,7 @@ test('functional job validation rejects a shard run twice, a missing shard, an u
     return validateFunctionalShardContract(contract, null).filter((error) => /job|lane/.test(error));
   };
   assert.match(jobErrors((contract) => { contract.jobs[1].lanes[1] = 'functional-1'; }).join('\n'),
-    /functional-1 runs in both functional-job-1 and functional-job-2[\s\S]*functional-39 must run in a functional job/);
+    /functional-1 runs in both functional-job-1 and functional-job-2[\s\S]*functional-31 must run in a functional job/);
   assert.match(jobErrors((contract) => { contract.jobs[0].lanes.push('functional-41'); }).join('\n'),
     /functional-job-1 must run 1 through 2 lanes[\s\S]*unknown shard functional-41/);
   assert.match(jobErrors((contract) => { contract.jobs[0].name = 'functional-1'; }).join('\n'),
@@ -293,9 +310,10 @@ test('functional job validation rejects a shard run twice, a missing shard, an u
 test('a focused selection runs only the jobs of its shards, each with only its selected lanes', () => {
   const { functionalJobsForShards } = loadValidator();
   const contract = readJson(shardContractPath);
-  assert.deepEqual(functionalJobsForShards(contract, ['functional-40', 'functional-2', 'functional-39']), [
-    { name: 'functional-job-1', lanes: ['functional-40'] },
-    { name: 'functional-job-2', lanes: ['functional-2', 'functional-39'] },
+  assert.deepEqual(functionalJobsForShards(contract, ['functional-32', 'functional-2', 'functional-31', 'functional-35']), [
+    { name: 'functional-job-1', lanes: ['functional-32'] },
+    { name: 'functional-job-2', lanes: ['functional-2', 'functional-31'] },
+    { name: 'functional-job-19', lanes: ['functional-35'] },
   ]);
   assert.deepEqual(functionalJobsForShards(contract, []), []);
   assert.deepEqual(functionalJobsForShards(contract, contract.shards.map((shard) => shard.name)), contract.jobs);
@@ -860,7 +878,35 @@ test('native functional discovery preserves nested leaf titles and area tags', (
   }] });
   assert.deepEqual(loadValidator().parseListOutput(output, 'playwright.config.js'), [{
     config: 'playwright.config.js', project: 'functional', test: file, case: title, areas: ['album-details'],
+    runnerExclusive: false,
   }]);
+});
+
+validatorTest('a runner-exclusive case runs only in a one-lane job and agrees with its native tag', () => {
+  const validator = loadValidator();
+  const contract = readJson(shardContractPath);
+  const exclusive = ownedCases(contract).find((ownedCase) => ownedCase.runnerExclusive === true);
+  const shared = ownedCases(contract).find((ownedCase) => ownedCase.runnerExclusive !== true);
+  assert.ok(exclusive && shared);
+  const discovered = ownedCases(contract).map((ownedCase) => ({
+    ...ownedCase, areas: [ownedCase.area, ...(ownedCase.relatedAreas || [])], runnerExclusive: ownedCase.runnerExclusive === true,
+  }));
+  assert.deepEqual(validator.validateFunctionalShardContract(contract, discovered)
+    .filter((error) => /runner-exclusive|runnerExclusive/.test(error)), []);
+
+  const untagged = discovered.map((entry) => (entry.case === exclusive.case ? { ...entry, runnerExclusive: false } : entry));
+  assert.match(errorText(validator.validateFunctionalShardContract(contract, untagged)),
+    /runnerExclusive in the contract but has no @runner-exclusive tag/);
+  const tagged = discovered.map((entry) => (entry.case === shared.case ? { ...entry, runnerExclusive: true } : entry));
+  assert.match(errorText(validator.validateFunctionalShardContract(contract, tagged)),
+    /tagged @runner-exclusive but its contract entry is not runnerExclusive/);
+
+  const paired = readJson(shardContractPath);
+  for (const ownedCase of paired.shards.flatMap((shard) => shard.invocations.flatMap((invocation) => invocation.cases))) {
+    if (ownedCase.case === shared.case) ownedCase.runnerExclusive = true;
+  }
+  assert.match(errorText(validator.validateFunctionalShardContract(paired, null)),
+    /runner-exclusive case runs in two-lane job functional-job-\d+/);
 });
 
 validatorTest('validator rejects a contract area missing from native Playwright tags', () => {

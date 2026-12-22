@@ -36,6 +36,135 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run_reviews' && github.event.label.name != 'skip_tests' && !startsWith(github.event.label.name, 'ci:')) }}
 
 jobs:
+  # The prepared synthetic library of the production-calibration release, cached across runs (P9-CI-047, owner
+  # questions 47 and 59) under its fixture release and manifest, the migration set and the preparation code. No job
+  # waits for this one: on a hit it only looks the key up; on a miss it builds, dumps and saves the image for later
+  # runs while each production-calibration shard builds its own library as before. A shard that finds the key in the
+  # cache restores it, re-applies the grants, proves it against the dump's inventory and freezes it as its per-target
+  # images (scripts/ci/functional-golden-image.py restore-library-image). Synthetic fixtures only.
+  e2e_performance_library_image:
+    name: "E2E Performance: library image"
+    needs:
+      - review_scope
+      - review_prerequisites
+      - pr_agent_review
+      - codex_review
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_performance == 'true' && contains(needs.review_scope.outputs.performance_shards_json, '"synthetic-production-library-') && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ${{ github.workspace }}\album-haven-app
+    steps:
+      - name: Checkout pull request
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          path: album-haven-app
+          persist-credentials: false
+
+      - name: Refuse an untrusted ci timing contract
+        run: node scripts/ci/performance-ci-trust.cjs
+
+      - name: Restore the cached library image
+        id: library_image_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}\performance-library-image
+          key: performance-library-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}
+          lookup-only: true
+
+      # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
+      - name: Checkout trusted fixture downloader
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        env:
+          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          TRUSTED_ROOT: ${{ github.workspace }}\album-haven-trusted-ci
+        run: |
+          git init --quiet $env:TRUSTED_ROOT
+          git -C $env:TRUSTED_ROOT remote add origin "${{ github.server_url }}/${{ github.repository }}"
+          git -C $env:TRUSTED_ROOT sparse-checkout set --cone scripts/ci
+          git -C $env:TRUSTED_ROOT fetch --quiet --no-tags --depth=1 --filter=blob:none origin $env:TRUSTED_BASE_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Could not fetch trusted base commit $env:TRUSTED_BASE_SHA" }
+          git -C $env:TRUSTED_ROOT checkout --quiet --detach $env:TRUSTED_BASE_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Could not check out trusted base commit $env:TRUSTED_BASE_SHA" }
+
+      - name: Fetch immutable performance fixture
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        env:
+          ALBUM_HAVEN_FIXTURES_TOKEN: ${{ secrets.ALBUM_HAVEN_FIXTURES_TOKEN }}
+        run: |
+          & "${{ github.workspace }}\album-haven-trusted-ci\scripts\ci\fetch-test-fixtures.ps1" `
+            -Release fixtures-v1.0.30-production-calibration `
+            -Profile synthetic-large-library `
+            -ManifestSha256 8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97
+
+      # A prepared library stores absolute media paths. The fetch extracts to a fresh folder on each runner, so the
+      # production-calibration fixture moves to one fixed path wherever its image is built or restored; otherwise every
+      # app start from a restored image rewrites every stored path (run 50980247423).
+      - name: Place the production-calibration fixture at its fixed path
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        run: |
+          $fixed = Join-Path "${{ runner.temp }}" 'album-haven-fixtures-production-calibration'
+          $from = [IO.Path]::GetFullPath($env:ALBUM_HAVEN_FIXTURE_ROOT)
+          $media = [IO.Path]::GetFullPath($env:ALBUM_HAVEN_MEDIA_ROOT)
+          if (-not $media.StartsWith($from + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "The fixture media root $media is not inside the fixture root $from."
+          }
+          if (Test-Path -LiteralPath $fixed) { throw "$fixed already exists." }
+          Move-Item -LiteralPath $from -Destination $fixed
+          "ALBUM_HAVEN_FIXTURE_ROOT=$fixed" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ALBUM_HAVEN_MEDIA_ROOT=$fixed$($media.Substring($from.Length))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Set up Node.js
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Python
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up uv
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          version: "0.13.13"
+          enable-cache: false
+
+      - name: Install Python dependencies
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
+
+      # Loads and prepares the library as a shard's build does (Build-PerformanceImage), with the deploy image the
+      # cold-start target starts from, then dumps both.
+      - name: Build and dump the library image
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        run: |
+          $env:PGPASSWORD = $null
+          $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
+          .\scripts\ci\run-performance-shard.ps1 `
+            -FixtureProfile synthetic-large-library `
+            -FixtureMode preloaded-release `
+            -BasePort 4373 `
+            -DatabaseSuffixBase "pimg_${{ github.run_id }}_${{ github.run_attempt }}" `
+            -ShardName performance-library-image `
+            -LibraryImageExport "${{ runner.temp }}\performance-library-image"
+
+      - name: Print Postgres server log
+        if: ${{ failure() && steps.library_image_cache.outputs.cache-hit != 'true' }}
+        run: .\scripts\ci\write-postgres-server-log.ps1
+
+      - name: Save the library image to the cache
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}\performance-library-image
+          key: ${{ steps.library_image_cache.outputs.cache-primary-key }}
+
   test_android:
     name: Android Build, Lint and Unit Tests
     needs:
@@ -445,7 +574,7 @@ jobs:
           retention-days: 14
 
   test_components:
-    name: Component Tests (Pinned Chrome)
+    name: "Component Tests (Pinned Chrome): shard ${{ matrix.shard }}"
     needs:
       - review_scope
       - review_prerequisites
@@ -454,6 +583,12 @@ jobs:
     if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_components == 'true' }}
     runs-on: windows-2025
     timeout-minutes: 30
+    # Question 41 (owner-approved): three shards of spec files balanced by measured time
+    # (tests/ci/browser-suite-shards.json); the gates read the matrix's combined result.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -482,17 +617,23 @@ jobs:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_chrome.outputs.chrome-path }}
         run: node scripts/ci/write-foundation-version-manifest.cjs --profile=component --output=${{ runner.temp }}/foundation-version-manifest-component.json
 
+      - name: Validate browser suite shards
+        run: node scripts/ci/browser-suite-shard.cjs --validate
+
       - name: Run component tests
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_chrome.outputs.chrome-path }}
-        run: npm run test:component
+        run: |
+          $files = @(node scripts/ci/browser-suite-shard.cjs components ${{ matrix.shard }})
+          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Component shard ${{ matrix.shard }} has no files." }
+          npm run test:component -- @files
 
       # Screenshot failures keep their expected, actual and diff images for owner review.
       - name: Upload component test failure results
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:
-          name: component-test-results-${{ github.run_attempt }}
+          name: component-test-results-${{ matrix.shard }}-${{ github.run_attempt }}
           path: test-results/playwright-artifacts/components
           if-no-files-found: warn
           retention-days: 7
@@ -501,7 +642,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: foundation-versions-component-${{ github.run_attempt }}
+          name: foundation-versions-component-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/foundation-version-manifest-component.json
           if-no-files-found: error
           retention-days: 14
@@ -964,6 +1105,8 @@ jobs:
   # P9-CI-051: the short auth suite runs in the admin suite's job instead of paying a job's setup of
   # its own. Each suite keeps its own database, step, diagnostics artifact and gate result: the
   # outputs report each suite's own outcome, under its own name, to the verification gates.
+  # Question 41 (owner-approved): Phase 7 runs in two jobs. This one runs the auth suite and the admin
+  # suite's shard 1; e2e_phase7_boundary runs admin shard 2 (tests/ci/browser-suite-shards.json).
   e2e_phase7:
     name: "E2E: Phase 7 Auth and Admin"
     needs:
@@ -1093,15 +1236,17 @@ jobs:
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
+          $files = @(node scripts/ci/browser-suite-shard.cjs phase7-admin 1)
+          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Phase 7 admin shard 1 has no files." }
           if ($env:FOCUSED_STAGE -eq "exact") {
             $caseIds = @($env:FOCUSED_EXACT_CASES_JSON | ConvertFrom-Json)
             if ($caseIds.Count -gt 0) {
               $casePattern = ($caseIds | ForEach-Object { [regex]::Escape([string]$_) }) -join "|"
-              npm run test:e2e:phase7:admin -- --grep $casePattern
+              npm run test:e2e:phase7:admin -- --grep $casePattern --pass-with-no-tests @files
               exit $LASTEXITCODE
             }
           }
-          npm run test:e2e:phase7:admin
+          npm run test:e2e:phase7:admin -- @files
 
       - name: Teardown isolated PostgreSQL for the admin suite
         if: ${{ always() }}
@@ -1144,9 +1289,123 @@ jobs:
           "auth_result=$(Get-SuiteResult $env:AUTH_OUTCOME $env:ADMIN_OUTCOME)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "admin_result=$(Get-SuiteResult $env:ADMIN_OUTCOME $env:AUTH_OUTCOME)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
+  e2e_phase7_boundary:
+    name: "E2E: Phase 7 Admin Capability Boundary"
+    needs:
+      - review_scope
+      - review_prerequisites
+      - pr_agent_review
+      - codex_review
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_phase7_admin == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: windows-2025
+    timeout-minutes: 40
+    outputs:
+      admin_result: ${{ steps.phase7_results.outputs.admin_result }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          version: "0.13.13"
+          enable-cache: false
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
+
+      - name: Set up pinned Chrome
+        id: setup_phase7_chrome
+        uses: browser-actions/setup-chrome@v2
+        with:
+          chrome-version: "151.0.7922.138"
+
+      - name: Provision isolated PostgreSQL for the admin suite
+        id: provision_phase7_admin
+        if: ${{ !cancelled() && steps.setup_phase7_chrome.outcome == 'success' && needs.review_scope.outputs.run_phase7_admin == 'true' }}
+        run: |
+          .\scripts\ci\bootstrap-windows-postgres.ps1 `
+            -Mode Provision `
+            -ExpectedMajorVersion 17 `
+            -Pgbin $env:PGBIN `
+            -HostName 127.0.0.1 `
+            -DatabaseSuffix "p7b_${{ github.run_id }}_${{ github.run_attempt }}" `
+            -StatePath "${{ runner.temp }}\album-haven-phase7-boundary.state.json" `
+            -AppPrivilegeMode Inherited `
+            -SkipFixtureLoad
+
+      - name: Run Phase 7 admin-management suite
+        id: phase7_admin
+        if: ${{ !cancelled() && steps.provision_phase7_admin.outcome == 'success' }}
+        env:
+          PLAYWRIGHT_BROWSER: chrome
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_phase7_chrome.outputs.chrome-path }}
+          FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
+          FOCUSED_EXACT_CASES_JSON: ${{ needs.review_scope.outputs.focused_exact_cases_json }}
+        run: |
+          $env:PGPASSWORD = $null
+          $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
+          $files = @(node scripts/ci/browser-suite-shard.cjs phase7-admin 2)
+          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Phase 7 admin shard 2 has no files." }
+          if ($env:FOCUSED_STAGE -eq "exact") {
+            $caseIds = @($env:FOCUSED_EXACT_CASES_JSON | ConvertFrom-Json)
+            if ($caseIds.Count -gt 0) {
+              $casePattern = ($caseIds | ForEach-Object { [regex]::Escape([string]$_) }) -join "|"
+              npm run test:e2e:phase7:admin -- --grep $casePattern --pass-with-no-tests @files
+              exit $LASTEXITCODE
+            }
+          }
+          npm run test:e2e:phase7:admin -- @files
+
+      - name: Teardown isolated PostgreSQL for the admin suite
+        if: ${{ always() }}
+        run: |
+          $statePath = "${{ runner.temp }}\album-haven-phase7-boundary.state.json"
+          if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+            .\scripts\ci\bootstrap-windows-postgres.ps1 `
+              -Mode Teardown `
+              -ExpectedMajorVersion 17 `
+              -Pgbin $env:PGBIN `
+              -HostName 127.0.0.1 `
+              -DatabaseSuffix "p7b_${{ github.run_id }}_${{ github.run_attempt }}" `
+              -StatePath $statePath
+          }
+
+      - name: Upload Phase 7 admin diagnostics
+        if: ${{ !cancelled() && (steps.provision_phase7_admin.outcome == 'failure' || steps.phase7_admin.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase7-admin-boundary-debug-${{ github.run_attempt }}
+          path: test-results/playwright-artifacts/phase7-admin
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Report Phase 7 suite results
+        id: phase7_results
+        if: ${{ always() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+          ADMIN_OUTCOME: ${{ steps.phase7_admin.outcome }}
+        run: |
+          $result = if ($env:ADMIN_OUTCOME -eq 'success' -and $env:JOB_STATUS -ne 'success') { $env:JOB_STATUS } elseif ($env:ADMIN_OUTCOME) { $env:ADMIN_OUTCOME } else { 'skipped' }
+          "admin_result=$result" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
   # Owner-approved (2026-11-29): the phone suites run on every pull request and gate the merge.
   e2e_mobile:
-    name: "E2E: Phone Layout and Feedback"
+    name: "E2E: Phone Layout and Feedback: shard ${{ matrix.shard }}"
     needs:
       - review_scope
       - review_prerequisites
@@ -1155,6 +1414,12 @@ jobs:
     if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 45
+    # Question 41 (owner-approved): four shards of the layout and feedback spec files, balanced by
+    # measured time (tests/ci/browser-suite-shards.json); the gates read the matrix's combined result.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -1194,31 +1459,45 @@ jobs:
             -ExpectedMajorVersion 17 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
-            -DatabaseSuffix "mob_${{ github.run_id }}_${{ github.run_attempt }}" `
+            -DatabaseSuffix "mob_${{ github.run_id }}_${{ github.run_attempt }}_${{ matrix.shard }}" `
             -StatePath "${{ runner.temp }}\album-haven-mobile.state.json" `
             -AppPrivilegeMode Inherited `
             -SkipFixtureLoad
 
+      - name: Select this shard's phone spec files
+        id: mobile_files
+        run: |
+          node scripts/ci/browser-suite-shard.cjs --validate
+          if ($LASTEXITCODE -ne 0) { throw "Browser suite shards are invalid." }
+          foreach ($suite in @('layout', 'feedback')) {
+            $files = @(node scripts/ci/browser-suite-shard.cjs "mobile-$suite" ${{ matrix.shard }})
+            if ($LASTEXITCODE -ne 0) { throw "Could not read the mobile-$suite shard." }
+            "$suite=$($files -join ' ')" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
       - name: Run phone layout suite
         id: mobile_layout
+        if: ${{ steps.mobile_files.outputs.layout != '' }}
         env:
           PLAYWRIGHT_BROWSER: chrome
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_mobile_chrome.outputs.chrome-path }}
+          SHARD_FILES: ${{ steps.mobile_files.outputs.layout }}
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
-          npm run test:e2e:mobile:layout
+          npm run test:e2e:mobile:layout -- @($env:SHARD_FILES -split ' ')
 
       # Runs after a layout failure too, so one run reports both phone suites.
       - name: Run phone feedback suite
-        if: ${{ !cancelled() && (steps.mobile_layout.outcome == 'success' || steps.mobile_layout.outcome == 'failure') }}
+        if: ${{ !cancelled() && steps.mobile_files.outputs.feedback != '' && steps.mobile_files.outcome == 'success' }}
         env:
           PLAYWRIGHT_BROWSER: chrome
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_mobile_chrome.outputs.chrome-path }}
+          SHARD_FILES: ${{ steps.mobile_files.outputs.feedback }}
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
-          npm run test:e2e:mobile:feedback
+          npm run test:e2e:mobile:feedback -- @($env:SHARD_FILES -split ' ')
 
       - name: Teardown isolated PostgreSQL
         if: ${{ always() }}
@@ -1230,7 +1509,7 @@ jobs:
               -ExpectedMajorVersion 17 `
               -Pgbin $env:PGBIN `
               -HostName 127.0.0.1 `
-              -DatabaseSuffix "mob_${{ github.run_id }}_${{ github.run_attempt }}" `
+              -DatabaseSuffix "mob_${{ github.run_id }}_${{ github.run_attempt }}_${{ matrix.shard }}" `
               -StatePath $statePath
           }
 
@@ -1238,7 +1517,7 @@ jobs:
         if: ${{ failure() && !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: mobile-e2e-debug-${{ github.run_attempt }}
+          name: mobile-e2e-debug-${{ matrix.shard }}-${{ github.run_attempt }}
           path: |
             test-results/mobile-layout
             test-results/mobile-feedback
@@ -1259,8 +1538,9 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      # P9-CI-041: each job runs its shards side by side as lanes (tests/ci/functional-shards.json jobs).
-      max-parallel: 20
+      # P9-CI-041: each job runs its shards side by side as lanes (tests/ci/functional-shards.json jobs);
+      # runner-exclusive packs run one lane to a job (question 27).
+      max-parallel: 22
       matrix:
         job: ${{ fromJSON(needs.review_scope.outputs.functional_jobs_json) }}
     steps:
@@ -1468,6 +1748,23 @@ jobs:
             -Profile ${{ matrix.shard == 'utility-problematic-files' && 'utility-problematic-files' || 'synthetic-large-library' }} `
             -ManifestSha256 ${{ startsWith(matrix.shard, 'synthetic-production-library-') && '8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97' || '0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752' }}
 
+      # A prepared library stores absolute media paths. The fetch extracts to a fresh folder on each runner, so the
+      # production-calibration fixture moves to one fixed path wherever its image is built or restored; otherwise every
+      # app start from a restored image rewrites every stored path (run 50980247423).
+      - name: Place the production-calibration fixture at its fixed path
+        if: ${{ startsWith(matrix.shard, 'synthetic-production-library-') }}
+        run: |
+          $fixed = Join-Path "${{ runner.temp }}" 'album-haven-fixtures-production-calibration'
+          $from = [IO.Path]::GetFullPath($env:ALBUM_HAVEN_FIXTURE_ROOT)
+          $media = [IO.Path]::GetFullPath($env:ALBUM_HAVEN_MEDIA_ROOT)
+          if (-not $media.StartsWith($from + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "The fixture media root $media is not inside the fixture root $from."
+          }
+          if (Test-Path -LiteralPath $fixed) { throw "$fixed already exists." }
+          Move-Item -LiteralPath $from -Destination $fixed
+          "ALBUM_HAVEN_FIXTURE_ROOT=$fixed" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ALBUM_HAVEN_MEDIA_ROOT=$fixed$($media.Substring($from.Length))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -1555,6 +1852,16 @@ jobs:
           "ALBUM_HAVEN_FIXTURE_PROFILE=${{ steps.shard.outputs.fixture_profile }}" | Out-File `
             -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # The cached prepared library (e2e_performance_library_image saves it): on a hit the shard restores it instead
+      # of loading and preparing the library; on a miss it builds its own, as it always did.
+      - name: Restore the cached library image
+        id: library_image_cache
+        if: ${{ startsWith(matrix.shard, 'synthetic-production-library-') }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}\performance-library-image
+          key: performance-library-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}
+
       - name: Run sequential isolated performance shard
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_performance_chrome.outputs.chrome-path }}
@@ -1570,6 +1877,9 @@ jobs:
             ShardName = "${{ matrix.shard }}"
             Browser = "chrome"
             PerformanceContract = "ci"
+          }
+          if ("${{ steps.library_image_cache.outputs.cache-hit }}" -eq "true") {
+            $runnerArguments += @{ LibraryImage = "${{ runner.temp }}\performance-library-image" }
           }
           if ("${{ steps.shard.outputs.fixture_mode }}" -eq "preloaded-derived") {
             $generatorCheckout = Join-Path "${{ github.workspace }}" "album-haven-test-data"
@@ -2816,6 +3126,7 @@ jobs:
       - test_python
       - e2e_production_parity
       - e2e_phase7
+      - e2e_phase7_boundary
       - e2e_mobile
       - e2e_functional
       - e2e_performance_ci
@@ -2846,6 +3157,7 @@ jobs:
           # One job runs both Phase 7 suites and reports each suite's own result.
           PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7.outputs.auth_result || 'skipped' }}
           PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7.outputs.admin_result || 'skipped' }}
+          PHASE7_ADMIN_BOUNDARY_RESULT: ${{ needs.e2e_phase7_boundary.outputs.admin_result || 'skipped' }}
           MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
@@ -2864,7 +3176,7 @@ jobs:
               test_python = $env:PYTHON_RESULT
               e2e_production_parity = $env:PRODUCTION_PARITY_RESULT
               e2e_phase7_auth = $env:PHASE7_AUTH_RESULT
-              e2e_phase7_admin = $env:PHASE7_ADMIN_RESULT
+              e2e_phase7_admin = [string](node scripts/ci/join-shard-results.cjs $env:PHASE7_ADMIN_RESULT $env:PHASE7_ADMIN_BOUNDARY_RESULT)
               e2e_mobile = $env:MOBILE_RESULT
               e2e_functional = $env:FUNCTIONAL_RESULT
               e2e_performance_ci = $env:PERFORMANCE_RESULT
@@ -2884,9 +3196,11 @@ jobs:
       - test_python
       - e2e_production_parity
       - e2e_phase7
+      - e2e_phase7_boundary
       - e2e_mobile
       - e2e_functional
       - e2e_performance_ci
+      - e2e_performance_library_image
       - test_android
       - test_android_instrumentation
       - review_scope
@@ -2926,9 +3240,12 @@ jobs:
               changeClass: process.env.CHANGE_CLASS, selectedJobs: JSON.parse(process.env.SELECTED_JOBS_JSON || "null"),
               jobResults: {
                 ...Object.fromEntries(Object.entries(needs).map(([job, { result }]) => [job, result])),
-                // One job runs both Phase 7 suites and reports a result for each.
+                // e2e_phase7 runs the auth suite and admin shard 1, e2e_phase7_boundary admin shard 2.
                 e2e_phase7_auth: needs.e2e_phase7.outputs.auth_result || "skipped",
-                e2e_phase7_admin: needs.e2e_phase7.outputs.admin_result || "skipped",
+                e2e_phase7_admin: require("./scripts/ci/join-shard-results.cjs").joinShardResults([
+                  needs.e2e_phase7.outputs.admin_result || "skipped",
+                  needs.e2e_phase7_boundary.outputs.admin_result || "skipped",
+                ]),
               },
             };
             require("node:fs").writeFileSync(process.argv[1], JSON.stringify(input));
@@ -2990,9 +3307,12 @@ jobs:
           # One job runs both Phase 7 suites and reports each suite's own result.
           PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7.outputs.auth_result || 'skipped' }}
           PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7.outputs.admin_result || 'skipped' }}
+          PHASE7_ADMIN_BOUNDARY_RESULT: ${{ needs.e2e_phase7_boundary.outputs.admin_result || 'skipped' }}
           MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
+          PERFORMANCE_LIBRARY_IMAGE_RESULT: ${{ needs.e2e_performance_library_image.result }}
+          PERFORMANCE_SHARDS_JSON: ${{ needs.review_scope.outputs.performance_shards_json }}
           ANDROID_RESULT: ${{ needs.test_android.result }}
           ANDROID_INSTRUMENTATION_RESULT: ${{ needs.test_android_instrumentation.result }}
           CHANGE_CLASS: ${{ needs.review_scope.outputs.change_class }}
@@ -3014,6 +3334,7 @@ jobs:
             changeClass = $env:CHANGE_CLASS
             selectedJobs = @($env:SELECTED_JOBS_JSON | ConvertFrom-Json)
             functionalJobs = @($env:FUNCTIONAL_JOBS_JSON | ConvertFrom-Json | ForEach-Object { $_.name })
+            performanceShards = @($env:PERFORMANCE_SHARDS_JSON | ConvertFrom-Json)
             jobResults = @{
               test_js = $env:TEST_JS_RESULT
               test_components = $env:TEST_COMPONENTS_RESULT
@@ -3021,10 +3342,11 @@ jobs:
               test_python = $env:PYTHON_RESULT
               e2e_production_parity = $env:PRODUCTION_PARITY_RESULT
               e2e_phase7_auth = $env:PHASE7_AUTH_RESULT
-              e2e_phase7_admin = $env:PHASE7_ADMIN_RESULT
+              e2e_phase7_admin = [string](node scripts/ci/join-shard-results.cjs $env:PHASE7_ADMIN_RESULT $env:PHASE7_ADMIN_BOUNDARY_RESULT)
               e2e_mobile = $env:MOBILE_RESULT
               e2e_functional = $env:FUNCTIONAL_RESULT
               e2e_performance_ci = $env:PERFORMANCE_RESULT
+              e2e_performance_library_image = $env:PERFORMANCE_LIBRARY_IMAGE_RESULT
               test_android = $env:ANDROID_RESULT
               test_android_instrumentation = $env:ANDROID_INSTRUMENTATION_RESULT
               review_scope = $env:REVIEW_SCOPE_RESULT

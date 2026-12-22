@@ -136,7 +136,7 @@ async function expectKeptThroughCompletion(frames, page, albums, options) {
 test.describe('Cards change at Save', () => {
   test.describe.configure({ timeout: 240000 });
 
-  test("FTC-TAGS-034 Save removes an album's card within 350 ms of the click, while the files are still being written, when no second album remains", { tag: '@area:tag-edit' }, async ({
+  test("FTC-TAGS-034 Save removes an album's card within 350 ms of the click, while the files are still being written, when no second album remains", { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
     page, managedAppLifecycle, galleryActions, appBarActions, tagEditorActions,
   }) => {
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [TWIN, OTHER]);
@@ -145,7 +145,7 @@ test.describe('Cards change at Save', () => {
     await expectKeptThroughCompletion(frames, page, [TWIN]);
   });
 
-  test("FTC-TAGS-035 Save shows a new or renamed album's card within 350 ms of the click, while the files are still being written", { tag: '@area:tag-edit' }, async ({
+  test("FTC-TAGS-035 Save shows a new or renamed album's card within 350 ms of the click, while the files are still being written", { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
     page, managedAppLifecycle, galleryActions, appBarActions, tagEditorActions,
   }) => {
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [TWIN, OTHER]);

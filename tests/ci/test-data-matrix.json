@@ -6107,7 +6107,8 @@
           }
         ],
         "process": "restart"
-      }
+      },
+      "runsAlone": "After its watcher cleanup it still leaves its own watcher artist's rows: library.gallery_membership_artists, gallery_membership_entries, gallery_membership_change_log, local_artists, local_relation_dirty_albums and local_relation_album_facts, with local_cover_inventories and local_cover_inventory_contexts for a cover case. The write guard counted them as unowned on the hosted focused runs 51027626657 and 51032050652, so no case may follow it in its invocation. Alone, the whole-image restore before the next invocation is its exact restore (P9-CI-031, orchestrator 2026-12-22)."
     }
   },
   {
@@ -6528,7 +6529,8 @@
           }
         ],
         "process": "restart"
-      }
+      },
+      "runsAlone": "After its watcher cleanup it still leaves its own watcher artist's rows: library.gallery_membership_artists, gallery_membership_entries, gallery_membership_change_log, local_artists, local_relation_dirty_albums and local_relation_album_facts, with local_cover_inventories and local_cover_inventory_contexts for a cover case. The write guard counted them as unowned on the hosted focused runs 51027626657 and 51032050652, so no case may follow it in its invocation. Alone, the whole-image restore before the next invocation is its exact restore (P9-CI-031, orchestrator 2026-12-22)."
     }
   },
   {
@@ -6949,7 +6951,8 @@
           }
         ],
         "process": "restart"
-      }
+      },
+      "runsAlone": "After its watcher cleanup it still leaves its own watcher artist's rows: library.gallery_membership_artists, gallery_membership_entries, gallery_membership_change_log, local_artists, local_relation_dirty_albums and local_relation_album_facts, with local_cover_inventories and local_cover_inventory_contexts for a cover case. The write guard counted them as unowned on the hosted focused runs 51027626657 and 51032050652, so no case may follow it in its invocation. Alone, the whole-image restore before the next invocation is its exact restore (P9-CI-031, orchestrator 2026-12-22)."
     }
   },
   {
@@ -7370,7 +7373,8 @@
           }
         ],
         "process": "restart"
-      }
+      },
+      "runsAlone": "After its watcher cleanup it still leaves its own watcher artist's rows: library.gallery_membership_artists, gallery_membership_entries, gallery_membership_change_log, local_artists, local_relation_dirty_albums and local_relation_album_facts, with local_cover_inventories and local_cover_inventory_contexts for a cover case. The write guard counted them as unowned on the hosted focused runs 51027626657 and 51032050652, so no case may follow it in its invocation. Alone, the whole-image restore before the next invocation is its exact restore (P9-CI-031, orchestrator 2026-12-22)."
     }
   },
   {
@@ -7792,7 +7796,8 @@
           }
         ],
         "process": "restart"
-      }
+      },
+      "runsAlone": "After its watcher cleanup it still leaves its own watcher artist's rows: library.gallery_membership_artists, gallery_membership_entries, gallery_membership_change_log, local_artists, local_relation_dirty_albums and local_relation_album_facts, with local_cover_inventories and local_cover_inventory_contexts for a cover case. The write guard counted them as unowned on the hosted focused runs 51027626657 and 51032050652, so no case may follow it in its invocation. Alone, the whole-image restore before the next invocation is its exact restore (P9-CI-031, orchestrator 2026-12-22)."
     }
   },
   {
@@ -8213,7 +8218,8 @@
           }
         ],
         "process": "restart"
-      }
+      },
+      "runsAlone": "After its watcher cleanup it still leaves its own watcher artist's rows: library.gallery_membership_artists, gallery_membership_entries, gallery_membership_change_log, local_artists, local_relation_dirty_albums and local_relation_album_facts, with local_cover_inventories and local_cover_inventory_contexts for a cover case. The write guard counted them as unowned on the hosted focused runs 51027626657 and 51032050652, so no case may follow it in its invocation. Alone, the whole-image restore before the next invocation is its exact restore (P9-CI-031, orchestrator 2026-12-22)."
     }
   },
   {
@@ -102460,7 +102466,8 @@
           }
         ],
         "process": "restart"
-      }
+      },
+      "runsAlone": "After its watcher cleanup it still leaves its own watcher artist's rows: library.gallery_membership_artists, gallery_membership_entries, gallery_membership_change_log, local_artists, local_relation_dirty_albums and local_relation_album_facts, with local_cover_inventories and local_cover_inventory_contexts for a cover case. The write guard counted them as unowned on the hosted focused runs 51027626657 and 51032050652, so no case may follow it in its invocation. Alone, the whole-image restore before the next invocation is its exact restore (P9-CI-031, orchestrator 2026-12-22)."
     }
   },
   {
@@ -102886,7 +102893,8 @@
           }
         ],
         "process": "restart"
-      }
+      },
+      "runsAlone": "After its watcher cleanup it still leaves its own watcher artist's rows: library.gallery_membership_artists, gallery_membership_entries, gallery_membership_change_log, local_artists, local_relation_dirty_albums and local_relation_album_facts, with local_cover_inventories and local_cover_inventory_contexts for a cover case. The write guard counted them as unowned on the hosted focused runs 51027626657 and 51032050652, so no case may follow it in its invocation. Alone, the whole-image restore before the next invocation is its exact restore (P9-CI-031, orchestrator 2026-12-22)."
     }
   },
   {

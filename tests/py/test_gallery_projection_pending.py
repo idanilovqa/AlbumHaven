@@ -229,7 +229,7 @@ class _SnapshotConnection:
 
 
 def _pending_repository(monkeypatch, config, *, generation=2):
-    context = {"library_id": 1, "generation": generation}
+    context = {"library_id": 1, "generation": generation, "publication_revision": 1}
     repository = browse.PostgresLibraryBrowseRepository(
         config, connect=lambda _: _SnapshotConnection(), album_ratings_service=_EmptyAlbumRatingsService())
     monkeypatch.setattr(gallery, "gallery_projection_context", lambda _: context)

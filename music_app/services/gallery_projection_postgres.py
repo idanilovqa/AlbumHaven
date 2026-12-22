@@ -346,12 +346,13 @@ def _first(cursor):
 
 
 def gallery_projection_context(connection):
-    """The local library's gallery generation, one keyed statement; None without its projection state row.
+    """The local library's gallery generation and publication count (0416), one keyed statement; None without its
+    projection state row.
 
     The projection tables (0086; occurrence revision 0094) are part of every migrated database; only the
     incremental membership flag is still probed, inline."""
     return _first(connection.execute("""
-        select state.library_id, state.generation,
+        select state.library_id, state.generation, state.publication_revision,
           to_regclass('library.gallery_membership_headers') is not null as incremental_membership
         from app.bootstrap_owners owner
         join library.libraries library on library.owner_account_id = owner.account_id
@@ -359,6 +360,27 @@ def gallery_projection_context(connection):
         join library.gallery_projection_state state on state.library_id = library.id
         where owner.owner_key = 'local-bootstrap-owner'
     """))
+
+
+def gallery_tree_revision(connection, context):
+    """The revision of what the published artist trees list: the gallery generation, marked as behind while a
+    header of the current builder lags it or the background catch-up still has albums to publish (its first batch
+    already moves the headers). It moves when an edit is published, once when an edit leaves the published headers
+    behind (the tree then serves the last published list), and once when the catch-up or the full relation
+    publication brings the last of them up to date, never per catch-up batch (owner, 2026-12-08 and 2026-12-17).
+    Keyed reads: the library's headers, one row per published scope, and its catch-up cursor (0344)."""
+    if not context.get("incremental_membership"):
+        return str(context["generation"])
+    row = _first(connection.execute("""
+        select exists (
+          select 1 from library.gallery_membership_headers
+          where library_id = %(library_id)s and builder_version = %(builder_version)s
+            and source_generation < %(generation)s
+        ) or exists (
+          select 1 from library.gallery_membership_catch_up where library_id = %(library_id)s
+        ) as behind
+    """, {**context, "builder_version": BUILDER_VERSION})) or {}
+    return f"{context['generation']}-behind" if row.get("behind") else str(context["generation"])
 
 
 def _ready_header(connection, context, view_state, *, include_sidebar=True):
@@ -393,9 +415,10 @@ def _header(connection, context, view_state, *, allow_stale, include_sidebar=Tru
 
 
 def load_gallery_projection_sidebar(connection, view_state, *, context=None, allow_stale=False):
-    """The first window of the scope's published tree, its album count and its artist count; with
-    ``allow_stale``, the last published header while the current generation's is not caught up yet. None when no
-    header was ever published. Later windows are read by rank (gallery_artist_tree)."""
+    """The first window of the scope's published tree, its album count and its artist count. With ``allow_stale``
+    a header an edit has moved the generation past still answers, as it does for the page
+    (``load_gallery_projection_page``) until its owner republishes it. None when no header was ever published.
+    Later windows are read by rank (gallery_artist_tree)."""
     context = context if context is not None else gallery_projection_context(connection)
     if not context:
         return None

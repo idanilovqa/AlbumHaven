@@ -544,7 +544,13 @@ _HOME_ROOT_PARAMS = frozenset({
 
 
 class GalleryProjectionPending(RuntimeError):
-    """Gallery awaits a valid persisted membership projection."""
+    """Gallery awaits a valid persisted membership projection. A root artist tree's miss carries the gallery's
+    ``publication_revision`` (0416) read in the same snapshot, so its reader asks again once /status reports a
+    later publication instead of on a timer."""
+
+    def __init__(self, message: str, *, publication_revision: int | None = None) -> None:
+        super().__init__(message)
+        self.publication_revision = publication_revision
 
 
 class SearchProjectionPending(RuntimeError):
@@ -1024,21 +1030,31 @@ class PostgresLibraryBrowseRepository:
             logging.getLogger(__name__).warning("Loose Tracks preparation state could not be read.", exc_info=True)
             return {"loose_tracks_preparation": None, "loose_tracks_revision": None}
 
-    def artist_tree_revision(self) -> str | None:
-        """For /status: the artist tree's own revision, the gallery's source generation; one keyed read. It moves only
-        when what the tree lists can change (albums, artists, roots, relations), never for album-only work such as a
-        cover lookup or a gallery catch-up batch, so an open tree reads again only when it may differ (owner,
-        2026-12-08: the whole tree, 531 KB, was read on every inventory advance)."""
-        from music_app.services.gallery_projection_postgres import gallery_projection_context
+    def artist_tree_status(self) -> dict[str, str | None]:
+        """For /status, from one keyed read:
+
+        - ``artist_tree_revision``, what the published trees list (``gallery_tree_revision``): the gallery's
+          source generation, marked while a published header lags it. It moves only when what the tree lists can
+          change (albums, artists, roots, relations) and once more when the last lagging header catches up, never
+          for album-only work such as a cover lookup or a gallery catch-up batch, so an open tree reads again only
+          when it may differ (owner, 2026-12-08: the whole tree, 531 KB, was read on every inventory advance;
+          2026-12-17: the last published list updates in place once the rebuild finishes).
+        - ``gallery_publication_revision``, the count of gallery publications (0416). Only a tree whose scope was
+          not yet published watches it, and asks again when it moves (owner, 2026-12-16)."""
+        from music_app.services.gallery_projection_postgres import gallery_projection_context, gallery_tree_revision
 
         try:
             with self._browse_connection_context() as connection:
                 gallery = gallery_projection_context(connection)
+                tree_revision = gallery_tree_revision(connection, gallery) if gallery else None
         except Exception:
             # Status stays observational: without the revision the page falls back to the inventory revision.
             logging.getLogger(__name__).warning("The artist tree revision could not be read.", exc_info=True)
-            return None
-        return str(gallery["generation"]) if gallery else None
+            gallery = tree_revision = None
+        return {
+            "artist_tree_revision": tree_revision,
+            "gallery_publication_revision": str(gallery["publication_revision"]) if gallery else None,
+        }
 
     def _read_library_loose_tracks(
         self,
@@ -1656,19 +1672,16 @@ class PostgresLibraryBrowseRepository:
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
             )
             _plan_keyed_reads(connection)
+            # Owner REC-007: the published gallery header holds the complete tree, as the page load uses it. A
+            # header an edit has moved the generation past answers until its owner republishes it; a scope not yet
+            # published answers pending (6.5) before anything else is read. Never a recount of the library (audit
+            # 2026-12-09 H2).
+            projected_sidebar = _load_root_tree_projection(connection, view_state, allow_stale=True)
             relation_alias_maps = self._load_keyed_alias_maps(connection=connection)
             root_alias_to_canonical = _root_alias_view(relation_alias_maps)
             support_state = self._inventory_repository.load_support_state(
                 connection=connection,
             )
-            # Owner REC-007: the published gallery header holds the complete tree, as the page load uses it. A
-            # header one generation behind answers until its catch-up publishes; before the first is published the
-            # route answers pending. Never a recount of the library (audit 2026-12-09 H2).
-            from music_app.services.gallery_projection_postgres import load_gallery_projection_sidebar
-
-            projected_sidebar = load_gallery_projection_sidebar(connection, view_state, allow_stale=True)
-            if projected_sidebar is None:
-                raise GalleryProjectionPending("Gallery is being prepared.")
             preview_artists = [item["artist"] for item in projected_sidebar[0][:_STARTUP_PREVIEW_ARTIST_LIMIT]]
             include_alias_names(relation_alias_maps, preview_artists)
             candidate_artists = _expanded_artist_name_list(
@@ -1841,22 +1854,19 @@ class PostgresLibraryBrowseRepository:
         self,
         *,
         query_params: Mapping[str, object] | None = None,
+        allow_stale: bool = False,
     ) -> dict[str, object]:
         """The tree's first window with the scope's counts; for a selected artist (``artist``) deeper in the tree,
-        the window around it, so the selection shows without the whole tree."""
-        from music_app.services.gallery_projection_postgres import load_gallery_projection_sidebar
-
+        the window around it, so the selection shows without the whole tree. With ``allow_stale``, a header an edit
+        has moved the generation past answers until its owner republishes it."""
         params = query_params or {}
         artist = str(params.get("artist") or "").strip()
         with self._browse_connection_context() as connection:
             connection.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
             )
-            projected = load_gallery_projection_sidebar(connection, _root_sidebar_view_state(params))
-            if projected is None:
-                # The scope's owners (startup, scans, the watcher, tag saves) build it; a request never does (6.5).
-                raise GalleryProjectionPending("Gallery is being prepared.")
-            artists_sidebar, album_count, artist_count = projected
+            artists_sidebar, album_count, artist_count = _load_root_tree_projection(
+                connection, _root_sidebar_view_state(params), allow_stale=allow_stale)
             window = None
             if artist and (artist_count or 0) > len(artists_sidebar) and not any(
                     item.get("artist") == artist for item in artists_sidebar):
@@ -5720,7 +5730,12 @@ def _read_artist_tree_window(connection, params: Mapping[str, object], *, artist
         raise GalleryProjectionPending("Gallery is being prepared.")
     library_id = context["library_id"]
     scope_key = gallery_projection_scope_key(_root_sidebar_view_state(params))
-    header = tree.artist_tree_header(connection, library_id, scope_key)
+    try:
+        header = tree.artist_tree_header(connection, library_id, scope_key)
+    except GalleryProjectionPending as pending:
+        # The page asks again once /status reports a later publication than this one (fetchArtistTree).
+        raise GalleryProjectionPending(
+            str(pending), publication_revision=context["publication_revision"]) from pending
     payload: dict[str, object] = {"artist_count": header["artist_count"], "revision": header["revision"]}
     if artist:
         rank = tree.artist_tree_rank(connection, library_id, scope_key, artist_name=artist)
@@ -9020,33 +9035,6 @@ _PROBLEMATIC_INDEX_CURSOR_GENERATION = -1
 _T = TypeVar("_T")
 
 
-def _root_browse_canonical_sql(library_id_sql: str, artist_name_sql: str) -> str:
-    """The canonical name root browse groups ``artist_name_sql`` under, read by key from the relation
-    projection: ``_root_browse_alias_to_canonical`` in SQL, which drops collaboration-form aliases
-    (``selected_artist_membership.collaboration_alias_of``: the alias is its canonical followed by
-    "&", "/", ";", "feat", "featuring", "with", "vs" or "x")."""
-    folded = r"pg_catalog.lower(pg_catalog.regexp_replace(pg_catalog.btrim({}), '\s+', ' ', 'g'))"
-    alias_key, canonical_key = folded.format(artist_name_sql), folded.format("(root_alias.payload #>> '{}')")
-    remainder = (
-        f"pg_catalog.btrim(pg_catalog.substr({alias_key}, pg_catalog.length({canonical_key}) + 1))"
-    )
-    return rf"""
-        select root_alias.payload #>> '{{}}'
-        from library.local_relation_projection_entries root_alias
-        where root_alias.library_id = {library_id_sql}
-          and root_alias.section = 'alias_to_canonical'
-          and root_alias.entry_key = {artist_name_sql}
-          and not (
-            {canonical_key} <> ''
-            and {alias_key} <> {canonical_key}
-            and pg_catalog.left({alias_key}, pg_catalog.length({canonical_key})) = {canonical_key}
-            and (
-              pg_catalog.left({remainder}, 1) in ('&', '/', ';')
-              or {remainder} ~* '^(feat|featuring|with|vs|x)\M'
-            )
-          )
-    """
-
 _LOCAL_LIBRARY_ID_SQL = """
     select libraries.id
     from app.bootstrap_owners owners
@@ -9547,6 +9535,22 @@ def _utility_problem_ignore_payload(row_payload: Mapping[str, object]) -> dict[s
             or (identity if scope == "album" else "/".join(part for part in (Path(identity).parent.name, Path(identity).name) if part))
         ) if target_missing else "",
     }
+
+
+def _load_root_tree_projection(connection, view_state, *, allow_stale=False):
+    """The first window of the scope's published artist tree, its album count and its artist count
+    (``load_gallery_projection_sidebar``). A scope not yet published raises GalleryProjectionPending
+    with the publication revision of the same snapshot; its owners (startup, scans, the watcher, saves) publish it,
+    a request never does (6.5). With ``allow_stale``, as for the page, a header an edit has moved the generation past
+    still answers until its owner republishes it."""
+    from music_app.services.gallery_projection_postgres import gallery_projection_context, load_gallery_projection_sidebar
+
+    context = gallery_projection_context(connection)
+    tree = load_gallery_projection_sidebar(connection, view_state, context=context, allow_stale=allow_stale)
+    if tree is None:
+        raise GalleryProjectionPending(
+            "Gallery is being prepared.", publication_revision=context["publication_revision"] if context else None)
+    return tree
 
 
 def _root_sidebar_view_state(query_params: Mapping[str, object] | None) -> dict[str, object]:

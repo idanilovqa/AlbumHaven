@@ -2446,49 +2446,56 @@ function withKnownUnreachable(init) {
   return { ...init, headers };
 }
 
+// One projection-backed request. No answer at all, or the device copy's worker giving up on the server,
+// rejects with `serverUnreachable` set; so does a gateway's answer once health checks confirm the server
+// is unreachable, and otherwise it rejects as that request's own failure. Any other answer, a pending
+// 503 included, is returned as it is.
+async function fetchProjectionOnce(url, init) {
+  let response;
+  try {
+    response = await fetchGivingUpWhenUnreachable(url, withKnownUnreachable(init));
+  } catch (error) {
+    // fetch rejects with a TypeError when no answer arrives; an abort is the caller's own.
+    if (error?.name === 'TypeError') {
+      error.serverUnreachable = true;
+      noteServerUnreachable();
+    }
+    throw error;
+  }
+  if (isDeviceCopyGiveUp(response)) {
+    noteServerUnreachable();
+    throw Object.assign(new Error('Album Haven could not be reached.'), { status: response.status, serverUnreachable: true });
+  }
+  if (isGatewayFailure(response)) {
+    const unreachable = await confirmServerUnreachable();
+    throw Object.assign(new Error(unreachable
+      ? `Album Haven could not be reached (${response.status}).`
+      : `Album Haven could not finish this request (${response.status}). Try again.`), {
+      status: response.status, serverUnreachable: unreachable,
+    });
+  }
+  // An answer from the device copy is shown as kept data. Only one carrying the worker's verdict
+  // switches the page to the server unavailable (probed until it answers); one given sooner for
+  // data already kept while the server is only silent (instant return) leaves the state as it is.
+  if (isDeviceCopyAnswer(response)) {
+    serverReachability.copyServed = true;
+    if (response.headers?.get?.('X-Album-Haven-Server') === 'unavailable') noteServerUnreachable();
+    return response;
+  }
+  noteServerReachable();
+  return response;
+}
+
 // While the server publishes the library, projection-backed requests answer 503
 // with a pending code. The same request repeats once per second for up to 60 s;
-// aborting init.signal cancels the wait without another request. No answer at all, or the device
-// copy's worker giving up on the server, rejects with `serverUnreachable` set; so does a gateway's
-// answer once health checks confirm the server is unreachable, and otherwise it rejects as that
-// request's own failure.
+// aborting init.signal cancels the wait without another request. A root artist tree never comes
+// here: it waits for the publication instead (fetchArtistTree).
 async function fetchRetryingPendingProjection(url, init) {
   const signal = init?.signal;
   const deadline = Date.now() + 60000;
   while (true) {
-    let response;
-    try {
-      response = await fetchGivingUpWhenUnreachable(url, withKnownUnreachable(init));
-    } catch (error) {
-      // fetch rejects with a TypeError when no answer arrives; an abort is the caller's own.
-      if (error?.name === 'TypeError') {
-        error.serverUnreachable = true;
-        noteServerUnreachable();
-      }
-      throw error;
-    }
-    if (isDeviceCopyGiveUp(response)) {
-      noteServerUnreachable();
-      throw Object.assign(new Error('Album Haven could not be reached.'), { status: response.status, serverUnreachable: true });
-    }
-    if (isGatewayFailure(response)) {
-      const unreachable = await confirmServerUnreachable();
-      throw Object.assign(new Error(unreachable
-        ? `Album Haven could not be reached (${response.status}).`
-        : `Album Haven could not finish this request (${response.status}). Try again.`), {
-        status: response.status, serverUnreachable: unreachable,
-      });
-    }
-    // An answer from the device copy is shown as kept data. Only one carrying the worker's verdict
-    // switches the page to the server unavailable (probed until it answers); one given sooner for
-    // data already kept while the server is only silent (instant return) leaves the state as it is.
-    if (isDeviceCopyAnswer(response)) {
-      serverReachability.copyServed = true;
-      if (response.headers?.get?.('X-Album-Haven-Server') === 'unavailable') noteServerUnreachable();
-      return response;
-    }
-    noteServerReachable();
-    if (response.status !== 503) return response;
+    const response = await fetchProjectionOnce(url, init);
+    if (response.status !== 503 || isDeviceCopyAnswer(response)) return response;
     const pending = await response.clone().json().catch(() => null);
     if (!['search_projection_pending', 'gallery_projection_pending'].includes(pending?.code) || Date.now() >= deadline) return response;
     await new Promise((resolve, reject) => {
@@ -5155,18 +5162,55 @@ function resolveSidebarVirtualWindow(sidebarArtists = [], options = {}) {
   };
 }
 
-function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
-  const activeSurface = resolveSidebarSurface(view);
+// The tree's leading All artists row, or null when the tree shows none.
+function resolveSidebarAllArtistsRow(view = {}, sidebarArtists = [], options = {}) {
   const showAllArtistsLink = Object.prototype.hasOwnProperty.call(options, 'showAllArtistsOverride')
     && options.showAllArtistsOverride !== null
     ? Boolean(options.showAllArtistsOverride)
     : view.show_all_artists_sidebar_link !== false;
+  if (!showAllArtistsLink) return null;
+  return {
+    count: resolveSidebarArtistCount(view, sidebarArtists),
+    selected: Object.prototype.hasOwnProperty.call(options, 'allArtistsActiveOverride')
+      ? Boolean(options.allArtistsActiveOverride)
+      : Boolean(resolveSidebarSurface(view) === 'albums'
+        && (view.all_artists_active || (!view.query && !resolveSidebarSelectedArtist(view, options)))),
+    disabled: !sidebarArtists.length && Boolean(String(view.query || '').trim()),
+  };
+}
+
+function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
+  const allArtists = resolveSidebarAllArtistsRow(view, sidebarArtists, options);
+  return (allArtists ? window.NavigationTree.renderItem({
+    label: 'All artists', href: '/albums', key: 'all-artists', count: allArtists.count,
+    selected: allArtists.selected, attributes: { 'data-nav': '1', 'data-sidebar-all-artists': '1' },
+    disabled: allArtists.disabled,
+  }) + window.NavigationTree.renderSeparator({ label: 'Artists' }) : '') + buildSidebarArtistRowsHtml(view, sidebarArtists, options);
+}
+
+// Puts the tree's markup in `container`. A tree that already leads with All artists keeps that row and its
+// separator, updated in place, and replaces only the rows under them: a window scroll or a newly arrived list
+// never swaps the row out from under a pointer or keyboard on it (FTC-GALLERY-STARTUP-005Q's Home click).
+function renderSidebarListMarkup(container, view = {}, sidebarArtists = [], options = {}) {
+  const allArtists = resolveSidebarAllArtistsRow(view, sidebarArtists, options);
+  const mounted = container.firstElementChild;
+  const separator = mounted?.nextElementSibling;
+  if (!allArtists
+    || !mounted?.matches?.('[data-sidebar-all-artists="1"]')
+    || !separator?.matches?.('.navigation-tree-separator')
+    || (mounted.getAttribute('aria-disabled') === 'true') !== allArtists.disabled) {
+    container.innerHTML = buildSidebarHtml(view, sidebarArtists, options);
+    return;
+  }
+  window.NavigationTree.updateItem(mounted, { count: allArtists.count });
+  window.NavigationTree.setItemSelected(mounted, allArtists.selected);
+  while (separator.nextSibling) separator.nextSibling.remove();
+  separator.insertAdjacentHTML('afterend', buildSidebarArtistRowsHtml(view, sidebarArtists, options));
+}
+
+function buildSidebarArtistRowsHtml(view = {}, sidebarArtists = [], options = {}) {
   const selectedArtist = resolveSidebarSelectedArtist(view, options);
   const artistList = resolveSidebarArtistList({}, sidebarArtists);
-  const artistCount = resolveSidebarArtistCount(view, artistList);
-  const allArtistsActive = Object.prototype.hasOwnProperty.call(options, 'allArtistsActiveOverride')
-    ? Boolean(options.allArtistsActiveOverride)
-    : Boolean(activeSurface === 'albums' && (view.all_artists_active || (!view.query && !selectedArtist)));
   const renderItem = window.NavigationTree.renderItem;
   const requestedWindow = options.virtualWindow?.virtualized
     ? options.virtualWindow
@@ -5184,11 +5228,7 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
     }
     : requestedWindow;
   const visibleArtists = artistList.slice(virtualWindow.start, virtualWindow.end).filter(Boolean);
-  let html = showAllArtistsLink ? renderItem({
-    label: 'All artists', href: '/albums', key: 'all-artists', count: artistCount,
-    selected: allArtistsActive, attributes: { 'data-nav': '1', 'data-sidebar-all-artists': '1' },
-    disabled: !sidebarArtists.length && Boolean(String(view.query || '').trim()),
-  }) + window.NavigationTree.renderSeparator({ label: 'Artists' }) : '';
+  let html = '';
   if (!sidebarArtists.length && String(view.query || '').trim()) {
     html += window.NavigationTree.renderEmpty({ text: 'No match found' });
   }
@@ -5214,6 +5254,7 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
   if (virtualWindow.virtualized && virtualWindow.after > 0) {
     html += `<div class="sidebar-virtual-spacer" data-sidebar-virtual-spacer="after" aria-hidden="true" style="height:${virtualWindow.after}px"></div>`;
   }
+  if (options.treeBuilding) html += window.NavigationTree.renderSkeleton();
   return html;
 }
 
@@ -5253,7 +5294,7 @@ function buildSidebarStructureSignature(sidebarArtists = [], options = {}) {
     : 'all';
   // An empty search answer shows "No match found", so whether a search is on is part of an empty tree's shape.
   const emptySearch = !artistList.length && String(options.view?.query || '').trim() ? '1' : '0';
-  return `${showAllArtistsLink}:${sidebarArtistGeneration(artistList.rows)}:${artistList.start}:${artistList.length}:${virtualWindow}:${emptySearch}`;
+  return `${showAllArtistsLink}:${sidebarArtistGeneration(artistList.rows)}:${artistList.start}:${artistList.length}:${virtualWindow}:${emptySearch}:${options.treeBuilding ? '1' : '0'}`;
 }
 
 function applySidebarSelectionMarkup(container, options = {}) {
@@ -8677,6 +8718,11 @@ function renderSidebar() {
   const sidebarShowAllArtistsOverride = Object.prototype.hasOwnProperty.call(state.gallery, 'sidebarShowAllArtistsOverride')
     ? state.gallery.sidebarShowAllArtistsOverride
     : null;
+  // While the library's tree waits for its first publication (awaitFirstArtistTreePublication), the rows the
+  // page already has stay clickable, the start-up preview's or a selected page's own artist (FTC-GALLERY-STARTUP-008P,
+  // FTC-GALLERY-PUBLICATION-001), and placeholder rows stand under them for the rest until the published tree
+  // replaces them (owner, question 36). A search tree lists its own matches.
+  const treeBuilding = Boolean(state.ui.rootArtistTreeBuilding) && !String(v?.query || '').trim();
   const sidebarArtists = resolveSidebarArtists(v, sidebarOverride);
   const artistList = resolveSidebarArtistList(v, sidebarArtists);
   const pendingSidebarSelectedArtist = String(state.ui.pendingSidebarSelectedArtist || '').trim();
@@ -8735,6 +8781,7 @@ function renderSidebar() {
     selectedArtistOverride: selectionSuppressed ? '' : effectiveView.selected_artist,
     allArtistsActiveOverride: effectiveAllArtistsActive,
     virtualWindow,
+    treeBuilding,
   };
   el.dataset.sidebarVirtualized = virtualWindow.virtualized ? 'true' : 'false';
   const structureSignature = buildSidebarStructureSignature(artistList, sidebarRenderOptions);
@@ -8742,7 +8789,7 @@ function renderSidebar() {
     applySidebarSelectionMarkup(el, sidebarRenderOptions);
   } else {
     const focusIdentity = captureSidebarFocus(el);
-    el.innerHTML = buildSidebarHtml(v, artistList, sidebarRenderOptions);
+    renderSidebarListMarkup(el, v, artistList, sidebarRenderOptions);
     el.dataset.sidebarStructureSignature = structureSignature;
     restoreSidebarFocus(el, focusIdentity);
   }
@@ -30120,6 +30167,40 @@ function artistTreeStatusRevision(status = state.status) {
   return typeof revision === 'string' && revision ? revision : null;
 }
 
+// Every read of the library's whole artist tree goes through here. A scope not yet published answers pending with
+// the gallery publication it missed; the read then waits under its own key until /status reports a later
+// publication (owner, 2026-12-16: "i need proper architecture"): one request per publication, no retry loop and
+// no give-up timer. Resolves to the response, or to null while the read waits. `resume` asks again; without it the
+// status poll's own call asks again once the wait is cleared.
+async function fetchArtistTree(key, url, init, resume = null) {
+  const response = await fetchProjectionOnce(url, init);
+  if (response.status !== 503 || isDeviceCopyAnswer(response)) return response;
+  const pending = await response.clone().json().catch(() => null);
+  if (pending?.code !== 'gallery_projection_pending') return response;
+  const revision = pending.publication_revision;
+  state.ui.artistTreePublicationWaits = {
+    ...state.ui.artistTreePublicationWaits,
+    [key]: { revision: typeof revision === 'string' ? revision : null, resume },
+  };
+  return null;
+}
+
+function artistTreeAwaitsPublication(key) {
+  return Boolean(state.ui.artistTreePublicationWaits?.[key]);
+}
+
+// From the status poll: a tree read that missed an earlier publication than /status reports asks again, once.
+function resumeArtistTreeReadsAfterPublication(status = state.status) {
+  const revision = status?.gallery_publication_revision;
+  const waits = state.ui.artistTreePublicationWaits;
+  if (typeof revision !== 'string' || !revision || !waits) return;
+  const due = Object.entries(waits).filter(([, wait]) => wait.revision !== revision);
+  if (!due.length) return;
+  state.ui.artistTreePublicationWaits = Object.fromEntries(
+    Object.entries(waits).filter(([, wait]) => wait.revision === revision));
+  due.forEach(([, wait]) => wait.resume?.());
+}
+
 // Watcher changes reach the tree on their own, without reloading the gallery or an open album.
 // A tree the server sends (a whole tree, or a window of the root tree) shows the saves this page is still
 // writing (optimistic-artist-tree.js).
@@ -30133,8 +30214,10 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
     state.ui.pendingArtistTreeRefresh = false;
     return;
   }
+  // The tree's own revision, when the server reports one, decides alone: the catch-up that brings the published
+  // list up to date moves it without a later inventory revision (owner, 2026-12-17).
   const treeRevision = Number(state.ui.appliedArtistTreeInventoryMutationRevision);
-  if (Number.isSafeInteger(treeRevision) && treeRevision >= revision) {
+  if (!statusTreeRevision && Number.isSafeInteger(treeRevision) && treeRevision >= revision) {
     state.ui.pendingArtistTreeRefresh = false;
     return;
   }
@@ -30144,9 +30227,10 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
     state.ui.pendingArtistTreeRefresh = false;
     return;
   }
-  // A gallery request in flight owns the view; the tree waits for the next poll.
+  // A gallery request in flight owns the view, and a tree waiting on a publication asks only once that lands;
+  // either way the tree waits for a later poll.
   const viewBusy = () => Boolean(state.ui.pendingViewTransition || state.ui.activeViewRequestUrl);
-  if (viewBusy()) return;
+  if (viewBusy() || artistTreeAwaitsPublication('inventory')) return;
   const viewRevision = readViewStateRevision();
   // A root tree held a window at a time re-reads the window it holds, by rank; never the whole tree.
   const windowStart = state.view.artists_sidebar_start;
@@ -30155,9 +30239,10 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
     ? buildSidebarArtistWindowUrl(state.view, { start: windowStart, size: SIDEBAR_ARTIST_WINDOW_SIZE })
     : buildApiUrl({ ...state.view, selected_artist: '' }, { payloadTier: 'sidebar' });
   // The purpose header marks a tree-only read; a failed read is retried by the next poll.
-  const response = await fetch(treeUrl, {
+  const response = await fetchArtistTree('inventory', treeUrl, {
     headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
   });
+  if (!response) return;
   const data = await response.json();
   const rows = windowed ? data?.artists : data?.artists_sidebar;
   if (!response.ok || !Array.isArray(rows)) {
@@ -30181,18 +30266,34 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
   renderSidebar();
 }
 
+// The library's tree waits for its scope's first publication (owner, 2026-12-19, question 13): the library view
+// owns the wait, so a navigation meanwhile keeps it, and the sidebar shows placeholder rows until the status poll
+// that reports the publication reads the tree (loadDeferredRootArtistTree).
+function awaitFirstArtistTreePublication() {
+  state.ui.rootArtistTreeDeferred = true;
+  if (state.ui.rootArtistTreeBuilding) return;
+  state.ui.rootArtistTreeBuilding = true;
+  renderSidebar();
+}
+
 // The paged root page arrives with only the tree's first rows (artists_sidebar_deferred); the tree's first
-// window follows once the first screen is up, and a failed read is retried by the next status poll. A later
-// view keeps it, as it keeps any tree it was not sent.
+// window follows once the first screen is up, and a failed read is retried by the next status poll (one still
+// unpublished, by the poll that reports its publication). A later view keeps it, as it keeps any tree it was
+// not sent.
 async function loadDeferredRootArtistTree() {
-  if (!state.ui.rootArtistTreeDeferred || state.ui.rootArtistTreeLoading) return;
+  if (!state.ui.rootArtistTreeDeferred || state.ui.rootArtistTreeLoading
+    || artistTreeAwaitsPublication('deferred-root')) return;
   state.ui.rootArtistTreeLoading = true;
   let data;
   try {
     const treeUrl = buildApiUrl({ ...state.view, selected_artist: '' }, { payloadTier: 'artist_tree' });
-    const response = await fetchRetryingPendingProjection(treeUrl, {
+    const response = await fetchArtistTree('deferred-root', treeUrl, {
       headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
     });
+    if (!response) {
+      awaitFirstArtistTreePublication();
+      return;
+    }
     data = await response.json();
     if (!response.ok || !Array.isArray(data?.artists_sidebar)) {
       throw new Error(data?.error || 'Failed to load the artist tree.');
@@ -30201,6 +30302,7 @@ async function loadDeferredRootArtistTree() {
     state.ui.rootArtistTreeLoading = false;
   }
   state.ui.rootArtistTreeDeferred = false;
+  state.ui.rootArtistTreeBuilding = false;
   // The boot view's flag no longer describes any view once the window is here.
   const tree = {
     ...withPendingArtistTreeEditsInView({
@@ -30211,6 +30313,14 @@ async function loadDeferredRootArtistTree() {
     artists_sidebar_deferred: false,
   };
   if (state.view) state.view.artists_sidebar_deferred = false;
+  // An artist opened from the rows shown meanwhile kept them as the sidebar's (sidebarArtistsOverride), and the
+  // sidebar lists those before the view's own: the tree replaces them too. A window of the root tree stays the
+  // view's own, never a pinned copy, so the override is dropped for it.
+  if (Array.isArray(state.gallery?.sidebarArtistsOverride) && state.gallery.sidebarArtistsOverride.length) {
+    state.gallery.sidebarArtistsOverride = Number.isSafeInteger(tree.artists_sidebar_start)
+      ? null
+      : tree.artists_sidebar;
+  }
   // A search tree lists only its matches: the root tree waits for the search to be cleared.
   if (String(state.view?.query || '').trim()) {
     if (state.ui.preSearchView) Object.assign(state.ui.preSearchView, tree);
@@ -30239,7 +30349,8 @@ function buildSidebarArtistWindowUrl(view, params) {
 }
 
 // Ranks [from, to), or with ``artist`` the window around that artist (a selection to reveal). The latest
-// request wins: a window that arrives after a newer one was asked for is dropped.
+// request wins: a window that arrives after a newer one was asked for is dropped. A scope not yet published
+// waits for its publication (fetchArtistTree) and then asks for the same window again.
 async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
   const view = state.view;
   const count = Number(view?.artist_count);
@@ -30258,9 +30369,10 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
   state.ui.sidebarArtistWindowLoading = url;
   let data;
   try {
-    const response = await fetchRetryingPendingProjection(url, {
+    const response = await fetchArtistTree('window', url, {
       headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
-    });
+    }, () => { loadSidebarArtistWindow(from, to, { artist }).catch(() => {}); });
+    if (!response) return;
     data = await response.json();
     if (!response.ok || !Array.isArray(data?.artists)) {
       throw new Error(data?.error || 'Failed to load the artist tree.');
@@ -30636,7 +30748,28 @@ async function fetchAndRender(url, push = true, options = {}) {
     markStartupFollowup('fetch_started', requestOptions, {
       endpoint: apiUrl,
     });
-    let response = await fetchGalleryViewResponse(apiUrl, controller?.signal);
+    // A request that keeps the mounted view reads only the library's tree (a selected page's root sidebar follow-up,
+    // the tree after a search): an unpublished scope waits for its publication, and the view it was asked for, if
+    // still shown, asks again then. The start-up tree is the library view's own: while its scope is first
+    // published, the gallery follows without it and the library's tree waits (awaitFirstArtistTreePublication).
+    const startupTreeRead = Boolean(requestOptions.startupRefresh && requestOptions.startupHydrationTier === 'sidebar');
+    let response = retainsMountedSelectedViewState
+      ? await fetchArtistTree('view', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal },
+        () => {
+          if (readViewStateRevision() !== requestViewStateRevision) return;
+          void fetchAndRender(apiUrl, push, { ...requestOptions, retainMountedSelectedViewState: { ...state.view } })
+            .catch(() => {});
+        })
+      : startupTreeRead
+        ? await fetchArtistTree('deferred-root', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal })
+        : await fetchGalleryViewResponse(apiUrl, controller?.signal);
+    if (!response) {
+      if (startupTreeRead) {
+        awaitFirstArtistTreePublication();
+        queueStartupHydrationFollowup(requestOptions.startupHydrationFollowupEndpoint, { startupHydrationTier: 'full' });
+      }
+      return false;
+    }
     const ownsInitialResponse = () => requestOwnsCurrentViewState(requestId, requestViewStateRevision);
     if (rootWindow) {
       const recovered = await recoverRootGalleryWindow(
@@ -31637,6 +31770,9 @@ async function pollStatus() {
     } else if (statusTreeRevision ? statusTreeRevision !== state.ui.appliedArtistTreeRevision : inventoryAdvanced) {
       state.ui.pendingArtistTreeRefresh = true;
     }
+    // A tree read answered pending asks again only now that a later publication is reported: the deferred root tree
+    // and the inventory tree from this poll's own calls below, a view's tree through its resume.
+    resumeArtistTreeReadsAfterPublication(normalizedStatus);
     const utility = state.utility;
     const healthChanged = knownWatcherHealth !== null
       && knownWatcherHealth !== watcherHealthRefreshSignature(normalizedStatus);

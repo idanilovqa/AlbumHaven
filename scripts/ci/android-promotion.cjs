@@ -310,6 +310,20 @@ function parseSignerDigest(text) {
   return digests[0][1];
 }
 
+/**
+ * The update certificate a release build compiled in, from its generated BuildConfig.java, which
+ * must be the channel's: an empty or misnamed Gradle property builds an app that never offers an update.
+ */
+function checkCompiledCertificate(buildConfig, expected) {
+  if (!SHA256_HEX.test(String(expected))) fail('Expected signing certificate is not configured');
+  const values = [...buildConfig.matchAll(/\bUPDATE_CERTIFICATE_SHA256 = "([^"]*)";/g)];
+  if (values.length !== 1) fail('BuildConfig has no single update certificate');
+  const compiled = values[0][1];
+  if (compiled === '') fail('The release APK was built without an update certificate, so it would never offer an update');
+  if (compiled !== expected) fail('The release APK trusts another update certificate than the channel signing certificate');
+  return compiled;
+}
+
 function isHttpsUrl(value) {
   try {
     const url = new URL(value);
@@ -519,13 +533,18 @@ function cli(argv = process.argv.slice(2), env = process.env) {
       { mode: 0o600 });
     return;
   }
+  if (command === 'compiled-certificate') {
+    checkCompiledCertificate(fs.readFileSync(options['build-config'], 'utf8'), options.certificate);
+    return;
+  }
   if (command === 'keygen') {
     process.stdout.write(`${generateRecipientKey(options['private-key'])}\n`);
     return;
   }
   if (command !== 'finalize') {
     fail('Usage: android-promotion.cjs finalize --plan=FILE --apk=FILE --badging=FILE --certs=FILE --out=DIR'
-      + ' | encrypt --in=FILE --out=FILE | decrypt --in=FILE --out=FILE | keygen --private-key=FILE');
+      + ' | encrypt --in=FILE --out=FILE | decrypt --in=FILE --out=FILE | keygen --private-key=FILE'
+      + ' | compiled-certificate --build-config=FILE --certificate=SHA256');
   }
   const promotion = finalizePromotion({
     plan: JSON.parse(fs.readFileSync(options.plan, 'utf8')),
@@ -547,6 +566,7 @@ module.exports = {
   INSTRUMENTATION_JOB_SETS,
   MANIFEST_KEYS,
   apkName,
+  checkCompiledCertificate,
   checkStableRelease,
   changedPaths,
   ciGateFor,

@@ -313,6 +313,22 @@ test('badging and signer output are parsed strictly', () => {
   assert.throws(() => promotion.parseSignerDigest('DOES NOT VERIFY\n'), /single signer/);
 });
 
+test('a release APK must compile in the channel certificate as its update certificate', () => {
+  const buildConfig = (value) => `public final class BuildConfig {\n  public static final String UPDATE_CERTIFICATE_SHA256 = "${value}";\n}\n`;
+  assert.equal(promotion.checkCompiledCertificate(buildConfig(CERT), CERT), CERT);
+  assert.throws(() => promotion.checkCompiledCertificate(buildConfig(''), CERT), /without an update certificate/);
+  assert.throws(() => promotion.checkCompiledCertificate(buildConfig('b'.repeat(64)), CERT), /another update certificate/);
+  assert.throws(() => promotion.checkCompiledCertificate('public final class BuildConfig {}\n', CERT), /no single update certificate/);
+  assert.throws(() => promotion.checkCompiledCertificate(buildConfig(CERT) + buildConfig(CERT), CERT), /no single update certificate/);
+  assert.throws(() => promotion.checkCompiledCertificate(buildConfig(''), ''), /not configured/);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'compiled-certificate-'));
+  const file = path.join(dir, 'BuildConfig.java');
+  fs.writeFileSync(file, buildConfig(''));
+  assert.throws(() => promotion.cli(['compiled-certificate', `--build-config=${file}`, `--certificate=${CERT}`]), /without an update certificate/);
+  fs.writeFileSync(file, buildConfig(CERT));
+  promotion.cli(['compiled-certificate', `--build-config=${file}`, `--certificate=${CERT}`]);
+});
+
 test('finalize writes an Update Manifest v1 and an APK only the synchronizer can decrypt', () => {
   const { result, outDir, keys, apkBytes } = finalize();
   const written = JSON.parse(fs.readFileSync(path.join(outDir, 'promotion.json'), 'utf8'));
@@ -566,6 +582,13 @@ test('android-promote is a dispatch-only, per-channel locked workflow with isola
   assert.ok(build.indexOf('Run the Android unit tests') < build.indexOf('Assemble the release APK'));
   assert.doesNotMatch(build, /setup-java|setup-android|setup-gradle|sdkmanager|actions\/cache|cache:/);
   assert.match(build, /test "\$\(realpath -e "\$apk"\)" = "\$apk" && test -f "\$apk"/);
+  // The release build's compiled update certificate is the channel's, checked by tooling from main
+  // before the APK leaves the job.
+  assert.match(build, /android-promotion\.cjs compiled-certificate "--build-config=\$config" "--certificate=\$CERTIFICATE"\n/);
+  assert.match(build, /test "\$\(realpath -e "\$config"\)" = "\$config" && test -f "\$config"/);
+  assert.ok(build.indexOf('Assemble the release APK') < build.indexOf('compiled-certificate')
+    && build.indexOf('Checkout promotion tooling') < build.indexOf('compiled-certificate')
+    && build.indexOf('compiled-certificate') < build.indexOf('android-promotion.cjs encrypt'));
   assert.doesNotMatch(build, /secrets\.|environment:|contents: write/);
   assert.match(build, /retention-days: 1\n/);
   // The public repository's artifacts are downloadable by any signed-in user: the unsigned APK

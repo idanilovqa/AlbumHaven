@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import copy
+import math
 import random
 import re
+import statistics
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -1363,6 +1365,65 @@ def _fetch_disc_tracks(evidence: dict[str, object], album: dict[str, object], mi
     return True
 
 
+# Medians this many seconds apart fit alike: rounding and another rip move them by tenths.
+_MEDIAN_ALIKE = 1.0
+
+
+def _length_fit(pairing: list[dict[str, object]]) -> tuple[int, float]:
+    """How closely an edition's lengths fit the files: how many are within 3 s of their paired track, and the
+    median gap over the lengths both know. A track listing no length counts neither way; an edition listing
+    none fits worst."""
+    gaps = [abs(item["length_delta_s"]) for item in pairing if item.get("length_delta_s") is not None]
+    return sum(gap <= 3 for gap in gaps), statistics.median(gaps) if gaps else math.inf
+
+
+def _certain_editions(album: dict[str, object], trial: dict[str, object], mirror) -> list[tuple]:
+    """(files paired, files within 3 s, median gap, trial) of each edition of the trial's group certain on its tracks."""
+    listing = mirror.call("release_group_editions", trial["group"]["id"])
+    fits = []
+    for edition in (listing or {}).get("releases") or []:
+        remote = {**trial["remote"], "tracks": [track for medium in edition.get("media") or []
+                                                for track in medium.get("tracks") or []]}
+        signals = album_signals(album, remote)
+        found = {**trial, "remote": remote, "signals": signals, "level": album_level(trial["title"], signals),
+                 "release_id": edition["id"]}
+        if _CERTAIN_SIGNALS <= signals and "tracks_differ" not in signals and not _alternate(found, album):
+            pairing = pair_tracks(album.get("tracks") or [], edition)["pairing"]
+            fits.append((len(pairing), *_length_fit(pairing), found))
+    return fits
+
+
+# Same-titled release groups whose lengths are compared with the chosen one's.
+_MAX_RIVAL_GROUPS = 3
+
+
+def _better_fitting_group(album: dict[str, object], best: dict[str, object], others: list[tuple], mirror
+                          ) -> dict[str, object] | None:
+    """Another of the artist's release groups titled as near the album whose lengths fit the files better: more
+    of them within 3 s, or as many and a median more than ``_MEDIAN_ALIKE`` closer. The tag's year decides only
+    between equal fits, and a release lacking a file ``best`` holds never wins. Each group speaks by its best
+    edition; None when every length of ``best`` fits already."""
+    tracks = album.get("tracks") or []
+    release = {"media": [{"position": 1, "tracks": [{**track, "position": n} for n, track in enumerate(
+        best["remote"].get("tracks") or [], start=1)]}]}
+    pairing = pair_tracks(tracks, release)["pairing"]
+    held, (near, median) = len(pairing), _length_fit(pairing)
+    rivals = list({group["id"]: (group, title) for group, title in others
+                   if title == best["title"] and group.get("id") and group["id"] != best["group"].get("id")}.values())
+    if near == len(tracks) or not rivals or mirror.remaining <= _RETRY_RESERVE:
+        return None
+    for _held, own_near, own_median, _trial in _certain_editions(album, best, mirror):
+        if (own_near, -own_median) > (near, -median):
+            near, median = own_near, own_median
+    chosen = None
+    for group, title in rivals[:_MAX_RIVAL_GROUPS]:
+        trial = {**best, "title": title, "group": group, "remote": {"first_release_date": group.get("first_release_date")}}
+        for its_held, its_near, its_median, found in _certain_editions(album, trial, mirror):
+            if its_held >= held and (its_near > near or (its_near == near and its_median < median - _MEDIAN_ALIKE)):
+                near, median, chosen = its_near, its_median, found
+    return chosen
+
+
 def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror) -> bool | None:
     """Compare one album with the tracks of its release group's closest release, or of its
     own disc of a larger release. None when the budget is spent; False when there is
@@ -1442,6 +1503,9 @@ def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror)
         best = chosen or best
     if best is None:
         return None if tracks is None else True
+    if _CERTAIN_SIGNALS <= best["signals"] and "incomplete" not in best["signals"]:
+        others = [(trial["group"], trial["title"]) for trial in compared] + list(evidence.get("alternatives") or [])
+        best = _better_fitting_group(album, best, others, mirror) or best
     evidence.update({key: best[key] for key in ("title", "group", "remote", "signals", "level", "release_id")})
     if best.get("disc"):
         evidence["disc"] = best["disc"]

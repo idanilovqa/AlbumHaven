@@ -1623,7 +1623,8 @@
         "js/runtime/browser-storage-helpers.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/player-listen-session-helpers.js",
-        "js/runtime/session-csrf-fetch.js"
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js"
       ],
       "hostReads": []
     },
@@ -1636,7 +1637,8 @@
         "js/runtime/player-and-waveform.js",
         "js/runtime/player-listen-outbox.js",
         "js/runtime/player-loop-playback.js",
-        "js/runtime/session-csrf-fetch.js"
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js"
       ],
       "hostReads": []
     },

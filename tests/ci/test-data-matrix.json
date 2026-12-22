@@ -107829,5 +107829,190 @@
       "filesystemCopy": "media/cases/lossy-formats-playback"
     },
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "light-desktop",
+    "test": "tests/components/componentSdk.spec.js",
+    "case": "a mount draws its theme, width and pinned font @matrix",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "theme-drawn",
+      "viewport-width-kept",
+      "pinned-font-metrics",
+      "partial-and-script-work-together"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "light-phone",
+    "test": "tests/components/componentSdk.spec.js",
+    "case": "a mount draws its theme, width and pinned font @matrix",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "theme-drawn",
+      "viewport-width-kept",
+      "pinned-font-metrics",
+      "partial-and-script-work-together"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "dark-desktop",
+    "test": "tests/components/componentSdk.spec.js",
+    "case": "a mount draws its theme, width and pinned font @matrix",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "theme-drawn",
+      "viewport-width-kept",
+      "pinned-font-metrics",
+      "partial-and-script-work-together"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "dark-phone",
+    "test": "tests/components/componentSdk.spec.js",
+    "case": "a mount draws its theme, width and pinned font @matrix",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "theme-drawn",
+      "viewport-width-kept",
+      "pinned-font-metrics",
+      "partial-and-script-work-together"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/componentSdk.spec.js",
+    "case": "the app's fetch wrapper sends the session token and retries a refused write once",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "session-token-sent",
+      "refused-write-retried-once"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/componentSdk.spec.js",
+    "case": "replies land in the order the spec chooses, and a cancelled request stays cancelled",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "stale-reply-lands-last",
+      "aborted-request-stays-aborted"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/componentSdk.spec.js",
+    "case": "an unscripted request, a page error and a missing file each fail the mount",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unscripted-request-reported",
+      "page-error-reported",
+      "missing-file-reported"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/componentSdk.spec.js",
+    "case": "time, timers and frames move only when the spec moves them",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "time-frozen",
+      "frames-and-timers-in-order",
+      "endless-timers-reported"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/componentSdk.spec.js",
+    "case": "every geometry check passes on a good layout and fails on a broken one",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "each-geometry-check-can-fail"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/componentSdk.spec.js",
+    "case": "the focus checks report the order, a skipped control and a control without a focus cue",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "tab-order",
+      "skipped-control-reported",
+      "missing-focus-cue-reported"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/componentSdk.spec.js",
+    "case": "mounts share no storage, cookies or scripted replies",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mounts-isolated"
+    ],
+    "ownerApproval": "approved"
   }
 ]

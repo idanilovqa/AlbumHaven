@@ -1,0 +1,30 @@
+{
+  "boot": { "call": "openUtilityLogHistoryTab", "args": ["catch-up"] },
+  "responses": [
+    {
+      "method": "GET",
+      "path": "/utilities/log-history",
+      "contract": "log-history-page",
+      "body": {
+        "ok": true,
+        "items": [
+          {
+            "id": "catch-up",
+            "action": "Relation catch-up failed",
+            "event_type": "relation_catch_up",
+            "retryable": true,
+            "level": "error",
+            "source": "relations",
+            "error": "RuntimeError: database unavailable",
+            "timestamp": "2026-11-28T10:00:00+00:00"
+          }
+        ],
+        "snapshot": "component-fixture.snapshot",
+        "revision": "1:7:0",
+        "next_cursor": null,
+        "count": 1,
+        "allowed_actions": { "library.logs.read": true, "library.relations.retry": true }
+      }
+    }
+  ]
+}

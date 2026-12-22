@@ -100,7 +100,8 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     private val updateEvents: (UpdateState) -> Unit = { state ->
         // Settings and Update required show one failure message; the details are only logged.
         if (state is UpdateState.Failed) Log.w(TAG, "Update failed: ${state.error.wireName} (${state.reason ?: "no reason"})")
-        bridge.emit(state)
+        val notSent = bridge.emit(state)
+        traceUpdates("updates.state ${state.toJson().getString("state")}: ${notSent?.let { "not sent, $it" } ?: "sent"}")
         installingCode?.let { code -> continueChosenInstall(code, state) }
         updateRequired?.let { flow ->
             flow.onState(state)
@@ -142,6 +143,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
                 },
                 picker?.let { ShellBuildPort(it) },
             )
+            traceUpdates(if (updater == null) "bridge without updates.manual.v1" else "bridge offers updates.manual.v1")
             service.attachEventListener(playbackEvents)
             updater?.addListener(updateEvents)
             picker?.addListener(pickerEvents)
@@ -219,10 +221,17 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         copies = AppCopies(preferences)
         val origin = sandboxes.origin
         updater = Updates.get(this)
+        traceUpdates(
+            if (updater == null) {
+                "no updater: this build has no compiled update certificate, so pages get no updates.state"
+            } else {
+                "updater on: ${updater?.state?.toJson()}"
+            },
+        )
         picker = Updates.picker(this)
         // Once per process: a cold launch checks when the last successful check is six hours old.
         // Before a sandbox is chosen there is no origin to check.
-        if (origin != null) updater?.passiveCheckIfDue()
+        if (origin != null) updater?.passiveCheckIfDue()?.let(::traceUpdates)
         // The Update row names the sandbox builds waiting; reading the index installs nothing.
         if (origin != null) picker?.refresh()
         recovery = RecoveryPanel(findViewById(R.id.recovery_root))
@@ -1056,8 +1065,14 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         }
     }
 
+    /** The updater's decisions to send updates.state or not, with their reasons; debug builds only. */
+    private fun traceUpdates(decision: String) {
+        if (BuildConfig.DEBUG) Log.i(UPDATES_TRACE, decision)
+    }
+
     private companion object {
         const val TAG = "AlbumHavenShell"
+        const val UPDATES_TRACE = "AlbumHavenUpdates"
         const val PLAYBACK_TRACE = "[playback-stop]"
         const val BRIDGE_OBJECT = "AlbumHavenBridge"
         const val STATE_ORIGIN = "shell_origin"

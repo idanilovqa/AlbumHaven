@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 from contextlib import contextmanager
 import json
+import logging
 import threading
 from threading import RLock
 from types import SimpleNamespace
@@ -281,6 +282,28 @@ def test_unrelated_local_delete_retains_existing_route_behavior(monkeypatch, rou
     assert deleted == [route_context.source]
     assert not route_context.source.exists()
     assert calls == [{"track_paths": route_context.paths, "deleting_source_path": route_context.source}]
+
+
+def test_a_local_delete_refused_by_the_file_system_logs_its_error_number_and_never_its_path(
+    monkeypatch, route_context, caplog,
+):
+    """FTC-COVERS-037 (run 50514957569): the delete's 503 named no cause. A cover still open elsewhere refuses its
+    unlink on Windows (sharing violation, winerror 32); the log names the error, never the cover's path."""
+    guard(monkeypatch, routes, [], reject=False)
+    def delete(**kwargs):
+        error = OSError(13, "The process cannot access the file", str(kwargs["source_path"]))
+        error.winerror = 32
+        raise error
+    monkeypatch.setattr(routes, "delete_local_cover_effect", delete)
+    route_context.config["_TEST_PERSIST"] = forbidden
+    with caplog.at_level(logging.WARNING, logger=routes.LOGGER.name):
+        response = asyncio.run(routes.utilities_cover_lookup_local_delete(route_context.request))
+    assert response.status_code == 503
+    assert json.loads(response.body)["error"] == "Album cover selection is unavailable. Try again."
+    [record] = [record for record in caplog.records if "Local cover delete" in record.getMessage()]
+    assert json.loads(record.getMessage().split(": ", 1)[1]) == {"error": "PermissionError", "errno": 13, "winerror": 32}
+    assert str(route_context.source) not in caplog.text and route_context.source.name not in caplog.text
+    assert route_context.source.exists()
 
 
 def test_paste_for_ordered_album_is_refused_in_the_save_transaction_before_cover_jpg_is_written(monkeypatch, paste_context):

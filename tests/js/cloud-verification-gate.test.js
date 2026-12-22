@@ -9,6 +9,7 @@ const validatorPath = path.join(root, 'scripts', 'ci', 'validate-cloud-verificat
 const { pipelineTriggerErrors, workflowJobOf } = require(path.join(root, 'scripts', 'ci', 'pipeline-change-class.cjs'));
 const { PERFORMANCE_SHARDS } = require(path.join(root, 'scripts', 'ci', 'resolve-ci-shard.cjs'));
 const LIBRARY_IMAGE_JOB = 'e2e_performance_library_image';
+const OWNERSHIP_JOB = 'ci_ownership';
 
 const REQUIRED_JOBS = [
   'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
@@ -32,6 +33,7 @@ function validInput(mode = 'trusted', reviewMode = 'full') {
   if (trusted) REVIEW_JOBS.forEach((job, index) => { jobResults[job] = reviewExpectations[index]; });
   for (const job of ANDROID_JOBS) jobResults[job] = 'skipped';
   jobResults[LIBRARY_IMAGE_JOB] = trusted ? 'success' : 'skipped';
+  jobResults[OWNERSHIP_JOB] = trusted ? 'success' : 'skipped';
   return {
     mode,
     pipelineMode: 'full',
@@ -322,6 +324,7 @@ function classInput(changeClass, selectedJobs, mode = 'trusted') {
     input.jobResults[job] = selectedJobs.includes(job) && (mode === 'trusted' || portable.includes(job)) ? 'success' : 'skipped';
   }
   input.jobResults[LIBRARY_IMAGE_JOB] = input.jobResults.e2e_performance_ci;
+  input.jobResults[OWNERSHIP_JOB] = [input.jobResults.e2e_functional, input.jobResults.e2e_performance_ci].includes('success') ? 'success' : 'skipped';
   return { ...input, changeClass, selectedJobs };
 }
 
@@ -345,6 +348,26 @@ test('the library image job must succeed exactly when a shard that restores it r
   assert.equal(conclusion(sharedFixture), 'success');
   assert.equal(conclusion(withImage(sharedFixture, 'success')), 'failure');
   assert.equal(conclusion(withImage(validInput('fork'), 'success')), 'failure');
+});
+
+test('the one ownership check must succeed whenever functional or performance ran', () => {
+  const { validateCloudVerificationGate } = require(validatorPath);
+  const withOwnership = (input, result) => ({ ...input, jobResults: { ...input.jobResults, [OWNERSHIP_JOB]: result } });
+  const full = validInput();
+  assert.equal(validateCloudVerificationGate(full).conclusion, 'success');
+  // Missing, skipped, cancelled and failed all block.
+  for (const result of [undefined, 'skipped', 'cancelled', 'failure']) {
+    assert.deepEqual(validateCloudVerificationGate(withOwnership(full, result)).errors, [`${OWNERSHIP_JOB} must be success`]);
+  }
+  // Functional alone (ci-only) still needs it; without functional and performance it must not run.
+  const ciOnly = classInput('ci-only', ['test_js', 'e2e_functional']);
+  assert.equal(validateCloudVerificationGate(ciOnly).conclusion, 'success');
+  assert.equal(validateCloudVerificationGate(withOwnership(ciOnly, 'skipped')).conclusion, 'failure');
+  const docsOnly = classInput('docs-only', []);
+  assert.equal(validateCloudVerificationGate(docsOnly).conclusion, 'success');
+  assert.equal(validateCloudVerificationGate(withOwnership(docsOnly, 'success')).conclusion, 'failure');
+  // A fork runs neither suite, so the check never runs there.
+  assert.ok(validateCloudVerificationGate(withOwnership(validInput('fork'), 'success')).errors.includes(`${OWNERSHIP_JOB} must be skipped`));
 });
 
 test('the gate accepts skipped test jobs only where the recorded change class skips them', () => {

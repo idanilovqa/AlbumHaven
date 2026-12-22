@@ -264,7 +264,7 @@ test('performance Windows runners expand the IPv4 dynamic port range before brow
     portRangeStep,
     /netsh\s+interface\s+ipv4\s+set\s+dynamicport\s+tcp\s+start=10000\s+num=55535/i,
   );
-  assert.ok(job.indexOf(portRangeStep) < job.indexOf('- name: Validate performance matrix ownership'));
+  assert.ok(job.indexOf(portRangeStep) < job.indexOf('- name: Run sequential isolated performance shard'));
 });
 
 test('Windows jobs and foundation manifests provision one exact cross-platform Chrome build', () => {
@@ -308,7 +308,7 @@ test('each shard fetches an immutable profile or cover seed before pull-request 
   assert.ok(fixtureFetch.includes(`|| '${FIXTURE_MANIFEST_SHA256}'`));
   assert.ok(job.indexOf('Fetch immutable performance fixture') < job.indexOf('Install Node dependencies'));
   assert.ok(job.indexOf('Fetch immutable performance fixture') < job.indexOf('Resolve performance shard configuration'));
-  assert.ok(job.indexOf('Fetch immutable performance fixture') < job.indexOf('Validate performance matrix ownership'));
+  assert.ok(job.indexOf('Fetch immutable performance fixture') < job.indexOf('Run sequential isolated performance shard'));
   assert.match(job, /ALBUM_HAVEN_APPROVED_COVER_ROOT=\$approvedCoverRoot/);
   assert.match(job, /ALBUM_HAVEN_FIXTURE_ROOT= /);
   assert.match(job, /ALBUM_HAVEN_MEDIA_ROOT= /);

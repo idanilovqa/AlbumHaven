@@ -385,3 +385,25 @@ test('workflow rules find each job by name, so reordering jobs changes no result
   assert.notEqual(moved, workflow);
   assert.deepEqual(validator.validateWorkflowContract(moved), []);
 });
+
+test('the ownership checks run once, in ci_ownership, on Windows, and nothing but the gate waits for them', () => {
+  const validator = require(validatorPath);
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  assert.deepEqual(validator.validateWorkflowContract(workflow), []);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'ci_ownership', /runs-on: windows-2025/, 'runs-on: ubuntu-latest'),
+    /ci_ownership must list the tests on windows-2025/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'ci_ownership', / \|\| needs\.review_scope\.outputs\.run_performance == 'true'/, ''),
+    /ci_ownership must run whenever functional or performance runs/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'e2e_functional', /      - name: Run functional lanes\r?\n/,
+      '      - name: Validate functional shard ownership\n        run: node scripts/ci/validate-functional-shards.cjs --list\n\n      - name: Run functional lanes\n'),
+    /only ci_ownership runs node scripts\/ci\/validate-functional-shards\.cjs --list, once/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'ci_ownership', /      - name: Validate performance matrix ownership\r?\n        run: [^\n]+\n/, ''),
+    /only ci_ownership runs node scripts\/ci\/validate-performance-matrix\.cjs --list, once/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'e2e_functional', /      - codex_review\r?\n/, '      - codex_review\n      - ci_ownership\n'),
+    /no job but the Cloud Verification Gate may wait for ci_ownership/);
+});

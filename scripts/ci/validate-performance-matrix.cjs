@@ -328,7 +328,6 @@ function validateWorkflowContract(workflow, contract, runnerModule, testDataMatr
     [/Targets\s*=\s*["']\$\{\{\s*steps\.shard\.outputs\.targets\s*\}\}["']/, 'resolved shard targets'],
     [/BasePort\s*=\s*["']\$\{\{\s*steps\.shard\.outputs\.base_port\s*\}\}["']/, 'target-owned port base'],
     [/Browser\s*=\s*["']chrome["']/, 'Chrome selection'],
-    [/node scripts\/ci\/validate-performance-matrix\.cjs --list/, 'matrix validation step'],
   ];
   for (const [pattern, label] of patterns) if (!pattern.test(job)) errors.push(`performance workflow is missing ${label}`);
   if (/continue-on-error:/.test(job)) errors.push('performance process failures must not be hidden');
@@ -348,7 +347,7 @@ function validateWorkflowContract(workflow, contract, runnerModule, testDataMatr
   if (!/generated-isolated[\s\S]*ALBUM_HAVEN_APPROVED_COVER_ROOT[\s\S]*ALBUM_HAVEN_FIXTURE_ROOT[\s\S]*ALBUM_HAVEN_MEDIA_ROOT/.test(job)) errors.push('generated shards must isolate a verified released cover seed from runtime fixture roots');
   if (job.indexOf('Fetch immutable performance fixture') > job.indexOf('Install Node dependencies')
     || job.indexOf('Fetch immutable performance fixture') > job.indexOf('Resolve performance shard configuration')
-    || job.indexOf('Fetch immutable performance fixture') > job.indexOf('Validate performance matrix ownership')) {
+    || job.indexOf('Fetch immutable performance fixture') > job.indexOf('Run sequential isolated performance shard')) {
     errors.push('secret-bearing fixture fetch must precede pull-request executable code');
   }
   for (let slot = 1; slot <= 12; slot += 1) {

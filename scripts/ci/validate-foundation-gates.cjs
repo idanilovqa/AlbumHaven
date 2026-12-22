@@ -23,7 +23,7 @@ function jobSource(workflow, jobName) {
 // Start order (P9 CI follow-up): GitHub has no job priority, so the short jobs wait for start_wave_two and are
 // created about a minute after the long ones, which take the first of the account's 40 slots.
 const WAVE_TWO = Object.freeze([
-  'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity', 'e2e_mobile',
+  'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity', 'e2e_mobile', 'ci_ownership',
 ]);
 const WAVE_ONE = Object.freeze([
   'e2e_functional', 'e2e_performance_ci', 'e2e_performance_library_image', 'e2e_phase7', 'e2e_phase7_boundary',
@@ -33,6 +33,31 @@ const WAVE_ONE = Object.freeze([
 function needsOf(source) {
   const block = /^    needs:\n((?:      - [A-Za-z0-9_-]+\n)+)/m.exec(source);
   return block ? [...block[1].matchAll(/- ([A-Za-z0-9_-]+)/g)].map((match) => match[1]) : [];
+}
+
+// The run's one ownership check (ci_ownership): both contracts list their tests once, on the platform the jobs run
+// on, and in no other job.
+const OWNERSHIP_COMMANDS = Object.freeze([
+  'node scripts/ci/validate-functional-shards.cjs --list',
+  'node scripts/ci/validate-performance-matrix.cjs --list',
+]);
+
+function ownershipErrors(workflow) {
+  const job = jobSource(workflow, 'ci_ownership');
+  if (!job) return ['foundation workflow must keep the ci_ownership job'];
+  const errors = [];
+  if (!/runs-on: windows-2025\n/.test(job)) errors.push('ci_ownership must list the tests on windows-2025, as the jobs run them');
+  if (!/needs\.review_scope\.outputs\.run_functional == 'true' \|\| needs\.review_scope\.outputs\.run_performance == 'true'/.test(job)) {
+    errors.push('ci_ownership must run whenever functional or performance runs');
+  }
+  for (const command of OWNERSHIP_COMMANDS) {
+    const runs = workflow.split(command).length - 1;
+    if (!job.includes(`run: ${command}\n`) || runs !== 1) errors.push(`only ci_ownership runs ${command}, once`);
+  }
+  if (/\n  [A-Za-z0-9_-]+:\n(?:    .*\n|\n)*?      - ci_ownership\n/.test(workflow.replace(/\r\n/g, '\n').replace(jobSource(workflow, 'cloud_verification_gate'), ''))) {
+    errors.push('no job but the Cloud Verification Gate may wait for ci_ownership');
+  }
+  return errors;
 }
 
 function startOrderErrors(workflow) {
@@ -133,7 +158,7 @@ function requirePatterns(source, patterns, label, errors) {
 }
 
 function validateWorkflowContract(workflow) {
-  const errors = [...pipelineTriggerErrors(workflow), ...startOrderErrors(workflow)];
+  const errors = [...pipelineTriggerErrors(workflow), ...startOrderErrors(workflow), ...ownershipErrors(workflow)];
   // GitHub rejects the whole workflow file when a step keeps a `with:` whose last input was removed.
   if (/^( +)with:[ \t]*\r?\n(?!\1 +\S)/m.test(workflow)) errors.push('foundation workflow has an empty with: block');
   requirePatterns(workflow, [

@@ -59,10 +59,25 @@ function validateLibraryImage(input, performanceRan) {
   return input.jobResults?.[LIBRARY_IMAGE_JOB] === expected ? [] : [`${LIBRARY_IMAGE_JOB} must be ${expected}`];
 }
 
+/**
+ * The run's one ownership check (ci_ownership): every functional case and performance target is owned exactly once.
+ * It must succeed whenever functional or performance ran; anything else (missing, skipped, cancelled, failed)
+ * blocks. It is skipped when neither ran.
+ */
+const OWNERSHIP_JOB = 'ci_ownership';
+const OWNED_JOBS = Object.freeze(['e2e_functional', 'e2e_performance_ci']);
+
+function validateOwnership(input, trusted) {
+  const ran = trusted && OWNED_JOBS.some((job) => input.selectedJobs?.includes?.(job));
+  const expected = ran ? 'success' : 'skipped';
+  return input.jobResults?.[OWNERSHIP_JOB] === expected ? [] : [`${OWNERSHIP_JOB} must be ${expected}`];
+}
+
 function validateFork(input) {
   // Android jobs need no secrets, so they run for forks too.
   const errors = validateSelection(input, (job) => PORTABLE_FORK_JOBS.has(job) || ANDROID_JOBS.includes(job));
   errors.push(...validateLibraryImage(input, false));
+  errors.push(...validateOwnership(input, false));
   if (!Object.hasOwn(REVIEW_EXPECTATIONS, input.reviewMode)) {
     errors.push(`invalid review mode: ${String(input.reviewMode)}`);
   }
@@ -84,6 +99,7 @@ const FUNCTIONAL_JOBS = require('../../tests/ci/functional-shards.json').jobs.ma
 function validateTrusted(input) {
   const errors = validateSelection(input);
   errors.push(...validateLibraryImage(input, true));
+  errors.push(...validateOwnership(input, true));
   if (input.selectedJobs?.includes?.('e2e_functional')
     && JSON.stringify(input.functionalJobs) !== JSON.stringify(FUNCTIONAL_JOBS)) {
     errors.push(`e2e_functional must run all ${FUNCTIONAL_JOBS.length} functional jobs`);
@@ -142,4 +158,4 @@ function cli() {
 
 if (require.main === module) cli();
 
-module.exports = { ANDROID_JOBS, FUNCTIONAL_JOBS, REQUIRED_JOBS, REVIEW_EXPECTATIONS, validateReviewPrerequisites, validateCloudVerificationGate };
+module.exports = { ANDROID_JOBS, FUNCTIONAL_JOBS, OWNERSHIP_JOB, REQUIRED_JOBS, REVIEW_EXPECTATIONS, validateReviewPrerequisites, validateCloudVerificationGate };

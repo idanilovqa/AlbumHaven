@@ -1718,9 +1718,6 @@ jobs:
       - name: Expand Windows IPv4 dynamic port range
         run: netsh interface ipv4 set dynamicport tcp start=10000 num=55535
 
-      - name: Validate functional shard ownership
-        run: node scripts/ci/validate-functional-shards.cjs --list
-
       # Each lane provisions, runs and tears down its own shard (scripts/ci/run-functional-job.ps1).
       - name: Run functional lanes
         env:
@@ -1939,9 +1936,6 @@ jobs:
 
       - name: Expand Windows IPv4 dynamic port range
         run: netsh interface ipv4 set dynamicport tcp start=10000 num=55535
-
-      - name: Validate performance matrix ownership
-        run: node scripts/ci/validate-performance-matrix.cjs --list
 
       - name: Prepare generated performance profile
         if: ${{ steps.shard.outputs.fixture_mode == 'generated-isolated' }}
@@ -3321,6 +3315,42 @@ jobs:
       - name: Let the long jobs queue first
         run: sleep 45
 
+  # One ownership check for the run (P9 CI follow-up): every functional case and performance target is owned exactly
+  # once by the committed contracts. It ran in each of the 33 functional and every performance job before; it lists
+  # the same tests on the same platform here, once. No job waits for it; the Cloud Verification Gate requires it to
+  # succeed whenever functional or performance runs, so a missing, skipped, cancelled or failed check blocks.
+  ci_ownership:
+    name: CI Ownership Check
+    needs:
+      - review_scope
+      - review_prerequisites
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && (needs.review_scope.outputs.run_functional == 'true' || needs.review_scope.outputs.run_performance == 'true') && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout pull request
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Validate functional shard ownership
+        run: node scripts/ci/validate-functional-shards.cjs --list
+
+      - name: Validate performance matrix ownership
+        run: node scripts/ci/validate-performance-matrix.cjs --list
+
   cloud_verification_gate:
     name: ${{ ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run_reviews' && github.event.label.name != 'skip_tests' && !startsWith(github.event.label.name, 'ci:')) && 'Ignored label event' || 'Cloud Verification Gate' }}
     needs:
@@ -3335,6 +3365,7 @@ jobs:
       - e2e_functional
       - e2e_performance_ci
       - e2e_performance_library_image
+      - ci_ownership
       - test_android
       - test_android_instrumentation
       - review_scope

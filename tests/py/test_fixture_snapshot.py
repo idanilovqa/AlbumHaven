@@ -81,8 +81,43 @@ def test_live_restore_refuses_a_database_it_cannot_prove_equal(seeded, snapshots
     accounts = next(table["oid"] for table in snapshot._tables if table["table_name"] == "accounts")
     snapshot._checksums[accounts] = "0:0"
 
-    with pytest.raises(snapshots.SnapshotMismatch, match="app.accounts"):
+    with pytest.raises(snapshots.SnapshotMismatch, match="^app.accounts still differed after 3 passes$"):
         snapshot.restore()
+
+
+def test_live_restore_names_the_table_whose_repair_the_database_refused(seeded, snapshots, monkeypatch):
+    fixture, snapshot = seeded
+    _contaminate(fixture)
+    insert = snapshots._insert_missing_rows
+
+    def refuse_memberships(connection, table):
+        if table["table_name"] == "library_memberships":
+            connection.execute("select 1 / 0")
+        insert(connection, table)
+
+    monkeypatch.setattr(snapshots, "_insert_missing_rows", refuse_memberships)
+    with pytest.raises(snapshots.SnapshotMismatch, match="^library.library_memberships failed with DivisionByZero$"):
+        snapshot.restore()
+
+
+def test_every_fallback_is_counted_in_the_log_and_the_job_summary(tmp_path, snapshots, monkeypatch, capsys):
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    report = snapshots.ResetReport()
+
+    report.restored()
+    assert not summary.exists() and capsys.readouterr().out == "", "a restored fixture reports nothing"
+    report.reseeded("app.accounts still differed after 3 passes")
+    report.restored()
+    report.reseeded("library.library_memberships failed with ForeignKeyViolation")
+
+    lines = [
+        "Fixture reset fallback 1 (reset 2): seeded from scratch because app.accounts still differed after 3 passes",
+        "Fixture reset fallback 2 (reset 4): seeded from scratch because "
+        "library.library_memberships failed with ForeignKeyViolation",
+    ]
+    assert capsys.readouterr().out.splitlines() == lines
+    assert summary.read_text(encoding="utf-8").splitlines() == [f"- {line}" for line in lines]
 
 
 def test_files_a_test_added_changed_or_removed_are_put_back(tmp_path, snapshots):

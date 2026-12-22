@@ -25,7 +25,7 @@ from isolatedLibraryApp import (
     hibp_range_fixture_body,
     ProviderFixtureService,
 )
-from fixtureSnapshot import DatabaseSnapshot, FileSnapshot, SnapshotMismatch
+from fixtureSnapshot import DatabaseSnapshot, FileSnapshot, ResetReport, SnapshotMismatch
 from isolatedPostgres import (
     IsolatedDatabaseOwnershipLock,
     prepare_app_to_serve,
@@ -635,6 +635,8 @@ def main() -> None:
             FileSnapshot(temp_root / name, temp_root / "fixture-snapshot" / name) for name in ("media", "app-data")
         ]
 
+        reset_report = ResetReport()
+
         def seed_fixture() -> None:
             """Seeds the emptied, migrated database and captures the rows every reset restores."""
             _bootstrap_owner(runtime_database_url)
@@ -659,11 +661,13 @@ def main() -> None:
             files = sum(snapshot.restore() for snapshot in file_snapshots)
             try:
                 tables = database_snapshot.restore()
-            except (SnapshotMismatch, psycopg.Error) as error:
+            except SnapshotMismatch as error:
+                reset_report.reseeded(str(error))
                 reset_application_tables(setup_database_url)
                 seed_bootstrap_owner_and_library(setup_database_url)
                 seed_fixture()
-                return f"{files} files restored, database seeded again ({type(error).__name__}: {error})"
+                return f"{files} files restored, database seeded from scratch"
+            reset_report.restored()
             seed_current_history()
             return f"{files} files and {tables} tables restored"
 

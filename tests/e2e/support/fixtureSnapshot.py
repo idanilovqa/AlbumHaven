@@ -4,7 +4,8 @@ The Phase 7 harness seeds its fixture once per server and then resets it before 
 again empties every application table (a truncation creates new files for each table and index) and
 runs the inventory writers over the same rows. A snapshot restore writes only what the last test
 changed, and then proves the result: every application table's row count and checksum must equal the
-capture. A restore that cannot prove it raises SnapshotMismatch, and the caller seeds from scratch.
+capture. A restore that cannot prove it raises SnapshotMismatch, naming the table, and the caller seeds
+from scratch and reports it (ResetReport), so a slow path never goes unnoticed.
 
 The captured rows live in their own schema of the same isolated database, which only the setup role
 can read. No app may be running during a capture or a restore.
@@ -12,6 +13,7 @@ can read. No app may be running during a capture or a restore.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import shutil
 from typing import Any
@@ -50,12 +52,35 @@ class SnapshotMismatch(RuntimeError):
     """The restored fixture is not provably the captured one."""
 
 
+class ResetReport:
+    """Counts the resets that had to seed from scratch. Each one is reported when it happens, in the log and
+    in the CI job summary: Playwright kills the harness when its suite ends, so nothing can be written then."""
+
+    def __init__(self) -> None:
+        self.resets = 0
+        self.reseeds = 0
+
+    def restored(self) -> None:
+        self.resets += 1
+
+    def reseeded(self, reason: str) -> None:
+        self.resets += 1
+        self.reseeds += 1
+        line = f"Fixture reset fallback {self.reseeds} (reset {self.resets}): seeded from scratch because {reason}"
+        print(line, flush=True)
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+        if summary_path:
+            with open(summary_path, "a", encoding="utf-8") as summary:
+                summary.write(f"- {line}\n")
+
+
 class DatabaseSnapshot:
     def __init__(self, setup_database_url: str) -> None:
         self._url = setup_database_url
         self._tables: list[dict[str, Any]] = []
         self._checksums: dict[int, str] = {}
         self._sequences: dict[str, int | None] = {}
+        self._step = ""  # what a restore is working on, for the reason a failed one gives
 
     def capture(self) -> None:
         from psycopg import sql
@@ -74,34 +99,50 @@ class DatabaseSnapshot:
 
     def restore(self) -> int:
         """Returns how many tables the last test had changed."""
+        import psycopg
+
+        self._step = "the database connection"
+        try:
+            return self._restore()
+        except psycopg.Error as error:
+            raise SnapshotMismatch(f"{self._step} failed with {type(error).__name__}") from error
+
+    def _restore(self) -> int:
         with _connect(self._url) as connection:
             _prepare(connection)
             touched: set[int] = set()
             for _ in range(_MAX_PASSES):
+                self._step = "the table checksums"
                 current = _checksums(connection, self._tables)
                 changed = [table for table in self._tables if current[table["oid"]] != self._checksums[table["oid"]]]
                 if not changed:
                     break
                 touched.update(table["oid"] for table in changed)
                 for table in reversed(changed):
+                    self._step = _name(table)
                     _delete_extra_rows(connection, table)
                 for table in changed:
+                    self._step = _name(table)
                     _insert_missing_rows(connection, table)
                     _revert_changed_rows(connection, table)
             else:
                 current = _checksums(connection, self._tables)
-                left = [f"{table['schema_name']}.{table['table_name']}" for table in self._tables
+                left = [_name(table) for table in self._tables
                         if current[table["oid"]] != self._checksums[table["oid"]]]
                 if left:
-                    raise SnapshotMismatch(f"still changed after {_MAX_PASSES} passes: {', '.join(left)}")
+                    raise SnapshotMismatch(f"{', '.join(left)} still differed after {_MAX_PASSES} passes")
+            self._step = "the sequences"
             self._restore_sequences(connection)
+            self._step = "the commit"
+        self._step = "the vacuum"
         self._vacuum(touched)
         return len(touched)
 
     def _restore_sequences(self, connection: Any) -> None:
         current = connection.execute(_SEQUENCES_SQL, (list(_APPLICATION_SCHEMAS),)).fetchall()
-        if {row["name"] for row in current} != set(self._sequences):
-            raise SnapshotMismatch("the application's sequences changed")
+        other = {row["name"] for row in current} ^ set(self._sequences)
+        if other:
+            raise SnapshotMismatch(f"sequences were added or removed: {', '.join(sorted(other))}")
         for row in current:
             captured = self._sequences[row["name"]]
             if row["last_value"] != captured:
@@ -128,6 +169,10 @@ def _prepare(connection: Any) -> None:
     connection.execute("set local extra_float_digits = 3")
     # A reset is not a library change (isolatedPostgres._empty_owned_tables_to_baseline).
     connection.execute("select set_config('album_haven.suppress_change_events', 'on', true)")
+
+
+def _name(table: dict[str, Any]) -> str:
+    return f"{table['schema_name']}.{table['table_name']}"
 
 
 def _live(table: dict[str, Any]) -> Any:

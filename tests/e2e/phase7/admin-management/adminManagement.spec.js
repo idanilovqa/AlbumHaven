@@ -52,7 +52,7 @@ const EDITABLE_CAPABILITIES = Object.freeze([
   'Move music',
 ]);
 
- test('active administrator saves repeatedly in place without periodic password reconfirmation', async ({ page }) => {
+ test('FTC-ADMIN-WEB-001 active administrator saves repeatedly in place without periodic password reconfirmation', async ({ page }) => {
   await signIn(page, OWNER, '/admin/members');
   const members = new MembersPage(page);
   await members.openAddUser();
@@ -79,7 +79,7 @@ const EDITABLE_CAPABILITIES = Object.freeze([
   await expect(members.capabilitySwitch('Repair files, rules and logs')).toBeChecked();
 });
 
- test('admin last-row actions remain usable in the scrolling tablet roster', async ({ page }) => {
+ test('FTC-ADMIN-WEB-002 admin last-row actions remain usable in the scrolling tablet roster', async ({ page }) => {
   await signIn(page, OWNER, '/admin/members');
   const members = new MembersPage(page);
   await members.openAddUser();
@@ -238,7 +238,7 @@ async function createListener(page) {
   return { completion: creation };
 }
 
- test('creates, rotates, accepts, and signs in through a copied invitation', async ({ page, freshBrowserSession }) => {
+ test('FTC-ADMIN-WEB-003 creates, rotates, accepts, and signs in through a copied invitation', async ({ page, freshBrowserSession }) => {
   await signIn(page);
   const members = new MembersPage(page);
   await members.open();
@@ -277,7 +277,7 @@ async function createListener(page) {
   ).toBeVisible();
 });
 
- test('delivers a usable invitation through the local SMTP capture server', async ({ page, freshBrowserSession }) => {
+ test('FTC-ADMIN-WEB-004 delivers a usable invitation through the local SMTP capture server', async ({ page, freshBrowserSession }) => {
   await signIn(page);
   const members = new MembersPage(page);
   await members.open();

@@ -17,7 +17,7 @@ async function expectDrawerContained(app) {
   return geometry;
 }
 
-test('Artist Tree content-fits narrow and roomy phone screens without horizontal overflow', async ({ page, app }) => {
+test('FTC-PHONE-FEEDBACK-010 Artist Tree content-fits narrow and roomy phone screens without horizontal overflow', async ({ page, app }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   await app.libraryButton.click();
   const narrow = await expectDrawerContained(app);
@@ -31,7 +31,7 @@ test('Artist Tree content-fits narrow and roomy phone screens without horizontal
   expect(roomy.width).toBeGreaterThanOrEqual(narrow.width - 1);
 });
 
-test('Artist Tree contains an intentionally long artist name on a narrow phone', async ({ page, app }) => {
+test('FTC-PHONE-FEEDBACK-011 Artist Tree contains an intentionally long artist name on a narrow phone', async ({ page, app }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   await app.libraryButton.click();
   await app.scrollArtistTreeToEnd();
@@ -47,7 +47,7 @@ test('Artist Tree contains an intentionally long artist name on a narrow phone',
   await expectDrawerContained(app);
 });
 
-test('selecting an artist closes the drawer and reopening reveals the selected artist', async ({ app }) => {
+test('FTC-PHONE-FEEDBACK-012 selecting an artist closes the drawer and reopening reveals the selected artist', async ({ app }) => {
   await app.libraryButton.click();
   await app.artist('Northlight').click();
   await expect(app.artistRail).not.toHaveClass(/is-mobile-drawer-open/);
@@ -60,7 +60,7 @@ test('selecting an artist closes the drawer and reopening reveals the selected a
   await expectDrawerContained(app);
 });
 
-test('backdrop and Back dismiss the Artist Tree and restore focus to its opener', async ({ app }) => {
+test('FTC-PHONE-FEEDBACK-013 backdrop and Back dismiss the Artist Tree and restore focus to its opener', async ({ app }) => {
   await app.libraryButton.click();
   await expectDrawerContained(app);
   await app.dismissArtistDrawerThroughBackdrop();
@@ -73,7 +73,7 @@ test('backdrop and Back dismiss the Artist Tree and restore focus to its opener'
   await expect(app.libraryButton).toBeFocused();
 });
 
-test('resizing through desktop resets the mobile Artist Tree before it is reopened', async ({ page, app }) => {
+test('FTC-PHONE-FEEDBACK-014 resizing through desktop resets the mobile Artist Tree before it is reopened', async ({ page, app }) => {
   await app.libraryButton.click();
   await expect(app.artistRail).toHaveClass(/is-mobile-drawer-open/);
 
@@ -90,7 +90,7 @@ test('resizing through desktop resets the mobile Artist Tree before it is reopen
   await expectDrawerContained(app);
 });
 
-test('a large virtualized Artist Tree scrolls to its final real artist row', async ({ app }) => {
+test('FTC-PHONE-FEEDBACK-015 a large virtualized Artist Tree scrolls to its final real artist row', async ({ app }) => {
   await app.libraryButton.click();
   await expect(app.artistList).toHaveAttribute('data-sidebar-virtualized', 'true');
   const renderedEntryCount = await app.artistTreeEntries.count();

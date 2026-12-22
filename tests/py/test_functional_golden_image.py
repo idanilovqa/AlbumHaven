@@ -596,7 +596,7 @@ def _write_library_image(root, *, key=KEY, migrations="c" * 64, inventory=None):
     (root / image.LIBRARY_IMAGE_MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
 
 
-def _library_image_restore(monkeypatch, tmp_path, *, live=None, key=KEY, restored_privileges=None):
+def _library_image_restore(monkeypatch, tmp_path, *, live=None, key=KEY, restored_privileges=None, media_root=None):
     """restore_library_image on a recording fake: every catalog read is the migrated database's."""
     _write_library_image(tmp_path / "image")
     pgbin = tmp_path / "bin"
@@ -617,6 +617,9 @@ def _library_image_restore(monkeypatch, tmp_path, *, live=None, key=KEY, restore
     monkeypatch.setattr(image.loader, "settle_database_maintenance",
                         lambda url, connect: calls.__setitem__("settled", calls["settled"] + 1))
     monkeypatch.setattr(image, "freeze_variant", lambda **kwargs: calls["frozen"].append(kwargs["variant"]))
+    # The image stores this runner's media root unless a test says otherwise (preloadedFixturePaths).
+    stored = (tmp_path / "media").resolve(strict=False) if media_root is None else media_root
+    monkeypatch.setattr(image, "stored_media_root", lambda connection: stored)
 
     def run_tool(arguments):
         calls["tools"].append(arguments)
@@ -680,6 +683,37 @@ def test_a_restored_library_image_that_differs_fails_the_shard_without_freezing(
     _server, calls, _result, error = _library_image_restore(monkeypatch, tmp_path, **changed)
     assert message in str(error)
     assert calls["frozen"] == []
+
+
+def test_a_restored_library_image_under_another_runners_media_root_fails_the_shard_without_freezing(monkeypatch, tmp_path):
+    # Run 50980247423: an image built on the image job's runner stored that runner's random fixture folder, and
+    # every app start from it rewrote every stored path until the start timed out. The restore refuses it instead.
+    other = (tmp_path / "album-haven-fixtures-0123456789abcdef" / "media").resolve(strict=False)
+    _server, calls, _result, error = _library_image_restore(monkeypatch, tmp_path, media_root=other)
+    assert f"stores its media under {other}, not this runner's {(tmp_path / 'media').resolve(strict=False)}" in str(error)
+    assert calls["frozen"] == []
+
+
+def test_the_stored_media_root_is_the_root_above_a_tracks_relative_path(tmp_path):
+    from tests.e2e.support.preloadedFixturePaths import stored_media_root
+
+    root = (tmp_path / "album-haven-fixtures-production-calibration" / "media").resolve(strict=False)
+
+    class Connection:
+        def __init__(self, row):
+            self.row = row
+
+        def execute(self, statement):
+            assert "from library.local_track_files" in statement
+            return self
+
+        def fetchone(self):
+            return self.row
+
+    assert stored_media_root(Connection((str(root / "Artist" / "Album" / "01.mp3"), "Artist/Album/01.mp3"))) == root
+    assert stored_media_root(Connection(None)) is None
+    with pytest.raises(RuntimeError, match="invalid relative media path"):
+        stored_media_root(Connection((str(root / "x.mp3"), "../x.mp3")))
 
 
 @pytest.mark.parametrize("variants", [(), ("ready", "deploy"), ("ready", "ready"), ("missing", "ready")])

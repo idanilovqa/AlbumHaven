@@ -455,6 +455,12 @@ test('the production-calibration shards restore the cached library image on a hi
   }
   const buildStep = validator.namedWorkflowStep(imageJob.replace(/\r\n/g, '\n'), 'Build and dump the library image');
   assert.ok(broken(buildStep, buildStep.replace(/\n\s+if: .+/, '')).some((error) => error.includes('only on a cache miss')));
+  // Without the fixed fixture path in either job, a restored image stores another runner's media root.
+  for (const condition of ["if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}\n        run: |\n          $fixed",
+    "if: ${{ startsWith(matrix.shard, 'synthetic-production-library-') }}\n        run: |\n          $fixed"]) {
+    const from = `${condition} = Join-Path "\${{ runner.temp }}" 'album-haven-fixtures-production-calibration'`;
+    assert.ok(broken(from, from.replace('production-calibration', 'random')).some((error) => error.includes('fixed path')), condition);
+  }
   // A shard's restore key that drifts from the image job's would never hit what that job saved.
   const shardRestore = validator.namedWorkflowStep(lf.slice(lf.indexOf('\n  e2e_performance_ci:')), 'Restore the cached library image');
   assert.ok(broken(shardRestore, shardRestore.replace('-migrations-${{', '-migrations-v2-${{')).some((error) => error.includes("under the image job's key")));

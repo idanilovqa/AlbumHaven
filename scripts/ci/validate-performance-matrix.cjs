@@ -162,6 +162,17 @@ function validateLibraryImage(workflow, performanceJob) {
   if (!/if:\s*\$\{\{[^\n]*contains\(needs\.review_scope\.outputs\.performance_shards_json,\s*'"synthetic-production-library-'\)/.test(job)) {
     errors.push('the library image job must run exactly when a production-calibration shard is selected');
   }
+  // The image stores absolute media paths: the fixture sits at one fixed path in the image job and in every shard
+  // that restores or builds it, or every app start from a restored image rewrites every stored path.
+  const pinned = (source, condition) => {
+    const step = namedWorkflowStep(source, 'Place the production-calibration fixture at its fixed path');
+    return step.includes("Join-Path \"${{ runner.temp }}\" 'album-haven-fixtures-production-calibration'")
+      && step.includes(condition) && source.indexOf(step) > source.indexOf('- name: Fetch immutable performance fixture');
+  };
+  if (!pinned(job, "if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}")
+    || !pinned(performanceJob, "if: ${{ startsWith(matrix.shard, 'synthetic-production-library-') }}")) {
+    errors.push('the image job and the production-calibration shards must place the fixture at its fixed path after the fetch');
+  }
   // No performance shard waits for the image job: a miss there must not delay any shard.
   if (new RegExp(`\\n {6}- ${LIBRARY_IMAGE_JOB}\\r?\\n`).test(performanceJob)) {
     errors.push(`e2e_performance_ci must not wait for ${LIBRARY_IMAGE_JOB}`);

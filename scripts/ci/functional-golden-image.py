@@ -47,6 +47,7 @@ from psycopg import sql
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY_ROOT))
 from tests.e2e.support import localPostgresGuard  # noqa: E402
+from tests.e2e.support.preloadedFixturePaths import stored_media_root  # noqa: E402
 
 localPostgresGuard.install()
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -865,6 +866,21 @@ def dump_library_image(
     }
 
 
+def require_runner_media_root(
+    database_url: str, fixture_root: Path, variant: str, *, connect: Callable[..., Any] = psycopg.connect,
+) -> None:
+    """A restored image must store this runner's media root, as a freshly built one does. Otherwise every app
+    start rewrites every track and cover path (and the gallery projection behind them) before it serves; run
+    50980247423 hung there on each target after a cache hit."""
+    expected = (fixture_root / "media").resolve(strict=False)
+    with connect(database_url, autocommit=True) as connection:
+        stored = stored_media_root(connection)
+    if stored != expected:
+        raise RuntimeError(f"the restored {variant} image stores its media under {stored}, not this runner's "
+                           f"{expected}; the fixture must sit at the same fixed path wherever the image is built "
+                           "and restored")
+
+
 def restore_library_image(
     *, database_url: str, cloner_url: str, dump_root: Path, pgbin: Path, fixture_root: Path, profile: str,
     variants: tuple[str, ...], connect: Callable[..., Any] = psycopg.connect,
@@ -957,6 +973,7 @@ def restore_library_image(
         if inventory != expected_inventory:
             raise RuntimeError(f"the restored {variant} image differs from its dump inventory: "
                                + ", ".join(_differences(expected_inventory, inventory)))
+        require_runner_media_root(database_url, fixture_root, variant, connect=connect)
         phase("verify")
         freeze_variant(database_url=database_url, cloner_url=cloner_url, key=key, variant=variant, guard_root=None,
                        connect=connect)

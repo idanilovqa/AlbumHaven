@@ -99,6 +99,23 @@ jobs:
             -Profile synthetic-large-library `
             -ManifestSha256 8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97
 
+      # A prepared library stores absolute media paths. The fetch extracts to a fresh folder on each runner, so the
+      # production-calibration fixture moves to one fixed path wherever its image is built or restored; otherwise every
+      # app start from a restored image rewrites every stored path (run 50980247423).
+      - name: Place the production-calibration fixture at its fixed path
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        run: |
+          $fixed = Join-Path "${{ runner.temp }}" 'album-haven-fixtures-production-calibration'
+          $from = [IO.Path]::GetFullPath($env:ALBUM_HAVEN_FIXTURE_ROOT)
+          $media = [IO.Path]::GetFullPath($env:ALBUM_HAVEN_MEDIA_ROOT)
+          if (-not $media.StartsWith($from + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "The fixture media root $media is not inside the fixture root $from."
+          }
+          if (Test-Path -LiteralPath $fixed) { throw "$fixed already exists." }
+          Move-Item -LiteralPath $from -Destination $fixed
+          "ALBUM_HAVEN_FIXTURE_ROOT=$fixed" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ALBUM_HAVEN_MEDIA_ROOT=$fixed$($media.Substring($from.Length))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Set up Node.js
         if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
         uses: actions/setup-node@v4
@@ -1730,6 +1747,23 @@ jobs:
             -Release ${{ startsWith(matrix.shard, 'synthetic-production-library-') && 'fixtures-v1.0.30-production-calibration' || 'fixtures-v1.0.30' }} `
             -Profile ${{ matrix.shard == 'utility-problematic-files' && 'utility-problematic-files' || 'synthetic-large-library' }} `
             -ManifestSha256 ${{ startsWith(matrix.shard, 'synthetic-production-library-') && '8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97' || '0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752' }}
+
+      # A prepared library stores absolute media paths. The fetch extracts to a fresh folder on each runner, so the
+      # production-calibration fixture moves to one fixed path wherever its image is built or restored; otherwise every
+      # app start from a restored image rewrites every stored path (run 50980247423).
+      - name: Place the production-calibration fixture at its fixed path
+        if: ${{ startsWith(matrix.shard, 'synthetic-production-library-') }}
+        run: |
+          $fixed = Join-Path "${{ runner.temp }}" 'album-haven-fixtures-production-calibration'
+          $from = [IO.Path]::GetFullPath($env:ALBUM_HAVEN_FIXTURE_ROOT)
+          $media = [IO.Path]::GetFullPath($env:ALBUM_HAVEN_MEDIA_ROOT)
+          if (-not $media.StartsWith($from + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "The fixture media root $media is not inside the fixture root $from."
+          }
+          if (Test-Path -LiteralPath $fixed) { throw "$fixed already exists." }
+          Move-Item -LiteralPath $from -Destination $fixed
+          "ALBUM_HAVEN_FIXTURE_ROOT=$fixed" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ALBUM_HAVEN_MEDIA_ROOT=$fixed$($media.Substring($from.Length))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Set up Node.js
         uses: actions/setup-node@v4

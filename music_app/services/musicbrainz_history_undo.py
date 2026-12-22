@@ -10,7 +10,8 @@ changed, read from that write's record by its id:
   edits came later. A file renamed or moved again since (its track's file is elsewhere) goes back only once asked.
 - CUE sheets (``cue_sheet:<id>`` written by the app; ``cue_tags:<ids>``, corrections written into a sheet): the sheet
   as it was before, byte for byte (removed when there was none). A sheet edited since goes back only once asked, as
-  the later edits are lost.
+  the later edits are lost. The album fields a corrections write saved to its images' album go back as tags do: each
+  still holding the written value goes back, one changed again since only once asked, an empty one to empty.
 
 Only what cannot be done is left out: a file gone or not found, or a file whose old name another file took (never
 replaced). The others go back once the user is asked, naming what stays; Undo is refused only when nothing can go
@@ -50,7 +51,7 @@ _REF = re.compile(r"^(tags|steps|cue_sheet|cue_tags):([0-9]{1,19}(?:,[0-9]{1,19}
 # The Edit Tags fields a tag write records, as Log History names them.
 _FIELD_LABELS = {"album": "Album", "album_artist": "Album artist", "title": "Title", "artist": "Artist", "year": "Year",
                  "track_number": "Track number", "disc_number": "Disc number", "total_discs": "Disc total",
-                 "disc_subtitle": "Disc subtitle"}
+                 "disc_subtitle": "Disc subtitle", "genre": "Genre"}
 # File steps whose files go back by name (a track order's renames, a bonus disc's moves into disc folders), and the
 # found tracks' relocations, which may cross drives.
 _RENAMED = frozenset({"rename", "move"})
@@ -251,7 +252,7 @@ _CUE_SHEET_SQL = _active_library_cte() + f"""
 """
 _CUE_TAGS_SQL = _active_library_cte() + f"""
     select sheet.id, sheet.library_id, sheet.album_key, sheet.cue_path, sheet.previous_content as previous,
-           sheet.content, {_album_sql("sheet")}
+           sheet.content, sheet.images, sheet.album_fields, {_album_sql("sheet")}
     from library.musicbrainz_cue_sheet_writes sheet
     join active_library on active_library.library_id = sheet.library_id
     where sheet.id = any(%(ids)s::bigint[])
@@ -300,7 +301,7 @@ class HistoryUndo:
     Tags pipeline (the corrections writer's own save); the other collaborators default to the app's."""
 
     def __init__(self, config: Mapping[str, object], *, connect=None, read=None, exists=os.path.lexists,
-                 identity=None, file_steps=None, one_file=None, repository=None,
+                 identity=None, file_steps=None, one_file=None, repository=None, cue=None,
                  write_tags: Callable[..., Awaitable[bool]] | None = None,
                  now: Callable[[], datetime] | None = None) -> None:
         from music_app.services.postgres_connections import leased_connection
@@ -314,6 +315,7 @@ class HistoryUndo:
         self._file_steps = file_steps
         self._one_file = one_file
         self._repository = repository
+        self._cue_service = cue
         self._write_tags = write_tags
         self._now = now or (lambda: datetime.now(timezone.utc))
 
@@ -468,27 +470,62 @@ class HistoryUndo:
         return {"state": "ready", "questions": questions, "work": {"sheets": [{**row, "expected": current}]}}
 
     def _plan_sheets(self, record) -> dict[str, object]:
-        """The CUE sheets corrections were written into: each back to its bytes from before."""
-        sheets, questions, missing = [], [], []
+        """The CUE sheets corrections were written into: each back to its bytes from before, and the album fields the
+        write saved to its images' album back to their old values."""
+        sheets, albums, questions, missing, changes = [], [], [], [], []
         for row in record["rows"]:
             path = str(row["cue_path"])
             current = _read_bytes(path)
-            if current is not None and current == bytes(row["previous"]):
-                continue  # Already back.
             if current is None:
                 missing.append(_name(path))
                 continue
-            if current != bytes(row["content"]):
-                questions.append(_edited(path, current))
-            sheets.append({**row, "expected": current})
-        if missing and not sheets:
+            if current != bytes(row["previous"]):  # Else already back.
+                if current != bytes(row["content"]):
+                    questions.append(_edited(path, current))
+                sheets.append({**row, "expected": current})
+            fields = self._album_fields_back(row, questions, changes)
+            if fields:
+                albums.append({"images": list(row.get("images") or []), "fields": fields})
+        if missing and not sheets and not albums:
             return {"state": "refused", "reason": f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'} no "
                                                   f"longer there, so {'it was' if len(missing) == 1 else 'they were'} "
                                                   "not put back."}
         questions = [{"label": name, "current": "missing", "old": "",
                       "message": f"{name} is no longer there. Put back the other CUE sheets?"}
                      for name in missing] + questions
-        return {"state": "ready", "questions": questions, "work": {"sheets": sheets}}
+        return {"state": "ready", "questions": questions,
+                "work": {"sheets": sheets, "albums": albums, "changes": changes}}
+
+    def _album_fields_back(self, row, questions, changes) -> dict[str, str]:
+        """The album fields of one sheet's write to put back: each the images' album does not already hold its old
+        value in, asked first when it holds neither the written value nor the old (``questions``, ``changes``)."""
+        album_fields = row.get("album_fields") or {}
+        if isinstance(album_fields, str):
+            album_fields = json.loads(album_fields)
+        if not album_fields or not row.get("images"):
+            return {}
+        now = self._cue().image_sheet_fields(list(row["images"]))
+        if now is None:
+            return {}  # Its images' album is no longer indexed: only the sheet goes back.
+        back = {}
+        for field, written in album_fields.items():
+            old, new, value = str(written["old"]), str(written["new"]), str(now.get(field) or "")
+            if value == old:
+                continue  # Already as before the write.
+            label = _FIELD_LABELS[field]
+            if value != new:
+                questions.append({"label": label, "current": value, "old": old,
+                                  "message": _changed_again(label, value, old)})
+            back[field] = old
+            changes.append(f"{label}: {_shown_value(value)} → {_shown_value(old)}")
+        return back
+
+    def _cue(self):
+        if self._cue_service is None:
+            from music_app.services.cue_corrections import CueCorrectionService
+
+            self._cue_service = CueCorrectionService(self._config)
+        return self._cue_service
 
     def assess(self, undo_ref: str) -> dict[str, object] | None:
         """The entry's Undo as the browser shows it on select, or None when it has none."""
@@ -598,7 +635,17 @@ class HistoryUndo:
             # Its entry, the row undone and the undone mark are one statement of its own.
             [sheet] = work["sheets"]
             return steps.undo_cue_write(sheet, actor_account_id=actor_account_id, undo_ref=record["undo_ref"])
-        return steps.put_back_sheets(work["sheets"]) if work["sheets"] else None
+        reason = steps.put_back_sheets(work["sheets"]) if work["sheets"] else None
+        if reason:
+            return reason
+        for album in work["albums"]:
+            try:
+                self._cue().put_back_sheet_fields(library_id=int(record["library_id"]), images=album["images"],
+                                                  sheet_fields=album["fields"])
+            except Exception:
+                _LOGGER.exception("Undo %s: the album fields were not put back.", record["undo_ref"])
+                return "The CUE sheet was put back, but its album fields could not be."
+        return None
 
 
 def _file_identity(path: str):
@@ -646,7 +693,7 @@ def _entry(kind: str, record, work) -> tuple[str, list[str], str]:
             f"{_name(move['source'])} → {_name(move['target'])}" for move in moves)
     sheets = work["sheets"] or record["rows"]
     return "musicbrainz_correction_undo", [sheet["cue_path"] for sheet in sheets], "; ".join(
-        f"{_name(sheet['cue_path'])} put back" for sheet in sheets)
+        [f"{_name(sheet['cue_path'])} put back" for sheet in sheets] + work.get("changes", []))
 
 
 def _shown(plan: Mapping[str, object]) -> dict[str, object]:

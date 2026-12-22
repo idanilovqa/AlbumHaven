@@ -374,6 +374,85 @@ def test_a_sheet_corrections_were_written_into_goes_back_byte_for_byte(tmp_path)
     assert database.undone[0]["entry"]["event_type"] == "musicbrainz_correction_undo"
 
 
+class _Cue:
+    """The images' album as its fields read now, and each put back (failing while ``fail``)."""
+
+    def __init__(self, now, *, fail=False):
+        self.now, self.fail, self.saved = dict(now), fail, []
+
+    def image_sheet_fields(self, images):
+        return dict(self.now)
+
+    def put_back_sheet_fields(self, *, library_id, images, sheet_fields):
+        if self.fail:
+            raise RuntimeError("the inventory went away")
+        self.saved.append((library_id, images, dict(sheet_fields)))
+        self.now.update(sheet_fields)
+
+
+_IMAGE = "/fixture/Harbor Lights/image.flac"
+_ALBUM_FIELDS = {"album": {"old": "Harbor Light", "new": "Harbor Lights"}, "genre": {"old": "", "new": "Ambient"}}
+_ALBUM_ROWS = [{"album_key": "fixture band|harbor lights", "field": "album", "disc_number": 0, "track_number": 0,
+                "current_value": "Harbor Light", "proposed_value": "Harbor Lights"}]
+
+
+def _album_sheet(tmp_path, on_disk=b"corrected"):
+    sheet = tmp_path / "Harbor Lights.cue"
+    sheet.write_bytes(on_disk)
+    return sheet, {"id": 8, "cue_path": str(sheet), "content": b"corrected", "previous": b"before",
+                   "images": [_IMAGE], "album_fields": _ALBUM_FIELDS}
+
+
+def test_a_sheet_write_puts_back_the_album_fields_it_saved_an_empty_one_to_empty_and_records_them_undone(tmp_path):
+    sheet, row = _album_sheet(tmp_path)
+    repository = _Repository()
+    cue = _Cue({"album": "Harbor Lights", "album_artist": "Fixture Band", "year": "1998", "genre": "Ambient"})
+    database = _Database("cue_tags", [row], written_rows=_ALBUM_ROWS)
+    undo, _saved = _undo(database, one_file=_OneFile(), cue=cue, repository=repository)
+
+    assert _run(undo, "cue_tags:8") == {"undone": True}
+    assert sheet.read_bytes() == b"before"
+    assert cue.saved == [(7, [_IMAGE], {"album": "Harbor Light", "genre": ""})]
+    assert database.undone[0]["entry"]["message"] == (
+        "Harbor Lights.cue put back; Album: Harbor Lights → Harbor Light; Genre: Ambient → (empty)")
+    # The next comparison and write leave the old values: the album rows the write wrote are recorded undone.
+    assert repository.calls == [("undo_written", 7, _ALBUM_ROWS)]
+
+
+def test_an_album_field_changed_again_since_the_sheet_write_goes_back_only_once_asked(tmp_path):
+    sheet, row = _album_sheet(tmp_path)
+    cue = _Cue({"album": "Edited Later", "genre": ""})
+    undo, _saved = _undo(_Database("cue_tags", [row]), one_file=_OneFile(), cue=cue)
+
+    answer = _run(undo, "cue_tags:8")
+    assert answer["ask"]["questions"] == [{
+        "label": "Album", "message": "Album was changed to 'Edited Later' after this. Put back 'Harbor Light'?"}]
+    assert sheet.read_bytes() == b"corrected" and cue.saved == []
+    assert _run(undo, "cue_tags:8", confirm=answer["ask"]["token"]) == {"undone": True}
+    assert cue.saved == [(7, [_IMAGE], {"album": "Harbor Light"})], "the genre already holds its old (empty) value"
+
+
+def test_a_second_undo_after_the_album_fields_or_the_record_failed_changes_nothing_twice(tmp_path):
+    sheet, row = _album_sheet(tmp_path)
+    cue = _Cue({"album": "Harbor Lights", "genre": "Ambient"}, fail=True)
+    one_file = _OneFile()
+    database = _Database("cue_tags", [row], fail_mark=True)
+    undo, _saved = _undo(database, one_file=one_file, cue=cue)
+
+    assert _run(undo, "cue_tags:8") == {"refused": "The CUE sheet was put back, but its album fields could not be."}
+    assert sheet.read_bytes() == b"before"
+    # Again: the sheet is already back (not written twice); the fields go back; then the record fails.
+    cue.fail = False
+    with pytest.raises(RuntimeError, match="the database went away"):
+        _run(undo, "cue_tags:8")
+    assert cue.saved == [(7, [_IMAGE], {"album": "Harbor Light", "genre": ""})]
+    # A third click finds everything as before: nothing is saved again and only the undo is recorded.
+    database.fail_mark = False
+    assert _run(undo, "cue_tags:8") == {"undone": True}
+    assert len(cue.saved) == 1 and sheet.read_bytes() == b"before"
+    assert database.undone[0]["entry"]["message"] == "Harbor Lights.cue put back"
+
+
 def test_a_cue_sheet_that_is_gone_is_not_put_back(tmp_path):
     database = _Database("cue_tags", [{"id": 8, "cue_path": str(tmp_path / "Gone.cue"), "content": b"x",
                                        "previous": b"y"}])

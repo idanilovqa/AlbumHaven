@@ -333,15 +333,20 @@ def test_corrections_from_outside_the_editor_are_saved_as_the_editor_saves_them_
     service = CueCorrectionService({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"},
                                    connect=lambda _url: connection, external_writer=Writer(),
                                    write_enabled=lambda _library_id: True)
-    monkeypatch.setattr(service, "save_sheet_fields_to_image_album",
-                        lambda **options: saved.append(options))
+    def save(**options):
+        saved.append(options)
+        return {"images": ["/music/Album/image.flac"], "before": {"album": "Harbor Light"}}
+
+    monkeypatch.setattr(service, "save_sheet_fields_to_image_album", save)
 
     writes = service.apply_track_fields(library_id=5, album_key="harbor", account_id=3, fields_by_track={
         41: {"album": "Harbor Lights", "artist": "Fixture Band"}, 42: {"album": "Harbor Lights", "title": "Lantern Song"}})
 
     assert writes == [31]
-    assert [params for sql, params in connection.writes if "cue_record_sheet_write" in sql] == [
-        (5, "harbor", "/music/Album/image.cue", b"old sheet", b"new sheet")]
+    # Its images and each album field it changed there (old and new) are kept for the write's Undo.
+    assert [params[:6] + (params[6].obj,) for sql, params in connection.writes if "cue_record_sheet_write" in sql] == [
+        (5, "harbor", "/music/Album/image.cue", b"old sheet", b"new sheet", ["/music/Album/image.flac"],
+         {"album": {"old": "Harbor Light", "new": "Harbor Lights"}})]
     stored = {params[1]: params[5].obj["fields"] for sql, params in connection.writes if "cue_store_correction" in sql}
     assert stored == {41: {"album": "Harbor Lights", "artist": "Fixture Band"},
                       42: {"title": "Lantern Song", "album": "Harbor Lights"},
@@ -349,6 +354,84 @@ def test_corrections_from_outside_the_editor_are_saved_as_the_editor_saves_them_
     assert {params[2] for sql, params in connection.writes if "cue_store_correction" in sql} == {3}  # The run's actor.
     assert written == [(5, 7, False)]
     assert saved == [{"program_id": 7, "sheet_fields": {"album": "Harbor Lights"}}]
+
+
+class _Answer:
+    def __init__(self, row=None):
+        self._row = row
+
+    def fetchone(self):
+        return self._row
+
+    def fetchall(self):
+        return [self._row] if self._row else []
+
+
+def _image_inventory(monkeypatch, entries):
+    """The images' scan entries by path, and each structural save of them (their entries and changed fields)."""
+    from music_app.services import cache, scan_cache_persistence
+
+    saved = []
+
+    class Inventory:
+        def load_file_entries(self, paths):
+            return {path: dict(entries[path]) for path in paths if path in entries}
+
+    def persist(_config, *, changed_paths, updated_file_entries, changed_field_names, before_commit, **_options):
+        before_commit(SimpleNamespace(execute=lambda *_args: _Answer()))
+        entries.update({path: updated_file_entries[path] for path in changed_paths})
+        saved.append(changed_field_names)
+
+    monkeypatch.setattr(scan_cache_persistence, "select_scan_cache_adapter", lambda _config: Inventory())
+    monkeypatch.setattr(cache, "persist_structural_tag_edit_for_config", persist)
+    return saved
+
+
+def test_a_sheet_album_save_returns_what_each_field_held_and_a_second_save_of_the_same_values_saves_nothing(
+        monkeypatch):
+    image = "/music/Harbor/image.flac"
+    entries = {image: {"album": "Harbor Light", "album_artist": "Fixture Band", "year": 1998, "release_date": "1998",
+                       "genre": None}}
+    saved = _image_inventory(monkeypatch, entries)
+    service = CueCorrectionService({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"},
+                                   connect=lambda _url: pytest.fail("the images are known: nothing to look up"))
+
+    fields = {"album": "Harbor Lights", "year": "2001", "genre": "Ambient"}
+    assert service.save_sheet_fields_to_image_album(program_id=None, sheet_fields=fields, images=[image]) == {
+        "images": [image], "before": {"album": "Harbor Light", "year": "1998", "genre": ""}}
+    assert entries[image]["album"] == "Harbor Lights" and entries[image]["year"] == 2001
+    assert service.image_sheet_fields([image]) == {"album": "Harbor Lights", "album_artist": "Fixture Band",
+                                                   "year": "2001", "genre": "Ambient"}
+    # An empty value goes back to empty; the same values again change nothing and save nothing.
+    back = {"album": "Harbor Light", "year": "1998", "genre": ""}
+    service.save_sheet_fields_to_image_album(program_id=None, sheet_fields=back, images=[image])
+    assert entries[image]["genre"] is None and entries[image]["release_date"] == "1998"
+    assert service.save_sheet_fields_to_image_album(program_id=None, sheet_fields=back, images=[image]) == {
+        "images": [image], "before": {}}
+    assert len(saved) == 2
+
+
+def test_put_back_album_fields_follow_the_program_that_plays_the_images_now(monkeypatch):
+    statements, saves = [], []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, sql, params=()):
+            statements.append((sql, params))
+            return _Answer({"program_id": 12})
+
+    service = CueCorrectionService({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"},
+                                   connect=lambda _url: Connection())
+    monkeypatch.setattr(service, "save_sheet_fields_to_image_album", lambda **options: saves.append(options))
+    service.put_back_sheet_fields(library_id=5, images=["/music/Harbor/image.flac"], sheet_fields={"album": "Old"})
+    [(sql, params)] = statements
+    assert "cue_program_of_images" in sql and params == (5, ["/music/Harbor/image.flac"])
+    assert saves == [{"program_id": 12, "sheet_fields": {"album": "Old"}, "images": ["/music/Harbor/image.flac"]}]
 
 
 def test_outside_corrections_for_a_track_no_sheet_plays_or_with_two_album_values_are_refused():

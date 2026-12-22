@@ -66,6 +66,12 @@ create table if not exists library.musicbrainz_cue_sheet_writes (
   cue_path text not null check (char_length(cue_path) between 1 and 4096),
   previous_content bytea not null check (octet_length(previous_content) between 1 and 1048576),
   content bytea not null check (octet_length(content) between 1 and 1048576),
+  -- The audio files the sheet plays, whose album took its album fields, and each album field the write changed
+  -- there as {field: {old, new}}: Undo puts the old values back as the write saved the new ones.
+  images text[] not null default '{}' check (cardinality(images) <= 100),
+  -- jsonb-bound: per CUE sheet write (its four album fields at most: album, album artist, year, genre)
+  album_fields jsonb not null default '{}'::jsonb check (jsonb_typeof(album_fields) = 'object'
+                                                          and octet_length(album_fields::text) <= 16384),
   written_at timestamptz not null,
   undone_at timestamptz
 );

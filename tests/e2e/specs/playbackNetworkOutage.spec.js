@@ -1,4 +1,5 @@
 import { expect, test } from '../support/baseFixtures.js';
+import { observeLastfmJourneyRequests } from '../actions/trackModalActions.js';
 import { startCpuLoad } from '../helpers/cpuLoad.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
 import { assertTitleFollowsSound, observeSwitchPresentation } from '../helpers/index.js';
@@ -1090,8 +1091,9 @@ test('FTC-PLAYBACK-OFFLINE-008 while the tunnel takes every connection and answe
 
 // Pausing with the network gone: Play shows at once and no "Listening history could not be saved"
 // alert ever appears; one Play continues from the audio that arrived; and once the network is back
-// the listen is saved, counted in the playback statistics.
-test("FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and the listen is saved once the network returns", {
+// the next Pause saves the listen, counted in the playback statistics. The offline Pause comes before the
+// ten seconds a listen needs, so it keeps nothing to send: FTC-PLAYBACK-OFFLINE-011 covers that.
+test("FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and a Pause after the network returns saves one listen", {
   tag: ['@area:playback', '@runner-exclusive'],
 }, async ({ page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, settingsModalAppBarActions, stepLogger, trackModalActions, utilityIntegrationsActions, utilityTabBarActions }, testInfo) => {
   test.setTimeout(6 * 60 * 1000);
@@ -1189,6 +1191,88 @@ test("FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500
     await wifiOn();
     await globalPlayerActions.pauseToReleasePlaybackClaim();
     relay.close();
+  }
+});
+
+// A listen long enough to record, paused with the network gone, is kept on the device; the page that stays
+// open sends it by itself when the network returns, once, and the listening history has it once.
+// FTC-PLAYBACK-LASTFM-018 covers the page that was reloaded meanwhile, and the scrobble.
+test('FTC-PLAYBACK-OFFLINE-011 a listen over ten seconds paused offline is kept on the device, sent once by the open page when the network returns, and saved once in the listening history', {
+  tag: '@area:playback',
+}, async ({ page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, settingsModalAppBarActions, stepLogger, trackModalActions, utilityIntegrationsActions, utilityTabBarActions }, testInfo) => {
+  test.setTimeout(4 * 60 * 1000);
+  const player = globalPlayerActions.globalPlayer;
+  const journey = observeLastfmJourneyRequests(page);
+  let before = null;
+  let kept = null;
+  let sentBefore = 0;
+  const sentSinceReconnect = () => journey.completions.slice(sentBefore)
+    .map(({ request, status }) => ({ session: request.session_id, replay: request.replay === true, status }));
+  // Read from the server: the page shows its statistics as they were when it opened them.
+  const expectSavedOnce = async () => {
+    const saved = await utilityIntegrationsActions.readPersistedPlaybackStatistics();
+    expect(saved.full_plays + saved.partial_plays, 'the listen is counted once').toBe(before.full_plays + before.partial_plays + 1);
+    const seconds = saved.total_listening_seconds - before.total_listening_seconds;
+    expect(Math.abs(seconds - kept.heardSeconds), 'with the seconds the device kept').toBeLessThanOrEqual(1);
+    return saved;
+  };
+
+  try {
+    await stepLogger.step('The playback statistics before, then the long song plays past the ten seconds a listen needs', async () => {
+      const paths = await openPlaybackAlbum(
+        { page, galleryActions, navigationPanelActions, trackModalActions }, testInfo.project.use.baseURL,
+      );
+      before = await utilityIntegrationsActions.readPersistedPlaybackStatistics();
+      expect(await player.readKeptListens(), 'nothing waits on the device').toEqual([]);
+      const mark = await playbackEvidence.playbackMark();
+      await trackModalActions.playTrackByTitle(TITLE);
+      await expectAudibleWithin(playbackEvidence, mark, paths[TITLE], 60_000);
+      await trackModalActions.close();
+      await globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 14 });
+    });
+
+    await stepLogger.step('Network gone: Pause cannot send the listen, and the device keeps it', async () => {
+      await page.context().setOffline(true);
+      await globalPlayerActions.pauseOfflineAndWaitForUnsentListenCheckpoint();
+      const listens = await player.readKeptListens();
+      expect(listens).toHaveLength(1);
+      [kept] = listens;
+      expect(kept.heardSeconds).toBeGreaterThan(10);
+      expect(kept.refused).toBe(false);
+      await expect(player.listenHistoryAlert).toHaveCount(0);
+      sentBefore = journey.completions.length;
+    });
+
+    await stepLogger.step('Network back: the open page sends the kept listen once, with no press, and the device lets it go', async () => {
+      const sentOnce = [{ session: kept.session, replay: true, status: 200 }];
+      await page.context().setOffline(false);
+      await expect.poll(sentSinceReconnect, { timeout: 15_000 }).toEqual(sentOnce);
+      await expect.poll(() => player.readKeptListens()).toEqual([]);
+      await expectSavedOnce();
+      await expect(player.playButton).toHaveAttribute('aria-label', 'Play');
+    });
+
+    await stepLogger.step('Another outage sends nothing more, the statistics page shows the play, and a reload keeps it at one', async () => {
+      await page.context().setOffline(true);
+      await page.context().setOffline(false);
+      const saved = await expectSavedOnce();
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('integrations');
+      await utilityIntegrationsActions.waitForReady();
+      await utilityIntegrationsActions.expectPlaybackStatistics({
+        fullPlays: saved.full_plays, partialPlays: saved.partial_plays, totalListeningSeconds: saved.total_listening_seconds,
+      });
+      await settingsModalAppBarActions.closeSettings();
+      expect(sentSinceReconnect(), 'sent once in all').toHaveLength(1);
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      expect(await player.readKeptListens()).toEqual([]);
+      await expectSavedOnce();
+    });
+  } finally {
+    await page.context().setOffline(false);
+    await journey.stop();
+    await globalPlayerActions.pauseToReleasePlaybackClaim();
   }
 });
 

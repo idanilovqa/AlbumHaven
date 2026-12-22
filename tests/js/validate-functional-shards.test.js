@@ -28,7 +28,7 @@ const {
 
 const EXPECTED_SUITE_COUNTS = new Map([
   ['gallery-search-visual', 165],
-  ['cover-providers', 73],
+  ['cover-providers', 74],
   ['metadata-mutations', 64],
   ['playback-utilities', 122],
 ]);
@@ -196,7 +196,7 @@ function shardOfEachCase(shards) {
   ))));
 }
 
-test('functional shard contract is the stable packer assignment of all 424 cases', () => {
+test('functional shard contract is the stable packer assignment of all 425 cases', () => {
   const { contract, matrix, weights } = packingInputs();
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -216,7 +216,7 @@ test('functional shard contract is the stable packer assignment of all 424 cases
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 424);
+  assert.equal(cases.length, 425);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }

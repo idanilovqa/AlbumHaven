@@ -2816,9 +2816,8 @@
         "visual snapshots use pinned Chrome for Testing",
         "approved cover pool mounted read-only with per-case writable media copies",
         "loopback provider services started before Playwright discovery",
-        "each owned mutation receives its declared database identity and writable media copy",
-        "tag-write failure fixtures prepared before the suite",
         "functional-core and playback media prepared before application startup",
+        "each owned mutation receives its declared database identity and writable media copy",
         "special autoplay, timezone, and non-album rescan configs run as independent invocations"
       ],
       "invocations": [
@@ -2906,11 +2905,19 @@
               "case": "FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)",
               "area": "problematic-files",
               "suite": "playback-utilities"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
+              "case": "FTC-PLAYBACK-OFFLINE-011 a listen over ten seconds paused offline is kept on the device, sent once by the open page when the network returns, and saved once in the listening history",
+              "area": "playback",
+              "suite": "cover-providers"
             }
           ]
         }
       ],
-      "predictedSeconds": 619.2
+      "predictedSeconds": 662.1
     },
     {
       "name": "functional-24",
@@ -4213,7 +4220,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
-              "case": "FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and the listen is saved once the network returns",
+              "case": "FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and a Pause after the network returns saves one listen",
               "area": "playback",
               "suite": "cover-providers",
               "runnerExclusive": true

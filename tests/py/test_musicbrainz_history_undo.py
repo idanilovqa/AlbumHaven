@@ -378,10 +378,11 @@ class _Cue:
     """The images' album as its fields read now, and each put back (failing while ``fail``)."""
 
     def __init__(self, now, *, fail=False):
-        self.now, self.fail, self.saved = dict(now), fail, []
+        self.now, self.fail, self.saved, self.reads = dict(now), fail, [], []
 
     def image_sheet_fields(self, images):
-        return dict(self.now)
+        self.reads.append(images)
+        return {image: dict(self.now) for image in images}
 
     def put_back_sheet_fields(self, *, library_id, images, sheet_fields):
         if self.fail:
@@ -413,6 +414,7 @@ def test_a_sheet_write_puts_back_the_album_fields_it_saved_an_empty_one_to_empty
     assert _run(undo, "cue_tags:8") == {"undone": True}
     assert sheet.read_bytes() == b"before"
     assert cue.saved == [(7, [_IMAGE], {"album": "Harbor Light", "genre": ""})]
+    assert cue.reads == [[_IMAGE]], "one keyed read of the write's images, checked at the click"
     assert database.undone[0]["entry"]["message"] == (
         "Harbor Lights.cue put back; Album: Harbor Lights → Harbor Light; Genre: Ambient → (empty)")
     # The next comparison and write leave the old values: the album rows the write wrote are recorded undone.

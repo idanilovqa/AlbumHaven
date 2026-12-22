@@ -400,8 +400,8 @@ def test_a_sheet_album_save_returns_what_each_field_held_and_a_second_save_of_th
     assert service.save_sheet_fields_to_image_album(program_id=None, sheet_fields=fields, images=[image]) == {
         "images": [image], "before": {"album": "Harbor Light", "year": "1998", "genre": ""}}
     assert entries[image]["album"] == "Harbor Lights" and entries[image]["year"] == 2001
-    assert service.image_sheet_fields([image]) == {"album": "Harbor Lights", "album_artist": "Fixture Band",
-                                                   "year": "2001", "genre": "Ambient"}
+    assert service.image_sheet_fields([image, "/music/Gone/image.flac"]) == {image: {
+        "album": "Harbor Lights", "album_artist": "Fixture Band", "year": "2001", "genre": "Ambient"}}
     # An empty value goes back to empty; the same values again change nothing and save nothing.
     back = {"album": "Harbor Light", "year": "1998", "genre": ""}
     service.save_sheet_fields_to_image_album(program_id=None, sheet_fields=back, images=[image])

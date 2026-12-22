@@ -451,12 +451,12 @@ class CueCorrectionService:
         )
         return {"images": images, "before": before}
 
-    def image_sheet_fields(self, images: list[str]) -> dict[str, str] | None:
-        """The album fields the images' album holds now (their scan entries, by path), or None when none is indexed."""
+    def image_sheet_fields(self, images: list[str]) -> dict[str, dict[str, str]]:
+        """The album fields each indexed image's album holds now, by path (one keyed read of their scan entries)."""
         from music_app.services.scan_cache_persistence import select_scan_cache_adapter
 
         entries = select_scan_cache_adapter(self._config).load_file_entries(set(images))
-        return sheet_field_values(entries[min(entries)]) if entries else None
+        return {path: sheet_field_values(entry) for path, entry in entries.items()}
 
     def put_back_sheet_fields(self, *, library_id: int, images: list[str], sheet_fields: Mapping[str, str]) -> None:
         """Save album fields back to the images' album as the write saved them, the sheet's tracks following the

@@ -71458,21 +71458,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "R4: on a phone each row is one multi-line cell beside its stacked Approve and Undo, within the screen",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "musicbrainz-edits-queue-phone-rows"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "R5: the Edits Queue controls stay at the top of a long list",
     "profile": null,
     "setupScope": "suite",
@@ -71766,6 +71751,51 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "r4-clear-applied-sits-beside-undo-all-at"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: on a phone each row is one two-line cell beside Approve and Undo at touch size, within the screen",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r4-on-a-phone-each-row-is-one"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: at 390 px every Edits Queue table fits the screen, with every row's actions inside it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r4-at-390-px-every-edits-queue-table"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: at 390 px albums in one file fit the screen, Couldn't write CUE keeps a gap from its pill, and Split and Undo stay inside",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r4-at-390-px-albums-in-one-file"
     ],
     "ownerApproval": "approved"
   },
@@ -104838,21 +104868,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/albumTrackTable.spec.js",
-    "case": "on a phone a Latin form stays on the title's line after its dot and the credit takes the next line, in ink with a dim \"feat.\"",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "on-a-phone-a-latin-form-stays-on"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/albumTrackTable.spec.js",
     "case": "an EXTRA - Discogs heading carries the cover's Discogs badge for its release at 390px",
     "profile": null,
     "setupScope": "suite",
@@ -104876,6 +104891,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "an-extra-discogs-heading-carries-the-cover-s"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "on a phone a Latin form stays on the title's line after its dot and the credit takes the next line, dimmed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-phone-a-latin-form-stays-on"
     ],
     "ownerApproval": "approved"
   },

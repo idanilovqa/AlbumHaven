@@ -71777,21 +71777,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "R4: on a phone each row is one two-line cell beside Approve and Undo at touch size, within the screen",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "r4-on-a-phone-each-row-is-one"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "R4: at 390 px every Edits Queue table fits the screen, with every row's actions inside it",
     "profile": null,
     "setupScope": "suite",
@@ -71815,6 +71800,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "r4-at-390-px-albums-in-one-file"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R4: on a phone each row is one two-line cell beside Approve and Undo at the small button size, within the screen",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "r4-on-a-phone-each-row-is-one"
     ],
     "ownerApproval": "approved"
   },

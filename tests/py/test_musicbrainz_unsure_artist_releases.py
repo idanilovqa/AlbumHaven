@@ -159,6 +159,32 @@ def test_among_certain_editions_the_earliest_is_chosen_whatever_the_tags_year():
         assert (result["state"], result["release_mbid"]) == ("release", expected), year
 
 
+def test_among_editions_holding_the_album_and_more_the_closest_lengths_win_then_the_earliest():
+    # Five tracks for three files: a partial copy, never certain. The later edition is listed second.
+    later = "00000000-0000-4000-8000-0000000000b3"
+
+    class Editions(_Mirror):
+        gaps = {}
+
+        def call(self, method, *args, **kwargs):
+            found = super().call(method, *args, **kwargs)
+            if method == "search_releases":
+                [first] = found["releases"]
+                found["releases"] = [first, {**first, "id": later, "date": "2016-05-20"}]
+            if method == "lookup_release_tracklist":
+                [medium] = found["release"]["media"]
+                tracks = [{**track, "length": track["length"] + self.gaps[args[0]] * 1000} for track in medium["tracks"]]
+                found["release"] = {**found["release"], "id": args[0], "media": [{**medium, "tracks": tracks}]}
+            return found
+
+    for earliest_gap, later_gap, expected in ((2, 0, later), (1, 0, RELEASE), (0, 2, RELEASE)):
+        mirror = Editions(date="2016-03-01", tracks=[*TRACKS, "Ember Road", "Quiet Field"])
+        mirror.gaps = {RELEASE: earliest_gap, later: later_gap}
+        for year in (2016, None):
+            result, _release = _credited_release(_album(year=year), "Lantern Collective", mirror)
+            assert (result["state"], result["release_mbid"]) == ("release", expected), (earliest_gap, later_gap, year)
+
+
 # N. Albums are matched by their songs, not their folders: copies of a song count once.
 
 SEVEN = ["Lantern Gate", "Copper Tide", "Northbound", "Ember Road", "Glass Harbor", "Quiet Field", "Last Light"]

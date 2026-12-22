@@ -41,6 +41,7 @@ from music_app.services.musicbrainz_evidence import (
     part_numbers,
     album_level,
     album_rank,
+    fit_rank,
     album_signals,
     collaboration_participants,
     fold,
@@ -136,14 +137,16 @@ from music_app.services.tracklist_sections import (
 # itself beside edition words; the artist's own release under a typo or partial title counts when no
 # release has the title; a release credited to the artist's band or member ("related_artist") or a
 # compilation listing it among its track artists ("track_artist") is the artist's; another artist's
-# release decides on the same recordings written another way; an album tagged Various Artists compares
+# release decides on the same recordings written another way; editions and same-titled groups fitting alike
+# are told apart by their lengths, the original year and the earliest release, never by the tag's year;
+# an album tagged Various Artists compares
 # every release titled like it, whoever is credited; and a certain release without agreeing lengths
 # gives way to the next whose lengths agree.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
 # "uncertain" every one except a release whose tracks pair in the release's order. A decision of
 # a version before the last "all" one is always re-checked.
-RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain", 11: "uncertain", 12: "uncertain"}
+RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain", 11: "uncertain", 12: "all"}
 RELEASE_MATCHER_VERSION = max(RELEASE_MATCHER_SCOPES)
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
@@ -1499,6 +1502,16 @@ def _release_titles_in_place(album: dict[str, object], release: dict[str, object
                                     for track in medium.get("tracks") or []])
 
 
+def _lengths_closer(album: dict[str, object], tracks: list[dict[str, object]], others: list[dict[str, object]]) -> bool:
+    """Whether ``tracks`` fit the files' lengths better than ``others``: more of them within 3 s, or as many and a
+    median more than ``_MEDIAN_ALIKE`` closer."""
+    files = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
+    (near, median), (other_near, other_median) = (
+        _length_fit(pair_tracks(files, {"media": [{"position": 1, "tracks": listed}]})["pairing"])
+        for listed in (tracks, others))
+    return near > other_near or near == other_near and median < other_median - _MEDIAN_ALIKE
+
+
 def _releases_compared(ranked: list[tuple[dict[str, object], str]], count: int) -> int:
     """How many of the ranked releases are compared: a few, and more of those with the album's track count."""
     same_count = sum(int(release.get("track_count") or 0) == count for release, _agreement in ranked)
@@ -1521,7 +1534,7 @@ def _best_hit(album: dict[str, object], hits: list[tuple[dict[str, object], str]
     ranked = sorted(hits, key=lambda hit: (abs(int(hit[0].get("track_count") or 0) - count), TITLE_RANK[hit[1]],
                                            groups[hit[0]["release_group_id"]], _date_order(hit[0].get("date"))))
     local_lengths = all(float(track.get("duration_seconds") or 0) for track in album.get("tracks") or [])
-    best, best_release, best_titled = None, None, 0
+    best, best_release, best_titled, best_tracks = None, None, 0, []
     for release, agreement in ranked[:_releases_compared(ranked, count)]:
         if release["id"] not in fetched:
             found = mirror.call("lookup_release_tracklist", release["id"])
@@ -1536,8 +1549,10 @@ def _best_hit(album: dict[str, object], hits: list[tuple[dict[str, object], str]
             continue
         signals, remote = evidence["signals"], evidence.pop("remote")
         titled = _titles_in_place(album, remote["tracks"])
-        if best is None or (album_rank(evidence), titled) > (album_rank(best), best_titled):
-            best, best_release, best_titled = evidence, full, titled
+        rank, best_rank = (fit_rank(evidence), titled), best and (fit_rank(best), best_titled)
+        if best is None or rank > best_rank or (rank == best_rank and evidence["group"]["id"] == best["group"]["id"]
+                                                and _lengths_closer(album, remote["tracks"], best_tracks)):
+            best, best_release, best_titled, best_tracks = evidence, full, titled, remote["tracks"]
         lengths_compared = local_lengths and all(track.get("length") for track in remote["tracks"])
         if evidence["level"] == "strong" and _CERTAIN_SIGNALS <= signals and (
                 not compilation or (("durations" in signals or not lengths_compared)

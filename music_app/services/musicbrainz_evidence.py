@@ -1742,6 +1742,13 @@ def album_rank(album: dict[str, object]) -> tuple[int, int, int, int]:
             len(signals & {"track_list", "durations"}), len(signals))
 
 
+def fit_rank(album: dict[str, object]) -> tuple[int, int, int, int]:
+    """``album_rank`` for choosing between releases that fit: the tag's year, which cannot be trusted, never
+    prefers one."""
+    *certainty, signals = album_rank(album)
+    return (*certainty, signals - ("year" in set(album.get("signals") or ())))
+
+
 def assign_albums(candidates: list[dict[str, object]]) -> None:
     """Give each local album to the one candidate with strictly the strongest evidence on it.
 

@@ -25,6 +25,7 @@ from music_app.services.musicbrainz_evidence import (
     recording_sample,
     album_level,
     album_rank,
+    fit_rank,
     alternate_version,
     search_title,
     TITLE_RANK,
@@ -1051,14 +1052,13 @@ def _loose_fit(trial: dict[str, object], album: dict[str, object]) -> bool:
 
 
 def _preference(trial: dict[str, object], album: dict[str, object]) -> tuple:
-    """``album_rank`` with a regular release holding the album's songs (not an incomplete copy of it) before
+    """``fit_rank`` with a regular release holding the album's songs (not an incomplete copy of it) before
     another version as certain (matcher 12): an album folder holding its songs and their instrumentals is the
     regular release, the instrumentals a bonus part; a folder of the instrumentals alone is their release. At
-    equal rank, the release carrying more of the album's titles in full, then the group first released earliest;
-    the tag's year, which cannot be trusted, never decides."""
-    *certainty, signals = album_rank(trial)
-    return (*certainty[:2], "incomplete" not in trial["signals"] and not _alternate(trial, album), *certainty[2:],
-            signals - ("year" in trial["signals"]), _titles_in_full(trial, album),
+    equal rank, the release carrying more of the album's titles in full, then the group first released earliest."""
+    rank = fit_rank(trial)
+    return (*rank[:2], "incomplete" not in trial["signals"] and not _alternate(trial, album), *rank[2:],
+            _titles_in_full(trial, album),
             -_date_order(trial["group"].get("first_release_date")))
 
 
@@ -1580,15 +1580,15 @@ class _Earliness:
 
 
 def _edition_rank(trial: dict[str, object], album: dict[str, object], date: object, *, kept: bool = False) -> tuple:
-    """``album_rank``, then among editions of another count the one pairing the most files (matcher 12: one whose
+    """``fit_rank``, then among editions of another count the one pairing the most files (matcher 12: one whose
     second disc is the album's own second disc before one leaving that disc as extras), then the one closest to
     the files' count, then the earliest (``_Earliness``): with nothing else to tell equally fitting editions
     apart, the earliest is the album's; the closest release (``kept``) keeps a tie, else the dated one."""
     if _CERTAIN_SIGNALS <= trial["signals"]:
-        return (*album_rank(trial), 0, 0, _Earliness(None), False, 0)
+        return (*fit_rank(trial), 0, 0, _Earliness(None), False, 0)
     paired = len(pair_tracks(album.get("tracks") or [],
                              {"media": [{"position": 1, "tracks": trial["remote"]["tracks"]}]})["pairing"])
-    return (*album_rank(trial), paired, -abs(len(trial["remote"]["tracks"]) - len(album.get("tracks") or [])),
+    return (*fit_rank(trial), paired, -abs(len(trial["remote"]["tracks"]) - len(album.get("tracks") or [])),
             _Earliness(date), kept, -_date_order(date))
 
 

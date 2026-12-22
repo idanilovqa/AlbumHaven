@@ -162,28 +162,84 @@ def _band_and_singer(fixture):
     )
 
 
-# Each pair is (the card Album Details opens from, its copy).
-_PAIRS = {
-    "same-artist": lambda fixture: (
+def _same_artist(fixture):
+    return (
         _copy(fixture, "Same Release", root=0, album="Same Release"),
         _copy(fixture, "Same Release", root=1, album="Same Release"),
-    ),
-    "band-card": _band_and_singer,
-    "singer-card": lambda fixture: tuple(reversed(_band_and_singer(fixture))),
-}
+    )
 
 
-@pytest.mark.parametrize("pair", list(_PAIRS))
+# The cards Album Details opens from: an artist's album copied to another root, and each card of the pair above.
+_CARDS = ("same-artist", "band-card", "singer-card")
+
+# Library size -> each card's counts. Every card opens from one library a size, built by the first test that needs
+# it: only the counts outlive that test, never its database.
+_MEASURED: dict[int, dict[str, OperationCounts]] = {}
+
+
+def _measure_opens(fixture, app, monkeypatch, album_count: int) -> dict[str, OperationCounts]:
+    """What opening each of ``_CARDS`` costs in a library of ``album_count`` albums."""
+    from music_app.services import library_browse_postgres as browse
+    from music_app.services import problematic_index
+    from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
+    from tests.e2e.support import isolatedPostgres
+    from tests.py.asgi_testing import decode_json, run_asgi_request
+
+    isolatedPostgres.reset_to_prepared_baseline(fixture.setup_url, fixture.runtime_url)
+    PostgresLibraryRootSettingsStore(fixture.config).save_settings({
+        "main_library_roots": [fixture.roots[0]], "hoarding_library_roots": [fixture.roots[1]],
+        "new_arrivals_roots": [],
+    })
+    template = fixture.entry("Artist 0000/Album 00000/01.flac", artist="Artist 0000", album="Album 00000")
+    template["album_artist"] = "Artist 0000"
+    same_artist, band_and_singer = _same_artist(fixture), _band_and_singer(fixture)
+    pairs = {"same-artist": same_artist, "band-card": band_and_singer, "singer-card": band_and_singer[::-1]}
+    fixture.seed(template, *(entry for pair in (same_artist, band_and_singer) for copy in pair for entry in copy))
+    problematic_index.prepare_for_serving(browse.PostgresLibraryBrowseRepository(fixture.config))
+    # The rest of the library: the template's rows cloned, one statement per table (as a scan journals them).
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        seeded = connection.execute("select count(*) as n from library.local_albums").fetchone()["n"]
+        _clone_first_album_rows(connection, album_count - seeded + 1)
+        assert connection.execute("select count(*) as n from library.local_albums").fetchone()["n"] == album_count
+
+    measured = {}
+    for card in _CARDS:
+        main, other = pairs[card]
+        browse.invalidate_postgres_utility_projection_cache()
+        album_key = _album_key(fixture, main[0])
+
+        def request():
+            status, _headers, body = run_asgi_request(app, "GET", "/album-details", query={"album_key": album_key})
+            assert status == 200, (card, body)
+            album = decode_json(body)["album"]
+            # Its two copies, one per root, each with the copy's own tracks; the queue holds one copy.
+            assert [copy["track_count"] for copy in album["duplicate_copy_review"]] == [_TRACKS, _TRACKS], card
+            assert sorted(copy["folder_path"] for copy in album["duplicate_copy_review"]) == sorted(
+                str(Path(copy[0]["path"]).parent) for copy in (main, other)), card
+            assert len(album["tracks"]) == _TRACKS, card
+            if card != "same-artist":
+                # Two albums, two cards: the queue holds the opened card's own copy, the copy (matched by track
+                # reference, as the client matches it) whose folder is the card's. Same-artist copies are one album.
+                queued = sorted(track["path"] for track in album["tracks"])
+                assert [source["folder_path"] for source in album["duplicate_sources"]
+                        if sorted(track["path"] for track in source["tracks"]) == queued] == [
+                    str(Path(main[0]["path"]).parent)], card
+
+        request()  # uncounted: settles process-wide setup (pool, actor, helper checks)
+        counts = measured[card] = OperationCounts()
+        with _counted_duplicate_work(monkeypatch, counts), _counted_sql(monkeypatch, counts), \
+                count_filesystem_and_media(monkeypatch, counts):
+            request()
+    return measured
+
+
+@pytest.mark.parametrize("pair", _CARDS)
 def test_album_details_route_contract_reads_stored_copies_at_production_album_count(
     stored_duplicates, tmp_path, monkeypatch, pair,
 ):
     import config as app_config
 
-    from music_app.services import library_browse_postgres as browse
-    from music_app.services import problematic_index
-    from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
-    from tests.e2e.support import isolatedPostgres
-    from tests.py.asgi_testing import create_test_asgi_app, decode_json, run_asgi_request
+    from tests.py.asgi_testing import create_test_asgi_app
 
     fixture = stored_duplicates
     monkeypatch.setenv("ALBUM_HAVEN_APP_DATABASE_URL", fixture.runtime_url)
@@ -193,47 +249,9 @@ def test_album_details_route_contract_reads_stored_copies_at_production_album_co
     app.state.config["ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED"] = "1"
 
     def run(album_count: int) -> OperationCounts:
-        isolatedPostgres.reset_to_prepared_baseline(fixture.setup_url, fixture.runtime_url)
-        PostgresLibraryRootSettingsStore(fixture.config).save_settings({
-            "main_library_roots": [fixture.roots[0]], "hoarding_library_roots": [fixture.roots[1]],
-            "new_arrivals_roots": [],
-        })
-        template = fixture.entry("Artist 0000/Album 00000/01.flac", artist="Artist 0000", album="Album 00000")
-        template["album_artist"] = "Artist 0000"
-        main, other = _PAIRS[pair](fixture)
-        fixture.seed(template, *main, *other)
-        problematic_index.prepare_for_serving(browse.PostgresLibraryBrowseRepository(fixture.config))
-        # The rest of the library: the template's rows cloned, one statement per table (as a scan journals them).
-        with isolatedPostgres._connect(fixture.setup_url) as connection:
-            seeded = connection.execute("select count(*) as n from library.local_albums").fetchone()["n"]
-            _clone_first_album_rows(connection, album_count - seeded + 1)
-            assert connection.execute("select count(*) as n from library.local_albums").fetchone()["n"] == album_count
-        browse.invalidate_postgres_utility_projection_cache()
-        album_key = _album_key(fixture, main[0])
-
-        def request():
-            status, _headers, body = run_asgi_request(app, "GET", "/album-details", query={"album_key": album_key})
-            assert status == 200, body
-            album = decode_json(body)["album"]
-            # Its two copies, one per root, each with the copy's own tracks; the queue holds one copy.
-            assert [copy["track_count"] for copy in album["duplicate_copy_review"]] == [_TRACKS, _TRACKS]
-            assert sorted(copy["folder_path"] for copy in album["duplicate_copy_review"]) == sorted(
-                str(Path(copy[0]["path"]).parent) for copy in (main, other))
-            assert len(album["tracks"]) == _TRACKS
-            if pair != "same-artist":
-                # Two albums, two cards: the queue holds the opened card's own copy, the copy (matched by track
-                # reference, as the client matches it) whose folder is the card's. Same-artist copies are one album.
-                queued = sorted(track["path"] for track in album["tracks"])
-                assert [source["folder_path"] for source in album["duplicate_sources"]
-                        if sorted(track["path"] for track in source["tracks"]) == queued] == [
-                    str(Path(main[0]["path"]).parent)]
-
-        request()  # uncounted: settles process-wide setup (pool, actor, helper checks)
-        counts = OperationCounts()
-        with _counted_duplicate_work(monkeypatch, counts), _counted_sql(monkeypatch, counts), \
-                count_filesystem_and_media(monkeypatch, counts):
-            request()
-        return counts
+        if album_count not in _MEASURED:
+            _MEASURED[album_count] = _measure_opens(fixture, app, monkeypatch, album_count)
+        return _MEASURED[album_count][pair]
 
     small, large = measure_scale_pair(run=run, **_registered(INTERACTION))
     # The open reads its own album by key: the same statements and rows at every library size.

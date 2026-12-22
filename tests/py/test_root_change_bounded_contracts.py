@@ -80,29 +80,38 @@ def _run_root_change(fixture, entries, root, counts):
     return passes
 
 
-def _measure(fixture, interaction_id):
-    sizes = iter(("small", "large"))
+# Library size -> what one root change costs there. The worker and its orchestrator run the same passes, so both
+# contracts check one measurement a size, taken by the first test that needs it: only counts outlive that test.
+_MEASURED: dict[int, OperationCounts] = {}
 
+
+def _measure_root_change(fixture, albums) -> OperationCounts:
+    label = str(albums)
+    _loose_library(fixture, albums, loose=0)
+    entry, root = _add_root_album(fixture, label)
+    counts = OperationCounts()
+    passes = _run_root_change(fixture, {entry["path"]: entry}, root, counts)
+    # One folder pass for the root's one folder, then one whole-root pass: none for the library.
+    assert passes == [False, True]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        published = connection.execute(
+            "select count(*) as albums from library.local_albums where title=%s", (f"Album {label}",)).fetchone()
+        journaled = connection.execute("select count(*) as albums from library.local_relation_dirty_albums").fetchone()
+    assert published["albums"] == 1, "the added root's album was published"
+    # Every pass published its own relations: none deferred to a background drain, whose timing would
+    # otherwise decide how much work the next pass does.
+    assert journaled["albums"] == 0, "a pass deferred its relation publication to the journal"
+    measured = OperationCounts()
+    measured.sql_statements = counts.sql_statements
+    print(f"{albums} library albums: {counts.sql_statements} statements, {len(passes)} passes")
+    return measured
+
+
+def _measure(fixture, interaction_id):
     def run(albums):
-        label = next(sizes)
-        _loose_library(fixture, albums, loose=0)
-        entry, root = _add_root_album(fixture, label)
-        counts = OperationCounts()
-        passes = _run_root_change(fixture, {entry["path"]: entry}, root, counts)
-        # One folder pass for the root's one folder, then one whole-root pass: none for the library.
-        assert passes == [False, True]
-        with isolatedPostgres._connect(fixture.setup_url) as connection:
-            published = connection.execute(
-                "select count(*) as albums from library.local_albums where title=%s", (f"Album {label}",)).fetchone()
-            journaled = connection.execute("select count(*) as albums from library.local_relation_dirty_albums").fetchone()
-        assert published["albums"] == 1, "the added root's album was published"
-        # Every pass published its own relations: none deferred to a background drain, whose timing would
-        # otherwise decide how much work the next pass does.
-        assert journaled["albums"] == 0, "a pass deferred its relation publication to the journal"
-        measured = OperationCounts()
-        measured.sql_statements = counts.sql_statements
-        print(f"{albums} library albums: {counts.sql_statements} statements, {len(passes)} passes")
-        return measured
+        if albums not in _MEASURED:
+            _MEASURED[albums] = _measure_root_change(fixture, albums)
+        return _MEASURED[albums]
 
     entry = _checked_in_entries()[interaction_id]
     measure_scale_pair(

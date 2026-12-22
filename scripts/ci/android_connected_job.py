@@ -115,6 +115,8 @@ def verify_run(config: dict, run: dict, directories: list[Path]) -> list[str]:
     errors = []
     if not expected:
         errors.append(f"{label}: selects no test")
+    if run.get("flavorException"):
+        print(f"{label}: runs only in {', '.join(map(str, run['flavors']))}. {run['flavorException']}")
     for flavor in run["flavors"]:
         cases = found.get(flavor, {})
         ran = {name for name, status in cases.items() if status != "skipped"}
@@ -150,6 +152,10 @@ def coverage(config: dict) -> list[str]:
         for run in entry["runs"]:
             if not selected(config, run):
                 errors.append(f"{entry['id']}: {run['module']} {run.get('annotation')} selects no test")
+            # Every test runs in both flavors; a run in fewer states why (flavorException).
+            if "{Flavor}" in config["modules"][run["module"]]["task"] and set(run["flavors"]) != {"stable", "sandbox"} \
+                    and not run.get("flavorException"):
+                errors.append(f"{entry['id']}: {run['module']} {run.get('annotation')} runs only {run['flavors']} with no flavorException")
     return errors
 
 

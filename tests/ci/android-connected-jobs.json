@@ -50,7 +50,8 @@
           "module": "app",
           "annotation": "RealServerJob",
           "flavors": ["stable"],
-          "runBy": "scripts/ci/android-real-server-e2e.sh, one class per Gradle run against the real server, whose test CA only the stable debug build installs"
+          "flavorException": "Stable only (owner-approved via Phase 9, 2026-12-22): the real server's test CA and origin are wired into the stable debug build only; the sandbox flavor never runs these cases.",
+          "runBy": "scripts/ci/android-real-server-e2e.sh, one class per Gradle run against the real server"
         }
       ]
     }

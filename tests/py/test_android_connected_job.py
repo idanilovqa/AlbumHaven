@@ -89,6 +89,15 @@ def test_every_android_test_belongs_to_a_leg_and_every_leg_selects_tests():
     assert guard.coverage(guard.load_config()) == []
 
 
+def test_a_run_in_one_flavor_only_states_why():
+    config = guard.load_config()
+    real_server = next(job for job in config["jobs"] if job["id"] == "api36-update-real-server")["runs"][0]
+    assert real_server["flavors"] == ["stable"] and real_server["flavorException"]
+    del real_server["flavorException"]
+    assert guard.coverage(config) == [
+        "api36-update-real-server: app RealServerJob runs only ['stable'] with no flavorException"]
+
+
 def test_the_legs_run_by_annotation_never_by_a_class_list():
     config = guard.load_config()
     for job in config["jobs"]:

@@ -298,7 +298,7 @@ def test_a_rename_that_fails_after_its_files_moved_keeps_its_step_and_recovery_r
             moves.append({"source": str(path), "target": str(folder / f"CD{number} - Side" / path.name),
                           "temp": str(folder / f".t{number}.flac"), "volume_id": volume_id, "object_id": object_id})
         step_id = record_step(connection, library_id=int(tracks[0]["library_id"]), album_key="rel-cedar",
-                              kind="rename", moves=moves, request_id="rename-request")
+                              kind="rename", moves=moves, request_id="00000000-0000-4000-8000-00000000e1a1")
     service = _steps_service(setup_url, tmp_path, [], None)
     before = [(track_id, str(path), f"Swap\\{path.name}", str(path)) for track_id, path in zip(ids, sources)]
 

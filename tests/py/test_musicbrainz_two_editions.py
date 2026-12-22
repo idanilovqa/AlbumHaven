@@ -232,3 +232,30 @@ def test_a_group_lacking_one_of_the_files_never_wins_on_its_lengths():
     for edition, chosen in ((shorter, None), (whole, _id(3))):
         found = enrichment._better_fitting_group(album, best, [other], Mirror({_id(700): [untimed], _id(701): [edition]}))
         assert (found and found["release_id"]) == chosen
+
+
+def test_the_groups_titled_alike_are_kept_when_another_pass_finds_the_release(monkeypatch):
+    # Beside its siblings an album's release may be found by a release's own title: its evidence is new, the
+    # groups titled like it are the same.
+    off = _edition(1, [(t, s + 5) for t, s in LONG])
+    fits = _edition(2, LONG, date="2006", group=701)
+    groups = [{"id": _id(number), "title": "Harbour", "first_release_date": date}
+              for number, date in ((700, "1998"), (701, "2006"))]
+    mirror = Mirror({_id(700): [off], _id(701): [fits]}, found=[off, fits])
+    browse = {"classification": "complete", "titles": [], "groups": groups}
+    asked = mirror.call
+    monkeypatch.setattr(mirror, "call", lambda method, *args, **kwargs: browse if method == "browse_release_group_titles"
+                        else {"classification": "not_found"} if method == "release_group_tracks" else asked(method, *args))
+
+    def by_release_title(candidate, _albums, _names, _mirror):
+        candidate["albums"][0] = {**_evidence(1, 700, [(t, s + 5) for t, s in LONG],
+                                              {"track_list", "track_count", "durations", "year"}), "title": "exact"}
+
+    monkeypatch.setattr(identity, "_match_release_titles", by_release_title)
+    for name in ("_compare_tracks", "_match_tracks_alone", "_match_box_set_discs", "_match_by_track_titles"):
+        monkeypatch.setattr(identity, name, lambda *_args: None)
+    monkeypatch.setattr(identity, "_search_unmatched_titles", lambda *_args: {})
+    monkeypatch.setattr(identity, "_complete", lambda _albums, results, *_args, **_kwargs: {"albums": results})
+    outcome = identity._resolve_folded({"artist_mbid": ARTIST, "local_name": "Fen Arbour"},
+                                       [_album(_files(LONG, "One", 10))], mirror)
+    assert outcome["albums"][0]["release_mbid"] == _id(2)

@@ -983,8 +983,9 @@ def _gather_album_evidence(candidate, albums, local_name, mirror, *, pages: int 
     groups = [(group, group_title_keys(group, names)) for group in browse.get("groups") or []]
     candidate["release_group_count"] = len(groups)
     candidate["albums"] = []
-    for index, album in enumerate(albums):
-        ranked = ranked_title_matches(album["title"], groups, names)
+    # The groups titled like each album, whichever later pass finds its release.
+    candidate["titled"] = [ranked_title_matches(album["title"], groups, names) for album in albums]
+    for index, (album, ranked) in enumerate(zip(albums, candidate["titled"])):
         best, best_title = ranked[0] if ranked else (None, None)
         # A release found by title counts only for its own group. When browsing
         # stopped before that group, the release's own titles still count.
@@ -1004,7 +1005,7 @@ def _gather_album_evidence(candidate, albums, local_name, mirror, *, pages: int 
         signals = album_signals(album, remote) if best_title else set()
         candidate["albums"].append({"title": best_title, "group": best, "remote": remote, "signals": signals,
                                     "level": album_level(best_title, signals), "release_id": release.get("id"),
-                                    "disc": None, "titled": ranked, "alternatives": [
+                                    "disc": None, "alternatives": [
                                         match for match in ranked if match[0].get("id") != (best or {}).get("id")
                                     ][:candidate["alternative_groups"]]})
     _compare_tracks(candidate, albums, mirror)

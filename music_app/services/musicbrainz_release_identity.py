@@ -410,11 +410,11 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
                 and _fetch_tracks(evidence, album, mirror) is None:
             break
 
-    for album, evidence in zip(albums, candidate["albums"]):
+    for album, evidence, titled in zip(albums, candidate["albums"], candidate["titled"]):
         signals = evidence.get("signals") or set()
         if _CERTAIN_SIGNALS <= signals and "incomplete" not in signals and not evidence.get("disc") \
                 and evidence.get("release_id"):
-            evidence.update(_better_fitting_group(album, evidence, evidence.get("titled") or [], mirror) or {})
+            evidence.update(_better_fitting_group(album, evidence, titled, mirror) or {})
     results = [_decision(album, evidence) for album, evidence in zip(albums, candidate["albums"])]
     releases: dict[str, dict[str, object]] = {}
     # Every album none of the artist's own groups is titled like: the release-group index by title and

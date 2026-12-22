@@ -1541,6 +1541,9 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
           listScrollTop: Number(document.querySelector(selectors.sidebarListSelector)?.scrollTop || 0),
           listKeys: Array.from(list?.querySelectorAll(selectors.listItemSelector) || [])
             .map(row => String(row.getAttribute('data-problematic-album-key') || '')),
+          // The virtual list's window, as it last rendered.
+          listVirtualStart: String(list?.dataset.problematicVirtualStart ?? ''),
+          listVirtualEnd: String(list?.dataset.problematicVirtualEnd ?? ''),
           mutationOverlayVisible: Boolean(document.querySelector(selectors.mutationOverlaySelector)),
           // What the user can see: Settings open with its body shown (not held for a pending section).
           visible: Boolean(overlay && !overlay.hidden && !overlay.hasAttribute('data-utility-tab-pending')),

@@ -4,15 +4,17 @@ At the split itself, and only then, each new part gets what the album held for t
 account's album rating, the artist identity with its source (a manual one stays manual: the tag's artist
 was the same), the ignored versions and manual version links that name the album, and the album-wide
 Problematic Files ignores. A disc rating goes only to the part that holds that disc's tracks. The album
-keeping the key keeps all of it. The web cover and its recorded origin come with the part's album row,
-which library.move_album_part_tracks copies from the album (0429); nothing here makes it the user's choice.
+keeping the key keeps all of it. The cover's recorded origin and web cover come with the part's album row,
+which library.move_album_part_tracks copies from the album (0429); its cover file (cover_path, which that copy
+leaves out) is carried here, so a copied cover equals its original. Nothing here makes it the user's choice.
 
 A part that exists already takes nothing, so a later pass never copies again over what the user changed
 or removed on a part. ``carry_to_parts`` runs in the transaction of the move that created the parts, with
 the (base key, part key) pairs of the parts that move created.
 
 The one-time repair of albums separated before carry-over (``proven_only``) copies only what a part lacks
-and what the album held unchanged since the part was created; ``unproven`` lists the rest.
+and what the album held unchanged since the part was created; LACKING_SQL lists, per part, everything it lacks
+with its value and whether it can be shown to come from the split.
 """
 from __future__ import annotations
 
@@ -94,6 +96,13 @@ _CARRY_STATEMENTS = (
       and not starts_with(ignored.repair_key, split.base_key || '::part::')
       {_proven("ignored", "created_at")}
     on conflict do nothing""",
+    # The cover file, which 0429's copy of the album row leaves out. It has no date to prove it by, so the
+    # repair lists it instead (LACKING_SQL).
+    """update library.local_albums as target set cover_path = base.cover_path
+    from unnest(%(base_keys)s::text[], %(part_keys)s::text[]) as split(base_key, part_key)
+    join library.local_albums as base on base.library_id = %(library_id)s and base.album_key = split.base_key
+    where not %(proven_only)s and target.library_id = %(library_id)s and target.album_key = split.part_key
+      and target.cover_path is null and base.cover_path is not null""",
 )
 
 
@@ -109,40 +118,65 @@ def carry_to_parts(connection, library_id: int, splits: Iterable[tuple[str, str]
         connection.execute(statement, parameters)
 
 
-# The repair's report: what a part lacks that the album changed after the part was created, so that it cannot
-# be shown to come from the split.
-UNPROVEN_SQL = f"""
-    select split.base_key, split.part_key, lacking.kind
+# The repair's report: per part, what the album holds and the part lacks, with its value and whether it is
+# proven to come from the split (the album's row unchanged since the part was created). A cover file has no
+# date: it is never proven.
+LACKING_SQL = f"""
+    select split.base_key, split.part_key, lacking.kind, lacking.value, lacking.proven
     from {_SPLITS}
+    join library.local_albums as base on base.library_id = part.library_id and base.album_key = split.base_key
     cross join lateral (
-      select 'album rating' as kind from app.album_ratings rated
+      select 'album rating' as kind, coalesce(rated.rating::text, 'not rated') as value,
+             rated.updated_at <= part.first_seen_at as proven
+      from app.album_ratings rated
       where rated.library_id = part.library_id and rated.album_key = split.base_key
-        and rated.updated_at > part.first_seen_at
         and not exists (select 1 from app.album_ratings own where own.library_id = part.library_id
                         and own.album_key = part.album_key and own.account_id = rated.account_id)
       union all
-      select 'disc rating' from app.album_disc_ratings rated
+      select 'disc rating', rated.disc_key || ': ' || coalesce(rated.rating::text, 'not rated'),
+             rated.updated_at <= part.first_seen_at
+      from app.album_disc_ratings rated
       where rated.library_id = part.library_id and rated.album_key = split.base_key
-        and rated.updated_at > part.first_seen_at
+        and exists (select 1 from library.local_tracks as tracks
+                    left join library.local_track_files as files on files.track_id = tracks.id
+                    {_DISC_RAW_SQL}
+                    where tracks.album_id = part.id and {DISC_KEY_SQL} = rated.disc_key)
         and not exists (select 1 from app.album_disc_ratings own where own.library_id = part.library_id
                         and own.album_key = part.album_key and own.account_id = rated.account_id
                         and own.disc_key = rated.disc_key)
       union all
-      select 'artist identity' from library.local_album_artist_identities chosen
+      select 'artist identity', chosen.artist_mbid::text || ' (' || chosen.decision_source || ')',
+             chosen.updated_at <= part.first_seen_at
+      from library.local_album_artist_identities chosen
       where chosen.library_id = part.library_id and chosen.album_key = split.base_key
-        and chosen.updated_at > part.first_seen_at
         and not exists (select 1 from library.local_album_artist_identities own
                         where own.library_id = part.library_id and own.album_key = part.album_key)
       union all
-      select 'ignored version' from library.ignored_versions ignored
+      select 'ignored version', ignored.version_key, ignored.created_at <= part.first_seen_at
+      from library.ignored_versions ignored
       where ignored.library_id = part.library_id and ignored.version_key = split.base_key
-        and ignored.created_at > part.first_seen_at
+        and not exists (select 1 from library.ignored_versions own
+                        where own.library_id = part.library_id and own.version_key = part.album_key)
       union all
-      select 'manual version link' from library.manual_versions linked
+      select 'manual version link', linked.parent_key, linked.updated_at <= part.first_seen_at
+      from library.manual_versions linked
       where linked.library_id = part.library_id and linked.child_key = split.base_key
-        and linked.updated_at > part.first_seen_at
+        and not exists (select 1 from library.manual_versions own
+                        where own.library_id = part.library_id and own.child_key = part.album_key)
+      union all
+      select 'Problematic Files ignore', substr(ignored.repair_key, length(split.base_key) + 3),
+             ignored.created_at <= part.first_seen_at
+      from library.ignored_repairs ignored
+      where ignored.library_id = part.library_id and ignored.metadata ->> 'album_key' = split.base_key
+        and starts_with(ignored.repair_key, split.base_key || '::')
+        and not starts_with(ignored.repair_key, split.base_key || '::part::')
+        and not exists (select 1 from library.ignored_repairs own where own.library_id = part.library_id
+                        and own.repair_key = part.album_key || substr(ignored.repair_key, length(split.base_key) + 1))
+      union all
+      select 'cover file', base.cover_path, false
+      where part.cover_path is null and base.cover_path is not null
     ) as lacking
-    order by split.base_key, split.part_key, lacking.kind
+    order by split.base_key, split.part_key, lacking.kind, lacking.value
 """
 
 
@@ -154,27 +188,28 @@ _PARTS_SQL = """
 """
 
 
-def repair_earlier_splits(connection, *, apply: bool, report) -> list[tuple[str, str, str]]:
-    """The parts separated before carry-over: what each lacks that cannot be shown to come from the split is
-    reported and returned; with ``apply``, what can is copied, in one transaction."""
+def repair_earlier_splits(connection, *, apply: bool, report, commit: bool = True) -> list[dict[str, object]]:
+    """The parts separated before carry-over: everything each lacks of its album's, reported with its value as
+    "would copy" (proven) or "not copied" (not proven), and returned. With ``apply``, the proven ones are
+    copied, in one transaction."""
     by_library: dict[int, list[tuple[str, str]]] = {}
     for row in connection.execute(_PARTS_SQL).fetchall():
         by_library.setdefault(int(row["library_id"]), []).append((str(row["base_key"]), str(row["part_key"])))
-    unproven: list[tuple[str, str, str]] = []
+    lacking: list[dict[str, object]] = []
     for library_id, pairs in by_library.items():
         parameters = {"library_id": library_id, "base_keys": [base for base, _part in pairs],
                       "part_keys": [part for _base, part in pairs]}
-        unproven.extend((str(row["base_key"]), str(row["part_key"]), str(row["kind"]))
-                        for row in connection.execute(UNPROVEN_SQL, parameters).fetchall())
+        lacking.extend(dict(row) for row in connection.execute(LACKING_SQL, parameters).fetchall())
         if apply:
             carry_to_parts(connection, library_id, pairs, proven_only=True)
     report(f"{sum(map(len, by_library.values()))} part albums; "
-           + ("copied what the album held unchanged since each split." if apply else "nothing changed (dry run)."))
-    for base_key, part_key, kind in unproven:
-        report(f"not copied, the album changed it after the split: {kind} of {base_key} -> {part_key}")
-    if apply:
+           + ("copied what is proven." if apply else "nothing changed (dry run)."))
+    for item in lacking:
+        verdict = ("copied" if apply else "would copy") if item["proven"] else "not copied, not proven"
+        report(f"{verdict}: {item['kind']} {item['value']} of {item['base_key']} -> {item['part_key']}")
+    if apply and commit:
         connection.commit()
-    return unproven
+    return lacking
 
 
 # --- An automatic join (the separation pass putting a family's parts back on one album) ---------------------
@@ -194,14 +229,14 @@ CHOICES_DIFFER_SQL = f"""(
             join app.album_ratings rated on rated.library_id = one.library_id and rated.album_key = one.album_key
             join app.album_ratings others on others.library_id = other.library_id
              and others.album_key = other.album_key and others.account_id = rated.account_id
-            where {_IN_FAMILY} and rated.rating <> others.rating)
+            where {_IN_FAMILY} and rated.rating is distinct from others.rating)
     or exists (select 1 {_PAIR}
                join app.album_disc_ratings rated
                  on rated.library_id = one.library_id and rated.album_key = one.album_key
                join app.album_disc_ratings others on others.library_id = other.library_id
                 and others.album_key = other.album_key and others.account_id = rated.account_id
                 and others.disc_key = rated.disc_key
-               where {_IN_FAMILY} and rated.rating <> others.rating)
+               where {_IN_FAMILY} and rated.rating is distinct from others.rating)
     or exists (select 1 {_PAIR}
                join library.local_album_artist_identities chosen
                  on chosen.library_id = one.library_id and chosen.album_key = one.album_key
@@ -234,7 +269,9 @@ MANUAL_DECISIONS_SQL = f"""(
 def choices_conflict(row, covering: tuple[str, str] | None) -> bool:
     """True when joining the family (its row of separation_tracks_sql) would drop a choice of the user's: two
     albums hold different ones (CHOICES_DIFFER_SQL), release decisions made by hand differ, or one names
-    another release than the one joining the family. A decision by hand for that release is carried."""
+    another release than the one joining the family; without a joining release, a part holds one. A decision by
+    hand for the joining release is carried. A rating row left with no rating (not rated, by hand) differs
+    from a rating."""
     if row.get("choices_differ"):
         return True
     import json
@@ -243,9 +280,11 @@ def choices_conflict(row, covering: tuple[str, str] | None) -> bool:
     decisions = json.loads(decisions) if isinstance(decisions, str) else list(decisions)
     if len({(item.get("state"), item.get("release"), item.get("release_group")) for item in decisions}) > 1:
         return True
-    return bool(covering and any(
-        item.get("state") != "release" or covering[0] != "musicbrainz" or item.get("release") != covering[1]
-        for item in decisions))
+    if covering is None:
+        # No release joins the family: a part's choice was for that part, not for the joined album.
+        return any("::part::" in str(item.get("album_key") or "") for item in decisions)
+    return any(item.get("state") != "release" or covering[0] != "musicbrainz" or item.get("release") != covering[1]
+               for item in decisions)
 
 
 def _joined(also: str = "") -> str:
@@ -302,11 +341,12 @@ _JOIN_STATEMENTS = (
 
 
 def carry_on_join(connection, moves: Iterable[tuple[int, str, int, int | None]]) -> None:
-    """Before the parts a join emptied are retired: the base album takes what only a part holds and the join
-    can carry without inventing anything (the contribution flag, additional artwork, a cover the user chose,
+    """Before the parts a join emptied are retired: each album that took an emptied part's tracks (the key's
+    album, or another part when three parts become two) takes what only that part holds and can be carried
+    without inventing anything (the contribution flag, additional artwork, a cover the user chose,
     with its origin, a release decision by hand for the joining release). Ratings and identities are carried
     by retire_vacated_local_albums. One statement per kind for the batch."""
-    pairs = sorted({(int(album_id), str(key)) for _track, key, album_id, _to in moves if "::part::" not in key})
+    pairs = sorted({(int(album_id), str(key)) for _track, key, album_id, _to in moves})
     if not pairs:
         return
     parameters = {"album_ids": [album_id for album_id, _key in pairs], "base_keys": [key for _id, key in pairs]}

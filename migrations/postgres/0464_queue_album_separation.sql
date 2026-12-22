@@ -5,8 +5,9 @@
 --
 -- 1. album_separation_due: albums whose separation may have changed. Statement-level triggers queue the distinct
 --    albums a statement changed, in album order, from: a track's album, title, disc, number or length; a file
---    added, removed, moved or marked missing; a MusicBrainz decision or Discogs lookup of the family; and, for a
---    family that has parts, a rating, disc rating or artist identity. A Full Rescan that rewrites unchanged rows
+--    added, removed, moved or marked missing; a MusicBrainz decision or Discogs lookup of the family (its
+--    release, pairing or whether it was chosen by hand); and, for a family that has parts, a rating, disc rating,
+--    artist identity, chosen cover or additional artwork: what decides whether its parts may join. A Full Rescan that rewrites unchanged rows
 --    queues nothing; a first build queues every album once. Startup, a library-wide marker and a journal replay
 --    write nothing here. The background pass (album_separation_drain) takes rows by key in small batches and
 --    deletes those it took (marked_xid) and those its own moves queued, in its batch's transaction.
@@ -176,6 +177,31 @@ begin
     join library.local_albums albums
       on albums.library_id = changed.library_id and albums.artist_id = changed.artist_id;
     perform library.wake_album_separation_families(library_ids, album_ids);
+  elsif tg_table_name = 'local_albums' then
+    -- The cover the user chose, which decides whether a family with parts may join: only a real change.
+    select array_agg(new.library_id), array_agg(new.album_key) into library_ids, album_keys
+    from new_rows new join old_rows old on old.id = new.id
+    where (old.cover_path, old.metadata ->> 'cover_selection_origin', old.metadata ->> 'remote_cover_url',
+           old.metadata ->> 'selected_local_cover_source_path')
+          is distinct from (new.cover_path, new.metadata ->> 'cover_selection_origin',
+                            new.metadata ->> 'remote_cover_url', new.metadata ->> 'selected_local_cover_source_path');
+    perform library.queue_album_separation_families(library_ids, album_keys, true);
+  elsif tg_table_name = 'local_album_additional_artworks' then
+    -- Additional artwork, which decides whether a family with parts may join.
+    if tg_op = 'INSERT' then
+      select array_agg(album_id) into album_ids from new_rows;
+    elsif tg_op = 'DELETE' then
+      select array_agg(album_id) into album_ids from old_rows;
+    else
+      select array_agg(changed.album_id) into album_ids
+      from new_rows new full join old_rows old
+        on (old.album_id, old.slot, old.position) = (new.album_id, new.slot, new.position)
+      cross join lateral (values (old.album_id), (new.album_id)) as changed(album_id)
+      where (old.source_kind, old.cover_path, old.remote_url) is distinct from (new.source_kind, new.cover_path, new.remote_url);
+    end if;
+    select array_agg(albums.library_id), array_agg(albums.album_key) into library_ids, album_keys
+    from library.local_albums albums where albums.id = any(album_ids);
+    perform library.queue_album_separation_families(library_ids, album_keys, true);
   else
     if tg_op = 'INSERT' then
       select array_agg(library_id), array_agg(album_key) into library_ids, album_keys from new_rows;
@@ -239,6 +265,8 @@ begin
       ('app', 'album_ratings', array['INSERT', 'UPDATE', 'DELETE']),
       ('app', 'album_disc_ratings', array['INSERT', 'UPDATE', 'DELETE']),
       ('library', 'local_artist_musicbrainz_matches', array['INSERT', 'UPDATE', 'DELETE']),
+      ('library', 'local_albums', array['UPDATE']),
+      ('library', 'local_album_additional_artworks', array['INSERT', 'UPDATE', 'DELETE']),
       ('ops', 'metadata_enrichment_jobs', array['UPDATE'])) as targets(schema_name, table_name, events)
   loop
     foreach event in array target.events loop

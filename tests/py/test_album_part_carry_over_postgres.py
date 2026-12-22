@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
-from music_app.services.album_part_carry_over import UNPROVEN_SQL, carry_to_parts
+from music_app.services.album_part_carry_over import LACKING_SQL, carry_to_parts
 from music_app.services.album_separation_postgres import refresh_album_separation_parts
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_album_separation_postgres import _family, library  # noqa: F401 - fixture
@@ -127,8 +127,8 @@ def test_the_repair_of_an_earlier_split_copies_only_what_is_proven_and_lists_the
             connection.execute(f"update {table} set updated_at = now() - interval '2 days'"
                                " where library_id = %s and album_key = %s", (library_id, key))
         params = {"library_id": library_id, "base_keys": [key], "part_keys": [part_key]}
-        listed = [(row["part_key"], row["kind"]) for row in connection.execute(UNPROVEN_SQL, params).fetchall()]
-        assert (part_key, "album rating") in listed and (part_key, "artist identity") not in listed
+        listed = {(row["kind"], row["proven"]) for row in connection.execute(LACKING_SQL, params).fetchall()}
+        assert ("album rating", False) in listed and ("artist identity", True) in listed
         carry_to_parts(connection, library_id, [(key, part_key)], proven_only=True)
         held = _held(connection, library_id, part_key)
         assert held["rating"] == [], "the album's rating changed after the split: not copied, listed"
@@ -202,4 +202,115 @@ def test_covers_chosen_differently_keep_the_parts_apart_and_the_same_cover_joins
         _user_cover(connection, library_id, part_key, "https://covers.example/one.jpg")
         refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
         assert _family(connection, library_id, key) == {key: 19}, "the same cover chosen: no difference, one album"
+        connection.rollback()
+
+
+def _cover(connection, library_id, key, *, cover_path, url=None):
+    metadata = {"cover_selection_origin": "user", **({"remote_cover_url": url} if url else {})}
+    connection.execute("update library.local_albums set cover_path = %s, metadata = metadata || %s"
+                       " where library_id = %s and album_key = %s", (cover_path, Jsonb(metadata), library_id, key))
+
+
+def test_a_cover_the_user_chose_goes_to_the_part_whole_so_one_release_joins_them_again(library):  # noqa: F811
+    from tests.py.test_album_separation_release_order_postgres import _musicbrainz_release
+
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    for cover in ({"cover_path": "/covers/front.jpg"},
+                  {"cover_path": "/covers/web.jpg", "url": "https://covers.example/web.jpg"}):
+        with isolatedPostgres._connect(setup_url) as connection:
+            _cover(connection, library_id, key, **cover)
+            part_key = _split(connection, library_id, solenium)
+            assert connection.execute("select cover_path from library.local_albums where library_id = %s"
+                                      " and album_key = %s", (library_id, part_key)).fetchone()["cover_path"] \
+                == cover["cover_path"], "the part's cover is the album's file"
+            _musicbrainz_release(connection, library_id, _family(connection, library_id, key))
+            refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+            assert _family(connection, library_id, key) == {key: 19}, cover
+            connection.rollback()
+
+
+def test_a_held_familys_cover_or_artwork_becoming_equal_queues_it_again(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        part_key = _split(connection, library_id, solenium)
+        connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
+        due = lambda: {row["album_id"] for row in connection.execute(
+            "select album_id from library.album_separation_due where library_id = %s", (library_id,)).fetchall()}
+        _cover(connection, library_id, part_key, cover_path="/covers/other.jpg")
+        assert solenium["id"] in due(), "a chosen cover of a family with parts queues it"
+        connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
+        connection.execute("update library.local_albums set last_seen_at = now() where library_id = %s"
+                           " and album_key = %s", (library_id, part_key))
+        assert due() == set(), "a write that changes no cover queues nothing"
+        part_id = connection.execute("select id from library.local_albums where library_id = %s and album_key = %s",
+                                     (library_id, part_key)).fetchone()["id"]
+        connection.execute("""insert into library.local_album_additional_artworks
+            (album_id, slot, position, source_kind, remote_url) values (%s, 1, 1, 'remote', 'https://covers.example/b.jpg')""",
+                           (part_id,))
+        assert solenium["id"] in due(), "additional artwork of a family with parts queues it"
+        connection.rollback()
+
+
+def test_three_parts_becoming_two_carry_the_emptied_parts_choices_to_the_part_that_took_its_tracks(library):  # noqa: F811
+    from music_app.services.album_part_carry_over import carry_on_join
+
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        part_key = _split(connection, library_id, solenium)
+        other_key = key + "::part::0123456789ab"
+        other = connection.execute("""insert into library.local_albums (library_id, artist_id, album_key, title)
+            select library_id, artist_id, %s, title from library.local_albums where id = %s returning id""",
+                                   (other_key, solenium["id"])).fetchone()["id"]
+        connection.execute("""insert into library.musicbrainz_contribution_flags
+            (library_id, target_kind, album_key, source, reason) values (%s, 'album', %s, 'manual', 'owner_marked')""",
+                           (library_id, other_key))
+        carry_on_join(connection, [(0, part_key, other, None)])
+        assert connection.execute("select count(*) as n from library.musicbrainz_contribution_flags"
+                                  " where library_id = %s and album_key = %s", (library_id, part_key)).fetchone()["n"] == 1
+        connection.rollback()
+
+
+def test_the_repair_lists_what_it_would_copy_per_part_and_only_what_a_part_lacks(library):  # noqa: F811
+    from music_app.services.album_part_carry_over import repair_earlier_splits
+
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        _choices(connection, library_id, key, _account(connection))
+        part_key = _split(connection, library_id, solenium)
+        connection.execute("delete from app.album_ratings where library_id = %s and album_key = %s",
+                           (library_id, part_key))
+        connection.execute("update library.local_albums set first_seen_at = now() + interval '1 hour'"
+                           " where library_id = %s and album_key = %s", (library_id, part_key))
+        lines: list[str] = []
+        listed = repair_earlier_splits(connection, apply=False, report=lines.append, commit=False)
+        ours = [item for item in listed if item["part_key"] == part_key]
+        assert [(item["kind"], item["value"], item["proven"]) for item in ours] == [("album rating", "7", True)], \
+            "only the rating the part lacks: the rest it holds already (copied at the split)"
+        assert any("would copy" in line and "album rating" in line for line in lines)
+        connection.rollback()
+
+
+def test_a_null_rating_row_the_user_left_is_a_difference_for_a_join(library):  # noqa: F811
+    from tests.py.test_album_separation_release_order_postgres import _musicbrainz_release
+
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        account = _account(connection)
+        part_key = _split(connection, library_id, solenium)
+        for album_key, rating in ((key, None), (part_key, 8)):
+            connection.execute("""insert into app.album_ratings (account_id, library_id, album_key, rating, provenance)
+                values (%s, %s, %s, %s, 'user')""", (account, library_id, album_key, rating))
+        _musicbrainz_release(connection, library_id, _family(connection, library_id, key))
+        refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+        assert sorted(_family(connection, library_id, key).values()) == [9, 10], "not rated by hand vs 8: apart"
         connection.rollback()

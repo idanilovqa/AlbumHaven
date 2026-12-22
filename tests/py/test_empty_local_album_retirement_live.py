@@ -361,6 +361,21 @@ def test_live_a_rating_dropped_for_the_successor_s_own_is_written_to_log_history
     assert _dropped(fixture) == ["Rating 8 dropped: 3 stayed on the album its files joined."]
 
 
+def test_live_a_rating_dropped_for_a_row_left_not_rated_is_written_to_log_history(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    source = _seed_edition_album(fixture)
+    first, second = _edition_entries(fixture, "")
+    fixture.seed(*_edition_entries(fixture, "Bonus EP")[:1], second)
+    successor_key = _successor_key(fixture, source)
+    _rate(fixture, source["album_key"], 8, "explicit_import")
+    _rate(fixture, successor_key, None, "explicit_import")
+
+    fixture.seed(first, second)
+
+    assert _ratings(fixture) == [(successor_key, None, "explicit_import")]
+    assert _dropped(fixture) == ["Rating 8 dropped: the album its files joined is marked not rated."]
+
+
 def test_live_a_rating_no_single_album_could_take_is_written_to_log_history(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     source = _seed_edition_album(fixture)

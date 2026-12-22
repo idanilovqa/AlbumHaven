@@ -279,3 +279,13 @@ def test_a_join_ends_on_a_release_chosen_by_hand_or_changed_files():
     retitled = [{**row, "title": "Remaster 1 (edit)"} if row["track_id"] == 101 else row for row in rows]
     outcome = {}
     assert len(set(decide_album_separation(retitled, outcome)[2]["indexes"])) == 2 and outcome["unjoins"] == [BASE]
+
+
+def test_a_parts_release_chosen_by_hand_keeps_a_join_without_a_joining_release_apart():
+    from music_app.services.album_part_carry_over import choices_conflict
+
+    on_part = [{"album_key": PART, "state": "release", "release": "r1", "release_group": "g1"}]
+    on_base = [{"album_key": BASE, "state": "release", "release": "r1", "release_group": "g1"}]
+    assert choices_conflict({"manual_decisions": on_part}, None), "the part's choice is not the joined album's"
+    assert not choices_conflict({"manual_decisions": on_base}, None), "the key's album keeps its own choice"
+    assert not choices_conflict({"manual_decisions": on_part}, ("musicbrainz", "r1")), "the joining release"

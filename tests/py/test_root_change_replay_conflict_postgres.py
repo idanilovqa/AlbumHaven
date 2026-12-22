@@ -141,18 +141,22 @@ def test_live_a_replay_conflict_leaves_the_journal_to_the_drain_and_the_added_ro
     """A writer outside the inventory lock moves one header to the current generation between the replay's
     baseline read and its patch, as a reseeding gallery request did: the patch is refused, the journal is left
     to the drain, and the drain publishes the added root's album into that header too."""
+    from music_app.services import library_browse_postgres as browse
+    from music_app.services.gallery_projection_postgres import gallery_projection_scope_key
+
     fixture = watcher_repair_inventory
     moved = []
+    # The root scope, which shows every album, the added Hoard root's too. Named, not the largest by count: the
+    # main-library scopes tie with it, and the tie breaks by a key that hashes the builder version.
+    root_scope = gallery_projection_scope_key(browse._root_sidebar_view_state({}))
 
     def a_writer_moves_a_header():
         with isolatedPostgres._connect(fixture.setup_url) as connection:
             connection.execute("set lock_timeout = '5s'")  # a lock wait fails the test instead of hanging it
             moved.extend(row["scope_key"] for row in connection.execute("""update library.gallery_membership_headers h
                 set source_generation = s.generation from library.gallery_projection_state s
-                where h.library_id = s.library_id and h.scope_key = (
-                    select scope_key from library.gallery_membership_headers
-                    order by album_count desc, scope_key limit 1)  -- a scope that shows every album
-                returning h.scope_key""").fetchall())
+                where h.library_id = s.library_id and h.scope_key = %s
+                returning h.scope_key""", (root_scope,)).fetchall())
             connection.commit()
 
     warnings, passes = _add_a_root_while_racing(fixture, a_writer_moves_a_header)

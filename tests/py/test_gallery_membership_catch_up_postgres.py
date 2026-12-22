@@ -76,12 +76,15 @@ def _rebuilt_membership(fixture, scope_key):
 
 
 def _common_scope(fixture):
-    """A common gallery scope (the ones a full publication builds), so the reference rebuild covers it."""
+    """The root scope: a common gallery scope (the ones a full publication builds), so the reference rebuild covers
+    it, and the one that holds every album. Named, not the first key in order: a scope key hashes the builder
+    version, so another builder's order puts a scope first that holds none of the fixture's albums (New Arrivals)."""
     from music_app.services import library_browse_postgres as browse
     from music_app.services.gallery_projection_postgres import common_gallery_scope_params, gallery_projection_scope_key
 
-    common = {gallery_projection_scope_key(browse._root_sidebar_view_state(params)) for params in common_gallery_scope_params()}
-    return sorted(set(_headers(fixture)) & common)[0]
+    root = gallery_projection_scope_key(browse._root_sidebar_view_state({}))
+    assert {} in common_gallery_scope_params() and root in _headers(fixture), "the root scope is not published"
+    return root
 
 
 def _settle(fixture, timeout=30):

@@ -383,11 +383,11 @@ def test_live_a_whole_root_enqueue_checks_for_overlapping_reservations_once(queu
 def test_live_autovacuum_visits_the_reservations_table_after_one_released_reservation(queue):
     """Migration 0462 (2026-12-22): a released whole-root reservation is one dead row with every file's index
     entries, below autovacuum's default 50-row threshold, so retries kept scanning those entries. One dead row now
-    makes the table due for autovacuum."""
+    makes the table due for autovacuum: dead rows must exceed the threshold, so it is 0."""
     fixture, _media_writes = queue
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         options = connection.execute(
             "select reloptions from pg_class where oid = 'library.media_write_reservations'::regclass"
         ).fetchone()["reloptions"]
 
-    assert sorted(options) == ["autovacuum_vacuum_scale_factor=0", "autovacuum_vacuum_threshold=1"]
+    assert sorted(options) == ["autovacuum_vacuum_scale_factor=0", "autovacuum_vacuum_threshold=0"]

@@ -1215,7 +1215,7 @@ test('FTC-PLAYBACK-OFFLINE-011 a listen over ten seconds paused offline is kept 
   let sentBefore = 0;
   const sentSinceReconnect = () => journey.completions.slice(sentBefore)
     .map(({ request, status }) => ({ session: request.session_id, replay: request.replay === true, status }));
-  // Read from the server: the page shows its statistics as they were when it opened them.
+  // Read from the server: what was saved, whatever a page shows; the last step checks the page.
   const expectSavedOnce = async () => {
     const saved = await utilityIntegrationsActions.readPersistedPlaybackStatistics();
     expect(saved.full_plays + saved.partial_plays, 'the listen is counted once').toBe(before.full_plays + before.partial_plays + 1);

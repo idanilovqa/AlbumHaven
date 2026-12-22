@@ -1,0 +1,410 @@
+"""Where the songs of a one-file album really end: the cut goes into the real gap near each expected start.
+
+The audio is generated: tones for songs, digital silence or noise for gaps. Positions are asserted in CUE frames
+(1/75 s): a cut in a gap sits shortly before the next song's first sound, and every part adds up to the file.
+"""
+from __future__ import annotations
+
+import math
+import random
+import shutil
+import subprocess
+from array import array
+import pytest
+
+from music_app.services.one_file_gaps import (
+    CUT_LEAD_FRAMES,
+    FRAMES_PER_SECOND,
+    LEVEL_SAMPLE_RATE,
+    NOT_PLACED,
+    find_cuts,
+    levels_from_pcm,
+    measure_levels,
+    starts,
+)
+
+RATE = LEVEL_SAMPLE_RATE
+FRAME = RATE // FRAMES_PER_SECOND
+
+
+def _song(seconds: float, *, level: float = 0.3, frequency: float = 330.0, pauses=(), dips=()):
+    """A tone whose loudness moves (so a song is never one flat level), with optional silent pauses and quiet dips,
+    each (start second, length seconds) inside the song."""
+    count = round(seconds * RATE)
+    samples = array("h", bytes(2 * count))
+    step = 2 * math.pi * frequency / RATE
+    for index in range(count):
+        t = index / RATE
+        swell = 0.75 + 0.25 * math.sin(2 * math.pi * t / 3.7)
+        samples[index] = int(32767 * level * swell * math.sin(step * index))
+    for start, length, gain in [*((s, l, 0.0) for s, l in pauses), *((s, l, 0.12) for s, l in dips)]:
+        for index in range(round(start * RATE), min(count, round((start + length) * RATE))):
+            samples[index] = int(samples[index] * gain)
+    return samples
+
+
+def _gap(seconds: float, *, noise: float = 0.0, seed: int = 7):
+    count = round(seconds * RATE)
+    if not noise:
+        return array("h", bytes(2 * count))
+    generator = random.Random(seed)
+    return array("h", (int(32767 * noise * generator.uniform(-1, 1)) for _ in range(count)))
+
+
+def _album(parts):
+    """The PCM of ``parts`` (arrays) played in order, and each part's first frame."""
+    pcm, firsts, at = array("h"), [], 0
+    for part in parts:
+        firsts.append(at // FRAME)
+        pcm.extend(part)
+        at += len(part)
+    return pcm, firsts
+
+
+def _levels(pcm):
+    return levels_from_pcm([pcm.tobytes()[i:i + 65536] for i in range(0, len(pcm) * 2, 65536)])
+
+
+def _ms(seconds):
+    return [round(value * 1000) for value in seconds]
+
+
+def _assert_parts_fill_the_file(plan, levels):
+    found = starts(plan)
+    assert found[0] == 0
+    assert all(left < right for left, right in zip(found, found[1:]))
+    assert found[-1] < levels.frame_count
+
+
+def test_a_cut_goes_shortly_before_each_song_in_its_real_gap_and_the_silence_stays_with_the_song_before():
+    songs = [30, 25, 35, 28, 32]
+    pcm, firsts = _album([part for seconds in songs for part in (_song(seconds), _gap(2))])
+    levels = _levels(pcm)
+
+    plan = find_cuts(levels, _ms([seconds + 2 for seconds in songs]))
+
+    assert plan.fits, plan.reason
+    onsets = firsts[0::2]
+    assert starts(plan) == [0, *(onset - CUT_LEAD_FRAMES for onset in onsets[1:])]
+    assert [(cut.method, cut.uncertain) for cut in plan.cuts[1:]] == [("silence", False)] * 4
+    assert [cut.offset_frames for cut in plan.cuts] == [0] * 5
+    _assert_parts_fill_the_file(plan, levels)
+
+
+def test_release_lengths_off_by_seconds_both_ways_never_add_up_into_a_cut_inside_a_song():
+    songs = [30, 25, 35, 28, 32, 26]
+    pcm, firsts = _album([part for seconds in songs for part in (_song(seconds), _gap(2))])
+    # The release is off by +3, +3, +3, -4, +2 seconds: summed, the fifth start would be 8 s late.
+    errors = [3, 3, 3, -4, 2, 0]
+    plan = find_cuts(_levels(pcm), _ms([seconds + 2 + error for seconds, error in zip(songs, errors)]))
+
+    assert plan.fits, plan.reason
+    onsets = firsts[0::2]
+    assert starts(plan) == [0, *(onset - CUT_LEAD_FRAMES for onset in onsets[1:])]
+    # Each cut is measured from the place its own song's length expects, so no difference carries over.
+    assert [cut.offset_frames for cut in plan.cuts] == [0, *(-75 * error for error in errors[:-1])]
+    assert [cut.expected_frame for cut in plan.cuts[1:]] == [
+        onset + 75 * (seconds + 2 + error) for onset, seconds, error in zip(onsets, songs, errors)][:-1]
+
+
+def test_a_long_pause_inside_a_song_never_wins_over_the_real_gap():
+    # The first song's release length is 3 s short, so its summed lengths expect the third song at 61 s: the 3 s
+    # pause inside the second song ends at 59 s, nearer than the real gap's 64 s. Measured from the second song's
+    # real start, the real gap is where its own length expects it.
+    parts = [_song(30), _gap(2), _song(30, pauses=[(24, 3)]), _gap(2), _song(30), _gap(2)]
+    pcm, firsts = _album(parts)
+
+    plan = find_cuts(_levels(pcm), _ms([29, 32, 32]))
+
+    assert plan.fits, plan.reason
+    assert starts(plan) == [0, firsts[2] - CUT_LEAD_FRAMES, firsts[4] - CUT_LEAD_FRAMES]
+    assert plan.cuts[2].method == "silence"
+
+
+def test_an_old_recordings_hiss_between_songs_is_its_silence():
+    hiss = 0.003  # about -55 dB, some 40 dB under the songs, and under the songs too
+    parts = []
+    for index, seconds in enumerate([30, 25, 35]):
+        song = _song(seconds)
+        noise = _gap(seconds, noise=hiss, seed=index)
+        parts += [array("h", (max(-32768, min(32767, a + b)) for a, b in zip(song, noise))),
+                  _gap(2, noise=hiss, seed=10 + index)]
+    pcm, firsts = _album(parts)
+
+    plan = find_cuts(_levels(pcm), _ms([32, 27, 37]))
+
+    assert plan.fits, plan.reason
+    assert starts(plan) == [0, firsts[2] - CUT_LEAD_FRAMES, firsts[4] - CUT_LEAD_FRAMES]
+    assert {cut.method for cut in plan.cuts[1:]} == {"silence"}
+
+
+def test_songs_that_run_together_are_cut_at_the_quietest_moment_near_the_expected_place_marked_uncertain():
+    # No silence: the second song begins right where the first ends, through a quiet moment that is no gap.
+    first = _song(30, dips=[(29.5, 0.5)])
+    pcm, _firsts = _album([first, _song(30, frequency=440), _song(30, frequency=262)])
+
+    plan = find_cuts(_levels(pcm), _ms([31, 30, 30]))
+
+    assert plan.fits, plan.reason
+    cut = plan.cuts[1]
+    assert (cut.method, cut.uncertain) == ("quietest", True)
+    # The dip runs from 29.5 s to 30 s: the cut lands in it, never claimed as a gap.
+    assert 29.5 * 75 - 2 <= cut.start_frame <= 30 * 75 + 2
+    assert plan.cuts[2].uncertain is True
+
+
+def test_songs_without_any_quiet_moment_are_cut_at_the_expected_place_marked_uncertain():
+    pcm, _firsts = _album([_song(30, frequency=330), _song(30, frequency=440), _song(30, frequency=262)])
+
+    plan = find_cuts(_levels(pcm), _ms([30, 30, 30]))
+
+    assert plan.fits, plan.reason
+    assert all(cut.uncertain for cut in plan.cuts[1:])
+    for cut in plan.cuts[1:]:
+        assert abs(cut.start_frame - cut.expected_frame) <= 75, cut
+
+
+def test_a_hidden_gap_before_the_first_song_stays_with_track_one_and_moves_every_later_cut():
+    songs = [30, 25, 35]
+    pcm, firsts = _album([_gap(20), *(part for seconds in songs for part in (_song(seconds), _gap(2)))])
+
+    plan = find_cuts(_levels(pcm), _ms([seconds + 2 for seconds in songs]))
+
+    assert plan.fits, plan.reason
+    assert starts(plan) == [0, firsts[3] - CUT_LEAD_FRAMES, firsts[5] - CUT_LEAD_FRAMES]
+
+
+def test_a_file_longer_than_the_release_gives_its_extra_seconds_to_the_last_song():
+    songs = [30, 25, 35]
+    parts = [part for seconds in songs for part in (_song(seconds), _gap(2))]
+    pcm, firsts = _album([*parts, _gap(20), _song(40, frequency=200)])
+    levels = _levels(pcm)
+
+    plan = find_cuts(levels, _ms([seconds + 2 for seconds in songs]))
+
+    assert plan.fits, plan.reason
+    assert starts(plan) == [0, firsts[2] - CUT_LEAD_FRAMES, firsts[4] - CUT_LEAD_FRAMES]
+    _assert_parts_fill_the_file(plan, levels)
+
+
+def test_a_release_whose_songs_cannot_be_placed_in_the_file_does_not_fit():
+    pcm, _firsts = _album([part for seconds in (20, 20, 20) for part in (_song(seconds), _gap(2))])
+    levels = _levels(pcm)
+
+    # The third song would start at 120 s of a 66 s file; the last song would be 14 s short of its 30 s.
+    past_the_end = find_cuts(levels, _ms([60, 60, 60]))
+    last_too_short = find_cuts(levels, _ms([22, 22, 30]))
+
+    assert (past_the_end.fits, past_the_end.reason, past_the_end.cuts) == (False, NOT_PLACED, [])
+    assert (last_too_short.fits, last_too_short.reason) == (False, NOT_PLACED)
+    assert NOT_PLACED == "The songs could not be found in this file, so it stays whole."
+
+
+def test_lengths_that_miss_the_files_gaps_but_fit_its_length_are_placed_as_guesses_for_the_user_to_decide():
+    pcm, _firsts = _album([part for seconds in (20, 20, 20) for part in (_song(seconds), _gap(2))])
+
+    plan = find_cuts(_levels(pcm), _ms([10, 40, 16]))
+
+    # The gaps at 22 s and 44 s are 12 s and 6 s from where 10 s and 40 s put the cuts: out of reach, so each cut is
+    # the expected place, marked a guess, and the plan still fits.
+    assert plan.fits, plan.reason
+    assert [(cut.start_frame, cut.method, cut.uncertain) for cut in plan.cuts] == [
+        (0, "start", False), (750, "expected", True), (3750, "expected", True)]
+
+
+def test_a_short_gap_keeps_half_of_itself_before_the_cut():
+    # A gap of 0.4 s (30 frames) is shorter than twice the lead: the cut goes in its middle.
+    pcm, firsts = _album([_song(30), _gap(0.4), _song(30), _gap(2)])
+
+    plan = find_cuts(_levels(pcm), _ms([30.4, 32]))
+
+    assert plan.fits, plan.reason
+    assert starts(plan) == [0, firsts[2] - 15]
+
+
+def test_a_gap_too_short_to_count_as_silence_is_still_the_quietest_moment_and_the_cut_lands_in_it():
+    # 0.2 s of silence (15 frames): shorter than a gap, so the cut is a guess, but it lands in that silence.
+    pcm, firsts = _album([_song(30), _gap(0.2), _song(30, frequency=440)])
+
+    plan = find_cuts(_levels(pcm), _ms([30.2, 30]))
+
+    assert plan.fits, plan.reason
+    cut = plan.cuts[1]
+    assert (cut.method, cut.uncertain) == ("quietest", True)
+    assert firsts[1] <= cut.start_frame < firsts[2]
+
+
+def test_steady_quiet_music_is_never_silence():
+    # Four seconds of music 26 dB under the songs, where the next song begins: the quietest moment, a guess.
+    pcm, firsts = _album([_song(30), _song(4, level=0.015, frequency=262), _song(30, frequency=440)])
+
+    plan = find_cuts(_levels(pcm), _ms([34, 30]))
+
+    assert plan.fits, plan.reason
+    cut = plan.cuts[1]
+    assert (cut.method, cut.uncertain) == ("quietest", True)
+    assert firsts[1] <= cut.start_frame <= firsts[2]
+
+
+def test_a_decay_that_never_becomes_silent_is_the_quietest_moment_never_a_gap():
+    # The song ends on a note dying away over 3 s to 30 dB under its level, and the next song starts on its tail.
+    song = _song(27)
+    tail_count = 3 * RATE
+    step = 2 * math.pi * 262 / RATE
+    tail = array("h", (int(32767 * 0.3 * 10 ** (-1.5 * index / tail_count) * math.sin(step * index))
+                       for index in range(tail_count)))
+    pcm, firsts = _album([song, tail, _song(30, frequency=440)])
+
+    plan = find_cuts(_levels(pcm), _ms([30, 30]))
+
+    assert plan.fits, plan.reason
+    cut = plan.cuts[1]
+    assert (cut.method, cut.uncertain) == ("quietest", True)
+    # In the tail's quietest part, before the next song.
+    assert firsts[2] - 75 <= cut.start_frame <= firsts[2]
+
+
+def test_a_channel_out_of_phase_with_the_other_is_still_music_never_a_gap():
+    # Left and right exactly opposite: a mono mix would be silence; measured per channel, it is the song.
+    song = _song(2)
+    stereo = array("h")
+    for sample in song:
+        stereo.extend((sample, -sample))
+    four = array("h")
+    for sample in song:
+        four.extend((0, 0, 0, sample))
+
+    two_channels = levels_from_pcm([stereo.tobytes()], channels=2)
+    four_channels = levels_from_pcm([four.tobytes()], channels=4)
+
+    assert two_channels.frame_count == four_channels.frame_count == 150
+    assert min(two_channels.db(frame) for frame in range(150)) > -25
+    assert two_channels.values == four_channels.values == _levels(song).values
+
+
+def _ffmpeg():
+    from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
+
+    executable = resolve_ffmpeg_executable() or shutil.which("ffmpeg")
+    if not executable:
+        pytest.skip("ffmpeg is not available")
+    return executable
+
+
+def test_a_flac_file_is_decoded_once_into_its_levels_and_its_gaps_are_found(tmp_path):
+    ffmpeg = _ffmpeg()
+    path = tmp_path / "Hollow Pines - Vanishing Lines.flac"
+    # 20 s of tone, 2 s of silence, 15 s of tone, 2 s of silence, stereo 44.1 kHz.
+    graph = ("sine=f=330:r=44100:d=20[a];anullsrc=r=44100:cl=mono,atrim=0:2[b];sine=f=440:r=44100:d=15[c];"
+             "anullsrc=r=44100:cl=mono,atrim=0:2[d];[a][b][c][d]concat=n=4:v=0:a=1,pan=stereo|c0=c0|c1=c0[out]")
+    subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-filter_complex", graph, "-map", "[out]",
+                    str(path)], check=True)
+
+    levels = measure_levels(path, ffmpeg_executable=ffmpeg)
+
+    assert levels.frame_count == 39 * 75
+    plan = find_cuts(levels, _ms([22, 17]))
+    assert plan.fits, plan.reason
+    assert starts(plan) == [0, 22 * 75 - CUT_LEAD_FRAMES]
+
+
+def test_a_file_whose_channels_are_opposite_is_decoded_as_music(tmp_path):
+    ffmpeg = _ffmpeg()
+    path = tmp_path / "Steel Gate - Ironvale.flac"
+    graph = ("sine=f=330:r=44100:d=10[a];anullsrc=r=44100:cl=mono,atrim=0:2[b];sine=f=440:r=44100:d=10[c];"
+             "[a][b][c]concat=n=3:v=0:a=1,pan=stereo|c0=c0|c1=-1*c0[out]")
+    subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-filter_complex", graph, "-map", "[out]",
+                    str(path)], check=True)
+
+    levels = measure_levels(path, ffmpeg_executable=ffmpeg)
+
+    assert levels.frame_count == 22 * 75
+    assert min(levels.db(frame) for frame in range(10, 740)) > -25
+    assert starts(find_cuts(levels, _ms([12, 10]))) == [0, 12 * 75 - CUT_LEAD_FRAMES]
+
+
+def test_a_cd_image_is_measured_through_its_own_input_arguments(tmp_path):
+    from tests.py.lossless_formats_testing import ImageTrack, write_cd_image
+
+    ffmpeg = _ffmpeg()
+    image = write_cd_image(tmp_path, "Amberline", [ImageTrack(150), ImageTrack(75)])
+
+    levels = measure_levels(image, ffmpeg_executable=ffmpeg)
+
+    assert levels.frame_count == 225
+
+
+def test_an_unreadable_file_names_why_and_measures_nothing(tmp_path):
+    path = tmp_path / "broken.flac"
+    path.write_bytes(b"not audio")
+
+    with pytest.raises(RuntimeError, match="could not be decoded"):
+        measure_levels(path, ffmpeg_executable=_ffmpeg())
+
+
+def test_levels_are_one_byte_per_cue_frame_from_the_loudest_to_silence():
+    full = array("h", [32767, -32767] * (FRAME // 2) + [32767])
+    silent = array("h", bytes(2 * FRAME))
+
+    levels = levels_from_pcm([full.tobytes(), silent.tobytes()])
+
+    assert levels.frame_count == 2
+    assert levels.db(0) == pytest.approx(0, abs=0.5)
+    assert levels.db(1) == -100
+    assert len(levels.values) == 2
+
+
+def test_the_trial_tool_compares_found_cuts_with_a_sheets_starts_per_boundary(tmp_path, capsys):
+    import importlib.util
+    import json
+
+    spec = importlib.util.spec_from_file_location("against_cue", "scripts/one_file_gaps_against_cue.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+
+    assert tool.boundary_differences([0, 100, 210, 300], [0, 98, 215, 300]) == [2, -5, 0]
+    assert tool.boundary_differences([0, 100], [0, 100, 200]) == []
+    assert tool.summary([2, -5, 0, 1]) == {
+        "boundaries": 4, "median_frames": 1.5, "p95_frames": 5, "worst_frames": 5,
+        "median_seconds": 0.02, "p95_seconds": 0.07, "worst_seconds": 0.07}
+    assert tool.summary([]) == {"boundaries": 0}
+
+    # A real file and its sheet: the found cuts sit the lead before the sheet's starts at each song's first sound.
+    ffmpeg = _ffmpeg()
+    audio = tmp_path / "Rhys Calloway - Hedgehog.flac"
+    graph = ("sine=f=330:r=44100:d=12[a];anullsrc=r=44100:cl=mono,atrim=0:2[b];sine=f=440:r=44100:d=10[c];"
+             "anullsrc=r=44100:cl=mono,atrim=0:1[d];sine=f=262:r=44100:d=8[e];"
+             "[a][b][c][d][e]concat=n=5:v=0:a=1,pan=stereo|c0=c0|c1=c0[out]")
+    subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-filter_complex", graph, "-map", "[out]",
+                    str(audio)], check=True)
+    cue = tmp_path / "Rhys Calloway - Hedgehog.cue"
+    cue.write_text(f'FILE "{audio.name}" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n'
+                   '  TRACK 02 AUDIO\n    INDEX 01 00:14:00\n  TRACK 03 AUDIO\n    INDEX 01 00:25:00\n',
+                   encoding="utf-8")
+    albums = tmp_path / "albums.jsonl"
+    albums.write_text(json.dumps({"audio": str(audio), "cue": str(cue), "lengths_ms": [15000, 10000, 8000]}) + "\n",
+                      encoding="utf-8")
+
+    assert tool.sheet_starts(cue) == [0, 14 * 75, 25 * 75]
+    assert tool.main([str(albums)]) == 0
+    out = capsys.readouterr().out
+    assert f"album 1: methods silence,silence; differences [{-CUT_LEAD_FRAMES}, {-CUT_LEAD_FRAMES}];" in out
+    assert '"boundaries": 2' in out.splitlines()[-1]
+    assert audio.name not in out and "Hedgehog" not in out
+
+
+def test_an_approval_keeps_the_files_identity_and_a_changed_or_missing_file_is_no_longer_the_one_approved(tmp_path):
+    import os
+
+    from music_app.services.one_file_levels_postgres import file_identity, unchanged_since
+
+    path = tmp_path / "Fen Ash - Murmel.flac"
+    path.write_bytes(b"approved")
+    approved = file_identity(path)
+
+    assert unchanged_since(path, approved)
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+    assert not unchanged_since(path, approved)
+    assert not unchanged_since(tmp_path / "gone.flac", approved)
+    assert not unchanged_since(path, {})

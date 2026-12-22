@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-269:] == [
+    assert migration_names[-270:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -747,6 +747,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0457_mark_edition_part_albums_for_problematic_index.sql",
         "0458_add_musicbrainz_album_artist_names.sql",
         "0459_add_musicbrainz_one_file_albums.sql",
+        "0466_create_local_track_file_levels.sql",
     ]
 
 
@@ -4400,6 +4401,22 @@ def test_decoded_lengths_are_one_row_per_track_file_validated_by_its_size_and_ti
         assert column in sql
     assert "grant select, insert, update on library.local_track_decoded_lengths to album_haven_app" in sql
     assert "grant select on library.local_track_decoded_lengths to album_haven_readonly" in sql
+    assert "grant delete" not in sql
+    assert "update library." not in sql and "insert into" not in sql, "the migration changes no rows"
+
+
+def test_one_file_levels_are_one_row_per_track_file_validated_by_its_size_time_and_analyzer():
+    """A one-file album's loudness is measured once in the background and kept while the file is unchanged."""
+    source = (MIGRATIONS_DIR / "0466_create_local_track_file_levels.sql").read_text(encoding="utf-8")
+    assert source.startswith("-- depends on: 0364_create_local_track_decoded_lengths.sql\n")
+    sql = _normalized_sql(source)
+    assert "track_file_id bigint primary key references library.local_track_files(id) on delete cascade" in sql
+    for column in ("file_size_bytes bigint not null", "modified_at_ns bigint not null",
+                   "analyzer_version text not null", "frame_count integer not null", "levels bytea not null",
+                   "check (frame_count > 0 and octet_length(levels) = frame_count)"):
+        assert column in sql
+    assert "grant select, insert, update on library.local_track_file_levels to album_haven_app" in sql
+    assert "grant select on library.local_track_file_levels to album_haven_readonly" in sql
     assert "grant delete" not in sql
     assert "update library." not in sql and "insert into" not in sql, "the migration changes no rows"
 

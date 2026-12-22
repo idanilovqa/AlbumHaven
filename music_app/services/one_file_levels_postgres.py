@@ -1,0 +1,78 @@
+"""A one-file album's loudness (one_file_gaps.Levels), measured once in the background and read per key."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+from music_app.services.one_file_gaps import ANALYZER_VERSION, Levels
+from music_app.services.postgres_connections import leased_connection
+
+_APP_DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
+
+_GET_SQL = """
+    select levels.levels
+    from library.local_track_files as files
+    join library.local_track_file_levels as levels on levels.track_file_id = files.id
+    where files.private_path = %(private_path)s
+      and levels.file_size_bytes = %(file_size_bytes)s
+      and levels.modified_at_ns = %(modified_at_ns)s
+      and levels.analyzer_version = %(analyzer_version)s
+"""
+
+_PUT_SQL = """
+    insert into library.local_track_file_levels (
+      track_file_id, file_size_bytes, modified_at_ns, analyzer_version, frame_count, levels
+    )
+    select files.id, %(file_size_bytes)s, %(modified_at_ns)s, %(analyzer_version)s, %(frame_count)s, %(levels)s
+    from library.local_track_files as files
+    where files.private_path = %(private_path)s
+    on conflict (track_file_id) do update
+    set file_size_bytes = excluded.file_size_bytes,
+        modified_at_ns = excluded.modified_at_ns,
+        analyzer_version = excluded.analyzer_version,
+        frame_count = excluded.frame_count,
+        levels = excluded.levels,
+        measured_at = now()
+"""
+
+
+class PostgresOneFileLevels:
+    """One row per library track file, valid while the file keeps its size and modification time and its levels
+    were measured the current way. A file outside the library stores nothing."""
+
+    def __init__(self, config: Mapping[str, object], *, connect: Callable[[str], Any] | None = None) -> None:
+        self._database_url = str(config.get(_APP_DATABASE_URL_KEY) or "").strip()
+        self._connect = connect or leased_connection
+
+    def get(self, path: Path) -> Levels | None:
+        with self._connect(self._database_url) as connection:
+            row = connection.execute(_GET_SQL, _identity(path)).fetchone()
+        if row is None:
+            return None
+        return Levels(bytes(row["levels"] if isinstance(row, Mapping) else row[0]))
+
+    def put(self, path: Path, levels: Levels) -> None:
+        with self._connect(self._database_url) as connection:
+            connection.execute(_PUT_SQL, {**_identity(path), "frame_count": levels.frame_count,
+                                          "levels": levels.values})
+
+
+def file_identity(path: Path) -> dict[str, int]:
+    """The file as it is now (its size and modification time). An approval of a split or CUE sheet keeps it beside
+    the start frames the dialog showed, and writes nothing once ``unchanged_since`` says the file changed."""
+    stat = path.stat()
+    return {"file_size_bytes": int(stat.st_size), "modified_at_ns": int(stat.st_mtime_ns)}
+
+
+def unchanged_since(path: Path, identity: Mapping[str, object]) -> bool:
+    try:
+        return file_identity(path) == {key: int(identity.get(key) or -1)  # type: ignore[call-overload]
+                                       for key in ("file_size_bytes", "modified_at_ns")}
+    except OSError:
+        return False
+
+
+def _identity(path: Path) -> dict[str, object]:
+    return {"private_path": str(path.resolve()), **file_identity(path), "analyzer_version": ANALYZER_VERSION}

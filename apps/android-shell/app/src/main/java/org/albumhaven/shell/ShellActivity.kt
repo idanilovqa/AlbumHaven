@@ -1101,7 +1101,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
          * A return's picture gives way to the page by then even if the page has not drawn: past the
          * foreground watchdog, which loads a page that never woke again under its own picture.
          */
-        const val RETURN_COVER_MAX_MS = FOREGROUND_TIMEOUT_MS + 1_000L
+        const val RETURN_COVER_MAX_MS = 1_000L // RED PROOF ONLY: the limit before 0.12.198; reverted in the next commit
         private const val COVER_TAG = "AlbumHavenReturnCover"
 
         /** How long a sandbox switch waits for the page it leaves to delete its copy. */

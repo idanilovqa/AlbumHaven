@@ -295,7 +295,6 @@ def _create_asgi_runtime_state():
 
 def _configure_asgi_app(app, runtime) -> None:
     from fastapi.templating import Jinja2Templates
-    from jinja2 import ChoiceLoader, FileSystemLoader, PrefixLoader
 
     from music_app.routes.api_read_asgi_routes import router as api_read_asgi_router
     from music_app.routes.auth_asgi import router as auth_asgi_router
@@ -319,6 +318,7 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.routes.live_events_asgi import router as live_events_asgi_router
     from music_app.routes.android_artifacts_asgi import router as android_artifacts_router
     from music_app.routes.download_links_asgi import router as download_links_router
+    from music_app.template_environment import create_template_environment
     from music_app.services.waveform_peak_cache_postgres import (
         PostgresWaveformPeakCacheRepository,
     )
@@ -349,7 +349,6 @@ def _configure_asgi_app(app, runtime) -> None:
 
     package_root = Path(__file__).resolve().parent
     static_dir = package_root / "static"
-    template_dir = package_root / "templates"
 
     app.state.config = runtime.config
     app.state.media_host_library_id = None
@@ -392,12 +391,7 @@ def _configure_asgi_app(app, runtime) -> None:
         if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
         else None
     )
-    app.state.templates = Jinja2Templates(directory=str(template_dir))
-    # Scripts a page carries inline, so they run without a download (`inline-js/<name>.js`).
-    app.state.templates.env.loader = ChoiceLoader([
-        app.state.templates.env.loader,
-        PrefixLoader({"inline-js": FileSystemLoader(str(static_dir / "js" / "inline"))}),
-    ])
+    app.state.templates = Jinja2Templates(env=create_template_environment())
     app.state.runtime_asset_version = _runtime_asset_version()
     app.state.auth_service_lock = threading.Lock()
     app.state.database_identity_status = None

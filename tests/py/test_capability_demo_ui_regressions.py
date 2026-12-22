@@ -1,10 +1,8 @@
 """Capability demo regressions: policy-owned chrome and first-open navigation."""
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from jinja2 import Environment, FileSystemLoader, select_autoescape
-
+from music_app.template_environment import create_template_environment
 from test_capability_ui import projection
 
 
@@ -33,8 +31,7 @@ def test_musician_uses_a_permitted_first_tab_without_problem_access():
 
 
 def test_nonplaying_account_releases_player_height_before_first_paint():
-    templates = Path(__file__).resolve().parents[2] / 'music_app/templates'
-    env = Environment(loader=FileSystemLoader(templates), autoescape=select_autoescape())
+    env = create_template_environment()
     render = lambda role: env.get_template('partials/capability-bootstrap.html').render(
         request=SimpleNamespace(state=SimpleNamespace(capability_ui=projection([role]))),
         runtime_asset_version='test',

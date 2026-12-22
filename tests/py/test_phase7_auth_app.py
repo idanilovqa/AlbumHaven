@@ -122,6 +122,8 @@ def test_phase7_retains_database_fixture_and_ownership_when_secondary_shutdown_i
     for name in ["_configure_environment", "prepare_isolated_database", "_bootstrap_owner", "persist_settings_playback_inventory", "prepare_app_to_serve", "_start_thread"]:
         monkeypatch.setattr(launcher, name, lambda *_args, **_kwargs: None)
     monkeypatch.setattr(launcher, "_ServedApp", ServedApp)
+    monkeypatch.setattr(launcher.DatabaseSnapshot, "capture", lambda _snapshot: None)
+    monkeypatch.setattr(launcher.FileSnapshot, "capture", lambda _snapshot: None)
     monkeypatch.setattr(launcher, "reset_application_tables", lambda _url: events.append("reset"))
     with pytest.raises(RuntimeError) as caught:
         launcher.main()
@@ -230,6 +232,8 @@ def test_phase7_drains_control_requests_before_database_release(tmp_path, monkey
     monkeypatch.setattr(launcher, "CAPTURE_HANDLER_DRAIN_TIMEOUT_SECONDS", 0.05 if outcome in {"timeout", "primary_failure"} else 2, raising=False)
     monkeypatch.setattr(launcher.threading, "Thread", make_thread)
     monkeypatch.setattr(launcher, "_ServedApp", ServedApp)
+    monkeypatch.setattr(launcher.DatabaseSnapshot, "capture", lambda _snapshot: None)
+    monkeypatch.setattr(launcher.FileSnapshot, "capture", lambda _snapshot: None)
     monkeypatch.setattr(launcher, "reset_application_tables", lambda _url: events.append("cleanup-reset"))
 
     def launch():
@@ -286,8 +290,8 @@ def test_phase7_drains_control_requests_before_database_release(tmp_path, monkey
 
 
 def test_phase7_app_serves_on_the_selector_loop(monkeypatch):
-    # On Windows' default Proactor loop a client that resets mid-accept (WinError 64), as _ServedApp.start's
-    # readiness probe can, stops the accept loop for good (PR Gates run 50409239190, phone suite).
+    # On Windows' default Proactor loop a client that resets mid-accept (WinError 64) stops the accept loop
+    # for good (PR Gates run 50409239190, phone suite).
     import asyncio
 
     import music_app

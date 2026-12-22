@@ -6,9 +6,11 @@ a test whose subject is migration behavior may drop them, and the reviewed regis
 ``tests/ci/schema-replay-tests.json`` lists it by name with its file's reason.
 
 Discovery is static. It follows the drop function through aliases, imports, helper functions and fixtures
-(also autouse ones), and counts a ``drop schema`` statement of a test's own as a drop in a module that uses the
-isolated database (a dedicated test cluster's small schema replays nothing). Any mention of the function inside
-a test counts, so a monkeypatched name is listed too rather than missed.
+(also autouse ones), and counts a ``drop schema`` statement of a module that uses the isolated database (a
+dedicated test cluster's small schema replays nothing) when it names an application schema. A private schema of
+a test's own is no replay. A name is read from a literal or from a string constant of this or an imported
+module; a drop whose schema cannot be read that way counts as well. Any mention of the function inside a test
+counts, so a monkeypatched name is listed too rather than missed.
 """
 from __future__ import annotations
 
@@ -17,15 +19,22 @@ import json
 import re
 from pathlib import Path
 
+from tests.e2e.support.isolatedPostgres import _APPLICATION_SCHEMAS as APPLICATION_SCHEMAS
+
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = ROOT / "tests" / "ci" / "schema-replay-tests.json"
 DROP_FUNCTION = "drop_application_schemas"
 _DROP_SQL = re.compile(r"\bdrop\s+schema\b", re.IGNORECASE)
+_DROPPED_SCHEMAS = re.compile(
+    r"\bdrop\s+schema\b(?:\s+if\s+exists\b)?([^;]*?)(?:\b(?:cascade|restrict)\b|;|$)", re.IGNORECASE)
+_UNREADABLE = "\0"  # stands in SQL text for a value the guard cannot read
+DROPS = "drops the application schemas"
+UNCLEAR = "runs a `drop schema` whose schema name cannot be read statically"
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
 class _Module:
-    def __init__(self, source: str):
+    def __init__(self, source: str, sources: dict[str, str]):
         self.tree = ast.parse(source)
         # Each function by its test id: "test_x", or "TestCase::test_x" inside a class.
         self.functions: dict[str, ast.AST] = {}
@@ -47,10 +56,99 @@ class _Module:
             elif isinstance(node, ast.ImportFrom):
                 source_module = (node.module or "").rsplit(".", 1)[-1]
                 self.imports += [(alias.asname or alias.name, source_module, alias.name) for alias in node.names]
-        # Names that reach a drop when mentioned in this module, and the functions that run one themselves.
-        self.own_sql = {name for name, node in self.functions.items()
-                        if "isolatedPostgres" in source and _runs_drop_sql(node)}
-        self.dropping = {DROP_FUNCTION, *(name.rsplit("::", 1)[-1] for name in self.own_sql)}
+        # What each function, or module-level SQL constant, drops itself.
+        self.own_drops: dict[str, str] = {}
+        if "isolatedPostgres" in source and _DROP_SQL.search(source):
+            constants = _readable_constants(self.tree, sources)
+            modules = {name: _module_constants(imported, sources) for name, node in self.functions.items()
+                       if (imported := _returned_module(node))}
+            for name, node in self.functions.items():
+                parameters = {child.arg for child in ast.walk(node) if isinstance(child, ast.arg)}
+                assigned = {child.id for child in ast.walk(node)
+                            if isinstance(child, ast.Name) and not isinstance(child.ctx, ast.Load)}
+                # What the function binds itself hides the module's names. Of its parameters, one named after a
+                # fixture of this module that returns an imported module is known.
+                readable = {key: value for key, value in constants.items()
+                            if key.split(".", 1)[0] not in parameters | assigned}
+                for fixture in modules.keys() & parameters - assigned:
+                    readable.update({f"{fixture}.{key}": value for key, value in modules[fixture].items()})
+                self.own_drops[name] = _dropped(node, readable)
+            for node in self.tree.body:
+                if isinstance(node, ast.Assign):
+                    self.own_drops.update({target.id: _dropped(node, constants) for target in node.targets
+                                           if isinstance(target, ast.Name)})
+
+
+def _string_constants(tree: ast.Module) -> dict[str, str]:
+    """Module-level names assigned once, to a string literal."""
+    assigned = [(target.id, node.value) for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign))
+                for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+                if isinstance(target, ast.Name)]
+    names = [name for name, _value in assigned]
+    return {name: value.value for name, value in assigned if names.count(name) == 1
+            and isinstance(value, ast.Constant) and isinstance(value.value, str)}
+
+
+def _module_constants(dotted: str, sources: dict[str, str]) -> dict[str, str]:
+    """The string constants of a repository module, named from the root or, as the E2E support modules name one
+    another, from tests/e2e/support."""
+    for path in (dotted.replace(".", "/") + ".py", f"tests/e2e/support/{dotted}.py"):
+        source = sources.get(path)
+        if source is None and (ROOT / path).is_file():
+            source = (ROOT / path).read_text(encoding="utf-8")
+        if source is not None:
+            return _string_constants(ast.parse(source))
+    return {}
+
+
+def _returned_module(function: ast.AST) -> str:
+    """The module named by a function whose only return is ``importlib.import_module("name")``, else ""."""
+    returned = [child.value for child in ast.walk(function) if isinstance(child, ast.Return)]
+    if len(returned) == 1 and isinstance(returned[0], ast.Call) and len(returned[0].args) == 1 \
+            and ast.unparse(returned[0].func) == "importlib.import_module" \
+            and isinstance(returned[0].args[0], ast.Constant):
+        return str(returned[0].args[0].value)
+    return ""
+
+
+def _readable_constants(tree: ast.Module, sources: dict[str, str]) -> dict[str, str]:
+    """The string constants code of this module can name: ``NAME``, and ``alias.NAME`` of an imported module."""
+    constants = _string_constants(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            exported = _module_constants(node.module, sources)
+            for alias in node.names:
+                name = alias.asname or alias.name
+                if alias.name in exported:
+                    constants[name] = exported[alias.name]
+                constants.update({f"{name}.{key}": value
+                                  for key, value in _module_constants(f"{node.module}.{alias.name}", sources).items()})
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                constants.update({f"{alias.asname or alias.name}.{key}": value
+                                  for key, value in _module_constants(alias.name, sources).items()})
+    return constants
+
+
+def _dropped(node: ast.AST, constants: dict[str, str]) -> str:
+    """``DROPS``, ``UNCLEAR`` or "" for the ``drop schema`` statements written in the node."""
+    documentation = {id(child.value) for child in ast.walk(node) if isinstance(child, ast.Expr)}
+    interpolated = [child for child in ast.walk(node) if isinstance(child, ast.JoinedStr)]
+    parts = {id(part) for text in interpolated for part in ast.walk(text) if part is not text}
+    texts = ["".join(
+        part.value if isinstance(part, ast.Constant) else constants.get(ast.unparse(part.value), _UNREADABLE)
+        for part in text.values) for text in interpolated]
+    texts += [child.value for child in ast.walk(node) if isinstance(child, ast.Constant)
+              and isinstance(child.value, str) and id(child) not in documentation | parts]
+    found = ""
+    for text in texts:
+        for match in _DROPPED_SCHEMAS.finditer(text):
+            schemas = [name.strip().strip('"').lower() for name in match.group(1).split(",")]
+            if set(schemas) & set(APPLICATION_SCHEMAS):
+                return DROPS
+            if not all(re.fullmatch(r"[a-z_]\w*", name) for name in schemas):
+                found = UNCLEAR
+    return found
 
 
 def _mentioned(node: ast.AST) -> set[str]:
@@ -70,41 +168,46 @@ def _mentioned(node: ast.AST) -> set[str]:
     return names
 
 
-def _runs_drop_sql(node: ast.AST) -> bool:
-    documentation = {id(child.value) for child in ast.walk(node) if isinstance(child, ast.Expr)}
-    return any(isinstance(child, ast.Constant) and isinstance(child.value, str) and id(child) not in documentation
-               and _DROP_SQL.search(child.value) for child in ast.walk(node))
-
-
 def _is_autouse_fixture(node: ast.AST) -> bool:
     return any(isinstance(decorator, ast.Call) and any(
         keyword.arg == "autouse" and not (isinstance(keyword.value, ast.Constant) and not keyword.value.value)
         for keyword in decorator.keywords) for decorator in node.decorator_list)
 
 
-def tests_that_drop_schemas(sources: dict[str, str]) -> dict[str, list[str]]:
-    """``{file: [test id, ...]}`` for ``sources``, ``{file: source}`` of modules that may import one another."""
-    modules = {path: _Module(source) for path, source in sources.items()}
-    by_name = {Path(path).stem: module for path, module in modules.items()}
+def tests_that_drop_schemas(sources: dict[str, str]) -> dict[str, dict[str, str]]:
+    """``{file: {test id: DROPS or UNCLEAR}}`` for ``sources``, ``{file: source}`` of modules that may import
+    one another."""
+    modules = {path: _Module(source, sources) for path, source in sources.items()}
+    reaching = _tests_reaching(modules, {DROPS, UNCLEAR})
+    certain = _tests_reaching(modules, {DROPS})
+    return {path: {test: DROPS if test in certain.get(path, ()) else UNCLEAR for test in tests}
+            for path, tests in reaching.items()}
+
+
+def _tests_reaching(modules: dict[str, _Module], kinds: set[str]) -> dict[str, list[str]]:
+    by_name = {Path(path).stem: path for path in modules}
+    # The names that reach a drop of these kinds when mentioned in each module.
+    dropping = {path: {DROP_FUNCTION, *(name.rsplit("::", 1)[-1] for name, kind in module.own_drops.items()
+                                        if kind in kinds)} for path, module in modules.items()}
     changed = True
     while changed:
         changed = False
-        for module in modules.values():
-            found = {name.rsplit("::", 1)[-1] for name, mentions in module.mentions.items() if mentions & module.dropping}
-            found |= {alias for alias, value in module.aliases if value in module.dropping}
+        for path, module in modules.items():
+            names = dropping[path]
+            found = {name.rsplit("::", 1)[-1] for name, mentions in module.mentions.items() if mentions & names}
+            found |= {alias for alias, value in module.aliases if value in names}
             found |= {alias for alias, source_module, name in module.imports
-                      if name == DROP_FUNCTION or (source_module in by_name and name in by_name[source_module].dropping)}
-            if not found <= module.dropping:
-                module.dropping |= found
+                      if name == DROP_FUNCTION or name in dropping.get(by_name.get(source_module), ())}
+            if not found <= names:
+                names |= found
                 changed = True
-    dropping_tests = {}
+    tests = {}
     for path, module in modules.items():
-        every_test = bool(module.autouse and {name.rsplit("::", 1)[-1] for name in module.autouse} & module.dropping)
-        tests = [name for name in module.functions if name.rsplit("::", 1)[-1].startswith("test_")
-                 and (every_test or name in module.own_sql or module.mentions[name] & module.dropping)]
-        if tests:
-            dropping_tests[path] = sorted(tests)
-    return dropping_tests
+        every_test = bool({name.rsplit("::", 1)[-1] for name in module.autouse} & dropping[path])
+        tests[path] = sorted(
+            name for name in module.functions if name.rsplit("::", 1)[-1].startswith("test_")
+            and (every_test or module.own_drops.get(name) in kinds or module.mentions[name] & dropping[path]))
+    return {path: names for path, names in tests.items() if names}
 
 
 def repository_sources() -> dict[str, str]:
@@ -124,16 +227,22 @@ def load_registry() -> dict[str, dict[str, object]]:
     return json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
 
 
-def registry_errors(found: dict[str, list[str]], registry: dict[str, dict[str, object]]) -> list[str]:
+def registry_errors(found: dict[str, dict[str, str]], registry: dict[str, dict[str, object]]) -> list[str]:
     errors = []
     for path in sorted({*found, *registry}):
         entry = registry.get(path, {})
         registered = set(entry.get("tests", ()))
         for test in sorted(set(found.get(path, ())) - registered):
+            why = found[path][test]
+            advice = (
+                "Name a private schema with a literal or a module-level string constant."
+                if why == UNCLEAR else
+                "All migrations are replayed for it and again after it: start from "
+                "isolatedPostgres.reset_to_prepared_baseline."
+            )
             errors.append(
-                f"{path}::{test} drops the application schemas, so all migrations are replayed for it and again after "
-                "it. Start from isolatedPostgres.reset_to_prepared_baseline, or, when migration behavior is its "
-                f"subject, list it in {REGISTRY_PATH.relative_to(ROOT).as_posix()}.")
+                f"{path}::{test} {why}. {advice} When migration behavior is its subject, list it in "
+                f"{REGISTRY_PATH.relative_to(ROOT).as_posix()}.")
         for test in sorted(registered - set(found.get(path, ()))):
             errors.append(f"{path}::{test} is registered but no longer drops the application schemas: remove it.")
         if path in registry and not str(entry.get("reason") or "").strip():

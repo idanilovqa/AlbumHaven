@@ -74,13 +74,19 @@ def test_seeded(url):
 from tests.e2e.support import isolatedPostgres
 def test_seeded(url, schema):
     with isolatedPostgres._connect(url) as connection:
-        connection.execute(f"DROP  schema {schema} cascade")
+        connection.execute("DROP  schema if exists private_copy, library cascade")
 """, id="own-sql"),
+    pytest.param("""
+from tests.e2e.support import isolatedPostgres
+RESET = "drop schema ops cascade"
+def test_seeded(connection):
+    connection.execute(RESET)
+""", id="own-sql-constant"),
 ])
 def test_a_seeded_replaying_test_fails_unless_registered(source):
     found = guard.tests_that_drop_schemas({FILE: source, "tests/py/test_helpers.py": _HELPERS})
 
-    assert found == {FILE: ["test_seeded"]}
+    assert found == {FILE: {"test_seeded": guard.DROPS}}
     (error,) = guard.registry_errors(found, {})
     assert error.startswith(f"{FILE}::test_seeded drops the application schemas")
     assert guard.registry_errors(found, {FILE: {"reason": "Tests a migration.", "tests": ["test_seeded"]}}) == []
@@ -100,6 +106,81 @@ def test_dedicated_cluster(connection):
 """
     assert guard.tests_that_drop_schemas({
         FILE: source, "tests/py/test_dedicated.py": dedicated, "tests/py/test_helpers.py": _HELPERS}) == {}
+
+
+_CONSTANTS = 'PRIVATE_SCHEMA = "private_copy"\nAPPLICATION_SCHEMA = "library"\n'
+
+
+@pytest.mark.parametrize("statement", [
+    '"drop schema private_copy cascade"',
+    'f"drop schema if exists {OWN_SCHEMA} cascade"',
+    'f"drop schema if exists {constants.PRIVATE_SCHEMA} cascade"',
+    'f"drop schema {PRIVATE_SCHEMA}, {OWN_SCHEMA}"',
+])
+def test_dropping_a_private_schema_is_allowed(statement):
+    assert _own_drop(statement) == {}
+
+
+@pytest.mark.parametrize("statement", [
+    *(f'"drop schema {schema} cascade"' for schema in guard.APPLICATION_SCHEMAS),
+    'f"drop schema if exists {constants.APPLICATION_SCHEMA} cascade"',
+    'f"drop schema {OWN_SCHEMA}, library"',
+    '"drop schema private_copy; drop schema \\"app\\" cascade"',
+])
+def test_dropping_an_application_schema_is_caught(statement):
+    assert _own_drop(statement) == {FILE: {"test_seeded": guard.DROPS}}
+
+
+@pytest.mark.parametrize("statement", [
+    'f"drop schema {schema} cascade"',
+    '"drop schema " + schema',
+    'sql.SQL("drop schema {} cascade").format(sql.Identifier(OWN_SCHEMA))',
+    '"drop schema %s" % schema',
+    'f"drop schema {constants.UNKNOWN} cascade"',
+])
+def test_a_drop_whose_schema_cannot_be_read_is_caught_and_says_so(statement):
+    found = _own_drop(statement)
+
+    assert found == {FILE: {"test_seeded": guard.UNCLEAR}}
+    (error,) = guard.registry_errors(found, {})
+    assert "schema name cannot be read statically" in error
+    assert "literal or a module-level string constant" in error
+
+
+def test_a_parameter_hides_the_module_constant_of_its_name():
+    assert _own_drop('f"drop schema {OWN_SCHEMA} cascade"', parameters="connection, OWN_SCHEMA") == {
+        FILE: {"test_seeded": guard.UNCLEAR}}
+
+
+@pytest.mark.parametrize("schema, expected", [
+    ("PRIVATE_SCHEMA", {}), ("APPLICATION_SCHEMA", {FILE: {"test_seeded": guard.DROPS}}),
+    ("UNKNOWN", {FILE: {"test_seeded": guard.UNCLEAR}}),
+])
+def test_a_fixture_that_returns_an_imported_module_names_its_constants(schema, expected):
+    source = f"""
+import importlib
+import pytest
+from tests.e2e.support import isolatedPostgres
+@pytest.fixture
+def support():
+    return importlib.import_module("seededSupport")
+def test_seeded(connection, support):
+    connection.execute(f"drop schema if exists {{support.{schema}}} cascade")
+"""
+    assert guard.tests_that_drop_schemas({FILE: source, "tests/e2e/support/seededSupport.py": _CONSTANTS}) == expected
+
+
+def _own_drop(statement, parameters="connection, schema"):
+    source = f"""
+from psycopg import sql
+from tests.e2e.support import isolatedPostgres
+from tests.py import seeded_constants as constants
+from tests.py.seeded_constants import PRIVATE_SCHEMA
+OWN_SCHEMA = "own_copy"
+def test_seeded({parameters}):
+    connection.execute({statement})
+"""
+    return guard.tests_that_drop_schemas({FILE: source, "tests/py/seeded_constants.py": _CONSTANTS})
 
 
 def test_a_stale_or_unexplained_registration_fails():

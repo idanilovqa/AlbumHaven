@@ -283,6 +283,13 @@ def _is_audio_medium(medium: JsonDict) -> bool:
     return not is_video_medium(medium) and _integer(medium.get("track-count")) > 0
 
 
+def _album_media(release: JsonDict) -> list[JsonDict]:
+    """The media that are the album: its audio media, or, of a release out only on video, those."""
+    media = [medium for medium in release.get("media") or [] if isinstance(medium, dict)]
+    return [medium for medium in media if _is_audio_medium(medium)] \
+        or [medium for medium in media if _integer(medium.get("track-count")) > 0]
+
+
 def _audio_tracks(medium: JsonDict) -> list[JsonDict]:
     """A medium's tracks without its data tracks ("[data track]" on a mixed-mode CD),
     which a local rip never has."""
@@ -302,7 +309,7 @@ _GROUP_RELEASE_PAGES = 4
 
 def _group_release(release: JsonDict) -> JsonDict:
     """One release of a group browse: positions count audio tracks only, as a local rip numbers them."""
-    media = [medium for medium in release.get("media") or [] if isinstance(medium, dict) and _is_audio_medium(medium)]
+    media = _album_media(release)
     return {"id": _valid_mbid(release.get("id")), "date": _text(release.get("date")) or None,
             "track_count": sum(_integer(medium.get("track-count")) for medium in media),
             "title": _text(release.get("title")),
@@ -555,7 +562,8 @@ class MusicBrainzClient:
         return {"classification": "complete", "titles": titles, "groups": release_groups}
 
     def search_releases(self, title: object, *, credit_name: object = None, phrase: bool = True,
-                        limit: int = 25, as_credited: bool = False, fuzzy: bool = False) -> JsonDict:
+                        limit: int = 25, as_credited: bool = False, fuzzy: bool = False,
+                        track_count: int | None = None) -> JsonDict:
         """Releases titled like a local album, with their artist credits.
 
         With ``credit_name`` the search also requires that name: by default as a credited
@@ -564,6 +572,8 @@ class MusicBrainzClient:
         reaches an artist whose own name is written otherwise. ``fuzzy`` asks for the name's
         words with typos allowed. ``phrase=False`` searches the escaped words instead: the
         index reads "It's" as "its", so a phrase can miss a title the words still find.
+        ``track_count`` keeps only the releases of that many tracks: a common title has more
+        releases than one page lists.
         """
         query_title = _text(title)
         if not query_title:
@@ -577,6 +587,8 @@ class MusicBrainzClient:
             name_field = "artist" if as_credited else "artistname"
             typo_words = " ".join(f"{word}~" for word in _plain_artist_query(_text(credit_name)).split())
             query_text += " AND " + (f"{name_field}:({typo_words})" if fuzzy else field(name_field, _text(credit_name)))
+        if track_count:
+            query_text += f" AND tracks:{int(track_count)}"
         query = urllib.parse.urlencode({"query": query_text, "fmt": "json", "limit": max(1, min(int(limit), 100))})
         payload, transport = self.get_json(f"{self.base_url}/release/?{query}", self.user_agent)
         if not isinstance(payload, dict):
@@ -698,9 +710,8 @@ class MusicBrainzClient:
             return {"classification": "not_found", "tracks": []}
 
         def count(release: JsonDict) -> int:
-            # Audio media only: a DVD-Video's tracks are never the album's.
-            return sum(_integer(medium.get("track-count")) for medium in release.get("media") or []
-                       if isinstance(medium, dict) and _is_audio_medium(medium))
+            # Audio media only: the tracks of a DVD-Video beside a CD are never the album's.
+            return sum(_integer(medium.get("track-count")) for medium in _album_media(release))
 
         remaining = [release for release in releases if _valid_mbid(release.get("id")) not in exclude]
         if not remaining:

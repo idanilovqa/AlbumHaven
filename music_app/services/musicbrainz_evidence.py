@@ -1137,7 +1137,7 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
         remote_songs, local_songs = _suite_songs(remote_tracks), _suite_songs(local_tracks)
         remote_by_title = {form: track for track, song in zip(remote_tracks, remote_songs)
                            for form in _remote_title_forms(track.get("title"), works, bare_numbers=bare)
-                           | _track_title_forms(song)}
+                           | _track_title_forms(song) | _numbered_part_forms(track.get("title"))}
         remote_compacts = {_compact(fold(track.get("title"))) for track in remote_tracks} - {""}
         local_forms = [_track_title_forms(track.get("title"))
                        | _track_title_forms(without_work(track.get("title"), works, bare_numbers=bare))
@@ -1310,10 +1310,21 @@ def _seconds_apart(local: dict[str, object], remote: dict[str, object]) -> float
 
 def _part_of_edition(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]],
                      works: frozenset[str]) -> list[dict[str, object]] | None:
-    """The local tracks each the same song as a track of the edition, in their order, when they are most of
-    the files and three or more; else None."""
+    """The local tracks each the same song as a track of the edition, in their order, when they are three or
+    more, most of the files, and the edition is the album's (``edition_held``)."""
     part = [track for track in local_tracks if any(_same_song(track, remote, works) for remote in remote_tracks)]
-    return part if len(part) >= max(3, _EDITION_SHARE_OF_EXTRAS * len(local_tracks)) else None
+    return part if len(part) >= max(3, _EDITION_SHARE_OF_EXTRAS * len(local_tracks)) \
+        and edition_held(len(part), len(local_tracks), len(remote_tracks)) else None
+
+
+# An edition lacking several of the files is the album's only when the files hold this share of it.
+_EDITION_HELD = 0.4
+
+
+def edition_held(paired: int, files: int, edition_tracks: int, *, share: float = _EDITION_HELD) -> bool:
+    """Whether files and an edition with ``paired`` songs in common are one album: the edition lacks one file, or
+    one in five, or the files hold a fair share of it. Less on both sides is another release's songs."""
+    return files - paired <= max(1, files // 5) or paired >= share * edition_tracks
 
 
 def _same_song(local: dict[str, object], remote: dict[str, object], works: frozenset[str]) -> bool:
@@ -1448,6 +1459,26 @@ def alternate_version(title: object, track_titles, album_title: object, *, local
                 or titles and all(_ALTERNATE_VERSION.search(name) for name in titles))
 
 
+_VERSION_KINDS = {
+    "instrumental": r"\binstrumentals?\b|\bkaraoke\b", "voices": r"\ba ?cap+ella\b", "live": r"\blive\b",
+    "remix": r"\b(?:re)?mix(?:ed)?\b", "demo": r"\bdemo\b", "acoustic": r"\b(?:acoustic|unplugged)\b"}
+_IN_BRACKETS = re.compile(r"[(\[]([^)\]]*)")
+_SAME_RECORDING_MIX = re.compile(r"\b(?:original|album|main|single|stereo|mono|remaster(?:ed)?) mix\b", re.IGNORECASE)
+
+
+def version_kinds(title: object) -> set[str]:
+    """The versions a title names in brackets: "live", "remix", "instrumental" and so on."""
+    named = _SAME_RECORDING_MIX.sub(" ", " ".join(_IN_BRACKETS.findall(str(title or ""))))
+    return {kind for kind, words in _VERSION_KINDS.items() if re.search(words, named, re.IGNORECASE)}
+
+
+def another_version(local: object, remote: object) -> bool:
+    """Whether two titles name different versions of a song in brackets: "(live)" beside "(instrumental)", or a
+    remix beside a title naming none. A version only one of them names is otherwise the same song's."""
+    mine, theirs = version_kinds(local), version_kinds(remote)
+    return bool(mine and theirs and not mine & theirs) or bool({"remix"} & mine and not theirs)
+
+
 # A titled pair's lengths agree within 3 s or this share of the release's (another transfer's speed).
 _TITLED_SHARE = 0.03
 # A title before the list of its parts: "Glass Witnesses: a). Sea Song / b). Shore".
@@ -1459,6 +1490,15 @@ def _suite_songs(tracks: list[dict[str, object]]) -> list[str | None]:
     titles = [str(track.get("title") or "") for track in tracks]
     return [(strip_suite(title, part) or None) if part and part.song else None
             for title, part in zip(titles, album_suites(titles))]
+
+
+# "II. Vaults": a suite's part under its numeral alone, the suite unnamed.
+_PART_NUMERAL = re.compile(r"^[IVX]+\s*[.):]\s*(?=\S)")
+
+
+def _numbered_part_forms(title: object) -> set[str]:
+    text = str(title or "")
+    return _track_title_forms(_PART_NUMERAL.sub("", text)) if _PART_NUMERAL.match(text) else set()
 
 
 _BILINGUAL = re.compile(r"\s+[•·|]\s+")

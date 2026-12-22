@@ -26,6 +26,14 @@ def _resolve(case: str) -> tuple[dict[str, object], list[dict[str, object]]]:
         if parsed.path.endswith("/recording/") and key not in _FIXTURE["responses"]:
             # An unresolved album's songs searched as recordings (matcher 12): on no other release.
             return {"recordings": []}, OK
+        if parsed.path.endswith("/release/") and "+AND+tracks%3A" in parsed.query and key not in _FIXTURE["responses"]:
+            # The title searched among the releases of the album's track count: no other one.
+            return {"releases": []}, OK
+        if parsed.path.count("/release/") and "?inc=recordings" in key and key not in _FIXTURE["responses"]:
+            # One more release of the album's track count compared: other songs.
+            other = {"title": "Other Song", "position": 1, "length": 61000}
+            return {"id": parsed.path.rsplit("/", 1)[1], "title": "Other Songs", "media": [
+                {"position": 1, "format": "CD", "track-count": 1, "tracks": [other]}]}, OK
         assert key in _FIXTURE["responses"], f"unrecorded mirror request {key}"
         return _FIXTURE["responses"][key], OK
 

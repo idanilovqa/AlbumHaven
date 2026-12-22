@@ -11,10 +11,10 @@ session. So they are restored only after the case has disconnected through the a
 clears that cache and deactivates the session), and only to a capture holding no active session: the
 restore then removes what a disconnect leaves, which nothing caches. A case that only opens Integrations
 saves its detected timezone (integration.lastfm_settings, no session) and declares the settings alone: it
-never connects, so a session it starts is not owned and fails the write guard. Left out, with their cases still
-listed in tests/ci/functional-known-polluters.json:
-- app.playback_claims: the handover hub remembers a released holder per account and library for 15 s
-  (playback_handover.PlaybackHandoverHub.remember_release).
+never connects, so a session it starts is not owned and fails the write guard. app.playback_claims is
+read per request, but the handover hub remembers a released holder per account and library for 15 s
+(playback_handover.PlaybackHandoverHub.remember_release); its rows are restored only after the harness's app
+has forgotten the account (playback_handover_reset.py), which it refuses while the account has a socket.
 
 A restore writes only the worker account's rows that differ from the capture, matched by primary key:
 it deletes the rows the test added, inserts the captured rows it removed, and updates the rows it

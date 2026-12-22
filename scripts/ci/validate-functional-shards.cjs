@@ -1189,7 +1189,10 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     // Report only, until each case's owned rows are declared (P9-CI-011): the application tables this
     // invocation, its fixture scenario and its app wrote since the clone.
     const touchedResult = runImage('touched');
-    if (touchedResult.signal) return { result: { signal: touchedResult.signal }, outcome };
+    if (touchedResult.signal) {
+      reportMarks();
+      return { result: { signal: touchedResult.signal }, outcome };
+    }
     const touched = lastJsonLine(touchedResult.stdout, (line) => line?.golden_image === 'touched');
     if (touchedResult.error || touchedResult.status !== 0 || !touched) {
       failed = true;

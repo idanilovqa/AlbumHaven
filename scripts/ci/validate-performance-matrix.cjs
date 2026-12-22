@@ -104,13 +104,14 @@ function namedWorkflowStep(job, name) {
 }
 
 // The run's shared synthetic-library image (P9-CI-047, owner question 47): one job builds and dumps it, cached
-// under the fixture release and manifest, the migration set and the preparation code; only the production-calibration
+// under the fixture release and manifest, the migration set and the preparation code, which includes music_app
+// (owner question 59: the preparation runs the app's projection code); only the production-calibration
 // shards restore it.
 const LIBRARY_IMAGE_JOB = 'e2e_performance_library_image';
 const LIBRARY_IMAGE_SHARD_PREFIX = 'synthetic-production-library-';
 const LIBRARY_IMAGE_KEY_INPUTS = Object.freeze([
   "hashFiles('album-haven-app/migrations/postgres/**')",
-  "hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py')",
+  "hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**')",
 ]);
 
 function workflowJob(workflow, name) {

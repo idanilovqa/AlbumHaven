@@ -746,9 +746,13 @@ class ShellActivity : ComponentActivity(), BridgeHost {
      * [FOREGROUND_TIMEOUT_MS] loads again under the same picture ([probeForegroundDocument]).
      */
     private fun coverUntilFirstFrame() {
-        val url = page.url ?: return
-        if (recovery.showing || lastScreenView.isVisible || webView.visibility != View.VISIBLE) return
-        val picture = lastScreen.load(siteOrigin, url, resources.configuration.orientation) ?: return
+        val url = page.url ?: return traceCover("skipped: no page")
+        if (recovery.showing) return traceCover("skipped: recovery showing")
+        if (lastScreenView.isVisible) return traceCover("skipped: already covered")
+        if (webView.visibility != View.VISIBLE) return traceCover("skipped: page hidden")
+        val picture = lastScreen.load(siteOrigin, url, resources.configuration.orientation)
+            ?: return traceCover("skipped: no picture of this page")
+        traceCover("shown")
         val cover = ++returnCover
         lastScreenView.setImageBitmap(picture)
         lastScreenView.isClickable = false
@@ -757,13 +761,28 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         view.postVisualStateCallback(cover, object : WebView.VisualStateCallback() {
             // Taken down in the frame that draws the page.
             override fun onComplete(requestId: Long) {
-                view.postOnAnimation { if (returnCover == cover && !lastScreenView.isClickable) hideLastScreen() }
+                view.postOnAnimation {
+                    if (returnCover == cover && !lastScreenView.isClickable) {
+                        traceCover("taken down: the page drew")
+                        hideLastScreen()
+                    }
+                }
             }
         })
         mainHandler.postDelayed(returnCoverTimeout, RETURN_COVER_MAX_MS)
     }
 
-    private val returnCoverTimeout = Runnable { if (!lastScreenView.isClickable) hideLastScreen() }
+    private val returnCoverTimeout = Runnable {
+        if (!lastScreenView.isClickable) {
+            traceCover("taken down: time limit")
+            hideLastScreen()
+        }
+    }
+
+    /** Debug builds say why a return was covered or not: CI's return cases read it from logcat. */
+    private fun traceCover(decision: String) {
+        if (BuildConfig.DEBUG) Log.i(COVER_TAG, "Return cover $decision")
+    }
 
     /**
      * A WebView whose renderer is gone must not be used again. Only the WebView is replaced; the
@@ -1083,6 +1102,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
          * foreground watchdog, which loads a page that never woke again under its own picture.
          */
         const val RETURN_COVER_MAX_MS = FOREGROUND_TIMEOUT_MS + 1_000L
+        private const val COVER_TAG = "AlbumHavenReturnCover"
 
         /** How long a sandbox switch waits for the page it leaves to delete its copy. */
         const val COPY_FORGET_TIMEOUT_MS = 1_500L

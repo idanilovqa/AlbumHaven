@@ -68,21 +68,30 @@ class RealServerPhone : AutoCloseable {
 
     fun start(): RealServerPhone {
         relay.start(DeviceOrigin.DEV_PORT, HOST_LOOPBACK, serverPort)
-        // Battery saving's own offer would cover the library; the CI emulator never closes the app.
-        shell("dumpsys deviceidle whitelist +${context.packageName}")
-        // The first song played asks for notifications; Android's dialog would cover the app's screen.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            shell("pm grant ${context.packageName} android.permission.POST_NOTIFICATIONS")
+        try {
+            // Battery saving's own offer would cover the library; the CI emulator never closes the app.
+            shell("dumpsys deviceidle whitelist +${context.packageName}")
+            // The first song played asks for notifications; Android's dialog would cover the app's screen.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                shell("pm grant ${context.packageName} android.permission.POST_NOTIFICATIONS")
+            }
+            shell("svc power stayon true")
+            wake()
+        } catch (failure: Throwable) {
+            // Started halfway, no test owns it to close: the port is not left held.
+            relay.close()
+            throw failure
         }
-        shell("svc power stayon true")
-        wake()
         return this
     }
 
     override fun close() {
-        connection?.let(context::unbindService)
-        connection = null
-        relay.close()
+        try {
+            connection?.let(context::unbindService)
+            connection = null
+        } finally {
+            relay.close()
+        }
         setNetwork(on = true)
         wake()
         shell("svc power stayon false")

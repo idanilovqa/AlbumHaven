@@ -2,7 +2,8 @@
 # own RUNNER_TEMP, fixture copies, ports and PostgreSQL server (scripts/ci/run-functional-lane.ps1). Lane 1
 # uses the runner's service on 5432; lane n > 1 a base backup of it taken before any lane provisions, on its
 # own port. Every setup step is bounded and none is retried: a lane whose setup fails fails the job, and every
-# lane's log is printed into this step's log.
+# lane's log is printed into this step's log. While the lanes run, functional-job-report.cjs prints one line per
+# finished invocation, so a hung lane shows; afterwards it adds the job's preparation time to the summary.
 param(
     [Parameter(Mandatory = $true)][string[]]$Lanes,
     [Parameter(Mandatory = $true)][string]$DatabaseSuffix,
@@ -19,6 +20,7 @@ $repositoryRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if ($Lanes.Count -lt 1 -or @($Lanes | Select-Object -Unique).Count -ne $Lanes.Count) {
     throw 'A functional job runs one or more distinct shards.'
 }
+$jobStarted = Get-Date
 $logRoot = Join-Path $RunnerTemp 'functional-job-logs'
 New-Item -ItemType Directory -Force -Path $logRoot | Out-Null
 
@@ -41,6 +43,47 @@ function Invoke-BoundedStep([string]$Step, [string]$File, [string[]]$Arguments, 
     }
 }
 
+# Report only: neither mode of functional-job-report.cjs can change a lane's result or stop the job.
+$reportManifest = Join-Path $logRoot 'job-report.json'
+$reportStopFile = Join-Path $logRoot 'job-report.stop'
+function Write-JobReportManifest([object[]]$Entries, [double]$SetupMs) {
+    $manifestLanes = @($Entries | ForEach-Object {
+        @{ lane = $_.Lane; shard = $_.Shard; log = $_.Log; startedAt = $_.Started.ToUniversalTime().ToString('o'); endedAt = $_.Ended.ToUniversalTime().ToString('o') }
+    })
+    ConvertTo-Json -Depth 4 -InputObject @{ setupMs = [math]::Round($SetupMs); stopFile = $reportStopFile; lanes = $manifestLanes } |
+        Set-Content -LiteralPath $reportManifest -Encoding utf8
+}
+function Start-LaneProgress([object[]]$Entries) {
+    try {
+        Write-JobReportManifest $Entries 0
+        $watcher = Start-Process -FilePath 'node' -NoNewWindow -PassThru -ArgumentList @(
+            "`"$(Join-Path $PSScriptRoot 'functional-job-report.cjs')`"", '--watch', "`"--manifest=$reportManifest`"")
+        $null = $watcher.Handle
+        return $watcher
+    } catch {
+        Write-Host "::warning::Lane progress lines are unavailable: $($_.Exception.Message)"
+    }
+}
+function Stop-LaneProgress([object]$Watcher) {
+    if (-not $Watcher) { return }
+    try {
+        Set-Content -LiteralPath $reportStopFile -Value ''
+        if (-not $Watcher.WaitForExit(15000)) { $Watcher.Kill() }
+    } catch {
+        Write-Host "::warning::The lane progress reporter did not stop cleanly: $($_.Exception.Message)"
+    }
+}
+function Write-PreparationSummary([object[]]$Entries) {
+    try {
+        if ($Entries.Count -eq 0) { return }
+        Write-JobReportManifest $Entries ($Entries[0].Started - $jobStarted).TotalMilliseconds
+        & node (Join-Path $PSScriptRoot 'functional-job-report.cjs') --summary "--manifest=$reportManifest"
+        if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The preparation summary failed.' }
+    } catch {
+        Write-Host "::warning::The preparation summary failed: $($_.Exception.Message)"
+    }
+}
+
 # A lane server listens on localhost (::1 and 127.0.0.1) like the service: the app connects to "localhost", and
 # on Windows a refused ::1 connection costs about 2 s before the IPv4 fallback, longer than its 1 s pool timeout.
 # Its port sits below the runner's expanded dynamic range (10000 and up), so no outgoing connection can hold it.
@@ -49,6 +92,7 @@ $servers = @(for ($lane = 1; $lane -le $Lanes.Count; $lane++) {
     [pscustomobject]@{ Port = 9430 + $lane; DataDirectory = Join-Path $RunnerTemp "album-haven-functional-lane-postgres-$lane\data" }
 })
 $processes = @()
+$progress = $null
 try {
     if ($Lanes.Count -gt 1) {
         # A runner's service is disabled and stopped until a provision first needs it; the base backups need it
@@ -83,8 +127,9 @@ try {
             -RedirectStandardOutput $log -RedirectStandardError "$log.err"
         $null = $process.Handle
         Write-Host "[functional-job] lane $lane runs $shard on PostgreSQL port $($servers[$lane - 1].Port)"
-        [pscustomobject]@{ Lane = $lane; Shard = $shard; Process = $process; Log = $log; Started = Get-Date; Result = '' }
+        [pscustomobject]@{ Lane = $lane; Shard = $shard; Process = $process; Log = $log; Started = Get-Date; Ended = Get-Date; Result = '' }
     })
+    $progress = Start-LaneProgress $processes
     # The lanes share one deadline, inside the job's own timeout so their logs are still printed.
     $deadline = (Get-Date).AddMinutes($DeadlineMinutes)
     foreach ($entry in $processes) {
@@ -97,9 +142,11 @@ try {
         }
         # Each lane's own time: an earlier lane's wait can return after a later lane has already exited.
         $ended = if ($entry.Process.HasExited) { $entry.Process.ExitTime } else { Get-Date }
+        $entry.Ended = $ended
         Write-Host "[functional-job] lane $($entry.Lane) ($($entry.Shard)): $($entry.Result) after $([math]::Round(($ended - $entry.Started).TotalSeconds)) s ($($entry.Started.ToUniversalTime().ToString('o')) to $($ended.ToUniversalTime().ToString('o')))"
     }
 } finally {
+    Stop-LaneProgress $progress
     # Printed in order, so each lane's masking commands reach the runner before anything they mask.
     foreach ($entry in $processes) {
         Write-Host "::group::Lane $($entry.Lane): $($entry.Shard)"
@@ -108,6 +155,7 @@ try {
         }
         Write-Host '::endgroup::'
     }
+    Write-PreparationSummary $processes
     # Each lane's server log, before any stop can throw: a server process killed under a lane shows in its app
     # log only as "recovery mode"; the server log names the process and how it ended.
     $serverLog = Join-Path $PSScriptRoot 'write-postgres-server-log.ps1'

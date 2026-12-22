@@ -9,6 +9,10 @@
 - The status poll reads whether the Artists tree lags the gallery from one marker row instead of every published gallery scope, and a gallery builder upgrade removes the previous version's published scopes (migration 0461).
 - Waveforms look up ffmpeg off the request loop, so building or refilling a waveform no longer pauses other requests.
 - Tests: each route's row-count check now gives the same count on every run. Seeds are vacuumed and analyzed before measuring, and the cover lookup checks start from a clean in-memory task list.
+## 0.12.201 - 2026-12-22
+
+- CI only, no change to the app (owner questions 40, 41, 47, 55 and 59). The functional E2E cases run as 38 packs on 22 runners. The 53 cases that check a time budget or load the CPU run alone, each on its own runner, and a scan fails any such case left untagged. Components, Phone and Phase 7 run in shards. The production-calibration performance shards restore a cached, prepared synthetic library on a cache hit, and build it on a miss without waiting for any other job. No case, budget, ceiling, timeout or assertion changed; every case still runs exactly once.
+
 ## 0.12.200 - 2026-12-21
 
 - Password screening that can't finish no longer reads as a rejected password. When the breached-password check times out or fails, account invitations, password reset and the account password form now answer 503 with a warning: "Password screening is temporarily unavailable, so the password was not saved. Try the same password again in a moment." The form stays on screen. Before, these pages said to choose a different password, though the password was never judged (FTC-PATH-VIS-002). Each password the policy doesn't accept now logs a WARNING with only a reason code (`length`, `policy-rule`, `breached`, `screening-timeout`, `screening-error`), never the password or its digest. The 3 s screening deadline is unchanged.

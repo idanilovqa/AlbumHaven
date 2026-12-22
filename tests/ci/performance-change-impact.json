@@ -124,6 +124,7 @@
     "migrations/postgres/0201_backfill_cover_references.sql",
     "music_app/static/js/runtime/modal-and-overlay-helpers.js",
     "scripts/ci/load-fixture-profile.py",
+    "scripts/ci/functional-golden-image.py",
     "tests/e2e/helpers/postgresProjectionFixture.js",
     "migrations/postgres/0300_key_loose_track_rows_by_artist.sql",
     "migrations/postgres/0311_index_album_cover_min_edge.sql",
@@ -706,6 +707,26 @@
         "search-browse",
         "utility-problematic-files",
         "problematic-files-focused"
+      ]
+    },
+    {
+      "paths": [
+        "scripts/ci/functional-golden-image.py"
+      ],
+      "targets": [
+        "selected-artist",
+        "edit-tags-post-edit",
+        "cover-lookup",
+        "search-browse",
+        "search-all-artists",
+        "artist-family",
+        "artist-tree-scroll-navigation",
+        "notification-history",
+        "edit-tags-split-merge",
+        "edit-tags-api-consecutive",
+        "cold-start",
+        "loose-tracks-open",
+        "search-during-scan"
       ]
     }
   ]

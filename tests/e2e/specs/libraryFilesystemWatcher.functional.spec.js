@@ -1212,7 +1212,7 @@ const SAVED_COVER_SHOWN_BUDGET_MS = 250;
 // show the saved pictures at once, from the pictures Cover Look Up's cards already decoded (or the selection's
 // preview), and never an empty card or a partly drawn image.
 test('FTC-COVERS-069 a saved two-cover selection shows in the artboxes at once, never blank or partly drawn', {
-  tag: '@area:cover-providers',
+  tag: ['@area:cover-providers', '@runner-exclusive'],
 }, async ({
   context,
   coverLookupActions,
@@ -1327,7 +1327,7 @@ function withoutSize(source, base) {
 // Details preloads the full-size picture of each cover its artboxes show (at most four), and nothing else in the
 // folder. Clicked before that finishes, the viewer shows the decoded preview at once and then the full picture.
 test('FTC-COVERS-068 Album Details art opens full size at once from its preload, and early as its preview', {
-  tag: '@area:cover-providers',
+  tag: ['@area:cover-providers', '@runner-exclusive'],
 }, async ({
   context,
   coverLookupActions,
@@ -1786,7 +1786,7 @@ const VIEWER_STEPS_SIBLINGS = ['Watcher Viewer Steps Second', 'Watcher Viewer St
 // whose covers no artbox shows. Every step shows a decoded picture (the full size preloaded as the neighbour, else a
 // preview scaled up, else the picture before until one decodes); never a spinner or an empty frame.
 test('FTC-COVERS-071 stepping through an artist gallery in the full-size viewer never shows a spinner or an empty frame', {
-  tag: '@area:cover-providers',
+  tag: ['@area:cover-providers', '@runner-exclusive'],
 }, async ({
   context,
   coverLookupActions,

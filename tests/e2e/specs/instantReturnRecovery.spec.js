@@ -96,7 +96,7 @@ async function provesRecovery({ page, galleryActions, navigationPanelActions, tr
 }
 
 test('FTC-IAR-W15 offline, album details, an artist and more albums say Offline, and each loads again by itself within 5 s of the network returning, without a reload', {
-  tag: '@area:gallery-search',
+  tag: ['@area:gallery-search', '@runner-exclusive'],
 }, async ({ page, context, galleryActions, navigationPanelActions, trackModalActions }) => {
   await provesRecovery(
     { page, galleryActions, navigationPanelActions, trackModalActions },
@@ -107,7 +107,7 @@ test('FTC-IAR-W15 offline, album details, an artist and more albums say Offline,
 });
 
 test('FTC-IAR-W16 with the server down behind its tunnel (502), album details, an artist and more albums say Server unavailable, and each loads again by itself within 5 s of the server answering, without a reload', {
-  tag: '@area:gallery-search',
+  tag: ['@area:gallery-search', '@runner-exclusive'],
 }, async ({ page, galleryActions, navigationPanelActions, trackModalActions }, testInfo) => {
   // The browser reaches the app through a real relay, which then answers as the tunnel of a stopped server.
   const relay = await startNetworkRelay(Number(new URL(testInfo.project.use.baseURL).port));

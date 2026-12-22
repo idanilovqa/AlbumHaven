@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
+const { measureInteractionContract } = require('../helpers/request-capture');
 const root = path.resolve(__dirname, '../../..');
 function load(overrides = {}) {
   const context = { state: { utility: { integrationDrafts: {lastfm:{}}, librarySettings: {
@@ -718,4 +719,171 @@ test('the device remembers the Last.fm total of the current username only, repla
  assert.equal(c.readRememberedLastfmTotal('first-user'),null,"another username's total is not shown");
  assert.equal(c.readRememberedLastfmTotal('second-user'),20);
  assert.deepEqual([...stored.keys()],['albumHaven.lastfmTotal']);
+});
+
+// FTC-PLAYBACK-OFFLINE-009 (run 51022548035): the page's read was answered at 40.022 and the listen's save confirmed
+// at 40.023, so the open page stayed one play behind until it was reopened.
+const LISTEN_STATISTICS_URL = '/utilities/integrations/lastfm/scrobbles?progress=1';
+
+/** An Integrations page with [shown] full plays on it; [server] is what the server counts now. */
+function openStatisticsPage({ shown = 86, connected = false, open = true } = {}) {
+  const server = { fullPlays: shown, scrobbled: 17, pending: 0 };
+  const lastfm = () => ({ key: 'lastfm', connected, api_configured: true, username: 'listener', user_timezone: 'America/Denver',
+    listen_history_count: server.scrobbled, pending_scrobble_count: server.pending,
+    playback_statistics: { full_plays: server.fullPlays, partial_plays: 80, total_listening_seconds: 26460 } });
+  const requests = [], timers = new Map(), writes = [];
+  let nextTimer = 1, renders = 0, held = null;
+  const node = (name, text) => ({ get textContent() { return text; }, set textContent(value) { text = value; writes.push(name); } });
+  const nodes = { plays: node('full plays', String(shown)), partial: node('partial plays', '80'), time: node('listening time', '7 hours 21 minutes'),
+    scrobbled: node('scrobbled', 'Scrobbled: 17'), pending: node('pending', 'Pending: 0'),
+    submit: { disabled: true, setAttribute() {} } };
+  const detail = { scrollTop: 40,
+    querySelectorAll: () => [nodes.plays, nodes.partial, nodes.time],
+    querySelector: (selector) => (!connected ? null : { '[data-lastfm-scrobbled]': nodes.scrobbled,
+      '[data-lastfm-pending]': nodes.pending, '[data-submit-lastfm-scrobbles]': nodes.submit }[selector] || null) };
+  Object.defineProperty(detail, 'innerHTML', { set() { throw new Error('the page was drawn again'); } });
+  const overlay = { hidden: !open };
+  const c = loadLastfmActions({
+    getUtilityModalElements: () => ({ overlay, detail }),
+    renderUtilityModalContent: () => { renders += 1; },
+    scheduleBrowserTimeout: (callback, delay) => { timers.set(nextTimer, { callback, delay }); return nextTimer++; },
+    clearBrowserTimeout: (id) => timers.delete(id),
+    fetch: async (url) => {
+      requests.push(url);
+      const body = url === '/utilities/integrations' ? { ok: true, integrations: [lastfm()] }
+        : { ok: true, scrobbled: server.scrobbled, pending: server.pending, can_submit: true, playback_statistics: lastfm().playback_statistics };
+      if (held) await held;
+      return { ok: true, json: async () => body };
+    },
+  });
+  Object.assign(c.state.utility, { activeTab: 'integrations', integrations: [lastfm()], integrationsLoaded: true });
+  if (connected) c.state.utility.lastfmScrobbles.summary = { scrobbled: 17, lastfm_total: 12000, pending: 0, can_submit: true };
+  const settle = async () => {
+    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+  };
+  /** The page's own wait after the last confirmed save runs out. */
+  const elapse = async () => {
+    const due = [...timers.values()];
+    timers.clear();
+    due.forEach(({ callback }) => callback());
+    await settle();
+  };
+  const hold = () => { let release; held = new Promise((resolve) => { release = resolve; }); return () => { held = null; release(); }; };
+  return { c, server, requests, timers, writes, nodes, detail, overlay, settle, elapse, hold, renders: () => renders };
+}
+
+for (const connected of [false, true]) {
+  test(`a listen confirmed after the ${connected ? 'connected ' : ''}page was read shows the new count, changing only that number`, async () => {
+    const page = openStatisticsPage({ connected });
+    await page.c.loadUtilityIntegrations(true);
+    await page.settle();
+    const [renders, requests] = [page.renders(), page.requests.length];
+
+    page.server.fullPlays = 87;
+    page.c.refreshListenStatisticsAfterSave();
+    await page.elapse();
+
+    assert.equal(page.nodes.plays.textContent, '87');
+    assert.deepEqual(page.writes, ['full plays'], 'no other number is touched');
+    assert.deepEqual(page.requests.slice(requests), [LISTEN_STATISTICS_URL]);
+    assert.equal(page.renders(), renders, 'the page is not drawn again');
+    assert.equal(page.detail.scrollTop, 40);
+    assert.match(page.c.buildUtilityIntegrationDetail(page.c.state.utility.integrations[0]), /Full plays<\/dt><dd>87</, 'a later render keeps it');
+  });
+}
+
+test('a listen left unsent to Last.fm shows in Pending and makes Submit available', async () => {
+  const page = openStatisticsPage({ connected: true });
+  page.server.pending = 1;
+  page.c.refreshListenStatisticsAfterSave();
+  await page.elapse();
+  assert.equal(page.nodes.pending.textContent, 'Pending: 1');
+  assert.equal(page.nodes.submit.disabled, false);
+  assert.equal(page.c.state.utility.lastfmScrobbles.summary.lastfm_total, 12000, 'the Last.fm total stays');
+});
+
+test('a running Submit keeps its expected numbers, and its rollback keeps the new play', async () => {
+  const page = openStatisticsPage({ connected: true });
+  const owner = page.c.state.utility.lastfmScrobbles;
+  Object.assign(owner, { submitting: true, preSubmitSummary: { ...owner.summary, pending: 3 } });
+  Object.assign(page.server, { fullPlays: 87, pending: 2 });
+  page.c.refreshListenStatisticsAfterSave();
+  await page.elapse();
+  assert.equal(page.nodes.plays.textContent, '87');
+  assert.equal(page.nodes.pending.textContent, 'Pending: 0');
+  assert.equal(owner.preSubmitSummary.pending, 3);
+  assert.equal(owner.preSubmitSummary.playback_statistics.full_plays, 87);
+});
+
+test('a listen confirmed while the page is being read is read once more after it', async () => {
+  const page = openStatisticsPage();
+  const answer = page.hold();
+  const opening = page.c.loadUtilityIntegrations(true);
+  await page.settle();
+  page.server.fullPlays = 87;
+  page.c.refreshListenStatisticsAfterSave();
+  await page.elapse();
+  assert.deepEqual(page.requests, ['/utilities/integrations'], 'it waits for the read on its way');
+  answer();
+  await opening;
+  await page.settle();
+  assert.deepEqual(page.requests, ['/utilities/integrations', LISTEN_STATISTICS_URL]);
+  assert.equal(page.nodes.plays.textContent, '87');
+});
+
+test('listens confirmed during the numbers\' own read cause one more read, however many they are', async () => {
+  const page = openStatisticsPage();
+  page.c.refreshListenStatisticsAfterSave();
+  const answer = page.hold();
+  await page.elapse();
+  for (let listen = 1; listen <= 3; listen += 1) {
+    page.server.fullPlays = 86 + listen;
+    page.c.refreshListenStatisticsAfterSave();
+    await page.elapse();
+  }
+  assert.equal(page.requests.length, 1);
+  answer();
+  await page.settle();
+  assert.equal(page.requests.length, 2);
+  assert.equal(page.nodes.plays.textContent, '89');
+});
+
+test('a page closed before its read is sent asks nothing, and a failed read keeps the numbers', async () => {
+  const page = openStatisticsPage();
+  page.c.refreshListenStatisticsAfterSave();
+  page.overlay.hidden = true;
+  await page.elapse();
+  assert.deepEqual(page.requests, []);
+
+  page.overlay.hidden = false;
+  page.c.console = { warn() {}, error() {} };
+  page.c.fetch = async () => ({ ok: false, json: async () => ({ ok: false }) });
+  page.c.refreshListenStatisticsAfterSave();
+  await page.elapse();
+  assert.deepEqual(page.writes, []);
+});
+
+test('bounded interaction: confirmed listens read an open statistics page once, and a closed one never', async () => {
+  await measureInteractionContract('js:runtime/utility-loaders-and-cover-lookup.js#readListenStatistics', {
+    setup: (listens) => ({ ...openStatisticsPage(), listens }),
+    async act(page) {
+      const before = page.requests.length;
+      page.server.fullPlays += 1;
+      for (let listen = 0; listen < page.listens; listen += 1) page.c.refreshListenStatisticsAfterSave();
+      assert.equal(page.timers.size, 1);
+      await page.elapse();
+      return { requests: page.requests.slice(before) };
+    },
+    async unrelatedChange(page) {
+      const before = page.requests.length;
+      for (const [hidden, activeTab] of [[true, 'integrations'], [false, 'appearance']]) {
+        page.overlay.hidden = hidden;
+        page.c.state.utility.activeTab = activeTab;
+        page.c.refreshListenStatisticsAfterSave();
+        assert.equal(page.timers.size, 0, 'nothing waits either');
+        await page.elapse();
+      }
+      return { requests: page.requests.slice(before) };
+    },
+  });
 });

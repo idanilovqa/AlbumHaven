@@ -34201,6 +34201,26 @@ function buildUtilitySubsectionLabel(title, id = '') {
   return `<h5 class="subsection-label"${id ? ` id="${escapeHtml(id)}"` : ''}><span>${escapeHtml(title)}</span></h5>`;
 }
 
+// The numbers of the Scrobbling page as it shows them, for its render and for a read that replaces only them.
+function describeLastfmNumbers(item) {
+  const scrobbleState = state.utility.lastfmScrobbles || {};
+  const summary = scrobbleState.summary;
+  const statistics = summary?.playback_statistics ?? item.playback_statistics;
+  const count = key => (statistics && Number.isFinite(Number(statistics[key])) ? String(statistics[key]) : 'Unavailable');
+  const seconds = statistics ? Number(statistics.total_listening_seconds) : NaN;
+  const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
+  const pending = summary?.pending ?? item.pending_scrobble_count ?? 0;
+  return {
+    fullPlays: count('full_plays'),
+    partialPlays: count('partial_plays'),
+    listeningTime: Number.isFinite(seconds) && seconds >= 0
+      ? `${hours ? `${hours} ${hours === 1 ? 'hour' : 'hours'} ` : ''}${minutes % 60} ${minutes % 60 === 1 ? 'minute' : 'minutes'}` : 'Unavailable',
+    scrobbled: `Scrobbled: ${summary?.scrobbled ?? item.listen_history_count ?? 0}`,
+    pending: `Pending: ${pending}`,
+    submitDisabled: Boolean(scrobbleState.submitting) || Number(pending) <= 0 || summary?.can_submit !== true,
+  };
+}
+
 function buildUtilityIntegrationDetail(item) {
   const button = options => window.ButtonComponent.renderButton(options);
   if (item?.key === 'library') return buildUtilityLibrarySettingsDetail(item);
@@ -34223,25 +34243,18 @@ function buildUtilityIntegrationDetail(item) {
   const enabled = item.api_configured && !item.connected;
   const scrobbleState = state.utility.lastfmScrobbles || {};
   const summary = scrobbleState.summary;
-  const statistics = summary?.playback_statistics ?? item.playback_statistics;
-  const count = key => (statistics && Number.isFinite(Number(statistics[key])) ? String(statistics[key]) : 'Unavailable');
-  const seconds = statistics ? Number(statistics.total_listening_seconds) : NaN;
-  const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
-  const duration = Number.isFinite(seconds) && seconds >= 0
-    ? `${hours ? `${hours} ${hours === 1 ? 'hour' : 'hours'} ` : ''}${minutes % 60} ${minutes % 60 === 1 ? 'minute' : 'minutes'}` : 'Unavailable';
-  const scrobbled = summary?.scrobbled ?? item.listen_history_count ?? 0;
-  const pending = summary?.pending ?? item.pending_scrobble_count ?? 0;
+  const numbers = describeLastfmNumbers(item);
   const tooOld = Number(summary?.too_old) || 0;
   const lastfmTotal = formatLastfmTotal(scrobbleState);
   const scrobbleStatus = item.connected ? `<div class="lastfm-scrobble-status" aria-label="Last.fm scrobble status">
-      <p data-lastfm-scrobbled>Scrobbled: ${escapeHtml(String(scrobbled))}</p>
+      <p data-lastfm-scrobbled>${escapeHtml(numbers.scrobbled)}</p>
       <p data-lastfm-total>LastFM Total: ${escapeHtml(lastfmTotal)}</p>
-      <p data-lastfm-pending>Pending: ${escapeHtml(String(pending))}</p>
+      <p data-lastfm-pending>${escapeHtml(numbers.pending)}</p>
       ${tooOld ? `<p data-lastfm-too-old>Too old for Last.fm: ${escapeHtml(String(tooOld))}. Listened more than 14 days ago; Last.fm no longer accepts it</p>` : ''}
     </div>` : '';
   const submitScrobbles = item.connected ? `<div class="settings-lastfm-submit-action">${button({
     label: scrobbleState.submitting ? 'Submitting...' : 'Submit',
-    disabled: scrobbleState.submitting || Number(pending) <= 0 || summary?.can_submit !== true,
+    disabled: numbers.submitDisabled,
     attributes: { 'data-submit-lastfm-scrobbles': '1' },
   })}</div>` : '';
   return `<div class="utility-rule-detail">
@@ -34255,7 +34268,7 @@ function buildUtilityIntegrationDetail(item) {
       <div class="settings-integration-actions">${button({ label: 'Connect Last.FM', type: 'submit', disabled: !enabled, attributes: { 'data-save-lastfm-integration': '1' } })}
       ${button({ label: 'Disconnect', disabled: !item.connected, attributes: { 'data-disconnect-lastfm-integration': '1' } })}</div></form>
       ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}</section>
-      <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(count('full_plays'))}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(count('partial_plays'))}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(duration)}</dd></div></dl></section>
+      <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(numbers.fullPlays)}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(numbers.partialPlays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(numbers.listeningTime)}</dd></div></dl></section>
       ${submitScrobbles}</div>`;
 }
 
@@ -44861,6 +44874,74 @@ async function loadLastfmScrobbleSummary(lastfm, { replace = false, preserveOnEr
   })();
   owner.loadPromise = loadPromise;
   return loadPromise;
+}
+
+// Listens of one replay are confirmed one after another: the page reads once after the last of them.
+const LISTEN_STATISTICS_SETTLE_MS = 500;
+let listenStatisticsTimer = 0;
+let listenStatisticsRead = null;
+
+function isIntegrationsPageOpen() {
+  return isUtilityModalOpen() && state.utility.activeTab === 'integrations';
+}
+
+/** The server confirmed a listen of this device: an open Integrations page reads its numbers once more. */
+function refreshListenStatisticsAfterSave() {
+  if (!isIntegrationsPageOpen()) return;
+  clearBrowserTimeout(listenStatisticsTimer);
+  listenStatisticsTimer = scheduleBrowserTimeout(() => {
+    // A read not sent yet will see this listen; one already sent may not, so one more follows it.
+    if (listenStatisticsRead && !listenStatisticsRead.sent) return;
+    listenStatisticsRead = { sent: false, done: null, previous: listenStatisticsRead?.done };
+    listenStatisticsRead.done = readListenStatistics(listenStatisticsRead);
+  }, LISTEN_STATISTICS_SETTLE_MS);
+}
+
+async function readListenStatistics(read) {
+  await read.previous;
+  const utility = state.utility;
+  await utility.integrationsLoadPromise;
+  const owner = ensureLastfmScrobbleState();
+  await owner.loadPromise;
+  read.sent = true;
+  read.previous = null;
+  if (!isIntegrationsPageOpen()) return;
+  const { requestGeneration } = owner;
+  try {
+    // The progress read answers from the server's own counts and never asks Last.fm.
+    const response = await fetch('/utilities/integrations/lastfm/scrobbles?progress=1', { headers: { Accept: 'application/json' } });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Failed to read the playback statistics');
+    // A whole-page read begun meanwhile brings newer numbers.
+    if (utility.integrationsLoading || owner.requestGeneration !== requestGeneration) return;
+    showListenStatistics(utility, owner, data);
+  } catch (error) {
+    console.warn('[AlbumHaven][Integrations] Failed to refresh the playback statistics.', error);
+  }
+}
+
+function showListenStatistics(utility, owner, data) {
+  const lastfm = utility.integrations.find((item) => String(item?.key || '') === 'lastfm');
+  if (!lastfm) return;
+  const { playback_statistics } = data;
+  Object.assign(lastfm, { playback_statistics });
+  // A running Submit owns Scrobbled and Pending; its rollback keeps the new plays too.
+  if (owner.preSubmitSummary) Object.assign(owner.preSubmitSummary, { playback_statistics });
+  if (owner.summary) {
+    owner.summary = owner.submitting
+      ? { ...owner.summary, playback_statistics } : normalizeLastfmScrobbleSummary(data, owner.summary);
+  }
+  const detail = getUtilityModalElements().detail;
+  const numbers = describeLastfmNumbers(lastfm);
+  const show = (node, text) => { if (node && node.textContent !== text) node.textContent = text; };
+  const [fullPlays, partialPlays, listeningTime] = detail?.querySelectorAll('.settings-playback-statistics dd') || [];
+  show(fullPlays, numbers.fullPlays);
+  show(partialPlays, numbers.partialPlays);
+  show(listeningTime, numbers.listeningTime);
+  show(detail?.querySelector('[data-lastfm-scrobbled]'), numbers.scrobbled);
+  show(detail?.querySelector('[data-lastfm-pending]'), numbers.pending);
+  const submit = detail?.querySelector('[data-submit-lastfm-scrobbles]');
+  if (submit && submit.disabled !== numbers.submitDisabled) window.ButtonComponent.setDisabled(submit, numbers.submitDisabled);
 }
 
 async function loadUtilityIntegrations(force = false) {
@@ -60248,6 +60329,7 @@ async function replayNextListen() {
   if (status >= 200 && status < 300 && data?.ok) {
     listenOutbox.retry.attempts = 0;
     await forgetListenCompletion(record.payload);
+    if (typeof refreshListenStatisticsAfterSave === 'function') refreshListenStatisticsAfterSave();
     return true;
   }
   if (status === 403 && data?.error === LISTEN_OWNER_MISMATCH_ERROR) {
@@ -60704,6 +60786,7 @@ async function postPlaybackSession(url, payload) {
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data?.ok) throw playbackSessionError(response, data);
       if (completion && typeof forgetListenCompletion === 'function') await forgetListenCompletion(payload);
+      if (completion && typeof refreshListenStatisticsAfterSave === 'function') refreshListenStatisticsAfterSave();
       if (typeof noteListenWriteAnswered === 'function') noteListenWriteAnswered();
       return data;
     } finally {

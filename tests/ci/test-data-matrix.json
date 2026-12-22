@@ -104139,7 +104139,8 @@
         ],
         "providers": [],
         "process": "shared"
-      }
+      },
+      "runsAlone": "Runs a Full Rescan, which rewrites library-wide rows (every track file, relation facts, problematic-index and gallery membership rows) that the running app caches in memory; no restore under a live app can put them back. Alone, the whole-image restore before it is its exact restore (P9-CI-031, orchestrator 2026-12-22)."
     },
     "workerAccountReset": [
       "app.user_client_layout_preferences"
@@ -104694,7 +104695,8 @@
         ],
         "providers": [],
         "process": "shared"
-      }
+      },
+      "runsAlone": "Deletes a seeded loose track file of the shared album media/Various Artists/Rarity Outtakes Archive, and the watcher removes it from the library. That removal appends to library.gallery_membership_change_log, which is append-only, and renumbers the album's loose-track rows; putting the file back appends again and gives the track new rows, so no restore leaves the image's rows, and the running app follows the membership revision in memory. Alone, the whole-image restore before it is its exact restore (P9-CI-031, orchestrator 2026-12-22)."
     },
     "workerAccountReset": [
       "app.user_client_layout_preferences"
@@ -114740,7 +114742,8 @@
         "settings": [],
         "providers": [],
         "process": "shared"
-      }
+      },
+      "runsAlone": "Saves tag edits to one file each of the shared albums media/E2E Rarity Artist/Sparse Genre Edit Fixture and Sparse Title Edit Fixture. Saving the original tags back keeps the album and track ids, but rewrites both files, so local_track_files keeps a new modified_at, content_signature and last_seen_at and local_tracks a new last_seen_at and metadata; the guard can never find those rows as the image had them. Alone, the whole-image restore before it is its exact restore (P9-CI-031, orchestrator 2026-12-22)."
     }
   },
   {

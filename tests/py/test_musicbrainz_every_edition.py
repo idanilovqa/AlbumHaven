@@ -329,3 +329,47 @@ def test_a_releases_video_disc_never_costs_it_the_exact_listing():
     retitled = {"id": BOX, "date": "1972-03-01", "title": "Wela", "media": [{"position": 1, "tracks": _tracks(TITLES)}]}
     album = _local()
     assert preferred_release(album, chosen, [browsed, undated, retitled], ("", ""), original_year=1972) is None
+
+
+def _fit_editions():
+    # A later reissue whose lengths fit the files, and the original-year edition timed several seconds off
+    # on every track (another mastering): the files are the reissue.
+    closer = {"id": FITTING, "date": "2002-06-01", "title": "Vela", "media": [{"position": 1, "tracks": _tracks(TITLES)}]}
+    original = {"id": CLOSEST, "date": "1972-03-01", "title": "Vela",
+                "media": [{"position": 1, "tracks": _tracks(TITLES, [s + 8 for s in SECONDS])}]}
+    return closer, original
+
+
+def test_lengths_that_fit_outrank_an_original_year_edition_timed_otherwise():
+    from music_app.services.musicbrainz_release_identity import preferred_release
+
+    closer, original = _fit_editions()
+    album = _local()
+    assert preferred_release(album, original, [original, closer], ("", ""), original_year=1972) == closer
+    assert preferred_release(album, closer, [original, closer], ("", ""), original_year=1972) is None
+
+
+def test_an_original_year_edition_listing_no_lengths_never_beats_one_whose_lengths_fit():
+    from music_app.services.musicbrainz_release_identity import preferred_release
+
+    closer, _ = _fit_editions()
+    unknown = {"id": CLOSEST, "date": "1972", "title": "Vela",
+               "media": [{"position": 1, "tracks": [{**track, "length": None} for track in _tracks(TITLES)]}]}
+    album = _local()
+    assert preferred_release(album, unknown, [unknown, closer], ("", ""), original_year=1972) == closer
+    assert preferred_release(album, closer, [unknown, closer], ("", ""), original_year=1972) is None
+
+
+def test_a_later_edition_chosen_on_fit_still_shows_the_groups_original_year():
+    from datetime import datetime, timezone
+
+    from music_app.services import musicbrainz_release_identity_postgres as storage
+    from music_app.services.musicbrainz_release_identity import preferred_release
+
+    closer, original = _fit_editions()
+    chosen = preferred_release(_local(), original, [original, closer], ("", ""), original_year=1972)
+    groups = {GROUP: {"id": GROUP, "first_release_date": "1972-03-01"}}
+    album = {"local_album_id": 900341, "local_title": "Vela", "local_year": 2002, "state": "release",
+             "release_group_mbid": GROUP, "release_mbid": chosen["id"]}
+    row = storage._album_row(album, groups, {chosen["id"]: chosen}, datetime(2026, 12, 21, tzinfo=timezone.utc))
+    assert (row["original_year"], row["edition_year"], row["edition_kind"]) == (1972, None, None)

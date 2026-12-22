@@ -490,8 +490,9 @@ def test_inventory_changes_read_and_write_only_what_they_change_at_two_library_s
             ),
             "root-level event": lambda: worker.invalidate_paths([base], subtree_paths=[base], context_changed=True),
             "open repair": open_repair,
+            # Not album 7: the file change above left its folder to be found again, so it has no listing now.
             "open lookup's check": lambda: repository.listing_version(
-                {os.path.join(base, "artist-7", "album-7", "01.mp3")},
+                {os.path.join(base, "artist-8", "album-8", "01.mp3")},
             ),
             "idle poll": idle_poll,
         }

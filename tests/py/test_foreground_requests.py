@@ -173,6 +173,49 @@ def test_a_slow_request_is_logged_by_its_route_never_by_its_path(monkeypatch, ca
     assert "Private" not in caplog.text and "secret" not in caplog.text
 
 
+def test_a_slow_request_says_how_full_the_thread_pool_was_when_it_arrived(monkeypatch, caplog):
+    """FTC-GALLERY-NAV-036 and FTC-PLAYBACK-OFFLINE-009: held requests all answered within milliseconds of each other,
+    and the slow-request line could not say whether they had arrived to a full worker-thread pool."""
+    import asyncio
+    import logging
+
+    import anyio.to_thread
+
+    monkeypatch.setattr(foreground_requests, "SLOW_REQUEST_LOG_SECONDS", 0.05)
+    sent = []
+
+    async def app(scope, receive, send):
+        await asyncio.sleep(0.06)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    async def scenario():
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        # One slot, given back after: the limiter can outlive this loop and would starve later tests.
+        slots, limiter.total_tokens = limiter.total_tokens, 1
+        try:
+            holder = asyncio.ensure_future(anyio.to_thread.run_sync(time.sleep, 0.2))
+            await asyncio.sleep(0.05)
+            waiter = asyncio.ensure_future(anyio.to_thread.run_sync(lambda: None))
+            await asyncio.sleep(0.01)
+            await foreground_requests.ForegroundRequestMiddleware(app)(
+                {"type": "http", "method": "GET", "path": "/album-details", "query_string": b""}, receive, send)
+            await asyncio.gather(holder, waiter)
+        finally:
+            limiter.total_tokens = slots
+
+    with caplog.at_level(logging.WARNING, logger=foreground_requests.__name__):
+        asyncio.run(scenario())
+    [record] = [r for r in caplog.records if r.name == foreground_requests.__name__]
+    assert record.getMessage().endswith(" threadpool_at_arrival={'in_use': 1, 'total': 1, 'waiting': 1}")
+
+
 def test_a_request_answered_within_the_limit_is_not_logged(caplog):
     import logging
 

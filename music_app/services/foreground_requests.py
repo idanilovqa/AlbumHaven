@@ -34,6 +34,12 @@ def mark_request_step(step: str) -> None:
         steps[step] = perf_counter()
 
 
+def current_request() -> str:
+    """The method and path of the request this code runs for, never its query; empty outside one."""
+    steps = _request_steps.get()
+    return str(steps.get("request", "")) if steps is not None else ""
+
+
 def _log_slow_request(scope, steps: dict, status: int) -> None:
     responded = perf_counter()
     total = responded - steps["arrived"]
@@ -151,7 +157,7 @@ class ForegroundRequestMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        steps = {"arrived": perf_counter()}
+        steps = {"arrived": perf_counter(), "request": f"{scope.get('method')} {scope.get('path')}"}
         _started()
         counted = True
         handling = _handling_request.set(True)

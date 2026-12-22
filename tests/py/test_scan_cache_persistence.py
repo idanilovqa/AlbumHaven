@@ -3308,10 +3308,13 @@ def test_retirement_carries_ratings_then_deletes_every_vacated_album_left_empty(
     from music_app.services import empty_local_album_retirement as retirement
 
     executed = []
-    connection = SimpleNamespace(execute=lambda sql, params: executed.append((sql, params)))
+    connection = SimpleNamespace(execute=lambda sql, params: executed.append((sql, params))
+                                 or SimpleNamespace(fetchall=lambda: []))
     retirement.retire_vacated_local_albums(connection, [(5, 8)])
 
-    (carry_sql, _), (disc_carry_sql, _), (identity_carry_sql, _), (delete_sql, params) = executed
+    # First the ratings it would drop, for Log History (none here, so no entry is written).
+    (dropped_sql, _), (carry_sql, _), (disc_carry_sql, _), (identity_carry_sql, _), (delete_sql, params) = executed
+    assert _normalized_sql(retirement.RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL) in _normalized_sql(dropped_sql)
     assert params == {"album_ids": [5], "successor_ids": [8]}
     carry, disc_carry = _normalized_sql(carry_sql), _normalized_sql(disc_carry_sql)
     identity_carry, delete = _normalized_sql(identity_carry_sql), _normalized_sql(delete_sql)

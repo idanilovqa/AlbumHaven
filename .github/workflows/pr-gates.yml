@@ -190,7 +190,7 @@ jobs:
           key: ${{ steps.raw_library_image_cache.outputs.cache-primary-key }}
 
   test_android:
-    name: Android Build, Lint and Unit Tests
+    name: Android ${{ matrix.title }}
     needs:
       - review_scope
       - review_prerequisites
@@ -201,6 +201,14 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    # The two flavors' unit tests were 82-85% of one 11.5-22 min job (runs 51013020331 and 51011750493), so the
+    # sandbox flavor's run in its own leg. android-promote requires both legs by these names (android-promotion.cjs).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { leg: build, title: "Build, Lint and Stable Unit Tests" }
+          - { leg: sandbox-unit-tests, title: Sandbox Unit Tests }
     steps:
       # The head commit itself, not its merge with the base: android-promote builds exactly this
       # commit, so the APK it signs is the one these jobs verified (docs/android-release-signing.md).
@@ -229,11 +237,13 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Compile every variant
+        if: ${{ matrix.leg == 'build' }}
         working-directory: apps/android-shell
         run: ./gradlew --no-daemon --console=plain assembleStableDebug assembleSandboxDebug assembleStableRelease assembleSandboxRelease assembleStableDebugAndroidTest assembleSandboxDebugAndroidTest
 
       # Only a debug build given albumHavenTestServerCa trusts the emulator test server's throwaway CA.
       - name: Release APKs trust no test CA, even when the build is given one
+        if: ${{ matrix.leg == 'build' }}
         working-directory: apps/android-shell
         run: |
           bash ../../scripts/ci/make-test-server-certificate.sh "$RUNNER_TEMP/test-server-tls"
@@ -241,19 +251,28 @@ jobs:
           bash ../../scripts/ci/check-release-network-security.sh "$ANDROID_HOME/build-tools/36.0.0/aapt2" app/build/outputs/apk
 
       - name: Lint
+        if: ${{ matrix.leg == 'build' }}
         working-directory: apps/android-shell
         run: ./gradlew --no-daemon --console=plain lintStableRelease lintSandboxRelease :playback-engine:lintRelease
 
       - name: Kotlin unit and contract-fixture tests
+        if: ${{ matrix.leg == 'build' }}
         working-directory: apps/android-shell
-        run: ./gradlew --no-daemon --console=plain testStableDebugUnitTest testSandboxDebugUnitTest :playback-engine:testDebugUnitTest
+        run: ./gradlew --no-daemon --console=plain testStableDebugUnitTest :playback-engine:testDebugUnitTest
+
+      - name: Kotlin unit and contract-fixture tests (sandbox flavor)
+        if: ${{ matrix.leg == 'sandbox-unit-tests' }}
+        working-directory: apps/android-shell
+        run: ./gradlew --no-daemon --console=plain testSandboxDebugUnitTest
 
       - name: Set up Python
+        if: ${{ matrix.leg == 'build' }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Set up uv
+        if: ${{ matrix.leg == 'build' }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
         with:
           version: "0.13.13"
@@ -262,6 +281,7 @@ jobs:
       # The app's MP3 and FLAC decoders, built for this Linux host from the APK's C sources, against
       # the server's reference decode. It needs make, a C compiler, ffmpeg and node; Windows skips it.
       - name: Android decoder conformance gate
+        if: ${{ matrix.leg == 'build' }}
         env:
           CI: "1"
         run: |
@@ -272,6 +292,7 @@ jobs:
       # The repository is public, so APKs are never uploaded (owner decision,
       # November 4, 2026); only their checksums are kept as build evidence.
       - name: Record unsigned evidence APK checksums
+        if: ${{ matrix.leg == 'build' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -285,7 +306,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: android-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          name: android-reports-${{ matrix.leg }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             apps/android-shell/app/build/reports/
             apps/android-shell/app/build/test-results/

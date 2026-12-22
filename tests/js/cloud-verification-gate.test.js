@@ -456,6 +456,14 @@ test('workflow runs the Android jobs behind reviews only for Android changes and
   assert.doesNotMatch(unit, /android-unsigned-apks-/);
   assert.match(unit, /sha256sum "\$\{apks\[@\]\}"/);
   assert.match(unit, /unsigned-apk-sha256\.txt/);
+  // The sandbox flavor's unit tests run in their own leg, under the names android-promote requires.
+  const { BUILD_JOB_SETS } = require(path.join(root, 'scripts', 'ci', 'android-promotion.cjs'));
+  const buildLegs = [...unit.matchAll(/^ {10}- \{ leg: ([\w-]+), title: "?([^"}]+?)"? \}\r?$/gm)].map(([, leg, title]) => [leg, `Android ${title}`]);
+  assert.deepEqual(buildLegs, [['build', BUILD_JOB_SETS[0][0]], ['sandbox-unit-tests', BUILD_JOB_SETS[0][1]]]);
+  assert.match(unit, /name: Android \$\{\{ matrix\.title \}\}/);
+  assert.match(unit, /fail-fast: false/);
+  assert.match(unit, /if: \$\{\{ matrix\.leg == 'build' \}\}\r?\n {8}working-directory: apps\/android-shell\r?\n {8}run: \.\/gradlew --no-daemon --console=plain testStableDebugUnitTest :playback-engine:testDebugUnitTest\r?\n/);
+  assert.match(unit, /if: \$\{\{ matrix\.leg == 'sandbox-unit-tests' \}\}\r?\n {8}working-directory: apps\/android-shell\r?\n {8}run: \.\/gradlew --no-daemon --console=plain testSandboxDebugUnitTest\r?\n/);
   const instrumentation = workflow.slice(workflow.indexOf('  test_android_instrumentation:'), workflow.indexOf('  test_js:'));
   // One leg per job of tests/ci/android-connected-jobs.json, named as android-promote requires them.
   const legs = JSON.parse(fs.readFileSync(path.join(root, 'tests', 'ci', 'android-connected-jobs.json'), 'utf8')).jobs;

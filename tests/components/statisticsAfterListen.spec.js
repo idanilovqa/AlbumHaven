@@ -21,6 +21,7 @@ test('the song just played is counted on the open Playback statistics', async ({
     state.utility.activeTab = 'integrations';
     openUtilityModal();
   });
+  await page.clock.runFor(100); // Settings asks for its section after its first painted frame.
   await page.locator('[data-utility-integration-key="lastfm"]').click();
   const number = (label) => page.locator('.settings-playback-statistics dl > div').filter({ hasText: label }).locator('dd');
   await expect(number('Full plays')).toHaveText('86');

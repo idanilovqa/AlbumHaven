@@ -7,7 +7,7 @@ async function openSearch(page, { tracks = [] } = {}) {
   const server = { revision: 'loose.1', preparing: false, looseReads: 0 };
   const errors = await mountPageRuntime(page, ({ path }) => {
     if (path === '/status') return { ok: true, scan_in_progress: false, loose_tracks_revision: server.revision };
-    if (!path.includes('non-album')) return null;
+    if (path !== '/library/loose-tracks') return null;
     server.looseReads += 1;
     return { ok: true, library_non_album_tracks: server.preparing ? [] : tracks, loose_tracks_revision: server.revision,
       ...(server.preparing ? { non_album_tracks_deferred: true } : {}) };
@@ -59,7 +59,7 @@ test('a search whose only match is a loose track keeps showing it across status 
   const { server, errors } = await openSearch(page, {
     tracks: [{ path: 'Loose/needle.flac', title: 'Needle song', artist: 'Loose Artist', duration_seconds: 180 }],
   });
-  const row = page.locator('#non-album-modal').getByText('Needle song', { exact: true });
+  const row = page.locator('#non-album-modal').getByRole('cell').filter({ hasText: 'Needle song' });
   await expect(row).toBeVisible();
   for (const revision of ['loose.1', 'loose.2', 'loose.2']) {
     server.revision = revision;

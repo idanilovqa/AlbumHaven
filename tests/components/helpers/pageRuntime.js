@@ -13,12 +13,13 @@ const between = (start, end) => template.slice(template.indexOf(start), template
 const plain = (markup) => markup.replace(/{%[^]*?%}|{{[^]*?}}|{#[^]*?#}/g, '');
 const markup = plain(`
   <div id="scan-indicator"></div>
-  <main class="main shell-main-surface" id="shell-main-surface">
+  <main class="main shell-main-surface" id="shell-main-surface" style="height: 800px">
     ${between('<section class="library-loader', '<section class="mobile-home')}
     <div class="albums-scroll" id="albums-scroll"><div class="albums-viewport" id="albums-viewport"><div id="artist-groups"></div></div></div>
   </main>
   <button type="button" id="cover-lookup-drawer-button" data-toggle-cover-lookup-drawer="1">Cover art lookups<span id="cover-lookup-drawer-badge" hidden></span></button>
   ${between('<aside class="cover-lookup-drawer', '</aside>')}</aside>
+  <script id="navigation-tree-item-template" type="text/plain">${expandTemplate('components/navigation-tree-item.html')}</script>
   ${expandTemplate('partials/primary-modals.html')}
   <div class="toast-layer" id="toast-layer"></div>`);
 
@@ -43,7 +44,7 @@ async function mountPageRuntime(page, answer) {
   await page.clock.install({ time: new Date('2026-01-05T10:00:00Z') });
   await page.goto(`${ORIGIN}/`);
   for (const file of styles) await page.addStyleTag({ path: path.join(staticRoot, file) });
-  for (const file of ['js/button-component.js', 'js/navigation-tree.js']) await page.addScriptTag({ path: path.join(staticRoot, file) });
+  for (const file of ['js/button-component.js', 'js/navigation-tree.js', 'js/path-input.js']) await page.addScriptTag({ path: path.join(staticRoot, file) });
   for (const file of modules) await page.addScriptTag({ path: path.join(staticRoot, file) });
   await page.clock.pauseAt(new Date('2026-01-05T11:00:00Z'));
   return errors;

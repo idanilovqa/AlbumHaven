@@ -319,7 +319,7 @@ function identitiesOf(entries) {
 test('stopProcessTree never runs taskkill: it kills the snapshot leaves first, one PID at a time', () => {
   const killed = [];
   const discovery = [];
-  _private.stopProcessTree(2345, {
+  const killedPids = _private.stopProcessTree(2345, {
     expectedCreationIdentity: 'root',
     runCommandFn() { throw new Error('stopProcessTree runs no command of its own'); },
     readProcessTreeIdentitiesFn(pid, options) {
@@ -335,6 +335,7 @@ test('stopProcessTree never runs taskkill: it kills the snapshot leaves first, o
   });
 
   assert.deepEqual(killed, [[4567, 'SIGKILL'], [3456, 'SIGKILL'], [2345, 'SIGKILL']]);
+  assert.deepEqual(killedPids, [4567, 3456, 2345]);
   assert.deepEqual(discovery, [{
     pid: 2345,
     options: { timeoutMs: 15000, rootCreationIdentity: 'root' },
@@ -343,7 +344,7 @@ test('stopProcessTree never runs taskkill: it kills the snapshot leaves first, o
 
 test('stopProcessTree skips a process whose PID identity changed after the snapshot', () => {
   const killed = [];
-  _private.stopProcessTree(2345, {
+  const killedPids = _private.stopProcessTree(2345, {
     readProcessTreeIdentitiesFn() {
       return [
         { pid: 2345, creationIdentity: 'root', depth: 0 },
@@ -356,12 +357,13 @@ test('stopProcessTree skips a process whose PID identity changed after the snaps
   });
 
   assert.deepEqual(killed, [[2345, 'SIGKILL']]);
+  assert.deepEqual(killedPids, [2345]);
 });
 
 test('stopProcessTree kills nothing when the snapshot root is not the expected process', () => {
   let identityReads = 0;
   let kills = 0;
-  _private.stopProcessTree(2345, {
+  const killedPids = _private.stopProcessTree(2345, {
     expectedCreationIdentity: 'expected-root',
     readProcessTreeIdentitiesFn() {
       return [
@@ -375,18 +377,18 @@ test('stopProcessTree kills nothing when the snapshot root is not the expected p
 
   assert.equal(identityReads, 0);
   assert.equal(kills, 0);
+  assert.deepEqual(killedPids, []);
 });
 
 test('stopProcessTree accepts ESRCH from a kill', () => {
   const missingProcessError = Object.assign(new Error('No such process'), { code: 'ESRCH' });
 
-  assert.doesNotThrow(() => {
-    _private.stopProcessTree(3456, {
-      processKillFn() { throw missingProcessError; },
-      readProcessTreeIdentitiesFn() { return [{ pid: 3456, creationIdentity: 'root-identity', depth: 0 }]; },
-      readProcessCreationIdentitiesFn: identitiesOf(new Map([[3456, 'root-identity']])),
-    });
-  });
+  // A process that was already gone was not killed by this stop.
+  assert.deepEqual(_private.stopProcessTree(3456, {
+    processKillFn() { throw missingProcessError; },
+    readProcessTreeIdentitiesFn() { return [{ pid: 3456, creationIdentity: 'root-identity', depth: 0 }]; },
+    readProcessCreationIdentitiesFn: identitiesOf(new Map([[3456, 'root-identity']])),
+  }), []);
 });
 
 test('stopProcessTree names a failed discovery', () => {
@@ -4178,6 +4180,44 @@ test('a kill that fails for another reason than a refusal still fails at once', 
   assert.deepEqual(waited, []);
 });
 
+// Item 10 (run 50587190619): each PID a lane stopped is named, so a kill reaching the other lane can be proven or ruled out.
+test('every survivor stopped is logged once with its image and parent image, and never a command line or path', async () => {
+  const { child, options, logged } = refusedKillScenario(true);
+  const created = _private.creationTicksAt(Date.now() - 30000).toString();
+  options.readProcessTreeIdentitiesFn = () => [
+    { pid: 940, parentPid: 0, depth: 0, creationIdentity: child.albumHavenCreationIdentity, processName: 'python' },
+    { pid: 6988, parentPid: 940, depth: 1, creationIdentity: created, processName: 'ffmpeg',
+      commandLine: 'ffmpeg -i C:\\Music\\private.flac' },
+    { pid: 6990, parentPid: 940, depth: 1, creationIdentity: created, processName: 'C:\\Tools\\helper.exe' },
+    { pid: 6991, parentPid: 940, depth: 1, creationIdentity: created, processName: 'svchost' },
+  ];
+  const stopped = [];
+  options.stopProcessTreeFn = (pid) => {
+    if (pid === 6991) throw Object.assign(new Error('Access is denied.'), { code: 'EPERM' });
+    stopped.push(pid);
+    // 6990's PID was reused before the stop: stopProcessTree kills nothing and says so.
+    return pid === 6988 ? [6989, 6988] : [];
+  };
+
+  assert.equal(await _private.stopManagedIsolatedApp(child, [4322, 4324], options), 'clean-with-survivors');
+  assert.deepEqual(stopped, [6988, 6990]);
+  assert.deepEqual(logged, [
+    '[managed-app-stop-killed] {"pid":6988,"image":"ffmpeg","parentPid":940,"parentImage":"python","killedPids":[6989,6988]}\n',
+    '[managed-app-stop-killed] {"pid":6990,"image":"unknown","parentPid":940,"parentImage":"python","killedPids":[]}\n',
+    '[managed-app-stop-refused] {"pid":6991,"image":"svchost","parentPid":940,"parentImage":"python"}\n',
+  ]);
+  assert.doesNotMatch(logged.join(''), /Music|Tools|private|\\/);
+});
+
+test('the wrapper names its PID and wall-clock start before anything else it does', () => {
+  assert.equal(
+    _private.wrapperStartedLine(4242, new Date('2026-12-19T06:14:30.123Z')),
+    '[playwright-wrapper-started] {"pid":4242,"startedAt":"2026-12-19T06:14:30.123Z"}\n',
+  );
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'run-playwright.cjs'), 'utf8');
+  assert.match(source, /\nasync function main\(\) \{\r?\n  process\.stdout\.write\(wrapperStartedLine\(\)\);\r?\n/);
+});
+
 for (const [name, request] of [
   ['refuses the shutdown', { answer: { ok: false, statusCode: 0, body: '' }, exits: false }],
   ['accepts it but does not exit', { answer: { ok: true, statusCode: 200, body: '{}' }, exits: false }],
@@ -4590,11 +4630,18 @@ test('managed watcher cleanup derives its only path from runner media ownership'
       await assert.rejects(_private.cleanupManagedWatcherFixture(environment, { runCommandFn() {
         return { status: 1, stderr: 'Traceback C:\\private\\path\n{"error": "ForeignKeyViolation", "sqlstate": "23503"}\n' };
       } }), /evidence retained/u);
+      await assert.rejects(_private.cleanupManagedWatcherFixture(environment, { runCommandFn() {
+        return { status: 1, stderr: `${JSON.stringify({
+          error: 'album_removal_mismatch', kind: 'WatcherCleanupRefused', sqlstate: null,
+          counts: { removed_album_count: 0, owned_albums: 2, 'C:\\private': 1, owned_files: 'C:\\private' },
+        })}\n` };
+      } }), /evidence retained/u);
     } finally { console.error = consoleError; }
     // Only the failure's kind is logged, never the module's messages.
     assert.deepEqual(logged, [
       '[watcher-inventory-cleanup] {"status":1,"signal":null,"spawnError":null,"error":null,"sqlstate":null}',
       '[watcher-inventory-cleanup] {"status":1,"signal":null,"spawnError":null,"error":"ForeignKeyViolation","sqlstate":"23503"}',
+      '[watcher-inventory-cleanup] {"status":1,"signal":null,"spawnError":null,"error":"album_removal_mismatch","sqlstate":null,"counts":{"removed_album_count":0,"owned_albums":2}}',
     ]);
   } finally { fs.rmSync(ownedRoot, { recursive: true, force: true }); }
 });

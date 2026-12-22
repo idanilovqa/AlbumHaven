@@ -2039,19 +2039,36 @@ def test_run_cover_lookup_task_no_result_settles_within_shared_provider_deadline
     monkeypatch,
     tmp_path: Path,
 ):
+    """The shared provider deadline settles the task while every provider is
+    still running. Proven by order, not by elapsed time: each provider blocks
+    until the task has returned, so the task can only return by abandoning them
+    at the deadline, never before it, and starts no provider after it. A slow
+    runner can only make the task return later."""
     track_path = tmp_path / "song.mp3"
     album = _album_payload(track_path)
     requested_track_paths = {str(track_path)}
     cancel_event = Event()
     updates: list[dict[str, object]] = []
-    provider_calls: list[str] = []
-    provider_delay_seconds = 0.12
-    config["COVER_LOOKUP_PROVIDER_DEADLINE_SECONDS"] = 0.18
+    deadline_seconds = 0.18
+    config["COVER_LOOKUP_PROVIDER_DEADLINE_SECONDS"] = deadline_seconds
+    # (provider, perf_counter at the call): the clock the provider deadline uses.
+    provider_calls: list[tuple[str, float]] = []
+    providers_returned: list[str] = []
+    providers_released = Event()
+    deadlines_at: list[float] = []
+    build_deadline_at = cover_lookup_runtime.build_cover_lookup_provider_deadline_at
+
+    def record_deadline_at(*args, **kwargs):
+        deadlines_at.append(build_deadline_at(*args, **kwargs))
+        return deadlines_at[-1]
+
+    monkeypatch.setattr(cover_lookup_runtime, "build_cover_lookup_provider_deadline_at", record_deadline_at)
 
     class SlowNoResultProviderRegistry:
         def pause(self, provider_name: str):
-            provider_calls.append(provider_name)
-            time.sleep(provider_delay_seconds)
+            provider_calls.append((provider_name, time.perf_counter()))
+            assert providers_released.wait(timeout=5), f"{provider_name} was never released"
+            providers_returned.append(provider_name)
             return []
 
         def search_music_service_matches(self, _query, *, manual_urls=None, should_cancel=None):
@@ -2103,23 +2120,52 @@ def test_run_cover_lookup_task_no_result_settles_within_shared_provider_deadline
         ),
     )
 
-    started_at = time.perf_counter()
-    cover_lookup_runtime._run_cover_lookup_task(
-        "task-bounded-no-result",
-        config,
-        logger,
-        str(config["MUSICBRAINZ_USER_AGENT"]),
-        album,
-        requested_track_paths,
-        cancel_event,
-    )
-    elapsed_seconds = time.perf_counter() - started_at
+    task_errors: list[BaseException] = []
+    returned: list[tuple[float, list[str]]] = []
 
-    assert elapsed_seconds < 0.32
+    def run_task() -> None:
+        try:
+            cover_lookup_runtime._run_cover_lookup_task(
+                "task-bounded-no-result",
+                config,
+                logger,
+                str(config["MUSICBRAINZ_USER_AGENT"]),
+                album,
+                requested_track_paths,
+                cancel_event,
+            )
+            returned.append((time.perf_counter(), list(providers_returned)))
+        except BaseException as error:
+            task_errors.append(error)
+
+    task = Thread(target=run_task, name="cover-lookup-deadline-task")
+    started_at = time.perf_counter()
+    task.start()
+    try:
+        task.join(timeout=5)
+        assert not task.is_alive(), "the task waited for its blocked providers past the deadline"
+    finally:
+        providers_released.set()
+        calls_started = len(provider_calls)
+        drained_by = time.perf_counter() + 5
+        while len(providers_returned) < calls_started and time.perf_counter() < drained_by:
+            time.sleep(0.005)
+        task.join(timeout=5)
+
+    assert task_errors == []
+    [(returned_at, returned_providers)] = returned
+    [deadline_at] = deadlines_at
+    assert returned_providers == [], "the task returned only after a provider had finished"
+    assert returned_at >= deadline_at
+    assert returned_at - started_at >= deadline_seconds
+    assert provider_calls, "the task abandoned providers it never started"
+    assert {name for name, _called_at in provider_calls} <= {
+        "music_services", "bandcamp", "discogs_cover_art_archive",
+    }, "a provider the task only reaches before its deadline was called"
+    assert all(called_at < deadline_at for _name, called_at in provider_calls), provider_calls
     assert updates[-1]["status"] == "completed"
     assert updates[-1]["progress_label"] == "Completed"
     assert updates[-1]["result_kind"] == "no-results"
-    assert provider_calls
 
 
 def test_run_cover_lookup_task_keeps_service_candidates_found_before_deadline(

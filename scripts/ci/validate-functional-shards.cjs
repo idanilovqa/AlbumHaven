@@ -589,9 +589,10 @@ function workerSessionRoot(env) {
   return workRoot ? path.join(path.resolve(workRoot), 'worker-session') : '';
 }
 
-// The cases whose final result in an invocation's blob report failed. A case without a result
-// (the run stopped first) or an unreadable report names nothing: only a recorded failure is rerun.
-function failedFunctionalCases(blobFile, cases) {
+// Each owned case's final result in an invocation's blob report: `failed` names the cases whose final
+// result failed; `withoutResult` the cases with no onTestEnd (the run stopped first, or the report is
+// missing or unreadable, when `reportPresent` is false). Only a recorded failure is rerun.
+function functionalCaseResults(blobFile, cases) {
   const titles = new Map();
   const collect = (entries) => {
     for (const entry of entries || []) {
@@ -612,13 +613,36 @@ function failedFunctionalCases(blobFile, cases) {
       }
     }
   } catch {
-    return [];
+    return { reportPresent: false, failed: [], withoutResult: [...cases] };
   }
-  const failedTitles = [...finalStatus].filter(([, failed]) => failed).map(([testId]) => titles.get(testId) || '');
-  return cases.filter((ownedCase) => {
+  const ended = [...finalStatus].map(([testId, failed]) => ({ title: titles.get(testId) || '', failed }));
+  const endsOf = (ownedCase) => {
     const pattern = new RegExp(`^${regexEscape(ownedCase.case)}${INLINE_TAGS}$`);
-    return failedTitles.some((title) => pattern.test(title));
-  });
+    return ended.filter(({ title }) => pattern.test(title));
+  };
+  return {
+    reportPresent: true,
+    failed: cases.filter((ownedCase) => endsOf(ownedCase).some(({ failed }) => failed)),
+    withoutResult: cases.filter((ownedCase) => !endsOf(ownedCase).length),
+  };
+}
+
+// How a Playwright invocation ended, for its result line and its no-result reasons: an NTSTATUS such
+// as 0xC0000005 (a native crash) reads apart from taskkill /F's exit 1.
+function invocationExit(result) {
+  const status = Number.isInteger(result.status) ? result.status : null;
+  return {
+    status,
+    statusHex: status === null ? null : `0x${(status >>> 0).toString(16).toUpperCase()}`,
+    signal: result.signal || null,
+    errorCode: result.error ? String(result.error.code || result.error.name || 'Error') : null,
+  };
+}
+
+function describeInvocationExit({ status, statusHex, signal, errorCode }) {
+  if (signal) return `signal ${signal}`;
+  if (errorCode) return `spawn error ${errorCode}`;
+  return status === null ? 'without a status' : `${status} (${statusHex})`;
 }
 
 function runFunctionalShard(contract, shardName, options = {}) {
@@ -724,8 +748,12 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   // Only the image tool clones databases; no app, test or fixture child receives the cloner login.
   delete checkpointEnv.DATABASE_IMAGE_CLONER_URL;
   const timing = (phase, startedAt, fields = {}) => {
+    const ms = performance.now() - startedAt;
+    const endedAt = new Date();
+    // Wall-clock bounds, so two lanes' phases can be lined up against each other and the app logs.
     process.stdout.write(`[functional-shard-timing] ${JSON.stringify({
-      shard: shardName, phase, ms: Math.round(performance.now() - startedAt), ...fields,
+      shard: shardName, phase, ms: Math.round(ms), ...fields,
+      startedAt: new Date(endedAt.getTime() - ms).toISOString(), endedAt: endedAt.toISOString(),
     })}\n`);
   };
   let imageKey = '';
@@ -1054,11 +1082,23 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     timing('invocation', invocationStartedAt, {
       invocation: invocationName, cases: invocation.cases.length, variant: invocation.imageVariant,
     });
-    if (result.signal || result.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) return { result, blobFile };
+    // Run 50587190619: a wrapper that ended before Playwright's onBegin left no blob and no line naming
+    // how it ended. Every invocation names its exit and which of its cases reached a result.
+    const outcome = functionalCaseResults(blobFile, invocation.cases);
+    process.stdout.write(`[functional-shard-invocation-result] ${JSON.stringify({
+      shard: shardName,
+      invocation: invocationName,
+      ...invocationExit(result),
+      blobPresent: outcome.reportPresent,
+      cases: invocation.cases.length,
+      casesWithResult: invocation.cases.length - outcome.withoutResult.length,
+      casesWithoutResult: outcome.withoutResult.length,
+    })}\n`);
+    if (result.signal || result.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) return { result, outcome };
     // Report only, until each case's owned rows are declared (P9-CI-011): the application tables this
     // invocation, its fixture scenario and its app wrote since the clone.
     const touchedResult = runImage('touched');
-    if (touchedResult.signal) return { result: { signal: touchedResult.signal }, blobFile };
+    if (touchedResult.signal) return { result: { signal: touchedResult.signal }, outcome };
     const touched = lastJsonLine(touchedResult.stdout, (line) => line?.golden_image === 'touched');
     if (touchedResult.error || touchedResult.status !== 0 || !touched) {
       failed = true;
@@ -1076,7 +1116,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       }
     }
     const writesSignal = reportInvocationWrites(invocation, invocationName);
-    return { result: writesSignal ? { signal: writesSignal } : result, blobFile };
+    return { result: writesSignal ? { signal: writesSignal } : result, outcome };
   };
 
   let invocationIndex = 0;
@@ -1132,16 +1172,23 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       }
       // A case never retries inside its invocation, where the retry would start from the failed
       // attempt's state: a failed case reruns below, once, from the state its invocation started from.
-      const { result, blobFile } = runCases(invocation, invocationName, childEnv);
+      const { result, outcome } = runCases(invocation, invocationName, childEnv);
       if (result.signal) return { exitCode: 1, signal: result.signal };
       if (result.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
         return { exitCode: PROCESS_CLEANUP_FAILURE_EXIT_CODE, signal: null };
       }
       if (!result.error && result.status === 0) continue;
       failed = true;
-      const failedCases = failedFunctionalCases(blobFile, invocation.cases);
+      const failedCases = outcome.failed;
+      // A case with no result is named, not rerun: the once-only rerun is for a recorded failure.
+      const exited = describeInvocationExit(invocationExit(result));
+      const noResult = outcome.withoutResult.map((ownedCase) => ({
+        case: ownedCase.case,
+        reason: `no-result: ${outcome.reportPresent ? 'no test end' : 'no blob report'}, invocation exited ${exited}`,
+      }));
+      for (const { case: caseName, reason } of noResult) process.stderr.write(`functional-shards: ${caseName}: ${reason}\n`);
       process.stdout.write(`[functional-shard-rerun] ${JSON.stringify({
-        shard: shardName, invocation: invocationName, cases: failedCases.map((ownedCase) => ownedCase.case),
+        shard: shardName, invocation: invocationName, cases: failedCases.map((ownedCase) => ownedCase.case), noResult,
       })}\n`);
       if (!failedCases.length) continue;
       // The failed cases' retry, from the state their invocation started from: the media restore charges
@@ -1366,7 +1413,7 @@ module.exports = {
   functionalInvocationGroups,
   discoverFunctionalCases,
   executionWavesForShard,
-  failedFunctionalCases,
+  functionalCaseResults,
   filterFunctionalShardCases,
   functionalJobsForShards,
   selectFunctionalCases,

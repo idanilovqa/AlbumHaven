@@ -84,7 +84,10 @@ function loadValidator() {
   return require(validatorPath);
 }
 
+// The contract's own cases as a stand-in for Playwright discovery: the registry, in its order (each file's cases
+// as Playwright declares them), when the contract has one.
 function ownedCases(contract) {
+  if (Array.isArray(contract.cases)) return contract.cases.map((ownedCase) => ({ ...ownedCase }));
   return contract.shards.flatMap((shard) => shard.invocations.flatMap((invocation) => (
     invocation.cases.map((ownedCase) => ({ ...ownedCase }))
   )));

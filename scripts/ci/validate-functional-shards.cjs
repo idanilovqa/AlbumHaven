@@ -138,6 +138,28 @@ function discoverFunctionalCases(options = {}) {
   return discovered;
 }
 
+// The registry (contract.cases) lists each test file's cases in the order Playwright declares them, so a run
+// always meets a file's cases, and an isolated group's members, in one order. An error names the first case
+// out of place and the one it must come before.
+function registryOrderErrors(registryCases, discoveredCases) {
+  const position = new Map(discoveredCases.map((discovered, index) => [caseKey(discovered), index]));
+  const lastOfFile = new Map();
+  const errors = [];
+  for (const ownedCase of registryCases) {
+    const at = position.get(caseKey(ownedCase));
+    if (at === undefined) continue;
+    const file = [ownedCase.config, ownedCase.project, comparisonTestPath(ownedCase.test)].join('\u0000');
+    const previous = lastOfFile.get(file);
+    if (previous && previous.at > at) {
+      errors.push(`functional case is out of its file's order in the registry: ${ownedCase.case} must come before `
+        + `${previous.ownedCase.case} (${normalizeTestPath(ownedCase.test)}, as Playwright declares them)`);
+      continue;
+    }
+    lastOfFile.set(file, { at, ownedCase });
+  }
+  return errors;
+}
+
 function flattenOwnedCases(contract) {
   return (contract.shards || []).flatMap((shard) => (
     (shard.invocations || []).flatMap((invocation) => (
@@ -273,6 +295,7 @@ function validateFunctionalShardContract(contract, discoveredCases, matrixRows =
         : `functional case is runnerExclusive in the contract but has no ${RUNNER_EXCLUSIVE_TAG} tag: ${ownedCase.case}`);
     }
   }
+  if (Array.isArray(contract?.cases)) errors.push(...registryOrderErrors(contract.cases, discovered));
   const discoveredDuplicates = duplicateKeys(discovered);
   if (discoveredDuplicates.size > 0) errors.push('duplicate Playwright functional discovery detected');
 
@@ -1506,6 +1529,7 @@ module.exports = {
   startsSettled,
   settleProvingShard,
   loadFirstStartCases,
+  registryOrderErrors,
   validateFunctionalShardContract,
 };
 

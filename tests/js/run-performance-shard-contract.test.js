@@ -622,3 +622,14 @@ test('the time report measures the job\'s own setup from the job\'s runner proce
   assert.match(source, /if \(\$env:GITHUB_ACTIONS -ceq 'true'\) \{\s*\$worker = @\(Get-Process -Name 'Runner\.Worker'[\s\S]*?\$jobSetupSeconds = /);
   assert.match(source, /\$setups\['performance:job'\]\s*=\s*\$jobSetupSeconds/);
 });
+
+test('the time report names the image case the job really used, set where each preparation happens', () => {
+  const source = fs.readFileSync(runnerPath, 'utf8');
+  assert.match(source, /\$script:imageCase = 'built'/);
+  const body = (name) => source.slice(source.indexOf(`function ${name} {`), source.indexOf('\n}\n', source.indexOf(`function ${name} {`)));
+  // Set only after the restore and its verification succeeded; a failed restore throws instead.
+  assert.match(body('Restore-PerformanceLibraryImage'), /--mode=verify[\s\S]*\$script:imageCase = 'prepared'$/);
+  assert.match(body('Build-PerformanceImage'), /--mode=restore-library-image', '--kind=raw'[\s\S]*\$script:imageCase = 'raw'/);
+  assert.doesNotMatch(source, /imageCase = if \(\$LibraryImage\)/);
+  assert.match(source, /imageCase = \$script:imageCase/);
+});

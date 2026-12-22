@@ -149,6 +149,8 @@ if ($env:GITHUB_ACTIONS -ceq 'true') {
     if ($worker.Count -gt 0) { $jobSetupSeconds = [Math]::Round(((Get-Date) - $worker[0].StartTime).TotalSeconds, 1) }
 }
 $prepareSeconds = $null
+# How this job prepared its library, set where it happens: a restore that fails throws, never falls back to a build.
+$script:imageCase = 'built'
 $restoreSeconds = [System.Collections.Generic.List[double]]::new()
 $unitTimes = [System.Collections.Generic.List[object]]::new()
 $postgresServiceName = "postgresql-x64-$ExpectedPostgresMajor"
@@ -395,6 +397,7 @@ function Build-PerformanceImage {
             "--library-image=$RawLibraryImage", "--pgbin=$Pgbin", "--fixture-root=$env:ALBUM_HAVEN_FIXTURE_ROOT",
             "--profile=$FixtureProfile"
         ))
+        $script:imageCase = 'raw'
         $arguments += '--from-library-image'
     } else {
         Import-FixtureIntoDatabase 'missing'
@@ -431,6 +434,7 @@ function Restore-PerformanceLibraryImage {
     )
     $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY = [string]$restored.key
     [void](Invoke-PerformanceImage @('--mode=verify', "--expected-key=$($restored.key)"))
+    $script:imageCase = 'prepared'
 }
 
 function Restore-PerformanceDatabase {
@@ -669,11 +673,10 @@ try {
 
 # Only a job that reached its first target reports a preparation; a failed unit is reported and gives no sample.
 if ($TimesReport) {
-    $imageCase = if ($LibraryImage) { 'prepared' } elseif ($RawLibraryImage) { 'raw' } else { 'built' }
     $setups = [ordered]@{}
     if ($null -ne $jobSetupSeconds -and $jobSetupSeconds -ge 0) { $setups['performance:job'] = $jobSetupSeconds }
     if ($null -ne $prepareSeconds -and $TimesProfile) {
-        $setups["performance:${TimesProfile}:prepare:$imageCase"] = $prepareSeconds
+        $setups["performance:${TimesProfile}:prepare:$($script:imageCase)"] = $prepareSeconds
         if ($restoreSeconds.Count -gt 0) { $setups["performance:${TimesProfile}:restore"] = @($restoreSeconds) }
     }
     [ordered]@{
@@ -681,7 +684,7 @@ if ($TimesReport) {
         attempt = [string]$RunAttempt
         job = "performance:$ShardName"
         # The plan's case for this job and what the job took up to here, for the summary's drift table.
-        imageCase = $imageCase
+        imageCase = $script:imageCase
         seconds = [Math]::Round($(if ($null -ne $jobSetupSeconds) { $jobSetupSeconds } else { 0 }) + $shardClock.Elapsed.TotalSeconds, 1)
         units = @($unitTimes)
         setups = $setups

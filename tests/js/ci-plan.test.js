@@ -91,14 +91,6 @@ test('an inherited plan that no longer fits the selection is refused with its re
     { ok: false, reason: 'the plan holds performance:edit-tags-post-edit, which is not selected' });
 });
 
-test('a plan replayed for a flake runs the same jobs with the same units', () => {
-  const original = plan();
-  const replay = planCi.inheritPlan(original, { selection: SELECTION, replay: true });
-  assert.equal(replay.ok, true);
-  assert.deepEqual(replay.plan.jobs.map((job) => [job.id, job.units]), original.jobs.map((job) => [job.id, job.units]));
-  assert.equal(replay.plan.replayOf, '1');
-});
-
 test('main reuse compares each job\'s units from the plan', () => {
   const planned = plan();
   const digest = planCi.jobUnits(planned);
@@ -146,4 +138,19 @@ test('a cancelled run saves no times, every tier merges only what it ran, and on
   assert.match(job, /key: ci-times-v1-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/);
   assert.match(job, /\$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && '--plan /);
   assert.match(job, /--run-plan "\$RUNNER_TEMP\/ci-plan\/ci-plan\.json"\n\s+--summary "\$GITHUB_STEP_SUMMARY"/);
+});
+
+test('the times are saved under the path and key prefix both restores use, or no store would ever be found', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const workflow = fs.readFileSync(path.resolve(__dirname, '../../.github/workflows/pr-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const steps = (pattern) => [...workflow.matchAll(new RegExp(`uses: actions/cache/${pattern}@v4\\n\\s+with:\\n\\s+path: ([^\\n]+)\\n\\s+key: (ci-times-v1-[^\\n]+)`, 'g'))];
+  const restores = steps('restore');
+  const saves = steps('save');
+  assert.equal(restores.length, 2, 'review_scope and ci_times restore the store');
+  assert.equal(saves.length, 1, 'ci_times saves it');
+  for (const step of [...restores, ...saves]) assert.equal(step[1], '${{ runner.temp }}/ci-times/ci-times.json');
+  for (const step of restores) assert.match(workflow.slice(step.index, step.index + 400), /restore-keys: ci-times-v1-\n/);
+  // ci_times writes the merged store over the path it restored and saved.
+  assert.match(workflow, /--store "\$RUNNER_TEMP\/ci-times\/ci-times\.json"\n\s+--out "\$RUNNER_TEMP\/ci-times\/ci-times\.json"/);
 });

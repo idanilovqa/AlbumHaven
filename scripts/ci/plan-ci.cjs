@@ -1,13 +1,13 @@
 // The CI planner: one plan per run, made in review_scope from the units the run selected and the measured
 // times (scripts/ci/ci-times.cjs). Every job runs exactly its plan's units, writes which it ran, and the
 // Cloud Verification Gate checks each planned unit ran exactly once in its planned job (verifyRan). A rerun
-// of failed jobs reads the same plan (review_scope is not rerun); `--plan <run>` replays a run's plan;
-// a push to main takes over the merged pull request run's plan when it fits (inheritPlan), so main reuse
-// compares like with like. Only constraints are checked in; no placement is.
+// of failed jobs reads the same plan (review_scope is not rerun); a push to main takes over the merged pull request run's plan when it fits (inheritPlan), so main reuse
+// compares like with like. `dispatch-heavy-gates.cjs --plan <run> --job <shard>` reads a run's ci-plan artifact
+// to replay one job on the heavy runner. Only constraints are checked in; no placement is.
 //
 // Usage:
 //   node scripts/ci/plan-ci.cjs plan [--selection <file>] --out <file> [--store <file>] [--inherit <file>]
-//                                    [--replay] [--github-output <file>] [--summary <file>]
+//                                    [--github-output <file>] [--summary <file>]
 //     (without --selection, PLAN_SELECTION_JSON holds the classifier's performance selection)
 //   node scripts/ci/plan-ci.cjs verify --plan <file> --reports <dir> [--jobs <json list of shards that ran>]
 const fs = require('node:fs');
@@ -48,8 +48,8 @@ function selectedTargets(selection) {
 }
 
 // Takes over another run's plan when it runs exactly the selected targets, each whole or as one declared way to
-// split it. Main uses it for the merged pull request run's plan; --replay for a run's plan replayed for a flake.
-function inheritPlan(plan, { selection, replay = false }) {
+// split it. Main uses it for the merged pull request run's plan.
+function inheritPlan(plan, { selection }) {
   if (!plan || plan.schemaVersion !== SCHEMA_VERSION || !Array.isArray(plan.jobs)) {
     return { ok: false, reason: 'the plan cannot be read' };
   }
@@ -69,7 +69,7 @@ function inheritPlan(plan, { selection, replay = false }) {
   if (broken) return { ok: false, reason: `the plan does not run performance:${broken} exactly once` };
   return {
     ok: true,
-    plan: { ...plan, moves: [], ...(replay ? { replayOf: plan.runId } : { inheritedFrom: plan.runId }) },
+    plan: { ...plan, moves: [], inheritedFrom: plan.runId },
   };
 }
 
@@ -139,7 +139,6 @@ function formatSummary(plan) {
   const times = plan.times.source === 'store' ? 'times: measured store' : `times: fallback (${plan.times.reason || 'no store'})`;
   lines.push(`- ${times}`);
   if (plan.inheritedFrom) lines.push(`- plan taken over from run ${plan.inheritedFrom}`);
-  if (plan.replayOf) lines.push(`- plan replayed from run ${plan.replayOf}`);
   lines.push('', '| job | units | prepared hit | raw hit | both missed |', '|---|---|---|---|---|');
   for (const { id, units, predicted } of plan.jobs) {
     lines.push(`| ${id} | ${units.map((unit) => unit.slice(unit.indexOf(':') + 1)).join(', ')} | `
@@ -172,7 +171,7 @@ function main(args = process.argv.slice(2)) {
     let plan = null;
     const inherit = argument(rest, '--inherit');
     if (inherit && fs.existsSync(inherit)) {
-      const taken = inheritPlan(JSON.parse(fs.readFileSync(inherit, 'utf8')), { selection, replay: rest.includes('--replay') });
+      const taken = inheritPlan(JSON.parse(fs.readFileSync(inherit, 'utf8')), { selection });
       if (taken.ok) plan = taken.plan;
       else process.stdout.write(`[ci-plan] not taking over ${inherit}: ${taken.reason}; planning anew\n`);
     }

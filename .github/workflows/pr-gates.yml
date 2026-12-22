@@ -3652,10 +3652,6 @@ jobs:
       - name: Let the long jobs queue first
         run: sleep 45
 
-  # One ownership check for the run (P9 CI follow-up): every functional case and performance target is owned exactly
-  # once by the committed contracts. It ran in each of the 33 functional and every performance job before; it lists
-  # the same tests on the same platform here, once. No job waits for it; the Cloud Verification Gate requires it to
-  # succeed whenever functional or performance runs, so a missing, skipped, cancelled or failed check blocks.
   # The CI planner's time store (scripts/ci/ci-times.cjs): each run merges the units its jobs ran into the times it
   # planned from and saves them in the Actions cache, whose scope is the trust rule (main's entries are read by all,
   # a pull request's only by itself). On main, the jobs reused from the pull request run bring that run's reports,
@@ -3732,7 +3728,7 @@ jobs:
         run: >-
           node scripts/ci/ci-times.cjs merge
           --store "$RUNNER_TEMP/ci-times/ci-times.json"
-          --out "$RUNNER_TEMP/ci-times-merged/ci-times.json"
+          --out "$RUNNER_TEMP/ci-times/ci-times.json"
           --run "$GITHUB_RUN_ID"
           --reports "$RUNNER_TEMP/ci-times-reports"
           --reused-reports "$RUNNER_TEMP/ci-times-reused-reports"
@@ -3744,9 +3740,13 @@ jobs:
       - name: Save the measured times
         uses: actions/cache/save@v4
         with:
-          path: ${{ runner.temp }}/ci-times-merged/ci-times.json
+          path: ${{ runner.temp }}/ci-times/ci-times.json
           key: ci-times-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
+  # One ownership check for the run (P9 CI follow-up): every functional case and performance target is owned exactly
+  # once by the committed contracts. It ran in each of the 33 functional and every performance job before; it lists
+  # the same tests on the same platform here, once. No job waits for it; the Cloud Verification Gate requires it to
+  # succeed whenever functional or performance runs, so a missing, skipped, cancelled or failed check blocks.
   ci_ownership:
     name: CI Ownership Check
     needs:

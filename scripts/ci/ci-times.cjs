@@ -106,13 +106,14 @@ function mergeMeasurements(store, measurements, { savedBy = null, plan } = {}) {
   return merged;
 }
 
-// Merges the reports a run's jobs wrote (one per job and attempt: the units it ran, passed or not, and its
-// setups), each report once. On main, a job reused from the pull request run brings that run's report, so the
-// store learns its times.
+// A report's identity in the store's merged list: one per run, job and attempt.
 function reportId(report) {
   return `${report.run}:${report.job}:${report.attempt}`;
 }
 
+// Merges the reports a run's jobs wrote (one per job and attempt: the units it ran, passed or not, and its
+// setups), each report once. On main, a job reused from the pull request run brings that run's report, so the
+// store learns its times.
 function mergeReports(store, reports, { savedBy = null, plan } = {}) {
   const done = new Set(store.merged || []);
   const fresh = reports.filter((report) => !done.has(reportId(report)));
@@ -142,18 +143,28 @@ function unitSeconds(store, key, { siblings = [], suite = [] } = {}) {
   return { seconds: 0, source: 'no estimate' };
 }
 
-// What the plan predicted for each job that reported, in the case it met, against what the job took.
+// What the plan predicted for each job that reported, in the image case it met, against what the job took. Each job is
+// read from its latest attempt alone: a rerun of a failed job is never added to its first attempt.
+const DRIFT_SHARE = 0.2;
+
 function formatDrift(plan, reports) {
-  const minutes = (seconds) => (seconds / 60).toFixed(1);
-  const lines = ['## CI plan against the run', '', '| job | case | predicted min | took min | difference |', '|---|---|---|---|---|'];
+  const lines = ['## CI plan against the run', '',
+    '| job | case | predicted s | took s | difference | mark |', '|---|---|---|---|---|---|'];
   for (const job of plan.jobs) {
     const report = reports.filter((entry) => entry.job === job.id && Number.isFinite(entry.seconds))
       .sort((left, right) => Number(right.attempt) - Number(left.attempt))[0];
     const predicted = report && job.predicted?.[report.imageCase];
     if (!Number.isFinite(predicted)) continue;
-    const difference = (report.seconds - predicted) / 60;
-    lines.push(`| ${job.id} | ${report.imageCase} | ${minutes(predicted)} | ${minutes(report.seconds)} | `
-      + `${difference >= 0 ? '+' : ''}${difference.toFixed(1)} |`);
+    const difference = Math.round(report.seconds - predicted);
+    const share = predicted > 0 ? difference / predicted : 0;
+    const marks = [
+      ...(report.seconds > JOB_LIMITS.warnSeconds ? [`over ${JOB_LIMITS.warnSeconds / 60} min`] : []),
+      ...(Math.abs(share) > DRIFT_SHARE ? [`more than ${DRIFT_SHARE * 100}% off`] : []),
+    ];
+    const sign = difference >= 0 ? '+' : '';
+    lines.push(`| ${job.id}${Number(report.attempt) > 1 ? ` (attempt ${report.attempt})` : ''} | ${report.imageCase} | `
+      + `${Math.round(predicted)} | ${Math.round(report.seconds)} | ${sign}${difference} (${sign}${Math.round(share * 100)}%) | `
+      + `${marks.join(', ')} |`);
   }
   return `${lines.join('\n')}\n`;
 }
@@ -184,8 +195,11 @@ function main(args = process.argv.slice(2)) {
     plan: planFile && fs.existsSync(planFile) ? JSON.parse(fs.readFileSync(planFile, 'utf8')) : undefined,
   });
   const out = argument(rest, '--out');
+  // Written beside the store and moved over it, so a failed merge leaves the restored store as it was. The
+  // workflow saves the path it restored: actions/cache versions an entry by its path, so another path never restores.
   fs.mkdirSync(path.dirname(out), { recursive: true });
-  fs.writeFileSync(out, `${JSON.stringify(merged)}\n`, 'utf8');
+  fs.writeFileSync(`${out}.tmp`, `${JSON.stringify(merged)}\n`, 'utf8');
+  fs.renameSync(`${out}.tmp`, out);
   // --run-plan: this run's plan, set against this run's own reports in --summary.
   const runPlan = argument(rest, '--run-plan');
   const summary = argument(rest, '--summary');

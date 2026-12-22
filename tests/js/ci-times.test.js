@@ -176,7 +176,7 @@ test('a report written with a byte order mark is read', () => {
   }
 });
 
-test('the merge summary sets each job\'s predicted minutes against what it took', () => {
+test('the merge summary sets each job\'s predicted seconds against what it took', () => {
   const plan = { schemaVersion: 1, jobs: [
     { id: 'performance:scan-library', shard: 'scan-library', units: ['performance:scan-cold'], predicted: { prepared: 600, raw: 600, built: 600 } },
     { id: 'performance:synthetic-production-library-1', shard: 'synthetic-production-library-1', units: ['performance:artist-family'],
@@ -187,6 +187,21 @@ test('the merge summary sets each job\'s predicted minutes against what it took'
     { run: '9', attempt: '1', job: 'performance:synthetic-production-library-1', imageCase: 'raw', seconds: 630, units: [] },
   ];
   const summary = times.formatDrift(plan, reports);
-  assert.match(summary, /\| performance:scan-library \| built \| 10\.0 \| 11\.0 \| \+1\.0 \|/);
-  assert.match(summary, /\| performance:synthetic-production-library-1 \| raw \| 11\.0 \| 10\.5 \| -0\.5 \|/);
+  assert.match(summary, /\| performance:scan-library \| built \| 600 \| 660 \| \+60 \(\+10%\) \|  \|/);
+  assert.match(summary, /\| performance:synthetic-production-library-1 \| raw \| 660 \| 630 \| -30 \(-5%\) \|  \|/);
+});
+
+test('the drift table marks a job over 18 min and one more than 20% off, each job from one attempt only', () => {
+  const plan = { schemaVersion: 1, jobs: [
+    { id: 'performance:a', predicted: { prepared: 600, raw: 700, built: 900 } },
+    { id: 'performance:b', predicted: { prepared: 1000, raw: 1000, built: 1000 } },
+  ] };
+  const summary = times.formatDrift(plan, [
+    { job: 'performance:a', attempt: '1', imageCase: 'prepared', seconds: 300 },
+    // A rerun of a failed job: only its latest attempt is set against the plan, never a sum of both.
+    { job: 'performance:a', attempt: '2', imageCase: 'prepared', seconds: 780 },
+    { job: 'performance:b', attempt: '1', imageCase: 'built', seconds: 1100 },
+  ]);
+  assert.match(summary, /\| performance:a \(attempt 2\) \| prepared \| 600 \| 780 \| \+180 \(\+30%\) \| more than 20% off \|/);
+  assert.match(summary, /\| performance:b \| built \| 1000 \| 1100 \| \+100 \(\+10%\) \| over 18 min \|/);
 });

@@ -198,10 +198,8 @@ def test_live_identity_enforcement_reconciles_marker_removal_and_artist_rename(
 
     psycopg = pytest.importorskip("psycopg")
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    cleanup_complete = False
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         with isolatedPostgres._connect(setup_url) as connection:
             library_id = _bootstrap_library_id(connection)
@@ -819,22 +817,16 @@ def test_live_identity_enforcement_reconciles_marker_removal_and_artist_rename(
                 ).fetchone()["revision"]
             )
         assert revision_after_noop == revision_before_noop
-
-        _drop_application_schemas(setup_url)
-        cleanup_complete = True
     finally:
-        if not cleanup_complete:
-            _drop_application_schemas(setup_url)
+        isolatedPostgres.reset_application_tables(setup_url)
 
 
 def test_live_identity_enforcement_serializes_concurrent_unmarked_inserts(
     monkeypatch: pytest.MonkeyPatch,
 ):
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    cleanup_complete = False
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         with isolatedPostgres._connect(setup_url) as connection:
             library_id = _bootstrap_library_id(connection)
@@ -900,12 +892,8 @@ def test_live_identity_enforcement_serializes_concurrent_unmarked_inserts(
                 ).fetchone()["count"]
             )
         assert persisted_count == 1
-
-        _drop_application_schemas(setup_url)
-        cleanup_complete = True
     finally:
-        if not cleanup_complete:
-            _drop_application_schemas(setup_url)
+        isolatedPostgres.reset_application_tables(setup_url)
 
 
 def test_live_semantic_album_migration_rekeys_all_dependents_without_metadata_loss(
@@ -1421,11 +1409,9 @@ def test_live_unmarking_a_separate_release_keeps_the_album_that_holds_the_tracks
     from music_app.services.rule_state_postgres import RuleStatePostgresAdapter
 
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    cleanup_complete = False
     release_key = "unmark artist::unmark album"
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
         with isolatedPostgres._connect(setup_url) as connection:
             library_id = _bootstrap_library_id(connection)
             artist_id = int(connection.execute(
@@ -1467,12 +1453,8 @@ def test_live_unmarking_a_separate_release_keeps_the_album_that_holds_the_tracks
         assert empty_album_id < year_album_id
         assert album_ids == [year_album_id]
         assert track_album_ids == {year_album_id}
-
-        _drop_application_schemas(setup_url)
-        cleanup_complete = True
     finally:
-        if not cleanup_complete:
-            _drop_application_schemas(setup_url)
+        isolatedPostgres.reset_application_tables(setup_url)
 
 
 def test_full_snapshot_adopts_existing_unseparated_semantic_album_key(
@@ -1488,7 +1470,6 @@ def test_full_snapshot_adopts_existing_unseparated_semantic_album_key(
     )
 
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    cleanup_complete = False
     music_dir = (tmp_path / "Music").resolve()
     track_path = str(
         music_dir
@@ -1522,8 +1503,7 @@ def test_full_snapshot_adopts_existing_unseparated_semantic_album_key(
     }
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
         PostgresLibraryRootSettingsStore(config).save_settings(
             {
                 "main_library_roots": [
@@ -1886,12 +1866,8 @@ def test_full_snapshot_adopts_existing_unseparated_semantic_album_key(
                 },
             }
         ]
-
-        _drop_application_schemas(setup_url)
-        cleanup_complete = True
     finally:
-        if not cleanup_complete:
-            _drop_application_schemas(setup_url)
+        isolatedPostgres.reset_application_tables(setup_url)
 
 
 def test_full_snapshot_track_number_edit_preserves_unrelated_raw_rating_metadata(
@@ -1904,7 +1880,6 @@ def test_full_snapshot_track_number_edit_preserves_unrelated_raw_rating_metadata
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    cleanup_complete = False
     music_dir = (tmp_path / "Music").resolve()
     config = {
         "ALBUM_HAVEN_APP_DATABASE_URL": runtime_url,
@@ -1973,8 +1948,7 @@ def test_full_snapshot_track_number_edit_preserves_unrelated_raw_rating_metadata
     }
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
         PostgresLibraryRootSettingsStore(config).save_settings(
             {
                 "main_library_roots": [
@@ -2034,9 +2008,5 @@ def test_full_snapshot_track_number_edit_preserves_unrelated_raw_rating_metadata
         assert persisted_control_number == 2
         # A file rating of 0 means "not rated"; the other raw values are kept as written.
         assert persisted_ratings == {**rating_values, "Raw Rating Zero": None}
-
-        _drop_application_schemas(setup_url)
-        cleanup_complete = True
     finally:
-        if not cleanup_complete:
-            _drop_application_schemas(setup_url)
+        isolatedPostgres.reset_application_tables(setup_url)

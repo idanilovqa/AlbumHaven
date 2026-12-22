@@ -1407,9 +1407,11 @@ def web_announcements(config: Mapping[str, object]) -> dict[str, Callable[[Mappi
     database_url = repository._database_url
 
     def ready(message: Mapping[str, object]) -> None:
+        # The worker announces this only after its pass filled the index, the duplicate results and the reason counts.
         with _QUEUED_LOCK:
             _READY.add(database_url)
             _DUPLICATES_READY.add(database_url)
+            _REASON_COUNTS_READY.add(database_url)
             _PARKED_BACKFILLS.pop(database_url, None)
         key = message.get("first_item_key")
         if key and database_url not in _WARMED:

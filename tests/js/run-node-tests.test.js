@@ -93,6 +93,15 @@ test('reports record each stage, the test file of every result and which test me
   assert.match(cases[0][2], /^<failure /);
 });
 
+test('coverage is recorded only when asked for', () => {
+  const plain = run({ concurrency: 1 }).calls[0];
+  assert.ok(!plain.args.includes('./scripts/ci/node-coverage-preload.cjs'));
+  assert.equal(plain.env.NODE_V8_COVERAGE, process.env.NODE_V8_COVERAGE);
+  const measured = run({ concurrency: 1, coverageDir: 'coverage-data' }).calls[0];
+  assert.equal(measured.args[measured.args.indexOf('--require') + 1], './scripts/ci/node-coverage-preload.cjs');
+  assert.equal(measured.env.NODE_V8_COVERAGE, 'coverage-data');
+});
+
 test('Windows repeats every test the portable job skips and every one that depends on Windows', () => {
   const selected = windowsNodeTests(repoRoot, allFiles);
   const names = selected.map(({ file }) => file);

@@ -7246,6 +7246,25 @@ function resolveAlbumDetailsCoverSlots(source) {
   })).filter((slot) => slot.selectionId);
 }
 
+// Everything Album Details' cover column draws from an album's covers. A picture address on hand right after a save
+// is left out: the same selection keeps the picture it shows whatever its address.
+function albumDetailsCoverSignature(album) {
+  const slots = resolveAlbumDetailsCoverSlots(album).map(({ previewUrl, ...slot }) => slot);
+  const fields = Object.entries(album || {}).filter(([field]) => field === 'poor_art_quality'
+    || ['cover_', 'remote_cover_', 'local_cover_'].some((prefix) => field.startsWith(prefix)));
+  return JSON.stringify([album?.album_id || album?.id || album?.key || '', slots, fields.sort(([a], [b]) => (a < b ? -1 : 1))]);
+}
+
+const drawnAlbumDetailsCovers = new WeakMap();
+
+function rememberDrawnAlbumDetailsCovers(cover, album) {
+  if (cover) drawnAlbumDetailsCovers.set(cover, albumDetailsCoverSignature(album));
+}
+
+function albumDetailsShowsCovers(cover, album) {
+  return Boolean(cover) && drawnAlbumDetailsCovers.get(cover) === albumDetailsCoverSignature(album);
+}
+
 // The rear-cover preview Album Details shows; the gallery preloads the same URL (owner 2026-11-16). Right after a
 // save it is the picture Cover Look Up's card already decoded for the same file, so the artboxes show it at once
 // (owner 2026-12-09: the front showed an empty card, then the new cover drawn in over a white box).
@@ -37460,6 +37479,9 @@ function updateTrackModalIfStillShowingAlbum(originalAlbum, updatedAlbums, optio
   if (!stillShowingOriginalAlbum) return;
   if (options.coverFields) {
     Object.assign(currentAlbum, options.coverFields);
+    // The server's confirmation of a cover already drawn at Save changes nothing on the page.
+    if (typeof albumDetailsShowsCovers === 'function'
+      && albumDetailsShowsCovers(document.getElementById('track-modal-cover'), currentAlbum)) return;
     renderTrackModalRelease(currentAlbum);
     return;
   }
@@ -49077,7 +49099,12 @@ function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true, sa
     if (revision !== undefined) candidate.selected_covers_revision = Math.max(0, Number(revision) || 0);
   });
   const current = state.modalReleases?.[state.modalReleaseIndex] || null;
-  if (current && aliases.includes(current) && typeof renderTrackModalRelease === 'function') {
+  // Every opening of Cover Look Up reads the saved covers again. The same answer draws nothing: a redraw replaced the
+  // cover's buttons and the track list under the pointer, and a press on Cover Look Up then waited for the new
+  // button (FTC-COVERS-019P, run 50936223650: 379 ms).
+  const alreadyShown = !savedCover && typeof albumDetailsShowsCovers === 'function'
+    && albumDetailsShowsCovers(document.getElementById('track-modal-cover'), current);
+  if (current && aliases.includes(current) && !alreadyShown && typeof renderTrackModalRelease === 'function') {
     renderTrackModalRelease(current);
   }
 }
@@ -58630,6 +58657,7 @@ function renderTrackModalRelease(album) {
     if (pictures && typeof keepAlbumDetailsRearPictures === 'function') keepAlbumDetailsRearPictures(pictures, stack);
   });
   settleTrackModalCoverShuffle(album, els.cover, 0, previousCoverStack, coverShuffle);
+  if (typeof rememberDrawnAlbumDetailsCovers === 'function') rememberDrawnAlbumDetailsCovers(els.cover, album);
   // After the stacks keep their pictures: the preload waits for the previews the artboxes show.
   if (typeof preloadAlbumDetailsFullSizeArt === 'function') {
     preloadAlbumDetailsFullSizeArt(els.cover, albumMissing ? null : album);

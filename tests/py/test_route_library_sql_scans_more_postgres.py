@@ -278,8 +278,8 @@ def _measure(library, interaction_id: str) -> OperationCounts:
 
 def test_more_routes_read_library_tables_by_key_at_production_library_size(library):
     """Each library size is seeded once and every route measured on it, in name order (the preview opens the
-    copy the removal then takes). Each entry's registered contract is this test; it budgets scanned_rows only
-    (owner, 2026-12-10). The small library is checked by key reads instead of its row count, since there the
+    copy the removal then takes). Each entry's registered contract is this test; it budgets scanned_rows only.
+    The small library is checked by key reads instead of its row count, since there the
     planner rightly reads a few-page table whole: each statement, planned again with sequential scans off, may
     still read whole only a table of at most one page (read_by_key). Statements a function runs are not planned
     again, so they stay covered only by the production library's scanned_rows budget. A route that also has a

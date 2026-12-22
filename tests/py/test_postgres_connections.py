@@ -393,6 +393,20 @@ def test_checkouts_recover_within_seconds_of_the_database_returning(driver, shor
             time.sleep(0.05)
 
 
+def test_a_pool_ends_its_attempts_once_the_database_refused_them_for_the_give_up_time(driver, short_outage):
+    # An attempt still backing off counts as one of the pool's connections: one that never ended would keep the pool
+    # from opening another until its own next retry, minutes after the database returned.
+    driver.refusing = True
+    with pytest.raises(psycopg.OperationalError):
+        _checkout()
+
+    pool = postgres_connections._pools[(_URL, "default")]
+    _wait_until(lambda: pool.get_stats()["pool_size"] == 0)
+    attempts = driver.attempts
+    time.sleep(_GIVE_UP_SECONDS)
+    assert driver.attempts == attempts, "nothing retries once the pool gave up and no request asks"
+
+
 def test_a_full_queue_of_timed_out_waiters_cannot_block_reconnection(driver, short_outage):
     with postgres_connections.pooled_connection(_URL) as only:
         driver.refusing = True

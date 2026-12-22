@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const ciTimes = require('../../scripts/ci/ci-times.cjs');
-const { functionalUnit, planFunctional, readRegistry } = require('../../scripts/ci/plan-functional-suite.cjs');
+const { FUNCTIONAL_LIMITS, functionalUnit, planFunctional, readRegistry } = require('../../scripts/ci/plan-functional-suite.cjs');
 const { proveRegistry } = require('../../scripts/ci/prove-functional-registry.cjs');
 
 const registry = readRegistry();
@@ -10,7 +10,7 @@ const fallback = () => ciTimes.readStore(null).store;
 const lanesOf = (plan) => plan.jobs.flatMap((job) => job.lanes);
 const exclusive = (lane) => lane.invocations.some((invocation) => invocation.cases.some((ownedCase) => ownedCase.runnerExclusive === true));
 
-test('the fallback plans every functional case once, in jobs of two lanes or one runner-exclusive lane, within 15 min', () => {
+test('the fallback plans every functional case once, in jobs of two lanes or one runner-exclusive lane, within the 13-minute functional target', () => {
   const plan = planFunctional({ cases: registry.cases, store: fallback(), registry });
   const units = plan.jobs.flatMap((job) => job.units);
   assert.equal(units.length, registry.cases.length);
@@ -18,7 +18,7 @@ test('the fallback plans every functional case once, in jobs of two lanes or one
   assert.deepEqual(plan.estimated, [], 'the fallback has a time for every case');
   assert.deepEqual(plan.warnings, []);
   for (const job of plan.jobs) {
-    assert.ok(job.predicted.usual <= ciTimes.JOB_LIMITS.targetSeconds, `${job.id} is predicted at ${job.predicted.usual} s`);
+    assert.ok(job.predicted.usual <= FUNCTIONAL_LIMITS.targetSeconds, `${job.id} is predicted at ${job.predicted.usual} s`);
     assert.ok(job.lanes.length === 1 || job.lanes.length === 2, job.id);
     if (job.lanes.some(exclusive)) assert.equal(job.lanes.length, 1, `${job.id} runs a runner-exclusive lane beside another`);
     assert.deepEqual(job.units, job.lanes.flatMap((lane) => lane.invocations.flatMap((invocation) => invocation.cases.map(functionalUnit))));
@@ -61,16 +61,16 @@ test('a lane over the limit moves cases and names why; one that cannot fit is wa
   const store = fallback();
   const previous = planFunctional({ cases: registry.cases, store, registry });
   const slow = previous.jobs.find((job) => job.lanes.length === 2).units[0];
-  const slower = { ...store, units: { ...store.units, [slow]: [500] } };
+  const slower = { ...store, units: { ...store.units, [slow]: [400] } };
   const plan = planFunctional({ cases: registry.cases, store: slower, registry, previousPlan: previous });
   assert.ok(plan.moves.length > 0);
   assert.ok(plan.moves.every((move) => move.reason === 'a functional lane was over the limit'), JSON.stringify(plan.moves[0]));
-  assert.ok(plan.jobs.every((job) => job.predicted.usual <= ciTimes.JOB_LIMITS.targetSeconds));
+  assert.ok(plan.jobs.every((job) => job.predicted.usual <= FUNCTIONAL_LIMITS.targetSeconds));
 
   const huge = { ...store, units: { ...store.units, [slow]: [2000] } };
   const crowded = planFunctional({ cases: registry.cases, store: huge, registry });
   assert.equal(crowded.warnings.length, 2, crowded.warnings.join('\n'));
-  assert.match(crowded.warnings[0], /^functional cannot keep every job within 15 min: FTC-.+ \(33\.3 min\) runs alone in its lane$/);
+  assert.match(crowded.warnings[0], /^functional cannot keep every job within 13 min: FTC-.+ \(33\.\d min\) runs alone in its lane$/);
   assert.match(crowded.warnings[1], /^functional:functional-job-\d+ is predicted at 3\d\.\d min, over the 18 min limit$/);
   const again = planFunctional({ cases: registry.cases, store: huge, registry, previousPlan: crowded });
   assert.deepEqual(again.moves, [], 'a lane of one oversized case is kept, not replanned every run');
@@ -158,7 +158,7 @@ test('lanes whose partners emptied are paired with each other, and an unchanged 
   assert.deepEqual(pairLanes([lane('F', 200), lane('E', 300)], previous), [{ name: 'functional-job-3', lanes: ['E', 'F'] }]);
 });
 
-test('when B and D of jobs (A,B) and (C,D) lose all their cases, A and C share one job and nothing else moves', () => {
+test('when B and D of jobs (A,B) and (C,D) lose all their cases, A and C are paired again and nothing else moves', () => {
   const store = fallback();
   const full = planFunctional({ cases: registry.cases, store, registry });
   const [first, second] = full.jobs.filter((job) => job.lanes.length === 2);
@@ -167,9 +167,48 @@ test('when B and D of jobs (A,B) and (C,D) lose all their cases, A and C share o
   const plan = planFunctional({ cases: kept, store, registry, previousPlan: full });
   assert.deepEqual(plan.moves, []);
   assert.equal(plan.jobs.length, full.jobs.length - 1);
-  const together = plan.jobs.filter((job) => job.lanes.some((lane) => [first.lanes[0].name, second.lanes[0].name].includes(lane.name)));
-  assert.deepEqual(together.map((job) => job.lanes.map((lane) => lane.name).sort()), [[first.lanes[0].name, second.lanes[0].name].sort()]);
-  const names = (jobs) => jobs.filter((job) => job !== first && job !== second && !together.includes(job))
+  const lone = (jobs) => jobs.filter((job) => job.lanes.length === 1 && !job.lanes.some(exclusive));
+  assert.ok(lone(plan.jobs).length <= 1, 'at most one shared lane runs alone');
+  const fullPairs = (jobs) => jobs.filter((job) => job.lanes.length === 2 && job !== first && job !== second)
     .map((job) => [job.name, job.lanes.map((lane) => lane.name)]);
-  assert.deepEqual(names(plan.jobs), names(full.jobs));
+  const planned = new Map(plan.jobs.map((job) => [job.name, job.lanes.map((lane) => lane.name)]));
+  for (const [name, lanes] of fullPairs(full.jobs)) assert.deepEqual(planned.get(name), lanes, `${name} keeps its lanes and name`);
+});
+
+test('the functional target is the 13 minutes ci-plan-constraints.json names, with its reason', () => {
+  const constraints = require('../ci/ci-plan-constraints.json').functional;
+  assert.equal(constraints.targetSeconds, 780);
+  assert.match(constraints.targetReason, /slowest job/);
+  assert.equal(FUNCTIONAL_LIMITS.targetSeconds, 780);
+  assert.equal(FUNCTIONAL_LIMITS.warnSeconds, ciTimes.JOB_LIMITS.warnSeconds);
+});
+
+test('a lane alone in its job by an odd count pairs with a lane whose partner emptied, and planning again changes nothing', () => {
+  const { pairLanes } = require('../../scripts/ci/plan-functional-suite.cjs');
+  const lane = (name, seconds) => ({ name, seconds, exclusive: false });
+  const previous = [
+    { name: 'functional-job-1', lanes: [{ name: 'A' }, { name: 'B' }] },
+    { name: 'functional-job-2', lanes: [{ name: 'E' }] },
+  ];
+  const once = pairLanes([lane('A', 500), lane('E', 300)], previous);
+  assert.deepEqual(once, [{ name: 'functional-job-3', lanes: ['A', 'E'] }]);
+  assert.deepEqual(pairLanes([lane('A', 500), lane('E', 300)], once), once);
+  // Still alone, a single lane keeps its job's name.
+  assert.deepEqual(pairLanes([lane('E', 300)], previous), [{ name: 'functional-job-2', lanes: ['E'] }]);
+
+  const store = fallback();
+  const full = planFunctional({ cases: registry.cases, store, registry });
+  const single = full.jobs.find((job) => job.lanes.length === 1 && !job.lanes.some(exclusive));
+  const pair = full.jobs.find((job) => job.lanes.length === 2);
+  assert.ok(single && pair, 'the plan has an odd number of shared lanes');
+  const gone = new Set(pair.lanes[1].invocations.flatMap((invocation) => invocation.cases.map(functionalUnit)));
+  const kept = registry.cases.filter((ownedCase) => !gone.has(functionalUnit(ownedCase)));
+  const plan = planFunctional({ cases: kept, store, registry, previousPlan: full });
+  assert.equal(plan.jobs.length, full.jobs.length - 1);
+  assert.deepEqual(plan.jobs.filter((job) => job.lanes.some((entry) => [pair.lanes[0].name, single.lanes[0].name].includes(entry.name)))
+    .map((job) => job.lanes.map((entry) => entry.name).sort()), [[pair.lanes[0].name, single.lanes[0].name].sort()]);
+  const again = planFunctional({ cases: kept, store, registry, previousPlan: plan });
+  assert.deepEqual(again.moves, []);
+  assert.deepEqual(again.jobs.map((job) => [job.name, job.lanes.map((entry) => entry.name), job.units]),
+    plan.jobs.map((job) => [job.name, job.lanes.map((entry) => entry.name), job.units]));
 });

@@ -9,7 +9,7 @@
 // A lane is the packer's shard (`functional-<n>`); a job (`functional-job-<n>`) runs two lanes side by side, or one
 // lane of runner-exclusive cases (tests/ci/ci-plan-constraints.json `functional`). A lane's time is the job's
 // setup plus each invocation's setup and its cases; a job takes its longest lane. The plan takes the fewest lanes
-// whose every lane stays within JOB_LIMITS.targetSeconds, but for a lane holding only one invocation too long for
+// whose every lane stays within the functional target (FUNCTIONAL_LIMITS), but for a lane holding only one invocation too long for
 // it, which is warned about; cases stay in their previous lane unless a lane there is
 // over the limit, fewer jobs suffice, or the longest job gains MOVE_GAIN_SECONDS and MOVE_GAIN_SHARE.
 
@@ -142,15 +142,17 @@ function nameLanes(bins, previousLanes) {
   });
 }
 
-// Jobs for these lanes ({name, seconds, exclusive}). A previous job whose lanes are all still here keeps them and its
-// name; every other shared lane, a partner of one that emptied included, is paired anew, the longest with the
-// shortest; each runner-exclusive lane is a job of its own. A new job takes the name of a previous job with the same
+// Jobs for these lanes ({name, seconds, exclusive}). A previous job that is full (lanesPerJob shared lanes) or
+// runner-exclusive, with all its lanes still here, keeps them and its name; every other shared lane, a partner of
+// one that emptied or a lane left alone by an odd count included, is paired anew, the longest with the shortest;
+// each runner-exclusive lane is a job of its own. A new job takes the name of a previous job with the same
 // lanes, else the next number no previous job used.
 function pairLanes(lanes, previousJobs) {
   const here = new Map(lanes.map((lane) => [lane.name, lane]));
   const laneNames = (job) => job.lanes.map((lane) => (typeof lane === 'string' ? lane : lane.name));
-  const jobs = previousJobs.filter((job) => laneNames(job).every((name) => here.has(name)))
-    .map((job) => ({ name: job.name, lanes: laneNames(job) }));
+  const whole = (job) => laneNames(job).every((name) => here.has(name))
+    && (laneNames(job).length === CONSTRAINTS.lanesPerJob || laneNames(job).every((name) => here.get(name).exclusive));
+  const jobs = previousJobs.filter(whole).map((job) => ({ name: job.name, lanes: laneNames(job) }));
   const taken = new Set(jobs.flatMap((job) => job.lanes));
   const free = lanes.filter((lane) => !taken.has(lane.name));
   const shared = free.filter((lane) => !lane.exclusive).sort((left, right) => right.seconds - left.seconds);
@@ -172,7 +174,11 @@ function pairLanes(lanes, previousJobs) {
   return jobs;
 }
 
-function planFunctional({ cases, store, previousPlan = null, limits = ciTimes.JOB_LIMITS, registry = readRegistry() }) {
+// The functional jobs' own target (ci-plan-constraints.json `functional.targetSeconds`, with its reason), within the
+// run's job limits.
+const FUNCTIONAL_LIMITS = Object.freeze({ ...ciTimes.JOB_LIMITS, targetSeconds: CONSTRAINTS.targetSeconds });
+
+function planFunctional({ cases, store, previousPlan = null, limits = FUNCTIONAL_LIMITS, registry = readRegistry() }) {
   const estimated = [];
   const warnings = [];
   if (!cases.length) return { jobs: [], moves: [], warnings, estimated };
@@ -241,4 +247,4 @@ function planFunctional({ cases, store, previousPlan = null, limits = ciTimes.JO
   return { jobs, moves, warnings, estimated };
 }
 
-module.exports = { functionalUnit, pairLanes, planFunctional, readRegistry };
+module.exports = { FUNCTIONAL_LIMITS, functionalUnit, pairLanes, planFunctional, readRegistry };

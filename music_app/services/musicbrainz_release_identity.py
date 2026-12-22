@@ -999,9 +999,10 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     None. A certain fit (its tracklist and count) is required. Ranked by the better fit (every
     track paired, then the local track order, then the files' own disc and number, then an edition listing exactly
     the files: no track missing, no file extra), then the lengths fitting best (``_length_fit``: the most files
-    within 3 s, then a median within ``_MEDIAN_ALIKE`` of the best of these), then (fitting equally well) an edition of the group's ``original_year``,
-    the album's own title, a credit naming the album artist as tagged and then as MusicBrainz names it, the tag's
-    year, a title in the album title's script, the earliest release (while ``EARLIEST_EDITION_STEP``;
+    within 3 s, then a median within ``_MEDIAN_ALIKE`` of the best of these), then (fitting
+    equally well) an edition of the group's ``original_year``, the album's own title, a credit naming the album
+    artist as tagged and then as MusicBrainz names it, a title in the album title's script (never the tag's year,
+    which cannot be trusted), the earliest release (while ``EARLIEST_EDITION_STEP``;
     ``_Earliness``: a year-only date is as early as a full date of its year), the release first chosen, then
     the dated one. A closer title or credit never outranks a better fit or the local order."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
@@ -1010,7 +1011,6 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     audio = [medium for medium in release.get("media") or [] if not is_video_medium(medium)]
     release = {**release, "media": audio} if audio else release
     tag_name, own_name = (fold(name) for name in (*names, "", "")[:2])
-    tag_year = year_of(album.get("year"))
     dates = {edition["id"]: edition.get("date") for edition in editions}
 
     def earliness(candidate: dict[str, object]) -> tuple[_Earliness, bool, int]:
@@ -1041,7 +1041,6 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
                 bool(original_year) and year_of(candidate.get("date") or dates.get(candidate["id"])) == original_year,
                 _same_text_rank(album.get("title"), candidate.get("title")),
                 2 if credit and credit == tag_name else 1 if credit and credit == own_name else 0,
-                bool(tag_year) and year_of(candidate.get("date")) == tag_year,
                 _title_fits(album.get("title"), candidate.get("title")),
                 *earliness(candidate))
 
@@ -1515,15 +1514,12 @@ def _best_hit(album: dict[str, object], hits: list[tuple[dict[str, object], str]
     (an album tagged Various Artists, matcher 12) only one whose lengths agree or cannot be compared, one certain
     on its titles alone giving way to the next whose lengths agree too."""
     count = len(album.get("tracks") or [])
-    local_year = year_of(album.get("year"))
     groups = {}
     for release, _agreement in hits:
         groups.setdefault(release["release_group_id"], len(groups))
-    # Among one group's equally fitting editions, one from the album's tag year first: a copy
-    # tagged 2005 is the 2005 edition, not a 2008 reissue the search listed first.
+    # Among one group's equally fitting editions, the earliest first, not the reissue the search listed first.
     ranked = sorted(hits, key=lambda hit: (abs(int(hit[0].get("track_count") or 0) - count), TITLE_RANK[hit[1]],
-                                           groups[hit[0]["release_group_id"]],
-                                           not local_year or year_of(hit[0].get("date")) != local_year))
+                                           groups[hit[0]["release_group_id"]], _date_order(hit[0].get("date"))))
     local_lengths = all(float(track.get("duration_seconds") or 0) for track in album.get("tracks") or [])
     best, best_release, best_titled = None, None, 0
     for release, agreement in ranked[:_releases_compared(ranked, count)]:

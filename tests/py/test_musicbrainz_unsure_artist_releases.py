@@ -119,7 +119,7 @@ def test_the_artists_own_one_song_album_or_single_still_decides():
     assert result["state"] == "release" and "artist_differs" in result["signals"]
 
 
-# C. A year in the local title names its version; a tag year only orders one group's editions.
+# C. A year in the local title names its version; a tag year chooses no edition.
 
 def test_a_year_in_the_local_title_that_the_release_lacks_names_another_version():
     from music_app.services.musicbrainz_release_identity import _resolve
@@ -140,7 +140,7 @@ def test_a_tag_year_alone_never_refuses_an_edition():
     assert _state(_album(year=1994), "Lantern Collective", _Mirror(date=None))[0] == "release"
 
 
-def test_among_certain_editions_the_one_from_the_albums_tag_year_is_chosen():
+def test_among_certain_editions_the_earliest_is_chosen_whatever_the_tags_year():
     later = "00000000-0000-4000-8000-0000000000b2"
 
     class Editions(_Mirror):
@@ -154,7 +154,7 @@ def test_among_certain_editions_the_one_from_the_albums_tag_year_is_chosen():
                 found["release"] = {**found["release"], "id": args[0]}
             return found
 
-    for year, expected in ((2005, RELEASE), (2008, later)):
+    for year, expected in ((2005, RELEASE), (2008, RELEASE), (None, RELEASE)):
         result, _release = _credited_release(_album(year=year), "Lantern Collective", Editions(date="2005-03-07"))
         assert (result["state"], result["release_mbid"]) == ("release", expected), year
 

@@ -1054,10 +1054,12 @@ def _preference(trial: dict[str, object], album: dict[str, object]) -> tuple:
     """``album_rank`` with a regular release holding the album's songs (not an incomplete copy of it) before
     another version as certain (matcher 12): an album folder holding its songs and their instrumentals is the
     regular release, the instrumentals a bonus part; a folder of the instrumentals alone is their release. At
-    equal rank, the release carrying more of the album's titles in full."""
-    rank = album_rank(trial)
-    return (*rank[:2], "incomplete" not in trial["signals"] and not _alternate(trial, album), *rank[2:],
-            _titles_in_full(trial, album))
+    equal rank, the release carrying more of the album's titles in full, then the group first released earliest;
+    the tag's year, which cannot be trusted, never decides."""
+    *certainty, signals = album_rank(trial)
+    return (*certainty[:2], "incomplete" not in trial["signals"] and not _alternate(trial, album), *certainty[2:],
+            signals - ("year" in trial["signals"]), _titles_in_full(trial, album),
+            -_date_order(trial["group"].get("first_release_date")))
 
 
 def _open_to_other_releases(evidence: dict[str, object]) -> bool:

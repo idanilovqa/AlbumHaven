@@ -3061,6 +3061,7 @@ function renderTrackModalRelease(album) {
     if (pictures && typeof keepAlbumDetailsRearPictures === 'function') keepAlbumDetailsRearPictures(pictures, stack);
   });
   settleTrackModalCoverShuffle(album, els.cover, 0, previousCoverStack, coverShuffle);
+  if (typeof rememberDrawnAlbumDetailsCovers === 'function') rememberDrawnAlbumDetailsCovers(els.cover, album);
   // After the stacks keep their pictures: the preload waits for the previews the artboxes show.
   if (typeof preloadAlbumDetailsFullSizeArt === 'function') {
     preloadAlbumDetailsFullSizeArt(els.cover, albumMissing ? null : album);

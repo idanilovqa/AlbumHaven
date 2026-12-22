@@ -1,6 +1,7 @@
 """Opaque cover references against an explicitly isolated, migrated Postgres library."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from threading import Barrier
@@ -25,6 +26,32 @@ def connect(url, **_kwargs):
 
 def store_for(fixture, **config):
     return CoverReferenceStore({**fixture.config, **config}, connect=connect)
+
+
+def store_pausing_before_its_write(fixture, before_write):
+    """A store that calls `before_write` once it has read the stored references and before it writes any."""
+    class Connection:
+        def __init__(self, connection):
+            self._connection = connection
+
+        def execute(self, statement, params):
+            if statement.lstrip().startswith("insert"):
+                before_write()
+            return self._connection.execute(statement, params)
+
+    @contextmanager
+    def pausing(url, **_kwargs):
+        with isolatedPostgres._connect(url) as connection:
+            yield Connection(connection)
+
+    return CoverReferenceStore(fixture.config, connect=pausing)
+
+
+def stored_rows(fixture, path):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return connection.execute(
+            "select reference, kind from library.cover_references where private_path = %s", (path,)
+        ).fetchall()
 
 
 def library_id(fixture) -> int:
@@ -54,6 +81,25 @@ def test_a_reference_is_minted_once_and_survives_restart_and_re_registration(pla
             "select count(*) as count from library.cover_references where private_path = any(%s)", ([cover, candidate],)
         ).fetchone()
     assert rows["count"] == 2
+
+
+def test_a_restarted_server_names_stored_covers_without_locking_their_rows(playback_inventory):
+    # A locked row carries its locker in xmax, and the read that locked it waits for a commit (FTC-GALLERY-NAV-036).
+    fixture = playback_inventory
+    paths = [str(Path(fixture.paths[0]).parent / name) for name in ("cover.jpg", "back.jpg")]
+    wanted = dict(zip(paths, ("cover", "candidate")))
+    first = store_for(fixture).references_for(library_id(fixture), wanted)
+
+    def lockers():
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            return [row["xmax"] for row in connection.execute(
+                "select xmax::text as xmax from library.cover_references where private_path = any(%s) order by private_path",
+                (paths,),
+            ).fetchall()]
+
+    before = lockers()
+    assert store_for(fixture).references_for(library_id(fixture), wanted) == first
+    assert lockers() == before
 
 
 def test_a_candidate_widens_to_a_cover_and_never_narrows_back(playback_inventory):
@@ -109,6 +155,36 @@ def test_concurrent_first_uses_of_one_file_share_one_reference(playback_inventor
         references = set(pool.map(lambda _index: name(), range(6)))
 
     assert len(references) == 1
+
+
+def test_two_requests_that_both_find_a_new_cover_unnamed_give_it_one_row_and_one_reference(playback_inventory):
+    fixture = playback_inventory
+    path = str(Path(fixture.paths[0]).parent / "same-moment.jpg")
+    both_read = Barrier(2)
+
+    def name(_index):
+        store = store_pausing_before_its_write(fixture, lambda: both_read.wait(timeout=10))
+        return store.references_for(library_id(fixture), {path: "cover"})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(name, range(2))
+
+    [row] = stored_rows(fixture, path)
+    assert first == second == {path: row["reference"]}
+
+
+def test_a_cover_another_request_stored_as_a_candidate_after_the_read_is_still_widened(playback_inventory):
+    fixture = playback_inventory
+    path = str(Path(fixture.paths[0]).parent / "changed-since-the-read.jpg")
+    meanwhile = {}
+    store = store_pausing_before_its_write(fixture, lambda: meanwhile.update(
+        store_for(fixture).references_for(library_id(fixture), {path: "candidate"})))
+
+    named = store.references_for(library_id(fixture), {path: "cover"})
+
+    assert named == meanwhile
+    assert [(row["reference"], row["kind"]) for row in stored_rows(fixture, path)] == [(named[path], "cover")]
+    assert store.resolve(library_id(fixture), named[path]) == (path, "cover")
 
 
 def test_the_runtime_role_cannot_delete_or_re_point_a_reference(playback_inventory):

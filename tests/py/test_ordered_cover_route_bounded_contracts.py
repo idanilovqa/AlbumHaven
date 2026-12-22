@@ -12,6 +12,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 from music_app.services.library_roots import get_library_roots
+from tests.e2e.support.backgroundWork import quiesce_background_executors
 from tests.py.asgi_testing import decode_json, run_asgi_request
 from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
@@ -137,6 +138,8 @@ def test_selected_covers_save_route_contract_checks_only_the_selected_album_at_p
         counts.__init__()
         with count_filesystem_and_media(monkeypatch, counts, media_modules=(covers,)):
             request()
+            # The save queues the gallery drain; its work belongs to the save, so all of it is counted.
+            quiesce_background_executors()
         return counts
 
     measure_scale_pair(run=run, **in_process_proof("py:routes/api_wave_d_asgi_routes.py#albums_selected_covers_save"))

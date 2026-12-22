@@ -26,6 +26,28 @@ function pendingClose() {
 
 const tick = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// A process that was killed closes its pipes before it is gone: until its parent, or init for an orphan, collects
+// it, Linux still answers for its id (state Z). It has ended either way.
+function hasEnded(pid) {
+  try {
+    process.kill(pid, 0);
+    if (process.platform !== 'linux') return false;
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z');
+  } catch (error) {
+    if (error.code === 'ESRCH' || error.code === 'ENOENT') return true;
+    throw error;
+  }
+}
+
+async function waitForEnd(pid, limitMs = 5000) {
+  const deadline = Date.now() + limitMs;
+  while (!hasEnded(pid)) {
+    if (Date.now() >= deadline) throw new Error(`process ${pid} is still running after ${limitMs} ms`);
+    await tick(10);
+  }
+}
+
 test('a close that finishes within the grace period releases and reports nothing', async () => {
   const warnings = [];
   await closeOwnedChrome(fakeBrowser(Promise.resolve()), Promise.resolve({ found: [HANDLER] }), {
@@ -215,7 +237,16 @@ test('a grandchild that keeps the pipes open is named and ended within the limit
   await owned.close();
   assert.equal(exited, true);
   assert.match(lines.join('\n'), new RegExp(`crashpad-handler ${survivorPid} \\(parent ${browserPid}\\)`));
-  assert.throws(() => process.kill(survivorPid, 0), { code: 'ESRCH' });
+  await waitForEnd(survivorPid);
+});
+
+test('the wait for a process to end fails at its limit while the process runs', async (t) => {
+  const running = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], { stdio: 'ignore', windowsHide: true });
+  t.after(() => running.kill());
+  await new Promise((resolve) => { running.once('spawn', resolve); });
+  await assert.rejects(waitForEnd(running.pid, 100), /is still running after 100 ms/);
+  running.kill();
+  await waitForEnd(running.pid);
 });
 
 test('every component and phone spec takes its browser from the shared base', () => {

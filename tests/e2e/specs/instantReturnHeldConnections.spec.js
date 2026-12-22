@@ -20,7 +20,7 @@ test.use({ serviceWorkers: 'allow', viewport: { width: 1520, height: 960 } });
 const OFFLINE_BUDGET = defineTimingBudget({ metricId: 'instant-return.heldDetailsOfflineMs', targetMaximum: 10_000, graceMs: 400 });
 
 test(`FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Server unavailable. Can't reach the server to load the details, try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload`, {
-  tag: '@area:gallery-search',
+  tag: ['@area:gallery-search', '@runner-exclusive'],
 }, async ({ page, galleryActions, trackModalActions }, testInfo) => {
   test.setTimeout(150_000);
   const { trackModal } = trackModalActions;

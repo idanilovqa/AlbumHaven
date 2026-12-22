@@ -863,6 +863,35 @@ test('a page closed before its read is sent asks nothing, and a failed read keep
   assert.deepEqual(page.writes, []);
 });
 
+for (const failure of ['the request', 'the redraw after it']) {
+  test(`after a page load failed in ${failure} and was retried, a saved listen still updates the numbers`, async () => {
+    const page = openStatisticsPage();
+    page.c.console = { warn() {}, error() {} };
+    const { fetch, renderUtilityModalContent } = page.c;
+    let fail;
+    page.c.fetch = () => new Promise((_resolve, reject) => { fail = () => reject(new TypeError('Failed to fetch')); });
+    const opening = page.c.loadUtilityIntegrations(true);
+    opening.catch(() => {});
+    // A listen confirmed during that load waits for it.
+    page.c.refreshListenStatisticsAfterSave();
+    await page.elapse();
+    if (failure !== 'the request') page.c.renderUtilityModalContent = () => { throw new Error('render failed'); };
+    page.c.fetch = fetch;
+    fail();
+    await page.settle();
+    Object.assign(page.c, { renderUtilityModalContent });
+
+    page.c.state.utility.integrationsLoading = false;
+    await page.c.loadUtilityIntegrations(true);
+    await page.settle();
+    page.server.fullPlays = 87;
+    page.c.refreshListenStatisticsAfterSave();
+    await page.elapse();
+    assert.equal(page.requests.at(-1), LISTEN_STATISTICS_URL);
+    assert.equal(page.nodes.plays.textContent, '87');
+  });
+}
+
 test('bounded interaction: confirmed listens read an open statistics page once, and a closed one never', async () => {
   await measureInteractionContract('js:runtime/utility-loaders-and-cover-lookup.js#readListenStatistics', {
     setup: (listens) => ({ ...openStatisticsPage(), listens }),

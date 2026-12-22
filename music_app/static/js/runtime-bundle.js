@@ -44898,16 +44898,18 @@ function refreshListenStatisticsAfterSave() {
 }
 
 async function readListenStatistics(read) {
-  await read.previous;
-  const utility = state.utility;
-  await utility.integrationsLoadPromise;
-  const owner = ensureLastfmScrobbleState();
-  await owner.loadPromise;
-  read.sent = true;
-  read.previous = null;
-  if (!isIntegrationsPageOpen()) return;
-  const { requestGeneration } = owner;
   try {
+    // Reads already on their way, which may have been answered from before the listen was saved. A failed one holds
+    // up neither this read nor a later listen's.
+    await Promise.allSettled([read.previous]);
+    const utility = state.utility;
+    await Promise.allSettled([utility.integrationsLoadPromise]);
+    const owner = ensureLastfmScrobbleState();
+    await Promise.allSettled([owner.loadPromise]);
+    read.sent = true;
+    read.previous = null;
+    if (!isIntegrationsPageOpen()) return;
+    const { requestGeneration } = owner;
     // The progress read answers from the server's own counts and never asks Last.fm.
     const response = await fetch('/utilities/integrations/lastfm/scrobbles?progress=1', { headers: { Accept: 'application/json' } });
     const data = await response.json().catch(() => ({}));
@@ -44917,6 +44919,8 @@ async function readListenStatistics(read) {
     showListenStatistics(utility, owner, data);
   } catch (error) {
     console.warn('[AlbumHaven][Integrations] Failed to refresh the playback statistics.', error);
+  } finally {
+    read.sent = true;
   }
 }
 

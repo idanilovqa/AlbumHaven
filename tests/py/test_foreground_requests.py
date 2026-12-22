@@ -1,6 +1,8 @@
 import threading
 import time
 
+import pytest
+
 from music_app.services import foreground_requests
 
 
@@ -100,8 +102,14 @@ def test_a_cover_lookup_the_owner_starts_never_steps_aside(monkeypatch):
     cover_provider_http._wait_for_service_slot("musicbrainz", "manual")
 
 
-def _run_middleware_request(app):
+def _run_middleware_request(app, path="/view-data"):
     import asyncio
+    from types import SimpleNamespace
+
+    from starlette.routing import Route
+
+    routes = [Route(template, lambda _request: None) for template in (
+        "/view-data", "/downloads/{token}", "/utilities/problematic-files/{album_key:path}")]
 
     sent = []
 
@@ -112,7 +120,7 @@ def _run_middleware_request(app):
         sent.append(message)
 
     middleware = foreground_requests.ForegroundRequestMiddleware(app)
-    asyncio.run(middleware({"type": "http", "method": "GET", "path": "/view-data",
+    asyncio.run(middleware({"type": "http", "method": "GET", "path": path, "app": SimpleNamespace(routes=routes),
                             "query_string": b"gallery_anchor_artist=Private"}, receive, send))
     return sent
 
@@ -145,6 +153,24 @@ def test_a_slow_request_is_logged_with_the_time_of_each_step(monkeypatch, caplog
     for step in ("authenticated", "threadpool_queued", "handler_started", "handler_finished", "response_started"):
         assert f"'{step}'" in message
     assert int(message.split("'handler_finished': ")[1].split(",")[0]) >= 50
+
+
+@pytest.mark.parametrize(("path", "route"), [
+    ("/downloads/secret-token", "/downloads/{token}"),
+    ("/utilities/problematic-files/Private Artist/Private Album (1999)", "/utilities/problematic-files/{album_key:path}"),
+    ("/Private/no such page", "(no route)"),
+])
+def test_a_slow_request_is_logged_by_its_route_never_by_its_path(monkeypatch, caplog, path, route):
+    monkeypatch.setattr(foreground_requests, "SLOW_REQUEST_LOG_SECONDS", -1)
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    with caplog.at_level("WARNING", logger=foreground_requests.__name__):
+        _run_middleware_request(app, path)
+    assert f"Slow request GET {route} status=200 " in caplog.text
+    assert "Private" not in caplog.text and "secret" not in caplog.text
 
 
 def test_a_request_answered_within_the_limit_is_not_logged(caplog):

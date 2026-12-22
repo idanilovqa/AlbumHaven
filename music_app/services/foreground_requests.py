@@ -63,8 +63,7 @@ def _log_slow_request(scope, steps: dict, status: int) -> None:
             durations[step] = round((steps[step] - previous) * 1000)
             previous = steps[step]
     durations["response_started"] = round((responded - previous) * 1000)
-    # The path only: a query can carry library names.
-    _LOGGER.warning("Slow request %s %s status=%s total_ms=%s steps_ms=%s", scope.get("method"), scope.get("path"),
+    _LOGGER.warning("Slow request %s status=%s total_ms=%s steps_ms=%s", request_route(scope),
                     status, round(total * 1000), durations)
 
 

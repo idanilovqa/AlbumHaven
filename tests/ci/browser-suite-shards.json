@@ -36,6 +36,7 @@
           "tests/components/phoneHeaderSlots.spec.js",
           "tests/components/playerViews.spec.js",
           "tests/components/problematicFilesVirtualFocus.spec.js",
+          "tests/components/problematicFilteredAnswerDraws.spec.js",
           "tests/components/problematicListSelectionLeaves.spec.js",
           "tests/components/searchInput.spec.js",
           "tests/components/settingsHeaderSurface.spec.js",

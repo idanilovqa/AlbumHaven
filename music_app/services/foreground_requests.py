@@ -11,6 +11,8 @@ from contextvars import ContextVar
 from threading import Condition
 from time import monotonic, perf_counter, sleep
 
+import anyio.to_thread
+
 _LOGGER = logging.getLogger(__name__)
 _changed = Condition()
 _in_flight = 0
@@ -46,9 +48,16 @@ def _log_slow_request(scope, steps: dict, status: int) -> None:
             durations[step] = round((steps[step] - previous) * 1000)
             previous = steps[step]
     durations["response_started"] = round((responded - previous) * 1000)
-    # The path only: a query can carry library names.
-    _LOGGER.warning("Slow request %s %s status=%s total_ms=%s steps_ms=%s", scope.get("method"), scope.get("path"),
-                    status, round(total * 1000), durations)
+    # The path only: a query can carry library names. The thread pool's part is counts only.
+    _LOGGER.warning("Slow request %s %s status=%s total_ms=%s steps_ms=%s threadpool_at_arrival=%s", scope.get("method"),
+                    scope.get("path"), status, round(total * 1000), durations, steps["threadpool_at_arrival"])
+
+
+def _threadpool_counts() -> dict[str, int]:
+    """The shared worker-thread pool's slots in use, its size and the calls waiting for a slot (FTC-GALLERY-NAV-036,
+    FTC-PLAYBACK-OFFLINE-009: held requests answered together, and nothing said whether they had queued for it)."""
+    pool = anyio.to_thread.current_default_thread_limiter().statistics()
+    return {"in_use": pool.borrowed_tokens, "total": pool.total_tokens, "waiting": pool.tasks_waiting}
 
 
 @contextmanager
@@ -151,7 +160,7 @@ class ForegroundRequestMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        steps = {"arrived": perf_counter()}
+        steps = {"arrived": perf_counter(), "threadpool_at_arrival": _threadpool_counts()}
         _started()
         counted = True
         handling = _handling_request.set(True)

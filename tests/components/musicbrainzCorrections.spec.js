@@ -381,7 +381,7 @@ test('I1: album details show the a.k.a. title dimmed, at the title size, after t
 });
 
 // Phones too, on the phone settings page.
-test('R4: on a phone each row is one multi-line cell beside its stacked Approve and Undo, within the screen', async ({ page }) => {
+test('R4: on a phone each row is one two-line cell beside Approve and Undo at touch size, within the screen', async ({ page }) => {
   await mount(page, { width: 390, height: 844, phone: true });
   await showQueue(page);
   const detail = page.locator('#utility-problematic-detail');
@@ -393,15 +393,32 @@ test('R4: on a phone each row is one multi-line cell beside its stacked Approve 
   const row = queueRow(detail, 'Lantern Sng');
   for (const column of ['artist', 'album', 'track', 'field', 'change']) await expect(row.locator(`[data-cdt-column="${column}"]`)).toBeHidden();
   const summary = row.locator('[data-cdt-column="summary"]');
-  await expect(summary.locator('> div').first()).toHaveText('Harbor Lights · Night Ferry · 3 · Lantern Sng');
-  await expect(summary.locator('.edits-queue-row-field')).toHaveText('Title');
-  await expect(summary.locator('.alert-label')).toHaveText('Lantern Song');
-  const lines = await summary.evaluate((node) => [...node.children].map((child) => Math.round(child.getBoundingClientRect().top)));
-  expect(lines[0]).toBeLessThan(lines[1]);
-  expect(lines[1]).toBeLessThan(lines[2]);
+  // Two lines: what changes, ending with its source; then its field and the change.
+  await expect(summary.locator('> div')).toHaveCount(2);
+  await expect(summary.locator('.edits-queue-row-title__text')).toHaveText('Harbor Lights · Night Ferry · 3 · Lantern Sng');
+  await expect(summary.locator('> div').first().locator('.ui-external-link')).toHaveCount(1);
+  await expect(summary.locator('> div').nth(1).locator('.edits-queue-row-field')).toHaveText('Title');
+  await expect(summary.locator('> div').nth(1).locator('.alert-label')).toHaveText('Lantern Song');
+  const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
+  const [title, icon, field, from] = await Promise.all([summary.locator('.edits-queue-row-title__text'),
+    summary.locator('.ui-external-link').first(), summary.locator('.edits-queue-row-field'),
+    summary.locator('.alert-label-change__from')].map(box));
+  expect(icon.left, 'the source at the end of the first line').toBeGreaterThanOrEqual(title.right);
+  expect(Math.abs((icon.top + icon.bottom) / 2 - (title.top + title.bottom) / 2)).toBeLessThanOrEqual(4);
+  expect(field.top).toBeGreaterThanOrEqual(title.bottom - 1);
+  expect(Math.abs(field.bottom - from.bottom), 'the field beside its change').toBeLessThanOrEqual(3);
+  // No column header over the one-cell rows: each table's first row starts at its top edge.
+  for (const table of await detail.locator('.compact-data-table').all()) {
+    const [frame, first] = await Promise.all([table, table.locator('[data-edits-queue-row]').first()].map(box));
+    expect(first.top - frame.top).toBeLessThanOrEqual(1);
+  }
   const [approve, undo] = await Promise.all(['Approve', 'Undo'].map((name) => row.getByRole('button', { name, exact: true }).boundingBox()));
-  expect(undo.y).toBeGreaterThanOrEqual(approve.y + approve.height - 1);
-  for (const box of [approve, undo]) expect(box.x + box.width).toBeLessThanOrEqual(390);
+  expect(Math.abs(undo.y - approve.y), 'side by side').toBeLessThanOrEqual(1);
+  for (const target of [approve, undo]) {
+    expect(target.height, 'touch size').toBeGreaterThanOrEqual(40);
+    expect(target.x).toBeGreaterThanOrEqual(0);
+    expect(target.x + target.width).toBeLessThanOrEqual(390);
+  }
   await holdRow(page, row);
   await expect(row).toHaveAttribute('aria-selected', 'true');
   await expect(detail.locator('[data-edits-queue-top]').getByRole('button', { name: 'Approve selected' })).toBeVisible();
@@ -460,6 +477,66 @@ test('R4: on a phone a folder row reads as one unit (album and field, source bes
   expect(field.top).toBeGreaterThanOrEqual(moveBox.top);
 });
 
+// At 390 px every table of the queue fits the screen, and every row's actions are inside it.
+const insideScreen = async (page, scope) => {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), 'no sideways page scroll').toBeLessThanOrEqual(0);
+  const tables = await scope.locator('.compact-data-table').evaluateAll((nodes) => nodes.map((node) => node.scrollWidth - node.clientWidth));
+  expect(tables.length).toBeGreaterThan(0);
+  for (const extra of tables) expect(extra, 'no sideways table scroll').toBeLessThanOrEqual(0);
+  const buttons = await scope.locator('[data-edits-queue-row] [data-cdt-column="actions"] button').evaluateAll((nodes) => nodes
+    .map((node) => node.getBoundingClientRect().toJSON()));
+  expect(buttons.length).toBeGreaterThan(0);
+  for (const target of buttons) {
+    expect(target.left).toBeGreaterThanOrEqual(0);
+    expect(target.right).toBeLessThanOrEqual(390);
+    expect(target.height, 'touch size').toBeGreaterThanOrEqual(40);
+  }
+};
+
+test('R4: at 390 px every Edits Queue table fits the screen, with every row\'s actions inside it', async ({ page }) => {
+  await mount(page, { width: 390, height: 844, phone: true });
+  await showQueue(page);
+  const detail = page.locator('#utility-problematic-detail');
+  await insideScreen(page, detail);
+  // The header's buttons too.
+  for (const name of [/^Approve all$/, /^Undo all$/, /^Clear applied$/]) {
+    const target = await detail.locator('[data-edits-queue-top]').getByRole('button', { name }).boundingBox();
+    expect(target.x + target.width).toBeLessThanOrEqual(390);
+    expect(target.height).toBeGreaterThanOrEqual(40);
+  }
+});
+
+test('R4: at 390 px albums in one file fit the screen, Couldn\'t write CUE keeps a gap from its pill, and Split and Undo stay inside', async ({ page }) => {
+  await mount(page, { width: 390, height: 844, phone: true });
+  await page.evaluate(() => {
+    window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', 'library.files.move',
+      'library.files.edit_tags'].includes(action) };
+    const make = (album, artist, field, kind, state, extra = {}) => {
+      const row = { section: 'review', album_key: album.toLowerCase(), album_title: album, artist_name: artist, field,
+        disc_number: 0, track_number: 0, current_value: 'One file', proposed_value: '12', kind, state,
+        release_mbid: '00000000-0000-4000-8000-0000000000c4', ...extra };
+      return { ...row, id: editsQueueRowId(row) };
+    };
+    const split = [make('Fixture Tidewater Hours', 'Fixture Kite', 'split', 'one_file_split', 'pending')];
+    const cue = [make('Fixture Northbound Static', 'The Fixture Engines', 'cue', 'one_file_cue', 'pending'),
+      make('Fixture Salt and Cedar', 'Fixture Halloway', 'cue', 'one_file_cue', 'approved', { reason: 'The CUE sheet could not be written.' })];
+    Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 1, selected: new Set(), lookups: [],
+      sections: { review: [{ kind: 'one_file_split', albums: 1, rows: 1 }, { kind: 'one_file_cue', albums: 2, rows: 2 }] },
+      kinds: [{ kind: 'one_file_split', albums: 1, rows: 1, sections: ['review'] }, { kind: 'one_file_cue', albums: 2, rows: 2, sections: ['review'] }],
+      pages: { 'review:one_file_split': { rows: split, nextAfter: null }, 'review:one_file_cue': { rows: cue, nextAfter: null } } });
+    document.getElementById('utility-problematic-detail').innerHTML = buildEditsQueueHtml();
+  });
+  const detail = page.locator('#utility-problematic-detail');
+  await insideScreen(page, detail);
+  const failed = queueRow(detail, /Fixture Salt and Cedar/).first();
+  const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
+  const [pill, badge] = await Promise.all([failed.locator('[data-cdt-column="summary"] .alert-label'),
+    failed.locator('[data-cdt-column="summary"] .ui-status-badge')].map(box));
+  const apart = badge.top >= pill.bottom ? badge.top - pill.bottom : badge.left - pill.right;
+  expect(apart, 'a gap between the pill and the badge').toBeGreaterThanOrEqual(4);
+  for (const name of ['Split', 'Undo']) await expect(failed.getByRole('button', { name, exact: true })).toBeInViewport();
+});
+
 test('R4: on a phone Write to files and Auto submit sit flush to their sides right under the header, and a wrapped change keeps clear of its neighbours', async ({ page }) => {
   await mount(page, { width: 390, height: 844, phone: true });
   await showQueue(page);
@@ -478,11 +555,12 @@ test('R4: on a phone Write to files and Auto submit sit flush to their sides rig
   await expect(detail.locator('.edits-queue-body')).toHaveCSS('margin-top', '0px');
   expect(top.top - controls.top, 'little space above the first buttons').toBeLessThanOrEqual(16);
 
-  // A change label wrapped to a second line stays clear of the source badge below it and of the buttons beside it.
+  // A change label wrapped to a second line stays under its row's first line, which ends with the source badge, and
+  // clear of the buttons beside it.
   const harbour = queueRow(detail, /Distant Harbour \(Remastered\)/).first();
   const [label, source, actions] = await Promise.all([harbour.locator('[data-cdt-column="summary"] .alert-label-change'),
     harbour.locator('[data-cdt-column="summary"] .ui-external-link').first(), harbour.locator('[data-cdt-column="actions"] button').first()].map(box));
-  expect(source.top - label.bottom, 'room above the source badge').toBeGreaterThanOrEqual(6);
+  expect(label.top - source.bottom, 'the change below the source badge').toBeGreaterThanOrEqual(0);
   const lines = await harbour.locator('[data-cdt-column="summary"] > *').evaluateAll((nodes) => nodes.map((node) => {
     const range = document.createRange();
     range.selectNodeContents(node);

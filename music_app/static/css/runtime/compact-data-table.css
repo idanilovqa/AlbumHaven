@@ -227,7 +227,8 @@
     align-self: stretch;
   }
 
-  .compact-data-table[data-cdt-mobile="stack"] .compact-data-table-header {
+  .compact-data-table[data-cdt-mobile="stack"] .compact-data-table-header,
+  .compact-data-table[data-cdt-mobile-headers="hidden"] .compact-data-table-header {
     position: absolute;
     width: 1px;
     height: 1px;

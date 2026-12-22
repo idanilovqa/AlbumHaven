@@ -91,7 +91,7 @@ def _sanitize_text(value):
 _TEXT_FIELDS = frozenset((
     'id', 'action', 'source', 'source_label', 'level', 'message', 'error',
     'artist', 'album', 'title', 'event_type', 'track_number', 'integration',
-    'status', 'failure_stage', 'error_kind',
+    'status', 'failure_stage', 'error_kind', 'undo_ref',
 ))
 _NUMBER_FIELDS = frozenset(('count', 'file_count', 'processed', 'downloaded', 'not_touched', 'not_found', 'failed', 'skipped', 'updated', 'created', 'deleted', 'retry_count', 'elapsed_seconds', 'error_code', 'attempted', 'succeeded', 'pending_before', 'pending_after'))
 _BOOLEAN_FIELDS = frozenset(('retryable',))

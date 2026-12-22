@@ -342,6 +342,15 @@ test('deleting the matcher notification dismisses it on the server, and a failur
   assert.equal(toasts.at(-1)[0], 'error');
 });
 
+test('a row names its field in words, never by its key: a bonus disc, and a field with no name of its own', () => {
+  const { context } = queueContext();
+  const field = (name) => context.editsQueueTableRow({ id: name, section: 'review', state: 'pending', kind: 'bonus_disc_of_album',
+    album_key: 'k', field: name, current_value: 'a', proposed_value: 'b' }).cells.field;
+  assert.equal(field('bonus_disc'), 'Bonus disc');
+  assert.equal(field('original_year'), 'Original year');
+  assert.equal(field('album'), 'Album title');
+});
+
 test('Write to files writes all as a background run: the button counts it, its card shows it, a toast ends it', async () => {
   const running = { id: 'r1', rows: 7, written: 0, albums: 0, failed: 0, running: true, started_at: '2026-12-16T12:00:00Z',
     finished_at: null, origin: 'request' };

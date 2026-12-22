@@ -3,7 +3,8 @@
 Each entry names its type (``event_type``, and as ``action`` the label the Log History type filter lists), the album
 and artist, the files by name only (never a folder), and for tag changes each field's old and new value in its
 message, so the type filter, the date range and a text search for a value all find it. A failed write is an entry of
-its own with its reason. Entries go through the shared Log History append; recording one never fails a write.
+its own with its reason. A write that can be undone names its record (``undo_ref``, musicbrainz_history_undo). Entries
+go through the shared Log History append; recording one never fails a write.
 """
 from __future__ import annotations
 
@@ -25,6 +26,9 @@ EVENTS = {
     "cue_sheet_write_undo": "MusicBrainz CUE sheet removed",
     "cue_sheet_replace_undo": "MusicBrainz CUE sheet put back",
     "musicbrainz_write_failed": "MusicBrainz write failed",
+    "musicbrainz_correction_undo": "MusicBrainz tags put back",
+    "file_rename_undo": "MusicBrainz file names put back",
+    "file_move_undo": "MusicBrainz files moved back",
 }
 # A field as its change reads in the entry.
 _FIELD_LABELS = {"album": "Album", "album_artist": "Album artist", "title": "Title", "artist": "Artist", "year": "Year",
@@ -62,7 +66,7 @@ def move_text(moves: Iterable[tuple[object, object]]) -> str:
 
 
 def entry(event_type: str, *, album: Mapping[str, object], files: Iterable[object] = (), message: str = "",
-          reason: str | None = None, count: int | None = None) -> dict[str, object]:
+          reason: str | None = None, count: int | None = None, undo_ref: str | None = None) -> dict[str, object]:
     """The entry of ``event_type`` for ``album`` ({album_title, artist_name})."""
     names = file_names(files)
     item = {"action": EVENTS[event_type], "event_type": event_type, "source": "musicbrainz",
@@ -73,6 +77,8 @@ def entry(event_type: str, *, album: Mapping[str, object], files: Iterable[objec
         item["error"] = reason
     if count is not None:
         item["count"] = int(count)
+    if undo_ref:
+        item["undo_ref"] = undo_ref
     return item
 
 
@@ -84,12 +90,13 @@ def scope(*, library_id: int, account_id: int | None):
 
 def record(config: Mapping[str, object], event_type: str, *, library_id: int, account_id: int | None,
            album: Mapping[str, object], files: Iterable[object] = (), message: str = "",
-           reason: str | None = None, count: int | None = None) -> None:
+           reason: str | None = None, count: int | None = None, undo_ref: str | None = None) -> None:
     """Append one entry of ``event_type`` for ``album``; never raises."""
     from music_app.services.log_history import append_log_history
 
     try:
         append_log_history(config, entry(event_type, album=album, files=files, message=message, reason=reason,
-                                         count=count), scope=scope(library_id=library_id, account_id=account_id))
+                                         count=count, undo_ref=undo_ref),
+                           scope=scope(library_id=library_id, account_id=account_id))
     except Exception:
         _LOGGER.exception("A MusicBrainz write was not recorded in Log History.")

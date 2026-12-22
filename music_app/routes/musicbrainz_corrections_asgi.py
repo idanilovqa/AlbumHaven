@@ -29,6 +29,7 @@ from music_app.services.musicbrainz_corrections import (
     SECTIONS,
     build_musicbrainz_correction_service,
 )
+from music_app.services.musicbrainz_history_undo import HistoryUndo, parse_ref
 from music_app.services.musicbrainz_one_file import CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD
 from music_app.services.musicbrainz_release_folders import FolderRefused, resolve_parent_folder
 from music_app.services.move_planner import safe_path_name
@@ -278,6 +279,59 @@ async def undo_written_cue(request: Request):
     if reason:
         raise HTTPException(409, reason)
     return {"undone": True}
+
+
+def _history_undo_ref(value: object) -> str:
+    if not isinstance(value, str) or parse_ref(value) is None:
+        raise HTTPException(400, "Invalid data correction request.")
+    return value
+
+
+def _history_undo_refusal(request: Request, undo_ref: str) -> str | None:
+    """Why this server or account cannot undo the write at all: moved files need Move, the rest Edit Tags."""
+    if not file_writes_enabled(request.app.state.config):
+        return WRITES_OFF
+    kind, _ids = parse_ref(undo_ref)
+    if kind == "steps":
+        return None if allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE) else "Moving files is not allowed here."
+    return None if allowed_actions_for_request(request, (_WRITE_FILES,)).allows(_WRITE_FILES) \
+        else "Writing files is not allowed here."
+
+
+@router.get("/history/undo")
+async def get_history_undo(undo_ref: str, request: Request):
+    """Undo of one Log History entry's write as its entry shows it on select ({"state": "ready", "questions"} |
+    {"state": "undone"} | {"state": "refused", "reason"}), read from the write's record by its id."""
+    await _require_current_library_owner(request)
+    undo_ref = _history_undo_ref(undo_ref)
+    shown = await run_in_threadpool(HistoryUndo(request.app.state.config).assess, undo_ref)
+    refusal = _history_undo_refusal(request, undo_ref)
+    if shown.get("state") == "ready" and refusal:
+        return {"state": "refused", "reason": refusal}
+    return shown
+
+
+@router.post("/history/undo")
+async def undo_history_write(request: Request):
+    """Undo one Log History entry's write ({undo_ref, confirm?}): {"undone": true}; {"ask": {questions, token}}
+    while a later change needs the user's answer (sent again as ``confirm``); 409 with the reason it cannot be done."""
+    actor = await _require_current_library_owner(request)
+    body = await _request_object(request)
+    if not isinstance(body, Mapping) or not {"undo_ref"} <= set(body) <= {"undo_ref", "confirm"} \
+            or not (body.get("confirm") is None or (isinstance(body["confirm"], str)
+                                                    and len(body["confirm"]) == 64)):
+        raise HTTPException(400, "Invalid data correction request.")
+    undo_ref = _history_undo_ref(body["undo_ref"])
+    refusal = _history_undo_refusal(request, undo_ref)
+    if refusal:
+        raise HTTPException(409, refusal)
+    writer = corrections_writer(request.app)
+    result = await HistoryUndo(request.app.state.config,
+                               write_tags=writer.put_back_tags if writer is not None else None).undo(
+        undo_ref, actor_account_id=actor.account_id, confirm=body.get("confirm"))
+    if "refused" in result:
+        raise HTTPException(409, result["refused"])
+    return result
 
 
 def _undo_written_cue(config, album_key: str, actor_account_id: int) -> str | None:

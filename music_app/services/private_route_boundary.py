@@ -123,6 +123,9 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("PUT", "/api/musicbrainz/corrections/settings"): "library.metadata_matches.review",
     ("PUT", "/api/musicbrainz/corrections/move-target"): "library.files.move",
     ("POST", "/api/musicbrainz/corrections/written-cue/undo"): "library.files.edit_tags",
+    # Undo from Log History: the handler also needs Edit tags, or Move for moved files, as the write it undoes.
+    ("GET", "/api/musicbrainz/corrections/history/undo"): "library.problems.read",
+    ("POST", "/api/musicbrainz/corrections/history/undo"): "library.metadata_matches.review",
     ("GET", "/api/musicbrainz/corrections/split-plan"): "library.problems.read",
     ("POST", "/api/musicbrainz/corrections/write"): "library.files.edit_tags",
     ("GET", "/api/musicbrainz/corrections/write"): "library.problems.read",

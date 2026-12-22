@@ -239,8 +239,9 @@ class _Database:
             self.steps[params["id"]].update(state=params["state"], reason=params["reason"])
             return _Result()
         if "insert into library.musicbrainz_written_cue_sheets" in sql:
-            self.written = {**params, "library_id": params["library_id"], "tracks": json.loads(params["tracks"])}
-            return _Result()
+            self.written = {**params, "id": 3, "library_id": params["library_id"],
+                            "tracks": json.loads(params["tracks"])}
+            return _Result({"id": 3})
         if "select" in sql and "musicbrainz_written_cue_sheets" in sql:
             return _Result(self.written)
         if "delete from library.musicbrainz_written_cue_sheets" in sql:
@@ -367,7 +368,9 @@ def test_undo_removes_the_written_cue_sheet_and_records_the_row_undone(tmp_path)
     (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
     database = _Database()
     steps, reconciled = _steps(database)
-    steps.write_cue(_plan(tmp_path))
+    recorded = []
+    steps.write_cue(_plan(tmp_path), recorded=recorded)
+    assert recorded == [3], "the write's record names it in its Log History entry"
     steps._root_of = lambda _path: ("root-1", str(tmp_path))
     assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
     assert not (tmp_path / "Tidewater Hours.cue").exists()
@@ -398,6 +401,8 @@ def test_undo_records_its_log_history_entry_in_the_statement_that_records_the_ro
     assert (entry["event_type"], entry["album"], entry["artist"], entry["file_names"]) == (
         event_type, "Tidewater Hours", "Marlow Kite", ["Tidewater Hours.cue"])
     assert params["log_library_id"] == 7 and params["log_event_id"] == entry["id"]
+    # The write's undone mark goes with them: its Log History entry then reads Undone.
+    assert "insert into library.musicbrainz_undone_writes" in sql and params["undo_ref"] == "cue_sheet:3"
     assert len(database.statements) - before == 3, "the read, the forget and the undone row: no statement more"
 
 

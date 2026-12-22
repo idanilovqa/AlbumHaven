@@ -1891,7 +1891,7 @@ test('functional workflow runs every generated job at once on Windows, each shar
   assert.doesNotMatch(job, /--browser(?:=|\s+)edge\b/i);
   assert.doesNotMatch(job, /if:\s*\$\{\{\s*false\s*\}\}|if:\s*false/);
 
-  assert.match(job, /job:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.functional_jobs_json\)\s*\}\}/);
+  assert.match(job, /job:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.functional_jobs_run_json\)\s*\}\}/);
   assert.match(job, /LANES_JSON:\s*\$\{\{\s*toJSON\(matrix\.job\.lanes\)\s*\}\}/);
   assert.match(job, /run-functional-job\.ps1[\s\S]*?-Lanes @\(\$env:LANES_JSON \| ConvertFrom-Json\)/);
   assert.match(jobScript, /run-functional-lane\.ps1/);

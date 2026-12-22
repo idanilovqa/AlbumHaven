@@ -531,6 +531,20 @@ The intended behavior is basically: worker still running → keep waiting
   ready to merge; the label stays, so later pushes keep that tier. Adding or
   removing any label other than `run_reviews`, `skip_tests` or a `ci:*` label
   neither restarts nor cancels a run.
+- Main-run reuse (owner rule, 2026-12-22): a merged head on `main` whose exact
+  tree already ran the merge-candidate tier on its own pull request, in this
+  repository, within 7 days and with the same job selection, reuses that run's
+  jobs that succeeded in their latest attempt, and runs every other selected
+  job again: each one that failed, was cancelled or was merged past, and each
+  one the pull request skipped. A run whose jobs were re-run after they had
+  succeeded is not reused; a re-run of failed jobs is, and the gate names the
+  attempt. Results never carry across different trees, other events or
+  dispatches. Jobs that keep main's shared caches current always run when the
+  push changes those caches' inputs. The Cloud Verification Gate reads the
+  named run again and lists in its summary every job it relies on. Any doubt,
+  ambiguity or API error runs the complete pipeline. The repository variable
+  `CI_MAIN_REUSE=off` or a `CI-Full-Run: true` commit trailer forces it. Flake
+  and timing statistics count only jobs that ran.
 - Change classes (owner-approved map, 2026-12-05) prune both tiers. Docs-only,
   CI-only, Android-only and shared contract fixture changes skip the jobs that
   cannot observe them (see `docs/ci-pipeline-labels-and-deferred-review.md`),

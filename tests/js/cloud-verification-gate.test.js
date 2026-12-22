@@ -440,7 +440,7 @@ test('workflow runs the Android jobs behind reviews only for Android changes and
     const nextJob = workflow.slice(start + 3).match(/^  [a-z0-9_]+:\s*$/m);
     const block = workflow.slice(start, start + 3 + nextJob.index);
     assert.match(block, /^      - review_prerequisites\r?$/m);
-    assert.match(block, /if: \$\{\{ !cancelled\(\) && needs\.review_prerequisites\.result == 'success' && needs\.review_scope\.result == 'success' && needs\.review_scope\.outputs\.skip_tests != 'true' && needs\.review_scope\.outputs\.run_android == 'true' \}\}/);
+    assert.match(block, /if: \$\{\{ !cancelled\(\) && needs\.review_prerequisites\.result == 'success' && needs\.review_scope\.result == 'success' && needs\.review_scope\.outputs\.skip_tests != 'true' && needs\.review_scope\.outputs\.run_android == 'true' && !contains\(fromJSON\(needs\.review_scope\.outputs\.reused_jobs_json\), '(test_android|test_android_instrumentation)'\) \}\}/);
     assert.doesNotMatch(block, /secrets\./);
     // android-promote builds the head commit, so the Android jobs verify exactly it, not the merge.
     assert.match(block, /uses: actions\/checkout@v5\r?\n {8}with:\r?\n {10}ref: \$\{\{ github\.event\.pull_request\.head\.sha \}\}\r?\n/);
@@ -509,4 +509,34 @@ test('an intermediate run is never merge evidence and needs no hosted review', (
   assert.equal(validateReviewPrerequisites({ ...prerequisites, reviewMode: 'full' }).conclusion, 'failure');
   const reviewed = { ...prerequisites, jobResults: { ...prerequisites.jobResults, codex_review: 'success' } };
   assert.equal(validateReviewPrerequisites(reviewed).conclusion, 'failure');
+});
+
+test('a push to main may skip only the jobs its verified reuse names, and must still cover every functional job', () => {
+  const { FUNCTIONAL_JOBS, validateCloudVerificationGate } = require(validatorPath);
+  const reusedRun = (jobs, functionalLegs = []) => JSON.stringify({ runId: 42, runAttempt: 1, jobs, functionalLegs, performanceLegs: [] });
+  const push = (jobs, functionalLegs, results = {}, extra = {}) => {
+    const input = { ...validInput('trusted', 'none'), event: 'push', reuseJson: reusedRun(jobs, functionalLegs), ...extra };
+    input.jobResults = { ...input.jobResults, ...results };
+    return validateCloudVerificationGate(input);
+  };
+  assert.equal(push(['test_python', 'e2e_phase7', 'e2e_phase7_boundary'], [], {
+    test_python: 'skipped', e2e_phase7_auth: 'skipped', e2e_phase7_admin: 'skipped',
+  }).conclusion, 'success');
+  // Functional legs: those that ran and those reused are every functional job, each once.
+  const [first, ...rest] = FUNCTIONAL_JOBS;
+  assert.equal(push([], [first], {}, { functionalJobs: rest }).conclusion, 'success');
+  assert.equal(push(['e2e_functional'], FUNCTIONAL_JOBS, { e2e_functional: 'skipped' }, { functionalJobs: [] }).conclusion, 'success');
+  for (const [jobs, legs, results, extra, message] of [
+    [['test_python'], [], {}, {}, /test_python must be skipped/],
+    [[], [], { test_python: 'skipped' }, {}, /test_python must be success/],
+    [['ci_ownership'], [], {}, {}, /ci_ownership cannot be reused/],
+    [['test_android'], [], {}, {}, /reused job test_android was not selected/],
+    [[], [first], {}, { functionalJobs: FUNCTIONAL_JOBS }, /must run all 33 functional jobs/],
+    [[], [], {}, { functionalJobs: rest }, /must run all 33 functional jobs/],
+    [['test_python'], [], { test_python: 'skipped' }, { event: 'pull_request' }, /allowed only on a push to main/],
+  ]) {
+    const result = push(jobs, legs, results, extra);
+    assert.equal(result.conclusion, 'failure', String(message));
+    assert.match(result.errors.join('\n'), message);
+  }
 });

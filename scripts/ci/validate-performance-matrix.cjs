@@ -67,7 +67,7 @@ function performanceJobSource(workflow) {
 
 function parseStaticPerformanceMatrixRaw(workflow) {
   const job = performanceJobSource(workflow);
-  if (!/shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.performance_shards_json\)\s*\}\}/.test(job)) {
+  if (!/shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.performance_shards_run_json\)\s*\}\}/.test(job)) {
     throw new Error('performance matrix must use the classified checked-in shard names');
   }
   if (!/resolve-ci-shard\.cjs performance \$\{\{\s*matrix\.shard\s*\}\}/.test(job)) {

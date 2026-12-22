@@ -8023,8 +8023,10 @@
     "workerAccountReset": [
       "app.user_client_layout_preferences",
       "app.user_appearance_preferences",
+      "app.playback_last_played",
       "app.saved_loops",
-      "app.saved_loop_orders"
+      "app.saved_loop_orders",
+      "integration.listen_history"
     ]
   },
   {
@@ -14804,7 +14806,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played",
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -26129,7 +26135,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played",
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -27878,8 +27888,10 @@
     "workerAccountReset": [
       "app.user_client_layout_preferences",
       "app.user_appearance_preferences",
+      "app.playback_last_played",
       "app.saved_loops",
-      "app.saved_loop_orders"
+      "app.saved_loop_orders",
+      "integration.listen_history"
     ]
   },
   {
@@ -28125,8 +28137,10 @@
       }
     },
     "workerAccountReset": [
+      "app.playback_last_played",
       "app.saved_loops",
-      "app.saved_loop_orders"
+      "app.saved_loop_orders",
+      "integration.listen_history"
     ]
   },
   {
@@ -28375,8 +28389,10 @@
       }
     },
     "workerAccountReset": [
+      "app.playback_last_played",
       "app.saved_loops",
-      "app.saved_loop_orders"
+      "app.saved_loop_orders",
+      "integration.listen_history"
     ]
   },
   {
@@ -28623,8 +28639,10 @@
       }
     },
     "workerAccountReset": [
+      "app.playback_last_played",
       "app.saved_loops",
-      "app.saved_loop_orders"
+      "app.saved_loop_orders",
+      "integration.listen_history"
     ]
   },
   {
@@ -28787,7 +28805,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played",
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -28979,7 +29001,9 @@
     },
     "workerAccountReset": [
       "app.user_client_layout_preferences",
-      "app.user_appearance_preferences"
+      "app.user_appearance_preferences",
+      "app.playback_last_played",
+      "integration.listen_history"
     ]
   },
   {
@@ -31236,7 +31260,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played",
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -31421,7 +31449,11 @@
         ],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played",
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -45801,6 +45833,7 @@
     "workerAccountReset": [
       "app.user_client_layout_preferences",
       "app.user_appearance_preferences",
+      "app.playback_last_played",
       "integration.listen_history"
     ]
   },
@@ -46403,7 +46436,9 @@
       }
     },
     "workerAccountReset": [
-      "app.user_client_layout_preferences"
+      "app.user_client_layout_preferences",
+      "app.playback_last_played",
+      "integration.listen_history"
     ]
   },
   {
@@ -48040,7 +48075,8 @@
       }
     },
     "workerAccountReset": [
-      "app.user_client_layout_preferences"
+      "app.user_client_layout_preferences",
+      "app.playback_last_played"
     ]
   },
   {
@@ -49490,8 +49526,10 @@
       }
     },
     "workerAccountReset": [
+      "app.playback_last_played",
       "app.saved_loops",
-      "app.saved_loop_orders"
+      "app.saved_loop_orders",
+      "integration.listen_history"
     ]
   },
   {
@@ -95443,7 +95481,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played",
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -96434,7 +96476,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played",
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -96623,7 +96669,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played",
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -97200,7 +97250,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played",
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -98076,7 +98130,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played",
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -99021,7 +99079,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played",
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -99200,7 +99262,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played",
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",
@@ -104522,7 +104588,11 @@
         "providers": [],
         "process": "shared"
       }
-    }
+    },
+    "workerAccountReset": [
+      "app.playback_last_played",
+      "integration.listen_history"
+    ]
   },
   {
     "config": "playwright.config.js",

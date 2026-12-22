@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -132,3 +133,49 @@ def test_a_store_that_cannot_name_tracks_refuses_the_response_instead_of_leaking
     status, payload = request(middleware, app, "/view-data")
 
     assert status == 503 and payload == {"ok": False, "error": "The library is busy. Try again."}
+
+
+def _scans_by_thread(monkeypatch):
+    """Which threads ran the boundary's body scans: each is linear in the body (#484 run 50491869801:
+    a 256 ms event-loop stall in `carries_cover_paths` on a 2.9 MB poll answer)."""
+    threads = []
+
+    def recorded(scan):
+        def run(*args, **kwargs):
+            threads.append(threading.get_ident())
+            return scan(*args, **kwargs)
+        return run
+
+    for name in ("carries_cover_paths", "carries_track_paths", "carries_gated_fields", "carries_cover_references"):
+        monkeypatch.setattr(cover_reference_boundary, name, recorded(getattr(cover_reference_boundary, name)))
+    inbound_track = cover_reference_boundary._INBOUND_TRACK
+    monkeypatch.setattr(cover_reference_boundary, "_INBOUND_TRACK", SimpleNamespace(
+        search=recorded(inbound_track.search), sub=inbound_track.sub, finditer=inbound_track.finditer,
+    ))
+    return threads
+
+
+def test_a_large_body_is_decoded_scanned_and_rewritten_off_the_event_loop(may_read_paths, monkeypatch):
+    seen = []
+    filler = "x" * cover_reference_boundary._TIMED_RESPONSE_CHARS
+    middleware, app, store = boundary({"tracks": [{"path": TRACK}], "filler": filler}, seen=seen)
+    reference = store.reference(TRACK)
+    threads = _scans_by_thread(monkeypatch)
+    loop_thread = threading.get_ident()  # asyncio.run runs the loop on the calling thread.
+
+    status, payload = request(middleware, app, "/view-data",
+                              body={"updates": {reference: {"title": "Opening"}}, "filler": filler})
+
+    assert status == 200 and payload["tracks"][0]["path"] == reference
+    assert seen[0][1]["updates"] == {TRACK: {"title": "Opening"}}
+    assert threads and loop_thread not in threads
+
+
+def test_a_small_body_is_still_scanned_inline(may_read_paths, monkeypatch):
+    middleware, app, store = boundary({"tracks": [{"path": TRACK}]})
+    threads = _scans_by_thread(monkeypatch)
+
+    status, payload = request(middleware, app, "/view-data")
+
+    assert status == 200 and payload["tracks"][0]["path"] == store.reference(TRACK)
+    assert threads[0] == threading.get_ident()

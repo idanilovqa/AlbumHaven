@@ -199,34 +199,6 @@
       ]
     },
     {
-      "case": "FTC-ALBUM-DETAILS-035 a cover dragged far while zoomed drifts back as the wheel zooms out and is centred at fit",
-      "fix": "c",
-      "violations": [
-        "library.gallery_membership_change_log:unowned-folder",
-        "library.local_album_cover_candidate_snapshots:unowned-folder",
-        "library.local_album_identity_transitions:unowned-folder",
-        "library.local_albums:unowned-folder",
-        "library.local_artists:unowned-folder",
-        "library.local_track_files:unowned-folder",
-        "library.local_tracks:unowned-folder",
-        "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-ALBUM-DETAILS-035 a cover dragged far while zoomed drifts back as the wheel zooms out and is centred at fit",
-      "fix": "f",
-      "violations": [
-        "library.album_cover_save_orders:unresolved",
-        "library.cover_file_save_claims:unowned-folder",
-        "library.gallery_membership_change_log:unresolved",
-        "library.local_album_featured_artists:unresolved",
-        "library.local_album_identity_transitions:unresolved",
-        "library.local_albums:unresolved",
-        "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
       "case": "FTC-ALBUM-DETAILS-041 Album Details gives a named second disc its own length in disc-tag order, keeps a long title on one line without moving Close, and pans only overflowing track credits",
       "fix": "b",
       "violations": [
@@ -854,62 +826,6 @@
       ]
     },
     {
-      "case": "FTC-GALLERY-HOME-002 Home from the admin panel opens library Home, not the earlier search",
-      "fix": "c",
-      "violations": [
-        "library.gallery_membership_change_log:unowned-folder",
-        "library.local_album_cover_candidate_snapshots:unowned-folder",
-        "library.local_album_identity_transitions:unowned-folder",
-        "library.local_albums:unowned-folder",
-        "library.local_artists:unowned-folder",
-        "library.local_track_files:unowned-folder",
-        "library.local_tracks:unowned-folder",
-        "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-GALLERY-HOME-002 Home from the admin panel opens library Home, not the earlier search",
-      "fix": "f",
-      "violations": [
-        "library.album_cover_save_orders:unresolved",
-        "library.cover_file_save_claims:unowned-folder",
-        "library.gallery_membership_change_log:unresolved",
-        "library.local_album_featured_artists:unresolved",
-        "library.local_album_identity_transitions:unresolved",
-        "library.local_albums:unresolved",
-        "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-GALLERY-NAV-050 Home after a search with no match resets the tree gallery family panel and search and stays put",
-      "fix": "c",
-      "violations": [
-        "library.gallery_membership_change_log:unowned-folder",
-        "library.local_album_cover_candidate_snapshots:unowned-folder",
-        "library.local_album_identity_transitions:unowned-folder",
-        "library.local_albums:unowned-folder",
-        "library.local_artists:unowned-folder",
-        "library.local_track_files:unowned-folder",
-        "library.local_tracks:unowned-folder",
-        "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-GALLERY-NAV-050 Home after a search with no match resets the tree gallery family panel and search and stays put",
-      "fix": "f",
-      "violations": [
-        "library.album_cover_save_orders:unresolved",
-        "library.cover_file_save_claims:unowned-folder",
-        "library.gallery_membership_change_log:unresolved",
-        "library.local_album_featured_artists:unresolved",
-        "library.local_album_identity_transitions:unresolved",
-        "library.local_albums:unresolved",
-        "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
       "case": "FTC-GALLERY-RESTORE-001 a database restored under the running app catches the open gallery up live, with progress",
       "fix": "c",
       "violations": [
@@ -1062,24 +978,6 @@
         "library.local_album_featured_artists:unresolved",
         "library.local_album_identity_transitions:unresolved",
         "library.local_albums:unresolved",
-        "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-IAR-W09 after the first visit, a new tab opened offline shows the saved library, never a connection error",
-      "fix": "f",
-      "violations": [
-        "library.local_albums:unowned-folder",
-        "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-IAR-W11 a slow connection that is still online never shows the Offline notice while the library loads",
-      "fix": "f",
-      "violations": [
-        "library.local_albums:unowned-folder",
         "library.local_cover_inventories:unowned-folder",
         "library.local_cover_inventory_contexts:unowned-folder"
       ]
@@ -1378,71 +1276,6 @@
       ]
     },
     {
-      "case": "FTC-MOBILE-HOME-004 phone Home shows Top albums and Top Artists disabled from its first frame and only Top tracks can be selected",
-      "fix": "c",
-      "violations": [
-        "library.gallery_membership_change_log:unowned-folder",
-        "library.local_album_cover_candidate_snapshots:unowned-folder",
-        "library.local_album_identity_transitions:unowned-folder",
-        "library.local_albums:unowned-folder",
-        "library.local_artists:unowned-folder",
-        "library.local_track_files:unowned-folder",
-        "library.local_tracks:unowned-folder",
-        "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-MOBILE-HOME-004 phone Home shows Top albums and Top Artists disabled from its first frame and only Top tracks can be selected",
-      "fix": "f",
-      "violations": [
-        "library.album_cover_save_orders:unresolved",
-        "library.cover_file_save_claims:unowned-folder",
-        "library.gallery_membership_change_log:unresolved",
-        "library.local_album_featured_artists:unresolved",
-        "library.local_album_identity_transitions:unresolved",
-        "library.local_albums:unresolved",
-        "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-MOBILE-HOME-006 phone empty search submit restores the full Artists tree and keeps the selected band instead of going Home",
-      "fix": "f",
-      "violations": [
-        "library.local_albums:unowned-folder",
-        "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-MOBILE-SHEET-001 phone Artist information slides up on open and slides down on X and on a backdrop tap",
-      "fix": "c",
-      "violations": [
-        "library.gallery_membership_change_log:unowned-folder",
-        "library.local_album_cover_candidate_snapshots:unowned-folder",
-        "library.local_album_identity_transitions:unowned-folder",
-        "library.local_albums:unowned-folder",
-        "library.local_artists:unowned-folder",
-        "library.local_track_files:unowned-folder",
-        "library.local_tracks:unowned-folder",
-        "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-MOBILE-SHEET-001 phone Artist information slides up on open and slides down on X and on a backdrop tap",
-      "fix": "f",
-      "violations": [
-        "library.album_cover_save_orders:unresolved",
-        "library.cover_file_save_claims:unowned-folder",
-        "library.gallery_membership_change_log:unresolved",
-        "library.local_album_featured_artists:unresolved",
-        "library.local_album_identity_transitions:unresolved",
-        "library.local_albums:unresolved",
-        "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
       "case": "FTC-NON-ALBUM-010 / FTC-NON-ALBUM-009 / FTC-NON-ALBUM-008 / FTC-NON-ALBUM-007 / FTC-NON-ALBUM-006 / FTC-TAGS-007 / FTC-NON-ALBUM-005 keeps rarity modal transitions and sibling album state canonical",
       "fix": "c",
       "violations": [
@@ -1708,34 +1541,6 @@
       ]
     },
     {
-      "case": "FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-family search narrow, alphabetical, and selected through full-tree restoration",
-      "fix": "c",
-      "violations": [
-        "library.gallery_membership_change_log:unowned-folder",
-        "library.local_album_cover_candidate_snapshots:unowned-folder",
-        "library.local_album_identity_transitions:unowned-folder",
-        "library.local_albums:unowned-folder",
-        "library.local_artists:unowned-folder",
-        "library.local_track_files:unowned-folder",
-        "library.local_tracks:unowned-folder",
-        "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-family search narrow, alphabetical, and selected through full-tree restoration",
-      "fix": "f",
-      "violations": [
-        "library.album_cover_save_orders:unresolved",
-        "library.cover_file_save_claims:unowned-folder",
-        "library.gallery_membership_change_log:unresolved",
-        "library.local_album_featured_artists:unresolved",
-        "library.local_album_identity_transitions:unresolved",
-        "library.local_albums:unresolved",
-        "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
       "case": "FTC-SEARCH-NAV-003 a reloaded exact-artist search shows the same tree as the typed search when only another artist's file name matches",
       "fix": "b",
       "violations": [
@@ -1770,98 +1575,6 @@
       "fix": "e",
       "violations": [
         "library.libraries:global"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-003 direct query links hydrate the same one-family tree as visible search",
-      "fix": "c",
-      "violations": [
-        "library.gallery_membership_change_log:unowned-folder",
-        "library.local_album_cover_candidate_snapshots:unowned-folder",
-        "library.local_album_identity_transitions:unowned-folder",
-        "library.local_albums:unowned-folder",
-        "library.local_artists:unowned-folder",
-        "library.local_track_files:unowned-folder",
-        "library.local_tracks:unowned-folder",
-        "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-003 direct query links hydrate the same one-family tree as visible search",
-      "fix": "f",
-      "violations": [
-        "library.album_cover_save_orders:unresolved",
-        "library.cover_file_save_claims:unowned-folder",
-        "library.gallery_membership_change_log:unresolved",
-        "library.local_album_featured_artists:unresolved",
-        "library.local_album_identity_transitions:unresolved",
-        "library.local_albums:unresolved",
-        "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-004A and FTC-SEARCH-NAV-007A (BUG-06) hide stale Artist Family content while an unrelated artist selection loads",
-      "fix": "f",
-      "violations": [
-        "library.local_albums:unowned-folder",
-        "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-004A keeps a clicked related-family artist selected as the primary artist",
-      "fix": "f",
-      "violations": [
-        "library.local_albums:unowned-folder",
-        "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover",
-      "fix": "f",
-      "violations": [
-        "library.local_albums:unowned-folder",
-        "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-025 persists only an explicitly submitted completed query after debounced prefixes",
-      "fix": "f",
-      "violations": [
-        "library.local_albums:unowned-folder",
-        "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-027 keeps canonical positive card counts on direct load and reload",
-      "fix": "c",
-      "violations": [
-        "library.gallery_membership_change_log:unowned-folder",
-        "library.local_album_cover_candidate_snapshots:unowned-folder",
-        "library.local_album_identity_transitions:unowned-folder",
-        "library.local_albums:unowned-folder",
-        "library.local_artists:unowned-folder",
-        "library.local_track_files:unowned-folder",
-        "library.local_tracks:unowned-folder",
-        "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-SEARCH-NAV-027 keeps canonical positive card counts on direct load and reload",
-      "fix": "f",
-      "violations": [
-        "library.album_cover_save_orders:unresolved",
-        "library.cover_file_save_claims:unowned-folder",
-        "library.gallery_membership_change_log:unresolved",
-        "library.local_album_featured_artists:unresolved",
-        "library.local_album_identity_transitions:unresolved",
-        "library.local_albums:unresolved",
-        "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder"
       ]
     },
     {
@@ -2414,15 +2127,6 @@
         "library.gallery_membership_entries:unresolved",
         "library.local_album_identity_transitions:unresolved",
         "library.local_relation_dirty_albums:unresolved"
-      ]
-    },
-    {
-      "case": "FTC-TAGS-022 derives Start at from filename then deterministic editor position",
-      "fix": "f",
-      "violations": [
-        "library.local_albums:unowned-folder",
-        "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder"
       ]
     },
     {
@@ -3450,34 +3154,6 @@
         "library.gallery_membership_entries:unresolved",
         "library.local_album_identity_transitions:unresolved",
         "library.local_relation_dirty_albums:unresolved"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-PROBLEMS-011 hides dead problem actions for a generated excluded album",
-      "fix": "c",
-      "violations": [
-        "library.gallery_membership_change_log:unowned-folder",
-        "library.local_album_cover_candidate_snapshots:unowned-folder",
-        "library.local_album_identity_transitions:unowned-folder",
-        "library.local_albums:unowned-folder",
-        "library.local_artists:unowned-folder",
-        "library.local_track_files:unowned-folder",
-        "library.local_tracks:unowned-folder",
-        "library.problematic_index_items:unowned-folder"
-      ]
-    },
-    {
-      "case": "FTC-UTIL-PROBLEMS-011 hides dead problem actions for a generated excluded album",
-      "fix": "f",
-      "violations": [
-        "library.album_cover_save_orders:unresolved",
-        "library.cover_file_save_claims:unowned-folder",
-        "library.gallery_membership_change_log:unresolved",
-        "library.local_album_featured_artists:unresolved",
-        "library.local_album_identity_transitions:unresolved",
-        "library.local_albums:unresolved",
-        "library.local_cover_inventories:unowned-folder",
-        "library.local_cover_inventory_contexts:unowned-folder"
       ]
     },
     {

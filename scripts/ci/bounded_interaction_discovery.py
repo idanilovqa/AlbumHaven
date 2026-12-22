@@ -189,6 +189,7 @@ BLOCKING_WAITS = {
 WAIT_METHODS = frozenset(name for names in BLOCKING_WAITS.values() for name in names)
 # Calls whose callable runs on another thread: the event loop is free while it
 # runs. `executor.submit(fn).result()` waits for it and is not a hand-off.
+TASK_LAUNCHERS = frozenset({"create_task", "ensure_future"})
 OFFLOADING_CALLS = frozenset({"run_in_threadpool", "to_thread", "run_sync", "run_in_executor", "submit"})
 # Dispatchers whose callable runs before the caller continues: the callable is
 # the first argument, or the second for `loop.run_in_executor(executor, fn)`.
@@ -710,6 +711,10 @@ def _launched_callable(node: ast.Call) -> tuple[str, ast.AST] | None:
         return "executor", _context_run_target(node.args, 0)
     if name == "run_in_executor" and len(node.args) > 1:
         return "executor", _context_run_target(node.args, 1)
+    # `asyncio.create_task(coroutine())`, a loop's or task group's `create_task`,
+    # and `ensure_future`: the coroutine function runs as a task on the loop.
+    if name in TASK_LAUNCHERS and node.args and isinstance(node.args[0], ast.Call):
+        return "task", node.args[0].func
     return None
 
 
@@ -2011,6 +2016,10 @@ class EventLoopAnalysis:
                 blocking = []
                 if id(node) not in awaited and (direct := _blocking_operation(node, module, current)) is not None:
                     blocking.append((*direct, current.path, node.lineno, []))
+                if id(node) in awaited and any(isinstance(target.node, ast.AsyncFunctionDef) for target in targets):
+                    # An awaited call resolved by name (`await stream.decoder.finish()`) runs a coroutine
+                    # function: a synchronous method of the same name elsewhere is not what it awaits.
+                    targets = [target for target in targets if isinstance(target.node, ast.AsyncFunctionDef)]
                 for target in targets:
                     if isinstance(target.node, ast.AsyncFunctionDef):
                         if id(target.node) not in seen:
@@ -2114,7 +2123,8 @@ def _launcher_parameters(modules: list[Module], index: Index) -> dict[int, dict[
 def _launched_entrypoints(module: Module, index: Index, launchers: dict[int, dict[str, str]]) -> list[tuple[str, Definition]]:
     """Background entrypoints found by how they start: thread and executor
     targets, including a lambda, `partial`, or function passed to a helper that
-    launches that parameter."""
+    launches that parameter, and coroutine functions with a `while` loop started
+    as event-loop tasks."""
     found = []
     for definition in _all_definitions([module]):
         facts = _facts(definition)
@@ -2129,7 +2139,14 @@ def _launched_entrypoints(module: Module, index: Index, launchers: dict[int, dic
                     if argument is not None:
                         handed.append((trigger, argument))
             for trigger, target in handed:
-                found.extend((trigger, callee) for callee in resolve(_callable_target(target)))
+                found.extend(
+                    (trigger, callee) for callee in resolve(_callable_target(target))
+                    # A task is an entrypoint of its own when it loops: a one-shot task a route
+                    # starts is judged as part of that route.
+                    if trigger != "task" or (
+                        isinstance(callee.node, ast.AsyncFunctionDef) and _facts(callee).has_while
+                    )
+                )
     return found
 
 

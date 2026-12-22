@@ -15009,6 +15009,22 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/library_data_corrections_asgi.py#LibraryDataCorrectionsWriter._run",
+      "action": "Poll for pending library data corrections and write them",
+      "entrypoints": [
+        "py:music_app/routes/library_data_corrections_asgi.py#LibraryDataCorrectionsWriter._run:background:task"
+      ],
+      "owners": [
+        "music_app/routes/library_data_corrections_asgi.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#assign_artist_match",
       "action": "Serve PUT /{local_artist_id}/match",
       "entrypoints": [
@@ -15266,6 +15282,54 @@
         "BI-14"
       ],
       "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/playback_stream_asgi.py#_PlaybackPcmConnection._beat",
+      "action": "Send the playback socket's heartbeat",
+      "entrypoints": [
+        "py:music_app/routes/playback_stream_asgi.py#_PlaybackPcmConnection._beat:background:task"
+      ],
+      "owners": [
+        "music_app/routes/playback_stream_asgi.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/playback_stream_asgi.py#_PlaybackPcmConnection._drain_stream_credit",
+      "action": "Send a PCM stream's frames as the client's credit allows",
+      "entrypoints": [
+        "py:music_app/routes/playback_stream_asgi.py#_PlaybackPcmConnection._drain_stream_credit:background:task"
+      ],
+      "owners": [
+        "music_app/routes/playback_stream_asgi.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/playback_stream_asgi.py#_wait_for_http_disconnect",
+      "action": "Wait for a streaming request's client to disconnect",
+      "entrypoints": [
+        "py:music_app/routes/playback_stream_asgi.py#_wait_for_http_disconnect:background:task"
+      ],
+      "owners": [
+        "music_app/routes/playback_stream_asgi.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
       "proof": "static"
     },
     {
@@ -15977,6 +16041,22 @@
         "BI-14"
       ],
       "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/auth_welcome_worker.py#WelcomeMailWorker._run",
+      "action": "Retry pending welcome mails",
+      "entrypoints": [
+        "py:music_app/services/auth_welcome_worker.py#WelcomeMailWorker._run:background:task"
+      ],
+      "owners": [
+        "music_app/services/auth_welcome_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
       "proof": "static"
     },
     {
@@ -19380,6 +19460,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/musicbrainz_enrichment_worker.py#MusicBrainzEnrichmentWorker._run",
+      "action": "Enrich artists from MusicBrainz, lane by lane",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_enrichment_worker.py#MusicBrainzEnrichmentWorker._run:background:task"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_enrichment_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/page_resource_seams.py#build_visit_refresh_payload",
       "action": "Run refresh build_visit_refresh_payload",
       "entrypoints": [
@@ -21123,10 +21219,58 @@
       "proof": "static"
     },
     {
+      "id": "py:services/waveform_peaks.py#WaveformDecoderPool._fill",
+      "action": "Keep the waveform decoder pool filled with warm decoders",
+      "entrypoints": [
+        "py:music_app/services/waveform_peaks.py#WaveformDecoderPool._fill:background:task"
+      ],
+      "owners": [
+        "music_app/services/waveform_peaks.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/waveform_peaks.py#_BuildJob.publish",
       "action": "Run publisher _BuildJob.publish",
       "entrypoints": [
         "py:music_app/services/waveform_peaks.py#_BuildJob.publish:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/waveform_peaks.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/waveform_peaks.py#_discard_stream",
+      "action": "Read and discard a decoder process's output",
+      "entrypoints": [
+        "py:music_app/services/waveform_peaks.py#_discard_stream:background:task"
+      ],
+      "owners": [
+        "music_app/services/waveform_peaks.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/waveform_peaks.py#_read_stream_tail",
+      "action": "Keep the tail of a decoder process's error output",
+      "entrypoints": [
+        "py:music_app/services/waveform_peaks.py#_read_stream_tail:background:task"
       ],
       "owners": [
         "music_app/services/waveform_peaks.py"

@@ -3366,6 +3366,7 @@ jobs:
       - e2e_performance_ci
       - e2e_performance_library_image
       - ci_ownership
+      - start_wave_two
       - test_android
       - test_android_instrumentation
       - review_scope

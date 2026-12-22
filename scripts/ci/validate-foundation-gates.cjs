@@ -22,9 +22,8 @@ function jobSource(workflow, jobName) {
 
 // Start order (P9 CI follow-up): GitHub has no job priority, so the short jobs wait for start_wave_two and are
 // created about a minute after the long ones, which take the first of the account's 40 slots.
-const WAVE_TWO = Object.freeze([
-  'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity', 'e2e_mobile', 'ci_ownership',
-]);
+// The gate requires start_wave_two whenever one of them runs (validate-cloud-verification-gate.cjs).
+const { WAVE_TWO_JOBS: WAVE_TWO } = require('./validate-cloud-verification-gate.cjs');
 const WAVE_ONE = Object.freeze([
   'e2e_functional', 'e2e_performance_ci', 'e2e_performance_library_image', 'e2e_phase7', 'e2e_phase7_boundary',
   'test_android', 'test_android_instrumentation',

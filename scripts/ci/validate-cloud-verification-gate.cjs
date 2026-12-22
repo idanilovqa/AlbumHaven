@@ -73,11 +73,30 @@ function validateOwnership(input, trusted) {
   return input.jobResults?.[OWNERSHIP_JOB] === expected ? [] : [`${OWNERSHIP_JOB} must be ${expected}`];
 }
 
+/**
+ * Start order: the short jobs wait for start_wave_two (WAVE_TWO_JOBS). It must succeed whenever one of them is
+ * expected to succeed, so a failed, cancelled or missing wave job blocks under its own name instead of leaving its
+ * jobs looking intentionally skipped; it is skipped when none of them runs.
+ */
+const START_WAVE_JOB = 'start_wave_two';
+const WAVE_TWO_JOBS = Object.freeze([
+  'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity', 'e2e_mobile', OWNERSHIP_JOB,
+]);
+
+function validateStartWave(input, ranInFork) {
+  const waveRan = WAVE_TWO_JOBS.some((job) => (job === OWNERSHIP_JOB
+    ? ranInFork(job) && OWNED_JOBS.some((owned) => input.selectedJobs?.includes?.(owned))
+    : ranInFork(job) && input.selectedJobs?.includes?.(job)));
+  const expected = waveRan ? 'success' : 'skipped';
+  return input.jobResults?.[START_WAVE_JOB] === expected ? [] : [`${START_WAVE_JOB} must be ${expected}`];
+}
+
 function validateFork(input) {
   // Android jobs need no secrets, so they run for forks too.
   const errors = validateSelection(input, (job) => PORTABLE_FORK_JOBS.has(job) || ANDROID_JOBS.includes(job));
   errors.push(...validateLibraryImage(input, false));
   errors.push(...validateOwnership(input, false));
+  errors.push(...validateStartWave(input, (job) => PORTABLE_FORK_JOBS.has(job)));
   if (!Object.hasOwn(REVIEW_EXPECTATIONS, input.reviewMode)) {
     errors.push(`invalid review mode: ${String(input.reviewMode)}`);
   }
@@ -100,6 +119,7 @@ function validateTrusted(input) {
   const errors = validateSelection(input);
   errors.push(...validateLibraryImage(input, true));
   errors.push(...validateOwnership(input, true));
+  errors.push(...validateStartWave(input, () => true));
   if (input.selectedJobs?.includes?.('e2e_functional')
     && JSON.stringify(input.functionalJobs) !== JSON.stringify(FUNCTIONAL_JOBS)) {
     errors.push(`e2e_functional must run all ${FUNCTIONAL_JOBS.length} functional jobs`);
@@ -158,4 +178,4 @@ function cli() {
 
 if (require.main === module) cli();
 
-module.exports = { ANDROID_JOBS, FUNCTIONAL_JOBS, OWNERSHIP_JOB, REQUIRED_JOBS, REVIEW_EXPECTATIONS, validateReviewPrerequisites, validateCloudVerificationGate };
+module.exports = { ANDROID_JOBS, FUNCTIONAL_JOBS, OWNERSHIP_JOB, REQUIRED_JOBS, START_WAVE_JOB, WAVE_TWO_JOBS, REVIEW_EXPECTATIONS, validateReviewPrerequisites, validateCloudVerificationGate };

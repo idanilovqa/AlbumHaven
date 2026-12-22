@@ -10,6 +10,7 @@ const { pipelineTriggerErrors, workflowJobOf } = require(path.join(root, 'script
 const { PERFORMANCE_SHARDS } = require(path.join(root, 'scripts', 'ci', 'resolve-ci-shard.cjs'));
 const LIBRARY_IMAGE_JOB = 'e2e_performance_library_image';
 const OWNERSHIP_JOB = 'ci_ownership';
+const START_WAVE_JOB = 'start_wave_two';
 
 const REQUIRED_JOBS = [
   'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
@@ -34,6 +35,8 @@ function validInput(mode = 'trusted', reviewMode = 'full') {
   for (const job of ANDROID_JOBS) jobResults[job] = 'skipped';
   jobResults[LIBRARY_IMAGE_JOB] = trusted ? 'success' : 'skipped';
   jobResults[OWNERSHIP_JOB] = trusted ? 'success' : 'skipped';
+  // test_js runs in every full run, fork included, so the wave job always succeeds here.
+  jobResults[START_WAVE_JOB] = 'success';
   return {
     mode,
     pipelineMode: 'full',
@@ -325,6 +328,8 @@ function classInput(changeClass, selectedJobs, mode = 'trusted') {
   }
   input.jobResults[LIBRARY_IMAGE_JOB] = input.jobResults.e2e_performance_ci;
   input.jobResults[OWNERSHIP_JOB] = [input.jobResults.e2e_functional, input.jobResults.e2e_performance_ci].includes('success') ? 'success' : 'skipped';
+  const { WAVE_TWO_JOBS } = require(validatorPath);
+  input.jobResults[START_WAVE_JOB] = WAVE_TWO_JOBS.some((job) => input.jobResults[job] === 'success') ? 'success' : 'skipped';
   return { ...input, changeClass, selectedJobs };
 }
 
@@ -368,6 +373,29 @@ test('the one ownership check must succeed whenever functional or performance ra
   assert.equal(validateCloudVerificationGate(withOwnership(docsOnly, 'success')).conclusion, 'failure');
   // A fork runs neither suite, so the check never runs there.
   assert.ok(validateCloudVerificationGate(withOwnership(validInput('fork'), 'success')).errors.includes(`${OWNERSHIP_JOB} must be skipped`));
+});
+
+test('the start wave job blocks under its own name when it did not succeed, and must not run alone', () => {
+  const { validateCloudVerificationGate, WAVE_TWO_JOBS } = require(validatorPath);
+  const withWave = (input, result) => ({ ...input, jobResults: { ...input.jobResults, [START_WAVE_JOB]: result } });
+  // Its jobs were skipped because it failed or was cancelled: the gate names the wave job, not only them.
+  const waveFailed = (input, result) => {
+    const failed = withWave(input, result);
+    for (const job of WAVE_TWO_JOBS) failed.jobResults[job] = 'skipped';
+    return failed;
+  };
+  for (const mode of ['trusted', 'fork']) {
+    for (const result of [undefined, 'skipped', 'cancelled', 'failure']) {
+      const { conclusion, errors } = validateCloudVerificationGate(waveFailed(validInput(mode), result));
+      assert.equal(conclusion, 'failure');
+      assert.ok(errors.includes(`${START_WAVE_JOB} must be success`), `${mode} ${result}: ${errors}`);
+    }
+  }
+  // A class whose selection has no wave-two job skips the wave job, and a run of it then fails.
+  const docsOnly = classInput('docs-only', []);
+  assert.equal(docsOnly.jobResults[START_WAVE_JOB], 'skipped');
+  assert.equal(validateCloudVerificationGate(docsOnly).conclusion, 'success');
+  assert.deepEqual(validateCloudVerificationGate(withWave(docsOnly, 'success')).errors, [`${START_WAVE_JOB} must be skipped`]);
 });
 
 test('the gate accepts skipped test jobs only where the recorded change class skips them', () => {

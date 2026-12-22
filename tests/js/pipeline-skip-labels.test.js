@@ -38,6 +38,7 @@ test('review waiver permits complete tests but skipped tests never authorize rel
   // The production-calibration performance shards restore the image its own job builds (P9-CI-047).
   jobResults.e2e_performance_library_image = 'success';
   jobResults.ci_ownership = 'success';
+  jobResults.start_wave_two = 'success';
   const selectedJobs = [...REQUIRED_JOBS, ...ANDROID_JOBS].filter(name => name.startsWith('test_') || name.startsWith('e2e_'));
   const input = { mode: 'trusted', pipelineMode: 'full', reviewMode: 'none', isDraft: false, changeClass: 'full', selectedJobs, functionalJobs: FUNCTIONAL_JOBS, performanceShards: Object.keys(PERFORMANCE_SHARDS), jobResults };
   assert.equal(validateCloudVerificationGate(input).conclusion, 'success');

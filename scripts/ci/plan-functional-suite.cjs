@@ -99,10 +99,6 @@ function fewestLanes(items, exclusive, weights, limits, oversized) {
   return [];
 }
 
-function jobCount(shared, exclusive) {
-  return Math.ceil(shared.length / CONSTRAINTS.lanesPerJob) + exclusive.length;
-}
-
 // The previous plan's lanes, each with the cases it still runs, and the new items placed where they end first;
 // null when that cannot hold: an invocation group that now spans lanes or gained a case, a lane that loses its
 // wave ownership, or a new case with no lane of its kind.
@@ -146,27 +142,32 @@ function nameLanes(bins, previousLanes) {
   });
 }
 
-// Pairs the shared lanes into jobs, the longest with the shortest; each exclusive lane is a job of its own. Kept
-// lanes keep their previous job when it still has them.
+// Jobs for these lanes ({name, seconds, exclusive}). A previous job whose lanes are all still here keeps them and its
+// name; every other shared lane, a partner of one that emptied included, is paired anew, the longest with the
+// shortest; each runner-exclusive lane is a job of its own. A new job takes the name of a previous job with the same
+// lanes, else the next number no previous job used.
 function pairLanes(lanes, previousJobs) {
-  const jobs = [];
-  const taken = new Set();
-  for (const job of previousJobs) {
-    const own = job.lanes.map((lane) => lane.name).filter((name) => lanes.some((lane) => lane.name === name));
-    if (!own.length) continue;
-    jobs.push({ name: job.name, lanes: own });
-    own.forEach((name) => taken.add(name));
-  }
+  const here = new Map(lanes.map((lane) => [lane.name, lane]));
+  const laneNames = (job) => job.lanes.map((lane) => (typeof lane === 'string' ? lane : lane.name));
+  const jobs = previousJobs.filter((job) => laneNames(job).every((name) => here.has(name)))
+    .map((job) => ({ name: job.name, lanes: laneNames(job) }));
+  const taken = new Set(jobs.flatMap((job) => job.lanes));
   const free = lanes.filter((lane) => !taken.has(lane.name));
-  const shared = free.filter((lane) => !pack.isExclusiveShard(lane)).sort((left, right) => right.predictedSeconds - left.predictedSeconds);
+  const shared = free.filter((lane) => !lane.exclusive).sort((left, right) => right.seconds - left.seconds);
   const pairs = [];
   while (shared.length) pairs.push([shared.shift(), shared.pop()].filter(Boolean).map((lane) => lane.name));
-  pairs.push(...free.filter(pack.isExclusiveShard).map((lane) => [lane.name]));
+  pairs.push(...free.filter((lane) => lane.exclusive).map((lane) => [lane.name]));
+  const used = new Set([...jobs, ...previousJobs].map((job) => job.name));
   let next = 1;
   for (const pair of pairs) {
-    while (jobs.some((job) => job.name === `functional-job-${next}`) || previousJobs.some((job) => job.name === `functional-job-${next}`)) next += 1;
+    const same = previousJobs.find((job) => JSON.stringify([...laneNames(job)].sort()) === JSON.stringify([...pair].sort()));
+    if (same && !jobs.some((job) => job.name === same.name)) {
+      jobs.push({ name: same.name, lanes: pair });
+      continue;
+    }
+    while (used.has(`functional-job-${next}`)) next += 1;
+    used.add(`functional-job-${next}`);
     jobs.push({ name: `functional-job-${next}`, lanes: pair });
-    next += 1;
   }
   return jobs;
 }
@@ -182,7 +183,7 @@ function planFunctional({ cases, store, previousPlan = null, limits = ciTimes.JO
   const shared = fewestLanes(items.filter((item) => !item.exclusive), false, weights, limits, oversized);
   const exclusive = fewestLanes(items.filter((item) => item.exclusive), true, weights, limits, oversized);
   const best = [...shared, ...exclusive];
-  const bestJobs = jobCount(shared, exclusive);
+  const bestJobs = Math.ceil(shared.length / CONSTRAINTS.lanesPerJob) + exclusive.length;
 
   const previousJobs = (previousPlan?.jobs || []).filter((job) => job.suite === 'functional');
   const previousLanes = previousJobs.flatMap((job) => job.lanes);
@@ -191,7 +192,7 @@ function planFunctional({ cases, store, previousPlan = null, limits = ciTimes.JO
   if (previousLanes.length) {
     const kept = keptLanes(previousLanes, items, cases, matrixRows, weights);
     const keptFit = kept && kept.every((bin) => laneFits(bin, oversized, limits));
-    const keptJobs = kept && jobCount(kept.filter((bin) => !bin.exclusive), kept.filter((bin) => bin.exclusive));
+    const keptJobs = kept && pairLanes(kept, previousJobs).length;
     const gain = kept ? longest(kept) - longest(best) : 0;
     const fewer = kept && bestJobs < keptJobs;
     const worthIt = gain >= Math.max(MOVE_GAIN_SECONDS, MOVE_GAIN_SHARE * longest(kept || []));
@@ -221,7 +222,8 @@ function planFunctional({ cases, store, previousPlan = null, limits = ciTimes.JO
     throw new Error(`the functional plan holds ${planned.length} case runs for ${cases.length} cases`);
   }
   const byName = new Map(lanes.map((lane) => [lane.name, lane]));
-  const jobs = pairLanes(lanes, chosen === best ? [] : previousJobs).map((job) => {
+  const jobs = pairLanes(lanes.map((lane) => ({ name: lane.name, seconds: lane.predictedSeconds, exclusive: pack.isExclusiveShard(lane) })),
+    previousJobs).map((job) => {
     const own = job.lanes.map((name) => byName.get(name));
     return {
       id: `functional:${job.name}`, suite: 'functional', name: job.name, lanes: own,
@@ -239,4 +241,4 @@ function planFunctional({ cases, store, previousPlan = null, limits = ciTimes.JO
   return { jobs, moves, warnings, estimated };
 }
 
-module.exports = { functionalUnit, planFunctional, readRegistry };
+module.exports = { functionalUnit, pairLanes, planFunctional, readRegistry };

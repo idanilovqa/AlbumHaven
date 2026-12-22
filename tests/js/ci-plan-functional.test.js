@@ -138,3 +138,38 @@ test('the plan command hands its jobs the plan file\'s SHA-256, to compare after
   assert.ok(lines.includes(`plan_sha256=${hash}`), lines.join('\n'));
   assert.ok(lines.some((line) => line.startsWith('functional_jobs_json=["functional-job-')));
 });
+
+test('lanes whose partners emptied are paired with each other, and an unchanged job keeps its name', () => {
+  const { pairLanes } = require('../../scripts/ci/plan-functional-suite.cjs');
+  const lane = (name, seconds, exclusive = false) => ({ name, seconds, exclusive });
+  const previous = [
+    { name: 'functional-job-1', lanes: [{ name: 'A' }, { name: 'B' }] },
+    { name: 'functional-job-2', lanes: [{ name: 'C' }, { name: 'D' }] },
+    { name: 'functional-job-3', lanes: [{ name: 'E' }, { name: 'F' }] },
+    { name: 'functional-job-4', lanes: [{ name: 'X' }] },
+  ];
+  assert.deepEqual(pairLanes([lane('A', 500), lane('C', 400), lane('E', 300), lane('F', 200), lane('X', 600, true)], previous), [
+    { name: 'functional-job-3', lanes: ['E', 'F'] },
+    { name: 'functional-job-4', lanes: ['X'] },
+    { name: 'functional-job-5', lanes: ['A', 'C'] },
+  ]);
+  // Packed anew, a pair that is still the same keeps its job's name.
+  assert.deepEqual(pairLanes([lane('E', 300), lane('F', 200)], []), [{ name: 'functional-job-1', lanes: ['E', 'F'] }]);
+  assert.deepEqual(pairLanes([lane('F', 200), lane('E', 300)], previous), [{ name: 'functional-job-3', lanes: ['E', 'F'] }]);
+});
+
+test('when B and D of jobs (A,B) and (C,D) lose all their cases, A and C share one job and nothing else moves', () => {
+  const store = fallback();
+  const full = planFunctional({ cases: registry.cases, store, registry });
+  const [first, second] = full.jobs.filter((job) => job.lanes.length === 2);
+  const gone = new Set([...first.lanes[1].invocations, ...second.lanes[1].invocations].flatMap((invocation) => invocation.cases.map(functionalUnit)));
+  const kept = registry.cases.filter((ownedCase) => !gone.has(functionalUnit(ownedCase)));
+  const plan = planFunctional({ cases: kept, store, registry, previousPlan: full });
+  assert.deepEqual(plan.moves, []);
+  assert.equal(plan.jobs.length, full.jobs.length - 1);
+  const together = plan.jobs.filter((job) => job.lanes.some((lane) => [first.lanes[0].name, second.lanes[0].name].includes(lane.name)));
+  assert.deepEqual(together.map((job) => job.lanes.map((lane) => lane.name).sort()), [[first.lanes[0].name, second.lanes[0].name].sort()]);
+  const names = (jobs) => jobs.filter((job) => job !== first && job !== second && !together.includes(job))
+    .map((job) => [job.name, job.lanes.map((lane) => lane.name)]);
+  assert.deepEqual(names(plan.jobs), names(full.jobs));
+});

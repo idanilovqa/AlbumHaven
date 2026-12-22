@@ -1,12 +1,13 @@
 """The stored parts of separated albums (migration 0422), refreshed for given albums only.
 
-``refresh_album_separation_parts`` reads the given albums' active tracks (title, disc, number, physical folder)
-in one keyed statement, decides each album's parts with the folder rule (album_separation), and makes the
-album's rows in library.album_separation_parts equal the decision: rows only for an album that separates into
-two or more parts. One read however many albums are given (the relation pass sends it inside its facts read),
-and a write only when any of them separates or had parts.
-Nothing reads the whole library, and nothing reads stored ratings, covers, Rules or earlier rows to decide. MusicBrainz separation joins once the matcher
-records a release per folder.
+``refresh_album_separation_parts`` reads the given albums' active tracks (title, disc, number, length, physical
+folder) and the track counts of their stored releases in one keyed statement, decides each album's parts, and
+makes the album's rows in library.album_separation_parts equal the decision: rows only for an album that
+separates into two or more parts. The order: a stored MusicBrainz release that holds all the family's tracks
+keeps it one album; when MusicBrainz names no release, a Discogs release that holds them does; only when
+neither says anything does the folder rule (album_separation) decide. One read however many albums are given
+(the relation pass sends it inside its facts read), and a write only when any of them separates or had parts.
+Nothing reads the whole library, and nothing reads stored ratings, covers, Rules or earlier rows to decide.
 """
 from __future__ import annotations
 
@@ -29,25 +30,57 @@ def separation_tracks_sql(album_ids: str) -> str:
     albums, read through local_albums_part_family_idx), each family album once with its active tracks (none for
     an album without one). `album_key` is the family's base key, as 0422 stores it, `current_key` the album the
     track is on, `stored` whether the family has stored parts and `kept` whether a user kept its folders
-    together (album_keep_together); `%(library_id)s` names the library."""
+    together (album_keep_together); `musicbrainz_tracks` and `discogs_tracks` are the track counts of the
+    largest release a family album's stored decision names (MusicBrainz: the matched disc when one disc
+    matched; Discogs: a whole-release match only), null when there is none; `%(library_id)s` names the
+    library."""
     return f"""
 with families as (
   select distinct split_part(album_key, '::part::', 1) as base_key from library.local_albums
   where library_id = %(library_id)s and id = any({album_ids})
+), family_releases as (
+  select families.base_key,
+    (select max(counted.tracks) from library.local_albums family
+     join library.local_album_musicbrainz_releases decisions
+       on decisions.library_id = family.library_id and decisions.album_key = family.album_key
+      and decisions.state = 'release'
+     join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
+     cross join lateral (
+       select count(*) as tracks from jsonb_array_elements(coalesce(releases.media, '[]'::jsonb)) media(medium),
+         jsonb_array_elements(coalesce(medium -> 'tracks', '[]'::jsonb)) release_tracks(track)
+       where decisions.disc_position is null or (medium ->> 'position')::integer = decisions.disc_position
+     ) counted
+     where family.library_id = %(library_id)s
+       and split_part(family.album_key, '::part::', 1) = families.base_key) as musicbrainz_tracks,
+    (select max(counted.tracks) from library.local_albums family
+     join library.local_album_discogs_lookups lookups
+       on lookups.library_id = family.library_id and lookups.album_key = family.album_key
+      and lookups.state = 'found' and lookups.disc_position is null
+     join integration.discogs_releases releases on releases.id = lookups.discogs_release_id
+     cross join lateral (
+       select count(*) as tracks from jsonb_array_elements(releases.tracks) release_tracks(track)
+       where coalesce(track ->> 'position', '') <> ''
+     ) counted
+     where family.library_id = %(library_id)s
+       and split_part(family.album_key, '::part::', 1) = families.base_key) as discogs_tracks
+  from families
 )
 select families.base_key as album_key, albums.album_key as current_key, albums.id as album_id, tracks.id as track_id,
-  tracks.title, tracks.disc_number, tracks.track_number,
+  tracks.title, tracks.disc_number, tracks.track_number, tracks.duration_seconds,
+  family_releases.musicbrainz_tracks, family_releases.discogs_tracks,
   files.library_root_id::text || '/' || {_FOLDER} as folder,
   exists(select 1 from library.album_separation_parts stored
          where stored.library_id = albums.library_id and stored.album_key = families.base_key) as stored,
   exists(select 1 from library.album_keep_together kept
          where kept.library_id = albums.library_id and kept.album_key = families.base_key) as kept
 from families
+join family_releases on family_releases.base_key = families.base_key
 join library.local_albums albums
   on albums.library_id = %(library_id)s and split_part(albums.album_key, '::part::', 1) = families.base_key
 -- Each album's own tracks by album_id: without statistics a join may read the library's tracks.
 left join lateral (
-  select tracks.id, tracks.title, tracks.disc_number, tracks.track_number from library.local_tracks tracks
+  select tracks.id, tracks.title, tracks.disc_number, tracks.track_number, tracks.duration_seconds
+  from library.local_tracks tracks
   where tracks.album_id = albums.id and tracks.library_id = albums.library_id offset 0
 ) tracks on true
 left join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
@@ -110,8 +143,9 @@ def decide_album_separation(rows: Iterable[Mapping[str, object]]):
             tracks_by_album[album_key].append(row)
     decided: dict[str, list[object]] = {"album_keys": [], "folders": [], "indexes": [], "counts": []}
     for album_key, tracks in tracks_by_album.items():
-        # A user's Edit Tags merge is never split back: the family stays one album.
-        if any(track.get("kept") for track in tracks):
+        # A user's Edit Tags merge is never split back, and a family one stored release covers is that release:
+        # either stays one album.
+        if any(track.get("kept") for track in tracks) or release_covers(tracks):
             continue
         parts = folder_separation_parts(tracks)
         if len(parts) < 2:
@@ -123,6 +157,16 @@ def decide_album_separation(rows: Iterable[Mapping[str, object]]):
                 decided["indexes"].append(index)
                 decided["counts"].append(len(parts))
     return tracks_by_album, stored_keys, decided, _part_moves(tracks_by_album, decided)
+
+
+def release_covers(tracks: list[Mapping[str, object]]) -> bool:
+    """True when the family's stored release holds all its tracks: MusicBrainz first, then Discogs when
+    MusicBrainz names no release. Only then, when neither says anything, does the folder rule decide."""
+    first = tracks[0] if tracks else {}
+    for count in (first.get("musicbrainz_tracks"), first.get("discogs_tracks")):
+        if count is not None:
+            return int(count) >= len(tracks)
+    return False
 
 
 def store_album_separation_parts(connection, library_id: int, rows: Iterable[Mapping[str, object]]) -> tuple[str, ...]:

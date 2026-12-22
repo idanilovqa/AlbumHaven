@@ -1923,8 +1923,11 @@ test('functional workflow runs every generated job at once on Windows, each shar
   assert.match(lane, /validate-functional-shards\.cjs "--run-shard=\$Shard" @runArguments/);
   assert.match(lane, /ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT/);
   assert.match(lane, /album-haven-e2e-functional-fixtures-/);
-  assert.match(job, /FOCUSED_SUITES_JSON: \$\{\{\s*needs\.review_scope\.outputs\.focused_suites_json\s*\}\}/);
-  assert.match(job, /\$arguments \+= "--run-suite=\$_"/);
+  // A focused or intermediate selection reaches the lanes through the run's plan, which holds only the selected cases
+  // (classify-pr-review-scope.cjs functional_cases_file, plan-ci.cjs --functional-cases): the job adds no selection.
+  assert.match(job, /-RunArguments @\("--plan=\$env:RUNNER_TEMP\\ci-plan\\ci-plan\.json", "--plan-sha256=\$env:PLAN_SHA256"\)/);
+  assert.match(job, /PLAN_SHA256: \$\{\{ needs\.review_scope\.outputs\.plan_sha256 \}\}/);
+  assert.doesNotMatch(job, /--run-(?:suite|area|case)=/);
 });
 
 // As measured in run 50425719251: a base backup of the service taken over 127.0.0.1 before any lane
@@ -2400,7 +2403,7 @@ validatorTest('the worker session root is outside every path the functional job 
   const uploads = [...job.slice(job.indexOf('name: Run functional lanes'))
     .matchAll(/uses: actions\/upload-artifact@\S+\s+(?:[^\n]*\n\s+)*?path: ([^\n]+)/g)]
     .map((match) => match[1].trim());
-  assert.equal(uploads.length, 5, 'the functional job uploads its manifests and the blobs and debug output of each lane');
+  assert.equal(uploads.length, 6, 'the functional job uploads its time report, its manifests and the blobs and debug output of each lane');
   const shardPath = (value) => value.replace(/\$\{\{ runner\.temp \}\}[\\/]?/, 'TEMP/').replace(/\\/g, '/')
     .replace(/\$\{\{ matrix\.job\.lanes\[\d\] \}\}/g, 'functional-1');
   // A lane's RUNNER_TEMP is TEMP/functional-lane-<shard> (scripts/ci/run-functional-lane.ps1).

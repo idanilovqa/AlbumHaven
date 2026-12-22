@@ -1534,6 +1534,7 @@ function main(argv = process.argv.slice(2)) {
 module.exports = {
   EXPECTED_CONFIGS,
   FUNCTIONAL_SUITES,
+  functionalCaseAreas,
   functionalInvocationGroups,
   discoverFunctionalCases,
   executionWavesForShard,

@@ -23,6 +23,9 @@ const REQUIRED_JOBS = [
 const REVIEW_JOBS = ['pr_agent_review', 'codex_review'];
 const ANDROID_JOBS = ['test_android', 'test_android_instrumentation'];
 
+// The run's planned functional jobs (scripts/ci/plan-ci.cjs functional_jobs_json names).
+const PLANNED_FUNCTIONAL_JOBS = Array.from({ length: 24 }, (_, index) => `functional-job-${index + 1}`);
+
 function validInput(mode = 'trusted', reviewMode = 'full') {
   const trusted = mode === 'trusted';
   const reviewExpectations = {
@@ -45,24 +48,31 @@ function validInput(mode = 'trusted', reviewMode = 'full') {
     reviewMode,
     changeClass: 'full',
     selectedJobs: REQUIRED_JOBS.filter((job) => job.startsWith('test_') || job.startsWith('e2e_')),
-    functionalJobs: require(validatorPath).FUNCTIONAL_JOBS,
+    functionalJobs: PLANNED_FUNCTIONAL_JOBS,
+    plannedFunctionalJobs: PLANNED_FUNCTIONAL_JOBS,
     performanceShards: PLANNED_PERFORMANCE_SHARDS,
     jobResults,
   };
 }
 
-test('a trusted full run passes only when its functional matrix was every functional job', () => {
-  const { FUNCTIONAL_JOBS, validateCloudVerificationGate } = require(validatorPath);
-  assert.equal(FUNCTIONAL_JOBS.length, 33);
+test('a trusted full run passes only when its functional matrix was every functional job of the run\'s plan', () => {
+  const { validateCloudVerificationGate } = require(validatorPath);
   assert.equal(validateCloudVerificationGate(validInput()).conclusion, 'success');
-  for (const functionalJobs of [undefined, [], FUNCTIONAL_JOBS.slice(1), [...FUNCTIONAL_JOBS, 'functional-job-32']]) {
+  for (const functionalJobs of [undefined, [], PLANNED_FUNCTIONAL_JOBS.slice(1), [...PLANNED_FUNCTIONAL_JOBS, 'functional-job-32']]) {
     const result = validateCloudVerificationGate({ ...validInput(), functionalJobs });
     assert.equal(result.conclusion, 'failure');
-    assert.deepEqual(result.errors, ['e2e_functional must run all 33 functional jobs']);
+    assert.deepEqual(result.errors, [`e2e_functional must run all ${PLANNED_FUNCTIONAL_JOBS.length} functional jobs of the run's plan`]);
+  }
+  for (const plannedFunctionalJobs of [undefined, []]) {
+    const result = validateCloudVerificationGate({ ...validInput(), plannedFunctionalJobs, functionalJobs: [] });
+    assert.deepEqual(result.errors, ['e2e_functional was selected, but the run\'s plan has no functional job']);
   }
   const workflow = fs.readFileSync(workflowPath, 'utf8');
-  assert.match(workflow, /FUNCTIONAL_JOBS_JSON: \$\{\{ needs\.review_scope\.outputs\.functional_jobs_json \}\}/);
-  assert.match(workflow, /functionalJobs = @\(\$env:FUNCTIONAL_JOBS_JSON \| ConvertFrom-Json \| ForEach-Object \{ \$_\.name \}\)/);
+  const gate = workflow.slice(workflow.indexOf('- name: Validate trusted cloud conclusion'));
+  assert.match(gate, /\n {10}FUNCTIONAL_JOBS_JSON: \$\{\{ needs\.review_scope\.outputs\.functional_jobs_run_json \}\}/);
+  assert.match(gate, /\n {10}PLANNED_FUNCTIONAL_JOBS_JSON: \$\{\{ needs\.review_scope\.outputs\.functional_jobs_json \}\}/);
+  assert.match(gate, /functionalJobs = @\(\$env:FUNCTIONAL_JOBS_JSON \| ConvertFrom-Json \| ForEach-Object \{ \$_\.name \}\)/);
+  assert.match(gate, /plannedFunctionalJobs = @\(\$env:PLANNED_FUNCTIONAL_JOBS_JSON \| ConvertFrom-Json \| ForEach-Object \{ \$_\.name \}\)/);
 });
 
 test('workflow defines the cancellable Cloud Verification Gate for pull-request, merge-queue and merged-head runs', () => {
@@ -514,7 +524,8 @@ test('an intermediate run is never merge evidence and needs no hosted review', (
 });
 
 test('a push to main may skip only the jobs its verified reuse names, and must still cover every functional job', () => {
-  const { FUNCTIONAL_JOBS, validateCloudVerificationGate } = require(validatorPath);
+  const { validateCloudVerificationGate } = require(validatorPath);
+  const FUNCTIONAL_JOBS = PLANNED_FUNCTIONAL_JOBS;
   const reusedRun = (jobs, functionalLegs = []) => JSON.stringify({ runId: 42, runAttempt: 1, jobs, functionalLegs, performanceLegs: [] });
   const push = (jobs, functionalLegs, results = {}, extra = {}) => {
     const input = { ...validInput('trusted', 'none'), event: 'push', reuseJson: reusedRun(jobs, functionalLegs), ...extra };
@@ -533,8 +544,8 @@ test('a push to main may skip only the jobs its verified reuse names, and must s
     [[], [], { test_python: 'skipped' }, {}, /test_python must be success/],
     [['ci_ownership'], [], {}, {}, /ci_ownership cannot be reused/],
     [['test_android'], [], {}, {}, /reused job test_android was not selected/],
-    [[], [first], {}, { functionalJobs: FUNCTIONAL_JOBS }, /must run all 33 functional jobs/],
-    [[], [], {}, { functionalJobs: rest }, /must run all 33 functional jobs/],
+    [[], [first], {}, { functionalJobs: FUNCTIONAL_JOBS }, /must run all 24 functional jobs of the run's plan/],
+    [[], [], {}, { functionalJobs: rest }, /must run all 24 functional jobs of the run's plan/],
     [['test_python'], [], { test_python: 'skipped' }, { event: 'pull_request' }, /allowed only on a push to main/],
   ]) {
     const result = push(jobs, legs, results, extra);

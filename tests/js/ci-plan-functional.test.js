@@ -102,7 +102,8 @@ test('the run plan holds the selected functional cases, names its jobs for the m
   const plan = planFor(metadataUnits);
   const functional = plan.jobs.filter((job) => job.suite === 'functional');
   assert.deepEqual(new Set(functional.flatMap((job) => job.units)), new Set(metadataUnits));
-  assert.deepEqual(JSON.parse(planCi.matrixOutputs(plan).functional_jobs_json), functional.map((job) => job.name));
+  assert.deepEqual(JSON.parse(planCi.matrixOutputs(plan).functional_jobs_json),
+    functional.map((job) => ({ name: job.name, lanes: job.lanes.map((lane) => lane.name) })));
   const summary = planCi.formatSummary(plan);
   const job = functional[0];
   assert.ok(summary.includes(`| ${job.id} | ${job.units.length} case${job.units.length === 1 ? '' : 's'} in ${job.lanes.length} lane${job.lanes.length === 1 ? '' : 's'} | ${(job.predicted.usual / 60).toFixed(1)} |`), summary);
@@ -129,14 +130,27 @@ test('the plan command hands its jobs the plan file\'s SHA-256, to compare after
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-plan-functional-'));
   const out = path.join(directory, 'plan', 'ci-plan.json');
   const output = path.join(directory, 'github-output');
-  planCi.main(['plan', '--out', out, '--github-output', output], {
-    env: { PLAN_SELECTION_JSON: '{}', PLAN_FUNCTIONAL_JSON: JSON.stringify(metadataUnits) },
+  const selected = path.join(directory, 'functional-cases.json');
+  fs.writeFileSync(selected, JSON.stringify(metadataUnits));
+  planCi.main(['plan', '--out', out, '--github-output', output, '--functional-cases', selected], {
+    env: { PLAN_SELECTION_JSON: '{}' },
     write: () => {},
   });
   const lines = fs.readFileSync(output, 'utf8').trim().split('\n');
   const hash = crypto.createHash('sha256').update(fs.readFileSync(out)).digest('hex');
   assert.ok(lines.includes(`plan_sha256=${hash}`), lines.join('\n'));
-  assert.ok(lines.some((line) => line.startsWith('functional_jobs_json=["functional-job-')));
+  const jobs = JSON.parse(lines.find((line) => line.startsWith('functional_jobs_json=')).slice('functional_jobs_json='.length));
+  assert.ok(jobs.length > 0 && jobs.every((job) => /^functional-job-\d+$/.test(job.name) && job.lanes.length >= 1));
+
+  // A job checks the plan before any setup: the run's hash, its own name and its lanes.
+  const said = [];
+  const check = (job, lanes, sha256 = hash) => planCi.main(['check', '--plan', out, '--sha256', sha256, '--job', job],
+    { env: { LANES_JSON: JSON.stringify(lanes) }, write: (text) => said.push(text) });
+  assert.equal(check(jobs[0].name, jobs[0].lanes), 0);
+  assert.deepEqual(said, [`[ci-plan] ${jobs[0].name} runs ${jobs[0].lanes.join(' and ')} of the run's plan\n`]);
+  assert.throws(() => check('functional-job-999', jobs[0].lanes), /^Error: the run's plan has no functional job functional-job-999$/);
+  assert.throws(() => check(jobs[0].name, ['functional-99']), /^Error: the run's plan gives .* the lanes .*, not functional-99$/);
+  assert.throws(() => check(jobs[0].name, jobs[0].lanes, 'f'.repeat(64)), /has SHA-256 .*, not the run's f{64}: a functional job runs only the plan made for its run/);
 });
 
 test('lanes whose partners emptied are paired with each other, and an unchanged job keeps its name', () => {
@@ -245,4 +259,13 @@ test('the shard runner takes its shards from a given plan, and its lanes resolve
   assert.equal(resolveFunctionalShard('functional-7').portBase, bases[6]);
   assert.throws(() => resolveFunctionalShard('functional-91'), /^Error: functional lane functional-91 is outside the 90 lanes whose port blocks stay below the dynamic port range/);
   assert.throws(() => resolveFunctionalShard('functional-x'), /^Error: Unknown functional shard: functional-x$/);
+});
+
+test('the functional jobs main reused are named by job, or all of them when e2e_functional was reused whole', () => {
+  const plan = planFor(metadataUnits);
+  const functional = plan.jobs.filter((job) => job.suite === 'functional');
+  assert.ok(functional.length >= 2);
+  const claim = { runId: 1, jobs: [], functionalLegs: [functional[0].name], performanceLegs: [] };
+  assert.deepEqual(planCi.reusedJobIds(plan, claim), [functional[0].id]);
+  assert.deepEqual(planCi.reusedJobIds(plan, { ...claim, jobs: ['e2e_functional'], functionalLegs: [] }), functional.map((job) => job.id));
 });

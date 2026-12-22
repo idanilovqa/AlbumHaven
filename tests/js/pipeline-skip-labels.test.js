@@ -5,7 +5,9 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const { applyPipelineSkips } = require('../../scripts/ci/classify-pr-review-scope.cjs');
-const { ANDROID_JOBS, FUNCTIONAL_JOBS, REQUIRED_JOBS, validateCloudVerificationGate } = require('../../scripts/ci/validate-cloud-verification-gate.cjs');
+const { ANDROID_JOBS, REQUIRED_JOBS, validateCloudVerificationGate } = require('../../scripts/ci/validate-cloud-verification-gate.cjs');
+// The run's planned functional jobs (scripts/ci/plan-ci.cjs functional_jobs_json names).
+const FUNCTIONAL_JOBS = ['functional-job-1', 'functional-job-2'];
 const { workflowJobOf } = require('../../scripts/ci/pipeline-change-class.cjs');
 const { PERFORMANCE_PROFILES } = require('../../scripts/ci/resolve-ci-shard.cjs');
 
@@ -40,7 +42,7 @@ test('review waiver permits complete tests but skipped tests never authorize rel
   jobResults.ci_ownership = 'success';
   jobResults.start_wave_two = 'success';
   const selectedJobs = [...REQUIRED_JOBS, ...ANDROID_JOBS].filter(name => name.startsWith('test_') || name.startsWith('e2e_'));
-  const input = { mode: 'trusted', pipelineMode: 'full', reviewMode: 'none', isDraft: false, changeClass: 'full', selectedJobs, functionalJobs: FUNCTIONAL_JOBS, performanceShards: ['synthetic-production-library-1', ...Object.keys(PERFORMANCE_PROFILES).filter((profile) => profile !== 'synthetic-production-library')], jobResults };
+  const input = { mode: 'trusted', pipelineMode: 'full', reviewMode: 'none', isDraft: false, changeClass: 'full', selectedJobs, functionalJobs: FUNCTIONAL_JOBS, plannedFunctionalJobs: FUNCTIONAL_JOBS, performanceShards: ['synthetic-production-library-1', ...Object.keys(PERFORMANCE_PROFILES).filter((profile) => profile !== 'synthetic-production-library')], jobResults };
   assert.equal(validateCloudVerificationGate(input).conclusion, 'success');
   for (const name of [...REQUIRED_JOBS, ...ANDROID_JOBS].filter(name => name.startsWith('test_') || name.startsWith('e2e_'))) {
     assert.equal(validateCloudVerificationGate({ ...input, jobResults: { ...jobResults, [name]: 'skipped' } }).conclusion, 'failure');
@@ -80,6 +82,9 @@ test('CLI emits independent controls while retaining every full test family', ()
         if (name === 'node:fs') return {
           readFileSync: () => JSON.stringify({ pull_request: { head: { repo: { full_name: 'owner/app' } } } }),
           appendFileSync: (_filename, value) => { output += value; },
+          // The selected functional cases' file (classify-pr-review-scope.cjs functional_cases_file).
+          mkdirSync: () => {},
+          writeFileSync: () => {},
         };
         if (name === 'node:child_process') return { execFileSync: (_command, args) => (
           args[0] === 'merge-base' ? 'a'.repeat(40) : '10\t2\tmusic_app/app.py\n'
@@ -103,7 +108,7 @@ test('CLI emits independent controls while retaining every full test family', ()
     assert.equal(values.skip_tests, String(labels.includes('skip_tests')));
     assert.equal(values.pipeline_mode, 'full');
     assert.equal(values.functional_change, 'true');
-    assert.equal(JSON.parse(values.functional_shards_json).length, 56);
+    assert.equal(values.functional_case_count, '425', 'every functional case');
     assert.deepEqual(JSON.parse(values.performance_selection_json),
       Object.fromEntries(Object.entries(PERFORMANCE_PROFILES).map(([profile, config]) => [profile, config.targets])));
     assert.equal(values.run_phase7_auth, 'true');

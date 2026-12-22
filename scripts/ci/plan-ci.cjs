@@ -14,8 +14,12 @@
 //                                    [--github-output <file>] [--summary <file>]
 //     (without --selection, PLAN_SELECTION_JSON holds the classifier's performance selection)
 //     (PLAN_BROWSER_SUITES: the selected browser suites, comma-separated, of tests/ci/ci-plan-constraints.json)
-//     (PLAN_FUNCTIONAL_JSON: the selected functional cases, a JSON array of functional:<config>|<project>|<test>|<case>)
+//                                    [--functional-cases <file>]
+//     (--functional-cases: the classifier's selected functional cases, a JSON array of
+//      functional:<config>|<project>|<test>|<case>)
 //     (--github-output also gets plan_sha256, the plan file's SHA-256, which every job compares after its download)
+//   node scripts/ci/plan-ci.cjs check --plan <file> --sha256 <hash> --job <name>
+//     (a functional job, before any setup: the plan is the run's and holds this job with the lanes in LANES_JSON)
 //   node scripts/ci/plan-ci.cjs files --job <id> --suite <suite>   (BROWSER_PLAN_JSON: the plan's browser files)
 //   node scripts/ci/plan-ci.cjs reused --plan <file> --reuse <main reuse claim json> --github-output <file>
 //   node scripts/ci/plan-ci.cjs verify --plan <file> --reports <dir> [--reuse <main reuse claim json>]
@@ -28,7 +32,7 @@ const { planPerformance } = require('./pack-performance-shards.cjs');
 const { PERFORMANCE_PROFILES } = require('./resolve-ci-shard.cjs');
 const { targetVariants } = require('../run-performance-playwright.cjs');
 const { BROWSER_CONSTRAINTS, browserSpecFiles, groupOf, planBrowser } = require('./plan-browser-suites.cjs');
-const { functionalUnit, planFunctional, readRegistry } = require('./plan-functional-suite.cjs');
+const { functionalUnit, planFunctional, readPlanLanes, readRegistry } = require('./plan-functional-suite.cjs');
 const { proveRegistry } = require('./prove-functional-registry.cjs');
 
 const SCHEMA_VERSION = 1;
@@ -177,18 +181,22 @@ function latestAttempts(reports) {
 }
 
 // The plan's jobs main reused from the pull request run (scripts/ci/main-reuse.cjs claim): a whole job family, or
-// performance legs one by one. Their units were proved in that run, and their times come from its reports.
+// functional and performance legs one by one. Their units were proved in that run, and their times come from its reports.
 const REUSED_FAMILIES = Object.freeze({
   test_components: (job) => job.group === 'components',
   e2e_mobile: (job) => job.group === 'mobile',
   e2e_phase7: (job) => job.id === 'phase7:main',
   e2e_phase7_boundary: (job) => job.id === 'phase7:boundary',
   e2e_performance_ci: (job) => job.suite === 'performance',
+  e2e_functional: (job) => job.suite === 'functional',
 });
 
 function reusedJobIds(plan, claim) {
   if (!claim) return [];
-  const legs = (claim.performanceLegs || []).map((shard) => `performance:${shard}`);
+  const legs = [
+    ...(claim.functionalLegs || []).map((name) => `functional:${name}`),
+    ...(claim.performanceLegs || []).map((shard) => `performance:${shard}`),
+  ];
   return plan.jobs.filter((job) => legs.includes(job.id)
     || (claim.jobs || []).some((family) => REUSED_FAMILIES[family]?.(job))).map((job) => job.id);
 }
@@ -210,7 +218,8 @@ function matrixOutputs(plan) {
     components_shards_json: shards('components'),
     mobile_shards_json: shards('mobile'),
     browser_plan_json: JSON.stringify(Object.fromEntries(browser.map((job) => [job.id, job.files]))),
-    functional_jobs_json: JSON.stringify(plan.jobs.filter((job) => job.suite === 'functional').map((job) => job.name)),
+    functional_jobs_json: JSON.stringify(plan.jobs.filter((job) => job.suite === 'functional')
+      .map((job) => ({ name: job.name, lanes: job.lanes.map((lane) => lane.name) }))),
     performance_shards_json: JSON.stringify(performance.map((job) => job.shard)),
     performance_plan_json: JSON.stringify(Object.fromEntries(performance.map((job) => [job.shard, {
       profile: job.profile,
@@ -273,7 +282,7 @@ function main(args = process.argv.slice(2), { env = process.env, write = (text) 
     const selection = {
       performance: JSON.parse(selectionFile ? fs.readFileSync(selectionFile, 'utf8') : (env.PLAN_SELECTION_JSON || '{}')),
       browser: String(env.PLAN_BROWSER_SUITES || '').split(',').map((suite) => suite.trim()).filter(Boolean),
-      functional: JSON.parse(env.PLAN_FUNCTIONAL_JSON || '[]'),
+      functional: argument(rest, '--functional-cases') ? JSON.parse(fs.readFileSync(argument(rest, '--functional-cases'), 'utf8')) : [],
     };
     const { store, source, reason } = ciTimes.readStore(argument(rest, '--store'));
     let plan = null;
@@ -302,6 +311,20 @@ function main(args = process.argv.slice(2), { env = process.env, write = (text) 
     if (summary) fs.appendFileSync(summary, formatSummary(plan), 'utf8');
     return 0;
   }
+  if (command === 'check') {
+    const planFile = argument(rest, '--plan');
+    const job = argument(rest, '--job');
+    readPlanLanes(planFile, argument(rest, '--sha256'));
+    const planned = JSON.parse(fs.readFileSync(planFile, 'utf8')).jobs.find((entry) => entry.suite === 'functional' && entry.name === job);
+    if (!planned) throw new Error(`the run's plan has no functional job ${job}`);
+    const lanes = planned.lanes.map((lane) => lane.name);
+    const given = JSON.parse(env.LANES_JSON || '[]');
+    if (JSON.stringify(lanes) !== JSON.stringify(given)) {
+      throw new Error(`the run's plan gives ${job} the lanes ${lanes.join(', ')}, not ${given.join(', ')}`);
+    }
+    write(`[ci-plan] ${job} runs ${lanes.join(' and ')} of the run's plan\n`);
+    return 0;
+  }
   if (command === 'reused') {
     // The plan's job ids main reused, for ci-times.cjs merge --reused-jobs, and the run they come from.
     const reuse = JSON.parse(argument(rest, '--reuse') || 'null');
@@ -317,7 +340,7 @@ function main(args = process.argv.slice(2), { env = process.env, write = (text) 
     for (const error of errors) process.stderr.write(`[ci-plan] ${error}\n`);
     return errors.length ? 1 : 0;
   }
-  throw new Error('Usage: plan-ci.cjs <plan|files|reused|verify> ...');
+  throw new Error('Usage: plan-ci.cjs <plan|files|check|reused|verify> ...');
 }
 
 if (require.main === module) process.exitCode = main();

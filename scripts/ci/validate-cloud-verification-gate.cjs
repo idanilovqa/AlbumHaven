@@ -142,9 +142,7 @@ function validateReuse(input) {
 }
 
 // P9-CI-041: a matrix job's result is success when every job it ran succeeded, so the gate also
-// checks that the run's matrix was every functional job of the contract, not a subset.
-const FUNCTIONAL_JOBS = require('../../tests/ci/functional-shards.json').jobs.map((job) => job.name);
-
+// checks that the run's matrix was every functional job of the run's plan (plannedFunctionalJobs), not a subset.
 function validateTrusted(input) {
   const reuse = validateReuse(input);
   const errors = [...reuse.errors, ...validateSelection(input, () => true, reuse.reused)];
@@ -153,13 +151,15 @@ function validateTrusted(input) {
   errors.push(...validateStartWave(input, () => true));
   if (input.selectedJobs?.includes?.('e2e_functional')) {
     const ran = reuse.reused.has('e2e_functional') ? [] : input.functionalJobs || [];
-    // Without reuse the matrix is the contract's list as it stands; with reuse the legs that ran and those reused
+    // Without reuse the matrix is the plan's list as it stands; with reuse the legs that ran and those reused
     // together are that list, each once.
     const legs = reuse.functionalLegs.length || reuse.reused.has('e2e_functional')
       ? [...ran, ...reuse.functionalLegs].sort() : ran;
-    const contract = legs === ran ? FUNCTIONAL_JOBS : [...FUNCTIONAL_JOBS].sort();
-    if (JSON.stringify(legs) !== JSON.stringify(contract)) {
-      errors.push(`e2e_functional must run all ${FUNCTIONAL_JOBS.length} functional jobs`);
+    const planned = input.plannedFunctionalJobs || [];
+    const expected = legs === ran ? planned : [...planned].sort();
+    if (!planned.length) errors.push('e2e_functional was selected, but the run\'s plan has no functional job');
+    else if (JSON.stringify(legs) !== JSON.stringify(expected)) {
+      errors.push(`e2e_functional must run all ${planned.length} functional jobs of the run's plan`);
     }
   }
   const reviewExpectations = Object.hasOwn(REVIEW_EXPECTATIONS, input.reviewMode)
@@ -216,4 +216,4 @@ function cli() {
 
 if (require.main === module) cli();
 
-module.exports = { ANDROID_JOBS, FUNCTIONAL_JOBS, OWNERSHIP_JOB, REQUIRED_JOBS, START_WAVE_JOB, WAVE_TWO_JOBS, REVIEW_EXPECTATIONS, validateReviewPrerequisites, validateCloudVerificationGate };
+module.exports = { ANDROID_JOBS, OWNERSHIP_JOB, REQUIRED_JOBS, START_WAVE_JOB, WAVE_TWO_JOBS, REVIEW_EXPECTATIONS, validateReviewPrerequisites, validateCloudVerificationGate };

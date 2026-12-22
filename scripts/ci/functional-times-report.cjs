@@ -1,0 +1,91 @@
+'use strict';
+
+// A functional job's time report for the CI time store (scripts/ci/ci-times.cjs) and the gate's exactly-once
+// check (plan-ci.cjs verify): each planned case its lanes ran, from the lanes' blob reports, with its time and
+// whether it passed, and the setups in the planner's own terms (plan-functional-suite.cjs): an invocation's setup
+// is a later invocation's wall less its tests, and the job's setup is the job's time less its longest lane, a lane
+// being its cases plus one invocation setup per invocation. A failed case's once-only rerun (validate-functional-shards
+// runFunctionalShard) is the same case: it is reported once, with its first attempt's time, passed only if both passed.
+//   node scripts/ci/functional-times-report.cjs --plan <file> --job <name> --started-at <iso> --out <file>
+//     (each lane's blobs are in $RUNNER_TEMP/functional-lane-<lane>/functional-blobs, as run-functional-lane.ps1 keeps them)
+const fs = require('node:fs');
+const path = require('node:path');
+
+const { readShardBlobs } = require('./playwright-blob-timings.cjs');
+
+function median(values) {
+  const sorted = [...values].sort((left, right) => left - right);
+  if (!sorted.length) return null;
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+// A blob names a test by its file's base name and title, within its invocation's config and project.
+function resultKey(config, project, file, title) {
+  return [config, project, path.posix.basename(String(file).replaceAll('\\', '/')), title].join('\u0000');
+}
+
+function finishFunctionalReport({ plan, job, seconds, run, attempt, lanes }) {
+  const planned = plan.jobs.find((entry) => entry.suite === 'functional' && entry.name === job);
+  if (!planned) throw new Error(`the run's plan has no functional job ${job}`);
+  const units = new Map();
+  const invocationSetups = [];
+  const laneCases = [];
+  for (const lane of planned.lanes) {
+    const owned = new Map(lane.invocations.flatMap((invocation) => invocation.cases.map((ownedCase) => [
+      resultKey(invocation.config, invocation.project, ownedCase.test, ownedCase.case),
+      `functional:${invocation.config}|${invocation.project}|${String(ownedCase.test).replaceAll('\\', '/')}|${ownedCase.case}`,
+    ])));
+    const invocations = lanes[lane.name] || [];
+    let tests = 0;
+    for (const [index, invocation] of invocations.entries()) {
+      const own = invocation.tests.reduce((sum, entry) => sum + entry.seconds, 0);
+      tests += own;
+      if (index > 0) invocationSetups.push(invocation.wallSeconds - own);
+      for (const entry of invocation.tests) {
+        const key = resultKey(invocation.config, invocation.project, entry.file, entry.title);
+        const name = owned.get(key) || `functional:${invocation.config}|${invocation.project}|${entry.file}|${entry.title}`;
+        const passed = entry.status === 'passed' || entry.status === 'skipped';
+        const first = units.get(name);
+        if (first) first.passed &&= passed;
+        else units.set(name, { unit: name, seconds: Math.round(entry.seconds * 10) / 10, passed });
+      }
+    }
+    laneCases.push({ tests, invocations: invocations.length });
+  }
+  const invocationSetup = median(invocationSetups);
+  const longest = Math.max(0, ...laneCases.map((lane) => lane.tests + lane.invocations * (invocationSetup ?? 0)));
+  return {
+    run: String(run ?? ''), attempt: String(attempt ?? ''), job: `functional:${job}`, imageCase: 'usual', seconds: Math.round(seconds), units: [...units.values()],
+    setups: {
+      ...(invocationSetup === null ? {} : { 'functional:invocation': Math.round(invocationSetup * 10) / 10 }),
+      'functional:job': Math.max(0, Math.round(seconds - longest)),
+    },
+  };
+}
+
+function argument(args, name) {
+  const at = args.indexOf(name);
+  return at >= 0 ? args[at + 1] : undefined;
+}
+
+function main(args = process.argv.slice(2), { env = process.env, now = Date.now() } = {}) {
+  const plan = JSON.parse(fs.readFileSync(argument(args, '--plan'), 'utf8'));
+  const job = argument(args, '--job');
+  const started = Date.parse(argument(args, '--started-at'));
+  if (!Number.isFinite(started)) throw new Error('--started-at needs the job\'s start time');
+  const planned = plan.jobs.find((entry) => entry.suite === 'functional' && entry.name === job);
+  const lanes = Object.fromEntries((planned?.lanes || []).map((lane) => {
+    const directory = path.join(env.RUNNER_TEMP, `functional-lane-${lane.name}`, 'functional-blobs');
+    return [lane.name, fs.existsSync(directory) ? readShardBlobs(directory) : []];
+  }));
+  const report = finishFunctionalReport({ plan, job, seconds: (now - started) / 1000, run: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT, lanes });
+  const out = argument(args, '--out');
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, `${JSON.stringify(report)}\n`, 'utf8');
+  return 0;
+}
+
+if (require.main === module) process.exitCode = main();
+
+module.exports = { finishFunctionalReport, main };

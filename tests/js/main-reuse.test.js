@@ -15,15 +15,21 @@ const SELECTED = ['test_js', 'test_python', 'test_android', 'e2e_functional', 'e
 function selection(overrides = {}) {
   return {
     pipeline_mode: 'full', skip_tests: 'false', change_class: 'full', selected_jobs_json: JSON.stringify(SELECTED),
-    functional_jobs_json: JSON.stringify(FUNCTIONAL.map((name) => ({ name }))),
+    functional_case_count: '425',
     performance_selection_json: JSON.stringify({ 'scan-library': ['scan-cold'], 'gallery-artwork-diversity': ['gallery-artwork-diversity'] }),
     ...overrides,
   };
 }
 
 // The run's plan (scripts/ci/plan-ci.cjs): main takes over the pull request run's plan, so both are equal.
-function plan(units = { 'scan-library': ['performance:scan-cold'], 'gallery-artwork-diversity': ['performance:gallery-artwork-diversity'] }) {
-  return { schemaVersion: 1, runId: '100', jobs: Object.entries(units).map(([shard, list]) => ({ id: `performance:${shard}`, suite: 'performance', shard, units: list })) };
+function plan(
+  units = { 'scan-library': ['performance:scan-cold'], 'gallery-artwork-diversity': ['performance:gallery-artwork-diversity'] },
+  functional = Object.fromEntries(FUNCTIONAL.map((name) => [name, [`functional:c|p|${name}.spec.js|FTC-1 one`]])),
+) {
+  return { schemaVersion: 1, runId: '100', jobs: [
+    ...Object.entries(units).map(([shard, list]) => ({ id: `performance:${shard}`, suite: 'performance', shard, units: list })),
+    ...Object.entries(functional).map(([name, list]) => ({ id: `functional:${name}`, suite: 'functional', name, units: list })),
+  ] };
 }
 
 function input(overrides = {}) {
@@ -180,7 +186,7 @@ test('the workflow runs reuse only on main pushes and every reusable job honours
   const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8');
   // Without a reuse decision the matrices are scope's classification, unchanged.
   assert.match(workflow, /reused_jobs_json: \$\{\{ steps\.reuse\.outputs\.reused_jobs_json \|\| '\[\]' \}\}/);
-  assert.match(workflow, /functional_jobs_run_json: \$\{\{ steps\.reuse\.outputs\.functional_jobs_run_json \|\| steps\.classify\.outputs\.functional_jobs_json \}\}/);
+  assert.match(workflow, /functional_jobs_run_json: \$\{\{ steps\.reuse\.outputs\.functional_jobs_run_json \|\| steps\.plan\.outputs\.functional_jobs_json \|\| '\[\]' \}\}/);
   assert.match(workflow, /performance_shards_run_json: \$\{\{ steps\.reuse\.outputs\.performance_shards_run_json \|\| steps\.plan\.outputs\.performance_shards_json \|\| '\[\]' \}\}/);
   assert.match(workflow, /- name: Decide main-run reuse\r?\n\s+if: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && steps\.classify\.outputs\.pipeline_mode == 'full' \}\}/);
   assert.match(workflow, /- name: Verify main-run reuse\r?\n\s+if: \$\{\{ github\.event_name == 'push' && needs\.review_scope\.outputs\.reuse_json != 'null' \}\}/);
@@ -276,4 +282,13 @@ test("main's previous tip must be inside the run's head, and a missing or zero b
   const unknown = await safeDecide(api({ runs }), input({ tree, base: '1'.repeat(40), contains }));
   assert.equal(unknown.reuse, null);
   assert.match(unknown.reason, /main runs everything/);
+});
+
+test('a functional job is reused only when both plans give it the same cases', async () => {
+  const changed = plan(undefined, { 'functional-job-1': ['functional:c|p|functional-job-1.spec.js|FTC-1 one'], 'functional-job-2': ['functional:c|p|other.spec.js|FTC-2 two'] });
+  const { reuse } = await decideReuse(api(), input({ plan: { ...changed, inheritedFrom: '100' } }));
+  assert.deepEqual(reuse.functionalLegs, ['functional-job-1']);
+  assert.equal(reuse.jobs.includes('e2e_functional'), false);
+  const unplanned = await decideReuse(api(), input({ reusedPlan: null }));
+  assert.deepEqual(unplanned.reuse.functionalLegs, [], 'without both plans no functional job is reused');
 });

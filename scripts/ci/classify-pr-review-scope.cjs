@@ -15,10 +15,7 @@ const {
   selectIntermediateJobs,
   selectPipelineTier,
 } = require('./pipeline-change-class.cjs');
-const {
-  FUNCTIONAL_SHARDS: FUNCTIONAL_SHARD_CONFIGS,
-  PERFORMANCE_PROFILES,
-} = require('./resolve-ci-shard.cjs');
+const { PERFORMANCE_PROFILES } = require('./resolve-ci-shard.cjs');
 
 const INCREMENTAL_LINE_LIMIT = 250;
 const FOCUSED_E2E_LABEL = 'ci:focused-e2e';
@@ -36,9 +33,8 @@ const SUPPORTED_FOCUSED_AREAS = Object.freeze([
   'loops',
   'responsive-visual',
 ]);
-const FUNCTIONAL_SHARDS = Object.freeze(Object.keys(FUNCTIONAL_SHARD_CONFIGS));
-// Functional labels name suites (ci:e2e:<suite>); the shards that run them follow the measured
-// assignment in tests/ci/functional-shards.json, and each shard runs only that suite's cases.
+// Functional labels name suites (ci:e2e:<suite>); the run plans the selected cases of the registry
+// (tests/ci/functional-shards.json `cases`) into jobs (scripts/ci/plan-ci.cjs), and each runs only those.
 const FUNCTIONAL_SUITE_LABELS = Object.freeze(Object.keys(require('./validate-functional-shards.cjs').FUNCTIONAL_SUITES));
 const PHASE7_TARGETS = ['phase7-auth', 'phase7-admin'];
 // Performance labels name fixture profiles (ci:e2e-performance:<profile>); the CI planner (scripts/ci/plan-ci.cjs)
@@ -457,26 +453,29 @@ function runCli(env = process.env) {
   });
   // Hosted reviews belong to the merge candidate of a pull request.
   if (pipeline.pipelineMode !== 'full' || eventName !== 'pull_request') review.mode = 'none';
-  let focusedSelection = { shards: [], selectedCases: [] };
+  const { functionalUnit, readRegistry } = require('./plan-functional-suite.cjs');
+  const registry = readRegistry();
+  let focusedSelection = { selectedCases: [] };
   if ((pipeline.pipelineMode === 'focused-e2e' || runs('e2e_functional'))
     && (pipeline.focusedAreas.length || pipeline.focusedFunctionalSuites.length)) {
     const { selectFunctionalCases } = require('./validate-functional-shards.cjs');
-    const contract = JSON.parse(fs.readFileSync(require('node:path').join(__dirname, '..', '..', 'tests', 'ci', 'functional-shards.json'), 'utf8'));
-    focusedSelection = selectFunctionalCases(contract, pipeline.focusedStage === 'exact'
-      ? { exactCases: pipeline.focusedExactCases, suites: pipeline.focusedFunctionalSuites }
-      : { areas: pipeline.focusedAreas, suites: pipeline.focusedFunctionalSuites });
+    focusedSelection = selectFunctionalCases({ shards: [{ name: 'registry', invocations: [{ cases: registry.cases }] }] },
+      pipeline.focusedStage === 'exact'
+        ? { exactCases: pipeline.focusedExactCases, suites: pipeline.focusedFunctionalSuites }
+        : { areas: pipeline.focusedAreas, suites: pipeline.focusedFunctionalSuites });
   }
-  const areaShards = focusedSelection.shards.map((shard) => shard.name);
-  const functionalShards = {
-    full: runs('e2e_functional') ? FUNCTIONAL_SHARDS : [],
-    intermediate: areaShards,
-    'focused-e2e': areaShards,
-  }[pipeline.pipelineMode];
-  // P9-CI-041: the selected shards run as lanes of their contract jobs, each job running only its selected lanes.
-  const functionalJobs = require('./validate-functional-shards.cjs').functionalJobsForShards(
-    require('../../tests/ci/functional-shards.json'),
-    functionalShards,
-  );
+  // The selected registry cases, for the plan (plan-ci.cjs --functional-cases): a full run all of them, an
+  // intermediate or focused run the named areas', suites' or cases'. A file, not an output: the plan step of this
+  // job reads it, and the list grows with the registry.
+  const functionalCases = {
+    full: runs('e2e_functional') ? registry.cases : [],
+    intermediate: focusedSelection.selectedCases,
+    'focused-e2e': focusedSelection.selectedCases,
+  }[pipeline.pipelineMode].map(functionalUnit);
+  const functionalCasesFile = env.FUNCTIONAL_CASES_FILE
+    || require('node:path').join(env.RUNNER_TEMP || require('node:os').tmpdir(), 'ci-plan', 'functional-cases.json');
+  fs.mkdirSync(require('node:path').dirname(functionalCasesFile), { recursive: true });
+  fs.writeFileSync(functionalCasesFile, `${JSON.stringify(functionalCases)}\n`, 'utf8');
   // A shared-fixture change runs every target of each profile it reaches; an intermediate run, only the impact
   // targets; a focused run, its labelled profiles whole and its named targets alone at the exact stage.
   const performance = performanceSelection({
@@ -515,8 +514,8 @@ function runCli(env = process.env) {
     `focused_suites_json=${JSON.stringify(pipeline.focusedFunctionalSuites)}`,
     `focused_performance_targets_json=${JSON.stringify(pipeline.focusedPerformanceTargets)}`,
     `focused_run_cases_json=${JSON.stringify(focusedSelection.selectedCases.map((ownedCase) => ownedCase.case))}`,
-    `functional_shards_json=${JSON.stringify(functionalShards)}`,
-    `functional_jobs_json=${JSON.stringify(functionalJobs)}`,
+    `functional_cases_file=${functionalCasesFile}`,
+    `functional_case_count=${functionalCases.length}`,
     `performance_selection_json=${JSON.stringify(performance)}`,
     `change_class=${changeClass}`,
     `selected_jobs_json=${JSON.stringify(selectedJobs)}`,
@@ -525,7 +524,7 @@ function runCli(env = process.env) {
     `run_node_windows=${String(runs('test_node_windows'))}`,
     `run_python=${String(runs('test_python'))}`,
     `run_production_parity=${String(runs('e2e_production_parity'))}`,
-    `run_functional=${String(functionalShards.length > 0)}`,
+    `run_functional=${String(functionalCases.length > 0)}`,
     `run_performance=${String(runPerformance)}`,
     `run_phase7_auth=${String(runPhase7Auth)}`,
     `run_phase7_admin=${String(runPhase7Admin)}`,
@@ -533,7 +532,7 @@ function runCli(env = process.env) {
     `run_mobile_e2e=${String(runs('e2e_mobile'))}`,
     `run_android=${String(runs('test_android'))}`,
     `selected_families_json=${JSON.stringify([
-      ...(functionalShards.length ? ['e2e_functional'] : []),
+      ...(functionalCases.length ? ['e2e_functional'] : []),
       ...(runPhase7Auth ? ['e2e_phase7_auth'] : []),
       ...(runPhase7Admin ? ['e2e_phase7_admin'] : []),
       ...(runPerformance ? ['e2e_performance_ci'] : []),
@@ -550,7 +549,6 @@ module.exports = {
   FOCUSED_E2E_LABEL,
   FOCUSED_RELATED_LABEL,
   FORCE_FULL_REVIEW_LABEL,
-  FUNCTIONAL_SHARDS,
   INCREMENTAL_LINE_LIMIT,
   PERFORMANCE_PROFILE_NAMES,
   PHASE7_TARGETS,

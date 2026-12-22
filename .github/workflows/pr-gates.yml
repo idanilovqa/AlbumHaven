@@ -1831,8 +1831,8 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      # P9-CI-041: each job runs its shards side by side as lanes (tests/ci/functional-shards.json jobs);
-      # runner-exclusive packs run one lane to a job (question 27).
+      # P9-CI-041: each job runs its lanes of the run's plan side by side (scripts/ci/plan-functional-suite.cjs);
+      # a runner-exclusive lane runs alone in its job (question 27).
       max-parallel: 33
       matrix:
         job: ${{ fromJSON(needs.review_scope.outputs.functional_jobs_run_json) }}
@@ -1882,6 +1882,24 @@ jobs:
       - name: Sample this machine's CPU speed
         run: node scripts/ci/cpu-sample.cjs
 
+      # The run's plan (scripts/ci/plan-ci.cjs check), before the job's setup: a missing plan, one whose SHA-256 is not
+      # the run's, or one that does not give this job these lanes stops the job. It never plans by itself.
+      - name: Download the run's plan
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-plan
+          path: ${{ runner.temp }}/ci-plan
+
+      - name: Check the run's plan
+        env:
+          PLAN_SHA256: ${{ needs.review_scope.outputs.plan_sha256 }}
+          LANES_JSON: ${{ toJSON(matrix.job.lanes) }}
+        run: >-
+          node scripts/ci/plan-ci.cjs check
+          --plan "$env:RUNNER_TEMP\ci-plan\ci-plan.json"
+          --sha256 "$env:PLAN_SHA256"
+          --job "${{ matrix.job.name }}"
+
       - name: Fetch functional fixture
         env:
           ALBUM_HAVEN_FIXTURES_TOKEN: ${{ secrets.ALBUM_HAVEN_FIXTURES_TOKEN }}
@@ -1930,28 +1948,37 @@ jobs:
       - name: Expand Windows IPv4 dynamic port range
         run: netsh interface ipv4 set dynamicport tcp start=10000 num=55535
 
-      # Each lane provisions, runs and tears down its own shard (scripts/ci/run-functional-job.ps1).
+      # Each lane provisions, runs and tears down its lane of the plan (scripts/ci/run-functional-job.ps1). The plan
+      # already holds only the selected cases, so a focused or intermediate run passes no selection of its own.
       - name: Run functional lanes
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_functional_chrome.outputs.chrome-path }}
-          FOCUSED_CASES_JSON: ${{ needs.review_scope.outputs.focused_exact_cases_json }}
-          FOCUSED_AREAS_JSON: ${{ needs.review_scope.outputs.focused_areas_json }}
-          FOCUSED_SUITES_JSON: ${{ needs.review_scope.outputs.focused_suites_json }}
+          PLAN_SHA256: ${{ needs.review_scope.outputs.plan_sha256 }}
           LANES_JSON: ${{ toJSON(matrix.job.lanes) }}
         run: |
-          $arguments = @()
-          if ("${{ needs.review_scope.outputs.pipeline_mode }}" -in @("focused-e2e", "intermediate")) {
-            if ("${{ needs.review_scope.outputs.focused_stage }}" -eq "exact") {
-              @($env:FOCUSED_CASES_JSON | ConvertFrom-Json) | ForEach-Object { $arguments += "--run-case=$_" }
-            } else {
-              @($env:FOCUSED_AREAS_JSON | ConvertFrom-Json) | ForEach-Object { $arguments += "--run-area=$_" }
-            }
-            @($env:FOCUSED_SUITES_JSON | ConvertFrom-Json) | ForEach-Object { $arguments += "--run-suite=$_" }
-          }
           .\scripts\ci\run-functional-job.ps1 `
             -Lanes @($env:LANES_JSON | ConvertFrom-Json) `
             -DatabaseSuffix "f_${{ github.run_id }}_${{ github.run_attempt }}_${{ strategy.job-index }}" `
-            -RunArguments $arguments
+            -RunArguments @("--plan=$env:RUNNER_TEMP\ci-plan\ci-plan.json", "--plan-sha256=$env:PLAN_SHA256")
+
+      # The job's time report (scripts/ci/functional-times-report.cjs): each planned case its lanes ran, from their
+      # blobs, with the job's time from the runner's start of the job, for the gate's exactly-once check and ci_times.
+      - name: Write the job's time report
+        if: ${{ !cancelled() }}
+        run: |
+          $worker = Get-Process -Name Runner.Worker | Sort-Object StartTime -Descending | Select-Object -First 1
+          node scripts/ci/functional-times-report.cjs --plan "$env:RUNNER_TEMP\ci-plan\ci-plan.json" --job "${{ matrix.job.name }}" `
+            --started-at $worker.StartTime.ToUniversalTime().ToString('o') --out "$env:RUNNER_TEMP\ci-times-report\ci-times-report.json"
+          if ($LASTEXITCODE -ne 0) { throw 'The job time report was not written.' }
+
+      - name: Upload the job's time report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-times-${{ matrix.job.name }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\ci-times-report\ci-times-report.json
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload functional foundation version manifests
         if: ${{ always() }}
@@ -2822,8 +2849,10 @@ jobs:
       functional_change: ${{ steps.classify.outputs.functional_change }}
       functional_lines: ${{ steps.classify.outputs.functional_lines }}
       binary_functional_change: ${{ steps.classify.outputs.binary_functional_change }}
-      functional_shards_json: ${{ steps.classify.outputs.functional_shards_json }}
-      functional_jobs_json: ${{ steps.classify.outputs.functional_jobs_json }}
+      functional_jobs_json: ${{ steps.plan.outputs.functional_jobs_json || '[]' }}
+      functional_case_count: ${{ steps.classify.outputs.functional_case_count }}
+      # The plan file's SHA-256: every functional job checks the plan it downloads against it.
+      plan_sha256: ${{ steps.plan.outputs.plan_sha256 }}
       # The CI plan (scripts/ci/plan-ci.cjs): the performance and browser jobs and each one's units. A rerun of failed jobs
       # keeps these outputs, so it runs the same plan.
       performance_selection_json: ${{ steps.classify.outputs.performance_selection_json }}
@@ -2838,7 +2867,7 @@ jobs:
       # and the functional and performance legs still to run. Elsewhere nothing is reused.
       reuse_json: ${{ steps.reuse.outputs.reuse_json || 'null' }}
       reused_jobs_json: ${{ steps.reuse.outputs.reused_jobs_json || '[]' }}
-      functional_jobs_run_json: ${{ steps.reuse.outputs.functional_jobs_run_json || steps.classify.outputs.functional_jobs_json }}
+      functional_jobs_run_json: ${{ steps.reuse.outputs.functional_jobs_run_json || steps.plan.outputs.functional_jobs_json || '[]' }}
       performance_shards_run_json: ${{ steps.reuse.outputs.performance_shards_run_json || steps.plan.outputs.performance_shards_json || '[]' }}
       run_functional: ${{ steps.classify.outputs.run_functional }}
       run_performance: ${{ steps.classify.outputs.run_performance }}
@@ -2922,7 +2951,7 @@ jobs:
       # A push to main takes over the plan of the pull request run main reuse would take jobs from, so that main
       # reuse compares the same jobs (scripts/ci/main-reuse.cjs candidate, scripts/ci/plan-ci.cjs inheritPlan).
       - name: Find the pull request run whose plan main takes over
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.classify.outputs.pipeline_mode == 'full' && (steps.classify.outputs.run_performance == 'true' || steps.classify.outputs.run_components == 'true' || steps.classify.outputs.run_mobile_e2e == 'true' || steps.classify.outputs.run_phase7_auth == 'true' || steps.classify.outputs.run_phase7_admin == 'true') }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.classify.outputs.pipeline_mode == 'full' && (steps.classify.outputs.run_functional == 'true' || steps.classify.outputs.run_performance == 'true' || steps.classify.outputs.run_components == 'true' || steps.classify.outputs.run_mobile_e2e == 'true' || steps.classify.outputs.run_phase7_auth == 'true' || steps.classify.outputs.run_phase7_admin == 'true') }}
         id: candidate
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -2934,7 +2963,7 @@ jobs:
           SELECTION_SKIP_TESTS: ${{ steps.classify.outputs.skip_tests }}
           SELECTION_CHANGE_CLASS: ${{ steps.classify.outputs.change_class }}
           SELECTION_SELECTED_JOBS_JSON: ${{ steps.classify.outputs.selected_jobs_json }}
-          SELECTION_FUNCTIONAL_JOBS_JSON: ${{ steps.classify.outputs.functional_jobs_json }}
+          SELECTION_FUNCTIONAL_CASE_COUNT: ${{ steps.classify.outputs.functional_case_count }}
           SELECTION_PERFORMANCE_SELECTION_JSON: ${{ steps.classify.outputs.performance_selection_json }}
           SELECTION_RUN_FUNCTIONAL: ${{ steps.classify.outputs.run_functional }}
           SELECTION_RUN_PERFORMANCE: ${{ steps.classify.outputs.run_performance }}
@@ -2965,7 +2994,7 @@ jobs:
       # The measured times (scripts/ci/ci-times.cjs): a pull request reads its own entries, then main's; main reads
       # only its own. Without an entry the plan uses tests/ci/ci-times-fallback.json and says so.
       - name: Restore the measured CI times
-        if: ${{ (steps.classify.outputs.run_performance == 'true' || steps.classify.outputs.run_components == 'true' || steps.classify.outputs.run_mobile_e2e == 'true' || steps.classify.outputs.run_phase7_auth == 'true' || steps.classify.outputs.run_phase7_admin == 'true') }}
+        if: ${{ (steps.classify.outputs.run_functional == 'true' || steps.classify.outputs.run_performance == 'true' || steps.classify.outputs.run_components == 'true' || steps.classify.outputs.run_mobile_e2e == 'true' || steps.classify.outputs.run_phase7_auth == 'true' || steps.classify.outputs.run_phase7_admin == 'true') }}
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ci-times/ci-times.json
@@ -2973,7 +3002,7 @@ jobs:
           restore-keys: ci-times-v1-
 
       - name: Plan the run
-        if: ${{ (steps.classify.outputs.run_performance == 'true' || steps.classify.outputs.run_components == 'true' || steps.classify.outputs.run_mobile_e2e == 'true' || steps.classify.outputs.run_phase7_auth == 'true' || steps.classify.outputs.run_phase7_admin == 'true') }}
+        if: ${{ (steps.classify.outputs.run_functional == 'true' || steps.classify.outputs.run_performance == 'true' || steps.classify.outputs.run_components == 'true' || steps.classify.outputs.run_mobile_e2e == 'true' || steps.classify.outputs.run_phase7_auth == 'true' || steps.classify.outputs.run_phase7_admin == 'true') }}
         id: plan
         env:
           PLAN_SELECTION_JSON: ${{ steps.classify.outputs.performance_selection_json }}
@@ -2987,6 +3016,7 @@ jobs:
           --store "$RUNNER_TEMP/ci-times/ci-times.json"
           --inherit "$RUNNER_TEMP/reused-plan/ci-plan.json"
           --out "$RUNNER_TEMP/ci-plan/ci-plan.json"
+          --functional-cases "${{ steps.classify.outputs.functional_cases_file }}"
           --github-output "$GITHUB_OUTPUT"
           --summary "$GITHUB_STEP_SUMMARY"
 
@@ -3010,7 +3040,7 @@ jobs:
           SELECTION_SKIP_TESTS: ${{ steps.classify.outputs.skip_tests }}
           SELECTION_CHANGE_CLASS: ${{ steps.classify.outputs.change_class }}
           SELECTION_SELECTED_JOBS_JSON: ${{ steps.classify.outputs.selected_jobs_json }}
-          SELECTION_FUNCTIONAL_JOBS_JSON: ${{ steps.classify.outputs.functional_jobs_json }}
+          SELECTION_FUNCTIONAL_CASE_COUNT: ${{ steps.classify.outputs.functional_case_count }}
           SELECTION_PERFORMANCE_SELECTION_JSON: ${{ steps.classify.outputs.performance_selection_json }}
           SELECTION_RUN_FUNCTIONAL: ${{ steps.classify.outputs.run_functional }}
           SELECTION_RUN_PERFORMANCE: ${{ steps.classify.outputs.run_performance }}
@@ -3053,13 +3083,14 @@ jobs:
           HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
           CI_MAIN_REUSE: ${{ vars.CI_MAIN_REUSE }}
           PERFORMANCE_SHARDS_JSON: ${{ steps.plan.outputs.performance_shards_json || '[]' }}
+          FUNCTIONAL_JOBS_JSON: ${{ steps.plan.outputs.functional_jobs_json || '[]' }}
           CI_PLAN_PATH: ${{ runner.temp }}/ci-plan/ci-plan.json
           REUSED_PLAN_PATH: ${{ runner.temp }}/reused-plan/ci-plan.json
           SELECTION_PIPELINE_MODE: ${{ steps.classify.outputs.pipeline_mode }}
           SELECTION_SKIP_TESTS: ${{ steps.classify.outputs.skip_tests }}
           SELECTION_CHANGE_CLASS: ${{ steps.classify.outputs.change_class }}
           SELECTION_SELECTED_JOBS_JSON: ${{ steps.classify.outputs.selected_jobs_json }}
-          SELECTION_FUNCTIONAL_JOBS_JSON: ${{ steps.classify.outputs.functional_jobs_json }}
+          SELECTION_FUNCTIONAL_CASE_COUNT: ${{ steps.classify.outputs.functional_case_count }}
           SELECTION_PERFORMANCE_SELECTION_JSON: ${{ steps.classify.outputs.performance_selection_json }}
           SELECTION_RUN_FUNCTIONAL: ${{ steps.classify.outputs.run_functional }}
           SELECTION_RUN_PERFORMANCE: ${{ steps.classify.outputs.run_performance }}
@@ -3763,6 +3794,7 @@ jobs:
     name: CI Times
     needs:
       - review_scope
+      - e2e_functional
       - e2e_performance_ci
       - test_components
       - e2e_mobile
@@ -4021,9 +4053,10 @@ jobs:
           SELECTION_SKIP_TESTS: ${{ needs.review_scope.outputs.skip_tests }}
           SELECTION_CHANGE_CLASS: ${{ needs.review_scope.outputs.change_class }}
           SELECTION_SELECTED_JOBS_JSON: ${{ needs.review_scope.outputs.selected_jobs_json }}
-          SELECTION_FUNCTIONAL_JOBS_JSON: ${{ needs.review_scope.outputs.functional_jobs_json }}
+          SELECTION_FUNCTIONAL_CASE_COUNT: ${{ needs.review_scope.outputs.functional_case_count }}
           SELECTION_PERFORMANCE_SELECTION_JSON: ${{ needs.review_scope.outputs.performance_selection_json }}
           PERFORMANCE_SHARDS_JSON: ${{ needs.review_scope.outputs.performance_shards_json }}
+          FUNCTIONAL_JOBS_JSON: ${{ needs.review_scope.outputs.functional_jobs_json }}
           SELECTION_RUN_FUNCTIONAL: ${{ needs.review_scope.outputs.run_functional }}
           SELECTION_RUN_PERFORMANCE: ${{ needs.review_scope.outputs.run_performance }}
           SELECTION_RUN_PHASE7_AUTH: ${{ needs.review_scope.outputs.run_phase7_auth }}
@@ -4089,6 +4122,7 @@ jobs:
           CHANGE_CLASS: ${{ needs.review_scope.outputs.change_class }}
           SELECTED_JOBS_JSON: ${{ needs.review_scope.outputs.selected_jobs_json }}
           FUNCTIONAL_JOBS_JSON: ${{ needs.review_scope.outputs.functional_jobs_run_json }}
+          PLANNED_FUNCTIONAL_JOBS_JSON: ${{ needs.review_scope.outputs.functional_jobs_json }}
           REUSE_JSON: ${{ needs.review_scope.outputs.reuse_json }}
           REVIEW_SCOPE_RESULT: ${{ needs.review_scope.result }}
           REVIEW_PREREQUISITES_RESULT: ${{ needs.review_prerequisites.result }}
@@ -4108,6 +4142,7 @@ jobs:
             changeClass = $env:CHANGE_CLASS
             selectedJobs = @($env:SELECTED_JOBS_JSON | ConvertFrom-Json)
             functionalJobs = @($env:FUNCTIONAL_JOBS_JSON | ConvertFrom-Json | ForEach-Object { $_.name })
+            plannedFunctionalJobs = @($env:PLANNED_FUNCTIONAL_JOBS_JSON | ConvertFrom-Json | ForEach-Object { $_.name })
             performanceShards = @($env:PERFORMANCE_SHARDS_JSON | ConvertFrom-Json)
             jobResults = @{
               test_js = $env:TEST_JS_RESULT

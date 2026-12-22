@@ -19,7 +19,7 @@ const FORCE_TRAILER = /^CI-Full-Run:\s*true\s*$/im;
 
 // Every scope output that decides what runs and how. Two runs with the same digest selected the same jobs.
 const SELECTION_FIELDS = Object.freeze([
-  'pipeline_mode', 'skip_tests', 'change_class', 'selected_jobs_json', 'functional_jobs_json', 'performance_selection_json',
+  'pipeline_mode', 'skip_tests', 'change_class', 'selected_jobs_json', 'functional_case_count', 'performance_selection_json',
   'run_functional', 'run_performance', 'run_phase7_auth', 'run_phase7_admin', 'run_mobile_e2e', 'run_android',
   'run_test_js', 'run_components', 'run_node_windows', 'run_python', 'run_production_parity',
   'focused_stage', 'focused_run_cases_json', 'focused_performance_targets_json',
@@ -117,15 +117,15 @@ function latestExecutions(executions) {
   return { latest };
 }
 
-// A performance leg is the same job in both runs only when both plans give it the same units: main takes over the
-// pull request run's plan (scripts/ci/plan-ci.cjs inheritPlan), and without both plans no leg is reused.
-function samePlannedLegs(plan, reusedPlan, legs) {
+// A functional or performance leg is the same job in both runs only when both plans give it the same units: main
+// takes over the pull request run's plan (scripts/ci/plan-ci.cjs inheritPlan), and without both plans no leg is reused.
+function samePlannedLegs(plan, reusedPlan, legs, suite) {
   if (!plan || !reusedPlan) return [];
   const { jobUnits } = require('./plan-ci.cjs');
   const ours = jobUnits(plan);
   const theirs = jobUnits(reusedPlan);
   return legs.filter((leg) => {
-    const id = `performance:${leg}`;
+    const id = `${suite}:${leg}`;
     return ours[id] && theirs[id] && JSON.stringify(ours[id]) === JSON.stringify(theirs[id]);
   });
 }
@@ -159,7 +159,10 @@ function provenSelection(run, executions, { selectedJobs, functionalLegs, perfor
   }
   const legs = {};
   const selectedLegs = { functionalLegs, performanceShards };
-  const sameLegs = { functionalLegs, performanceShards: samePlannedLegs(plan, reusedPlan, performanceShards) };
+  const sameLegs = {
+    functionalLegs: samePlannedLegs(plan, reusedPlan, functionalLegs, 'functional'),
+    performanceShards: samePlannedLegs(plan, reusedPlan, performanceShards, 'performance'),
+  };
   for (const [job, { legName, selectionKey }] of Object.entries(LEG_JOBS)) {
     if (!selectedJobs.includes(job)) continue;
     const all = selectedLegs[selectionKey];
@@ -277,6 +280,7 @@ function readPlan(file) {
 
 function inputFromEnv(env) {
   const selection = selectionFromEnv(env);
+  const functionalJobs = JSON.parse(env.FUNCTIONAL_JOBS_JSON || '[]');
   const forced = env.CI_MAIN_REUSE === 'off' ? 'repository variable CI_MAIN_REUSE is off'
     : FORCE_TRAILER.test(env.HEAD_COMMIT_MESSAGE || '') ? 'commit trailer CI-Full-Run: true' : '';
   return {
@@ -288,8 +292,9 @@ function inputFromEnv(env) {
     now: Date.now(),
     selection,
     selectedJobs: JSON.parse(selection.selected_jobs_json || '[]'),
-    functionalLegs: JSON.parse(selection.functional_jobs_json || '[]').map((job) => job.name),
-    // The planned performance jobs (scripts/ci/plan-ci.cjs) and the two plans main reuse compares.
+    // The planned functional and performance jobs (scripts/ci/plan-ci.cjs) and the two plans main reuse compares.
+    functionalJobs,
+    functionalLegs: functionalJobs.map((job) => job.name),
     performanceShards: JSON.parse(env.PERFORMANCE_SHARDS_JSON || '[]'),
     plan: readPlan(env.CI_PLAN_PATH),
     reusedPlan: readPlan(env.REUSED_PLAN_PATH),
@@ -331,7 +336,7 @@ async function cli(argv = process.argv.slice(2), env = process.env) {
       target.changedPaths = execFileSync('git', ['diff', '--name-only', env.BASE_SHA, head], { encoding: 'utf8' }).split('\n').filter(Boolean);
     });
     const { reuse } = decision;
-    const functional = JSON.parse(input.selection.functional_jobs_json || '[]');
+    const functional = input.functionalJobs;
     const shards = input.performanceShards;
     writeOutputs({
       reason: decision.reason,

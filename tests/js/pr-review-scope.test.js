@@ -513,6 +513,7 @@ function runScopeCli({
   const filename = classifierPath;
   const localRequire = createRequire(filename);
   let output = '';
+  const written = {};
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
     module, __dirname: path.dirname(filename),
@@ -526,6 +527,8 @@ function runScopeCli({
           return Object.hasOwn(repoFiles, repoFile) ? repoFiles[repoFile] : fs.readFileSync(file, encoding);
         },
         appendFileSync: (_filename, value) => { output += value; },
+        mkdirSync: () => {},
+        writeFileSync: (file, value) => { written[file] = value; },
       };
       if (name === 'node:child_process') return { execFileSync: (_command, args) => {
         if (args[0] === 'merge-base') return 'a'.repeat(40);
@@ -544,12 +547,14 @@ function runScopeCli({
     PR_BASE_SHA: 'b'.repeat(40), PR_HEAD_SHA: 'd'.repeat(40),
     PR_LAST_REVIEWED_SHA: numstatByBase['c'.repeat(40)] === undefined ? '' : 'c'.repeat(40),
     PR_LABELS_JSON: JSON.stringify(labels), PR_BODY: focusedBody, GITHUB_EVENT_PATH: 'event.json',
-    GITHUB_REPOSITORY: 'owner/app', GITHUB_OUTPUT: 'output',
+    GITHUB_REPOSITORY: 'owner/app', GITHUB_OUTPUT: 'output', FUNCTIONAL_CASES_FILE: 'functional-cases.json',
   });
-  return Object.fromEntries(output.trim().split('\n').map((line) => {
+  const values = Object.fromEntries(output.trim().split('\n').map((line) => {
     const split = line.indexOf('=');
     return [line.slice(0, split), line.slice(split + 1)];
   }));
+  // The selected functional cases the plan reads (plan-ci.cjs --functional-cases), from the file the classifier wrote.
+  return { ...values, functionalCases: JSON.parse(written[values.functional_cases_file] || 'null') };
 }
 
 test('Android jobs follow the whole pull request even when the review is incremental', () => {
@@ -727,7 +732,7 @@ test('the classifier records the change class and per-job flags of each class', 
   const ciOnly = run('3\t1\tscripts/ci/shard-plan.cjs\n', { workflow: PIPELINE, repoFiles: REPO });
   assert.equal(ciOnly.change_class, 'ci-only');
   assert.deepEqual(jobs(ciOnly), ['test_js', 'e2e_functional']);
-  assert.equal(JSON.parse(ciOnly.functional_shards_json).length, 56);
+  assert.equal(ciOnly.functionalCases.length, 425, 'every functional case');
   const selector = run('3\t1\tscripts/ci/performance-change-impact.cjs\n', { workflow: PIPELINE, repoFiles: REPO });
   assert.equal(selector.change_class, 'full');
   const mixed = run('3\t1\tapps/android-shell/app/build.gradle.kts\n2\t0\tmusic_app/app.py\n');
@@ -812,12 +817,12 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
   assert.equal(areas.run_functional, 'true');
   assert.deepEqual(JSON.parse(areas.focused_areas_json), ['problematic-files']);
   assert.equal(areas.focused_stage, 'related');
-  const { selectFunctionalCases } = require('../../scripts/ci/validate-functional-shards.cjs');
-  const areaSelection = selectFunctionalCases(JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'ci', 'functional-shards.json'), 'utf8')), { areas: ['problematic-files'], suites: [] });
-  assert.deepEqual(JSON.parse(areas.functional_shards_json), areaSelection.shards.map((shard) => shard.name), 'only the named area');
-  const areaJobs = JSON.parse(areas.functional_jobs_json);
-  assert.deepEqual(areaJobs.flatMap((job) => job.lanes).sort(), areaSelection.shards.map((shard) => shard.name).sort(),
-    'each selected shard runs as a lane of its job, and no other shard does');
+  const { functionalUnit, readRegistry } = require('../../scripts/ci/plan-functional-suite.cjs');
+  const { functionalCaseAreas } = require('../../scripts/ci/validate-functional-shards.cjs');
+  const areaCases = readRegistry().cases.filter((ownedCase) => functionalCaseAreas(ownedCase).includes('problematic-files'));
+  assert.ok(areaCases.length > 0);
+  assert.deepEqual(areas.functionalCases, areaCases.map(functionalUnit), 'the named area\'s cases, and no other case');
+  assert.equal(areas.functional_case_count, String(areaCases.length));
   const quiet = runScopeCli({ numstatByBase: { [mergeBase]: '2\t1\tmusic_app/services/unmapped_helper.py\n' } });
   assert.equal(quiet.run_performance, 'false', 'no impact target, no performance shard');
   // The intermediate tier still prunes by class.
@@ -831,8 +836,8 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
     assert.equal(output.pipeline_mode, 'full', JSON.stringify(options));
     assert.deepEqual(jobs(output), TEST_JOBS.filter((job) => !job.startsWith('test_android')));
     assert.deepEqual(JSON.parse(output.performance_selection_json), ALL_PERFORMANCE);
-    assert.equal(JSON.parse(output.functional_shards_json).length, 56);
-    assert.equal(JSON.parse(output.functional_jobs_json).length, 33);
+    assert.equal(output.functionalCases.length, 425, 'every functional case');
+    assert.equal(output.functional_case_count, '425');
   }
   const merged = values({ eventName: 'push', action: 'push', labels: ['run_reviews'] });
   assert.equal(merged.mode, 'none', 'the merged head has no hosted review');

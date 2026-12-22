@@ -61,6 +61,8 @@ VARIANTS = ("missing", "deploy", "ready", "started")
 APPLICATION_SCHEMAS = ("app", "integration", "library", "ops")
 FUNCTIONAL_PROFILE = "functional-core"
 LOADER_PATH = REPOSITORY_ROOT / "scripts" / "ci" / "load-fixture-profile.py"
+# The app code whose services prepare the image's projections; a change to it is a new image.
+APP_ROOT = REPOSITORY_ROOT / "music_app"
 
 
 def _load_fixture_loader() -> Any:
@@ -144,8 +146,20 @@ def migration_ledger_sha256(connection: Any) -> str:
     return digest.hexdigest()
 
 
+def _app_code_sha256(root: Path) -> str:
+    """Every app file's path and bytes, in path order; bytecode caches are left out."""
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts or path.suffix == ".pyc":
+            continue
+        digest.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def image_key(*, fixture_sha256: str, migrations_sha256: str, profile: str = FUNCTIONAL_PROFILE) -> str:
-    """The image's version: its fixture, schema and builder. A change to any of them is a new image."""
+    """The image's version: its fixture, schema, builder and the app code that prepared it. A change to any of
+    them is a new image, also where a cache key would not say so."""
     builder = hashlib.sha256()
     for path in (Path(__file__).resolve(), LOADER_PATH):
         builder.update(path.read_bytes())
@@ -155,6 +169,7 @@ def image_key(*, fixture_sha256: str, migrations_sha256: str, profile: str = FUN
         "fixtureSha256": fixture_sha256,
         "migrationsSha256": migrations_sha256,
         "builderSha256": builder.hexdigest(),
+        "appSha256": _app_code_sha256(APP_ROOT),
     }
     return hashlib.sha256(json.dumps(material, sort_keys=True).encode("utf-8")).hexdigest()
 

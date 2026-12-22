@@ -376,6 +376,24 @@ def test_the_image_key_changes_with_the_fixture_or_the_schema():
     assert base != image.image_key(fixture_sha256="1" * 64, migrations_sha256="2" * 64, profile="synthetic-large-library")
 
 
+def test_the_image_key_changes_with_the_app_code_that_prepared_it(tmp_path, monkeypatch):
+    # The prepared image holds projections the app's own code built, so a change to music_app is a new image even
+    # where a cache key would not say so. Bytecode caches are not code.
+    app = tmp_path / "music_app"
+    (app / "services").mkdir(parents=True)
+    (app / "services" / "index.py").write_text("VERSION = 1\n", encoding="utf-8")
+    monkeypatch.setattr(image, "APP_ROOT", app)
+    base = image.image_key(fixture_sha256="1" * 64, migrations_sha256="2" * 64)
+    (app / "__pycache__").mkdir()
+    (app / "__pycache__" / "index.cpython-311.pyc").write_bytes(b"cache")
+    assert image.image_key(fixture_sha256="1" * 64, migrations_sha256="2" * 64) == base
+    (app / "services" / "index.py").write_text("VERSION = 2\n", encoding="utf-8")
+    assert image.image_key(fixture_sha256="1" * 64, migrations_sha256="2" * 64) != base
+    (app / "services" / "index.py").write_text("VERSION = 1\n", encoding="utf-8")
+    (app / "services" / "moved.py").write_text("", encoding="utf-8")
+    assert image.image_key(fixture_sha256="1" * 64, migrations_sha256="2" * 64) != base
+
+
 def test_touched_reports_only_the_application_tables_written_since_the_clone():
     class Server(_FakeServer):
         def connect(self, url, autocommit=False):

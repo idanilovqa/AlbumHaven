@@ -11379,8 +11379,46 @@ def _upsert_local_album_featured_artist_sql() -> str:
     """
 
 
+# The credits a snapshot names, and the condition for a stored credit it does not name. A library's first full scan
+# synchronizes its credits in the transaction that wrote them, so the planner has no statistics and takes every
+# table for a few rows; plain joins then became nested loops that parsed the snapshot again for each stored credit
+# (238 s at 8,000 credits). This shape keeps every step linear whatever the planner believes: `limit 1` looks each
+# album and artist up by its unique key, and `not in` hashes the snapshot's credits once. A null kind names no
+# credit, and one in the `not in` list would keep every credit, so it is left out.
+_CURRENT_FEATURED_ROWS_CTE = """
+        current_featured_rows as (
+          select
+            albums.id as album_id,
+            artists.id as artist_id,
+            incoming.featured_kind
+          from jsonb_to_recordset(%(current_featured_rows)s::jsonb)
+            as incoming(album_key text, artist_key text, featured_kind text)
+          join bootstrap_context on true
+          join lateral (
+            select id from library.local_albums
+            where library_id = bootstrap_context.library_id and album_key = incoming.album_key
+            limit 1
+          ) as albums on true
+          join lateral (
+            select id from library.local_artists
+            where library_id = bootstrap_context.library_id and artist_key = incoming.artist_key
+            limit 1
+          ) as artists on true
+          where incoming.featured_kind is not null
+        )
+"""
+_FEATURED_ROW_NOT_CURRENT = """
+          and (
+            library.local_album_featured_artists.album_id,
+            library.local_album_featured_artists.artist_id,
+            library.local_album_featured_artists.featured_kind
+          ) not in (select album_id, artist_id, featured_kind from current_featured_rows)
+"""
+
+
 def _synchronize_local_album_featured_artists_sql() -> str:
-    return """
+    """Delete every synchronized credit the snapshot does not name, over the whole library."""
+    return f"""
         with bootstrap_context as (
           select library.libraries.id as library_id
           from app.bootstrap_owners
@@ -11391,33 +11429,13 @@ def _synchronize_local_album_featured_artists_sql() -> str:
           where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
           limit 1
         ),
-        current_featured_rows as (
-          select
-            library.local_albums.id as album_id,
-            library.local_artists.id as artist_id,
-            incoming.featured_kind
-          from jsonb_to_recordset(%(current_featured_rows)s::jsonb)
-            as incoming(album_key text, artist_key text, featured_kind text)
-          join bootstrap_context on true
-          join library.local_albums
-            on library.local_albums.library_id = bootstrap_context.library_id
-           and library.local_albums.album_key = incoming.album_key
-          join library.local_artists
-            on library.local_artists.library_id = bootstrap_context.library_id
-           and library.local_artists.artist_key = incoming.artist_key
-        )
+        {_CURRENT_FEATURED_ROWS_CTE}
         delete from library.local_album_featured_artists
         using bootstrap_context
         where library.local_album_featured_artists.library_id = bootstrap_context.library_id
           and library.local_album_featured_artists.metadata ->> 'source'
               = any(%(synchronized_sources)s::text[])
-          and not exists (
-            select 1
-            from current_featured_rows
-            where current_featured_rows.album_id = library.local_album_featured_artists.album_id
-              and current_featured_rows.artist_id = library.local_album_featured_artists.artist_id
-              and current_featured_rows.featured_kind = library.local_album_featured_artists.featured_kind
-          );
+          {_FEATURED_ROW_NOT_CURRENT};
     """
 
 
@@ -11762,7 +11780,7 @@ def _quick_scan_missing_candidates_sql() -> str:
 
 
 def _synchronize_targeted_local_album_featured_artists_sql() -> str:
-    return """
+    return f"""
         with bootstrap_context as (
           select library.libraries.id as library_id
           from app.bootstrap_owners
@@ -11781,32 +11799,14 @@ def _synchronize_targeted_local_album_featured_artists_sql() -> str:
             on library.local_albums.library_id = bootstrap_context.library_id
            and library.local_albums.album_key = affected.album_key
         ),
-        current_featured_rows as (
-          select library.local_albums.id as album_id,
-                 library.local_artists.id as artist_id,
-                 incoming.featured_kind
-          from jsonb_to_recordset(%(current_featured_rows)s::jsonb)
-            as incoming(album_key text, artist_key text, featured_kind text)
-          join bootstrap_context on true
-          join library.local_albums
-            on library.local_albums.library_id = bootstrap_context.library_id
-           and library.local_albums.album_key = incoming.album_key
-          join library.local_artists
-            on library.local_artists.library_id = bootstrap_context.library_id
-           and library.local_artists.artist_key = incoming.artist_key
-        )
+        {_CURRENT_FEATURED_ROWS_CTE}
         delete from library.local_album_featured_artists
         using bootstrap_context, affected_albums
         where library.local_album_featured_artists.library_id = bootstrap_context.library_id
           and library.local_album_featured_artists.album_id = affected_albums.album_id
           and library.local_album_featured_artists.metadata ->> 'source'
               = any(%(synchronized_sources)s::text[])
-          and not exists (
-            select 1 from current_featured_rows
-            where current_featured_rows.album_id = library.local_album_featured_artists.album_id
-              and current_featured_rows.artist_id = library.local_album_featured_artists.artist_id
-              and current_featured_rows.featured_kind = library.local_album_featured_artists.featured_kind
-          );
+          {_FEATURED_ROW_NOT_CURRENT};
     """
 
 

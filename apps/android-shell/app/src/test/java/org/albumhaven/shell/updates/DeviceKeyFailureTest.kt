@@ -17,14 +17,15 @@ class DeviceKeyFailureTest {
     private val afterReboot = 4
 
     @Test
-    fun `attestation keys waiting for the network are not ready yet, not unsupported`() {
+    fun `attestation keys waiting for the network wait for the phone to be online, not unsupported`() {
         // Run 51083253457: keystore2 OUT_OF_KEYS_PENDING_INTERNET_CONNECTIVITY, ERROR_ATTESTATION_KEYS_UNAVAILABLE.
-        assertEquals(DeviceKey.Pending, keyFailure(ProviderException("Failed to generate key pair"), KeystoreError(whenOnline, true)))
+        assertEquals(DeviceKey.Offline, keyFailure(ProviderException("Failed to generate key pair"), KeystoreError(whenOnline, true)))
+        assertEquals(DeviceKey.Offline, keyFailure(ProviderException(), KeystoreError(whenOnline, false)))
     }
 
     @Test
-    fun `failures Android would retry are not ready yet`() {
-        for (policy in listOf(backoff, whenOnline, afterReboot)) {
+    fun `other failures Android would retry are not ready yet, for a reason in the phone`() {
+        for (policy in listOf(backoff, afterReboot)) {
             assertEquals(DeviceKey.Pending, keyFailure(ProviderException(), KeystoreError(policy, false)))
         }
         assertEquals(DeviceKey.Pending, keyFailure(ProviderException(), KeystoreError(never, true)))

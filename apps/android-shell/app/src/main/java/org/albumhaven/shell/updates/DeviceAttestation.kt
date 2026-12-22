@@ -101,20 +101,24 @@ data class KeystoreError(val retryPolicy: Int, val transient: Boolean) {
     companion object {
         /** `KeyStoreException.RETRY_NEVER`. */
         const val RETRY_NEVER = 1
+
+        /** `KeyStoreException.RETRY_WHEN_CONNECTIVITY_AVAILABLE`. */
+        const val RETRY_WHEN_CONNECTIVITY_AVAILABLE = 3
     }
 }
 
 /**
  * Whether a key that could not be made never will be, or may on a later check. Only positive
  * evidence makes it permanent: no EC key support in Android Keystore, a spec it rejects, or, from
- * API 33, Android's own "never retry" for a failure it does not call transient. Everything else,
- * such as attestation keys still waiting for the network (RETRY_WHEN_CONNECTIVITY_AVAILABLE), a
- * keystore not ready, or an unexplained failure before API 33, may pass.
+ * API 33, Android's own "never retry" for a failure it does not call transient. Attestation keys
+ * still waiting for the network (RETRY_WHEN_CONNECTIVITY_AVAILABLE) wait for the phone to be online;
+ * everything else, such as a keystore not ready or an unexplained failure before API 33, may pass.
  */
 fun keyFailure(failure: Throwable, keystore: KeystoreError?): DeviceKey = when {
     failure is NoSuchAlgorithmException || failure is NoSuchProviderException ||
         failure is InvalidAlgorithmParameterException -> DeviceKey.Unsupported
     keystore != null && keystore.retryPolicy == KeystoreError.RETRY_NEVER && !keystore.transient -> DeviceKey.Unsupported
+    keystore?.retryPolicy == KeystoreError.RETRY_WHEN_CONNECTIVITY_AVAILABLE -> DeviceKey.Offline
     else -> DeviceKey.Pending
 }
 

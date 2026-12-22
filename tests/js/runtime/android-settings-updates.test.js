@@ -153,14 +153,16 @@ const STATES = [
     update({ state: 'failed', reason: 'insufficient_storage', ...failure }),
     'Not enough storage', 'Free up space on this phone, then try again', action,
   ]),
-  // And a phone whose update key Android cannot make yet, which a later try may fix.
+  // And a failed connection: the server unreachable, or Android needing the phone online for its key.
   ...[
-    [{ error: 'check_failed' }, 'check'],
-    [{ error: 'download_failed', ...ready }, 'download'],
+    [{ error: 'check_failed', reason: 'server_unreachable' }, 'check'],
+    [{ error: 'download_failed', reason: 'server_unreachable', ...ready }, 'download'],
+    [{ error: 'check_failed', reason: 'device_key_offline' }, 'check'],
   ].map(([failure, action]) => [
-    update({ state: 'failed', reason: 'device_key_pending', ...failure }),
-    "Can't connect to the server. Try again later.", null, action,
+    update({ state: 'failed', ...failure }), "Can't connect to the server. Try again later.", null, action,
   ]),
+  // A key failure in the phone itself does not blame the server.
+  [update({ state: 'failed', error: 'check_failed', reason: 'device_key_pending' }), 'Update failed. Try again', null, 'check'],
 ];
 
 for (const [state, label, detail, action] of STATES) {

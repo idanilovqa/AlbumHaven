@@ -6,6 +6,7 @@ item then carries ``pending`` so the client keeps the save's own answer for that
 """
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 
 import psycopg
@@ -134,3 +135,20 @@ def test_live_the_status_poll_reads_a_few_rows_whatever_the_planner_believes_is_
         [[plan]] = connection.execute(
             "explain (analyze, format json) " + index["module"]._REVISION_SQL).fetchone()
     assert scanned(plan["Plan"]) <= 6
+
+
+def test_live_a_pass_that_evaluated_changes_logs_one_line_with_its_time_and_one_without_any_none(index, caplog):
+    caplog.set_level("INFO")
+
+    def lines():
+        return [json.loads(record.args[0]) for record in caplog.records
+                if record.getMessage().startswith("Problematic Files changes evaluated")]
+
+    for album_id in index["albums"].values():
+        _mark(index, album_id)
+    index["module"]._maintain(index["repository"])
+    [line] = lines()
+    assert (line["changes"], line["waiting"]) == (2, 0)
+    assert line["elapsed_ms"] >= 0 and line["cpu_ms"] >= 0
+    index["module"]._maintain(index["repository"])
+    assert len(lines()) == 1

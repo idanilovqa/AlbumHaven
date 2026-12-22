@@ -1001,6 +1001,7 @@ def _bring_up_to_date(repository: Any, connection: Any, library_id: int, *, rebu
             _raise_backfill_failure(error)
     _DUPLICATES_READY.add(repository._database_url)
     evaluated = outrun = 0
+    started, cpu_started = time.perf_counter(), time.thread_time()
     # Walks by key, each mark tried once per walk. A drain's own writes set no mark; a writer's mark set
     # during a walk is free to take afterwards, so another walk evaluates it; a mark a writer still holds is
     # not, so it never makes the pass wait or spin.
@@ -1050,6 +1051,13 @@ def _bring_up_to_date(repository: Any, connection: Any, library_id: int, *, rebu
              as marks""",
         {"library_id": library_id},
     ).fetchone(), "marks"))
+    if evaluated:
+        # Its own CPU time bounds how long the pass can have kept other threads from the interpreter
+        # (FTC-TAGS-026P: a save stood still for 670 ms, and nothing said whether a pass ran beside it).
+        _LOGGER.info("Problematic Files changes evaluated %s", json.dumps({
+            "changes": evaluated, "waiting": left, "elapsed_ms": round((time.perf_counter() - started) * 1000),
+            "cpu_ms": round((time.thread_time() - cpu_started) * 1000),
+        }))
     return left, free
 
 

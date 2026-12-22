@@ -3344,8 +3344,20 @@ test('a metric case under quarantine leaves its target without an expected measu
   assert.equal(_private.createAttemptRecord(selectedArtist, 1, 0, null).measurementExpected, false);
 });
 
-test('a shared-app batch starts one app for its members and recovers only the failing member alone', (t) => {
+function useJobSummary(t) {
+  const summary = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'performance-summary-')), 'summary.md');
+  const previous = process.env.GITHUB_STEP_SUMMARY;
+  process.env.GITHUB_STEP_SUMMARY = summary;
+  t.after(() => {
+    if (previous === undefined) delete process.env.GITHUB_STEP_SUMMARY;
+    else process.env.GITHUB_STEP_SUMMARY = previous;
+  });
+  return () => (fs.existsSync(summary) ? fs.readFileSync(summary, 'utf8') : '');
+}
+
+for (const recoversOnAttempt of [null, 2]) test(`a shared-app batch starts one app for its members and recovers only the failing member alone${recoversOnAttempt ? ', whose recovered pass the job summary names' : ''}`, (t) => {
   usePreloadedFixtureEnv(t, 'artist-family');
+  const readSummary = useJobSummary(t);
   const originalSpawnSync = childProcess.spawnSync;
   const spawns = [];
   const writeHistory = (env, reportId, validation) => {
@@ -3369,7 +3381,15 @@ test('a shared-app batch starts one app for its members and recovers only the fa
     if (command === FAKE_PERFORMANCE_PYTHON) return { error: null, status: 0, stdout: '', stderr: '' };
     spawns.push(args.slice(2));
     const batchRun = spawns.length === 1;
-    writeHistory(options.env, 'artistFamilyLocal', validTimingValidation());
+    const recovered = spawns.length === recoversOnAttempt;
+    writeHistory(options.env, 'artistFamilyLocal', validTimingValidation(
+      recovered ? { actual: 50, passed: true, performanceStatus: 'target-met' } : {},
+    ));
+    if (recovered) {
+      const lastRunPath = _private.resolvePlaywrightLastRunPath(args);
+      fs.mkdirSync(path.dirname(lastRunPath), { recursive: true });
+      fs.writeFileSync(lastRunPath, JSON.stringify({ status: 'passed', failedTests: [] }));
+    }
     if (batchRun) {
       writeHistory(options.env, 'searchAllArtistsLocal', validTimingValidation({
         key: 'allArtistsSelectionMs',
@@ -3381,7 +3401,7 @@ test('a shared-app batch starts one app for its members and recovers only the fa
     }
     return {
       error: null,
-      status: 1,
+      status: recovered ? 0 : 1,
       stdout: [
         ...(batchRun ? [
           '  ok 1 [chrome] > tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js:10:1 > FTC-SEARCH-NAV-005 direct-loads a filtered Ария gallery',
@@ -3389,7 +3409,7 @@ test('a shared-app batch starts one app for its members and recovers only the fa
           '  ok 3 [chrome] > tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js:30:1 > FTC-SEARCH-NAV-003A multi-family search keeps search-scoped All artists',
         ] : []),
         '  ok 4 [chrome] > tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js:5:1 > FTC-SEARCH-NAV-005A Neal Morse scrolling keeps each displayed artist heading unique before and after filtering',
-        '  x 5 [chrome] > tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js:10:1 > FTC-SEARCH-NAV-005A Neal Morse family search, filters, details, settings, and clear-search flows stay responsive on synthetic data',
+        `  ${recovered ? 'ok' : 'x'} 5 [chrome] > tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js:10:1 > FTC-SEARCH-NAV-005A Neal Morse family search, filters, details, settings, and clear-search flows stay responsive on synthetic data`,
         '[playwright-performance-reporter] flush-complete',
       ].join('\n'),
       stderr: '',
@@ -3403,7 +3423,7 @@ test('a shared-app batch starts one app for its members and recovers only the fa
     targetInput: 'search-all-artists,artist-family', realAppBasePort: 5001, scanAppBasePort: 4174,
   });
 
-  assert.equal(exitCode, 1);
+  assert.equal(exitCode, recoversOnAttempt ? 0 : 1);
   const [batchArgs, ...recoveryRuns] = spawns;
   assert.deepEqual(batchArgs.slice(0, 3), [
     'test',
@@ -3411,7 +3431,7 @@ test('a shared-app batch starts one app for its members and recovers only the fa
     'tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js',
   ]);
   assert.ok(batchArgs.includes('--grep=(?:FTC-SEARCH-NAV-003A)|(?:FTC-SEARCH-NAV-005A)'), batchArgs.join(' '));
-  assert.equal(recoveryRuns.length, 2, 'the failing member gets its own recovery runs');
+  assert.equal(recoveryRuns.length, recoversOnAttempt ? 1 : 2, 'the failing member gets its own recovery runs');
   for (const args of recoveryRuns) {
     assert.deepEqual(args.slice(0, 2), ['test', 'tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js']);
   }
@@ -3421,8 +3441,14 @@ test('a shared-app batch starts one app for its members and recovers only the fa
   ), 'utf8'));
   assert.deepEqual(
     [policy('search-all-artists'), policy('artist-family')].map(({ finalStatus, attemptCount }) => ({ finalStatus, attemptCount })),
-    [{ finalStatus: 'passed', attemptCount: 1 }, { finalStatus: 'failed', attemptCount: 3 }],
+    [{ finalStatus: 'passed', attemptCount: 1 }, recoversOnAttempt
+      ? { finalStatus: 'passed', attemptCount: 2 }
+      : { finalStatus: 'failed', attemptCount: 3 }],
   );
+  assert.equal(readSummary(), recoversOnAttempt
+    ? '- [performance-recovery] artist-family: attempt 1 failed (treeNealSelectionMs 301 ms over its 300 ms hard ceiling); '
+      + 'passed on recovery attempt 2\n'
+    : '', 'only a recovered pass is announced');
   assert.ok(fs.existsSync(path.join(
     _private.resolvePerformanceTargetArtifactRoot(performanceRunner.PERFORMANCE_TARGETS['search-all-artists']),
     'history', 'searchAllArtistsLocal', 'index.json',

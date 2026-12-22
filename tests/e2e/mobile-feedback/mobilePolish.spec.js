@@ -2,7 +2,7 @@ import { test, expect } from '../fixtures/mobileFeedbackTest.js';
 import { MobilePolishPage } from '../poms/mobilePolishPage.js';
 import { resizeViewport } from '../helpers/viewportResize.js';
 
-test('phone menus are exclusive, search is joined, gallery pinch and first-touch panel scrolling work', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-037 phone menus are exclusive, search is joined, gallery pinch and first-touch panel scrolling work', async ({ page, app, snapshot }) => {
   const phone = new MobilePolishPage(page);
   await page.setViewportSize({ width: 390, height: 600 });
   await app.search('Northlight');
@@ -43,7 +43,7 @@ test('phone menus are exclusive, search is joined, gallery pinch and first-touch
   await expect(phone.visibleAccountMenu).toBeVisible();
 });
 
-test('Admin is a readable phone table and header Back exits the hierarchy after Loops, Users and Password', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-038 Admin is a readable phone table and header Back exits the hierarchy after Loops, Users and Password', async ({ page, app, snapshot }) => {
   const phone = new MobilePolishPage(page);
   for (const palette of ['black', 'paper', 'parchment-pine']) {
     await phone.usePalette(palette);
@@ -91,7 +91,7 @@ test('Admin is a readable phone table and header Back exits the hierarchy after 
   }
 });
 
-test('Gallery and Admin keep the same desktop shell and page-header geometry', async ({ page, app }) => {
+test('FTC-PHONE-FEEDBACK-039 Gallery and Admin keep the same desktop shell and page-header geometry', async ({ page, app }) => {
   const desktop = new MobilePolishPage(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   const galleryHeader = await desktop.readDesktopGalleryHeaderGeometry();
@@ -101,7 +101,7 @@ test('Gallery and Admin keep the same desktop shell and page-header geometry', a
   await desktop.expectAdminHeaderMatches(galleryHeader);
 });
 
-test('Follow mode locks every phone editor and Rules uses the page-bar navigation dropdown', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-040 Follow mode locks every phone editor and Rules uses the page-bar navigation dropdown', async ({ page, app, snapshot }) => {
   await app.openSettings();
   for (const section of ['backgrounds', 'seekbar', 'selection-accent', 'alerts', 'album-page']) {
     await app.selectSubsection(section);
@@ -121,7 +121,7 @@ test('Follow mode locks every phone editor and Rules uses the page-bar navigatio
   await snapshot('65-rules-page-navigation');
 });
 
-test('phone track tap pauses, double tap restarts, and generated saved loops really play', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-041 phone track tap pauses, double tap restarts, and generated saved loops really play', async ({ page, app, snapshot }) => {
   const phone = new MobilePolishPage(page);
   await phone.usePalette('parchment-pine');
   await app.openSettings();

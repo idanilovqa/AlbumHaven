@@ -1,0 +1,61 @@
+{
+  "tests/py/test_appearance_migration_live.py": {
+    "reason": "Migrates preferences saved by an older schema.",
+    "tests": [
+      "test_live_legacy_selection_accent_survives_aggregate_upgrade",
+      "test_live_parchment_pine_migration_preserves_all_existing_preferences",
+      "test_live_sidebar_migration_preserves_rows_and_revisions"
+    ]
+  },
+  "tests/py/test_cover_lookup_conflict_identity_migration_postgres.py": {
+    "reason": "Upgrades an older conflict index.",
+    "tests": [
+      "test_live_cover_lookup_conflict_identity_repair_upgrades_legacy_index_and_persists_scoped_rows"
+    ]
+  },
+  "tests/py/test_isolated_postgres_baseline_reset.py": {
+    "reason": "Proves when a baseline reset replays the migrations and when it does not.",
+    "tests": [
+      "test_a_change_a_reset_cannot_restore_replays_the_migrations",
+      "test_a_harmless_catalog_rewrite_keeps_the_baseline_without_a_replay",
+      "test_a_reset_after_real_writes_leaves_no_row_of_the_previous_test"
+    ]
+  },
+  "tests/py/test_isolated_postgres_live.py": {
+    "reason": "Tests a pristine bootstrap, a partly migrated upgrade or a migration's own effect.",
+    "tests": [
+      "test_live_accent_folding_migration_recomputes_stored_album_identity",
+      "test_live_auth_preauth_migration_reapply_privileges_and_concurrent_consume",
+      "test_live_isolated_postgres_pristine_bootstrap_cleanup_and_second_run",
+      "test_live_phase6_browse_queries_use_bounded_production_plans_and_search_indexes",
+      "test_live_root_linkage_migration_fails_atomically_then_succeeds_after_remediation",
+      "test_live_root_linkage_resolution_and_production_scan_writer"
+    ]
+  },
+  "tests/py/test_lastfm_session_conflict_identity_migration_postgres.py": {
+    "reason": "Upgrades an older conflict index.",
+    "tests": [
+      "test_live_lastfm_session_conflict_identity_repair_upgrades_partial_only_index"
+    ]
+  },
+  "tests/py/test_musicbrainz_artist_migration_postgres.py": {
+    "reason": "Applies the delivery's migrations over the schema before them, twice.",
+    "tests": [
+      "test_live_migration_is_idempotent_preserves_existing_data_and_enforces_isolation"
+    ]
+  },
+  "tests/py/test_section14_album_identity_repair_migration_postgres.py": {
+    "reason": "Repairs album identities stored by an older schema.",
+    "tests": [
+      "test_live_section14_album_identity_repair_merges_both_corruptions"
+    ]
+  },
+  "tests/py/test_semantic_album_reconciliation_migration_postgres.py": {
+    "reason": "Reconciles albums stored by an older schema.",
+    "tests": [
+      "test_live_cleanup_migration_precedes_identity_enforcement",
+      "test_live_semantic_album_migration_rekeys_all_dependents_without_metadata_loss",
+      "test_runtime_semantic_album_reconciliation_scopes_to_target_identity"
+    ]
+  }
+}

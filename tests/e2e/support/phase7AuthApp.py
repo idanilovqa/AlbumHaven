@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import select
 import signal
 import socket
 import socketserver
@@ -15,14 +16,18 @@ import subprocess
 import sys
 import tempfile
 import threading
+import uuid
 from typing import Any, Callable
 from time import monotonic
+
+import psycopg
 
 from isolatedLibraryApp import (
     configure_isolated_environment,
     hibp_range_fixture_body,
     ProviderFixtureService,
 )
+from fixtureSnapshot import DatabaseSnapshot, FileSnapshot, ResetReport, SnapshotMismatch
 from isolatedPostgres import (
     IsolatedDatabaseOwnershipLock,
     prepare_app_to_serve,
@@ -52,6 +57,9 @@ class CaptureState:
         self.reset_fixture: Callable[[], None] | None = None
         self.database_action: Callable[[str], None] | None = None
         self.database_state: Callable[[], dict[str, object]] | None = None
+        # Resets run one at a time: a test that times out leaves its reset running when its retry asks for one.
+        self.reset_lock = threading.Lock()
+        # Set while no app has to be serving: during a reset, and after a failed one until the next succeeds.
         self.reset_in_progress = threading.Event()
 
     def add(self, payload: bytes) -> None:
@@ -198,10 +206,14 @@ class _ControlHandler(BaseHTTPRequestHandler):
         try:
             if self.path == "/reset":
                 state.delivery_gate.set()
-                state.clear()
-                if state.reset_fixture is None:
-                    raise RuntimeError("Fixture reset is unavailable.")
-                state.reset_fixture()
+                with state.reset_lock:
+                    if self._client_gone():
+                        self.close_connection = True
+                        return
+                    state.clear()
+                    if state.reset_fixture is None:
+                        raise RuntimeError("Fixture reset is unavailable.")
+                    state.reset_fixture()
             elif self.path == "/smtp/hold":
                 state.delivery_gate.clear()
             elif self.path == "/smtp/release":
@@ -217,6 +229,14 @@ class _ControlHandler(BaseHTTPRequestHandler):
             self._json(500, {"detail": str(exc)})
             return
         self._json(200, {"ok": True})
+
+    def _client_gone(self) -> bool:
+        """Whether the client closed its connection while its request waited, so nobody wants the answer."""
+        try:
+            readable, _, _ = select.select([self.connection], [], [], 0)
+            return bool(readable) and self.connection.recv(1, socket.MSG_PEEK) == b""
+        except OSError:
+            return True
 
     def _json(self, status: int, payload: dict[str, object]) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -304,8 +324,6 @@ def _bootstrap_owner(runtime_database_url: str) -> None:
 
 
 def _database_action(setup_database_url: str, action: str) -> None:
-    import psycopg
-
     statements = {
         "age-owner-authentication": """
             update app.account_sessions set authenticated_at = now() - interval '1 day'
@@ -341,7 +359,6 @@ def _database_action(setup_database_url: str, action: str) -> None:
 
 
 def _database_state(setup_database_url: str) -> dict[str, object]:
-    import psycopg
     from psycopg.rows import dict_row
 
     with psycopg.connect(setup_database_url, row_factory=dict_row) as connection:
@@ -462,7 +479,11 @@ def _start_thread(server: Any, name: str) -> threading.Thread:
 class _ServedApp:
     """One production app in its own process, so a fixture reset can stop it, rewrite the tables while
     nothing serves or warms up, and start a fresh process on the same port, as a deploy does. A process,
-    not a thread: an app's shutdown ends its process-wide executors for good."""
+    not a thread: an app's shutdown ends its process-wide executors for good, and no state in a stopped
+    process's memory can reach the next test.
+
+    ``preload`` starts the next process early: it only imports the app's code, then waits for ``start`` to
+    build the app, so a reset spends the import time on stopping the old process and restoring the fixture."""
 
     def __init__(self, port: int, name: str, *, prepare: bool, tls: tuple[str, str] | None = None) -> None:
         self.port = port
@@ -470,28 +491,46 @@ class _ServedApp:
         self.prepare = prepare
         self.tls = tls
         self.process: subprocess.Popen | None = None
+        self.preloaded: subprocess.Popen | None = None
 
-    def start(self) -> None:
+    def preload(self) -> None:
         command = [sys.executable, str(Path(__file__).resolve()), "--serve-app", str(self.port)]
-        process = subprocess.Popen(
+        self.preloaded = subprocess.Popen(
             command + (["--prepare"] if self.prepare else [])
             + (["--tls-cert", self.tls[0], "--tls-key", self.tls[1]] if self.tls else []),
             env=os.environ.copy(),
+            stdin=subprocess.PIPE,
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
+
+    def discard_preloaded(self) -> None:
+        """Ends a preloaded process that was never told to serve: a closed input is its signal to exit."""
+        process, self.preloaded = self.preloaded, None
+        if process is not None:
+            process.stdin.close()
+            try:
+                process.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+    def start(self) -> None:
+        if self.preloaded is None:
+            self.preload()
+        process, self.preloaded = self.preloaded, None
         self.process = process
+        # The app itself says it serves, by creating this file. Probing its port instead costs a second per
+        # early probe on Windows, which retries a refused loopback connection before reporting it. The file
+        # goes with the harness's temporary folder: the app can still hold it open when it is first seen.
+        ready = Path(tempfile.gettempdir()) / f"album-haven-phase7-serving-{uuid.uuid4().hex}"
+        with process.stdin:
+            process.stdin.write(f"{ready}\n".encode("utf-8"))
         deadline = monotonic() + 180
-        while True:
+        while not ready.exists():
             if process.poll() is not None:
                 raise RuntimeError(f"{self.name} exited with {process.returncode} before it started serving.")
-            try:
-                with socket.create_connection(("127.0.0.1", self.port), timeout=1):
-                    return
-            except OSError:
-                pass
             if monotonic() > deadline:
                 raise TimeoutError(f"{self.name} did not start serving within 180 s.")
-            threading.Event().wait(0.1)
+            threading.Event().wait(0.02)
 
     def serving(self) -> bool:
         return self.process is not None and self.process.poll() is None
@@ -510,10 +549,46 @@ class _ServedApp:
         return True
 
 
-def _serve_app(port: int, *, prepare: bool, tls_cert: str | None = None, tls_key: str | None = None) -> None:
+def _reset_served_fixture(
+    served_apps: list[_ServedApp], restore_fixture: Callable[[], str], in_progress: threading.Event,
+) -> None:
+    # A reset rewrites product tables: no app may serve or run its startup rebuilds meanwhile, and the
+    # next app starts from the restored rows exactly as a deploy would (rule 68).
+    in_progress.set()
+    clock = [monotonic()]
+    try:
+        for served in served_apps:
+            served.preload()
+        for served in reversed(served_apps):
+            if not served.stop():
+                raise RuntimeError(f"{served.name} did not stop before the fixture reset.")
+        clock.append(monotonic())
+        outcome = restore_fixture()
+        clock.append(monotonic())
+        for served in served_apps:
+            served.start()
+        clock.append(monotonic())
+    finally:
+        for served in served_apps:
+            served.discard_preloaded()
+    in_progress.clear()
+    stop, fixture, start = (round((end - begin) * 1000) for begin, end in zip(clock, clock[1:]))
+    print(f"Fixture reset: stop_ms={stop} fixture_ms={fixture} start_ms={start} "
+          f"total_ms={stop + fixture + start}; {outcome}", flush=True)
+
+
+def _serve_app(
+    port: int, *, prepare: bool, tls_cert: str | None = None, tls_key: str | None = None, ready: Path | None = None,
+) -> None:
     import asyncio
     import uvicorn
     from music_app import create_asgi_app
+
+    class Server(uvicorn.Server):
+        async def startup(self, sockets=None) -> None:
+            await super().startup(sockets=sockets)
+            if self.started and ready is not None:
+                ready.touch()
 
     app = create_asgi_app()
     if prepare:
@@ -522,10 +597,9 @@ def _serve_app(port: int, *, prepare: bool, tls_cert: str | None = None, tls_key
         app, host="127.0.0.1", port=port, log_level="warning",
         ssl_certfile=tls_cert, ssl_keyfile=tls_key, loop="none",
     )
-    server = uvicorn.Server(config)
+    server = Server(config)
     # The Selector loop, as deployments serve (music_app/services/child_process.py): the Proactor loop's accept
-    # loop stops for good when a client resets mid-accept (WinError 64), as the readiness probe in
-    # _ServedApp.start can, and the app then never answers again.
+    # loop stops for good when a client resets mid-accept (WinError 64), and the app then never answers again.
     with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
         runner.run(server.serve())
     if not server.started:
@@ -539,7 +613,14 @@ def main() -> None:
         serve_args.add_argument("--tls-cert")
         serve_args.add_argument("--tls-key")
         options = serve_args.parse_args(sys.argv[3:])
-        _serve_app(int(sys.argv[2]), prepare=options.prepare, tls_cert=options.tls_cert, tls_key=options.tls_key)
+        import music_app  # noqa: F401  The import a preloaded process does before it is told to serve.
+
+        ready = sys.stdin.buffer.readline().decode("utf-8").strip()
+        if ready:
+            _serve_app(
+                int(sys.argv[2]), prepare=options.prepare, tls_cert=options.tls_cert, tls_key=options.tls_key,
+                ready=Path(ready),
+            )
         return
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
@@ -597,51 +678,52 @@ def main() -> None:
             playback_inventory = prepare_settings_playback_media(temp_root / "media")
         elif args.android_handover_media:
             playback_inventory = prepare_android_handover_media(temp_root / "media")
-        prepare_isolated_database(setup_database_url, runtime_database_url)
-        _bootstrap_owner(runtime_database_url)
-        persist_settings_playback_inventory(
-            setup_database_url, temp_root / "media", playback_inventory,
-            rebuild_relations=args.extended_mobile_media,
-            include_missing_inventory=args.playback_media and not args.mobile_layout_media,
-        )
+        database_snapshot = DatabaseSnapshot(setup_database_url)
+        file_snapshots = [
+            FileSnapshot(temp_root / name, temp_root / "fixture-snapshot" / name) for name in ("media", "app-data")
+        ]
 
-        if args.mobile_layout_media:
-            seed_mobile_recent_history(setup_database_url)
-            seed_mobile_demo_ratings(setup_database_url)
-            if args.extended_mobile_media:
-                seed_mobile_demo_loops(runtime_database_url, playback_inventory, temp_root / "app-data")
+        reset_report = ResetReport()
 
-        def reset_fixture() -> None:
-            # A reset rewrites product tables: no app may serve or run its startup rebuilds meanwhile, and the
-            # next app starts from the rewritten rows exactly as a deploy would (rule 68).
-            state.reset_in_progress.set()
-            try:
-                for served in reversed(served_apps):
-                    if not served.stop():
-                        raise RuntimeError(f"{served.name} did not stop before the fixture reset.")
-                _rewrite_fixture()
-                for served in served_apps:
-                    served.start()
-            finally:
-                state.reset_in_progress.clear()
-
-        def _rewrite_fixture() -> None:
-            reset_application_tables(setup_database_url)
-            seed_bootstrap_owner_and_library(setup_database_url)
+        def seed_fixture() -> None:
+            """Seeds the emptied, migrated database and captures the rows every reset restores."""
             _bootstrap_owner(runtime_database_url)
             persist_settings_playback_inventory(
                 setup_database_url, temp_root / "media", playback_inventory,
                 rebuild_relations=args.extended_mobile_media,
                 include_missing_inventory=args.playback_media and not args.mobile_layout_media,
             )
-
             if args.mobile_layout_media:
-                seed_mobile_recent_history(setup_database_url)
                 seed_mobile_demo_ratings(setup_database_url)
                 if args.extended_mobile_media:
                     seed_mobile_demo_loops(runtime_database_url, playback_inventory, temp_root / "app-data")
+            database_snapshot.capture()
+            seed_current_history()
 
-        state.reset_fixture = reset_fixture
+        def seed_current_history() -> None:
+            # Played minutes ago: written at every reset, never restored from the capture.
+            if args.mobile_layout_media:
+                seed_mobile_recent_history(setup_database_url)
+
+        def restore_fixture() -> str:
+            files = sum(snapshot.restore() for snapshot in file_snapshots)
+            try:
+                tables = database_snapshot.restore()
+            except SnapshotMismatch as error:
+                reset_report.reseeded(str(error))
+                reset_application_tables(setup_database_url)
+                seed_bootstrap_owner_and_library(setup_database_url)
+                seed_fixture()
+                return f"{files} files restored, database seeded from scratch"
+            reset_report.restored()
+            seed_current_history()
+            return f"{files} files and {tables} tables restored"
+
+        prepare_isolated_database(setup_database_url, runtime_database_url)
+        seed_fixture()
+        for files in file_snapshots:
+            files.capture()
+        state.reset_fixture = lambda: _reset_served_fixture(served_apps, restore_fixture, state.reset_in_progress)
         state.database_action = lambda action: _database_action(
             setup_database_url, action
         )

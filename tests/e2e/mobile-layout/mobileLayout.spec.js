@@ -24,7 +24,7 @@ test.beforeEach(async () => {
   expect(response.ok).toBeTruthy();
 });
 
-test('mobile Home and empty Search restore the unfiltered artist tree', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-001 mobile Home and empty Search restore the unfiltered artist tree', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   await page.goto('/');
   await login(app);
@@ -58,7 +58,7 @@ test('mobile Home and empty Search restore the unfiltered artist tree', async ({
   await expect(page).not.toHaveURL(/[?&]q=[^&]+/);
 });
 
-test('mobile login, Home rows, artist drawer, search and right-side family panel', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-002 mobile login, Home rows, artist drawer, search and right-side family panel', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -104,7 +104,7 @@ test('mobile login, Home rows, artist drawer, search and right-side family panel
   expect(errors).toEqual([]);
 });
 
-test('two- and three-column cards and art-only modes persist to a fresh mobile session', async ({ page, mobileBrowserSessions }) => {
+test('FTC-PHONE-LAYOUT-003 two- and three-column cards and art-only modes persist to a fresh mobile session', async ({ page, mobileBrowserSessions }) => {
   const app = new MobileLayoutPage(page);
   await login(app);
   await app.browseArtist();
@@ -133,7 +133,7 @@ test('two- and three-column cards and art-only modes persist to a fresh mobile s
   } finally { await session.close(); }
 });
 
-test('album details are a page, keep the player, support Back and full artwork', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-004 album details are a page, keep the player, support Back and full artwork', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   await login(app);
   await app.browseArtist();
@@ -159,7 +159,7 @@ test('album details are a page, keep the player, support Back and full artwork',
   await expect(app.player).toBeVisible();
 });
 
-test('Appearance and Integrations use pages and restricted utilities are absent', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-005 Appearance and Integrations use pages and restricted utilities are absent', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   await login(app);
   await app.openSettings();
@@ -183,7 +183,7 @@ test('Appearance and Integrations use pages and restricted utilities are absent'
   await capture(page, '12-account');
 });
 
-test('narrow phones do not overflow and wide tablets retain desktop geometry', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-006 narrow phones do not overflow and wide tablets retain desktop geometry', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   await page.setViewportSize({ width: 320, height: 740 });
   await login(app);
@@ -204,7 +204,7 @@ test('narrow phones do not overflow and wide tablets retain desktop geometry', a
 });
 
 
-test('mobile appearance can be customized, saved and linked back without changing the base profile', async ({page}) => {
+test('FTC-PHONE-LAYOUT-007 mobile appearance can be customized, saved and linked back without changing the base profile', async ({page}) => {
   const app = new MobileLayoutPage(page), appearance = new UtilityAppearanceTab(page);
   await login(app);
   await app.openSettings();
@@ -231,7 +231,7 @@ test('mobile appearance can be customized, saved and linked back without changin
   await expect.poll(() => appearance.documentRoot.getAttribute('data-appearance-palette')).toBe(basePalette);
 });
 
-test('real local playback continues across pages and player artwork opens its album', async ({page}) => {
+test('FTC-PHONE-LAYOUT-008 real local playback continues across pages and player artwork opens its album', async ({page}) => {
   const app = new MobileLayoutPage(page), details = new TrackModal(page), player = new GlobalPlayer(page);
   await login(app);
   const mountedPlayer = await player.player.elementHandle();
@@ -266,7 +266,7 @@ test('real local playback continues across pages and player artwork opens its al
   await mountedPlayer.dispose();
 });
 
-test('artists without albums in the selected sources are not in the artist tree', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-009 artists without albums in the selected sources are not in the artist tree', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   const everyArtist = ['Echo Harbor', 'Mira Vale', 'Northlight', 'Northlight & Mira Vale'];
   await login(app);
@@ -297,7 +297,7 @@ test('artists without albums in the selected sources are not in the artist tree'
   await app.expectSourcesDot(false);
 });
 
-test('a source switched off on an artist page leaves its artist out of the tree until it is switched back on', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-010 a source switched off on an artist page leaves its artist out of the tree until it is switched back on', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   const everyArtist = ['Echo Harbor', 'Mira Vale', 'Northlight', 'Northlight & Mira Vale'];
   await login(app);
@@ -332,7 +332,7 @@ test('a source switched off on an artist page leaves its artist out of the tree 
   await expect(app.galleryContextName).toHaveText('Mira Vale');
 });
 
-test('an artist with no albums in the selected sources says so and can show every source again', async ({ page }) => {
+test('FTC-PHONE-LAYOUT-011 an artist with no albums in the selected sources says so and can show every source again', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   await login(app);
   await page.goto('/?surface=albums&artist=Northlight&gallery_scope=all&category=new_arrivals');

@@ -8041,8 +8041,11 @@ test('fixture cleanup channel aborts the managed attempt and retains its databas
           return controller;
         },
         async runPlaywrightProcessFn(_argv, env, _timeout, { signal }) {
+          let currentTime = 0;
           const lifecycle = createManagedAppLifecycle({ environment: env, timeoutMs: 100, pollIntervalMs: 1,
-            async sleep() {
+            now: () => currentTime,
+            async sleep(milliseconds) {
+              currentTime += milliseconds;
               try { await controller.processPendingRequest(); } catch (_error) {}
               const ack = JSON.parse(fs.readFileSync(controller.ackPath, 'utf8'));
               assert.equal(ack.status, 'failed');

@@ -292,7 +292,10 @@ class LibraryFolderCheck:
         )
 
     def _report_progress(self, state: FolderCheckState | None) -> None:
-        self._progress["folder_check_in_progress"] = state is not None
-        self._progress["folder_check_phase"] = state.phase if state is not None else ""
-        self._progress["folder_check_processed"] = min(state.processed, state.total) if state else 0
-        self._progress["folder_check_total"] = state.total if state is not None else 0
+        # One update per batch: in the worker it is announced to web as one message (background-worker slice 5).
+        self._progress.update({
+            "folder_check_in_progress": state is not None,
+            "folder_check_phase": state.phase if state is not None else "",
+            "folder_check_processed": min(state.processed, state.total) if state else 0,
+            "folder_check_total": state.total if state is not None else 0,
+        })

@@ -90,6 +90,9 @@ function buildCompactDataTable(config = {}) {
   if (actionTrack) styleParts.push(`--cdt-action-track: ${actionTrack}`);
   const style = styleParts.length ? ` style="${escapeHtml(styleParts.join('; '))}"` : '';
   const selection = config.selection === 'single' ? 'single' : 'none';
+  // mobileHeaders 'hidden': a phone layout whose rows read on their own (one summary cell) keeps its headers for
+  // screen readers only.
+  const mobileHeaders = config.mobileHeaders === 'hidden' ? ' data-cdt-mobile-headers="hidden"' : '';
 
   const header = headerMode === 'absent'
     ? ''
@@ -105,7 +108,7 @@ function buildCompactDataTable(config = {}) {
     ? `<div data-cdt-empty>${config.emptyHtml || ''}</div>`
     : '';
   const helper = config.helperHtml ? `<div data-cdt-helper>${config.helperHtml}</div>` : '';
-  return `<div class="compact-data-table" id="${escapeHtml(tableId)}" role="table"${ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : ''} data-cdt-headers="${headerMode}" data-cdt-density="${density}" data-cdt-overflow="${overflow}" data-cdt-mobile="${mobile}" data-cdt-frame="${frame}" data-cdt-selection="${selection}"${style}>${header}<div role="rowgroup" class="compact-data-table-body">${body}</div>${empty}${helper}</div>`;
+  return `<div class="compact-data-table" id="${escapeHtml(tableId)}" role="table"${ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : ''} data-cdt-headers="${headerMode}" data-cdt-density="${density}" data-cdt-overflow="${overflow}" data-cdt-mobile="${mobile}" data-cdt-frame="${frame}" data-cdt-selection="${selection}"${mobileHeaders}${style}>${header}<div role="rowgroup" class="compact-data-table-body">${body}</div>${empty}${helper}</div>`;
 }
 
 function buildCompactDataTableDisclosure(config = {}) {

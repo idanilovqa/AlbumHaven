@@ -184,8 +184,8 @@ def _certain_album(album, agreement, release, year) -> dict[str, object] | None:
     return None
 
 
-def _found_album(album, release, tracks, disc, signals) -> dict[str, object]:
-    return {**{key: release.get(key) for key in _DETAILS}, **_pairing(album.get("tracks") or [], tracks),
+def _found_album(album, release, tracks, disc, signals, *, titled: bool = True) -> dict[str, object]:
+    return {**{key: release.get(key) for key in _DETAILS}, **_pairing(album.get("tracks") or [], tracks, titled=titled),
             "local_album_id": album.get("id"), "local_title": album["title"],
             "discogs_release_id": release["id"], "discogs_master_id": release.get("master_id"),
             "discogs_title": release["title"], "discogs_year": release.get("year"), "disc_position": disc,
@@ -231,7 +231,8 @@ def release_by_lengths(album: dict[str, object], fetched: list[tuple[str, dict[s
             release = best[1]
             signals = {"track_count", "durations"} | ({"year"} if release.get("year") == album.get("year")
                                                       else set())
-            return _found_album(album, release, release["tracks"], None, signals)
+            # Picked for its lengths under other titles: the lengths pair it, place by place.
+            return _found_album(album, release, release["tracks"], None, signals, titled=False)
     return None
 
 
@@ -249,20 +250,25 @@ def _media(tracks: list[dict[str, object]]) -> dict[int, list[dict[str, object]]
     return media
 
 
-def pair_discogs_tracks(local_tracks: list[dict[str, object]], tracks: list[dict[str, object]]) -> dict[str, object]:
-    """``pair_tracks`` against Discogs tracks: each by its disc and place on that disc."""
+def pair_discogs_tracks(local_tracks: list[dict[str, object]], tracks: list[dict[str, object]], *,
+                        titled: bool = True) -> dict[str, object]:
+    """``pair_tracks`` against Discogs tracks: each by its disc and place on that disc. ``titled`` False pairs by
+    lengths alone, for a release whose titles are known to differ (``release_by_lengths``): a translated title
+    never contradicts its song there."""
     return pair_tracks(local_tracks, {"media": [
-        {"position": disc, "tracks": [{"title": track["title"], "length": track["length"], "position": place}
+        {"position": disc, "tracks": [{"title": track["title"] if titled else "", "length": track["length"],
+                                       "position": place}
                                       for place, track in enumerate(listed, start=1)]}
         for disc, listed in sorted(_media(tracks).items())]})
 
 
-def _pairing(local_tracks: list[dict[str, object]], tracks: list[dict[str, object]]) -> dict[str, object]:
+def _pairing(local_tracks: list[dict[str, object]], tracks: list[dict[str, object]], *,
+             titled: bool = True) -> dict[str, object]:
     """How the local tracks pair with the matched Discogs tracks, every pair listed: each by its
     disc and place on that disc, and by Discogs' own position ("A1", "2-03")."""
     labels = {(disc, place): track["position"]
               for disc, listed in _media(tracks).items() for place, track in enumerate(listed, start=1)}
-    paired = pair_discogs_tracks(local_tracks, tracks)
+    paired = pair_discogs_tracks(local_tracks, tracks, titled=titled)
     return {"match_quality": paired["quality"], "track_pairing": [
         {**pair, "position": labels[(pair["release_disc"], pair["release_position"])]} for pair in paired["pairing"]]}
 

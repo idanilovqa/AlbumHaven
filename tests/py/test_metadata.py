@@ -7,6 +7,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
+from mutagen.id3 import ID3
 
 from music_app.services import metadata
 
@@ -332,10 +333,9 @@ class _FakeId3Frame:
         self.text = text
 
 
-class _FakeId3Tags:
-    __module__ = "mutagen.id3"
-
+class _FakeId3Tags(ID3):
     def __init__(self):
+        super().__init__()
         self._frames: dict[str, list[object]] = {}
 
     def getall(self, key: str):

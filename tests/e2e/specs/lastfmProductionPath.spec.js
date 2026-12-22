@@ -1,5 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { observeLastfmJourneyRequests } from '../actions/trackModalActions.js';
+import { describeContinuedListen } from '../helpers/continuedListenEvidence.js';
 import {
   LASTFM_CONSECUTIVE_PLAYBACK_TRACKS,
   LASTFM_PLAYBACK_TARGET,
@@ -783,8 +784,10 @@ test('FTC-PLAYBACK-LASTFM-019 a song heard partly, reloaded and heard to its end
       ]);
       const statistics = await utilityIntegrationsActions.readPersistedPlaybackStatistics();
       const listened = statistics.total_listening_seconds - statisticsBaseline.total_listening_seconds;
-      expect(listened).toBeGreaterThanOrEqual(26);
-      expect(listened).toBeLessThanOrEqual(34);
+      // Diagnostics only: each part's segments and the stored listens, for an out-of-range total.
+      const listenEvidence = `Listened ${listened} s. ${describeContinuedListen({ journey, statistics, statisticsBaseline })}`;
+      expect(listened, listenEvidence).toBeGreaterThanOrEqual(26);
+      expect(listened, listenEvidence).toBeLessThanOrEqual(34);
       await utilityIntegrationsActions.expectPlaybackStatistics({
         fullPlays: statisticsBaseline.full_plays + 1,
         partialPlays: statisticsBaseline.partial_plays,

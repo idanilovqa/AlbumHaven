@@ -2,7 +2,7 @@ import { test, expect } from '../fixtures/mobileFeedbackTest.js';
 import { MobileSettingsFeedbackPage } from '../poms/mobileSettingsFeedbackPage.js';
 
 for (const palette of ['black', 'paper', 'parchment-pine']) {
-  test(`Settings menus, empty Rules, and read-only Library use ${palette}`, async ({ page, app, snapshot }) => {
+  test(`FTC-PHONE-FEEDBACK-053 Settings menus, empty Rules, and read-only Library use ${palette}`, async ({ page, app, snapshot }) => {
     const ui = new MobileSettingsFeedbackPage(page);
     await ui.usePalette(palette);
     await ui.openSettings();
@@ -34,7 +34,7 @@ for (const palette of ['black', 'paper', 'parchment-pine']) {
   });
 }
 
-test('Logs cards open Recent activity, export, and preserve Back and Forward', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-054 Logs cards open Recent activity, export, and preserve Back and Forward', async ({ page, app, snapshot }) => {
   const ui = new MobileSettingsFeedbackPage(page);
   await ui.openSettings();
   await ui.selectUtility('log-history');
@@ -71,7 +71,7 @@ test('Logs cards open Recent activity, export, and preserve Back and Forward', a
   await expect(ui.form).not.toBeVisible();
 });
 
-for (const palette of ['black', 'paper', 'parchment-pine']) test(`Problematic Files uses ${palette} cards with persistent detail navigation`, async ({ page, app, snapshot }) => {
+for (const palette of ['black', 'paper', 'parchment-pine']) test(`FTC-PHONE-FEEDBACK-055 Problematic Files uses ${palette} cards with persistent detail navigation`, async ({ page, app, snapshot }) => {
   const ui = new MobileSettingsFeedbackPage(page);
   await ui.usePalette(palette);
   await ui.openSettings();
@@ -98,7 +98,7 @@ for (const palette of ['black', 'paper', 'parchment-pine']) test(`Problematic Fi
   await expect(ui.detail).toContainText(/Missing track number|Missing year/);
 });
 
-test('Loop pickers align their selection and repeat keeps its selected paint', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-056 Loop pickers align their selection and repeat keeps its selected paint', async ({ page, app, snapshot }) => {
   const ui = new MobileSettingsFeedbackPage(page);
   await ui.usePalette('parchment-pine');
   await ui.openFourLoopSong();

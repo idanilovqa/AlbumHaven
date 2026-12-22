@@ -2,7 +2,7 @@ import { test, expect } from '../fixtures/mobileFeedbackTest.js';
 import { MobileLoopsPage } from '../poms/mobileLoopsPage.js';
 
 for (const palette of ['black', 'parchment-pine']) {
-  test(`compact saved-loop players fit phones and operate pitch/speed in ${palette}`, async ({ page, app, snapshot }) => {
+  test(`FTC-PHONE-FEEDBACK-033 compact saved-loop players fit phones and operate pitch/speed in ${palette}`, async ({ page, app, snapshot }) => {
     const loops = new MobileLoopsPage(page);
     await loops.usePalette(palette);
     await loops.openFourLoopSong();
@@ -41,14 +41,14 @@ for (const palette of ['black', 'parchment-pine']) {
   });
 }
 
-test('regular desktop saved-loop blocks retain inline controls and the same four clips', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-034 regular desktop saved-loop blocks retain inline controls and the same four clips', async ({ page, app, snapshot }) => {
   const loops = new MobileLoopsPage(page);
   await loops.openDesktopLoops();
   await snapshot('73-desktop-loop-reference');
 });
 
 for (const palette of ['black', 'parchment-pine']) {
-  test(`mobile loop index filters before opening a song, and Back retains the list in ${palette}`, async ({ page, app, snapshot }) => {
+  test(`FTC-PHONE-FEEDBACK-035 mobile loop index filters before opening a song, and Back retains the list in ${palette}`, async ({ page, app, snapshot }) => {
     const loops = new MobileLoopsPage(page);
     await loops.usePalette(palette);
     await loops.openSettings();
@@ -81,7 +81,7 @@ for (const palette of ['black', 'parchment-pine']) {
 }
 
 
-test('an unavailable saved-loop deep link returns to the usable mobile index', async ({ page, app }) => {
+test('FTC-PHONE-FEEDBACK-036 an unavailable saved-loop deep link returns to the usable mobile index', async ({ page, app }) => {
   const loops = new MobileLoopsPage(page);
   await page.goto('/?mobile_page=utilities&utility_tab=loops&loop_song=removed-review-loop');
   await loops.expectLoopIndex();

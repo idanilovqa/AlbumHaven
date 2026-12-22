@@ -16,7 +16,8 @@ module.exports = defineConfig({
   outputDir: './test-results/mobile-layout',
   workers: 1, fullyParallel: false, ...FAILURE_ONLY_CAPTURE, forbidOnly: Boolean(process.env.CI),
   timeout: 90000, expect: { timeout: 15000 },
-  reporter: [['list'], ['json', { outputFile: 'test-results/mobile-layout-results.json' }]],
+  // JUnit, not JSON: Playwright's JSON report copies the web server's whole environment.
+  reporter: [['list'], ['junit', { outputFile: 'test-results/mobile-layout-results.xml' }]],
   use: {
     ...devices['Pixel 7'], ...resolveBrowserProjectUse(process.env.PLAYWRIGHT_BROWSER || 'chromium'),
     viewport: { width: 390, height: 844 }, deviceScaleFactor: 1,

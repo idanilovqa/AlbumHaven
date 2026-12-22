@@ -156,3 +156,38 @@ test('node-only runs just the JavaScript contracts and checks only their evidenc
   assert.ok(errors.some(error => error.includes('drag')), `missing JS evidence must still fail: ${errors.join('; ')}`);
   assert.equal(fs.existsSync(evidence), false);
 });
+
+test('node-evidence runs nothing and holds the complete suite\'s own reports to the node-only checks', () => {
+  const identified = { interactions: registry.interactions.map(entry => ({ ...entry, testIdentity: `test ${entry.id}` })) };
+  const check = (cases, evidence) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bounded-runner-node-evidence-'));
+    const commands = buildCommands({ registry: identified, python: 'py', reportDir: REPORTS, nodeEvidence: dir });
+    assert.deepEqual(commands.map(([command]) => command), [null]);
+    if (cases) {
+      // Two stages, two reports; a skip in a file no contract names is the suite's own business.
+      const [contracts, guard] = [cases.filter(line => line.includes('a.test.js')), cases.filter(line => !line.includes('a.test.js'))];
+      fs.writeFileSync(path.join(dir, 'node-tests-shared.xml'), `<testsuites>${contracts.join('')}</testsuites>`);
+      fs.writeFileSync(path.join(dir, 'node-tests-alone.xml'), `<testsuites>${guard.join('')}
+        <testcase classname="tests/js/other.test.js" name="windows only"><skipped type="skipped" message="x"/></testcase></testsuites>`);
+    }
+    fs.writeFileSync(path.join(dir, 'bounded-interactions-evidence.jsonl'), evidence.map(line => JSON.stringify(line)).join('\n'));
+    return { dir, errors: commands[0][2]() };
+  };
+  const guards = ['discovery', 'registry', 'counter', 'seeded-defects'].map(name => `tests/js/bounded-interaction-${name}.test.js`)
+    .concat('tests/js/run-bounded-interactions.test.js').map(file => `<testcase classname="${file}" name="guard"/>`);
+  const contract = (name, body = '') => `<testcase classname="tests/js/runtime/a.test.js" name="${name}">${body}</testcase>`;
+  const measured = [{ id: 'drag', test: 'test drag' }, { id: 'drag-twin', test: 'test drag-twin' }];
+  const passing = [...guards, contract('test drag'), contract('test drag-twin')];
+
+  assert.deepEqual(check(passing, measured).errors, []);
+  assert.deepEqual(check([...guards, contract('test drag', '<skipped type="skipped" message="x"/>'), contract('test drag-twin')], measured).errors,
+    ['node test "test drag" was skipped']);
+  assert.deepEqual(check(passing, [measured[0], { id: 'drag', test: 'test drag-twin' }]).errors,
+    ['drag-twin: its test "test drag-twin" did not measure drag-twin']);
+  assert.deepEqual(check(passing.slice(1), measured).errors, ['tests/js/bounded-interaction-discovery.test.js did not run']);
+  // The same title measured from another file does not prove a command naming this one.
+  assert.deepEqual(check([...guards, contract('test drag'), '<testcase classname="tests/js/other.test.js" name="test drag-twin"/>'], measured).errors,
+    ['drag-twin: its test "test drag-twin" did not run in the file its command names']);
+  const missing = check(null, measured);
+  assert.deepEqual(missing.errors, [`no Node suite report in ${missing.dir}`]);
+});

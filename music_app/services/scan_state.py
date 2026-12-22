@@ -203,6 +203,25 @@ def _published_entry_is_newer(published: object, scanned: object) -> bool:
         return False
 
 
+def publish_scan_folders(
+    publish_folders: Callable[..., dict[str, object]],
+    root_id: str,
+    entries: dict[str, dict[str, object]],
+    expected_cover_mutation_revision: int | None,
+) -> dict[str, object]:
+    """One progressive scan batch, published under the inventory lock.
+
+    Newer publications of these files win over the scan's older read (FTC-TAGS-061), and so do covers saved
+    since the scan began (`expected_cover_mutation_revision`): the cover lookup runs during scans (P9-CI-033).
+    """
+    return publish_folders(
+        root_id=root_id,
+        active_file_entries=entries,
+        rebase_under_lock=lambda latest: _without_newer_publications(entries, latest),
+        expected_cover_mutation_revision=expected_cover_mutation_revision,
+    )
+
+
 def _without_newer_publications(
     scanned: Mapping[str, dict[str, object]],
     latest: Mapping[str, object],
@@ -580,11 +599,7 @@ def refresh_library_state(
         if library_state.get(QUEUED_ROOT_CHANGE_KEY):
             # A batch carries no identity: once the roots changed, the queued scan publishes instead.
             return {}
-        result = publish_folders(
-            root_id=root_id,
-            active_file_entries=entries,
-            rebase_under_lock=lambda latest: _without_newer_publications(entries, latest),
-        )
+        result = publish_scan_folders(publish_folders, root_id, entries, expected_cover_mutation_revision)
         revision = int((result or {}).get("inventory_mutation_revision") or 0)
         with cache_lock:
             # Status carries the live revision: open pages refresh the published albums while the scan still reads.

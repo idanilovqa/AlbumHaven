@@ -267,7 +267,7 @@ test('FTC-PLAYBACK-OFFLINE-001 a seek past the received audio offline stays play
 // A laptop that keeps another network interface (a VPN or a virtual
 // adapter) never reports `offline`, and connections made before the outage stay dead afterwards.
 test('FTC-PLAYBACK-OFFLINE-002 with no offline event, a seek past the received audio falls silent at once and stays playing, and after the network returns one press plays the current or another song', {
-  tag: '@area:playback',
+  tag: ['@area:playback', '@runner-exclusive'],
 }, async ({ page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, stepLogger, trackModalActions }, testInfo) => {
   test.setTimeout(8 * 60 * 1000);
   const OTHER_TITLE = 'Medium Cold Signal 07';
@@ -386,7 +386,7 @@ test('FTC-PLAYBACK-OFFLINE-002 with no offline event, a seek past the received a
 // and moves the head there with the first click; the waveform stays; playback goes on when the
 // network is back; one press starts another song after it. A full CPU excuses none of it.
 test('FTC-PLAYBACK-OFFLINE-003 under full CPU load, each seek past the received audio in an outage shows its place at once with one click and keeps the waveform, playback goes on by itself when the network returns, and one press plays another song', {
-  tag: '@area:playback',
+  tag: ['@area:playback', '@runner-exclusive'],
 }, async ({ page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, settingsModalAppBarActions, stepLogger, trackModalActions, utilityAppearanceActions, utilityTabBarActions }, testInfo) => {
   test.setTimeout(10 * 60 * 1000);
   const OTHER_TITLE = 'Medium Cold Signal 07';
@@ -535,7 +535,7 @@ for (const { id, serverBackAfterMs, outcome } of [
   { id: '005', serverBackAfterMs: 60_000, outcome: 'with the server answering 530 for a minute after Wi-Fi returns' },
 ]) {
   test(`FTC-PLAYBACK-OFFLINE-${id} owner round 7 ${outcome}: a click in the received audio plays at once, the head never jumps to the start, the song plays on by itself when the server is back, one Play continues it, and one press plays another song`, {
-    tag: '@area:playback',
+    tag: ['@area:playback', '@runner-exclusive'],
   }, async ({ page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, settingsModalAppBarActions, stepLogger, trackModalActions, utilityAppearanceActions, utilityTabBarActions }, testInfo) => {
     test.setTimeout(12 * 60 * 1000);
     const OTHER_TITLE = 'Medium Cold Signal 07';
@@ -705,7 +705,7 @@ for (const { id, serverBackAfterMs, outcome } of [
 // the third seek stopped playback with an
 // AudioWorklet protocol rejection, a late chunk of the stream the seek had just replaced.
 test('FTC-PLAYBACK-SEEK-001 under full CPU load ten rapid seeks forward and back each show their place, never reset to the start, never stop or disable Play, and the last one plays', {
-  tag: '@area:playback',
+  tag: ['@area:playback', '@runner-exclusive'],
 }, async ({ page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, stepLogger, trackModalActions }) => {
   test.setTimeout(6 * 60 * 1000);
   const player = globalPlayerActions.globalPlayer;
@@ -920,7 +920,7 @@ test('FTC-PLAYBACK-OFFLINE-006 offline, seeks forward and back inside the receiv
 // keeps what arrived, waits on Pause at the head, never says playback is unavailable, and plays on by
 // itself once the server answers. The song reaches the page slowly, so only part of it has arrived.
 test('FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started again, the head never goes back, the button stays Pause, Playback unavailable never shows, and the song plays on by itself within 3 s of the server answering', {
-  tag: '@area:playback',
+  tag: ['@area:playback', '@runner-exclusive'],
 }, async ({ page, galleryActions, globalPlayerActions, managedAppLifecycle, navigationPanelActions, playbackEvidence, stepLogger, trackModalActions }, testInfo) => {
   test.setTimeout(8 * 60 * 1000);
   const SERVER_DOWN_MS = 20_000;
@@ -1003,7 +1003,7 @@ test('FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started 
 // answered, nothing is closed. A seek past the received audio waits on Pause and plays on once the
 // server answers; a song pressed in such a hang starts with that one press once it answers.
 test('FTC-PLAYBACK-OFFLINE-008 while the tunnel takes every connection and answers none, a seek past the received audio waits silently at its place on Pause and plays on by itself within 3 s of the server answering, a song pressed in the hang starts with that one press within 3 s of the server answering, and Playback unavailable never shows', {
-  tag: '@area:playback',
+  tag: ['@area:playback', '@runner-exclusive'],
 }, async ({ page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, stepLogger, trackModalActions }, testInfo) => {
   test.setTimeout(8 * 60 * 1000);
   const AUDIBLE_WITHIN_MS = 3000;
@@ -1092,7 +1092,7 @@ test('FTC-PLAYBACK-OFFLINE-008 while the tunnel takes every connection and answe
 // alert ever appears; one Play continues from the audio that arrived; and once the network is back
 // the listen is saved, counted in the playback statistics.
 test("FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and the listen is saved once the network returns", {
-  tag: '@area:playback',
+  tag: ['@area:playback', '@runner-exclusive'],
 }, async ({ page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, settingsModalAppBarActions, stepLogger, trackModalActions, utilityIntegrationsActions, utilityTabBarActions }, testInfo) => {
   test.setTimeout(6 * 60 * 1000);
   const relay = await startNetworkRelay(Number(new URL(testInfo.project.use.baseURL).port));
@@ -1195,7 +1195,7 @@ test("FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500
 // A song pressed with the network gone waits on Pause and starts by itself once the network is back:
 // the listener never has to press it again. This laptop never reports `offline`.
 test('FTC-PLAYBACK-OFFLINE-010 a song pressed while the network is gone shows Pause and starts by itself within 2 s of the network returning, with no second press', {
-  tag: '@area:playback',
+  tag: ['@area:playback', '@runner-exclusive'],
 }, async ({ page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, stepLogger, trackModalActions }, testInfo) => {
   test.setTimeout(6 * 60 * 1000);
   const AUDIBLE_WITHIN_MS = 2000;

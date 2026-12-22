@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from importlib import import_module
+from io import BytesIO
 
 import pytest
 
@@ -506,6 +508,54 @@ def test_retry_exhaustion_preserves_prior_match_and_records_last_classification(
         }
     ]
     assert repository.automatic_outcomes == []
+
+
+@pytest.mark.parametrize(
+    ("attempt_count", "answer", "state"),
+    [
+        (1, "refused", "retry_wait"),
+        (5, "refused", "retry_wait"),
+        (6, "refused", "exhausted"),
+        (1, "malformed", "needs_review"),
+    ],
+)
+def test_a_job_retries_a_mirror_outage_up_to_its_limit_and_still_fails_on_a_bad_answer(
+    monkeypatch, attempt_count, answer, state,
+):
+    """The real client and transport: the first request marks the loopback mirror down, the job then meets the
+    skip. The six attempts span more time than the skip lasts."""
+    api = enrichment_api()
+    http = import_module("music_app.services.musicbrainz_http")
+    client_module = import_module("music_app.services.musicbrainz_client")
+    monkeypatch.setattr(http, "_URL_CACHE", {})
+    monkeypatch.setattr(http, "_MIRROR_DOWN_UNTIL", 0.0)
+    requests = []
+
+    def mirror(request, **_kwargs):
+        requests.append(request.full_url)
+        if answer == "refused":
+            raise urllib.error.URLError(ConnectionRefusedError("refused"))
+        return BytesIO(b"not json")
+
+    monkeypatch.setattr(http.urllib.request, "urlopen", mirror)
+    client = client_module.MusicBrainzClient(base_url="http://127.0.0.1:5050", user_agent="AlbumHaven/Test")
+    client.lookup_artist(ARTIST_MBID)
+    repository = Repository()
+    repository.claims.append({"id": 17, "local_artist_id": 41, "attempt_count": attempt_count})
+    repository.contexts[17] = {"local_artist_id": 41, "local_name": "Guardian"}
+    processor = api.MusicBrainzArtistEnrichmentProcessor(
+        repository=repository, client=client, resolve_artist=api.resolve_artist, now=lambda: NOW,
+        jitter=lambda _upper_bound: 0,
+    )
+
+    assert processor.process_next(worker_id="worker-a")["state"] == state
+    assert len(repository.retry_calls) == (1 if state == "retry_wait" else 0)
+    assert [job["state"] for job in repository.completed] == ([] if state == "retry_wait" else [state])
+    if answer == "refused":
+        assert len(requests) == 1, "the job met the skip, not the network"
+        waits = [api.retry_delay("provider_unavailable", attempt_count=attempt, jitter=lambda _upper: 0)
+                 for attempt in range(1, 6)]
+        assert sum(waits, timedelta()) > timedelta(seconds=http._MIRROR_DOWN_SECONDS)
 
 
 def test_manual_decision_short_circuits_provider_and_finishes_without_replacement():

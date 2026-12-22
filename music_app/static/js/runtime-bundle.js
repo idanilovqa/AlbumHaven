@@ -2451,49 +2451,56 @@ function withKnownUnreachable(init) {
   return { ...init, headers };
 }
 
+// One projection-backed request. No answer at all, or the device copy's worker giving up on the server,
+// rejects with `serverUnreachable` set; so does a gateway's answer once health checks confirm the server
+// is unreachable, and otherwise it rejects as that request's own failure. Any other answer, a pending
+// 503 included, is returned as it is.
+async function fetchProjectionOnce(url, init) {
+  let response;
+  try {
+    response = await fetchGivingUpWhenUnreachable(url, withKnownUnreachable(init));
+  } catch (error) {
+    // fetch rejects with a TypeError when no answer arrives; an abort is the caller's own.
+    if (error?.name === 'TypeError') {
+      error.serverUnreachable = true;
+      noteServerUnreachable();
+    }
+    throw error;
+  }
+  if (isDeviceCopyGiveUp(response)) {
+    noteServerUnreachable();
+    throw Object.assign(new Error('Album Haven could not be reached.'), { status: response.status, serverUnreachable: true });
+  }
+  if (isGatewayFailure(response)) {
+    const unreachable = await confirmServerUnreachable();
+    throw Object.assign(new Error(unreachable
+      ? `Album Haven could not be reached (${response.status}).`
+      : `Album Haven could not finish this request (${response.status}). Try again.`), {
+      status: response.status, serverUnreachable: unreachable,
+    });
+  }
+  // An answer from the device copy is shown as kept data. Only one carrying the worker's verdict
+  // switches the page to the server unavailable (probed until it answers); one given sooner for
+  // data already kept while the server is only silent (instant return) leaves the state as it is.
+  if (isDeviceCopyAnswer(response)) {
+    serverReachability.copyServed = true;
+    if (response.headers?.get?.('X-Album-Haven-Server') === 'unavailable') noteServerUnreachable();
+    return response;
+  }
+  noteServerReachable();
+  return response;
+}
+
 // While the server publishes the library, projection-backed requests answer 503
 // with a pending code. The same request repeats once per second for up to 60 s;
-// aborting init.signal cancels the wait without another request. No answer at all, or the device
-// copy's worker giving up on the server, rejects with `serverUnreachable` set; so does a gateway's
-// answer once health checks confirm the server is unreachable, and otherwise it rejects as that
-// request's own failure.
+// aborting init.signal cancels the wait without another request. A root artist tree never comes
+// here: it waits for the publication instead (fetchArtistTree).
 async function fetchRetryingPendingProjection(url, init) {
   const signal = init?.signal;
   const deadline = Date.now() + 60000;
   while (true) {
-    let response;
-    try {
-      response = await fetchGivingUpWhenUnreachable(url, withKnownUnreachable(init));
-    } catch (error) {
-      // fetch rejects with a TypeError when no answer arrives; an abort is the caller's own.
-      if (error?.name === 'TypeError') {
-        error.serverUnreachable = true;
-        noteServerUnreachable();
-      }
-      throw error;
-    }
-    if (isDeviceCopyGiveUp(response)) {
-      noteServerUnreachable();
-      throw Object.assign(new Error('Album Haven could not be reached.'), { status: response.status, serverUnreachable: true });
-    }
-    if (isGatewayFailure(response)) {
-      const unreachable = await confirmServerUnreachable();
-      throw Object.assign(new Error(unreachable
-        ? `Album Haven could not be reached (${response.status}).`
-        : `Album Haven could not finish this request (${response.status}). Try again.`), {
-        status: response.status, serverUnreachable: unreachable,
-      });
-    }
-    // An answer from the device copy is shown as kept data. Only one carrying the worker's verdict
-    // switches the page to the server unavailable (probed until it answers); one given sooner for
-    // data already kept while the server is only silent (instant return) leaves the state as it is.
-    if (isDeviceCopyAnswer(response)) {
-      serverReachability.copyServed = true;
-      if (response.headers?.get?.('X-Album-Haven-Server') === 'unavailable') noteServerUnreachable();
-      return response;
-    }
-    noteServerReachable();
-    if (response.status !== 503) return response;
+    const response = await fetchProjectionOnce(url, init);
+    if (response.status !== 503 || isDeviceCopyAnswer(response)) return response;
     const pending = await response.clone().json().catch(() => null);
     if (!['search_projection_pending', 'gallery_projection_pending'].includes(pending?.code) || Date.now() >= deadline) return response;
     await new Promise((resolve, reject) => {
@@ -3329,6 +3336,10 @@ function showAppFormDialog(options = {}) {
   const anchoredPanel = anchor ? modal.querySelector('.confirm-modal-dialog') : null;
   const listeners = [];
   let positionObserver = null;
+  // The actions' size: medium, or small beside a surface whose own buttons are small (the Edits Queue's Split).
+  const sizeActions = small => [cancel, submit, get('alternate')].forEach(button => {
+    button?.classList?.toggle?.('ui-button--small', small); button?.classList?.toggle?.('ui-button--medium', !small);
+  });
   const listen = (node, name, handler) => { node.addEventListener(name, handler); listeners.push([node, name, handler]); };
   let resolve; const promise = new Promise(done => { resolve = done; });
   const owner = { promise, anchor }; activeAppFormDialog = owner;
@@ -3348,6 +3359,7 @@ function showAppFormDialog(options = {}) {
     options.onClose?.(content);
     if (anchoredPanel) { clearTriggerAnchor(anchoredPanel); anchoredPanel.removeAttribute('style'); anchoredPanel.setAttribute('aria-modal', 'true'); modal.classList.remove('app-form-anchored'); }
     modal.classList?.remove('app-form-reading', 'app-form-sheet'); submit.hidden = false;
+    submit.classList?.remove('ui-button--tonal'); submit.classList?.add('ui-button--primary'); sizeActions(false);
     const alternateButton = get('alternate'); if (alternateButton) { alternateButton.hidden = true; alternateButton.textContent = ''; }
     modal.hidden = true; content.innerHTML = ''; activeAppFormDialog = null;
     resolve(value); previousFocus?.focus?.({ preventScroll: true });
@@ -3370,7 +3382,13 @@ function showAppFormDialog(options = {}) {
   title.textContent = options.title || 'Settings'; content.innerHTML = options.contentHtml || ''; error.textContent = '';
   const description = get('description');
   if (description) { description.textContent = options.description || ''; description.hidden = !options.description; }
-  submit.textContent = options.submitLabel || 'Apply'; syncSubmit(); cancel.textContent = options.cancelLabel || 'Cancel';
+  submit.textContent = options.submitLabel || 'Apply'; syncSubmit();
+  // The submit's weight: primary (default), or tonal for a choice that undoes one (Unapprove beside Cancel).
+  const submitVariant = options.submitVariant === 'tonal' ? 'tonal' : 'primary';
+  submit.classList?.toggle('ui-button--primary', submitVariant === 'primary');
+  submit.classList?.toggle('ui-button--tonal', submitVariant === 'tonal');
+  sizeActions(options.buttonSize === 'small');
+  cancel.textContent = options.cancelLabel || 'Cancel';
   // A reading form closes from the title row's X alone (owner, 11-08: every dialog has our X).
   submit.hidden = options.mode === 'reading'; cancel.hidden = options.mode === 'reading';
   if (alternate) { alternate.textContent = options.alternateLabel; alternate.hidden = false; }
@@ -5203,26 +5221,59 @@ function artistDisplayParts(artist) {
   return { name, qualifier: `(${qualifier})`, secondary: [romanizedArtistLabel(name), `(${qualifier})`].filter(Boolean).join(' ') };
 }
 
-function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
+// The tree's leading All artists row, or null when the tree shows none.
+function resolveSidebarAllArtistsRow(view = {}, sidebarArtists = [], options = {}) {
   const showAllArtistsLink = Object.prototype.hasOwnProperty.call(options, 'showAllArtistsOverride')
     && options.showAllArtistsOverride !== null
     ? Boolean(options.showAllArtistsOverride)
     : view.show_all_artists_sidebar_link !== false;
+  if (!showAllArtistsLink) return null;
+  return {
+    count: resolveSidebarArtistCount(view, sidebarArtists),
+    selected: Object.prototype.hasOwnProperty.call(options, 'allArtistsActiveOverride')
+      ? Boolean(options.allArtistsActiveOverride)
+      : !resolveSidebarSelectedArtist(view, options) && isAllArtistsViewShown(view),
+    disabled: !sidebarArtists.length && Boolean(String(view.query || '').trim()),
+  };
+}
+
+function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
+  const allArtists = resolveSidebarAllArtistsRow(view, sidebarArtists, options);
+  return (allArtists ? window.NavigationTree.renderItem({
+    label: 'All artists', href: '/albums', key: 'all-artists', count: allArtists.count,
+    selected: allArtists.selected, attributes: { 'data-nav': '1', 'data-sidebar-all-artists': '1' },
+    disabled: allArtists.disabled,
+  }) + window.NavigationTree.renderSeparator({ label: 'Artists' }) : '') + buildSidebarArtistRowsHtml(view, sidebarArtists, options);
+}
+
+// Puts the tree's markup in `container`. A tree that already leads with All artists keeps that row and its
+// separator, updated in place, and replaces only the rows under them: a window scroll or a newly arrived list
+// never swaps the row out from under a pointer or keyboard on it (FTC-GALLERY-STARTUP-005Q's Home click).
+function renderSidebarListMarkup(container, view = {}, sidebarArtists = [], options = {}) {
+  const allArtists = resolveSidebarAllArtistsRow(view, sidebarArtists, options);
+  const mounted = container.firstElementChild;
+  const separator = mounted?.nextElementSibling;
+  if (!allArtists
+    || !mounted?.matches?.('[data-sidebar-all-artists="1"]')
+    || !separator?.matches?.('.navigation-tree-separator')
+    || (mounted.getAttribute('aria-disabled') === 'true') !== allArtists.disabled) {
+    container.innerHTML = buildSidebarHtml(view, sidebarArtists, options);
+    return;
+  }
+  window.NavigationTree.updateItem(mounted, { count: allArtists.count });
+  window.NavigationTree.setItemSelected(mounted, allArtists.selected);
+  while (separator.nextSibling) separator.nextSibling.remove();
+  separator.insertAdjacentHTML('afterend', buildSidebarArtistRowsHtml(view, sidebarArtists, options));
+}
+
+function buildSidebarArtistRowsHtml(view = {}, sidebarArtists = [], options = {}) {
   const selectedArtist = resolveSidebarSelectedArtist(view, options);
-  const artistCount = resolveSidebarArtistCount(view, sidebarArtists);
-  const allArtistsActive = Object.prototype.hasOwnProperty.call(options, 'allArtistsActiveOverride')
-    ? Boolean(options.allArtistsActiveOverride)
-    : !selectedArtist && isAllArtistsViewShown(view);
   const renderItem = window.NavigationTree.renderItem;
   const virtualWindow = options.virtualWindow?.virtualized
     ? options.virtualWindow
     : { virtualized: false, start: 0, end: sidebarArtists.length, before: 0, after: 0 };
   const visibleArtists = sidebarArtists.slice(virtualWindow.start, virtualWindow.end);
-  let html = showAllArtistsLink ? renderItem({
-    label: 'All artists', href: '/albums', key: 'all-artists', count: artistCount,
-    selected: allArtistsActive, attributes: { 'data-nav': '1', 'data-sidebar-all-artists': '1' },
-    disabled: !sidebarArtists.length && Boolean(String(view.query || '').trim()),
-  }) + window.NavigationTree.renderSeparator({ label: 'Artists' }) : '';
+  let html = '';
   if (!sidebarArtists.length && String(view.query || '').trim()) {
     html += window.NavigationTree.renderEmpty({ text: 'No match found' });
   }
@@ -5249,6 +5300,7 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
   if (virtualWindow.virtualized && virtualWindow.after > 0) {
     html += `<div class="sidebar-virtual-spacer" data-sidebar-virtual-spacer="after" aria-hidden="true" style="height:${virtualWindow.after}px"></div>`;
   }
+  if (options.treeBuilding) html += window.NavigationTree.renderSkeleton();
   return html;
 }
 
@@ -5328,7 +5380,7 @@ function buildSidebarStructureSignature(sidebarArtists = [], options = {}) {
   // An empty search answer shows "No match found", so whether a search is on is part of an empty tree's shape.
   const emptySearch = !sidebarArtists.length && String(options.view?.query || '').trim() ? '1' : '0';
   // The dimmed text (romanized names, split qualifiers) arrives apart from the list.
-  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${artistDisplayLabelsVersion}:${excludedLatinLanguages()}:${virtualWindow}:${emptySearch}`;
+  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${artistDisplayLabelsVersion}:${excludedLatinLanguages()}:${virtualWindow}:${emptySearch}:${options.treeBuilding ? '1' : '0'}`;
 }
 
 function applySidebarSelectionMarkup(container, options = {}) {
@@ -7045,10 +7097,11 @@ function buildGalleryRatingHtml(config = {}) {
 
 // Credited names: each one with a gallery in the library is a text link to it, a name not in
 // the library is text with a tooltip; the text around them ("feat. ", the joins) stays text. tabStop: false keeps
-// the links out of the Tab order (a card's artbox trigger is its only stop, like its title button).
-function buildCreditPartsHtml(parts, { tabStop = true } = {}) {
+// the links out of the Tab order (a card's artbox trigger is its only stop, like its title button); underlined
+// gives the links the text link's underlined variant (a track's featured artists).
+function buildCreditPartsHtml(parts, { tabStop = true, underlined = false } = {}) {
   return parts.map((part) => `${escapeHtml(part.lead || '')}${part.artist
-    ? ButtonComponent.renderButton({ label: part.name, className: 'ui-text-link', title: `Show ${part.artist}`,
+    ? ButtonComponent.renderButton({ label: part.name, className: underlined ? 'ui-text-link ui-text-link--underlined' : 'ui-text-link', title: `Show ${part.artist}`,
       attributes: { 'data-open-artist': part.artist, ...(tabStop ? {} : { tabindex: '-1' }) } })
     : `<span title="Not in your library">${escapeHtml(part.name)}</span>`}${escapeHtml(part.join || '')}`).join('');
 }
@@ -7714,6 +7767,38 @@ function resolveAlbumDetailsCoverSlots(source) {
     ...(slot?.previewUrl || slot?.preview_url ? { previewUrl: String(slot.previewUrl || slot.preview_url) } : {}),
     unavailable: slot?.unavailable === true || !String(slot?.imageUrl || slot?.image_url || ''),
   })).filter((slot) => slot.selectionId);
+}
+
+// Everything Album Details' cover column draws from an album's covers. A picture address on hand right after a save
+// is left out: the same selection keeps the picture it shows whatever its address.
+function albumDetailsCoverSignature(album) {
+  const slots = resolveAlbumDetailsCoverSlots(album).map(({ previewUrl, ...slot }) => slot);
+  const fields = Object.entries(album || {}).filter(([field]) => field === 'poor_art_quality'
+    || ['cover_', 'remote_cover_', 'local_cover_'].some((prefix) => field.startsWith(prefix)));
+  return JSON.stringify([album?.album_id || album?.id || album?.key || '', slots, fields.sort(([a], [b]) => (a < b ? -1 : 1))]);
+}
+
+const drawnAlbumDetailsCovers = new WeakMap();
+// The last redraws of Album Details' cover column: when, who asked, and whether its covers had changed. A redraw
+// replaces the Cover Look Up button, and a press that met one says only that the button went (FTC-COVERS-019P).
+const albumDetailsRedraws = [];
+const ALBUM_DETAILS_REDRAWS_KEPT = 12;
+if (typeof window !== 'undefined') window.__ALBUM_HAVEN_ALBUM_DETAILS_REDRAWS__ = albumDetailsRedraws;
+
+function rememberDrawnAlbumDetailsCovers(cover, album) {
+  if (!cover) return;
+  const signature = albumDetailsCoverSignature(album);
+  albumDetailsRedraws.push({
+    at: typeof performance === 'object' ? Math.round(performance.now()) : 0,
+    changed: drawnAlbumDetailsCovers.get(cover) !== signature,
+    callers: typeof diagnosticCallers === 'function' ? diagnosticCallers() : '',
+  });
+  if (albumDetailsRedraws.length > ALBUM_DETAILS_REDRAWS_KEPT) albumDetailsRedraws.shift();
+  drawnAlbumDetailsCovers.set(cover, signature);
+}
+
+function albumDetailsShowsCovers(cover, album) {
+  return Boolean(cover) && drawnAlbumDetailsCovers.get(cover) === albumDetailsCoverSignature(album);
 }
 
 // The rear-cover preview Album Details shows; the gallery preloads the same URL (owner 2026-11-16). Right after a
@@ -9210,6 +9295,11 @@ function renderSidebar() {
   const sidebarShowAllArtistsOverride = Object.prototype.hasOwnProperty.call(state.gallery, 'sidebarShowAllArtistsOverride')
     ? state.gallery.sidebarShowAllArtistsOverride
     : null;
+  // While the library's tree waits for its first publication (awaitFirstArtistTreePublication), the rows the
+  // page already has stay clickable, the start-up preview's or a selected page's own artist (FTC-GALLERY-STARTUP-008P,
+  // FTC-GALLERY-PUBLICATION-001), and placeholder rows stand under them for the rest until the published tree
+  // replaces them (owner, question 36). A search tree lists its own matches.
+  const treeBuilding = Boolean(state.ui.rootArtistTreeBuilding) && !String(v?.query || '').trim();
   const sidebarArtists = resolveSidebarArtists(v, sidebarOverride);
   const pendingSidebarSelectedArtist = String(state.ui.pendingSidebarSelectedArtist || '').trim();
   const usePendingSidebarSelection = (
@@ -9259,6 +9349,7 @@ function renderSidebar() {
     selectedArtistOverride: selectionSuppressed ? '' : effectiveView.selected_artist,
     allArtistsActiveOverride: effectiveAllArtistsActive,
     virtualWindow,
+    treeBuilding,
   };
   el.dataset.sidebarVirtualized = virtualWindow.virtualized ? 'true' : 'false';
   const structureSignature = buildSidebarStructureSignature(sidebarArtists, sidebarRenderOptions);
@@ -9266,7 +9357,7 @@ function renderSidebar() {
     applySidebarSelectionMarkup(el, sidebarRenderOptions);
   } else {
     const focusIdentity = captureSidebarFocus(el);
-    el.innerHTML = buildSidebarHtml(v, sidebarArtists, sidebarRenderOptions);
+    renderSidebarListMarkup(el, v, sidebarArtists, sidebarRenderOptions);
     el.dataset.sidebarStructureSignature = structureSignature;
     restoreSidebarFocus(el, focusIdentity);
   }
@@ -24024,8 +24115,12 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
       trackId: String(item.track_id || ''),
       fileFormat: String(item.file_format || ''),
       sampleRate: Number(item.sample_rate) || 0,
-      // Loose Tracks rows lead with the title; artist and year share the quieter second line.
+      // Loose Tracks rows lead with the title, with its Latin form and its translation when the server sends them
+      // (as for Album Details); artist and year share the quieter line under them.
       title,
+      titleTransliteration: String(item.title_transliteration || ''),
+      titleTransliterationLanguage: String(item.title_transliteration_language || ''),
+      titleTranslation: String(item.title_translation || ''),
       playbackTitle: title,
       artist: String(item.artist || ''),
       albumArtist: String(item.album_artist || ''),
@@ -31021,6 +31116,40 @@ function artistTreeStatusRevision(status = state.status) {
   return typeof revision === 'string' && revision ? revision : null;
 }
 
+// Every read of the library's whole artist tree goes through here. A scope not yet published answers pending with
+// the gallery publication it missed; the read then waits under its own key until /status reports a later
+// publication (owner, 2026-12-16: "i need proper architecture"): one request per publication, no retry loop and
+// no give-up timer. Resolves to the response, or to null while the read waits. `resume` asks again; without it the
+// status poll's own call asks again once the wait is cleared.
+async function fetchArtistTree(key, url, init, resume = null) {
+  const response = await fetchProjectionOnce(url, init);
+  if (response.status !== 503 || isDeviceCopyAnswer(response)) return response;
+  const pending = await response.clone().json().catch(() => null);
+  if (pending?.code !== 'gallery_projection_pending') return response;
+  const revision = pending.publication_revision;
+  state.ui.artistTreePublicationWaits = {
+    ...state.ui.artistTreePublicationWaits,
+    [key]: { revision: typeof revision === 'string' ? revision : null, resume },
+  };
+  return null;
+}
+
+function artistTreeAwaitsPublication(key) {
+  return Boolean(state.ui.artistTreePublicationWaits?.[key]);
+}
+
+// From the status poll: a tree read that missed an earlier publication than /status reports asks again, once.
+function resumeArtistTreeReadsAfterPublication(status = state.status) {
+  const revision = status?.gallery_publication_revision;
+  const waits = state.ui.artistTreePublicationWaits;
+  if (typeof revision !== 'string' || !revision || !waits) return;
+  const due = Object.entries(waits).filter(([, wait]) => wait.revision !== revision);
+  if (!due.length) return;
+  state.ui.artistTreePublicationWaits = Object.fromEntries(
+    Object.entries(waits).filter(([, wait]) => wait.revision === revision));
+  due.forEach(([, wait]) => wait.resume?.());
+}
+
 // Watcher changes reach the tree on their own, without reloading the gallery or an open album.
 async function refreshArtistTreeAfterInventoryMutation(revision) {
   const statusTreeRevision = artistTreeStatusRevision();
@@ -31028,8 +31157,10 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
     state.ui.pendingArtistTreeRefresh = false;
     return;
   }
+  // The tree's own revision, when the server reports one, decides alone: the catch-up that brings the published
+  // list up to date moves it without a later inventory revision (owner, 2026-12-17).
   const treeRevision = Number(state.ui.appliedArtistTreeInventoryMutationRevision);
-  if (Number.isSafeInteger(treeRevision) && treeRevision >= revision) {
+  if (!statusTreeRevision && Number.isSafeInteger(treeRevision) && treeRevision >= revision) {
     state.ui.pendingArtistTreeRefresh = false;
     return;
   }
@@ -31039,15 +31170,17 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
     state.ui.pendingArtistTreeRefresh = false;
     return;
   }
-  // A gallery request in flight owns the view; the tree waits for the next poll.
+  // A gallery request in flight owns the view, and a tree waiting on a publication asks only once that lands;
+  // either way the tree waits for a later poll.
   const viewBusy = () => Boolean(state.ui.pendingViewTransition || state.ui.activeViewRequestUrl);
-  if (viewBusy()) return;
+  if (viewBusy() || artistTreeAwaitsPublication('inventory')) return;
   const viewRevision = readViewStateRevision();
   const treeUrl = buildApiUrl({ ...state.view, selected_artist: '' }, { payloadTier: 'sidebar' });
   // The purpose header marks a tree-only read; a failed read is retried by the next poll.
-  const response = await fetch(treeUrl, {
+  const response = await fetchArtistTree('inventory', treeUrl, {
     headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
   });
+  if (!response) return;
   const data = await response.json();
   if (!response.ok || !Array.isArray(data?.artists_sidebar)) {
     throw new Error(data?.error || 'Failed to load the artist tree.');
@@ -31069,18 +31202,34 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
   renderSidebar();
 }
 
+// The library's tree waits for its scope's first publication (owner, 2026-12-19, question 13): the library view
+// owns the wait, so a navigation meanwhile keeps it, and the sidebar shows placeholder rows until the status poll
+// that reports the publication reads the tree (loadDeferredRootArtistTree).
+function awaitFirstArtistTreePublication() {
+  state.ui.rootArtistTreeDeferred = true;
+  if (state.ui.rootArtistTreeBuilding) return;
+  state.ui.rootArtistTreeBuilding = true;
+  renderSidebar();
+}
+
 // The paged root page arrives with only the tree's first rows (artists_sidebar_deferred); the whole tree
-// follows once the first screen is up, and a failed read is retried by the next status poll. A later view
-// keeps it, as it keeps any tree it was not sent.
+// follows once the first screen is up, and a failed read is retried by the next status poll (one still
+// unpublished, by the poll that reports its publication). A later view keeps it, as it keeps any tree it was
+// not sent.
 async function loadDeferredRootArtistTree() {
-  if (!state.ui.rootArtistTreeDeferred || state.ui.rootArtistTreeLoading) return;
+  if (!state.ui.rootArtistTreeDeferred || state.ui.rootArtistTreeLoading
+    || artistTreeAwaitsPublication('deferred-root')) return;
   state.ui.rootArtistTreeLoading = true;
   let data;
   try {
     const treeUrl = buildApiUrl({ ...state.view, selected_artist: '' }, { payloadTier: 'artist_tree' });
-    const response = await fetchRetryingPendingProjection(treeUrl, {
+    const response = await fetchArtistTree('deferred-root', treeUrl, {
       headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
     });
+    if (!response) {
+      awaitFirstArtistTreePublication();
+      return;
+    }
     data = await response.json();
     if (!response.ok || !Array.isArray(data?.artists_sidebar)) {
       throw new Error(data?.error || 'Failed to load the artist tree.');
@@ -31089,6 +31238,7 @@ async function loadDeferredRootArtistTree() {
     state.ui.rootArtistTreeLoading = false;
   }
   state.ui.rootArtistTreeDeferred = false;
+  state.ui.rootArtistTreeBuilding = false;
   // The boot view's flag no longer describes any view once the whole tree is here.
   const tree = {
     artists_sidebar: typeof withPendingArtistTreeEdits === 'function'
@@ -31098,6 +31248,11 @@ async function loadDeferredRootArtistTree() {
     artists_sidebar_deferred: false,
   };
   if (state.view) state.view.artists_sidebar_deferred = false;
+  // An artist opened from the rows shown meanwhile kept them as the sidebar's (sidebarArtistsOverride), and the
+  // sidebar lists those before the view's own: the whole tree replaces them too.
+  if (Array.isArray(state.gallery?.sidebarArtistsOverride) && state.gallery.sidebarArtistsOverride.length) {
+    state.gallery.sidebarArtistsOverride = tree.artists_sidebar;
+  }
   // A search tree lists only its matches: the whole tree waits for the search to be cleared.
   if (String(state.view?.query || '').trim()) {
     if (state.ui.preSearchView) Object.assign(state.ui.preSearchView, tree);
@@ -31461,7 +31616,28 @@ async function fetchAndRender(url, push = true, options = {}) {
     markStartupFollowup('fetch_started', requestOptions, {
       endpoint: apiUrl,
     });
-    let response = await fetchGalleryViewResponse(apiUrl, controller?.signal);
+    // A request that keeps the mounted view reads only the library's tree (a selected page's root sidebar follow-up,
+    // the tree after a search): an unpublished scope waits for its publication, and the view it was asked for, if
+    // still shown, asks again then. The start-up tree is the library view's own: while its scope is first
+    // published, the gallery follows without it and the library's tree waits (awaitFirstArtistTreePublication).
+    const startupTreeRead = Boolean(requestOptions.startupRefresh && requestOptions.startupHydrationTier === 'sidebar');
+    let response = retainsMountedSelectedViewState
+      ? await fetchArtistTree('view', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal },
+        () => {
+          if (readViewStateRevision() !== requestViewStateRevision) return;
+          void fetchAndRender(apiUrl, push, { ...requestOptions, retainMountedSelectedViewState: { ...state.view } })
+            .catch(() => {});
+        })
+      : startupTreeRead
+        ? await fetchArtistTree('deferred-root', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal })
+        : await fetchGalleryViewResponse(apiUrl, controller?.signal);
+    if (!response) {
+      if (startupTreeRead) {
+        awaitFirstArtistTreePublication();
+        queueStartupHydrationFollowup(requestOptions.startupHydrationFollowupEndpoint, { startupHydrationTier: 'full' });
+      }
+      return false;
+    }
     const ownsInitialResponse = () => requestOwnsCurrentViewState(requestId, requestViewStateRevision);
     if (rootWindow) {
       const recovered = await recoverRootGalleryWindow(
@@ -32387,7 +32563,7 @@ async function pollStatus() {
     'inventory_mutation_revision',
   );
   const knownInventoryRevision = Number(knownStatus.inventory_mutation_revision || 0);
-  const knownGalleryRevision = knownStatus.gallery_publication_revision;
+  const knownGalleryProcessRevision = knownStatus.gallery_process_revision;
   const knownBusy = Boolean(
     knownStatus.scan_in_progress
     || knownStatus.relations_in_progress
@@ -32465,11 +32641,14 @@ async function pollStatus() {
     }
     // A republished gallery (a MusicBrainz label for a split name, say) reloads the tree once.
     // Any change counts: the server's count restarts with its process.
-    if (Number.isSafeInteger(knownGalleryRevision)
-      && Number.isSafeInteger(normalizedStatus.gallery_publication_revision)
-      && normalizedStatus.gallery_publication_revision !== knownGalleryRevision) {
+    if (Number.isSafeInteger(knownGalleryProcessRevision)
+      && Number.isSafeInteger(normalizedStatus.gallery_process_revision)
+      && normalizedStatus.gallery_process_revision !== knownGalleryProcessRevision) {
       state.ui.pendingInventoryMutationViewRefresh = true;
     }
+    // A tree read answered pending asks again only now that a later publication is reported: the deferred root tree
+    // and the inventory tree from this poll's own calls below, a view's tree through its resume.
+    resumeArtistTreeReadsAfterPublication(normalizedStatus);
     const utility = state.utility;
     const healthChanged = knownWatcherHealth !== null
       && knownWatcherHealth !== watcherHealthRefreshSignature(normalizedStatus);
@@ -33884,6 +34063,9 @@ function buildCompactDataTable(config = {}) {
   if (actionTrack) styleParts.push(`--cdt-action-track: ${actionTrack}`);
   const style = styleParts.length ? ` style="${escapeHtml(styleParts.join('; '))}"` : '';
   const selection = config.selection === 'single' ? 'single' : 'none';
+  // mobileHeaders 'hidden': a phone layout whose rows read on their own (one summary cell) keeps its headers for
+  // screen readers only.
+  const mobileHeaders = config.mobileHeaders === 'hidden' ? ' data-cdt-mobile-headers="hidden"' : '';
 
   const header = headerMode === 'absent'
     ? ''
@@ -33899,7 +34081,7 @@ function buildCompactDataTable(config = {}) {
     ? `<div data-cdt-empty>${config.emptyHtml || ''}</div>`
     : '';
   const helper = config.helperHtml ? `<div data-cdt-helper>${config.helperHtml}</div>` : '';
-  return `<div class="compact-data-table" id="${escapeHtml(tableId)}" role="table"${ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : ''} data-cdt-headers="${headerMode}" data-cdt-density="${density}" data-cdt-overflow="${overflow}" data-cdt-mobile="${mobile}" data-cdt-frame="${frame}" data-cdt-selection="${selection}"${style}>${header}<div role="rowgroup" class="compact-data-table-body">${body}</div>${empty}${helper}</div>`;
+  return `<div class="compact-data-table" id="${escapeHtml(tableId)}" role="table"${ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : ''} data-cdt-headers="${headerMode}" data-cdt-density="${density}" data-cdt-overflow="${overflow}" data-cdt-mobile="${mobile}" data-cdt-frame="${frame}" data-cdt-selection="${selection}"${mobileHeaders}${style}>${header}<div role="rowgroup" class="compact-data-table-body">${body}</div>${empty}${helper}</div>`;
 }
 
 function buildCompactDataTableDisclosure(config = {}) {
@@ -34018,13 +34200,28 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}"${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
-// Every "feat." in a credit's markup is its own span, so a phone can dim it while the names stay in ink
-// (D2 row 20). The word "feat." at the start, after a space, comma or slash (the server's ", " and " / "
-// joins and MusicBrainz's "A feat. B") or right after a tag (a linked name); never inside a name
-// ("Defeat.") and never inside a tag, so a linked name's attributes keep their text.
-function dimAlbumTrackCreditFeat(html) {
-  return String(html || '').replace(/<[^>]*>|(^|[\s,/]|(?<=>))feat\. /g, (match, lead) => (lead === undefined
-    ? match : `${lead}<span class="album-track-table__credit-feat">feat.</span> `));
+// A credit line's featured artists, underlined on the dimmed line (album-track-table.css): the names after "feat."
+// (at the start or after a space, comma or slash, never inside a name such as "Defeat."), up to a " / " join or the
+// " • " before a year.
+const albumTrackCreditGuestHtml = (html) => `<span class="album-track-table__credit-guest">${html}</span>`;
+const ALBUM_TRACK_CREDIT_FEAT = /(^|[\s,/])feat\. $/;
+
+function markAlbumTrackCreditGuests(text) {
+  return text.replace(/(^|[\s,/])feat\. (.+?)(?= \/ | • |$)/g, (match, lead, names) =>
+    `${lead}feat. ${albumTrackCreditGuestHtml(names)}`);
+}
+
+// With its parts, each credited name: a guest after a part led by "feat." or joined to the one before it by
+// " feat. ", and each name after it until a " / " join.
+function buildAlbumTrackCreditPartsHtml(parts) {
+  let guest = false;
+  return parts.map((part, index) => {
+    const before = String(parts[index - 1]?.join || '');
+    if (before.includes('/')) guest = false;
+    if (ALBUM_TRACK_CREDIT_FEAT.test(String(part.lead || '')) || ALBUM_TRACK_CREDIT_FEAT.test(before)) guest = true;
+    const name = buildCreditPartsHtml([{ ...part, lead: '', join: '' }], { underlined: guest });
+    return `${escapeHtml(part.lead || '')}${guest ? albumTrackCreditGuestHtml(name) : name}${escapeHtml(part.join || '')}`;
+  }).join('');
 }
 
 // A track's credit line under its title. With its parts (Album Details), each credited name in the library links to
@@ -34033,7 +34230,7 @@ function buildAlbumTrackCreditHtml(credit, parts = null) {
   if (!credit) return '';
   const named = Array.isArray(parts) ? parts.filter((part) => part?.name) : [];
   const linked = named.length > 0 && typeof buildCreditPartsHtml === 'function' && typeof ButtonComponent !== 'undefined';
-  const text = dimAlbumTrackCreditFeat(linked ? buildCreditPartsHtml(named) : escapeHtml(credit));
+  const text = linked ? buildAlbumTrackCreditPartsHtml(named) : markAlbumTrackCreditGuests(escapeHtml(credit));
   return `<span class="album-track-table__secondary"${linked ? '' : ` title="${escapeHtml(credit)}"`}><span>${text}</span></span>`;
 }
 
@@ -34094,7 +34291,8 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   if (track.isPlaying && config.playingAnimation !== false) classes.push('album-track-table__row--animated');
   const secondary = String(track.secondaryArtist || track.secondary_artist || '').trim();
   if (secondary) classes.push('album-track-table__row--secondary');
-  // A title in another script than Latin or Cyrillic: its Latin form after a dot (1A); a phone gives it a line.
+  // A title in another script than Latin or Cyrillic: its Latin form after a dot on the title's own line (1A), at
+  // every width.
   const latin = String(track.titleTransliteration || '').trim();
   if (latin) classes.push('album-track-table__row--latin');
   // The title's translation from an edition in Latin script (matcher 12): a dimmed line of its own under the title,
@@ -35776,19 +35974,25 @@ function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-r
 
 // One album in several album folders lists each folder like a copy. Combine, above the tables, folds them to
 // one choosable row per folder; the chosen folder keeps the album and the others' music files move into it.
+// The albums of one edition list every one of their folders the same way, each with its disc, under
+// "Albums of this edition". The phone app moves no files, so it lists the folders without Combine.
 function buildAlbumFolderReviewHtml(album) {
   const folders = Array.isArray(album?.folder_review) ? album.folder_review : [];
   if (folders.length < 2) return '';
   const albumKey = String(album?.key || '');
-  const combine = state.utility.albumCombine?.albumKey === albumKey ? state.utility.albumCombine : null;
-  const labelOf = folder => `Folder ${folder.copy_number}`;
-  const canCombine = album?.allowed_actions?.['library.inventory.manage'] === true
+  const editionReview = album?.folder_review_edition === true;
+  const title = editionReview ? 'Albums of this edition' : 'Album folders';
+  const movesFiles = !(typeof isAndroidShell === 'function' && isAndroidShell());
+  const combine = movesFiles && state.utility.albumCombine?.albumKey === albumKey ? state.utility.albumCombine : null;
+  const labelOf = folder => (editionReview && folder.disc_number
+    ? `Folder ${folder.copy_number} · Disc ${folder.disc_number}` : `Folder ${folder.copy_number}`);
+  const canCombine = album?.allowed_actions?.['library.files.move'] === true
     && album?.allowed_actions?.['library.files.edit_tags'] === true;
   const actions = (...buttons) => `<div class="utility-detected-actions">${buttons.join('')}</div>`;
   if (!combine) {
     return buildDuplicateCopyReviewHtml(album, 'problematic-folder-review', {
-      copies: folders, title: 'Album folders', labelOf, deletable: false,
-      actionsHtml: actions(ButtonComponent.renderButton({ label: 'Combine', variant: 'primary', disabled: !canCombine || Boolean(state.utility.albumCombinePending), attributes: { 'data-album-combine-start': '1' } })),
+      copies: folders, title, labelOf, deletable: false,
+      actionsHtml: movesFiles ? actions(ButtonComponent.renderButton({ label: 'Combine', variant: 'primary', disabled: !canCombine || Boolean(state.utility.albumCombinePending), attributes: { 'data-album-combine-start': '1' } })) : '',
     });
   }
   const table = buildUtilityCompactTable({
@@ -35807,7 +36011,7 @@ function buildAlbumFolderReviewHtml(album) {
       } };
     }),
   });
-  return `<section class="utility-detail-section duplicate-copy-review" data-album-combine><h4 class="utility-detail-section-title">Album folders</h4>${actions(
+  return `<section class="utility-detail-section duplicate-copy-review" data-album-combine><h4 class="utility-detail-section-title">${escapeHtml(title)}</h4>${actions(
     ButtonComponent.renderButton({ label: 'Combine into this folder', variant: 'primary', disabled: !combine.keepRef || Boolean(state.utility.albumCombinePending), attributes: { 'data-album-combine-confirm': '1' } }),
     ButtonComponent.renderButton({ label: 'Cancel', variant: 'secondary', attributes: { 'data-album-combine-cancel': '1' } }),
   )}${table}</section>`;
@@ -38589,6 +38793,9 @@ function updateTrackModalIfStillShowingAlbum(originalAlbum, updatedAlbums, optio
   if (!stillShowingOriginalAlbum) return;
   if (options.coverFields) {
     Object.assign(currentAlbum, options.coverFields);
+    // The server's confirmation of a cover already drawn at Save changes nothing on the page.
+    if (typeof albumDetailsShowsCovers === 'function'
+      && albumDetailsShowsCovers(document.getElementById('track-modal-cover'), currentAlbum)) return;
     renderTrackModalRelease(currentAlbum);
     return;
   }
@@ -39611,12 +39818,12 @@ const MUSICBRAINZ_EDITION_WORDING = {
 // MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
 // A problem with the local copy is red; a suggestion, or a gap on MusicBrainz's side, is yellow.
 const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', 'MBID: No matching edition',
-  'MBID: Local album holds fewer tracks than every MusicBrainz edition', MUSICBRAINZ_EDITION_WORDING.missingTracks,
+  MUSICBRAINZ_EDITION_WORDING.missingTracks,
   MUSICBRAINZ_EDITION_WORDING.missingCd, 'MBID: Album not found', 'File may be cut off'];
 const MUSICBRAINZ_SUGGESTION_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Remote info update needed',
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition', 'MBID: Edition missing on MusicBrainz',
-  'Album in one file: split suggested', "Track from a release you don't have",
-  'MBID: Bonus disc of another album', 'MBID: Other disc in another album'];
+  'File split suggested', "Track from a release you don't have",
+  'MBID: Bonus disc of another album', 'MBID: Edition split across albums'];
 const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];
 function musicBrainzLabelSeverity(reason) {
   return MUSICBRAINZ_SUGGESTION_LABELS.includes(reason) ? 'warning' : 'error';
@@ -39657,9 +39864,16 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_one_file ? buildMusicBrainzOneFileHtml(album.musicbrainz_one_file) : '',
     album?.musicbrainz_edition_missing ? buildMusicBrainzEditionMissingHtml(album.musicbrainz_edition_missing) : '',
     album?.musicbrainz_edition_parts ? buildMusicBrainzEditionPartsHtml(album.musicbrainz_edition_parts) : '',
-    reasons.includes('MBID: Rare edition')
-      ? '<p class="utility-detail-meta">This album matches a rare edition: a bootleg, a pseudo-release or an unofficial release. It is kept as it is.</p>' : '',
+    reasons.includes('MBID: Rare edition') ? buildMusicBrainzRareEditionHtml(album.musicbrainz_rare_suggestions) : '',
   ].join('');
+}
+
+// "MBID: Rare edition": what makes it rare, then the releases the matcher suggests in its place, when it stored any.
+function buildMusicBrainzRareEditionHtml(suggestions) {
+  const table = buildMusicBrainzSuggestedReleasesHtml(Array.isArray(suggestions) ? suggestions : [], {
+    id: 'problematic-musicbrainz-rare-suggestions', ariaLabel: 'Suggested MusicBrainz releases',
+  });
+  return `<p class="utility-detail-meta">This album matches a rare edition: a bootleg, a pseudo-release or an unofficial release. It is kept as it is.</p>${table ? `<div class="utility-detected-table">${table}</div>` : ''}`;
 }
 
 // "MBID: Bonus disc of another album": the local album whose edition holds this disc, as a link that opens it, and
@@ -46078,40 +46292,112 @@ async function performDuplicateCopyRemoval(album, copy) {
   }
 }
 
+// A disc's track numbers as the dialog lists them: runs joined ("1–12, 14").
+function albumCombineTrackRuns(numbers) {
+  const runs = [];
+  for (const number of numbers) {
+    const last = runs.at(-1);
+    if (last && number === last[1] + 1) last[1] = number;
+    else runs.push([number, number]);
+  }
+  return runs.map(([first, end]) => (first === end ? `${first}` : `${first}–${end}`)).join(', ');
+}
+
+function postAlbumCombine(body) {
+  return fetch('/utilities/problematic-files/album-combine', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+// The confirm dialog of an edition's Combine, from the server's preview: what moves where, the album the files
+// become, and each disc's resulting track numbers. Null (with a toast) when the server refuses the plan.
+async function albumEditionCombineDialog(albumKey, keepRef) {
+  let preview = null;
+  try {
+    const response = await postAlbumCombine({ album_key: albumKey, keep_ref: keepRef, edition: true, confirmed: false });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload.ok || !payload.preview) throw new Error(payload.error || 'Unable to combine the albums.');
+    preview = payload.preview;
+  } catch (error) {
+    showToast(error.message || 'Unable to combine the albums.', 'error', 4000);
+    return null;
+  }
+  const files = Number(preview.moved || 0);
+  const discs = Number(preview.total_discs || 0);
+  const numbers = (preview.discs || []).map(disc => `disc ${disc.disc_number}: ${albumCombineTrackRuns(disc.track_numbers || [])}`).join('; ');
+  return {
+    title: 'Combine the albums of this edition?',
+    message: `Move ${files} music ${files === 1 ? 'file' : 'files'} into "${preview.kept_folder}" and make the albums one album, "${preview.title}", with ${discs} ${discs === 1 ? 'disc' : 'discs'}? Every file takes that album title, its disc number and the disc count. Track numbers: ${numbers}. Folders left empty are removed.`,
+  };
+}
+
+// An edition Combine's tag saves, followed to their end: null once every album's tags are written, else the
+// reason (naming the album whose save failed). Polled while the job runs; never left at "being written".
+async function followAlbumCombineTags(jobId) {
+  for (;;) {
+    let job;
+    try {
+      const response = await fetch(`/utilities/album-combine-tags/${encodeURIComponent(jobId)}`, { headers: { Accept: 'application/json' } });
+      job = await response.json().catch(() => ({}));
+      if (!response.ok || !job.ok) return job.error || 'Unable to follow the Combine. Refresh Problematic Files.';
+    } catch (error) {
+      return error.message || 'Unable to follow the Combine. Refresh Problematic Files.';
+    }
+    if (!job.running) return job.error || null;
+    await waitForBrowserTimeout(500);
+  }
+}
+
 // Combine: the other folders' music files move into the kept folder, named like its files, and folders left
 // empty go. The server re-reads the album's folders and moves nothing when they changed or a name is taken.
+// An edition's Combine asks the server for its plan first, and sends edition: true.
 async function performAlbumFolderCombine(album, keptFolder) {
   const albumKey = String(album?.key || '').trim();
   const keepRef = String(keptFolder?.copy_ref || '').trim();
   if (!albumKey || !keepRef || state.utility.albumCombinePending) return false;
-  const others = (album.folder_review || []).filter(folder => folder !== keptFolder);
-  const files = others.reduce((total, folder) => total + Number(folder.track_count || 0), 0);
-  const keptPath = String(keptFolder.folder_path || keptFolder.folder_name || '').trim();
-  const confirmed = await showAppConfirmDialog({
-    title: 'Combine album folders?',
-    message: `Move ${files} music ${files === 1 ? 'file' : 'files'} from ${others.length} other ${others.length === 1 ? 'folder' : 'folders'} into "${keptPath}" and rename ${files === 1 ? 'it' : 'them'} like its files? Folders left empty are removed.`,
-    cancelLabel: 'Cancel',
-    acceptLabel: 'Combine',
-  });
+  const edition = album.folder_review_edition === true;
+  let dialog;
+  if (edition) {
+    dialog = await albumEditionCombineDialog(albumKey, keepRef);
+    if (!dialog) return false;
+  } else {
+    const others = (album.folder_review || []).filter(folder => folder !== keptFolder);
+    const files = others.reduce((total, folder) => total + Number(folder.track_count || 0), 0);
+    const keptPath = String(keptFolder.folder_path || keptFolder.folder_name || '').trim();
+    dialog = {
+      title: 'Combine album folders?',
+      message: `Move ${files} music ${files === 1 ? 'file' : 'files'} from ${others.length} other ${others.length === 1 ? 'folder' : 'folders'} into "${keptPath}" and rename ${files === 1 ? 'it' : 'them'} like its files? Folders left empty are removed.`,
+    };
+  }
+  const confirmed = await showAppConfirmDialog({ ...dialog, cancelLabel: 'Cancel', acceptLabel: 'Combine' });
   if (!confirmed) return false;
   state.utility.albumCombinePending = { albumKey };
   if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
   try {
-    const response = await fetch('/utilities/problematic-files/album-combine', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ album_key: albumKey, keep_ref: keepRef, confirmed: true }),
-    });
+    const response = await postAlbumCombine({ album_key: albumKey, keep_ref: keepRef, ...(edition ? { edition: true } : {}), confirmed: true });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok || !payload.ok) throw new Error(payload.error || 'Unable to combine the album folders.');
     state.utility.albumCombine = null;
+    // The files moved; an edition's tags are written next, one album after another, and followed to their end.
+    let tagsFailed = null;
+    if (edition && payload.tags_job) {
+      showToast('Albums combined; their tags are being written.', 'info', 8000);
+      tagsFailed = await followAlbumCombineTags(payload.tags_job);
+    }
     state.utility.albumCombinePending = null;
     await loadProblematicFiles(true);
     if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
-    const kept = Number(payload.kept_folder_count || 0);
-    showToast(`Album folders combined.${kept ? ` ${kept} ${kept === 1 ? 'folder still holds' : 'folders still hold'} other files.` : ''}`, 'success', 4000);
     // The gallery catches up in the background; the result never waits for it.
     void Promise.resolve(fetchAndRender(buildApiUrl(state.view), true)).catch(() => {});
+    if (tagsFailed) {
+      showToast(tagsFailed, 'error', 8000);
+      return false;
+    }
+    const kept = Number(payload.kept_folder_count || 0);
+    const done = edition ? 'Albums combined.' : 'Album folders combined.';
+    showToast(`${done}${kept ? ` ${kept} ${kept === 1 ? 'folder still holds' : 'folders still hold'} other files.` : ''}`, 'success', 4000);
     return true;
   } catch (error) {
     console.error('[AlbumHaven][Utilities] Failed to combine album folders.', error);
@@ -50883,7 +51169,12 @@ function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true, sa
     if (revision !== undefined) candidate.selected_covers_revision = Math.max(0, Number(revision) || 0);
   });
   const current = state.modalReleases?.[state.modalReleaseIndex] || null;
-  if (current && aliases.includes(current) && typeof renderTrackModalRelease === 'function') {
+  // Every opening of Cover Look Up reads the saved covers again. The same answer draws nothing: a redraw replaced the
+  // cover's buttons and the track list under the pointer, and a press on Cover Look Up then waited for the new
+  // button (FTC-COVERS-019P, run 50936223650: 379 ms).
+  const alreadyShown = !savedCover && typeof albumDetailsShowsCovers === 'function'
+    && albumDetailsShowsCovers(document.getElementById('track-modal-cover'), current);
+  if (current && aliases.includes(current) && !alreadyShown && typeof renderTrackModalRelease === 'function') {
     renderTrackModalRelease(current);
   }
 }
@@ -53889,6 +54180,7 @@ function applyCoverLookupTaskCoverUpdates(task, options = {}) {
   if (isStalePendingRemoteSaveUpdate(task)) return;
   if (pendingRemoteSave && ['failed', 'canceled'].includes(taskStatus)) {
     coverLookupPendingRemoteSaves.delete(taskId);
+    dropPendingRemoteCoverCard(pendingRemoteSave.previousAlbum, taskId);
     restoreCoverLookupGalleryAfterRemoteSaveFailure(
       pendingRemoteSave.previousAlbum,
       pendingRemoteSave,
@@ -53916,7 +54208,12 @@ function applyCoverLookupTaskCoverUpdates(task, options = {}) {
   if (pendingRemoteSave && taskStatus === 'completed') {
     coverLookupPendingRemoteSaves.delete(taskId);
     if (task.matched_cover_ref) {
+      dropPendingRemoteCoverCard(pendingRemoteSave.previousAlbum, taskId);
       selectMatchedExistingCoverLookupCard(pendingRemoteSave.previousAlbum, pendingRemoteSave.previousGallery, task.matched_cover_ref);
+    } else if (getCoverLookupModalElements().overlay?.hidden === false
+        && (state.coverLookup.modal.localCovers || []).some((cover) => cover?.pending_remote_save_task_id === taskId)) {
+      // A lookup reopened before the worker wrote cover.jpg listed the folder as it was; read the saved one.
+      void refreshCoverLookupGallery(false, { coalesce: true });
     }
   }
   if (!task || !Array.isArray(task.updated_albums) || !task.updated_albums.length) return;
@@ -54087,6 +54384,7 @@ function reconcileCoverLookupLocalInventory(album, gallery, confirmLocalInventor
   const selectedPath = String(gallery.selected_source_cover_ref || gallery.active_cover_ref || '');
   // A save in flight, or a reply that still describes the replaced file, never confirms the new card.
   const confirms = (cover, path) => confirmLocalInventory && hasIncomingPath(path) && !cover?.pending_save
+    && !coverLookupPendingRemoteSaves.get(cover?.pending_remote_save_task_id)?.mutation
     && (!cover?.cover_revision || localCovers.some((incoming) => {
       if (!coverLookupLocalPathMatches(incoming?.candidate_cover_ref, path)) return false;
       const revisions = [incoming?.sha256, incoming?.cover_revision].filter(Boolean);
@@ -54265,7 +54563,7 @@ function cacheReplacedLocalCoverBackup(album, replacedPath, backup, { pending = 
   coverLookupLocalInventoryMutations.set(key, mutation);
 }
 
-function cacheOptimisticRemoteCoverGallery(album, selectedMatch, coverRef, taskId) {
+function cacheOptimisticRemoteCoverGallery(album, selectedMatch, coverRef, taskId, waitsForWorker) {
   const normalizedPath = String(coverRef || '').trim();
   const marker = String(taskId || '').trim();
   if (!normalizedPath || !marker) return null;
@@ -54315,7 +54613,29 @@ function cacheOptimisticRemoteCoverGallery(album, selectedMatch, coverRef, taskI
     other_art: (Array.isArray(currentGallery?.other_art) ? currentGallery.other_art : [])
       .map((cover) => ({ ...cover, is_active: false })),
   });
+  if (waitsForWorker) {
+    // Until the worker writes cover.jpg, a reopen is answered with the listing from before the save: this card
+    // stays selected over it, as a local save's does (FTC-COVERS-019).
+    const key = buildCoverLookupGalleryCacheKey(album);
+    // Read again: the backup rename above may have created this album's mutation.
+    const pending = coverLookupLocalInventoryMutations.get(key)
+      || { addedCovers: new Map(), deletedPaths: new Set(), selectedPath: '' };
+    pending.selectedPath = normalizedPath;
+    pending.addedCovers.set(normalizedPath, optimisticCover);
+    pending.deletedPaths.delete(normalizedPath);
+    coverLookupLocalInventoryMutations.set(key, pending);
+  }
   return previousGallery;
+}
+
+// A remote save that wrote no cover.jpg, or whose end cannot be observed: listings show the folder as it is.
+function dropPendingRemoteCoverCard(album, taskId) {
+  const mutation = coverLookupLocalInventoryMutations.get(buildCoverLookupGalleryCacheKey(album));
+  mutation?.addedCovers.forEach((cover, path) => {
+    if (cover?.pending_remote_save_task_id !== taskId) return;
+    mutation.addedCovers.delete(path);
+    if (coverLookupLocalPathMatches(mutation.selectedPath, path)) mutation.selectedPath = '';
+  });
 }
 
 // A linked-only remote save writes no file: the next opening shows that cover as the selected REMOTE card at once,
@@ -54441,9 +54761,11 @@ function isStalePendingRemoteSaveUpdate(task) {
 }
 
 function forgetCoverLookupRemoteSave(taskId) {
-  const mutation = coverLookupPendingRemoteSaves.get(taskId)?.mutation;
+  const save = coverLookupPendingRemoteSaves.get(taskId);
+  if (!save) return;
   coverLookupPendingRemoteSaves.delete(taskId);
-  if (mutation) releaseCoverLookupMutation(mutation);
+  dropPendingRemoteCoverCard(save.previousAlbum, taskId);
+  if (save.mutation) releaseCoverLookupMutation(save.mutation);
 }
 
 function coverLookupMutationAliases(album) {
@@ -56104,10 +56426,13 @@ async function saveRemoteCoverFromLookup() {
     const acceptedTaskId = String(data.task?.id || taskId || '').trim();
     let previousGallery = null;
     if (acceptedTaskId && selectedMatch) {
-      previousGallery = optimisticCoverRef
-        ? cacheOptimisticRemoteCoverGallery(album, selectedMatch, optimisticCoverRef, acceptedTaskId)
-        : cacheOptimisticLinkedRemoteCoverGallery(album, data.optimistic_remote_cover);
       const acceptedTask = data.task && typeof data.task === 'object' ? data.task : null;
+      // Until the worker is done it can still overwrite a save sent after it. An internal task is never
+      // listed, so its end cannot be observed and is not waited for.
+      waitsForWorker = ['pending', 'running'].includes(String(acceptedTask?.status || '')) && !acceptedTask.internal;
+      previousGallery = optimisticCoverRef
+        ? cacheOptimisticRemoteCoverGallery(album, selectedMatch, optimisticCoverRef, acceptedTaskId, waitsForWorker)
+        : cacheOptimisticLinkedRemoteCoverGallery(album, data.optimistic_remote_cover);
       if (acceptedTask) {
         const optimisticPreviewUrl = String(
           optimisticAlbum && typeof buildAlbumDisplayCoverUrl === 'function'
@@ -56127,9 +56452,6 @@ async function saveRemoteCoverFromLookup() {
             : task
         ));
       }
-      // Until the worker is done it can still overwrite a save sent after it. An internal task is never
-      // listed, so its end cannot be observed and is not waited for.
-      waitsForWorker = ['pending', 'running'].includes(String(acceptedTask?.status || '')) && !acceptedTask.internal;
       coverLookupPendingRemoteSaves.set(acceptedTaskId, {
         mutation: waitsForWorker ? mutation : null,
         previousAlbum,
@@ -57433,13 +57755,23 @@ function withPendingArtistTreeEdits(sidebar) {
   return next;
 }
 
-// When the save ends. A failed save takes its changes back out; a saved one stays until the library's
-// own tree replaces it.
-function settleArtistTreeEdit(id, { failed = false } = {}) {
+// When the server holds the save (FTC-TAGS-052), or the save fails. A failed save takes its changes back
+// out; a saved one stays until the library's own tree replaces it. A tree already read at or after the
+// save's commit (``committedRevision``, its inventory revision) counts it, so the changes come back out.
+function settleArtistTreeEdit(id, { failed = false, committedRevision = null } = {}) {
   const changes = pendingArtistTreeEdits.get(id);
   if (!changes) return;
   pendingArtistTreeEdits.delete(id);
-  if (failed) changeArtistTreeLists(changes, -1);
+  const treeRevision = Number(state.ui?.appliedArtistTreeInventoryMutationRevision);
+  const treeHoldsSave = Number.isSafeInteger(committedRevision) && committedRevision > 0
+    && Number.isSafeInteger(treeRevision) && treeRevision >= committedRevision;
+  if (failed) {
+    changeArtistTreeLists(changes, -1);
+  } else if (treeHoldsSave) {
+    changeArtistTreeLists(changes, -1);
+    // Drawn now: the save's next redraw may wait on its canonical refresh.
+    if (typeof renderSidebar === 'function') renderSidebar();
+  }
 }
 
 // END js/runtime/optimistic-artist-tree.js
@@ -58127,11 +58459,13 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   broken_file: 'Broken files',
   // A track whose file sits in another album's folder: moved to its release's own folder once the user names where.
   release_folder: 'Track from a release you don\'t have', album_folder: 'Album in multiple folders',
+  // An album held as one file of its whole release, approved from its Split: a split (MP3, disc image), else a CUE sheet.
+  one_file_cue: 'Album in one file: CUE sheet', one_file_split: 'Album in one file: split suggested',
   whole_album: 'Whole albums to review',
   other_tags: 'Other tags',
 });
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
-  applied: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
+  applied: 'Applied', written: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
 
 // Where an album's proposals came from: MusicBrainz, or Discogs where MusicBrainz has no release.
 function musicBrainzCorrectionSource(rows) {
@@ -58260,7 +58594,11 @@ const EDITS_QUEUE_ROW_KEYS = ['album_key', 'field', 'disc_number', 'track_number
 const editsQueueRowId = (row) => JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) => row[key]));
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
   disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
-  total_discs: 'Disc total', genre: 'Genre', folder: 'Folder' };
+  total_discs: 'Disc total', genre: 'Genre', folder: 'Folder', cue: 'CUE sheet',
+  cue_replace: 'Replace CUE sheet', split: 'File', bonus_disc: 'Bonus disc' };
+// A field's name as rows show it; a field without a name of its own reads as words, never as its key.
+const editsQueueFieldLabel = (field) => EDITS_QUEUE_FIELDS[field]
+  || String(field || '').replace(/_/g, ' ').replace(/^./, (first) => first.toUpperCase());
 
 // A kind's pages, waiting for approval first, and their rows.
 const editsQueueKindPages = (group) => (group.sections || [])
@@ -58321,12 +58659,22 @@ function editsQueueSelectedRows() {
 // Every change waiting for approval is listed and approved: Approve all shows solid, and clicking it clears the
 // approvals.
 function editsQueueAllApproved() {
-  const waiting = editsQueue.sections.review || [];
-  return waiting.length > 0 && waiting.every((group) => {
-    const page = editsQueue.pages[`review:${group.kind}`];
-    return page && page.nextAfter === null && page.rows.length === group.rows
-      && page.rows.every((row) => row.state === 'approved');
-  });
+  const pages = (editsQueue.sections.review || []).map((group) => [group, editsQueue.pages[`review:${group.kind}`]]);
+  if (!pages.every(([group, page]) => page && page.nextAfter === null && page.rows.length === group.rows)) return false;
+  // An album in one file is approved from its Split dialog, never by Approve all.
+  const approvable = pages.flatMap(([, page]) => page.rows).filter((row) => !isOneFileRow(row));
+  return approvable.length > 0 && approvable.every((row) => row.state === 'approved');
+}
+
+// Whether Approve all has a row to approve: a waiting kind other than an album in one file.
+function editsQueueHasApprovable() {
+  return (editsQueue.sections.review || []).some((group) => !EDITS_QUEUE_ONE_FILE_KINDS.has(group.kind));
+}
+
+// An album held as one file: split into files, or (a file the app does not cut) given a CUE sheet.
+const EDITS_QUEUE_ONE_FILE_KINDS = new Set(['one_file_split', 'one_file_cue']);
+function isOneFileRow(row) {
+  return EDITS_QUEUE_ONE_FILE_KINDS.has(row.kind);
 }
 
 function buildEditsQueueApproveHtml(label, approved, attributes) {
@@ -58341,12 +58689,16 @@ function buildEditsQueueTopActionsHtml() {
   const picked = editsQueueSelectedRows();
   const scope = picked.length ? 'selected' : 'all';
   const waiting = picked.length ? picked.filter((row) => row.section === 'review') : null;
-  const approvable = waiting ? waiting.length > 0 : (editsQueue.sections.review || []).length > 0;
+  const approvable = waiting ? waiting.length > 0 : editsQueueHasApprovable();
   const approved = waiting ? waiting.every((row) => row.state === 'approved') : editsQueueAllApproved();
   return `${picked.length ? `<span class="edits-queue-selected-count">${picked.length} selected</span>` : ''}${
     approvable ? buildEditsQueueApproveHtml(`Approve ${scope}`, approved, { 'data-edits-queue-top-action': 'approve' }) : ''}${
     ButtonComponent.renderButton({ label: `Undo ${scope}`, size: 'small', disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(),
       attributes: { 'data-edits-queue-top-action': 'undo' } })}${
+    // Applied, written and undone changes leave the queue; Undo and Log History keep them.
+    ButtonComponent.renderButton({ label: 'Clear applied', size: 'small',
+      disabled: editsQueue.busy || !canReviewMusicBrainzCorrections() || !(editsQueue.sections.applied || []).length,
+      attributes: { 'data-edits-queue-clear-applied': '1' } })}${
     picked.length ? ButtonComponent.renderActionButton({ ariaLabel: 'Clear selection', title: 'Clear selection', icon: 'close',
       size: 'small', presentation: 'bare', attributes: { 'data-edits-queue-clear-selection': '1' } }) : ''}`;
 }
@@ -58355,10 +58707,18 @@ function buildEditsQueueTopActionsHtml() {
 // automatically says so; both can be undone.
 function buildEditsQueueRowActionsHtml(row) {
   if (row.state === 'undone') return buildStatusBadgeHtml({ label: 'Undone', size: 'small' });
-  const state = row.section === 'review' ? buildEditsQueueApproveHtml('Approve', row.state === 'approved',
-    { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id }) : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
+  // An album in one file is decided from its Split dialog, only where its file change is allowed: a split moves
+  // files, a CUE sheet writes one.
+  const oneFile = isOneFileRow(row);
+  const needed = row.kind === 'one_file_split' ? EDITS_QUEUE_MOVE_ACTION : 'library.files.edit_tags';
+  const decide = oneFile && window.AlbumHavenCapabilities?.allows?.(needed) !== true ? ''
+    : buildEditsQueueApproveHtml(oneFile ? 'Split' : 'Approve', row.state === 'approved',
+      { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id });
+  const state = row.section === 'review' ? decide : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
+  // Undoing a written CUE sheet removes a file: only where writing files is allowed.
+  const removesFile = row.state === 'written' && window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') !== true;
   return `<span class="edits-queue-row-actions">${state}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
-    disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(),
+    disabled: editsQueue.busy || !canReviewMusicBrainzCorrections() || removesFile,
     attributes: { 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id } })}</span>`;
 }
 
@@ -58377,23 +58737,25 @@ function buildEditsQueueSourceHtml(row) {
 function buildEditsQueueOrderHtml(row) {
   const moved = new Set(row.members.map((member) => `${member.disc_number}:${member.track_number}`)).size;
   const moves = row.members.map((member) => `<li>${escapeHtml([member.track_number, member.track_title].filter(Boolean).join(' · '))} `
-    + `${escapeHtml(EDITS_QUEUE_FIELDS[member.field] || member.field)} `
+    + `${escapeHtml(editsQueueFieldLabel(member.field))} `
     + `${window.AlertComponent.buildAlertLabelChangeHtml({ from: member.current_value, to: member.proposed_value })}</li>`).join('');
   return buildCompactDataTableDisclosure({ className: 'edits-queue-order',
     summaryHtml: `${moved} track${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''}`,
     contentHtml: `<ul class="edits-queue-order__moves">${moves}</ul>` });
 }
 
-// Phones (Problematic Files' grouped tables): one cell holds the row's lines, the actions beside it.
+// Phones (Problematic Files' grouped tables): one cell holds the row's two lines, the actions beside it, and the
+// column headers are for screen readers only.
+// The change column is the one that gives way: its labels wrap, so the table fits a 1024 px window without scrolling.
 const EDITS_QUEUE_TABLE = {
-  columns: 'minmax(96px,.65fr) minmax(120px,.95fr) minmax(104px,.7fr) minmax(84px,.45fr) minmax(300px,2.1fr) 64px 150px',
+  columns: 'minmax(96px,.65fr) minmax(120px,.95fr) minmax(104px,.7fr) minmax(84px,.45fr) minmax(200px,2.1fr) 64px 150px',
   columnsConfig: [{ key: 'artist', label: 'Artist', visibility: 'desktop' }, { key: 'album', label: 'Album', visibility: 'desktop' },
     { key: 'track', label: 'Track', visibility: 'desktop' }, { key: 'field', label: 'Field', visibility: 'desktop' },
     { key: 'change', label: 'Change', visibility: 'desktop' }, { key: 'source', label: 'Source', visibility: 'desktop' },
     { key: 'summary', label: 'Change', visibility: 'mobile' },
     { key: 'actions', label: '', header: 'absent', action: true }],
   headers: 'visible', density: 'compact', overflow: 'local', mobile: 'grouped', mobileColumns: 'minmax(0,1fr) auto',
-  frame: 'outline',
+  mobileHeaders: 'hidden', frame: 'outline',
 };
 
 // A broken file that stayed after its approval says why beside its change, and keeps waiting.
@@ -58404,9 +58766,21 @@ function buildBrokenFileChangeHtml(row) {
     : change;
 }
 
+// An album in one file: its one file becomes the release's tracks (CUE sheet) or files (split).
+// An album in one file whose last write failed says so after its change; it stays approved, the next Write to files
+// tries it again, and the run's summary and Log History hold why.
+function buildOneFileChangeHtml(row) {
+  const count = Number(row.proposed_value);
+  const failed = row.reason && row.state !== 'written' ? buildStatusBadgeHtml({ label: 'Couldn\'t write CUE', size: 'small' }) : '';
+  const change = window.AlertComponent.buildAlertLabelChangeHtml({ from: 'One file',
+    to: `${count} ${row.kind === 'one_file_split' ? 'files' : 'tracks'}` });
+  return failed ? `<span class="edits-queue-change">${change}${failed}</span>` : change;
+}
+
 // A found track's folder change: from the shared folder to a new one (its track column shows its release place).
-function buildReleaseFolderChangeHtml() {
-  return window.AlertComponent.buildAlertLabelChangeHtml({ from: 'In a shared folder', to: 'New folder' });
+// An album's files outside its folder: from that folder to "New folder" (the row's Move to line holds the folder).
+function buildFolderChangeHtml(from) {
+  return window.AlertComponent.buildAlertLabelChangeHtml({ from, to: 'New folder' });
 }
 
 // Who may name the folder a found track moves to.
@@ -58427,7 +58801,7 @@ function editsQueueMoveLine(row) {
 // A row, and a found track's "Move to" line under it.
 function editsQueueTableRows(row) {
   const line = editsQueueMoveLine(row);
-  return line ? [editsQueueTableRow(row), line] : [editsQueueTableRow(row)];
+  return line ? [editsQueueTableRow(row, { moves: true }), line] : [editsQueueTableRow(row)];
 }
 
 // Save (or with an empty box clear) the folder a user named for a found track; a refusal says why, and the box
@@ -58489,11 +58863,13 @@ async function handleEditsQueueMoveChange(event) {
   return saved;
 }
 
-function editsQueueTableRow(row) {
+function editsQueueTableRow(row, { moves = false } = {}) {
   const edit = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
     : row.kind === 'broken_file' ? buildBrokenFileChangeHtml(row)
-      : row.kind === 'release_folder' ? buildReleaseFolderChangeHtml()
-        : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
+      : row.kind === 'release_folder' ? buildFolderChangeHtml('In a shared folder')
+        : row.kind === 'album_folder' ? buildFolderChangeHtml(row.current_value)
+          : row.kind === 'one_file_cue' || row.kind === 'one_file_split' ? buildOneFileChangeHtml(row)
+            : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
   // The user's own Edit Tags save says so after its change.
   const mark = row.save_id ? 'Manual edit' : '';
   const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`
@@ -58502,16 +58878,23 @@ function editsQueueTableRow(row) {
   const track = row.tracksLabel || (row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ') : '');
   // A broken file's row names its track; its change says the rest.
   const field = row.kind === 'track_order' ? 'Track order' : row.kind === 'broken_file' ? ''
-    : EDITS_QUEUE_FIELDS[row.field] || row.field;
+    : editsQueueFieldLabel(row.field);
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
     className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
     cells: { artist: escapeHtml(row.artist_name || ''), album: escapeHtml(row.album_title || ''), track: escapeHtml(track),
       field: escapeHtml(field), change, source,
-      // A phone's one cell: each line keeps clear of the buttons beside it, the source of the change above it.
-      summary: `<div class="edits-queue-row-line">${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</div>`
-        + (field ? `<div class="edits-queue-row-line edits-queue-row-field">${escapeHtml(field)}</div>` : '')
-        + `<div class="edits-queue-row-line">${change}</div>${source ? `<div class="edits-queue-row-line edits-queue-row-source">${source}</div>` : ''}`,
+      // A phone's one cell, two lines clear of the buttons beside it: what the row changes with its source at the
+      // end, then its field and change. A row with a Move to line has its field after its album and its source
+      // beside its change, so the Move to line hangs from the change.
+      summary: moves
+        ? `<div class="edits-queue-row-line">${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}`
+          + `${field ? `<span class="edits-queue-row-field"> · ${escapeHtml(field)}</span>` : ''}</div>`
+          + `<div class="edits-queue-row-line edits-queue-row-change">${source}<span class="edits-queue-row-change__text">${change}</span></div>`
+        : `<div class="edits-queue-row-line edits-queue-row-title"><span class="edits-queue-row-title__text">`
+          + `${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</span>${source}</div>`
+          + `<div class="edits-queue-row-line edits-queue-row-change edits-queue-row-change--field">${field ? `<span class="edits-queue-row-field">${escapeHtml(field)}</span>` : ''}`
+          + `<span class="edits-queue-row-change__text">${change}</span></div>`,
       actions: buildEditsQueueRowActionsHtml(row) } };
 }
 
@@ -58598,7 +58981,7 @@ function buildEditsQueueRefreshingHtml() {
   const checked = Math.min(total, Number(run.checked || 0));
   const label = `${checked.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} albums`;
   return `<div data-edits-queue-refreshing>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true,
-    title: 'Updating suggestions', progress: { label, value: (checked / total) * 100 } })}</div>`;
+    className: 'on-page-alert--compact', title: 'Updating suggestions', progress: { label, value: (checked / total) * 100 } })}</div>`;
 }
 
 function buildEditsQueueLookupsHtml(items) {
@@ -59005,8 +59388,10 @@ async function startEditsQueueWrite() {
 function buildMusicBrainzWriteCardHtml(run) {
   const running = run.running === true;
   const stateClass = running ? 'is-running' : run.failed ? 'is-failed' : 'is-completed';
+  // A failure leads, so a narrow drawer that cuts the line still shows it.
   const byline = running ? `${run.written} of ${run.rows} changes`
-    : `${run.written} of ${run.rows} changes written${run.failed ? `, ${run.failed} album${run.failed === 1 ? '' : 's'} not written` : ''}`;
+    : run.failed ? `${run.failed} album${run.failed === 1 ? '' : 's'} not written, ${run.written} of ${run.rows} changes written`
+      : `${run.written} of ${run.rows} changes written`;
   const elapsed = formatCoverLookupTaskElapsedLabel({
     status: running ? 'running' : 'completed', created_at: run.started_at, finished_at: run.finished_at,
   });
@@ -59014,7 +59399,7 @@ function buildMusicBrainzWriteCardHtml(run) {
     kind: 'musicbrainz_write', stateClass,
     openAttributes: 'data-open-musicbrainz-write-run="1"', openLabel: `Open the Edits Queue: ${byline}`,
     coverHtml: '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>',
-    byline, statusLabel: running ? 'Writing' : 'Written',
+    byline, statusLabel: running ? 'Writing' : run.failed ? 'Partly written' : 'Written',
     elapsedHtml: elapsed ? `<span class="cover-lookup-task-elapsed ${running ? 'is-active' : stateClass}">${escapeHtml(elapsed)}</span>` : '',
     actionsHtml: running ? '' : ButtonComponent.renderActionButton({
       icon: 'delete', semantic: 'destructive', ariaLabel: 'Delete notification', title: 'Delete notification',
@@ -59264,6 +59649,46 @@ async function decideEditsQueueRows(action, picked = null) {
   renderUtilityEditsQueue();
 }
 
+// A split is decided in its own dialog, the files it makes listed: Approve (the next Write to files cuts the file), or
+// on an approved split Unapprove (it is a suggestion again). Cancel leaves the row as it was.
+async function confirmEditsQueueSplit(row) {
+  let plan;
+  try {
+    plan = await readEditsQueueJson(`/api/musicbrainz/corrections/split-plan?album_key=${encodeURIComponent(row.album_key)}`);
+  } catch (error) {
+    showToast(error?.message || 'The split could not be read.', 'error', 3200);
+    return;
+  }
+  const length = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  // A file the app does not cut stays whole: its CUE sheet plays it as the release's tracks.
+  const part = plan.cue ? 'Track' : 'New file';
+  const table = buildCompactDataTable({ id: 'edits-queue-split-files', ariaLabel: plan.cue ? 'Tracks' : 'New files', columns: '40px minmax(0,1fr) 70px',
+    columnsConfig: [{ key: 'number', label: '#' }, { key: 'file', label: part }, { key: 'length', label: 'Length' }],
+    // On a phone the columns narrow so the names wrap within the dialog instead of scrolling it sideways.
+    headers: 'visible', density: 'compact', overflow: 'local', frame: 'none', mobile: 'grouped', mobileColumns: '28px minmax(0,1fr) 44px',
+    rows: plan.parts.map((part, index) => ({ key: String(index + 1), cells: { number: escapeHtml(String(index + 1)),
+      file: escapeHtml(part.name), length: escapeHtml(length(Number(part.length_seconds) || 0)) } })) });
+  const approved = row.state === 'approved';
+  const description = plan.cue
+    ? `${plan.file_name} stays as it is. A CUE sheet written beside it plays it as the release's ${plan.parts.length} `
+      + 'tracks, each with its track\'s title.'
+    : `${plan.file_name} is cut into the release's ${plan.parts.length} tracks `
+      + `${plan.reencoded ? 'as WavPack files, re-encoded losslessly' : 'without re-encoding'}. Each new file `
+      + 'gets its track\'s tags. The original file is removed only after every new file is written and checked.';
+  const decided = await showAppFormDialog({ title: `Split into ${plan.parts.length} ${plan.cue ? 'tracks' : 'files'}?`,
+    submitLabel: approved ? 'Unapprove' : 'Approve', submitVariant: approved ? 'tonal' : 'primary', buttonSize: 'small',
+    description, contentHtml: table });
+  if (decided) await decideEditsQueueRows(approved ? 'unapprove' : 'approve', row.members);
+}
+
+// Undo of a CUE sheet the app wrote: the sheet is removed while it is as written, and the album is one file again.
+async function undoEditsQueueWrittenCue(row) {
+  const undone = await sendEditsQueueChange('/api/musicbrainz/corrections/written-cue/undo', { method: 'POST',
+    body: JSON.stringify({ album_key: row.album_key }) }, 'The CUE sheet could not be removed.');
+  if (undone) await loadUtilityEditsQueue(true);
+  else renderUtilityEditsQueue();
+}
+
 // The top pair: the selection, or all of the page. Approve on a fully approved scope clears the approvals.
 function decideEditsQueueTop(action) {
   const chosen = editsQueueSelectedRows();
@@ -59273,6 +59698,13 @@ function decideEditsQueueTop(action) {
   const approved = picked.length ? picked.every((row) => row.state === 'approved') : editsQueueAllApproved();
   const decided = action === 'approve' && approved ? 'unapprove' : action;
   return decideEditsQueueRows(decided, picked.length ? picked : null);
+}
+
+// Clear applied: the applied, written and undone changes leave the queue (nothing is deleted).
+async function clearEditsQueueApplied() {
+  await sendEditsQueueChange('/api/musicbrainz/corrections/clear-applied', { method: 'POST' },
+    'The applied changes could not be cleared.');
+  await loadUtilityEditsQueue(true);
 }
 
 async function removeEditsQueueLookup(id) {
@@ -59377,11 +59809,15 @@ function handleMusicBrainzCorrectionEvent(event) {
     ['[data-edits-queue-write]', (node) => { if (!node.disabled) void startEditsQueueWrite(); }],
     ['[data-edits-queue-top-action]', (node) => { if (!node.disabled) void decideEditsQueueTop(node.getAttribute('data-edits-queue-top-action')); }],
     ['[data-edits-queue-clear-selection]', () => editsQueue.selection?.clear()],
+    ['[data-edits-queue-clear-applied]', (node) => { if (!node.disabled) void clearEditsQueueApplied(); }],
     ['[data-edits-queue-move] [data-path-input-browse]', (node) => { if (!node.disabled) void chooseEditsQueueMoveFolder(node); }],
     ['[data-edits-queue-row-action]', (node) => {
       const row = editsQueueShownListedRows().find((entry) => entry.id === node.getAttribute('data-edits-queue-row-id'));
       const action = node.getAttribute('data-edits-queue-row-action');
-      if (row && !node.disabled) void decideEditsQueueRows(action === 'approve' && row.state === 'approved' ? 'unapprove' : action, row.members);
+      if (!row || node.disabled) return;
+      if (action === 'undo' && row.state === 'written') void undoEditsQueueWrittenCue(row);
+      else if (action === 'approve' && isOneFileRow(row)) void confirmEditsQueueSplit(row);
+      else void decideEditsQueueRows(action === 'approve' && row.state === 'approved' ? 'unapprove' : action, row.members);
     }],
     ['[data-remove-edits-queue-lookup]', (node) => { if (!node.disabled) void removeEditsQueueLookup(node.getAttribute('data-edits-queue-lookup')); }],
     ['[data-open-edits-queue-lookup]', (node) => openEditsQueueLookup(node.getAttribute('data-edits-queue-lookup'))],
@@ -61098,6 +61534,10 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
     }
     // Before anything is awaited: a page left during the refresh must not leave the save as pending.
     if (responseIsTerminal && saveFolds?.finish(data.folds)) renderView(renderOptions);
+    // The server holds the save: a tree it sends from now on counts it (FTC-TAGS-052).
+    if (responseIsTerminal && typeof settleArtistTreeEdit === 'function') {
+      settleArtistTreeEdit(artistTreeEdit, { committedRevision: Number(data.inventory_mutation_revision) });
+    }
     const savedOptimisticAlbums = unsavedTracks.length
       ? buildOptimisticUpdatedAlbumsFromEdits(album, savedUpdates)
       : null;
@@ -62880,6 +63320,7 @@ function renderTrackModalRelease(album) {
     if (pictures && typeof keepAlbumDetailsRearPictures === 'function') keepAlbumDetailsRearPictures(pictures, stack);
   });
   settleTrackModalCoverShuffle(album, els.cover, 0, previousCoverStack, coverShuffle);
+  if (typeof rememberDrawnAlbumDetailsCovers === 'function') rememberDrawnAlbumDetailsCovers(els.cover, album);
   // After the stacks keep their pictures: the preload waits for the previews the artboxes show.
   if (typeof preloadAlbumDetailsFullSizeArt === 'function') {
     preloadAlbumDetailsFullSizeArt(els.cover, albumMissing ? null : album);
@@ -80830,8 +81271,8 @@ updateStatusIndicator({
   ...(Number.isSafeInteger(bootstrap.inventoryMutationRevision)
     ? { inventory_mutation_revision: bootstrap.inventoryMutationRevision }
     : {}),
-  ...(Number.isSafeInteger(bootstrap.galleryPublicationRevision)
-    ? { gallery_publication_revision: bootstrap.galleryPublicationRevision }
+  ...(Number.isSafeInteger(bootstrap.galleryProcessRevision)
+    ? { gallery_process_revision: bootstrap.galleryProcessRevision }
     : {}),
 });
 state.wasPollingBusy = Boolean(bootstrap.scanInProgress || bootstrap.relationsInProgress);
@@ -80882,6 +81323,18 @@ if (shouldStartImmediateHydration) {
       && !hydrationOriginQuery
       && !hydrationOriginArtist
     );
+    // The start-up tree hydration that does not apply (the user's navigation took the view first, or the gallery
+    // was still being prepared) leaves the first-start preview's few artists in the sidebar: the root tree's first
+    // window is read at once (loadDeferredRootArtistTree waits out a gallery still being prepared), and a failed
+    // read is retried by the status poll, as a paged root page's is.
+    const deferRootTreeUnlessApplied = (applied) => {
+      if (startupHydrationTier !== 'sidebar' || applied === true) return;
+      state.ui.rootArtistTreeDeferred = true;
+      if (typeof loadDeferredRootArtistTree !== 'function') return;
+      void loadDeferredRootArtistTree().catch((error) => {
+        console.error('[AlbumHaven][Gallery] Failed to load the artist tree.', error);
+      });
+    };
     const runHydration = () => {
       if (
         (
@@ -80897,13 +81350,17 @@ if (shouldStartImmediateHydration) {
         )
       ) {
         state.awaitingInitialDataRefresh = false;
+        deferRootTreeUnlessApplied(false);
         return;
       }
-      fetchAndRender(immediateHydrationEndpoint, false, {
+      void Promise.resolve(fetchAndRender(immediateHydrationEndpoint, false, {
         startupRefresh: true,
         preserveScroll: true,
         startupHydrationTier,
         startupHydrationFollowupEndpoint: resolvedStartupHydrationFollowupEndpoint,
+      })).then(deferRootTreeUnlessApplied, (error) => {
+        deferRootTreeUnlessApplied(false);
+        throw error;
       });
     };
     const scheduleHydration = () => {

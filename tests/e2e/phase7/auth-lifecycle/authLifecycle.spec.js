@@ -30,7 +30,7 @@ async function loginResponse(page, username, password) {
   return responsePromise;
 }
 
-test('anonymous root redirects to the login page', async ({ page }) => {
+test('FTC-SIGN-IN-001 anonymous root redirects to the login page', async ({ page }) => {
   const response = await page.request.get('/', { maxRedirects: 0 });
 
   expect(response.status()).toBe(303);
@@ -128,7 +128,7 @@ async function expectSignedInGallery(page, statuses) {
   expect(statuses).toEqual([400, 200]);
 }
 
-test('a sign-in page left open past its token life still signs in to the gallery', async ({ page }) => {
+test('FTC-SIGN-IN-002 a sign-in page left open past its token life still signs in to the gallery', async ({ page }) => {
   const login = new LoginPage(page);
   await login.open('/');
   const statuses = loginPostStatuses(page);
@@ -141,7 +141,7 @@ test('a sign-in page left open past its token life still signs in to the gallery
   await expectSignedInGallery(page, statuses);
 });
 
-test('signing in from an older sign-in tab after a newer one opened reaches the gallery', async ({ page, sameSessionTabs }) => {
+test('FTC-SIGN-IN-003 signing in from an older sign-in tab after a newer one opened reaches the gallery', async ({ page, sameSessionTabs }) => {
   const first = new LoginPage(page);
   await first.open('/');
   const second = new LoginPage((await sameSessionTabs.createPage()).page);

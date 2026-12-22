@@ -3,7 +3,7 @@ import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { UtilityAppearanceTab } from '../poms/utilityAppearanceTab.js';
 
 for (const palette of ['black', 'parchment-pine']) {
-  test(`mobile appearance retains an offline draft and saves after reconnection in ${palette}`, async ({ page, app, context, snapshot }) => {
+  test(`FTC-PHONE-FEEDBACK-001 mobile appearance retains an offline draft and saves after reconnection in ${palette}`, async ({ page, app, context, snapshot }) => {
     const appearance = new UtilityAppearanceTab(page);
     await app.openSettings();
     await app.customAppearance.click();
@@ -25,7 +25,7 @@ for (const palette of ['black', 'parchment-pine']) {
 }
 
 
-test('a session ended in another tab blocks a mobile appearance save and allows normal sign-in', async ({ page, app, mobileBrowserSessions }) => {
+test('FTC-PHONE-FEEDBACK-002 a session ended in another tab blocks a mobile appearance save and allows normal sign-in', async ({ page, app, mobileBrowserSessions }) => {
   const appearance = new UtilityAppearanceTab(page);
   await app.openSettings();
   await app.customAppearance.click();

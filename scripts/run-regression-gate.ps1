@@ -303,8 +303,14 @@ if ($Gate -eq 'focused') {
             [pscustomobject]@{ Shard = $shard.name; Title = [string]$ownedCase.case }
         }
     })
+    # A case id selects every title that carries it, also one naming several ids ("FTC-A, FTC-B, and FTC-C ...").
+    # Any other selector is an exact title or its leading words. Same rule as selectFocusedCases in
+    # scripts/ci/dispatch-heavy-gates.cjs.
     $selected = @(foreach ($selector in $focusedCases) {
-        $found = @($owned | Where-Object { $_.Title -ceq $selector -or $_.Title.StartsWith("$selector ", [StringComparison]::Ordinal) })
+        $carriesId = if ($selector -cmatch '^FTC-[A-Z0-9]+(?:-[A-Z0-9]+)*$') { "(?:^|[^A-Z0-9-])$([regex]::Escape($selector))(?:$|[^A-Z0-9-])" } else { $null }
+        $found = @($owned | Where-Object {
+            $_.Title -ceq $selector -or $_.Title.StartsWith("$selector ", [StringComparison]::Ordinal) -or ($carriesId -and $_.Title -cmatch $carriesId)
+        })
         if ($found.Count -eq 0) { throw "No approved functional case matches: $selector" }
         $found
     })

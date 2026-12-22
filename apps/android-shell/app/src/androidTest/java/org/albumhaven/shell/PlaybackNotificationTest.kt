@@ -81,6 +81,7 @@ class PlaybackNotificationTest {
     }
 
     @Test
+    @PlaybackJob
     fun theNotificationShowsArtistAlbumAndYearAndNoRating() {
         play()
         val card = mediaNotification()!!
@@ -97,6 +98,7 @@ class PlaybackNotificationTest {
     }
 
     @Test
+    @PlaybackJob
     fun thePausedMediaCardStaysWithTheServiceInTheForeground() {
         play()
         onMain { handle.port.pause() }
@@ -121,6 +123,7 @@ class PlaybackNotificationTest {
      * the card's own Play resumes.
      */
     @Test
+    @NetworkDownloadsJob
     fun thePausedCardOutlivesTheAppBeingLeftAndItsPlayResumes() {
         play()
         onMain { handle.port.pause() }
@@ -154,6 +157,7 @@ class PlaybackNotificationTest {
      * task, and the card went with it. The paused card stays past a minute and its Play resumes.
      */
     @Test
+    @NetworkDownloadsJob
     fun thePausedCardOutlivesTheAppBeingSwipedAwayAndItsPlayResumes() {
         play()
         onMain { handle.port.pause() }
@@ -174,6 +178,7 @@ class PlaybackNotificationTest {
      * and silent. Its Play resumes, and the media player comes back in its place.
      */
     @Test
+    @PlaybackJob
     fun whereThePausedPlayerIsHiddenThePlainPausedNotificationTakesItsPlaceAndItsPlayBringsThePlayerBack() {
         PausedPlayerPolicy.hidesPausedPlayer = true
         // Android 13+ blocks an ordinary notification without the permission; the app asks for it once.
@@ -217,6 +222,7 @@ class PlaybackNotificationTest {
 
     /** Media3 leaves the foreground at most ten minutes after a pause; here its timeout is two seconds. */
     @Test
+    @PlaybackJob
     fun thePausedCardOutlastsMedia3sForegroundTimeoutAndAStopStillLeavesTheForeground() {
         play()
         onMain { playbackServiceInstance().setForegroundServiceTimeoutMs(SHORT_TIMEOUT_MS) }
@@ -234,6 +240,7 @@ class PlaybackNotificationTest {
     }
 
     @Test
+    @PlaybackJob
     fun anEndedQueueLeavesTheForeground() {
         play(item(short))
         onMain { playbackServiceInstance().setForegroundServiceTimeoutMs(SHORT_TIMEOUT_MS) }
@@ -243,6 +250,7 @@ class PlaybackNotificationTest {
 
     // Signing out leaves nothing of the account's playback: no sound, no queue, no card, no saved copy.
     @Test
+    @PlaybackJob
     fun signingOutStopsPlaybackAndForgetsItsQueueCardAndSavedCopy() {
         play()
         onMain { handle.signedOut() }

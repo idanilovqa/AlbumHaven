@@ -11,8 +11,9 @@ import logging
 import re
 import select
 from collections.abc import Callable, Mapping
+from itertools import count
 from contextlib import ExitStack, contextmanager
-from threading import Condition, Lock, Thread, get_ident
+from threading import Condition, Lock, Thread, current_thread, get_ident
 from time import monotonic, perf_counter, sleep
 from weakref import WeakSet
 
@@ -118,6 +119,18 @@ def _start_connection_attempt(pool) -> None:
 # request is holding: waits only ever go deeper, so pool exhaustion cannot deadlock. A lease released
 # on another thread (a shared connection handed between workers) still unwinds its own thread's count.
 _held: dict[int, int] = {}
+# Who holds a connection of which pool since when. A lease that waited longer than this names them: two requests waited
+# 2.2 s and ended together, and nothing said whether they had waited here (run 51022548035).
+_SLOW_LEASE_SECONDS = 0.5
+# One line per workload in this time, with how many it stands for: an exhausted pool delays every request.
+_SLOW_LEASE_LOG_SECONDS = 10.0
+_slow_lease_log_lock = Lock()
+_slow_leases: dict[str, tuple[float, int]] = {}  # workload: when it last logged, the slow leases not logged since
+_lease_ids = count()
+# (pool, the borrowing request's scope or thread's name, since when)
+_lease_holders: dict[int, tuple[object, object, float]] = {}
+# Set while a warm-up opens the pools: connecting is its work, not a wait anyone met.
+_warming = contextvars.ContextVar("album_haven_pool_warming", default=False)
 # The default workload carries every request-path repository; the others keep their small pools.
 _DEFAULT_WORKLOAD_MAX_SIZE = 8
 _MAX_SIZE = 4
@@ -322,6 +335,35 @@ def tcp_keepalives(database_url: str) -> dict:
     return {name: value for name, value in _TCP_KEEPALIVES.items() if name not in named}
 
 
+def _borrower_name(borrower) -> str:
+    return borrower if isinstance(borrower, str) else foreground_requests.request_route(borrower)
+
+
+def _holders_of(pool) -> list[tuple[object, float]]:
+    return [(holder, since) for held, holder, since in list(_lease_holders.values()) if held is pool]
+
+
+def _log_slow_lease(pool, workload: str, borrower, wait_started: float, holders: list[tuple[object, float]]) -> None:
+    """Names a slow lease's pool and who held its connections when the wait began. No path, statement or value."""
+    now = perf_counter()
+    if now - wait_started < _SLOW_LEASE_SECONDS or _warming.get():
+        return
+    with _slow_lease_log_lock:
+        logged_at, unlogged = _slow_leases.get(workload, (None, 0))
+        if logged_at is not None and now - logged_at < _SLOW_LEASE_LOG_SECONDS:
+            _slow_leases[workload] = (logged_at, unlogged + 1)
+            return
+        _slow_leases[workload] = (now, 0)
+    stats = pool.get_stats()
+    _LOGGER.warning(
+        "Slow Postgres lease workload=%s wait_ms=%.0f borrower=%s pool_size=%s pool_max=%s waiting=%s "
+        "not_logged_since_last=%s held_by=%s",
+        workload, (now - wait_started) * 1000, _borrower_name(borrower), stats.get("pool_size"), pool.max_size,
+        stats.get("requests_waiting", 0), unlogged,
+        [f"{_borrower_name(holder)} for {(wait_started - since) * 1000:.0f} ms" for holder, since in holders],
+    )
+
+
 def _pool_checkout(pool, timeout_seconds: float | None):
     return pool.connection(timeout=timeout_seconds) if timeout_seconds is not None else pool.connection()
 
@@ -418,6 +460,8 @@ def _lease_connection(
     lease_observer: Callable[[Mapping[str, object]], None] | None,
     warm_minimum: int = 0,
 ):
+    borrower = foreground_requests.current_request() or current_thread().name
+    held_at_start = _holders_of(pool)
     wait_started = perf_counter()
     acquired = False
     acquired_at = 0.0
@@ -450,6 +494,9 @@ def _lease_connection(
 
             acquired_at = perf_counter()
             acquired = True
+            _log_slow_lease(pool, workload, borrower, wait_started, held_at_start)
+            lease_id = next(_lease_ids)
+            _lease_holders[lease_id] = (pool, borrower, acquired_at)
             holder = get_ident()
             _held[holder] = _held.get(holder, 0) + 1
             if pool.min_size < warm_minimum:
@@ -466,6 +513,7 @@ def _lease_connection(
             yield _PooledLease(connection, replace)
     except PoolTimeout:
         if not acquired:
+            _log_slow_lease(pool, workload, borrower, wait_started, held_at_start)
             _observe_pool_lease(
                 lease_observer,
                 "timeout",
@@ -476,6 +524,7 @@ def _lease_connection(
         raise
     finally:
         if acquired:
+            _lease_holders.pop(lease_id, None)
             if _held[holder] > 1:
                 _held[holder] -= 1
             else:
@@ -715,6 +764,14 @@ def prewarm_connection_pool(
     every connection it keeps, so the first request after a start neither connects nor plans cold. A warmer
     is called with a `connect(database_url)` to hand the repositories it reads through. Connections warm
     one at a time, and only while no request is in flight; one still busy after a while stays cold."""
+    token = _warming.set(True)
+    try:
+        _prewarm_connection_pool(database_url, warmers)
+    finally:
+        _warming.reset(token)
+
+
+def _prewarm_connection_pool(database_url, warmers) -> None:
     for workload, warm in (warmers or {}).items():
         _connection_warmers[(database_url, workload)] = warm
     for workload, depth in (*_WARM_POOLS, *_SAVE_POOLS):

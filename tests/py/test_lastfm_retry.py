@@ -601,11 +601,11 @@ def test_submit_reports_a_failed_lookup_as_incomplete(scrobble_ledger, monkeypat
         (action, fields)))
     monkeypatch.setattr(lastfm_retry, "_WORKER_WAKE_EVENT", threading.Event())
 
-    lastfm_retry.request_lastfm_submission(_submit_scope())
+    lastfm_retry.request_lastfm_submission(_submit_scope(), config=_CONFIG)
     lastfm_retry._run_requested_pass(_CONFIG, None, *lastfm_retry._take_request())
 
     assert provider.calls == []
-    assert lastfm_retry.lastfm_submission_status(ACCOUNT_ID) == {"state": "failed", "error": lastfm_retry.SUBMISSION_INCOMPLETE}
+    assert lastfm_retry.lastfm_submission_status(ACCOUNT_ID, config=_CONFIG) == {"state": "failed", "error": lastfm_retry.SUBMISSION_INCOMPLETE}
     pass_line = [fields for action, fields in events if action == "Last.fm scrobble retry pass completed"]
     assert [{key: fields[key] for key in ("attempted", "failed", "verified_present", "verified_absent")}
             for fields in pass_line] == [{"attempted": 0, "failed": 2, "verified_present": 0, "verified_absent": 0}]
@@ -792,14 +792,14 @@ def test_submit_while_the_accounts_pass_runs_starts_nothing(monkeypatch):
     wake = threading.Event()
     monkeypatch.setattr(lastfm_retry, "_WORKER_WAKE_EVENT", wake)
 
-    assert lastfm_retry.request_lastfm_submission(_submit_scope()) == "queued"
-    assert lastfm_retry.request_lastfm_submission(_submit_scope()) == "queued"
+    assert lastfm_retry.request_lastfm_submission(_submit_scope(), config=_CONFIG) == "queued"
+    assert lastfm_retry.request_lastfm_submission(_submit_scope(), config=_CONFIG) == "queued"
     assert len(lastfm_retry._REQUESTS) == 1 and wake.is_set()
     assert lastfm_retry._take_request()[0] == ACCOUNT_ID
-    assert lastfm_retry.request_lastfm_submission(_submit_scope()) == "running"
+    assert lastfm_retry.request_lastfm_submission(_submit_scope(), config=_CONFIG) == "running"
     assert lastfm_retry._REQUESTS == {}
     # A reconnection still runs after the current pass, for every library of the account.
-    assert lastfm_retry.request_lastfm_reconnect_retry(ACCOUNT_ID) == "running"
+    assert lastfm_retry.request_lastfm_reconnect_retry(ACCOUNT_ID, config=_CONFIG) == "running"
     assert lastfm_retry._REQUESTS[ACCOUNT_ID].library_ids is None
     assert lastfm_retry._REQUESTS[ACCOUNT_ID].reauthenticated is True
 
@@ -811,9 +811,9 @@ def test_submit_for_another_library_while_a_pass_runs_is_queued_to_run_next(monk
     monkeypatch.setattr(lastfm_retry, "_WORKER_WAKE_EVENT", threading.Event())
     other_library = HistoryScope(library_id=LIBRARY_ID + 1, account_id=ACCOUNT_ID, origin_kind="request")
 
-    lastfm_retry.request_lastfm_submission(_submit_scope())
+    lastfm_retry.request_lastfm_submission(_submit_scope(), config=_CONFIG)
     lastfm_retry._take_request()
-    assert lastfm_retry.request_lastfm_submission(other_library) == "running"
+    assert lastfm_retry.request_lastfm_submission(other_library, config=_CONFIG) == "running"
     assert lastfm_retry._REQUESTS[ACCOUNT_ID].library_ids == frozenset({LIBRARY_ID + 1})
     assert lastfm_retry._REQUESTS[ACCOUNT_ID].history_scope == other_library
     # When the running pass ends, the account stays queued and the next pass is library B's.
@@ -822,7 +822,7 @@ def test_submit_for_another_library_while_a_pass_runs_is_queued_to_run_next(monk
                             "pending_before": 0, "attempted": 0, "succeeded": 0, "failed": 0,
                             "pending_after": 0}))
     lastfm_retry._run_requested_pass(_CONFIG, None, ACCOUNT_ID, lastfm_retry._RUNNING[ACCOUNT_ID])
-    assert lastfm_retry.lastfm_submission_status(ACCOUNT_ID)["state"] == "queued"
+    assert lastfm_retry.lastfm_submission_status(ACCOUNT_ID, config=_CONFIG)["state"] == "queued"
     assert lastfm_retry._take_request() == (ACCOUNT_ID, lastfm_retry._RetryRequest(
         library_ids=frozenset({LIBRARY_ID + 1}), bypass_backoff=True, history_scope=other_library))
 
@@ -920,17 +920,17 @@ def test_one_worker_sends_while_submit_is_clicked_again_and_records_a_failed_bat
     with _WorkerProbe(monkeypatch) as worker:
         assert worker.next("check") is False  # start-up, before anything is waiting
         ledger.add_pending(3)
-        assert lastfm_retry.request_lastfm_submission(_submit_scope()) == "queued"
+        assert lastfm_retry.request_lastfm_submission(_submit_scope(), config=_CONFIG) == "queued"
         assert sending.wait(5)
-        assert lastfm_retry.request_lastfm_submission(_submit_scope()) == "running"
-        assert lastfm_retry.lastfm_submission_status(ACCOUNT_ID) == {"state": "running", "error": ""}
+        assert lastfm_retry.request_lastfm_submission(_submit_scope(), config=_CONFIG) == "running"
+        assert lastfm_retry.lastfm_submission_status(ACCOUNT_ID, config=_CONFIG) == {"state": "running", "error": ""}
         failed_status = None
         # Hold every automatic retry too, so exactly one call is made while the status is read.
         provider.answer = lambda payloads: transient_failure(payloads)
         release.set()
         assert worker.next("pass").summary["failed"] == 3
         for _attempt in range(100):
-            failed_status = lastfm_retry.lastfm_submission_status(ACCOUNT_ID)
+            failed_status = lastfm_retry.lastfm_submission_status(ACCOUNT_ID, config=_CONFIG)
             if failed_status["state"] != "running":
                 break
             threading.Event().wait(0.01)
@@ -1007,3 +1007,165 @@ def test_lastfm_retry_worker_contract_recovers_from_an_outage_in_batches_of_fift
         return counts
 
     measure_scale_pair(run=run, **_registered(_WORKER_ID))
+
+
+# Worker mode (background-work design, slice 2): web queues Last.fm passes as jobs and reads their state by key.
+
+_WORKER_CONFIG = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused", "ALBUM_HAVEN_BACKGROUND_MODE": "worker"}
+
+
+class _KeyedJobs:
+    def __init__(self, job):
+        self.job = job
+        self.asked: list[tuple[str, str]] = []
+
+    def latest_keyed_job(self, kind, key_prefix):
+        self.asked.append((kind, key_prefix))
+        return self.job
+
+
+def test_in_worker_mode_submit_and_reconnect_queue_keyed_jobs_and_wake_no_thread(monkeypatch):
+    from music_app import worker
+
+    queued = []
+    monkeypatch.setattr(worker, "enqueue", lambda config, kind, **options: queued.append((kind, options)) or 1)
+    monkeypatch.setattr(lastfm_retry, "_queue_request", lambda *args: pytest.fail("web queued an in-process pass"))
+
+    scope = HistoryScope(library_id=4, account_id=12, origin_kind="request")
+    assert lastfm_retry.request_lastfm_submission(scope, config=_WORKER_CONFIG) == "queued"
+    assert lastfm_retry.request_lastfm_reconnect_retry(12, config=_WORKER_CONFIG) == "queued"
+
+    assert queued == [
+        ("lastfm.submit", {"dedupe_key": "12:4", "max_attempts": 1, "payload": {
+            "account_id": 12, "library_ids": [4], "reauthenticated": False, "bypass_backoff": True,
+            "history_scope": {"library_id": 4, "account_id": 12, "origin_kind": "request"},
+        }}),
+        ("lastfm.submit", {"dedupe_key": "12:reconnect", "max_attempts": 1, "payload": {
+            "account_id": 12, "library_ids": None, "reauthenticated": True, "bypass_backoff": False,
+            "history_scope": None,
+        }}),
+    ]
+
+
+@pytest.mark.parametrize(("job", "expected"), [
+    (None, {"state": "idle", "error": ""}),
+    ({"state": "queued", "last_error": None}, {"state": "queued", "error": ""}),
+    ({"state": "retry_wait", "last_error": None}, {"state": "queued", "error": ""}),
+    ({"state": "running", "last_error": None}, {"state": "running", "error": ""}),
+    ({"state": "succeeded", "last_error": None}, {"state": "idle", "error": ""}),
+    ({"state": "cancelled", "last_error": None}, {"state": "idle", "error": ""}),
+    ({"state": "failed", "last_error": f"LastfmSubmissionFailed: {lastfm_retry.SUBMISSION_INCOMPLETE}"},
+     {"state": "failed", "error": lastfm_retry.SUBMISSION_INCOMPLETE}),
+    # A job's own error text (an exception from anywhere) never reaches the page.
+    ({"state": "failed", "last_error": "OperationalError: connection to 10.0.0.5 refused"},
+     {"state": "failed", "error": lastfm_retry.SUBMISSION_FAILED}),
+])
+def test_in_worker_mode_the_submission_state_is_the_accounts_latest_job(monkeypatch, job, expected):
+    from music_app import worker
+
+    jobs = _KeyedJobs(job)
+    monkeypatch.setattr(worker, "job_store", lambda config: jobs)
+
+    assert lastfm_retry.lastfm_submission_status(12, config=_WORKER_CONFIG) == expected
+    assert jobs.asked == [("lastfm.submit", "12:")]
+
+
+def test_the_submission_job_sends_the_requested_pass_and_fails_with_the_safe_message(monkeypatch):
+    passes = []
+    woken = []
+
+    def retry(config, *, account_id, library_ids, reauthenticated, bypass_backoff):
+        passes.append((account_id, library_ids, reauthenticated, bypass_backoff))
+        summary = {"pending_before": 3, "attempted": 3, "succeeded": 1, "failed": 2, "pending_after": 2}
+        return lastfm_retry.LastfmRetryPass(summary=summary, retry_in_seconds=30.0)
+
+    history = []
+    monkeypatch.setattr(lastfm_retry, "retry_pending_lastfm_scrobbles", retry)
+    monkeypatch.setattr(lastfm_retry, "wake_lastfm_retry_worker", lambda: woken.append(True))
+    monkeypatch.setattr(lastfm_retry, "log_app_event", lambda *args, **fields: history.append(fields))
+    context = SimpleNamespace(config={}, logger=None, payload={
+        "account_id": 12, "library_ids": [4], "reauthenticated": False, "bypass_backoff": True,
+        "history_scope": {"library_id": 4, "account_id": 12, "origin_kind": "request"},
+    })
+
+    with pytest.raises(lastfm_retry.LastfmSubmissionFailed, match=lastfm_retry.SUBMISSION_INCOMPLETE):
+        lastfm_retry.run_submission_job(context)
+
+    assert passes == [(12, frozenset({4}), False, True)]
+    # The backoff's leftovers go to this process's retry worker; the failure is in the asker's history.
+    assert woken == [True]
+    assert history[0]["history_scope"] == HistoryScope(library_id=4, account_id=12, origin_kind="request")
+    assert history[0]["failed"] == 2
+
+
+def test_a_submission_job_that_sent_everything_succeeds_without_waking_the_retry_worker(monkeypatch):
+    summary = {"pending_before": 2, "attempted": 2, "succeeded": 2, "failed": 0, "pending_after": 0}
+    monkeypatch.setattr(lastfm_retry, "retry_pending_lastfm_scrobbles",
+                        lambda config, **request: lastfm_retry.LastfmRetryPass(summary=summary))
+    monkeypatch.setattr(lastfm_retry, "wake_lastfm_retry_worker", lambda: pytest.fail("woke the retry worker"))
+    context = SimpleNamespace(config={}, logger=None, payload={
+        "account_id": 12, "library_ids": None, "reauthenticated": True, "bypass_backoff": False,
+        "history_scope": None,
+    })
+
+    lastfm_retry.run_submission_job(context)
+
+
+def test_a_listen_left_unsent_queues_one_check_in_worker_mode_and_wakes_the_thread_in_process(monkeypatch):
+    from music_app import worker
+
+    queued, woken = [], []
+    monkeypatch.setattr(worker, "enqueue", lambda config, kind, **options: queued.append((kind, options)) or 1)
+    monkeypatch.setattr(lastfm_retry, "wake_lastfm_retry_worker", lambda: woken.append(True))
+
+    lastfm_retry.request_lastfm_check(_WORKER_CONFIG)
+    assert queued == [("lastfm.check", {"dedupe_key": "all", "max_attempts": 1})] and woken == []
+
+    lastfm_retry.request_lastfm_check({"ALBUM_HAVEN_BACKGROUND_MODE": "inprocess"})
+    lastfm_retry.run_check_job(None)
+    assert len(queued) == 1 and woken == [True, True]
+
+
+_SUBMISSION_JOB_ID = "py:services/lastfm_retry.py#run_submission_job"
+
+
+def test_lastfm_submission_job_contract_sends_in_batches_of_fifty_and_records_one_history_event(
+    scrobble_ledger, monkeypatch,
+):
+    """Worker mode: a Submit job sends the library's waiting listens in batches of 50 and, when Last.fm fails its
+    last batch, records the failure once in the asker's history and fails its job with the safe message."""
+    from tests.py.test_library_route_bounded_contracts import _registered
+
+    def run(listens: int) -> OperationCounts:
+        counts = OperationCounts()
+        batches = math.ceil(listens / 50)
+        sent = {"calls": 0}
+
+        def last_batch_fails(payloads):
+            sent["calls"] += 1
+            if sent["calls"] == batches:
+                return transient_failure(payloads)
+            return [LastfmSubmissionOutcome(sent=True, accepted=1, outcome="accepted") for _payload in payloads]
+
+        ledger, provider = scrobble_ledger(counts, answer=last_batch_fails)
+        ledger.add_pending(listens)
+        woken = []
+        monkeypatch.setattr(lastfm_retry, "wake_lastfm_retry_worker", lambda: woken.append(True))
+        # A history event leases one pooled connection (log_history_postgres).
+        monkeypatch.setattr(lastfm_retry, "log_app_event", lambda *_args, **_fields: counts.count("pool_leases"))
+        context = SimpleNamespace(config=_CONFIG, logger=None, payload={
+            "account_id": ACCOUNT_ID, "library_ids": [LIBRARY_ID], "reauthenticated": False, "bypass_backoff": True,
+            "history_scope": {"library_id": LIBRARY_ID, "account_id": ACCOUNT_ID, "origin_kind": "request"},
+        })
+
+        with pytest.raises(lastfm_retry.LastfmSubmissionFailed, match=lastfm_retry.SUBMISSION_INCOMPLETE):
+            lastfm_retry.run_submission_job(context)
+
+        failed = listens - 50 * (batches - 1)
+        assert [len(call.tracks) for call in provider.calls] == [50] * (batches - 1) + [failed]
+        assert sum(1 for entry in ledger.entries() if entry["scrobbled"]) == listens - failed
+        # One listen-history connection for the pass and one for its single history event, at any size.
+        assert counts.pool_leases == 2 and woken == [True]
+        return counts
+
+    measure_scale_pair(run=run, **_registered(_SUBMISSION_JOB_ID))

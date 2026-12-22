@@ -123,11 +123,13 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   broken_file: 'Broken files',
   // A track whose file sits in another album's folder: moved to its release's own folder once the user names where.
   release_folder: 'Track from a release you don\'t have', album_folder: 'Album in multiple folders',
+  // An album held as one file of its whole release, approved from its Split: a split (MP3, disc image), else a CUE sheet.
+  one_file_cue: 'Album in one file: CUE sheet', one_file_split: 'Album in one file: split suggested',
   whole_album: 'Whole albums to review',
   other_tags: 'Other tags',
 });
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
-  applied: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
+  applied: 'Applied', written: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
 
 // Where an album's proposals came from: MusicBrainz, or Discogs where MusicBrainz has no release.
 function musicBrainzCorrectionSource(rows) {
@@ -256,7 +258,11 @@ const EDITS_QUEUE_ROW_KEYS = ['album_key', 'field', 'disc_number', 'track_number
 const editsQueueRowId = (row) => JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) => row[key]));
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
   disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
-  total_discs: 'Disc total', genre: 'Genre', folder: 'Folder' };
+  total_discs: 'Disc total', genre: 'Genre', folder: 'Folder', cue: 'CUE sheet',
+  cue_replace: 'Replace CUE sheet', split: 'File', bonus_disc: 'Bonus disc' };
+// A field's name as rows show it; a field without a name of its own reads as words, never as its key.
+const editsQueueFieldLabel = (field) => EDITS_QUEUE_FIELDS[field]
+  || String(field || '').replace(/_/g, ' ').replace(/^./, (first) => first.toUpperCase());
 
 // A kind's pages, waiting for approval first, and their rows.
 const editsQueueKindPages = (group) => (group.sections || [])
@@ -317,12 +323,22 @@ function editsQueueSelectedRows() {
 // Every change waiting for approval is listed and approved: Approve all shows solid, and clicking it clears the
 // approvals.
 function editsQueueAllApproved() {
-  const waiting = editsQueue.sections.review || [];
-  return waiting.length > 0 && waiting.every((group) => {
-    const page = editsQueue.pages[`review:${group.kind}`];
-    return page && page.nextAfter === null && page.rows.length === group.rows
-      && page.rows.every((row) => row.state === 'approved');
-  });
+  const pages = (editsQueue.sections.review || []).map((group) => [group, editsQueue.pages[`review:${group.kind}`]]);
+  if (!pages.every(([group, page]) => page && page.nextAfter === null && page.rows.length === group.rows)) return false;
+  // An album in one file is approved from its Split dialog, never by Approve all.
+  const approvable = pages.flatMap(([, page]) => page.rows).filter((row) => !isOneFileRow(row));
+  return approvable.length > 0 && approvable.every((row) => row.state === 'approved');
+}
+
+// Whether Approve all has a row to approve: a waiting kind other than an album in one file.
+function editsQueueHasApprovable() {
+  return (editsQueue.sections.review || []).some((group) => !EDITS_QUEUE_ONE_FILE_KINDS.has(group.kind));
+}
+
+// An album held as one file: split into files, or (a file the app does not cut) given a CUE sheet.
+const EDITS_QUEUE_ONE_FILE_KINDS = new Set(['one_file_split', 'one_file_cue']);
+function isOneFileRow(row) {
+  return EDITS_QUEUE_ONE_FILE_KINDS.has(row.kind);
 }
 
 function buildEditsQueueApproveHtml(label, approved, attributes) {
@@ -337,12 +353,16 @@ function buildEditsQueueTopActionsHtml() {
   const picked = editsQueueSelectedRows();
   const scope = picked.length ? 'selected' : 'all';
   const waiting = picked.length ? picked.filter((row) => row.section === 'review') : null;
-  const approvable = waiting ? waiting.length > 0 : (editsQueue.sections.review || []).length > 0;
+  const approvable = waiting ? waiting.length > 0 : editsQueueHasApprovable();
   const approved = waiting ? waiting.every((row) => row.state === 'approved') : editsQueueAllApproved();
   return `${picked.length ? `<span class="edits-queue-selected-count">${picked.length} selected</span>` : ''}${
     approvable ? buildEditsQueueApproveHtml(`Approve ${scope}`, approved, { 'data-edits-queue-top-action': 'approve' }) : ''}${
     ButtonComponent.renderButton({ label: `Undo ${scope}`, size: 'small', disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(),
       attributes: { 'data-edits-queue-top-action': 'undo' } })}${
+    // Applied, written and undone changes leave the queue; Undo and Log History keep them.
+    ButtonComponent.renderButton({ label: 'Clear applied', size: 'small',
+      disabled: editsQueue.busy || !canReviewMusicBrainzCorrections() || !(editsQueue.sections.applied || []).length,
+      attributes: { 'data-edits-queue-clear-applied': '1' } })}${
     picked.length ? ButtonComponent.renderActionButton({ ariaLabel: 'Clear selection', title: 'Clear selection', icon: 'close',
       size: 'small', presentation: 'bare', attributes: { 'data-edits-queue-clear-selection': '1' } }) : ''}`;
 }
@@ -351,10 +371,18 @@ function buildEditsQueueTopActionsHtml() {
 // automatically says so; both can be undone.
 function buildEditsQueueRowActionsHtml(row) {
   if (row.state === 'undone') return buildStatusBadgeHtml({ label: 'Undone', size: 'small' });
-  const state = row.section === 'review' ? buildEditsQueueApproveHtml('Approve', row.state === 'approved',
-    { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id }) : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
+  // An album in one file is decided from its Split dialog, only where its file change is allowed: a split moves
+  // files, a CUE sheet writes one.
+  const oneFile = isOneFileRow(row);
+  const needed = row.kind === 'one_file_split' ? EDITS_QUEUE_MOVE_ACTION : 'library.files.edit_tags';
+  const decide = oneFile && window.AlbumHavenCapabilities?.allows?.(needed) !== true ? ''
+    : buildEditsQueueApproveHtml(oneFile ? 'Split' : 'Approve', row.state === 'approved',
+      { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id });
+  const state = row.section === 'review' ? decide : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
+  // Undoing a written CUE sheet removes a file: only where writing files is allowed.
+  const removesFile = row.state === 'written' && window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') !== true;
   return `<span class="edits-queue-row-actions">${state}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
-    disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(),
+    disabled: editsQueue.busy || !canReviewMusicBrainzCorrections() || removesFile,
     attributes: { 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id } })}</span>`;
 }
 
@@ -373,23 +401,25 @@ function buildEditsQueueSourceHtml(row) {
 function buildEditsQueueOrderHtml(row) {
   const moved = new Set(row.members.map((member) => `${member.disc_number}:${member.track_number}`)).size;
   const moves = row.members.map((member) => `<li>${escapeHtml([member.track_number, member.track_title].filter(Boolean).join(' · '))} `
-    + `${escapeHtml(EDITS_QUEUE_FIELDS[member.field] || member.field)} `
+    + `${escapeHtml(editsQueueFieldLabel(member.field))} `
     + `${window.AlertComponent.buildAlertLabelChangeHtml({ from: member.current_value, to: member.proposed_value })}</li>`).join('');
   return buildCompactDataTableDisclosure({ className: 'edits-queue-order',
     summaryHtml: `${moved} track${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''}`,
     contentHtml: `<ul class="edits-queue-order__moves">${moves}</ul>` });
 }
 
-// Phones (Problematic Files' grouped tables): one cell holds the row's lines, the actions beside it.
+// Phones (Problematic Files' grouped tables): one cell holds the row's two lines, the actions beside it, and the
+// column headers are for screen readers only.
+// The change column is the one that gives way: its labels wrap, so the table fits a 1024 px window without scrolling.
 const EDITS_QUEUE_TABLE = {
-  columns: 'minmax(96px,.65fr) minmax(120px,.95fr) minmax(104px,.7fr) minmax(84px,.45fr) minmax(300px,2.1fr) 64px 150px',
+  columns: 'minmax(96px,.65fr) minmax(120px,.95fr) minmax(104px,.7fr) minmax(84px,.45fr) minmax(200px,2.1fr) 64px 150px',
   columnsConfig: [{ key: 'artist', label: 'Artist', visibility: 'desktop' }, { key: 'album', label: 'Album', visibility: 'desktop' },
     { key: 'track', label: 'Track', visibility: 'desktop' }, { key: 'field', label: 'Field', visibility: 'desktop' },
     { key: 'change', label: 'Change', visibility: 'desktop' }, { key: 'source', label: 'Source', visibility: 'desktop' },
     { key: 'summary', label: 'Change', visibility: 'mobile' },
     { key: 'actions', label: '', header: 'absent', action: true }],
   headers: 'visible', density: 'compact', overflow: 'local', mobile: 'grouped', mobileColumns: 'minmax(0,1fr) auto',
-  frame: 'outline',
+  mobileHeaders: 'hidden', frame: 'outline',
 };
 
 // A broken file that stayed after its approval says why beside its change, and keeps waiting.
@@ -400,9 +430,21 @@ function buildBrokenFileChangeHtml(row) {
     : change;
 }
 
+// An album in one file: its one file becomes the release's tracks (CUE sheet) or files (split).
+// An album in one file whose last write failed says so after its change; it stays approved, the next Write to files
+// tries it again, and the run's summary and Log History hold why.
+function buildOneFileChangeHtml(row) {
+  const count = Number(row.proposed_value);
+  const failed = row.reason && row.state !== 'written' ? buildStatusBadgeHtml({ label: 'Couldn\'t write CUE', size: 'small' }) : '';
+  const change = window.AlertComponent.buildAlertLabelChangeHtml({ from: 'One file',
+    to: `${count} ${row.kind === 'one_file_split' ? 'files' : 'tracks'}` });
+  return failed ? `<span class="edits-queue-change">${change}${failed}</span>` : change;
+}
+
 // A found track's folder change: from the shared folder to a new one (its track column shows its release place).
-function buildReleaseFolderChangeHtml() {
-  return window.AlertComponent.buildAlertLabelChangeHtml({ from: 'In a shared folder', to: 'New folder' });
+// An album's files outside its folder: from that folder to "New folder" (the row's Move to line holds the folder).
+function buildFolderChangeHtml(from) {
+  return window.AlertComponent.buildAlertLabelChangeHtml({ from, to: 'New folder' });
 }
 
 // Who may name the folder a found track moves to.
@@ -423,7 +465,7 @@ function editsQueueMoveLine(row) {
 // A row, and a found track's "Move to" line under it.
 function editsQueueTableRows(row) {
   const line = editsQueueMoveLine(row);
-  return line ? [editsQueueTableRow(row), line] : [editsQueueTableRow(row)];
+  return line ? [editsQueueTableRow(row, { moves: true }), line] : [editsQueueTableRow(row)];
 }
 
 // Save (or with an empty box clear) the folder a user named for a found track; a refusal says why, and the box
@@ -485,11 +527,13 @@ async function handleEditsQueueMoveChange(event) {
   return saved;
 }
 
-function editsQueueTableRow(row) {
+function editsQueueTableRow(row, { moves = false } = {}) {
   const edit = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
     : row.kind === 'broken_file' ? buildBrokenFileChangeHtml(row)
-      : row.kind === 'release_folder' ? buildReleaseFolderChangeHtml()
-        : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
+      : row.kind === 'release_folder' ? buildFolderChangeHtml('In a shared folder')
+        : row.kind === 'album_folder' ? buildFolderChangeHtml(row.current_value)
+          : row.kind === 'one_file_cue' || row.kind === 'one_file_split' ? buildOneFileChangeHtml(row)
+            : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
   // The user's own Edit Tags save says so after its change.
   const mark = row.save_id ? 'Manual edit' : '';
   const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`
@@ -498,16 +542,23 @@ function editsQueueTableRow(row) {
   const track = row.tracksLabel || (row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ') : '');
   // A broken file's row names its track; its change says the rest.
   const field = row.kind === 'track_order' ? 'Track order' : row.kind === 'broken_file' ? ''
-    : EDITS_QUEUE_FIELDS[row.field] || row.field;
+    : editsQueueFieldLabel(row.field);
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
     className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
     cells: { artist: escapeHtml(row.artist_name || ''), album: escapeHtml(row.album_title || ''), track: escapeHtml(track),
       field: escapeHtml(field), change, source,
-      // A phone's one cell: each line keeps clear of the buttons beside it, the source of the change above it.
-      summary: `<div class="edits-queue-row-line">${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</div>`
-        + (field ? `<div class="edits-queue-row-line edits-queue-row-field">${escapeHtml(field)}</div>` : '')
-        + `<div class="edits-queue-row-line">${change}</div>${source ? `<div class="edits-queue-row-line edits-queue-row-source">${source}</div>` : ''}`,
+      // A phone's one cell, two lines clear of the buttons beside it: what the row changes with its source at the
+      // end, then its field and change. A row with a Move to line has its field after its album and its source
+      // beside its change, so the Move to line hangs from the change.
+      summary: moves
+        ? `<div class="edits-queue-row-line">${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}`
+          + `${field ? `<span class="edits-queue-row-field"> · ${escapeHtml(field)}</span>` : ''}</div>`
+          + `<div class="edits-queue-row-line edits-queue-row-change">${source}<span class="edits-queue-row-change__text">${change}</span></div>`
+        : `<div class="edits-queue-row-line edits-queue-row-title"><span class="edits-queue-row-title__text">`
+          + `${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</span>${source}</div>`
+          + `<div class="edits-queue-row-line edits-queue-row-change edits-queue-row-change--field">${field ? `<span class="edits-queue-row-field">${escapeHtml(field)}</span>` : ''}`
+          + `<span class="edits-queue-row-change__text">${change}</span></div>`,
       actions: buildEditsQueueRowActionsHtml(row) } };
 }
 
@@ -594,7 +645,7 @@ function buildEditsQueueRefreshingHtml() {
   const checked = Math.min(total, Number(run.checked || 0));
   const label = `${checked.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} albums`;
   return `<div data-edits-queue-refreshing>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true,
-    title: 'Updating suggestions', progress: { label, value: (checked / total) * 100 } })}</div>`;
+    className: 'on-page-alert--compact', title: 'Updating suggestions', progress: { label, value: (checked / total) * 100 } })}</div>`;
 }
 
 function buildEditsQueueLookupsHtml(items) {
@@ -1001,8 +1052,10 @@ async function startEditsQueueWrite() {
 function buildMusicBrainzWriteCardHtml(run) {
   const running = run.running === true;
   const stateClass = running ? 'is-running' : run.failed ? 'is-failed' : 'is-completed';
+  // A failure leads, so a narrow drawer that cuts the line still shows it.
   const byline = running ? `${run.written} of ${run.rows} changes`
-    : `${run.written} of ${run.rows} changes written${run.failed ? `, ${run.failed} album${run.failed === 1 ? '' : 's'} not written` : ''}`;
+    : run.failed ? `${run.failed} album${run.failed === 1 ? '' : 's'} not written, ${run.written} of ${run.rows} changes written`
+      : `${run.written} of ${run.rows} changes written`;
   const elapsed = formatCoverLookupTaskElapsedLabel({
     status: running ? 'running' : 'completed', created_at: run.started_at, finished_at: run.finished_at,
   });
@@ -1010,7 +1063,7 @@ function buildMusicBrainzWriteCardHtml(run) {
     kind: 'musicbrainz_write', stateClass,
     openAttributes: 'data-open-musicbrainz-write-run="1"', openLabel: `Open the Edits Queue: ${byline}`,
     coverHtml: '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>',
-    byline, statusLabel: running ? 'Writing' : 'Written',
+    byline, statusLabel: running ? 'Writing' : run.failed ? 'Partly written' : 'Written',
     elapsedHtml: elapsed ? `<span class="cover-lookup-task-elapsed ${running ? 'is-active' : stateClass}">${escapeHtml(elapsed)}</span>` : '',
     actionsHtml: running ? '' : ButtonComponent.renderActionButton({
       icon: 'delete', semantic: 'destructive', ariaLabel: 'Delete notification', title: 'Delete notification',
@@ -1260,6 +1313,46 @@ async function decideEditsQueueRows(action, picked = null) {
   renderUtilityEditsQueue();
 }
 
+// A split is decided in its own dialog, the files it makes listed: Approve (the next Write to files cuts the file), or
+// on an approved split Unapprove (it is a suggestion again). Cancel leaves the row as it was.
+async function confirmEditsQueueSplit(row) {
+  let plan;
+  try {
+    plan = await readEditsQueueJson(`/api/musicbrainz/corrections/split-plan?album_key=${encodeURIComponent(row.album_key)}`);
+  } catch (error) {
+    showToast(error?.message || 'The split could not be read.', 'error', 3200);
+    return;
+  }
+  const length = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  // A file the app does not cut stays whole: its CUE sheet plays it as the release's tracks.
+  const part = plan.cue ? 'Track' : 'New file';
+  const table = buildCompactDataTable({ id: 'edits-queue-split-files', ariaLabel: plan.cue ? 'Tracks' : 'New files', columns: '40px minmax(0,1fr) 70px',
+    columnsConfig: [{ key: 'number', label: '#' }, { key: 'file', label: part }, { key: 'length', label: 'Length' }],
+    // On a phone the columns narrow so the names wrap within the dialog instead of scrolling it sideways.
+    headers: 'visible', density: 'compact', overflow: 'local', frame: 'none', mobile: 'grouped', mobileColumns: '28px minmax(0,1fr) 44px',
+    rows: plan.parts.map((part, index) => ({ key: String(index + 1), cells: { number: escapeHtml(String(index + 1)),
+      file: escapeHtml(part.name), length: escapeHtml(length(Number(part.length_seconds) || 0)) } })) });
+  const approved = row.state === 'approved';
+  const description = plan.cue
+    ? `${plan.file_name} stays as it is. A CUE sheet written beside it plays it as the release's ${plan.parts.length} `
+      + 'tracks, each with its track\'s title.'
+    : `${plan.file_name} is cut into the release's ${plan.parts.length} tracks `
+      + `${plan.reencoded ? 'as WavPack files, re-encoded losslessly' : 'without re-encoding'}. Each new file `
+      + 'gets its track\'s tags. The original file is removed only after every new file is written and checked.';
+  const decided = await showAppFormDialog({ title: `Split into ${plan.parts.length} ${plan.cue ? 'tracks' : 'files'}?`,
+    submitLabel: approved ? 'Unapprove' : 'Approve', submitVariant: approved ? 'tonal' : 'primary', buttonSize: 'small',
+    description, contentHtml: table });
+  if (decided) await decideEditsQueueRows(approved ? 'unapprove' : 'approve', row.members);
+}
+
+// Undo of a CUE sheet the app wrote: the sheet is removed while it is as written, and the album is one file again.
+async function undoEditsQueueWrittenCue(row) {
+  const undone = await sendEditsQueueChange('/api/musicbrainz/corrections/written-cue/undo', { method: 'POST',
+    body: JSON.stringify({ album_key: row.album_key }) }, 'The CUE sheet could not be removed.');
+  if (undone) await loadUtilityEditsQueue(true);
+  else renderUtilityEditsQueue();
+}
+
 // The top pair: the selection, or all of the page. Approve on a fully approved scope clears the approvals.
 function decideEditsQueueTop(action) {
   const chosen = editsQueueSelectedRows();
@@ -1269,6 +1362,13 @@ function decideEditsQueueTop(action) {
   const approved = picked.length ? picked.every((row) => row.state === 'approved') : editsQueueAllApproved();
   const decided = action === 'approve' && approved ? 'unapprove' : action;
   return decideEditsQueueRows(decided, picked.length ? picked : null);
+}
+
+// Clear applied: the applied, written and undone changes leave the queue (nothing is deleted).
+async function clearEditsQueueApplied() {
+  await sendEditsQueueChange('/api/musicbrainz/corrections/clear-applied', { method: 'POST' },
+    'The applied changes could not be cleared.');
+  await loadUtilityEditsQueue(true);
 }
 
 async function removeEditsQueueLookup(id) {
@@ -1373,11 +1473,15 @@ function handleMusicBrainzCorrectionEvent(event) {
     ['[data-edits-queue-write]', (node) => { if (!node.disabled) void startEditsQueueWrite(); }],
     ['[data-edits-queue-top-action]', (node) => { if (!node.disabled) void decideEditsQueueTop(node.getAttribute('data-edits-queue-top-action')); }],
     ['[data-edits-queue-clear-selection]', () => editsQueue.selection?.clear()],
+    ['[data-edits-queue-clear-applied]', (node) => { if (!node.disabled) void clearEditsQueueApplied(); }],
     ['[data-edits-queue-move] [data-path-input-browse]', (node) => { if (!node.disabled) void chooseEditsQueueMoveFolder(node); }],
     ['[data-edits-queue-row-action]', (node) => {
       const row = editsQueueShownListedRows().find((entry) => entry.id === node.getAttribute('data-edits-queue-row-id'));
       const action = node.getAttribute('data-edits-queue-row-action');
-      if (row && !node.disabled) void decideEditsQueueRows(action === 'approve' && row.state === 'approved' ? 'unapprove' : action, row.members);
+      if (!row || node.disabled) return;
+      if (action === 'undo' && row.state === 'written') void undoEditsQueueWrittenCue(row);
+      else if (action === 'approve' && isOneFileRow(row)) void confirmEditsQueueSplit(row);
+      else void decideEditsQueueRows(action === 'approve' && row.state === 'approved' ? 'unapprove' : action, row.members);
     }],
     ['[data-remove-edits-queue-lookup]', (node) => { if (!node.disabled) void removeEditsQueueLookup(node.getAttribute('data-edits-queue-lookup')); }],
     ['[data-open-edits-queue-lookup]', (node) => openEditsQueueLookup(node.getAttribute('data-edits-queue-lookup'))],

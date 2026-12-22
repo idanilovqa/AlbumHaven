@@ -1,13 +1,11 @@
 """Album release identity on real isolated PostgreSQL (Delivery 2, S1), rule by rule.
 
-Each test owns a freshly migrated isolated database (schemas dropped and re-applied).
+Each test owns an isolated database reset to the prepared baseline.
 """
 from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
-
-import pytest
 
 from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
 from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumReleaseProcessor
@@ -16,15 +14,7 @@ from music_app.services.musicbrainz_release_identity_postgres import (
     MusicBrainzReleaseIdentityPostgresRepository,
 )
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_artist_migration_postgres import (
-    _apply_pre_delivery_migrations,
-    _dedicated_database_urls_or_skip,
-    _drop_application_schemas,
-    apply_delivery_migrations,
-    leave_setup_database_migrated,
-)
-
-pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
+from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
 
 NOW = datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)
 AMBER = "00000000-0000-4000-8000-0000000000a1"
@@ -44,12 +34,9 @@ def _album_labels(connection, library_id, album_id):
 
 
 def _seed(monkeypatch):
-    setup_url, _runtime = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    _apply_pre_delivery_migrations(setup_url)
-    isolatedPostgres.seed_bootstrap_owner_and_library(setup_url)
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     with isolatedPostgres._connect(setup_url) as connection:
-        apply_delivery_migrations(connection)
         library_id = connection.execute(
             "select library.libraries.id from app.bootstrap_owners join library.libraries"
             " on library.libraries.owner_account_id = app.bootstrap_owners.account_id"
@@ -555,6 +542,12 @@ def test_album_details_name_the_last_main_disc_only_when_musicbrainz_decided(mon
         assert (release["state"], release["release_mbid"], release["last_main_disc_number"]) == ("release", RELEASE, 2)
         assert release["track_artists"][0]["artist"] == "Amberline"
         assert release["type_label"] == "Album"
+        # The names the decision stored (0458) are the artist's other names in the header.
+        connection.execute("""update library.local_album_musicbrainz_releases set artist_names =
+                              '[{"name": "Amberline Quartet", "kind": "contained", "mbid": null}]'
+                              where release_mbid is not null""")
+        assert _album_musicbrainz_release(connection, albums["cedar"], three_discs)["artist_alternative_names"] == [
+            "Amberline Quartet"]
         connection.execute("update integration.musicbrainz_release_groups set secondary_types = '{Live}'")
         assert _album_musicbrainz_release(connection, albums["cedar"], three_discs)["type_label"] == "Live"
         # Every local disc is main: nothing to split.
@@ -1769,7 +1762,7 @@ def test_a_less_than_certain_decision_stores_its_marker_and_a_certain_one_none(m
             "select indexdef from pg_indexes where indexname = 'local_album_musicbrainz_releases_uncertain_idx'"
         ).fetchone()["indexdef"]
         assert "(library_id, certainty_tier, album_key)" in definition and "certainty_tier IS NOT NULL" in definition
-    # A partial copy is flagged for Problematic Files with its own label, in the summary item and its detail.
+    # A partial copy is flagged for Problematic Files as missing tracks, in the summary item and its detail.
     assert ("rel-cedar", "automatic", "musicbrainz_incomplete") in _album_flags(setup_url)
     from music_app.services import musicbrainz_problem_labels as labels
     with isolatedPostgres._connect(setup_url) as connection:
@@ -1777,8 +1770,8 @@ def test_a_less_than_certain_decision_stores_its_marker_and_a_certain_one_none(m
             "select library_id, id from library.local_albums where album_key = 'rel-cedar'").fetchone())
         album = _album_labels(connection, library_id, album_id)
     item = labels.label_item({"problem_reasons": []}, album)
-    assert labels.PARTIAL_ALBUM_LABEL in item["problem_reasons"]
-    assert labels.PARTIAL_ALBUM_LABEL in labels.carry_labels(item, {"key": "x", "problem_reasons": []})["problem_reasons"]
+    assert labels.MISSING_TRACKS_LABEL in item["problem_reasons"]
+    assert labels.MISSING_TRACKS_LABEL in labels.carry_labels(item, {"key": "x", "problem_reasons": []})["problem_reasons"]
 
 
 def test_a_flagged_folders_album_titled_as_the_artist_names_its_artist_to_the_matcher(monkeypatch):

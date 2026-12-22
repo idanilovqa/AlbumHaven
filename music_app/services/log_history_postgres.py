@@ -12,6 +12,29 @@ def _connect(url):
     return _leased_connection(url)
 
 
+# One entry written inside a caller's own statement and transaction, so a change and its entry commit together: a
+# WITH clause (no lookup of its own) to put before the caller's statement, with append_params. The head's upsert takes
+# the next revision under its row lock, as append's "for update" does; pruning is left to the next append.
+APPEND_CTE = """logged_head as (
+      insert into ops.log_history_heads as heads (library_id, revision) values (%(log_library_id)s, 1)
+      on conflict (library_id) do update set revision = heads.revision + 1
+      returning revision
+    ), logged as (
+      insert into ops.log_history_events (library_id, event_id, revision, event_timestamp, payload)
+      select %(log_library_id)s, %(log_event_id)s, revision, %(log_timestamp)s, %(log_payload)s from logged_head
+      returning revision
+    )"""
+
+
+def append_params(entry, *, scope):
+    """APPEND_CTE's parameters for ``entry`` in ``scope``, the entry normalized as append stores it."""
+    from psycopg.types.json import Jsonb
+    from .log_history import _normalize_log_history_item
+    item = _normalize_log_history_item(entry)
+    return {'log_library_id': scope.library_id, 'log_event_id': item['id'], 'log_timestamp': item['timestamp'],
+            'log_payload': Jsonb(item)}
+
+
 class LogHistoryPostgresAdapter:
 
     def __init__(self, config, *, connect=None):

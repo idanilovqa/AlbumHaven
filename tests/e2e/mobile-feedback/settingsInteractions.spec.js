@@ -6,7 +6,7 @@ import { UtilityProblematicFilesTab } from '../poms/utilityProblematicFilesTab.j
 import { UtilityRulesTab } from '../poms/utilityRulesTab.js';
 
 for (const palette of ['black', 'paper', 'parchment-pine']) {
-  test(`mobile date filter validates, cancels, applies and exports in ${palette}`, async ({ page, app }) => {
+  test(`FTC-PHONE-FEEDBACK-057 mobile date filter validates, cancels, applies and exports in ${palette}`, async ({ page, app }) => {
     const ui = new MobileSettingsFeedbackPage(page), logs = new UtilityLogHistoryTab(page);
     // The dialog's default day is the page's today; read twice, it must not cross midnight between the reads.
     await page.clock.setFixedTime(Date.now());
@@ -63,7 +63,7 @@ for (const palette of ['black', 'paper', 'parchment-pine']) {
   });
 }
 
-test('mobile Problematic Files search, filters and exact exceptions survive reload while Rules remains read-only', async ({ page, app }) => {
+test('FTC-PHONE-FEEDBACK-058 mobile Problematic Files search, filters and exact exceptions survive reload while Rules remains read-only', async ({ page, app }) => {
   const ui = new MobileSettingsFeedbackPage(page), problems = new UtilityProblematicFilesTab(page), rules = new UtilityRulesTab(page);
   const search = problems.searchSection;
   await ui.openSettings();
@@ -140,7 +140,7 @@ test('mobile Problematic Files search, filters and exact exceptions survive relo
   await expect(rules.exclusionReason(rules.exclusionRowContaining('Collected Skies 02'))).toHaveText(reason);
 });
 
-test('mobile Problematic Files list scrolls by touch and wheel to its last entry and opens it', async ({ page, app }) => {
+test('FTC-PHONE-FEEDBACK-059 mobile Problematic Files list scrolls by touch and wheel to its last entry and opens it', async ({ page, app }) => {
   const ui = new MobileSettingsFeedbackPage(page);
   await ui.openSettings();
   await ui.selectUtility('problematic-files');
@@ -162,7 +162,7 @@ test('mobile Problematic Files list scrolls by touch and wheel to its last entry
   await expect(ui.problemTitle).toHaveText(title);
 });
 
-test('mobile Library Refresh reloads saved settings and remains read-only after resizing', async ({ page, app }) => {
+test('FTC-PHONE-FEEDBACK-060 mobile Library Refresh reloads saved settings and remains read-only after resizing', async ({ page, app }) => {
   const ui = new MobileSettingsFeedbackPage(page);
   await ui.openSettings();
   await ui.selectUtility('integrations');

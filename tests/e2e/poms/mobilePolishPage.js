@@ -353,7 +353,9 @@ export class MobilePolishPage extends MobileLayoutPage {
 
   expectContrast(colors) {
     const luminance = color => {
-      const values = color.match(/[-+]?(?:\d*\.)?\d+(?:e[-+]?\d+)?/gi).map(Number).slice(0, 3);
+      const numbers = String(color).match(/[-+]?(?:\d*\.)?\d+(?:e[-+]?\d+)?/gi);
+      if (!numbers) throw new Error(`Unparseable color ${JSON.stringify(color)} in ${JSON.stringify(colors)}`);
+      const values = numbers.map(Number).slice(0, 3);
       if (color.startsWith('oklab(')) {
         const [L, a, b] = values;
         const l = (L + .3963377774 * a + .2158037573 * b) ** 3;

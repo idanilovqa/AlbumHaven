@@ -167,12 +167,12 @@ def test_status_payload_keeps_post_scan_cover_handoff_busy():
     assert payload["covers_phase"] == "preparing"
 
 
-def test_status_reports_the_gallery_publication_revision(monkeypatch):
+def test_status_reports_the_gallery_process_revision(monkeypatch):
     from music_app.routes.api_read_asgi_routes import _build_status_payload_from_state
     from music_app.services import gallery_projection_postgres as gallery
 
-    monkeypatch.setattr(gallery, "_PUBLICATION_REVISION", 5)
-    assert _build_status_payload_from_state({})["gallery_publication_revision"] == 5
+    monkeypatch.setattr(gallery, "_PROCESS_REVISION", 5)
+    assert _build_status_payload_from_state({})["gallery_process_revision"] == 5
 
 
 def test_status_payload_reports_whether_the_startup_warmup_has_finished():
@@ -2651,10 +2651,11 @@ def test_asgi_root_artist_tree_answers_the_projected_tree_alone(monkeypatch, pen
         def __init__(self, _config):
             pass
 
-        def build_projected_root_sidebar_payload(self, *, query_params=None):
+        def build_projected_root_sidebar_payload(self, *, query_params=None, allow_stale=False):
             assert query_params.getlist("category") == ["main_library", "hoard"], "the page's own root view"
+            assert allow_stale, "the deferred tree serves the published header an edit has moved past"
             if pending:
-                raise asgi_read_routes.GalleryProjectionPending("Gallery is being prepared.")
+                raise asgi_read_routes.GalleryProjectionPending("Gallery is being prepared.", publication_revision=7)
             return {"artists_sidebar": tree, "artist_count": 1, "album_count": 3,
                     "show_all_artists_sidebar_link": True}
 
@@ -2681,6 +2682,8 @@ def test_asgi_root_artist_tree_answers_the_projected_tree_alone(monkeypatch, pen
     if pending:
         assert response.status_code == 503
         assert payload["code"] == "gallery_projection_pending"
+        # The tree asks again when /status reports a later publication than the one it missed.
+        assert payload["publication_revision"] == "7"
     else:
         assert response.status_code == 200
         assert payload["artists_sidebar"] == tree
@@ -2749,21 +2752,22 @@ def test_asgi_selected_artist_page_ends_with_the_complete_root_sidebar_after_its
     assert root_sidebar["show_all_artists_sidebar_link"] is True
 
 
-def test_asgi_selected_artist_gallery_never_waits_and_its_sidebar_follow_up_retries_until_built(monkeypatch):
-    """Even when no root sidebar can be built yet, the gallery answers at once; the follow-up answers the
-    retryable pending response the page repeats, never an error."""
+def test_asgi_selected_artist_gallery_never_waits_and_its_sidebar_follow_up_waits_for_the_publication(monkeypatch):
+    """Even when no root sidebar can be built yet, the gallery answers at once; the follow-up answers pending
+    with the publication revision it missed, which the page waits past (never an error, never a timer)."""
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
-    def relations_pending():
-        raise asgi_read_routes.SearchProjectionPending("Artist relationships are being prepared.")
+    def scope_unpublished():
+        raise asgi_read_routes.GalleryProjectionPending("Gallery is being prepared.", publication_revision=12)
 
-    selected, sidebar = _selected_page_with_pending_root_header(monkeypatch, relations_pending)
+    selected, sidebar = _selected_page_with_pending_root_header(monkeypatch, scope_unpublished)
 
     assert selected.status_code == 200
     assert json.loads(selected.body)["artist_groups"][0]["albums"] == [{"key": "broadcast-tender-buttons"}]
     assert sidebar.status_code == 503
-    assert json.loads(sidebar.body)["code"] == "gallery_projection_pending"
-    assert sidebar.headers["Retry-After"] == "1"
+    body = json.loads(sidebar.body)
+    assert body["code"] == "gallery_projection_pending"
+    assert body["publication_revision"] == "12"
 
 
 def test_asgi_selected_artist_query_context_uses_postgres_browse(app, asgi_app, monkeypatch):

@@ -155,6 +155,22 @@ def ffmpeg_input(path: Path, *, name: str | None = None) -> str:
     return f"subfile,,start,{offset},end,0,,:{name}" if offset else name
 
 
+def ffmpeg_input_arguments(path: Path) -> tuple[str, ...]:
+    """FFmpeg's "-i" naming a library file (``ffmpeg_input``), after the options its input needs: a CD image's
+    raw audio (``cd_image``) is read as what it is, 16-bit stereo at 44.1 kHz, from its first audio sector to the
+    end of its last audio track. An image that cannot be read raises RuntimeError with its reason: FFmpeg would
+    guess raw sectors as some other codec and play noise."""
+    if path.suffix.casefold() != ".mdf":
+        return ("-i", ffmpeg_input(path))
+    from music_app.services.cd_image import CD_SAMPLE_RATE, CdImageError, read_cd_image
+
+    try:
+        start, end = read_cd_image(path).audio_bytes
+    except CdImageError as error:
+        raise RuntimeError(f"CD image is not readable: {error}") from None
+    return ("-f", "s16le", "-ar", str(CD_SAMPLE_RATE), "-ac", "2", "-i", f"subfile,,start,{start},end,{end},,:{path}")
+
+
 def wavpack_length_seconds(path: Path) -> float | None:
     """A WavPack file's length from its first block, wherever the stream starts in the file (``_wavpack_rate``)."""
     try:
@@ -164,6 +180,13 @@ def wavpack_length_seconds(path: Path) -> float | None:
         return None
     rate = _wavpack_rate(first)
     return first.total / rate if rate else None
+
+
+def wavpack_holds_dsd(path: Path) -> bool:
+    """Whether a WavPack file's stream (wherever it starts in the file) is DSD audio, by its first block's flag."""
+    with path.open("rb") as source:
+        first = _probe_wavpack(source, 0, _audio_end(source, source.seek(0, 2)))
+    return bool(first is not None and first.flags & _WAVPACK_DSD)
 
 
 def _wavpack_rate(first: _WavpackBlock | None) -> int | None:

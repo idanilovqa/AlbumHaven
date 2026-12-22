@@ -7,6 +7,7 @@ import { expect, test } from '../support/baseFixtures.js';
 import { waitForDisplayedImageDecode } from '../actions/coverLookupActions.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
+import { isSearchLooseTracksPrefetchUrl } from '../helpers/productionViewObserver.js';
 import {
   defineTimingBudget,
   expectTimingBudget,
@@ -191,7 +192,7 @@ async function generateVariants(page, productionSource, sizes) {
 
 test(
   'FTC-PREVIEW-STORAGE-001 / 002 relocates generated previews safely and denies non-owner access',
-  { tag: '@area:settings' },
+  { tag: ['@area:settings', '@runner-exclusive'] },
   async ({
     appBarActions,
     context,
@@ -297,6 +298,18 @@ test(
         await galleryActions.goto('/?surface=albums');
         await galleryActions.waitForGalleryReady();
         let searchSubmittedAt = 0;
+        // Q46 (owner, 2026-12-21), diagnostic only: when the search's own answer arrived inside the measured
+        // interval, so a slow reading tells server time from browser time. A passive listener; the interval, its
+        // ends and the budget are unchanged.
+        let searchAnswerArrivedAt = null;
+        const recordSearchAnswer = (response) => {
+          const url = new URL(response.url());
+          if (searchAnswerArrivedAt === null && searchSubmittedAt > 0 && url.pathname === '/view-data'
+            && url.searchParams.get('q') === ARTIST && !isSearchLooseTracksPrefetchUrl(url)) {
+            searchAnswerArrivedAt = performance.now();
+          }
+        };
+        page.on('response', recordSearchAnswer);
         await searchToolbarActions.search(ARTIST, {
           submitWithEnter: true,
           recordSubmissionBoundary() {
@@ -310,6 +323,12 @@ test(
         // parity-check: allow-read-only-measurement-evaluate -- wait for the rendered image to decode
         await cover.evaluate(waitForDisplayedImageDecode);
         const firstDecodedCoverMs = performance.now() - searchSubmittedAt;
+        page.off('response', recordSearchAnswer);
+        console.log(`[preview-relocation-search-timing] ${JSON.stringify({
+          galleryReadyMs: Math.round(galleryReadyMs),
+          firstDecodedCoverMs: Math.round(firstDecodedCoverMs),
+          searchAnswerArrivedMs: searchAnswerArrivedAt === null ? null : Math.round(searchAnswerArrivedAt - searchSubmittedAt),
+        })}`);
         const galleryReady = expectTimingBudget(
           expect,
           galleryReadyMs,
@@ -525,6 +544,16 @@ test(
             (state) => !['queued', 'running', 'cancel_requested'].includes(state.operation_state),
             'the preview move should stop before its storage is removed',
           );
+        } catch (error) {
+          cleanupFailures.push(error);
+        }
+      }
+      // Stop the app before its watched media and preview storage are removed: a removal the running watcher
+      // sees starts a targeted reconciliation that shutdown then cuts off. The fixture's own cleanup removes
+      // the owned inventory and starts the replacement app.
+      if (fixture) {
+        try {
+          await managedAppLifecycle.stop();
         } catch (error) {
           cleanupFailures.push(error);
         }

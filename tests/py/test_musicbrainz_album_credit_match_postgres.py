@@ -1,6 +1,6 @@
 """An artist matched from its albums' release credits, on real isolated PostgreSQL (Delivery 2).
 
-Each test owns a freshly migrated isolated database (schemas dropped and re-applied).
+Each test owns an isolated database reset to the prepared baseline.
 """
 from __future__ import annotations
 
@@ -14,10 +14,7 @@ from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichme
 from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumReleaseProcessor
 from music_app.services.musicbrainz_release_identity_postgres import JOB_KIND
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_artist_migration_postgres import leave_setup_database_migrated  # noqa: F401
 from tests.py.test_musicbrainz_release_identity_postgres import NOW, _seed
-
-pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
 
 CREDITED = "00000000-0000-4000-8000-0000000000d1"
 FEATURED = "00000000-0000-4000-8000-0000000000d2"

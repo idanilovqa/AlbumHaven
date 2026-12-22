@@ -72,7 +72,7 @@ async function pendingTagEditIds(page) {
   }, PENDING_TAG_EDITS_KEY);
 }
 
-test('FTC-TAGS-043 a save that finishes while a scan holds the library shows its new album name immediately, still shows it after a reload, in a second tab and in Album Details, and keeps it once the library holds it', { tag: '@area:tag-edit' }, async ({
+test('FTC-TAGS-043 a save that finishes while a scan holds the library shows its new album name immediately, still shows it after a reload, in a second tab and in Album Details, and keeps it once the library holds it', { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
   galleryActions,
   page,
   stepLogger,

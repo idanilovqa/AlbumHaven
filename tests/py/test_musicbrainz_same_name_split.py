@@ -26,7 +26,6 @@ _SPLIT_QUERIES = {
     "gallery membership": browse._root_gallery_membership_sql,
     "gallery page rows": browse._root_gallery_page_rows_sql,
     "root album browse": browse._root_album_browse_sql,
-    "startup tree": lambda: browse._root_startup_payload_sql(12),
     "selected artist": browse._selected_artist_sql,
     "selected artist preview": lambda: browse._selected_artist_preview_sql(12, balance_across_artists=True),
     "artist preview": browse._artist_preview_rows_sql,
@@ -79,10 +78,6 @@ def test_a_matched_artist_is_never_split_and_undecided_albums_keep_the_plain_nam
 def test_the_tree_groups_a_split_name_per_label_and_the_album_details_show_the_group():
     sidebar = _normalized(browse._root_sidebar_sql())
     assert "group by artist_id, artist_name" in sidebar
-    startup = _normalized(browse._root_startup_payload_sql(12))
-    assert "group by artist_album_rows.artist_id, artist_album_rows.artist_name" in startup
-    # A preview row of "Avelok (Poland)" takes only its own albums, plain "Avelok" only the undecided.
-    assert "where artist_group.group_label is not distinct from preview_artists.artist_group_label" in startup
 
 
 def test_a_proven_group_takes_its_own_musicbrainz_artist_and_skips_the_identity_list():

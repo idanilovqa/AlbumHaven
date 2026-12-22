@@ -13,15 +13,7 @@ import pytest
 
 from music_app.services.musicbrainz_genre_catalog_postgres import MusicBrainzGenreCatalogPostgres
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_artist_migration_postgres import (
-    _apply_pre_delivery_migrations,
-    _dedicated_database_urls_or_skip,
-    _drop_application_schemas,
-    apply_delivery_migrations,
-    leave_setup_database_migrated,  # noqa: F401 - module fixture
-)
-
-pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
+from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
 
 NOW = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
 GENRES = [
@@ -52,11 +44,8 @@ class FakeMirror:
 
 
 def _setup(monkeypatch):
-    setup_url, _runtime = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    _apply_pre_delivery_migrations(setup_url)
-    with isolatedPostgres._connect(setup_url) as connection:
-        apply_delivery_migrations(connection)
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     catalog = MusicBrainzGenreCatalogPostgres(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
     return setup_url, catalog

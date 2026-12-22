@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+import logging
 import unicodedata
 
 from argon2 import PasswordHasher, extract_parameters
@@ -26,8 +27,29 @@ _COMMON_PASSWORDS = frozenset(
 )
 
 
+_LOGGER = logging.getLogger(__name__)
+
+
 class PasswordPolicyError(ValueError):
-    """A password cannot be accepted under the current policy."""
+    """A password cannot be accepted under the current policy.
+
+    `reason` is a fixed code for logs: length, policy-rule, breached, policy-config, or a screening code.
+    """
+
+    def __init__(self, message: str, *, reason: str = "policy-rule") -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+class PasswordScreeningUnavailable(PasswordPolicyError):
+    """Breached-password screening could not finish (screening-timeout or screening-error): the password itself
+    was not judged, so the user may submit the same one again."""
+
+
+def _not_accepted(error: PasswordPolicyError) -> PasswordPolicyError:
+    # The reason code only: never the password, its digest or the screening service's answer.
+    _LOGGER.warning("Password not accepted: reason=%s", error.reason)
+    return error
 
 
 @dataclass(frozen=True, repr=False)
@@ -91,9 +113,9 @@ def validate_password(
     normalized = unicodedata.normalize("NFC", raw)
     minimum, maximum, maximum_bytes = _password_bounds(password_policy)
     if not minimum <= len(normalized) <= maximum:
-        raise PasswordPolicyError("Password length is outside the allowed range")
+        raise _not_accepted(PasswordPolicyError("Password length is outside the allowed range", reason="length"))
     if len(normalized.encode("utf-8")) > maximum_bytes:
-        raise PasswordPolicyError("Password length is outside the allowed range")
+        raise _not_accepted(PasswordPolicyError("Password length is outside the allowed range", reason="length"))
 
     folded = normalized.casefold()
     context_fragments = _context_fragments(username, email)
@@ -107,14 +129,17 @@ def validate_password(
             for compact_fragment in map(_compact, context_fragments)
         )
     ):
-        raise PasswordPolicyError("This password is not allowed")
+        raise _not_accepted(PasswordPolicyError("This password is not allowed"))
 
     try:
         breached = breached_checker(normalized)
-    except Exception:
-        raise PasswordPolicyError("Password screening could not be completed") from None
+    except Exception as exc:
+        reason = "screening-timeout" if getattr(exc, "timed_out", False) else "screening-error"
+        raise _not_accepted(
+            PasswordScreeningUnavailable("Password screening could not be completed", reason=reason)
+        ) from None
     if breached:
-        raise PasswordPolicyError("This password is not allowed")
+        raise _not_accepted(PasswordPolicyError("This password is not allowed", reason="breached"))
     return normalized
 
 
@@ -238,7 +263,7 @@ def _password_bounds(
         maximum = int(policy.get("max_codepoints", _MAX_CODEPOINTS))
         maximum_bytes = int(policy.get("max_utf8_bytes", _MAX_UTF8_BYTES))
     except (TypeError, ValueError):
-        raise PasswordPolicyError("Password policy is invalid") from None
+        raise PasswordPolicyError("Password policy is invalid", reason="policy-config") from None
     if minimum < 1 or maximum < minimum or maximum_bytes < minimum:
-        raise PasswordPolicyError("Password policy is invalid")
+        raise PasswordPolicyError("Password policy is invalid", reason="policy-config")
     return minimum, maximum, maximum_bytes

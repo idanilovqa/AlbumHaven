@@ -1,0 +1,92 @@
+name: Test Coverage
+
+# Measures which application files the JavaScript unit and component tests never reach
+# (P9-TESTARCH-004). For information only: it has no threshold and gates nothing.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    name: Node unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: npm ci
+      - run: python -m pip install -r requirements-runtime.txt
+      # A failed test still leaves the coverage of every other test; PR Gates judges the tests.
+      - name: Run Node tests with coverage
+        continue-on-error: true
+        env:
+          PLAYWRIGHT_PYTHON: ${{ env.pythonLocation }}/bin/python
+        run: npm run test:js:all -- --coverage=coverage-data/node
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-node
+          path: coverage-data/node
+          if-no-files-found: error
+          retention-days: 3
+
+  components:
+    name: Component tests
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - id: chrome
+        uses: browser-actions/setup-chrome@v2
+        with:
+          chrome-version: "151.0.7922.138"
+      - run: npm ci
+      - name: Run component tests with coverage
+        continue-on-error: true
+        env:
+          COMPONENT_COVERAGE_DIR: coverage-data/components
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.chrome.outputs.chrome-path }}
+        run: npm run test:component
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-components
+          path: coverage-data/components
+          if-no-files-found: error
+          retention-days: 3
+
+  report:
+    name: Coverage report
+    needs: [node, components]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          path: coverage-data
+      - run: node scripts/ci/coverage-report.cjs --node=coverage-data/coverage-node --components=coverage-data/coverage-components --output=coverage-report --summary="$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage-report
+          if-no-files-found: error
+          retention-days: 90

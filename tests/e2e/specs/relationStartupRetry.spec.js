@@ -32,7 +32,7 @@ const STARTUP_FAILURE_BOUND_MS = 60_000;
 const RETRY_FILL_BOUND_MS = 60_000;
 const SEARCH_BUDGET = performanceTimingBudget('search-browse.searchBrowseReadyMs');
 
-test('FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up retry, which fills the open page live', { tag: '@area:gallery-search' }, async ({
+test('FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up retry, which fills the open page live', { tag: ['@area:gallery-search', '@runner-exclusive'] }, async ({
   freshBrowserSession,
   managedAppLifecycle,
   page,

@@ -27,7 +27,7 @@ _PENDING = {}
 _PENDING_LOCK = Lock()
 # Counts the queued runs that published a snapshot in this process. /status reports it, so an
 # open page reloads its tree once per publication, whatever changed the gallery's sources.
-_PUBLICATION_REVISION = 0
+_PROCESS_REVISION = 0
 _PREPARATIONS: dict[str | tuple[str, str], Future] = {}
 _PREPARATIONS_LOCK = Lock()
 _OCCURRENCE_FIELDS = frozenset({
@@ -351,12 +351,13 @@ def _first(cursor):
 
 
 def gallery_projection_context(connection):
-    """The local library's gallery generation, one keyed statement; None without its projection state row.
+    """The local library's gallery generation and publication count (0416), one keyed statement; None without its
+    projection state row.
 
     The projection tables (0086; occurrence revision 0094) are part of every migrated database; only the
     incremental membership flag is still probed, inline."""
     return _first(connection.execute("""
-        select state.library_id, state.generation,
+        select state.library_id, state.generation, state.publication_revision,
           to_regclass('library.gallery_membership_headers') is not null as incremental_membership
         from app.bootstrap_owners owner
         join library.libraries library on library.owner_account_id = owner.account_id
@@ -364,6 +365,27 @@ def gallery_projection_context(connection):
         join library.gallery_projection_state state on state.library_id = library.id
         where owner.owner_key = 'local-bootstrap-owner'
     """))
+
+
+def gallery_tree_revision(connection, context):
+    """The revision of what the published artist trees list: the gallery generation, marked as behind while a
+    header of the current builder lags it or the background catch-up still has albums to publish (its first batch
+    already moves the headers). It moves when an edit is published, once when an edit leaves the published headers
+    behind (the tree then serves the last published list), and once when the catch-up or the full relation
+    publication brings the last of them up to date, never per catch-up batch (owner, 2026-12-08 and 2026-12-17).
+    Keyed reads: the library's headers, one row per published scope, and its catch-up cursor (0344)."""
+    if not context.get("incremental_membership"):
+        return str(context["generation"])
+    row = _first(connection.execute("""
+        select exists (
+          select 1 from library.gallery_membership_headers
+          where library_id = %(library_id)s and builder_version = %(builder_version)s
+            and source_generation < %(generation)s
+        ) or exists (
+          select 1 from library.gallery_membership_catch_up where library_id = %(library_id)s
+        ) as behind
+    """, {**context, "builder_version": BUILDER_VERSION})) or {}
+    return f"{context['generation']}-behind" if row.get("behind") else str(context["generation"])
 
 
 def _ready_header(connection, context, view_state, *, include_sidebar=True):
@@ -409,15 +431,15 @@ def _servable_header(connection, context, view_state, *, allow_stale, include_si
 
 
 def load_gallery_projection_sidebar(connection, view_state, *, context=None, allow_stale=False):
-    """The sidebar and album count of the snapshot to serve, and whether it is stale. A stale
-    sidebar is served only from the current library generation (a previous builder's snapshot
-    while the new builder's is prepared): the tree never lists another generation's artists
-    (FTC-GALLERY-STARTUP-005Q)."""
+    """The scope's tree, its album count and whether it is stale: the current snapshot, else a servable
+    previous builder's of the current library generation while the new builder's is prepared. With
+    ``allow_stale`` a header an edit has moved the generation past still answers too, as it does for the page
+    (``load_gallery_projection_page``) until its owner republishes it (FTC-GALLERY-STARTUP-005Q)."""
     context = context if context is not None else gallery_projection_context(connection)
     if not context:
         return None
-    header, _scope_key, stale = _servable_header(connection, context, view_state, allow_stale=allow_stale)
-    if not header or (stale and header.get("source_generation") != context.get("generation")):
+    header, _scope_key, stale = _servable_header(connection, context, view_state, allow_stale=True)
+    if not header or (stale and not allow_stale and header.get("source_generation") != context.get("generation")):
         return None
     return (
         [dict(item) for item in list(header.get("sidebar") or [])],
@@ -829,7 +851,7 @@ def _queue(config, key, action, *, trailing=False, generation=None, allow_shared
         return None
 
     def finished(completed):
-        global _PUBLICATION_REVISION
+        global _PROCESS_REVISION
         with _PENDING_LOCK:
             following, following_generation = _PENDING.pop(identity)
         try:
@@ -837,7 +859,7 @@ def _queue(config, key, action, *, trailing=False, generation=None, allow_shared
             # A run that published advances the revision /status reports (split-name labels, 0258).
             if (result.get("built") if isinstance(result, dict) else result):
                 with _PENDING_LOCK:
-                    _PUBLICATION_REVISION += 1
+                    _PROCESS_REVISION += 1
         except Exception:
             _LOGGER.exception("Gallery projection publication failed; a later request may retry")
         # A follow-up was queued by a later write, not by this run: it runs whether or not this one failed.
@@ -847,9 +869,9 @@ def _queue(config, key, action, *, trailing=False, generation=None, allow_shared
     return future
 
 
-def gallery_publication_revision() -> int:
+def gallery_process_revision() -> int:
     """Lock-free, for /status: the queued runs that published a snapshot in this process."""
-    return _PUBLICATION_REVISION
+    return _PROCESS_REVISION
 
 
 def refresh_gallery_projection_if_out_of_date(config, *, connect=None) -> bool:

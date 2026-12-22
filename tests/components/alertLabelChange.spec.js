@@ -69,8 +69,8 @@ for (const { name, width } of [{ name: 'desktop', width: 1280 }, { name: 'mobile
 // padding of the text. On a phone narrower than a label, it wraps inside its container and never overflows.
 for (const { name, width, cell } of [{ name: 'desktop', width: 1280, cell: 120 }, { name: 'mobile', width: 375, cell: 343 }]) {
   test(`AlertLabel: the chip hugs its text and never overflows its container (${name})`, async ({ page }) => {
-    const texts = ['MBID: Missing CD', 'MBID: Edition missing on MusicBrainz', 'Album in one file: split suggested',
-      'MBID: Local album holds fewer tracks than every MusicBrainz edition'];
+    const texts = ['MBID: Missing CD', 'MBID: Edition missing on MusicBrainz', 'File split suggested',
+      'Sample label: a long invented text that is wider than a phone screen'];
     await page.setViewportSize({ width, height: 600 });
     await page.setContent(`<!doctype html><html><body style="margin:0;background:#111;color:#ddd;font:14px system-ui">
       <div style="padding:16px">${texts.map(() => `<div class="cell" style="width:${cell}px;margin-bottom:8px"></div>`).join('')}</div>

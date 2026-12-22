@@ -70,7 +70,7 @@ test.describe('phone owner regressions', () => {
     });
   });
 
-  test('FTC-MOBILE-HOME-005 phone search shows its results dot with the first results frame and Home after the search clears it at once within budget', { tag: '@area:gallery-search' }, async ({
+  test('FTC-MOBILE-HOME-005 phone search shows its results dot with the first results frame and Home after the search clears it at once within budget', { tag: ['@area:gallery-search', '@runner-exclusive'] }, async ({
     galleryActions,
     page,
     searchToolbarActions,
@@ -382,7 +382,7 @@ test.describe('phone owner regressions', () => {
     }
   });
 
-  test('FTC-SETTINGS-NAV-002 the phone Admin page opens and its menu opens on the first tap within budget', { tag: '@area:settings' }, async ({
+  test('FTC-SETTINGS-NAV-002 the phone Admin page opens and its menu opens on the first tap within budget', { tag: ['@area:settings', '@runner-exclusive'] }, async ({
     galleryActions,
     page,
     stepLogger,

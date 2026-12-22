@@ -100,6 +100,9 @@ def test_automatic_http_request_uses_remaining_budget(monkeypatch):
         return Response()
 
     monkeypatch.setattr(cover_provider_http.urllib.request, "urlopen", fake_urlopen)
+    # The shared SSL context is built once per process, and loading its CA bundle can take over 3 s on a
+    # Windows runner: build it first, so the budget below measures the request and not this process's first load.
+    cover_provider_http._http_ssl_context()
     with automatic_cover_budget(3.0):
         payload = cover_provider_http._http_get_bytes(
             "https://images.example/cover.jpg", "AlbumHavenTests/1.0",

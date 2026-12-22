@@ -8,15 +8,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     MusicBrainzEnrichmentPostgresRepository,
 )
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_artist_migration_postgres import (
-    _apply_pre_delivery_migrations,
-    _dedicated_database_urls_or_skip,
-    _drop_application_schemas,
-    apply_delivery_migrations,
-    leave_setup_database_migrated,
-)
-
-pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
+from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
 
 
 NOW = datetime(2026, 11, 4, 12, 0, tzinfo=timezone.utc)
@@ -43,12 +35,9 @@ def _active(connection, artist_id):
 
 
 def test_problem_lifecycle_follows_stored_matches_on_real_postgres(monkeypatch: pytest.MonkeyPatch):
-    setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    _apply_pre_delivery_migrations(setup_url)
-    isolatedPostgres.seed_bootstrap_owner_and_library(setup_url)
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     with isolatedPostgres._connect(setup_url) as connection:
-        apply_delivery_migrations(connection)
         library_id = connection.execute(
             """
             select library.libraries.id
@@ -209,12 +198,9 @@ def test_problem_lifecycle_follows_stored_matches_on_real_postgres(monkeypatch: 
 
 
 def test_provider_problem_opens_only_without_an_identity_outcome(monkeypatch: pytest.MonkeyPatch):
-    setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    _apply_pre_delivery_migrations(setup_url)
-    isolatedPostgres.seed_bootstrap_owner_and_library(setup_url)
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     with isolatedPostgres._connect(setup_url) as connection:
-        apply_delivery_migrations(connection)
         library_id = connection.execute(
             """
             select library.libraries.id from app.bootstrap_owners
@@ -283,12 +269,9 @@ def test_provider_problem_opens_only_without_an_identity_outcome(monkeypatch: py
 
 
 def test_background_triggers_cool_off_unresolved_artists_but_owner_sync_retries(monkeypatch: pytest.MonkeyPatch):
-    setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    _apply_pre_delivery_migrations(setup_url)
-    isolatedPostgres.seed_bootstrap_owner_and_library(setup_url)
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     with isolatedPostgres._connect(setup_url) as connection:
-        apply_delivery_migrations(connection)
         library_id = connection.execute(
             """
             select library.libraries.id from app.bootstrap_owners
@@ -332,12 +315,9 @@ def test_background_triggers_cool_off_unresolved_artists_but_owner_sync_retries(
 
 
 def test_only_album_artists_are_queued_for_delivery_1(monkeypatch: pytest.MonkeyPatch):
-    setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    _apply_pre_delivery_migrations(setup_url)
-    isolatedPostgres.seed_bootstrap_owner_and_library(setup_url)
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     with isolatedPostgres._connect(setup_url) as connection:
-        apply_delivery_migrations(connection)
         library_id = connection.execute(
             """
             select library.libraries.id from app.bootstrap_owners
@@ -375,12 +355,9 @@ def test_only_album_artists_are_queued_for_delivery_1(monkeypatch: pytest.Monkey
     assert [row["local_artist_name"] for row in repository.list_present_artist_review()] == ["Neal Morse"]
 
 
-def _seed_present_artist(setup_url, artist_key):
-    _drop_application_schemas(setup_url)
-    _apply_pre_delivery_migrations(setup_url)
-    isolatedPostgres.seed_bootstrap_owner_and_library(setup_url)
+def _seed_present_artist(setup_url, runtime_url, artist_key):
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     with isolatedPostgres._connect(setup_url) as connection:
-        apply_delivery_migrations(connection)
         library_id = connection.execute(
             "select library.libraries.id from app.bootstrap_owners join library.libraries"
             " on library.libraries.owner_account_id = app.bootstrap_owners.account_id"
@@ -422,8 +399,8 @@ def _short_lock_timeout(url):
 
 
 def test_musicbrainz_outcome_never_waits_for_a_scan_upsert_of_the_artist(monkeypatch: pytest.MonkeyPatch):
-    setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    library_id, artist_id = _seed_present_artist(setup_url, "deadlock-scan-first")
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "deadlock-scan-first")
     repository = MusicBrainzEnrichmentPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=_short_lock_timeout,
     )
@@ -444,8 +421,8 @@ def test_musicbrainz_outcome_never_waits_for_a_scan_upsert_of_the_artist(monkeyp
 def test_scan_upsert_never_waits_for_an_open_musicbrainz_outcome(monkeypatch: pytest.MonkeyPatch):
     import threading
 
-    setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    library_id, artist_id = _seed_present_artist(setup_url, "deadlock-enrichment-first")
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "deadlock-enrichment-first")
     holding, release = threading.Event(), threading.Event()
 
     class HoldAfterOutcome:
@@ -502,8 +479,8 @@ def test_scan_upsert_never_waits_for_an_open_musicbrainz_outcome(monkeypatch: py
 def test_discogs_link_is_stored_with_the_match_and_refreshed_without_touching_it(monkeypatch: pytest.MonkeyPatch):
     from psycopg import errors
 
-    setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _library_id, artist_id = _seed_present_artist(setup_url, "discogs-link")
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    _library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "discogs-link")
     repository = MusicBrainzEnrichmentPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
         connect=lambda _url: isolatedPostgres._connect(setup_url),
@@ -543,8 +520,8 @@ def test_discogs_link_is_stored_with_the_match_and_refreshed_without_touching_it
 
 
 def test_automatic_outcome_persists_provider_genres_for_display(monkeypatch: pytest.MonkeyPatch):
-    setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _library_id, artist_id = _seed_present_artist(setup_url, "provider-genres")
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    _library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "provider-genres")
     repository = MusicBrainzEnrichmentPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
         connect=lambda _url: isolatedPostgres._connect(setup_url),
@@ -595,8 +572,8 @@ def test_automatic_outcome_persists_provider_genres_for_display(monkeypatch: pyt
 def test_projection_refresh_replaces_remote_metadata_without_rewriting_the_accepted_match(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    library_id, artist_id = _seed_present_artist(setup_url, "projection-refresh")
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "projection-refresh")
     repository = MusicBrainzEnrichmentPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
         connect=lambda _url: isolatedPostgres._connect(setup_url),
@@ -722,13 +699,10 @@ def test_stored_artist_mbid_recheck_removes_only_automatic_matches_from_that_pat
     """0173: Aina-style matches accepted from a stored (Last.fm) artist MBID are re-checked; nothing else."""
     from tests.py.test_musicbrainz_artist_migration_postgres import MIGRATIONS_ROOT
 
-    setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    _apply_pre_delivery_migrations(setup_url)
-    isolatedPostgres.seed_bootstrap_owner_and_library(setup_url)
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     recheck_sql = (MIGRATIONS_ROOT / "0173_recheck_musicbrainz_matches_from_stored_artist_mbids.sql").read_text(encoding="utf-8")
     with isolatedPostgres._connect(setup_url) as connection:
-        apply_delivery_migrations(connection)
         library_id, owner_id = connection.execute(
             """
             select library.libraries.id, app.bootstrap_owners.account_id
@@ -777,8 +751,8 @@ def test_album_evidence_matcher_rechecks_older_rows_and_never_silently_replaces_
     """0174: rows decided by an older matcher are re-queued; a different artist goes to conflict."""
     from music_app.services.musicbrainz_enrichment_postgres import MATCHER_VERSION
 
-    setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _library_id, artist_id = _seed_present_artist(setup_url, "matcher-version")
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    _library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "matcher-version")
     repository = MusicBrainzEnrichmentPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
         connect=lambda _url: isolatedPostgres._connect(setup_url),
@@ -860,8 +834,8 @@ def _add_artist(setup_url, library_id, artist_key, name, *, album_mbid=None):
 def test_matcher_3_context_carries_siblings_and_album_identifiers_and_stores_credit_evidence(
         monkeypatch: pytest.MonkeyPatch):
     """0175: a credited or disc match keeps the albums that proved it; the context offers matched siblings."""
-    setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    library_id, matched_id = _seed_present_artist(setup_url, "the-axxis")
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    library_id, matched_id = _seed_present_artist(setup_url, runtime_url, "the-axxis")
     repository = MusicBrainzEnrichmentPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
         connect=lambda _url: isolatedPostgres._connect(setup_url),
@@ -917,7 +891,7 @@ def test_matcher_3_context_carries_siblings_and_album_identifiers_and_stores_cre
 
 def test_various_and_unknown_artists_are_never_queued_and_lose_automatic_outcomes(monkeypatch: pytest.MonkeyPatch):
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    library_id, _artist_id = _seed_present_artist(setup_url, "real")
+    library_id, _artist_id = _seed_present_artist(setup_url, runtime_url, "real")
     # The runtime role, so the retirement needs no privilege the app lacks.
     repository = MusicBrainzEnrichmentPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url},
@@ -972,7 +946,7 @@ def test_a_split_artists_identities_store_their_country_and_a_recheck_without_on
     """The Polish Varnok had no country although MusicBrainz gives
     PL, because the split path dropped the identities' country codes ("Varnok (Poland)")."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _library_id, artist_id = _seed_present_artist(setup_url, "varnok")
+    _library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "varnok")
     with isolatedPostgres._connect(setup_url) as connection:
         album = connection.execute(
             "select id from library.local_albums where album_key = 'varnok-album'").fetchone()["id"]
@@ -1010,7 +984,7 @@ def test_identities_and_matched_artists_store_their_area_and_a_lookup_without_on
 ):
     """0257: where MusicBrainz names no country, the area it gives ("Crale")."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _library_id, artist_id = _seed_present_artist(setup_url, "varnok")
+    _library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "varnok")
     with isolatedPostgres._connect(setup_url) as connection:
         album = connection.execute(
             "select id from library.local_albums where album_key = 'varnok-album'").fetchone()["id"]
@@ -1050,7 +1024,7 @@ def test_identities_and_matched_artists_store_their_area_and_a_lookup_without_on
 def test_albums_of_several_artists_store_their_identities_and_leave_problematic_files(monkeypatch: pytest.MonkeyPatch):
     """0177, owner decision 2026-11-08: each album takes the artist it certainly matches."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    library_id, artist_id = _seed_present_artist(setup_url, "amarok")
+    library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "amarok")
     with isolatedPostgres._connect(setup_url) as connection:
         second_album = connection.execute(
             "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
@@ -1120,7 +1094,7 @@ def test_a_person_and_their_same_named_band_split_per_album_and_a_stale_merge_is
     are separate artists. A re-check stores the per-album split and clears the person-plus-
     band value Delivery 1.1 wrote into 0178's column."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    library_id, artist_id = _seed_present_artist(setup_url, "alice")
+    library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "alice")
     with isolatedPostgres._connect(setup_url) as connection:
         band_album = connection.execute(
             "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
@@ -1163,7 +1137,7 @@ def test_a_split_name_s_context_carries_relative_folders_and_stores_recordings_a
     folders come apart from it relative to their library root; the evidence keeps no absolute
     path, and a library owner's choice stays."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    library_id, artist_id = _seed_present_artist(setup_url, "split")
+    library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "split")
     root = r"C:\Music Library"
     with isolatedPostgres._connect(setup_url) as connection:
         root_id = connection.execute(
@@ -1248,7 +1222,7 @@ def test_a_split_label_change_marks_that_album_and_never_the_whole_gallery(monke
     whose label it can change for the scoped publication; it never bumps the library's gallery generation,
     which would rebuild every album. A re-check that changes nothing journals nothing."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    library_id, artist_id = _seed_present_artist(setup_url, "varnok")
+    library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "varnok")
     with isolatedPostgres._connect(setup_url) as connection:
         album = connection.execute(
             "select id from library.local_albums where album_key = 'varnok-album'").fetchone()["id"]

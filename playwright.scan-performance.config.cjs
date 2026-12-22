@@ -28,6 +28,10 @@ const selectedBrowser = runtimeFlags.browser;
 const browserProjectUse = resolveBrowserProjectUse(selectedBrowser);
 const managedScanApp = process.env.PLAYWRIGHT_MANAGED_SCAN_APP === '1';
 const jsonOutputFile = String(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE || '').trim();
+// The report would copy webServer.env, the whole environment, into an uploaded file.
+if (jsonOutputFile && !managedScanApp) {
+  throw new Error('A Playwright JSON report needs the app started by scripts/run-playwright.cjs.');
+}
 
 module.exports = defineConfig({
   // On a GitHub pull request the default git diff capture shallow-fetches the base commit

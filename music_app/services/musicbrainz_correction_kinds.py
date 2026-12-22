@@ -18,6 +18,7 @@ from music_app.services.filename_evidence import is_placeholder
 from music_app.services.music_identity_matching import transliterate_cyrillic
 from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID
 from music_app.services.musicbrainz_evidence import collaboration_participants, mojibake_repair, name_keys
+from music_app.services.musicbrainz_one_file import one_file_rows
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
 from music_app.services.suite_titles import (
@@ -961,6 +962,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                          "current_value": change[3], "proposed_value": BROKEN_FILE_VALUE, "kind": "broken_file",
                          "source": source, "extra": False, "mode": "review"})
     rows.extend(album_folder_rows(list(album.get("tracks") or ()), source=source, exceptions=exceptions))
+    # An album held as one file of its whole release: its CUE sheet, and its split where the file's format allows.
+    rows.extend(one_file_rows(album, source=source, exceptions=exceptions))
     # A paired track whose file sits in another album's folder (or a library root) is proposed its release's own
     # folder, as the release's track: always waiting, and moved only once the user names where.
     if quality != "ambiguous":

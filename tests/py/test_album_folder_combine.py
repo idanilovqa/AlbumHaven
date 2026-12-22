@@ -73,6 +73,7 @@ def _service(sources, calls, **overrides):
         refresh_entries=lambda moves: {destination: {"path": destination} for destination in moves.values()},
         root_for_path=lambda path: "hoard" if "Hoard" in path else "main",
         reservation_acquirer=lambda keys: calls.setdefault("reserved", []).append(sorted(keys)) or reservation,
+        append_history=lambda entry: calls.setdefault("history", []).append(entry),
     )
     return AlbumFolderCombineService({}, **{**options, **overrides})
 
@@ -124,7 +125,7 @@ def test_nothing_moves_on_a_conflict(tmp_path, case):
     with pytest.raises(AlbumCombineConflict) as refused:
         _service(sources, calls, **overrides).combine(library_id=1, album_key="band::album", keep_ref=keep_ref)
     assert sorted(str(path) for path in tmp_path.rglob("*")) == before
-    assert "published" not in calls
+    assert "published" not in calls and "history" not in calls, "nothing moved, nothing recorded"
     if case == "move-fails":
         assert str(refused.value) == "4 four.flac could not be moved: Access is denied. Nothing was moved."
         assert calls["reservation"].released
@@ -144,3 +145,24 @@ def test_a_moved_file_follows_the_kept_numbering_and_a_multi_disc_album_names_it
     assert combined_file_name(track, (2, ". "), multi_disc=False) == "07. Who Me.mp3"
     assert combined_file_name(track, (3, " "), multi_disc=True) == "2-007 Who Me.mp3"
     assert combined_file_name({**track, "title": ""}, (2, " - "), multi_disc=False) == "x.mp3"
+
+
+def test_the_moves_reach_log_history_by_type_with_each_files_old_and_new_name_and_no_path(tmp_path):
+    kept, other, sources = _library(tmp_path)
+    calls = {}
+    _service(sources, calls).combine(library_id=1, album_key="band::album", keep_ref=_ref(sources[0]))
+    [entry] = calls["history"]
+    assert (entry["action"], entry["event_type"], entry["album"]) == ("Combine moved files", "album_combine_move",
+                                                                      "Album")
+    assert entry["file_count"] == 2 and entry["file_names"] == ["02 - Two.flac", "04 - Four.flac"]
+    assert entry["message"] == 'Moved into "Album": two.flac → 02 - Two.flac; 4 four.flac → 04 - Four.flac'
+    assert str(tmp_path) not in repr(entry), "names only, never a path"
+
+
+def test_a_history_write_that_fails_never_undoes_the_moves(tmp_path):
+    kept, other, sources = _library(tmp_path)
+    def broken(_entry):
+        raise RuntimeError("history down")
+    result = _service(sources, {}, append_history=broken).combine(
+        library_id=1, album_key="band::album", keep_ref=_ref(sources[0]))
+    assert result["moved"] == 2 and (kept / "02 - Two.flac").exists()

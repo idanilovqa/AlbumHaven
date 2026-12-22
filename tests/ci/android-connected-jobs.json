@@ -1,0 +1,59 @@
+{
+  "description": "The legs of test_android_instrumentation (.github/workflows/pr-gates.yml). Each run selects an app module's tests by a filter annotation (apps/android-shell/app/src/androidTest/java/org/albumhaven/shell/CiJobs.kt), or every test of a module without one. scripts/ci/android_connected_job.py runs the runs and fails a leg when the tests a run selects and the tests that reported a result differ in any flavor.",
+  "annotationPackage": "org.albumhaven.shell",
+  "modules": {
+    "app": {
+      "sources": "apps/android-shell/app/src/androidTest",
+      "task": "connected{Flavor}DebugAndroidTest",
+      "results": "apps/android-shell/app/build/outputs/androidTest-results"
+    },
+    "playback-engine": {
+      "sources": "apps/android-shell/playback-engine/src/androidTest",
+      "task": ":playback-engine:connectedDebugAndroidTest",
+      "results": "apps/android-shell/playback-engine/build/outputs/androidTest-results"
+    }
+  },
+  "jobs": [
+    {
+      "id": "api29-playback",
+      "title": "API 29 playback",
+      "api": 29,
+      "runs": [{ "module": "app", "annotation": "PlaybackJob", "flavors": ["stable", "sandbox"] }]
+    },
+    {
+      "id": "api29-network-downloads",
+      "title": "API 29 network and downloads",
+      "api": 29,
+      "runs": [
+        { "module": "app", "annotation": "NetworkDownloadsJob", "flavors": ["stable", "sandbox"] },
+        { "module": "playback-engine", "flavors": [null] }
+      ]
+    },
+    {
+      "id": "api36-shell-update",
+      "title": "API 36 shell and update",
+      "api": 36,
+      "runs": [{ "module": "app", "annotation": "ShellJob", "flavors": ["stable", "sandbox"] }]
+    },
+    {
+      "id": "api36-battery",
+      "title": "API 36 battery",
+      "api": 36,
+      "runs": [{ "module": "app", "annotation": "BatteryJob", "flavors": ["stable", "sandbox"] }]
+    },
+    {
+      "id": "api36-real-server",
+      "title": "API 36 real server",
+      "api": 36,
+      "runs": [
+        {
+          "module": "app",
+          "annotation": "RealServerJob",
+          "flavors": ["stable"],
+          "flavorException": "Stable only (owner-approved via Phase 9, 2026-12-22): the real server's test CA and origin are wired into the stable debug build only; the sandbox flavor never runs these cases.",
+          "runBy": "scripts/ci/android-real-server-e2e.sh, one class per Gradle run against the real server"
+        }
+      ]
+    }
+  ]
+}

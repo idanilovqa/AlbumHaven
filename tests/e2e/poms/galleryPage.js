@@ -73,6 +73,30 @@ export function readAppliedGalleryProjectionSnapshot(target = {}) {
   };
 }
 
+// Which way the gallery's own layout places an album row from the viewport: -1 above, 1 below,
+// 0 in view or not laid out (an artist the loaded pages do not hold yet).
+export function readModeledAlbumDirection({ artist, album, year, galleryScrollSelector }) {
+  const gallery = document.querySelector(galleryScrollSelector);
+  const section = typeof virtualGrid === 'undefined' ? null : virtualGrid?.artistSectionByName?.get(artist);
+  if (!(gallery instanceof HTMLElement) || !section) return 0;
+  const blockIndex = (Array.isArray(section.blocksData) ? section.blocksData : []).findIndex((block) => (
+    (Array.isArray(block?.albums) ? block.albums : []).some((entry) => (
+      String(entry?.name || entry?.title || '').trim() === album
+      && (!year || String(entry?.display_year || entry?.year || '').trim() === year)
+    ))
+  ));
+  if (blockIndex < 0) return 0;
+  const top = Number(section.top || 0) + Number(section.blockOffsets?.[blockIndex] || 0);
+  const bottom = top + Number(section.blockHeights?.[blockIndex] || 0);
+  if (bottom <= gallery.scrollTop) return -1;
+  return top >= gallery.scrollTop + gallery.clientHeight ? 1 : 0;
+}
+
+// True once the requested movement from priorPosition has settled in a committed render. With a finite
+// priorRenderGeneration (the latest completed render's generation when priorPosition was read), it returns
+// 'superseded' instead of waiting forever when a committed render of another generation (a data re-render such as a
+// post-save gallery refresh) has moved the gallery on its own so the movement from the stale priorPosition is not
+// met: the caller measures again from the committed position. The settled criteria are the same either way.
 export function hasSettledVirtualGalleryRender(args = {}) {
   const gallery = document.querySelector(args.galleryScrollSelector);
   if (!(gallery instanceof HTMLElement)) return false;
@@ -81,9 +105,10 @@ export function hasSettledVirtualGalleryRender(args = {}) {
   const movement = gallery.scrollTop - priorPosition;
   const hasRequestedMovement = expectedDirection > 0 ? movement > 1 : movement < -1;
   const maxScrollTop = Math.max(0, gallery.scrollHeight - gallery.clientHeight);
+  let movementMet = true;
   if (Number.isFinite(args.targetScrollTop)) {
     const target = Math.max(0, Math.min(maxScrollTop, args.targetScrollTop));
-    if (expectedDirection > 0 ? gallery.scrollTop < target : gallery.scrollTop > target) return false;
+    if (expectedDirection > 0 ? gallery.scrollTop < target : gallery.scrollTop > target) movementMet = false;
   }
   const reachedRequestedBoundary = expectedDirection > 0
     ? gallery.scrollTop >= maxScrollTop - 2
@@ -93,18 +118,23 @@ export function hasSettledVirtualGalleryRender(args = {}) {
     && Number.isFinite(args.previousMaxScrollTop)
     && maxScrollTop > args.previousMaxScrollTop + 2
     && Math.abs(movement) <= 1;
-  if (!hasRequestedMovement && !reachedRequestedBoundary && !hasCommittedExtentGrowth) return false;
+  if (!hasRequestedMovement && !reachedRequestedBoundary && !hasCommittedExtentGrowth) movementMet = false;
   const diagnostics = globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__;
   const latestScroll = diagnostics?.latestScroll;
   const latestRender = diagnostics?.latestRender;
   const scrollRenderOwner = Number(latestScroll?.renderRafOwner || 0);
   const completedRenderOwner = Number(latestRender?.renderRafOwner || 0);
-  return scrollRenderOwner > 0
+  const renderGeneration = Number(latestRender?.renderGeneration || 0);
+  const renderCommitted = scrollRenderOwner > 0
     && completedRenderOwner === scrollRenderOwner
-    && Number(latestRender?.renderGeneration || 0)
-      === Number(latestScroll?.renderGeneration || 0)
+    && renderGeneration === Number(latestScroll?.renderGeneration || 0)
     && Math.abs(Number(latestScroll?.scrollTop || 0) - gallery.scrollTop) <= 2
     && Math.abs(Number(latestRender?.viewportTop || 0) - gallery.scrollTop) <= 2;
+  if (!renderCommitted) return false;
+  if (movementMet) return true;
+  return Number.isFinite(args.priorRenderGeneration) && renderGeneration !== args.priorRenderGeneration
+    ? 'superseded'
+    : false;
 }
 
 export function hasSettledVirtualGalleryMeasurement(args = {}) {
@@ -134,6 +164,52 @@ export function hasSettledVirtualGalleryMeasurement(args = {}) {
     && Math.abs(Number(latestScroll?.scrollTop || 0) - gallery.scrollTop) <= 2
     && Math.abs(Number(latestRender?.viewportTop || 0) - gallery.scrollTop) <= 2
     && Math.abs(Number(latestMeasurement?.scrollTop || 0) - gallery.scrollTop) <= 2;
+}
+
+// Follows the wheels of a scroll toward the previous gallery page, one at a time (FTC-GALLERY-NAV-031). The grid's
+// scroll listener starts that page's request, so this listener, added after it, sees each scroll once the app has
+// decided. It only reads: `expectWheel` names the position the next wheel must reach.
+export function watchPreviousPageWheels({ galleryScrollSelector }) {
+  const gallery = document.querySelector(galleryScrollSelector);
+  const lastSequence = () => Number(globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__?.events?.at(-1)?.sequence || 0);
+  const watch = {
+    previousCursor: String(state.view?.gallery_page?.previous_cursor || ''),
+    targetScrollTop: null,
+    appliedSequence: 0,
+    expectWheel(distance) {
+      watch.targetScrollTop = Math.max(0, gallery.scrollTop - distance);
+      watch.appliedSequence = null;
+    },
+    stop() { gallery.removeEventListener('scroll', onScroll); },
+  };
+  const onScroll = () => {
+    if (watch.appliedSequence === null && gallery.scrollTop <= watch.targetScrollTop + 2) {
+      watch.appliedSequence = lastSequence();
+    }
+  };
+  gallery.addEventListener('scroll', onScroll, { passive: true });
+  return watch;
+}
+
+// False while the last wheel's scroll is not applied, or no request has started and the app may still start one
+// from it: the scroll's render, its settle timer (which draws held pages and may request the next) and the
+// measurement after that are all still due. Then 'requested' or 'settled', read in one page turn.
+export function readPreviousPageWheelOutcome({ galleryScrollSelector, watch }) {
+  if (watch.appliedSequence === null) return false;
+  const inFlight = typeof rootGalleryPageRequest === 'undefined' ? null : rootGalleryPageRequest;
+  if (String(inFlight?.cursor || '') === watch.previousCursor
+    || String(state.view?.gallery_page?.previous_cursor || '') !== watch.previousCursor) return 'requested';
+  const gallery = document.querySelector(galleryScrollSelector);
+  const { latestScroll, latestRender, latestMeasurement, lastByType } = globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__;
+  const generation = Number(latestRender?.renderGeneration || 0);
+  const settled = latestMeasurement?.changed === false
+    && Number(latestMeasurement.renderGeneration || 0) === generation
+    && Number(lastByType?.['measure-completed']?.sequence || 0) > watch.appliedSequence
+    && Number(latestScroll?.renderGeneration || 0) === generation
+    && Number(latestScroll?.renderRafOwner || 0) === Number(latestRender?.renderRafOwner || 0)
+    && Math.abs(Number(latestScroll?.scrollTop || 0) - gallery.scrollTop) <= 2
+    && Math.abs(Number(latestRender?.viewportTop || 0) - gallery.scrollTop) <= 2;
+  return settled ? 'settled' : false;
 }
 
 function readDecodedProductionCardWindow(args = {}) {
@@ -574,6 +650,13 @@ export class GalleryPage extends BasePage {
       card: this.albumCardWithinSectionSelector,
       title: this.albumTitleButtonWithinSectionSelector,
       subtitle: this.albumCard.subtitleWithinCardSelector,
+    });
+  }
+
+  async readModeledAlbumDirection(artist, album, year = '') {
+    // parity-check: allow-read-only-measurement-evaluate -- reads where the gallery's layout places one album row
+    return this.page.evaluate(readModeledAlbumDirection, {
+      artist, album, year, galleryScrollSelector: this.galleryScrollSelector,
     });
   }
 
@@ -1800,24 +1883,60 @@ export class GalleryPage extends BasePage {
     });
   }
 
+  // Wheels up until the app has requested the previous gallery page. Only one wheel is ever outstanding: the next
+  // is sent only after the last one's scroll has settled without starting that request, so no wheel can land after
+  // it and move the album its response must keep in place (FTC-GALLERY-NAV-031).
+  async wheelUpUntilPreviousPageRequested({ maxWheels = 40, timeout = 10000 } = {}) {
+    // parity-check: allow-read-only-measurement-evaluate -- watch native wheel scrolls without changing the page
+    const watch = await this.page.evaluateHandle(watchPreviousPageWheels, { galleryScrollSelector: this.galleryScrollSelector });
+    const readOutcome = async () => {
+      const outcome = await this.page.waitForFunction(
+        readPreviousPageWheelOutcome, { galleryScrollSelector: this.galleryScrollSelector, watch }, { timeout },
+      );
+      try { return await outcome.jsonValue(); } finally { await outcome.dispose(); }
+    };
+    for (let wheels = 0; await readOutcome() !== 'requested'; wheels += 1) {
+      if (wheels === maxWheels) throw new Error(`No previous gallery page was requested after ${maxWheels} settled wheels.`);
+      const box = await this.galleryScroll.boundingBox();
+      await this.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      const distance = Math.max(500, Math.floor(box.height * 1.5));
+      // parity-check: allow-read-only-measurement-evaluate -- name the position the next native wheel must reach
+      await watch.evaluate((current, delta) => current.expectWheel(delta), distance);
+      await this.page.mouse.wheel(0, -distance);
+    }
+    // parity-check: allow-read-only-measurement-evaluate -- remove the passive scroll listener
+    await watch.evaluate(current => current.stop());
+    await watch.dispose();
+  }
+
   async waitForGalleryScrollMovement(previousScrollTop, direction, options = {}) {
     const deadline = options.deadline ?? Date.now() + (options.timeout || 5000);
     let previousMaxScrollTop = options.previousMaxScrollTop;
     const allowExtentExpansion = typeof options.onExtentExpanded === 'function';
+    const detectsSupersedingRender = Number.isFinite(options.priorRenderGeneration);
+    let priorRenderGeneration = options.priorRenderGeneration;
     while (true) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw new Error('Gallery scroll movement exceeded its original deadline.');
+      const settleArgs = {
+        expectedDirection: Number(direction || 1),
+        galleryScrollSelector: this.galleryScrollSelector,
+        priorPosition: Number(previousScrollTop || 0),
+        targetScrollTop: options.targetScrollTop,
+        previousMaxScrollTop,
+        allowExtentExpansion,
+        priorRenderGeneration: detectsSupersedingRender ? priorRenderGeneration : undefined,
+      };
       try {
-        await this.waitForPageCondition(hasSettledVirtualGalleryRender, {
-          timeout: remaining,
-        }, {
-          expectedDirection: Number(direction || 1),
-          galleryScrollSelector: this.galleryScrollSelector,
-          priorPosition: Number(previousScrollTop || 0),
-          targetScrollTop: options.targetScrollTop,
-          previousMaxScrollTop,
-          allowExtentExpansion,
-        });
+        if (detectsSupersedingRender) {
+          // The settled-or-superseded outcome is read from the waited predicate's own value.
+          const outcome = await this.page.waitForFunction(hasSettledVirtualGalleryRender, settleArgs, { timeout: remaining });
+          const value = await outcome.jsonValue();
+          await outcome.dispose();
+          if (value === 'superseded') return 'superseded';
+        } else {
+          await this.waitForPageCondition(hasSettledVirtualGalleryRender, { timeout: remaining }, settleArgs);
+        }
       } catch (error) {
         if (error?.name !== 'TimeoutError') throw error;
         // FTC-GALLERY-NAV-036 diagnosis: name what moved the gallery, or what kept it from settling.
@@ -1829,12 +1948,17 @@ export class GalleryPage extends BasePage {
       const geometry = await this.galleryScroll.evaluate(element => ({
         scrollTop: element.scrollTop,
         maxScrollTop: Math.max(0, element.scrollHeight - element.clientHeight),
+        renderGeneration: globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__?.latestRender?.renderGeneration ?? null,
       }));
       if (Number(direction || 1) <= 0
         || Math.abs(geometry.scrollTop - previousScrollTop) > 1
         || geometry.maxScrollTop <= previousMaxScrollTop + 2
         || geometry.scrollTop >= geometry.maxScrollTop - 2) return;
       previousMaxScrollTop = geometry.maxScrollTop;
+      // The committed extent growth is this traversal's own render: the next wheel is measured against it.
+      if (detectsSupersedingRender && Number.isFinite(geometry.renderGeneration)) {
+        priorRenderGeneration = geometry.renderGeneration;
+      }
       if (Date.now() >= deadline) throw new Error('Gallery scroll movement exceeded its original deadline.');
       await options.onExtentExpanded();
     }

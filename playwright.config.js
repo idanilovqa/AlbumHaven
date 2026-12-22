@@ -23,6 +23,10 @@ const finalResultReporterPath = path.join(__dirname, 'scripts', 'playwright-fina
 const { FINAL_RESULT_NONCE_ENV } = require(finalResultReporterPath);
 const finalResultReporterOptions = { nonce: String(process.env[FINAL_RESULT_NONCE_ENV] || '') };
 const blobOutputFile = String(process.env.PLAYWRIGHT_BLOB_OUTPUT_FILE || '').trim();
+// The report would copy webServer.env, the whole environment, into an uploaded file.
+if (blobOutputFile && process.env.PLAYWRIGHT_MANAGED_APP !== '1') {
+  throw new Error('A Playwright blob report needs the app started by scripts/run-playwright.cjs.');
+}
 delete process.env[FINAL_RESULT_NONCE_ENV];
 const runtimeFlags = resolveRuntimeFlags(process.argv.slice(2), process.env);
 const isHeadless = runtimeFlags.headlessOverride ?? true;

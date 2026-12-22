@@ -322,7 +322,7 @@ export async function measureInteractionToPaint(page, action, readyCheck = null,
     const samples = [];
     const observer = typeof PerformanceObserver === 'function'
       && PerformanceObserver.supportedEntryTypes?.includes('longtask')
-      ? new PerformanceObserver((list) => samples.push(...list.getEntries().map((entry) => entry.duration)))
+      ? new PerformanceObserver((list) => samples.push(...list.getEntries()))
       : null;
     observer?.observe({ type: 'longtask', buffered: false });
     // Long animation frames name the scripts behind a long task, so an over-budget failure shows its cause.
@@ -354,21 +354,39 @@ export async function measureInteractionToPaint(page, action, readyCheck = null,
     // parity-check: allow-read-only-measurement-evaluate -- finish timing after two paint opportunities
     return await measurement.evaluate((sample, readyMs) => new Promise((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(() => {
-        const longTasks = [
-          ...sample.samples,
-          ...(sample.observer?.takeRecords() || []).map(entry => entry.duration),
-        ];
+        const taskEntries = [...sample.samples, ...(sample.observer?.takeRecords() || [])];
+        const longTasks = taskEntries.map(entry => entry.duration);
         const frames = [...sample.frames, ...(sample.frameObserver?.takeRecords() || [])];
+        const durationMs = readyMs ?? performance.now() - sample.startedAt;
+        // Diagnostics only, built after the time is taken: offsets are from the measurement start (tasks, frames)
+        // or from the frame's own start (its phases), and null when the browser did not report that phase.
+        const since = (origin, time) => (time ? Math.round(time - origin) : null);
         resolve({
-          durationMs: readyMs ?? performance.now() - sample.startedAt,
+          durationMs,
           longTaskCount: longTasks.length,
           maxLongTaskMs: Math.max(0, ...longTasks),
+          longTasks: [...taskEntries]
+            .sort((a, b) => b.duration - a.duration)
+            .slice(0, 3)
+            .map(task => ({
+              startMs: since(sample.startedAt, task.startTime),
+              durationMs: Math.round(task.duration),
+              name: task.name || null,
+              container: task.attribution?.[0]?.containerType || null,
+            })),
           longFrames: frames
             .sort((a, b) => b.duration - a.duration)
             .slice(0, 3)
             .map(frame => ({
               durationMs: Math.round(frame.duration),
               renderMs: frame.renderStart ? Math.round(frame.startTime + frame.duration - frame.renderStart) : 0,
+              startMs: since(sample.startedAt, frame.startTime),
+              blockingDurationMs: Number.isFinite(frame.blockingDuration) ? Math.round(frame.blockingDuration) : null,
+              firstUIEventMs: since(frame.startTime, frame.firstUIEventTimestamp),
+              renderStartMs: since(frame.startTime, frame.renderStart),
+              styleAndLayoutStartMs: since(frame.startTime, frame.styleAndLayoutStart),
+              scriptCount: (frame.scripts || []).length,
+              scriptMs: Math.round((frame.scripts || []).reduce((total, script) => total + script.duration, 0)),
               scripts: [...(frame.scripts || [])]
                 .sort((a, b) => b.duration - a.duration)
                 .slice(0, 5)

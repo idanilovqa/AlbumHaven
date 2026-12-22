@@ -129,7 +129,7 @@ function longestBufferingMs(samples) {
   return longest;
 }
 
-test('FTC-PLAYER-031 each track of a CUE album in one WAV image is heard within the press budget', { tag: '@area:playback' }, async ({
+test('FTC-PLAYER-031 each track of a CUE album in one WAV image is heard within the press budget', { tag: ['@area:playback', '@runner-exclusive'] }, async ({
   appBarActions,
   context,
   galleryActions,
@@ -273,7 +273,7 @@ test('FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it 
   });
 });
 
-test('FTC-PLAYER-032 a CUE album in one WAV image plays across every track boundary without stalling', { tag: '@area:playback' }, async ({
+test('FTC-PLAYER-032 a CUE album in one WAV image plays across every track boundary without stalling', { tag: ['@area:playback', '@runner-exclusive'] }, async ({
   appBarActions,
   context,
   galleryActions,
@@ -333,7 +333,7 @@ test('FTC-PLAYER-032 a CUE album in one WAV image plays across every track bound
   });
 });
 
-test('FTC-PLAYER-033 another computer shows the song playing elsewhere while it plays through a slow, loaded stream', { tag: '@area:playback' }, async ({
+test('FTC-PLAYER-033 another computer shows the song playing elsewhere while it plays through a slow, loaded stream', { tag: ['@area:playback', '@runner-exclusive'] }, async ({
   playbackOwnershipSessions,
   stepLogger,
 }, testInfo) => {

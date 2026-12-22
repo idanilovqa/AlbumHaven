@@ -33,6 +33,28 @@ def test_edit_tag_timing_recorder_accumulates_repeated_phases():
     assert recorder.snapshot()["phase_timings_ms"] == {"media_writes": 15.0}
 
 
+def test_edit_tag_timing_recorder_reports_cpu_time_beside_each_measured_phase(monkeypatch):
+    """FTC-TAGS-032P: one save stretched in every phase at once. Thread and process CPU beside wall time tell a
+    process kept off CPU (both far below wall) from another thread's work (process near wall, thread low)."""
+    from music_app.services import edit_tag_timings
+
+    wall, thread, process = _FakeClock(), _FakeClock(), _FakeClock()
+    monkeypatch.setattr(edit_tag_timings, "thread_time", thread)
+    monkeypatch.setattr(edit_tag_timings, "process_time", process)
+    recorder = EditTagTimingRecorder("save-123", clock=wall)
+
+    for _ in range(2):
+        with recorder.measure("runtime_reconciliation"):
+            wall.advance(0.060)
+            thread.advance(0.001)
+            process.advance(0.004)
+    recorder.record("payload_read", 2.0)
+
+    snapshot = recorder.snapshot()
+    assert snapshot["phase_timings_ms"] == {"runtime_reconciliation": 120.0, "payload_read": 2.0}
+    assert snapshot["phase_cpu_ms"] == {"runtime_reconciliation": {"thread": 2.0, "process": 8.0}}
+
+
 def test_edit_tag_timing_snapshot_never_contains_private_context():
     recorder = EditTagTimingRecorder("save-123")
 

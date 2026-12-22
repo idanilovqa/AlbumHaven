@@ -22,6 +22,7 @@ import org.junit.runner.RunWith
  * against the real server (see [RealServerPhone]); the fixture's short song ends into the long one,
  * so Android advances by itself.
  */
+@RealServerJob
 @RunWith(AndroidJUnit4::class)
 class PlayerFollowsPhoneTest {
     private val phone = RealServerPhone().start()

@@ -342,6 +342,15 @@ test('deleting the matcher notification dismisses it on the server, and a failur
   assert.equal(toasts.at(-1)[0], 'error');
 });
 
+test('a row names its field in words, never by its key: a bonus disc, and a field with no name of its own', () => {
+  const { context } = queueContext();
+  const field = (name) => context.editsQueueTableRow({ id: name, section: 'review', state: 'pending', kind: 'bonus_disc_of_album',
+    album_key: 'k', field: name, current_value: 'a', proposed_value: 'b' }).cells.field;
+  assert.equal(field('bonus_disc'), 'Bonus disc');
+  assert.equal(field('original_year'), 'Original year');
+  assert.equal(field('album'), 'Album title');
+});
+
 test('Write to files writes all as a background run: the button counts it, its card shows it, a toast ends it', async () => {
   const running = { id: 'r1', rows: 7, written: 0, albums: 0, failed: 0, running: true, started_at: '2026-12-16T12:00:00Z',
     finished_at: null, origin: 'request' };
@@ -368,6 +377,10 @@ test('Write to files writes all as a background run: the button counts it, its c
   const done = JSON.parse(context.buildMusicBrainzWriteCardHtml(context.getMusicBrainzWriteRuns()[0]));
   assert.equal(done.statusLabel, 'Written');
   assert.match(done.actionsHtml, /data-dismiss-musicbrainz-write-run="r1"/);
+  const partly = JSON.parse(context.buildMusicBrainzWriteCardHtml({ ...context.getMusicBrainzWriteRuns()[0], written: 13,
+    rows: 14, failed: 1 }));
+  assert.deepEqual([partly.statusLabel, partly.byline], ['Partly written', '1 album not written, 13 of 14 changes written'],
+    'a failure leads the line, so a narrow drawer still shows it');
 });
 
 test('bounded interaction: a poll while files are written reads the run once, keeps one timer and repaints only the button, however many rows are listed', async () => {
@@ -1499,7 +1512,9 @@ test('an album\'s files outside its folder are listed as moving from that folder
   assert.match(text(html), /Album in multiple folders 1 album, 1 change/);
   const shown = shownRow(html, 'Ember extra');
   assert.match(shown, /data-cdt-column="field"[^>]*>Folder</);
-  assert.match(text(shown), /Ember extra → Ember/);
+  // The blue label names no folder: the row's Move to line holds the folder; the label says only "New folder".
+  assert.match(text(shown), /Ember extra → New folder/);
+  assert.doesNotMatch(text(shown), /→ Ember/);
 });
 
 test('while suggestions are being updated the queue says how many albums of how many are done, under its controls', async () => {
@@ -1511,6 +1526,7 @@ test('while suggestions are being updated the queue says how many albums of how 
 
   const alert = html.match(/<div data-edits-queue-refreshing><section class="on-page-alert on-page-alert--info[^"]*" role="status"[\s\S]*?<\/section><\/div>/);
   assert.ok(alert, 'one info status alert');
+  assert.match(alert[0], /^<div data-edits-queue-refreshing><section class="[^"]*\bon-page-alert--compact\b/, 'the compact alert');
   assert.equal(text(alert[0]), 'Updating suggestions 1,240 of 14,000 albums');
   assert.match(alert[0], /<strong class="on-page-alert__title">Updating suggestions<\/strong><label class="on-page-alert__progress">/);
   assert.match(alert[0], /<progress max="100" value="9" aria-label="1,240 of 14,000 albums">/);
@@ -1519,4 +1535,194 @@ test('while suggestions are being updated the queue says how many albums of how 
   const done = queue(null);
   await done.context.loadUtilityEditsQueue(true);
   assert.doesNotMatch(done.detail.innerHTML, /data-edits-queue-refreshing|Updating suggestions/);
+});
+
+// An album held as one file of its whole release: its CUE sheet (applied, written) and its split (waiting).
+const CUE_ROW = { field: 'cue', disc_number: 0, track_number: 0, current_value: 'Harbor Lights.mp3', proposed_value: '3',
+  kind: 'one_file_cue', mode: 'auto', state: 'written' };
+const SPLIT_ROW = { field: 'split', disc_number: 0, track_number: 0, current_value: 'Harbor Lights.mp3', proposed_value: '3',
+  kind: 'one_file_split', mode: 'review', state: 'pending' };
+const SPLIT_PLAN_URL = 'GET /api/musicbrainz/corrections/split-plan?album_key=harbor';
+const ONE_FILE_ALBUM = { ...ALBUM, album_key: 'harbor', album_title: 'Harbor Lights' };
+
+// The row whose one file becomes 3 `parts` (tracks: its CUE sheet; files: its split).
+const oneFileRow = (html, parts) => html.split('data-cdt-row-key=').find((part) => text(part).includes(`One file → 3 ${parts}`)) || '';
+
+function oneFileQueue({ cue = CUE_ROW, allowed = [MOVE_ACTION, 'library.files.edit_tags'], extra = {} } = {}) {
+  return queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
+      kinds: [...REVIEW.kinds, { kind: 'one_file_split', albums: 1, rows: 1 }],
+      pages: { ...FIRST_PAGES.review, one_file_split: { albums: [{ ...ONE_FILE_ALBUM, rows: [SPLIT_ROW] }], next_after: null } } } },
+    'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: { ...APPLIED,
+      kinds: [...APPLIED.kinds, { kind: 'one_file_cue', albums: 1, rows: 1 }],
+      pages: { ...FIRST_PAGES.applied, one_file_cue: { albums: [{ ...ONE_FILE_ALBUM, rows: [cue] }], next_after: null } } } },
+    ...extra }, { allowed });
+}
+
+test('an album in one file lists its written CUE sheet as applied with Undo, and its split waiting with Split', async () => {
+  const { context, detail } = oneFileQueue();
+  await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML;
+
+  assert.match(text(html), /Album in one file: CUE sheet 1 album, 1 change/);
+  assert.match(text(html), /Album in one file: split suggested 1 album, 1 change/);
+  const cue = oneFileRow(html, 'tracks');
+  assert.match(text(cue), /One file → 3 tracks/);
+  assert.match(cue, /ui-status-badge[^>]*>Applied</);
+  assert.match(cue, /data-edits-queue-row-action="undo"/);
+  const split = oneFileRow(html, 'files');
+  assert.ok(split, 'the split row');
+  assert.match(split, /data-edits-queue-row-action="approve"[^>]*>[\s\S]*?Split/);
+});
+
+test('an approved one-file row whose write failed says so after its change, and keeps its green Split and Undo', async () => {
+  const failed = { ...SPLIT_ROW, state: 'approved', reason: 'The CUE sheet could not be written.' };
+  const { context, detail } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
+      kinds: [{ kind: 'one_file_split', albums: 1, rows: 1 }],
+      pages: { one_file_split: { albums: [{ ...ONE_FILE_ALBUM, rows: [failed] }], next_after: null } } } } },
+  { allowed: [MOVE_ACTION, 'library.files.edit_tags'] });
+  await context.loadUtilityEditsQueue(true);
+  const split = oneFileRow(detail.innerHTML, 'files');
+
+  assert.match(text(split), /One file → 3 files Couldn(&#39;|')t write CUE/, 'after its change, clear of the row\'s buttons');
+  assert.doesNotMatch(split.slice(split.indexOf('edits-queue-row-actions')), /ui-status-badge/);
+  assert.match(split, /data-edits-queue-row-action="approve"[^>]*aria-pressed="true"|aria-pressed="true"[^>]*data-edits-queue-row-action="approve"/);
+  assert.doesNotMatch(detail.innerHTML, /data-edits-queue-top-action="approve"/,
+    'with only an album in one file waiting, Approve all has nothing to approve (nor to unapprove)');
+  assert.match(split, /data-edits-queue-row-action="undo"/);
+  assert.doesNotMatch(text(split), /could not be written|Not written/, 'the reason is in the run summary and Log History');
+});
+
+test('a CUE sheet already there that the app does not play waits in review as its replacement, with Approve and Undo', async () => {
+  const replace = { ...CUE_ROW, field: 'cue_replace', mode: 'review', state: 'pending' };
+  const { context, detail } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
+      kinds: [...REVIEW.kinds, { kind: 'one_file_cue', albums: 1, rows: 1 }],
+      pages: { ...FIRST_PAGES.review, one_file_cue: { albums: [{ ...ONE_FILE_ALBUM, rows: [replace] }], next_after: null } } } } },
+  { allowed: [MOVE_ACTION, 'library.files.edit_tags'] });
+  await context.loadUtilityEditsQueue(true);
+  const cue = oneFileRow(detail.innerHTML, 'tracks');
+
+  assert.match(text(cue), /Replace CUE sheet/);
+  assert.match(cue, /data-edits-queue-row-action="approve"/);
+  assert.match(cue, /data-edits-queue-row-action="undo"/);
+  assert.doesNotMatch(cue, /Not written/);
+});
+
+test('a FLAC image in one file waits as one CUE sheet row with Split, its dialog listing the tracks', async () => {
+  const flac = { ...CUE_ROW, current_value: 'Harbor Lights.flac', mode: 'review', state: 'pending' };
+  const plan = { file_name: 'Harbor Lights.flac', cue: true, reencoded: false, parts: [{ name: 'Harbor Gate', length_seconds: 185 },
+    { name: 'Low Tide', length_seconds: 62 }, { name: 'Copper Morning', length_seconds: 240 }] };
+  const { context, detail, requests } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
+      kinds: [{ kind: 'one_file_cue', albums: 1, rows: 1 }],
+      pages: { one_file_cue: { albums: [{ ...ONE_FILE_ALBUM, rows: [flac] }], next_after: null } } } },
+    [SPLIT_PLAN_URL]: { status: 200, body: plan } }, { allowed: ['library.files.edit_tags'] });
+  const dialogs = [];
+  context.showAppFormDialog = async (options) => { dialogs.push(options); return true; };
+  await context.loadUtilityEditsQueue(true);
+  const cue = oneFileRow(detail.innerHTML, 'tracks');
+  assert.match(cue, /data-edits-queue-row-action="approve"[^>]*>[\s\S]*?Split/);
+  assert.match(cue, /data-edits-queue-row-action="undo"/);
+  assert.doesNotMatch(cue, /Applied/);
+
+  const row = context.editsQueueShownListedRows().find((entry) => entry.kind === 'one_file_cue');
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'approve',
+    'data-edits-queue-row-id': row.id }), preventDefault() {} });
+  for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(dialogs[0].title, 'Split into 3 tracks?');
+  assert.match(text(dialogs[0].contentHtml), /Track .*Harbor Gate 3:05 .*Low Tide 1:02 .*Copper Morning 4:00/);
+  assert.deepEqual(requests.filter(([method, url]) => method === 'POST' && url.endsWith('/rows/approve'))
+    .map(([, , body]) => body.rows.map((entry) => entry.field)), [['cue']]);
+});
+
+test('Clear applied sits beside Undo, enabled only with applied changes, and clears them as one request', async () => {
+  const url = 'POST /api/musicbrainz/corrections/clear-applied';
+  const { context, detail, requests } = oneFileQueue({ extra: { [url]: { status: 200, body: { cleared: 1 } } } });
+  await context.loadUtilityEditsQueue(true);
+  const button = detail.innerHTML.match(/<button[^>]*data-edits-queue-clear-applied[^>]*>[\s\S]*?<\/button>/)?.[0] || '';
+  assert.match(text(button), /Clear applied/);
+  assert.doesNotMatch(button, /disabled/);
+  assert.match(detail.innerHTML, /data-edits-queue-top-action="undo"[\s\S]*data-edits-queue-clear-applied/, 'beside Undo');
+
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-clear-applied': '1' }), preventDefault() {} });
+  for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests.filter(([method, path]) => `${method} ${path}` === url).length, 1);
+
+  const { context: empty, detail: none } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
+      kinds: [{ kind: 'one_file_split', albums: 1, rows: 1 }],
+      pages: { one_file_split: { albums: [{ ...ONE_FILE_ALBUM, rows: [SPLIT_ROW] }], next_after: null } } } },
+    'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: { ...APPLIED, kinds: [], pages: {} } } },
+  { allowed: [MOVE_ACTION] });
+  await empty.loadUtilityEditsQueue(true);
+  assert.match(none.innerHTML.match(/<button[^>]*data-edits-queue-clear-applied[^>]*>/)?.[0] || '', /disabled/);
+});
+
+test('without moving files allowed a split row offers no Split, and without writing files a written sheet no Undo', async () => {
+  const { context, detail } = oneFileQueue({ allowed: [] });
+  await context.loadUtilityEditsQueue(true);
+  const split = oneFileRow(detail.innerHTML, 'files');
+
+  assert.doesNotMatch(split, /data-edits-queue-row-action="approve"/);
+  assert.match(oneFileRow(detail.innerHTML, 'tracks'), /<button[^>]*disabled[^>]*data-edits-queue-row-action="undo"|data-edits-queue-row-action="undo"[^>]*disabled/);
+});
+
+test('Split opens its dialog: Approve turns the row green, Cancel keeps it as it was, and a green Split offers Unapprove', async () => {
+  const plan = { file_name: 'Harbor Lights.mp3', parts: [{ name: '01 - Harbor Gate.mp3', length_seconds: 185 },
+    { name: '02 - Low Tide.mp3', length_seconds: 62 }, { name: '03 - Copper Morning.mp3', length_seconds: 240 }] };
+  const { context, requests } = oneFileQueue({ extra: { [SPLIT_PLAN_URL]: { status: 200, body: plan } } });
+  const dialogs = [];
+  let answer = null;
+  context.showAppFormDialog = async (options) => { dialogs.push(options); return answer; };
+  await context.loadUtilityEditsQueue(true);
+  const row = () => context.editsQueueShownListedRows().find((entry) => entry.kind === 'one_file_split');
+  const press = async () => {
+    context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'approve',
+      'data-edits-queue-row-id': row().id }), preventDefault() {} });
+    for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const decisions = () => requests.filter(([method, url]) => method === 'POST' && /\/rows\/(un)?approve$/.test(url))
+    .map(([, url, body]) => [url.split('/').pop(), body.rows.map((entry) => entry.field)]);
+
+  // A suggestion: the dialog offers Approve (primary) beside Cancel; Cancel decides nothing.
+  await press();
+  assert.deepEqual([dialogs[0].submitLabel, dialogs[0].submitVariant, dialogs[0].buttonSize], ['Approve', 'primary', 'small']);
+  assert.match(text(dialogs[0].contentHtml), /01 - Harbor Gate\.mp3 3:05 .*02 - Low Tide\.mp3 1:02 .*03 - Copper Morning\.mp3 4:00/);
+  assert.match(dialogs[0].contentHtml, /data-cdt-frame="none"/, 'no box inside the dialog box');
+  assert.deepEqual(decisions(), [], 'Cancel decides nothing');
+  assert.equal(row().state, 'pending', 'and the row stays a suggestion');
+
+  // Approve: that one row approved, its Split green (pressed).
+  answer = true;
+  await press();
+  assert.deepEqual(decisions(), [['approve', ['split']]]);
+  assert.equal(row().state, 'approved');
+
+  // The green Split opens the same dialog with Unapprove (tonal); Cancel keeps it approved, Unapprove returns it.
+  answer = null;
+  await press();
+  assert.deepEqual([dialogs[2].submitLabel, dialogs[2].submitVariant], ['Unapprove', 'tonal']);
+  assert.equal(row().state, 'approved');
+  answer = true;
+  await press();
+  assert.deepEqual(decisions(), [['approve', ['split']], ['unapprove', ['split']]]);
+  assert.equal(row().state, 'pending', 'a suggestion again, still listed');
+});
+
+test('Undo of a written CUE sheet asks the app to remove it; a refusal is shown as its reason', async () => {
+  const url = 'POST /api/musicbrainz/corrections/written-cue/undo';
+  const { context, requests, toasts } = oneFileQueue({ extra: { [url]: { status: 409,
+    body: { detail: 'The CUE sheet was changed since it was written, so it was kept.' } } } });
+  await context.loadUtilityEditsQueue(true);
+  const row = context.editsQueueShownListedRows().find((entry) => entry.kind === 'one_file_cue');
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'undo',
+    'data-edits-queue-row-id': row.id }), preventDefault() {} });
+  for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(requests.filter(([method, path]) => `${method} ${path}` === url).map(([, , body]) => body),
+    [{ album_key: 'harbor' }]);
+  assert.ok(!requests.some(([method, path]) => method === 'POST' && path.endsWith('/rows/undo')), 'not a row undo');
+  assert.deepEqual(toasts.at(-1), ['error', 'The CUE sheet was changed since it was written, so it was kept.']);
 });

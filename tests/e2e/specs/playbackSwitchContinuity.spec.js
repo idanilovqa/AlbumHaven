@@ -54,7 +54,7 @@ async function playUntilHeard({ playbackEvidence, trackModalActions }, rowIndex)
   return track;
 }
 
-test('FTC-PLAYER-028 A press on the next track of the playing album starts it as soon as the server confirms the press', { tag: '@area:playback' }, async ({
+test('FTC-PLAYER-028 A press on the next track of the playing album starts it as soon as the server confirms the press', { tag: ['@area:playback', '@runner-exclusive'] }, async ({
   galleryActions,
   globalPlayerActions,
   navigationPanelActions,

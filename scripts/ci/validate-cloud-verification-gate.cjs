@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { ANDROID_JOBS, TEST_JOBS, validateClassSelection } = require('./pipeline-change-class.cjs');
+const { ANDROID_JOBS, LIBRARY_IMAGE_JOB, TEST_JOBS, validateClassSelection } = require('./pipeline-change-class.cjs');
+const { usesPerformanceLibraryImage } = require('./resolve-ci-shard.cjs');
 
 const CONTROL_JOBS = ['review_scope', 'review_prerequisites', 'pr_agent_review', 'codex_review'];
 const REQUIRED_JOBS = [...TEST_JOBS.filter((job) => !ANDROID_JOBS.includes(job)), ...CONTROL_JOBS];
@@ -47,9 +48,55 @@ function validateSelection(input, ranInFork = () => true) {
   });
 }
 
+/**
+ * The performance shards on the production-calibration library restore the image its own job builds
+ * (P9-CI-047): that job must succeed whenever such a shard ran, and is skipped otherwise.
+ */
+function validateLibraryImage(input, performanceRan) {
+  const ran = performanceRan && input.selectedJobs?.includes?.('e2e_performance_ci');
+  if (ran && !Array.isArray(input.performanceShards)) return ['performanceShards must be an array'];
+  const expected = ran && input.performanceShards.some(usesPerformanceLibraryImage) ? 'success' : 'skipped';
+  return input.jobResults?.[LIBRARY_IMAGE_JOB] === expected ? [] : [`${LIBRARY_IMAGE_JOB} must be ${expected}`];
+}
+
+/**
+ * The run's one ownership check (ci_ownership): every functional case and performance target is owned exactly once.
+ * It must succeed whenever functional or performance ran; anything else (missing, skipped, cancelled, failed)
+ * blocks. It is skipped when neither ran.
+ */
+const OWNERSHIP_JOB = 'ci_ownership';
+const OWNED_JOBS = Object.freeze(['e2e_functional', 'e2e_performance_ci']);
+
+function validateOwnership(input, trusted) {
+  const ran = trusted && OWNED_JOBS.some((job) => input.selectedJobs?.includes?.(job));
+  const expected = ran ? 'success' : 'skipped';
+  return input.jobResults?.[OWNERSHIP_JOB] === expected ? [] : [`${OWNERSHIP_JOB} must be ${expected}`];
+}
+
+/**
+ * Start order: the short jobs wait for start_wave_two (WAVE_TWO_JOBS). It must succeed whenever one of them is
+ * expected to succeed, so a failed, cancelled or missing wave job blocks under its own name instead of leaving its
+ * jobs looking intentionally skipped; it is skipped when none of them runs.
+ */
+const START_WAVE_JOB = 'start_wave_two';
+const WAVE_TWO_JOBS = Object.freeze([
+  'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity', 'e2e_mobile', OWNERSHIP_JOB,
+]);
+
+function validateStartWave(input, ranInFork) {
+  const waveRan = WAVE_TWO_JOBS.some((job) => (job === OWNERSHIP_JOB
+    ? ranInFork(job) && OWNED_JOBS.some((owned) => input.selectedJobs?.includes?.(owned))
+    : ranInFork(job) && input.selectedJobs?.includes?.(job)));
+  const expected = waveRan ? 'success' : 'skipped';
+  return input.jobResults?.[START_WAVE_JOB] === expected ? [] : [`${START_WAVE_JOB} must be ${expected}`];
+}
+
 function validateFork(input) {
   // Android jobs need no secrets, so they run for forks too.
   const errors = validateSelection(input, (job) => PORTABLE_FORK_JOBS.has(job) || ANDROID_JOBS.includes(job));
+  errors.push(...validateLibraryImage(input, false));
+  errors.push(...validateOwnership(input, false));
+  errors.push(...validateStartWave(input, (job) => PORTABLE_FORK_JOBS.has(job)));
   if (!Object.hasOwn(REVIEW_EXPECTATIONS, input.reviewMode)) {
     errors.push(`invalid review mode: ${String(input.reviewMode)}`);
   }
@@ -64,8 +111,19 @@ function validateFork(input) {
   };
 }
 
+// P9-CI-041: a matrix job's result is success when every job it ran succeeded, so the gate also
+// checks that the run's matrix was every functional job of the contract, not a subset.
+const FUNCTIONAL_JOBS = require('../../tests/ci/functional-shards.json').jobs.map((job) => job.name);
+
 function validateTrusted(input) {
   const errors = validateSelection(input);
+  errors.push(...validateLibraryImage(input, true));
+  errors.push(...validateOwnership(input, true));
+  errors.push(...validateStartWave(input, () => true));
+  if (input.selectedJobs?.includes?.('e2e_functional')
+    && JSON.stringify(input.functionalJobs) !== JSON.stringify(FUNCTIONAL_JOBS)) {
+    errors.push(`e2e_functional must run all ${FUNCTIONAL_JOBS.length} functional jobs`);
+  }
   const reviewExpectations = Object.hasOwn(REVIEW_EXPECTATIONS, input.reviewMode)
     ? REVIEW_EXPECTATIONS[input.reviewMode] : undefined;
   if (input.isDraft === true) errors.push('draft pull requests cannot authorize full verification');
@@ -120,4 +178,4 @@ function cli() {
 
 if (require.main === module) cli();
 
-module.exports = { ANDROID_JOBS, REQUIRED_JOBS, REVIEW_EXPECTATIONS, validateReviewPrerequisites, validateCloudVerificationGate };
+module.exports = { ANDROID_JOBS, FUNCTIONAL_JOBS, OWNERSHIP_JOB, REQUIRED_JOBS, START_WAVE_JOB, WAVE_TWO_JOBS, REVIEW_EXPECTATIONS, validateReviewPrerequisites, validateCloudVerificationGate };

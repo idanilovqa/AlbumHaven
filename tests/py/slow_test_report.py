@@ -7,15 +7,16 @@ GIL (``sys._current_frames``), reports once and lets the test go on, as the time
 stays enabled for real crashes.
 
 The watchdog is a ``_thread`` thread, not a ``threading.Thread``: tests that list ``threading.enumerate()``
-never see it.
+never see it. It binds ``time.sleep`` and ``time.monotonic`` once at import: a test that patches the shared
+``time`` module (``monkeypatch.setattr(module.time, "sleep", fake)``) never reaches the watchdog's poll.
 """
 from __future__ import annotations
 
 import _thread
 import os
 import sys
-import time
 import traceback
+from time import monotonic as _monotonic, sleep as _sleep
 
 REPORT_AFTER_SECONDS = 60.0
 _POLL_SECONDS = 1.0
@@ -38,7 +39,7 @@ def start(output_fd: int) -> None:
 
 def begin(node_id: str) -> None:
     with _lock:
-        _current.update(node_id=node_id, thread=_thread.get_ident(), started=time.monotonic(), reported=False)
+        _current.update(node_id=node_id, thread=_thread.get_ident(), started=_monotonic(), reported=False)
 
 
 def end() -> None:
@@ -68,8 +69,8 @@ def _watch() -> None:
     global _watchdog_ident
     _watchdog_ident = _thread.get_ident()
     while True:
-        time.sleep(_POLL_SECONDS)
-        report = report_if_overdue(time.monotonic())
+        _sleep(_POLL_SECONDS)
+        report = report_if_overdue(_monotonic())
         if report and _output_fd is not None:
             try:
                 os.write(_output_fd, report.encode("utf-8", "replace"))

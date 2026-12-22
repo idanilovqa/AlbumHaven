@@ -5,6 +5,7 @@ import concurrent.futures
 import contextvars
 import gc
 import json
+import os
 import sys
 import threading
 import time
@@ -38,6 +39,12 @@ class EventLoopStall(AssertionError):
 # file), not other `importlib` packages: reading package metadata or resources
 # (`importlib.metadata`, `importlib.resources`) is request work.
 _IMPORT_MACHINERY = ("importlib._bootstrap", "_bootstrap.py", "_bootstrap_external.py")
+# The Windows proactor event loop of this interpreter's own asyncio package.
+_PROACTOR_FILE = os.path.normcase(os.path.join(os.path.dirname(asyncio.__file__), "windows_events.py"))
+# Why a sample is not request work: inside import machinery, or the loop idle
+# in the proactor's wait. None is request work.
+_IMPORTING = "importing"
+_IDLE = "idle"
 
 
 def _importing(frame) -> bool:
@@ -48,6 +55,21 @@ def _importing(frame) -> bool:
             return True
         frame = frame.f_back
     return False
+
+
+def _idle_in_proactor_poll(frame) -> bool:
+    """Whether the loop thread is waiting in the Windows proactor for its next
+    event (`IocpProactor.select` -> `_poll`, in `GetQueuedCompletionStatus`):
+    the loop is idle there, so a stall the sampler caught only there is the
+    operating system not scheduling the loop thread, not request work."""
+    if frame is None or frame.f_back is None:
+        return False
+    caller = frame.f_back
+    return (
+        frame.f_code.co_name == "_poll"
+        and caller.f_code.co_name == "select"
+        and all(os.path.normcase(each.f_code.co_filename) == _PROACTOR_FILE for each in (frame, caller))
+    )
 
 
 def _light_stack(frame) -> traceback.StackSummary:
@@ -61,6 +83,21 @@ def _light_stack(frame) -> traceback.StackSummary:
         frame = frame.f_back
     entries.reverse()
     return traceback.StackSummary.from_list(entries)
+
+
+def _loop_thread_sample(frame) -> tuple[traceback.StackSummary, str | None]:
+    """The sampled stack and why it is not request work (`_IMPORTING`, `_IDLE`), or None."""
+    reason = _IMPORTING if _importing(frame) else _IDLE if _idle_in_proactor_poll(frame) else None
+    return _light_stack(frame), reason
+
+
+def _describe_reasons(reasons: list[str | None]) -> str:
+    """How many samples of a stall were request work, importing or idle."""
+    if not reasons:
+        return "none taken"
+    counts = {label: sum(1 for reason in reasons if reason == kind)
+              for label, kind in (("request work", None), (_IMPORTING, _IMPORTING), (_IDLE, _IDLE))}
+    return ", ".join(f"{count} {label}" for label, count in counts.items() if count)
 
 
 class _StackSampler:
@@ -97,7 +134,7 @@ class _StackSampler:
                     self._active.wait()
             time.sleep(_SAMPLE_SECONDS)
             with self._lock:
-                stacks: dict[int, tuple[str, bool] | None] = {}
+                stacks: dict[int, tuple[traceback.StackSummary, str | None] | None] = {}
                 for watchdog in self._watchdogs:
                     watchdog._sample(stacks)
 
@@ -109,7 +146,10 @@ class EventLoopWatchdog:
     reads the loop thread's stack through `sys._current_frames()` while the heartbeat
     is overdue, so the failure names the blocking call. A stall every sample of
     which is inside import machinery is a test process's first import of a
-    module, not request work, and is not counted. A stall the sampler could not
+    module, not request work, and is not counted. Nor is a stall every sample
+    of which is the loop idle in the Windows proactor's wait for its next event
+    while the loop thread spent under the limit in CPU time: the loop was ready
+    and the operating system did not schedule it. A stall the sampler could not
     sample means the sampler thread did not run either: either the loop thread
     held the GIL (a long C call, which spends the loop thread's own CPU time and
     is counted) or the operating system did not schedule it (machine load,
@@ -130,10 +170,13 @@ class EventLoopWatchdog:
         self._last_beat_collections = _LOOP_COLLECTIONS.totals(self._loop_thread)
         self._worst_stall = 0.0
         self._worst_stall_collection = 0.0
+        # The worst stall's loop-thread CPU (garbage collection taken out) and its samples' reasons.
+        self._worst_stall_cpu = 0.0
+        self._worst_stall_reasons: list[str | None] = []
         self._stack: traceback.StackSummary | None = None
         # The stacks sampled during each stall, keyed by the beat it started at,
-        # each marked when it was inside import machinery.
-        self._samples: dict[float, list[tuple[traceback.StackSummary, bool]]] = {}
+        # each with why it is not request work (`_IMPORTING`, `_IDLE`) or None.
+        self._samples: dict[float, list[tuple[traceback.StackSummary, str | None]]] = {}
         self._samples_lock = threading.Lock()
         self._heartbeat: asyncio.Task | None = None
 
@@ -157,7 +200,8 @@ class EventLoopWatchdog:
                 f"the request blocked the event loop for {self._worst_stall * 1000:.0f} ms "
                 f"(limit {EVENT_LOOP_STALL_LIMIT_SECONDS * 1000:.0f} ms; "
                 f"{self._worst_stall_collection * 1000:.0f} ms of garbage collection on the loop thread "
-                f"not counted); loop thread stack while blocked:\n"
+                f"not counted); loop thread CPU {self._worst_stall_cpu * 1000:.0f} ms; "
+                f"samples: {_describe_reasons(self._worst_stall_reasons)}; loop thread stack while blocked:\n"
                 f"{''.join(self._stack.format()) if self._stack else '<not sampled>'}"
             )
         return False
@@ -171,15 +215,23 @@ class EventLoopWatchdog:
         stall = now - self._last_beat - _HEARTBEAT_SECONDS - collection_wall
         with self._samples_lock:
             samples = self._samples.pop(self._last_beat, [])
+        loop_cpu = now_cpu - self._last_beat_cpu - collection_cpu
         if stall > EVENT_LOOP_STALL_LIMIT_SECONDS:
-            if samples and all(importing for _stack, importing in samples):
+            reasons = {reason for _stack, reason in samples}
+            loop_cpu_under_limit = loop_cpu < EVENT_LOOP_STALL_LIMIT_SECONDS
+            if reasons == {_IMPORTING}:
                 stall = 0.0
-            elif not samples and now_cpu - self._last_beat_cpu - collection_cpu < EVENT_LOOP_STALL_LIMIT_SECONDS:
+            elif (not samples or reasons == {_IDLE}) and loop_cpu_under_limit:
                 stall = 0.0
         if stall > self._worst_stall:
             self._worst_stall = stall
             self._worst_stall_collection = collection_wall
-            self._stack = next((stack for stack, importing in reversed(samples) if not importing), None)
+            self._worst_stall_cpu = loop_cpu
+            self._worst_stall_reasons = [reason for _stack, reason in samples]
+            reported = [stack for stack, reason in samples if reason is None] or [
+                stack for stack, reason in samples if reason == _IDLE
+            ]
+            self._stack = reported[-1] if reported else None
         self._last_beat = now
         self._last_beat_cpu = now_cpu
         self._last_beat_collections = collections
@@ -189,7 +241,7 @@ class EventLoopWatchdog:
             self._observe()
             await asyncio.sleep(_HEARTBEAT_SECONDS)
 
-    def _sample(self, stacks: dict[int, tuple[traceback.StackSummary, bool] | None]) -> None:
+    def _sample(self, stacks: dict[int, tuple[traceback.StackSummary, str | None] | None]) -> None:
         """Records the loop thread's stack if the heartbeat is overdue; `stacks`
         shares one stack per thread across a sampling pass."""
         beat = self._last_beat
@@ -197,21 +249,9 @@ class EventLoopWatchdog:
             return
         if self._loop_thread not in stacks:
             frame = sys._current_frames().get(self._loop_thread)
-            stacks[self._loop_thread] = (
-                None if frame is None else (_light_stack(frame), _importing(frame))
-            )
+            stacks[self._loop_thread] = None if frame is None else _loop_thread_sample(frame)
         sample = stacks[self._loop_thread]
         if sample is not None:
-            # TEMPORARY PR 80 stall diagnostics (remove before merge): which other threads run
-            # while the loop is overdue, so a GIL holder elsewhere is told apart from loop work.
-            others = "".join(
-                f"\n  [{thread.name}] " + " <- ".join(
-                    f"{Path(entry.filename).name}:{entry.lineno} {entry.name}"
-                    for entry in reversed(traceback.extract_stack(frame)[-4:]))
-                for thread in threading.enumerate()
-                if thread.ident not in (self._loop_thread, threading.get_ident())
-                and (frame := sys._current_frames().get(thread.ident)) is not None)
-            sample = (sample[0] + "other threads:" + (others or " none"), sample[1])
             with self._samples_lock:
                 self._samples.setdefault(beat, []).append(sample)
 

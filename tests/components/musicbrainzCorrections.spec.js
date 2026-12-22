@@ -179,7 +179,7 @@ test('R4: changes waiting for approval are a table per kind with full album cont
   await expect(detail.getByRole('tab')).toHaveCount(0);
   // One top-level pair, beside Write to files; the sections carry a name and a count only.
   const top = detail.locator('[data-edits-queue-top]');
-  await expect(top.getByRole('button')).toHaveText(['Approve all', 'Undo all']);
+  await expect(top.getByRole('button')).toHaveText(['Approve all', 'Undo all', 'Clear applied']);
   await expect(detail.getByRole('button', { name: /^(Approve|Undo) (all|selected|kind)$/ })).toHaveCount(2);
   await expect(top.getByRole('button', { name: 'Approve all' })).toHaveAttribute('aria-pressed', 'false');
   await expect(top.getByRole('button', { name: 'Approve all' })).toHaveClass(/ui-button--tonal/);
@@ -239,7 +239,7 @@ test('R4: holding a row selects it, a click adds another, the top pair relabels 
   await quay.locator('[data-cdt-column="field"]').click();
   await expect(quay).toHaveAttribute('aria-selected', 'true');
   await expect(top).toHaveText(/2 selected/);
-  await expect(top.getByRole('button')).toHaveText(['Approve selected', 'Undo selected', '']);
+  await expect(top.getByRole('button')).toHaveText(['Approve selected', 'Undo selected', 'Clear applied', '']);
   await expect(top.getByRole('button', { name: 'Clear selection' })).toBeVisible();
   await expect(top.getByRole('button', { name: 'Approve selected' })).toHaveClass(/ui-button--tonal/);
 
@@ -249,13 +249,13 @@ test('R4: holding a row selects it, a click adds another, the top pair relabels 
       { album_key: 'copper hills', field: 'album_artist', disc_number: 0, track_number: 0, current_value: 'Glass Orchard', proposed_value: 'Glass Orchard & Mira Vale' },
       { album_key: 'night ferry', field: 'album_artist', disc_number: 0, track_number: 0, current_value: 'Harbor Lights', proposed_value: 'Harbor Lights & Quay Choir' }] }]]);
   await expect(copper.getByRole('button', { name: 'Approve', exact: true })).toHaveClass(/ui-button--primary/);
-  await expect(top.getByRole('button')).toHaveText(['Approve all', 'Undo all']);
+  await expect(top.getByRole('button')).toHaveText(['Approve all', 'Undo all', 'Clear applied']);
 
   await holdRow(page, quay);
   await expect(top.getByRole('button', { name: 'Approve selected' })).toHaveClass(/ui-button--primary/);
   await top.getByRole('button', { name: 'Clear selection' }).click();
   await expect(quay).not.toHaveAttribute('aria-selected', 'true');
-  await expect(top.getByRole('button')).toHaveText(['Approve all', 'Undo all']);
+  await expect(top.getByRole('button')).toHaveText(['Approve all', 'Undo all', 'Clear applied']);
 
   // A solid Approve clears its approval; a row's Undo sends that row alone.
   await copper.getByRole('button', { name: 'Approve', exact: true }).click();
@@ -264,6 +264,26 @@ test('R4: holding a row selects it, a click adds another, the top pair relabels 
   await expect(queueRow(detail, 'Quay at Dusk')).toHaveCount(0);
   expect((await page.evaluate(() => window.sentDecisions)).slice(1).map(([url, body]) => [url, body.rows.map((row) => row.current_value)]))
     .toEqual([['/api/musicbrainz/corrections/rows/unapprove', ['Glass Orchard']], ['/api/musicbrainz/corrections/rows/undo', ['Quay Dusk']]]);
+});
+
+test('R4: Clear applied sits beside Undo all at its size and is enabled only with applied changes', async ({ page }) => {
+  await mount(page);
+  await showQueue(page, { sections: ['review'], lookups: false });
+  const detail = page.locator('#utility-problematic-detail');
+  const top = detail.locator('[data-edits-queue-top]');
+  const clear = top.getByRole('button', { name: 'Clear applied' });
+  await expect(clear).toBeDisabled();
+
+  await showQueue(page, { lookups: false });
+  await expect(clear).toBeEnabled();
+  const box = async (name) => top.getByRole('button', { name, exact: true }).evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return { height: rect.height, middle: rect.top + rect.height / 2, size: getComputedStyle(node).fontSize };
+  });
+  const [undo, cleared] = [await box('Undo all'), await box('Clear applied')];
+  expect(Math.abs(cleared.height - undo.height)).toBeLessThanOrEqual(1);
+  expect(Math.abs(cleared.middle - undo.middle)).toBeLessThanOrEqual(1);
+  expect(cleared.size).toBe(undo.size);
 });
 
 test('R4: one page lists every kind, waiting first, each row with its own state, and the queued look ups last', async ({ page }) => {
@@ -361,7 +381,7 @@ test('I1: album details show the a.k.a. title dimmed, at the title size, after t
 });
 
 // Phones too, on the phone settings page.
-test('R4: on a phone each row is one multi-line cell beside its stacked Approve and Undo, within the screen', async ({ page }) => {
+test('R4: on a phone each row is one two-line cell beside Approve and Undo at the small button size, within the screen', async ({ page }) => {
   await mount(page, { width: 390, height: 844, phone: true });
   await showQueue(page);
   const detail = page.locator('#utility-problematic-detail');
@@ -373,18 +393,148 @@ test('R4: on a phone each row is one multi-line cell beside its stacked Approve 
   const row = queueRow(detail, 'Lantern Sng');
   for (const column of ['artist', 'album', 'track', 'field', 'change']) await expect(row.locator(`[data-cdt-column="${column}"]`)).toBeHidden();
   const summary = row.locator('[data-cdt-column="summary"]');
-  await expect(summary.locator('> div').first()).toHaveText('Harbor Lights · Night Ferry · 3 · Lantern Sng');
-  await expect(summary.locator('.edits-queue-row-field')).toHaveText('Title');
-  await expect(summary.locator('.alert-label')).toHaveText('Lantern Song');
-  const lines = await summary.evaluate((node) => [...node.children].map((child) => Math.round(child.getBoundingClientRect().top)));
-  expect(lines[0]).toBeLessThan(lines[1]);
-  expect(lines[1]).toBeLessThan(lines[2]);
+  // Two lines: what changes, ending with its source; then its field and the change.
+  await expect(summary.locator('> div')).toHaveCount(2);
+  await expect(summary.locator('.edits-queue-row-title__text')).toHaveText('Harbor Lights · Night Ferry · 3 · Lantern Sng');
+  await expect(summary.locator('> div').first().locator('.ui-external-link')).toHaveCount(1);
+  await expect(summary.locator('> div').nth(1).locator('.edits-queue-row-field')).toHaveText('Title');
+  await expect(summary.locator('> div').nth(1).locator('.alert-label')).toHaveText('Lantern Song');
+  const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
+  const [title, icon, field, from] = await Promise.all([summary.locator('.edits-queue-row-title__text'),
+    summary.locator('.ui-external-link').first(), summary.locator('.edits-queue-row-field'),
+    summary.locator('.alert-label-change__from')].map(box));
+  expect(icon.left, 'the source at the end of the first line').toBeGreaterThanOrEqual(title.right);
+  expect(Math.abs((icon.top + icon.bottom) / 2 - (title.top + title.bottom) / 2)).toBeLessThanOrEqual(4);
+  expect(field.top).toBeGreaterThanOrEqual(title.bottom - 1);
+  expect(Math.abs(field.bottom - from.bottom), 'the field beside its change').toBeLessThanOrEqual(3);
+  // No column header over the one-cell rows: each table's first row starts at its top edge.
+  for (const table of await detail.locator('.compact-data-table').all()) {
+    const [frame, first] = await Promise.all([table, table.locator('[data-edits-queue-row]').first()].map(box));
+    expect(first.top - frame.top).toBeLessThanOrEqual(1);
+  }
   const [approve, undo] = await Promise.all(['Approve', 'Undo'].map((name) => row.getByRole('button', { name, exact: true }).boundingBox()));
-  expect(undo.y).toBeGreaterThanOrEqual(approve.y + approve.height - 1);
-  for (const box of [approve, undo]) expect(box.x + box.width).toBeLessThanOrEqual(390);
+  expect(Math.abs(undo.y - approve.y), 'side by side').toBeLessThanOrEqual(1);
+  for (const target of [approve, undo]) {
+    expect(Math.round(target.height), 'the small size, as the Undone badge').toBe(26);
+    expect(target.x).toBeGreaterThanOrEqual(0);
+    expect(target.x + target.width).toBeLessThanOrEqual(390);
+  }
   await holdRow(page, row);
   await expect(row).toHaveAttribute('aria-selected', 'true');
   await expect(detail.locator('[data-edits-queue-top]').getByRole('button', { name: 'Approve selected' })).toBeVisible();
+});
+
+// A phone's folder row: one compact unit, its Move to line hanging from its change.
+test('R4: on a phone a folder row reads as one unit (album and field, source beside its folder) with its Move to line attached under it', async ({ page }) => {
+  await mount(page, { width: 390, height: 844, phone: true });
+  await page.addScriptTag({ path: path.join(root, 'music_app/static/js/path-input.js') });
+  await page.evaluate(() => {
+    window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', 'library.files.move'].includes(action) };
+    const row = { section: 'review', album_key: 'ember season', album_title: 'Ember Season', artist_name: 'Fixture Avenue',
+      field: 'folder', disc_number: 0, track_number: 0, current_value: 'Ember Season (bonus tracks)', proposed_value: 'Ember Season',
+      kind: 'album_folder', state: 'pending', local_track_id: 7, move_parent: 'X:/Fixture Library/Fixture Avenue',
+      folder_name: '2018 - Fixture Avenue - Ember Season', release_mbid: '00000000-0000-4000-8000-0000000000c3' };
+    const listed = { ...row, id: editsQueueRowId(row) };
+    Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 0, selected: new Set(),
+      sections: { review: [{ kind: 'album_folder', albums: 1, rows: 1 }] }, lookups: [],
+      kinds: [{ kind: 'album_folder', albums: 1, rows: 1, sections: ['review'] }],
+      pages: { 'review:album_folder': { rows: [listed], nextAfter: null } } });
+    document.getElementById('utility-problematic-detail').innerHTML = buildEditsQueueHtml();
+  });
+  const detail = page.locator('#utility-problematic-detail');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  const row = detail.locator('[data-edits-queue-row]').first();
+  const move = detail.locator('[data-edits-queue-move]').first();
+  const summary = row.locator('[data-cdt-column="summary"]');
+
+  // Two lines, not one per part: the album with its field, then the source icon beside the folder it moves from.
+  await expect(summary.locator('> *')).toHaveCount(2);
+  await expect(summary.locator('> *').first()).toHaveText('Fixture Avenue · Ember Season · Folder');
+  const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
+  const [icon, from, to] = await Promise.all([summary.locator('.ui-external-link').first(),
+    summary.locator('.alert-label-change__from'), summary.locator('.alert-label-change .alert-label')].map(box));
+  expect(Math.abs((icon.top + icon.bottom) / 2 - (from.top + from.bottom) / 2), 'source icon beside its folder').toBeLessThanOrEqual(4);
+  expect(from.left).toBeGreaterThan(icon.right);
+  expect(to.top, 'New folder on the change line or right under it').toBeLessThan(from.bottom + from.height + 6);
+  const rowBox = await box(row);
+  expect(rowBox.height, 'no stretched row').toBeLessThanOrEqual(110);
+
+  // The Move to line hangs from that row: no gap between them, its elbow starting at the row's foot under the
+  // change's own column, and its box within the screen.
+  const moveBox = await box(move);
+  expect(Math.abs(moveBox.top - rowBox.bottom)).toBeLessThanOrEqual(1);
+  const elbow = await move.evaluate((node) => {
+    const style = getComputedStyle(node, '::before');
+    const own = node.getBoundingClientRect();
+    return { top: own.top + parseFloat(style.top), left: own.left + parseFloat(style.left), height: parseFloat(style.height) };
+  });
+  expect(Math.abs(elbow.top - moveBox.top)).toBeLessThanOrEqual(1);
+  expect(elbow.left).toBeGreaterThanOrEqual(icon.left - 1);
+  expect(elbow.left).toBeLessThan(from.left);
+  expect(elbow.height).toBeGreaterThan(0);
+  const field = await box(move.locator('.edits-queue-move__field'));
+  expect(field.right).toBeLessThanOrEqual(390);
+  expect(field.top).toBeGreaterThanOrEqual(moveBox.top);
+});
+
+// At 390 px every table of the queue fits the screen, and every row's actions are inside it.
+const insideScreen = async (page, scope) => {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), 'no sideways page scroll').toBeLessThanOrEqual(0);
+  const tables = await scope.locator('.compact-data-table').evaluateAll((nodes) => nodes.map((node) => node.scrollWidth - node.clientWidth));
+  expect(tables.length).toBeGreaterThan(0);
+  for (const extra of tables) expect(extra, 'no sideways table scroll').toBeLessThanOrEqual(0);
+  const buttons = await scope.locator('[data-edits-queue-row] [data-cdt-column="actions"] button').evaluateAll((nodes) => nodes
+    .map((node) => node.getBoundingClientRect().toJSON()));
+  expect(buttons.length).toBeGreaterThan(0);
+  for (const target of buttons) {
+    expect(target.left).toBeGreaterThanOrEqual(0);
+    expect(target.right).toBeLessThanOrEqual(390);
+    expect(Math.round(target.height), 'the small size, as the Undone badge').toBe(26);
+  }
+};
+
+test('R4: at 390 px every Edits Queue table fits the screen, with every row\'s actions inside it', async ({ page }) => {
+  await mount(page, { width: 390, height: 844, phone: true });
+  await showQueue(page);
+  const detail = page.locator('#utility-problematic-detail');
+  await insideScreen(page, detail);
+  // The header's buttons too.
+  for (const name of [/^Approve all$/, /^Undo all$/, /^Clear applied$/]) {
+    const target = await detail.locator('[data-edits-queue-top]').getByRole('button', { name }).boundingBox();
+    expect(target.x + target.width).toBeLessThanOrEqual(390);
+    expect(Math.round(target.height), 'the small size, as the Undone badge').toBe(26);
+  }
+});
+
+test('R4: at 390 px albums in one file fit the screen, Couldn\'t write CUE keeps a gap from its pill, and Split and Undo stay inside', async ({ page }) => {
+  await mount(page, { width: 390, height: 844, phone: true });
+  await page.evaluate(() => {
+    window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', 'library.files.move',
+      'library.files.edit_tags'].includes(action) };
+    const make = (album, artist, field, kind, state, extra = {}) => {
+      const row = { section: 'review', album_key: album.toLowerCase(), album_title: album, artist_name: artist, field,
+        disc_number: 0, track_number: 0, current_value: 'One file', proposed_value: '12', kind, state,
+        release_mbid: '00000000-0000-4000-8000-0000000000c4', ...extra };
+      return { ...row, id: editsQueueRowId(row) };
+    };
+    const split = [make('Fixture Tidewater Hours', 'Fixture Kite', 'split', 'one_file_split', 'pending')];
+    const cue = [make('Fixture Northbound Static', 'The Fixture Engines', 'cue', 'one_file_cue', 'pending'),
+      make('Fixture Salt and Cedar', 'Fixture Halloway', 'cue', 'one_file_cue', 'approved', { reason: 'The CUE sheet could not be written.' })];
+    Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 1, selected: new Set(), lookups: [],
+      sections: { review: [{ kind: 'one_file_split', albums: 1, rows: 1 }, { kind: 'one_file_cue', albums: 2, rows: 2 }] },
+      kinds: [{ kind: 'one_file_split', albums: 1, rows: 1, sections: ['review'] }, { kind: 'one_file_cue', albums: 2, rows: 2, sections: ['review'] }],
+      pages: { 'review:one_file_split': { rows: split, nextAfter: null }, 'review:one_file_cue': { rows: cue, nextAfter: null } } });
+    document.getElementById('utility-problematic-detail').innerHTML = buildEditsQueueHtml();
+  });
+  const detail = page.locator('#utility-problematic-detail');
+  await insideScreen(page, detail);
+  const failed = queueRow(detail, /Fixture Salt and Cedar/).first();
+  const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
+  const [pill, badge] = await Promise.all([failed.locator('[data-cdt-column="summary"] .alert-label'),
+    failed.locator('[data-cdt-column="summary"] .ui-status-badge')].map(box));
+  const apart = badge.top >= pill.bottom ? badge.top - pill.bottom : badge.left - pill.right;
+  expect(apart, 'a gap between the pill and the badge').toBeGreaterThanOrEqual(4);
+  for (const name of ['Split', 'Undo']) await expect(failed.getByRole('button', { name, exact: true })).toBeInViewport();
 });
 
 test('R4: on a phone Write to files and Auto submit sit flush to their sides right under the header, and a wrapped change keeps clear of its neighbours', async ({ page }) => {
@@ -405,11 +555,12 @@ test('R4: on a phone Write to files and Auto submit sit flush to their sides rig
   await expect(detail.locator('.edits-queue-body')).toHaveCSS('margin-top', '0px');
   expect(top.top - controls.top, 'little space above the first buttons').toBeLessThanOrEqual(16);
 
-  // A change label wrapped to a second line stays clear of the source badge below it and of the buttons beside it.
+  // A change label wrapped to a second line stays under its row's first line, which ends with the source badge, and
+  // clear of the buttons beside it.
   const harbour = queueRow(detail, /Distant Harbour \(Remastered\)/).first();
   const [label, source, actions] = await Promise.all([harbour.locator('[data-cdt-column="summary"] .alert-label-change'),
     harbour.locator('[data-cdt-column="summary"] .ui-external-link').first(), harbour.locator('[data-cdt-column="actions"] button').first()].map(box));
-  expect(source.top - label.bottom, 'room above the source badge').toBeGreaterThanOrEqual(6);
+  expect(label.top - source.bottom, 'the change below the source badge').toBeGreaterThanOrEqual(0);
   const lines = await harbour.locator('[data-cdt-column="summary"] > *').evaluateAll((nodes) => nodes.map((node) => {
     const range = document.createRange();
     range.selectNodeContents(node);
@@ -783,8 +934,8 @@ for (const width of [1024, 1280]) {
     expect(paneOverflow).toBe(0);
     expect(tables.length).toBeGreaterThan(0);
     for (const table of tables) {
-      // At 1024 px the queue's columns are wider than its pane and scroll in their own table; at 1280 px they fit.
-      expect(table).toEqual({ overflowX: 'auto', insidePane: true, scrolls: width === 1024, upAndDown: 0, edgeClipped: false });
+      // The queue's columns fit at both widths: its change column wraps rather than scroll the table.
+      expect(table).toEqual({ overflowX: 'auto', insidePane: true, scrolls: false, upAndDown: 0, edgeClipped: false });
     }
     // Scrolled to its end, each table shows its last row's actions whole and under the pointer.
     const actions = await page.locator('#utility-problematic-detail .compact-data-table[data-cdt-overflow="local"]').evaluateAll((all) => all.map((table) => {
@@ -801,6 +952,24 @@ for (const width of [1024, 1280]) {
     expect(actions.flat().every(Boolean)).toBe(true);
   });
 }
+
+test('R8: at a 1024 px window the Edits Queue table fits with no sideways scroll, and every Undo sits whole inside its table', async ({ page }) => {
+  await mount(page, { width: 1024, height: 800 });
+  await showQueue(page, { lookups: false });
+  const tables = await page.locator('#utility-problematic-detail .compact-data-table[id^="edits-queue-"]').evaluateAll((all) => all.map((table) => {
+    const frame = table.getBoundingClientRect();
+    const left = frame.left + table.clientLeft;
+    const right = left + table.clientWidth;
+    const undo = [...table.querySelectorAll('[data-edits-queue-row-action="undo"]')].filter((button) => button.getClientRects().length)
+      .map((button) => button.getBoundingClientRect());
+    return { overflow: table.scrollWidth - table.clientWidth, undos: undo.length,
+      inside: undo.every((box) => box.left >= left - 0.5 && box.right <= right + 0.5) };
+  }));
+  expect(tables.length).toBeGreaterThan(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  for (const table of tables) expect(table).toEqual({ overflow: 0, undos: table.undos, inside: true });
+  expect(tables.reduce((sum, table) => sum + table.undos, 0)).toBeGreaterThan(0);
+});
 
 test('R8: at 1024 px a blinking Edits Queue row shows its whole blink inside its scrolling table', async ({ page }) => {
   await mount(page, { width: 1024, height: 800 });

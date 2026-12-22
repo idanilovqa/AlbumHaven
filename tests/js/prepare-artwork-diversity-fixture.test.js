@@ -81,6 +81,8 @@ if args.destination.exists():
     raise SystemExit("destination must not exist before generator invocation")
 
 mode = os.environ.get("ARTWORK_DIVERSITY_STUB_MODE", "success")
+if mode == "must-not-run":
+    raise SystemExit("the generator ran although the cache held its derivative")
 args.destination.mkdir(parents=True)
 seed_relative = pathlib.Path("database/synthetic-large-library.ndjson.zst")
 seed_path = args.destination / seed_relative
@@ -229,6 +231,7 @@ async function runPrepare(harness, options = {}) {
     String(sourceMaxEdge),
     '-PythonPath',
     python,
+    ...(options.cache ? ['-Cache', options.cache] : []),
   ];
   try {
     const result = await execFileAsync(powerShell, args, {
@@ -429,4 +432,50 @@ test('artwork-diversity preparation publishes validated provenance atomically', 
     false,
     'atomic provenance temporary file must not remain',
   );
+});
+
+test('a cached derivative replaces the generator and passes the same checks', async (t) => {
+  const harness = createHarness();
+  t.after(() => fs.rmSync(harness.root, { recursive: true, force: true }));
+  const cache = path.join(harness.root, 'artwork-diversity-cache');
+
+  // An empty cache receives the checked derivative, its marker last.
+  const generated = await runPrepare(harness, { cache });
+  const marker = JSON.parse(fs.readFileSync(path.join(cache, 'derivative.json'), 'utf8'));
+  assert.deepEqual(marker, {
+    schemaVersion: 1,
+    baseRelease: expectedRelease,
+    baseManifestSha256: harness.baseManifestSha256,
+    generatorCommit: harness.generatorCommit,
+    variantCount,
+    sourceMaxEdge,
+    archive: 'synthetic-large-library.zip',
+  });
+
+  // A filled cache is copied in, the generator never runs, and the provenance is the generated one's.
+  const reused = await runPrepare(harness, { cache, mode: 'must-not-run' });
+  assert.match(reused.stdout, /reused the cached derivative/);
+  assert.deepEqual(
+    JSON.parse(fs.readFileSync(reused.provenancePath, 'utf8')),
+    JSON.parse(fs.readFileSync(generated.provenancePath, 'utf8')),
+  );
+  assert.equal(
+    sha256File(path.join(reused.destination, 'manifest.json')),
+    sha256File(path.join(generated.destination, 'manifest.json')),
+  );
+
+  // A changed cached file fails the derivative's own checks.
+  const variant = path.join(cache, 'derived', 'media', 'covers', 'diagnostic', 'variant-0007.jpg');
+  const original = fs.readFileSync(variant);
+  fs.writeFileSync(variant, 'changed');
+  await expectPrepareFailure(harness, { cache, mode: 'must-not-run' }, /logical tree/i);
+  fs.writeFileSync(variant, original);
+
+  // A derivative of other inputs, a half-written cache and a cache inside the base fixture are refused.
+  const markerPath = path.join(cache, 'derivative.json');
+  fs.writeFileSync(markerPath, JSON.stringify({ ...marker, variantCount: 256 }));
+  await expectPrepareFailure(harness, { cache, mode: 'must-not-run' }, /other inputs: variantCount/i);
+  fs.rmSync(markerPath);
+  await expectPrepareFailure(harness, { cache, mode: 'must-not-run' }, /without its derivative\.json marker/i);
+  await expectPrepareFailure(harness, { cache: path.join(harness.baseFixtureRoot, 'cache') }, /unsafe cache path/i);
 });

@@ -24,7 +24,7 @@ const ALBUM = 'Joseph: Part One - The Dreamer';
 const YEAR = '2023';
 const VISIBLE_COVER_BUDGET = Object.freeze({ targetMaximum: 1000, graceMs: 200 });
 
-test('FTC-COVERS-014 keeps a decoded gallery cover stable across real gallery interactions', { tag: '@area:cover-providers' }, async ({
+test('FTC-COVERS-014 keeps a decoded gallery cover stable across real gallery interactions', { tag: ['@area:cover-providers', '@runner-exclusive'] }, async ({
   artistFamilyActions,
   galleryActions,
   navigationPanelActions,

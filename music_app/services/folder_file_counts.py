@@ -332,13 +332,30 @@ def record_scan(config: Mapping[str, object], readings: Mapping[str, FolderReadi
 # database reset (backfill tests run it directly).
 BACKFILL_ENABLED_KEY = "ALBUM_HAVEN_FOLDER_FILE_COUNT_BACKFILL_ENABLED"
 
+# In worker mode the backfill is this job, run by the worker's scan lane (a sandbox on a database copy, which runs
+# no scan lane, never walks the library). One waiting job at a time; web queues it at each start.
+BACKFILL_JOB_KIND = "library.folder-file-counts"
+
 # Per database: the running backfill's progress (roots walked, roots in all, folders listed so far).
 _PROGRESS: dict[str, dict[str, int]] = {}
 _PROGRESS_LOCK = threading.Lock()
+_PROGRESS_FIELDS = ("roots_done", "roots_total", "folders_counted")
+
+
+def _in_worker(config: Mapping[str, object]) -> bool:
+    from music_app.worker import web_runs_background
+
+    return not web_runs_background(config)
 
 
 def backfill_progress(config: Mapping[str, object]) -> dict[str, int] | None:
-    """The running one-time backfill's progress in this process; None when none runs."""
+    """The running one-time backfill's progress; None when none runs. In worker mode it is the job row's (one
+    read of the live-kind index)."""
+    if _in_worker(config):
+        from music_app.worker import job_store
+
+        progress = (job_store(config).live_job(BACKFILL_JOB_KIND) or {}).get("progress") or {}
+        return {key: int(progress.get(key) or 0) for key in _PROGRESS_FIELDS} if progress else None
     with _PROGRESS_LOCK:
         progress = _PROGRESS.get(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or ""))
         return dict(progress) if progress is not None else None
@@ -365,8 +382,19 @@ class FolderFileCountBackfill:
         return list(iter_library_root_paths(dict(self._config)))
 
     def start(self) -> None:
+        """Starts the walk on its own thread, or in worker mode queues it for the worker (one upsert)."""
         enabled = str(self._config.get(BACKFILL_ENABLED_KEY, os.environ.get(BACKFILL_ENABLED_KEY, "1")))
         if enabled.strip() == "0" or not self._store.available or self._thread is not None:
+            return
+        if _in_worker(self._config):
+            from music_app.worker import enqueue
+
+            try:
+                enqueue(self._config, BACKFILL_JOB_KIND, dedupe_key="local")
+            except Exception:
+                # As a failed walk does, this never stops start-up; the next start queues it again.
+                self._logger.warning("Folder file count backfill could not be queued; it is queued at the next start.",
+                                     exc_info=True)
             return
         self._thread = threading.Thread(target=self.run, name="albumhaven-folder-file-counts", daemon=True)
         self._thread.start()
@@ -376,8 +404,11 @@ class FolderFileCountBackfill:
         if self._thread is not None:
             self._thread.join(timeout=5)
 
-    def run(self) -> bool:
-        """Walk every root not yet walked; True when the backfill is complete."""
+    def run(self, *, stopped: Callable[[], bool] | None = None,
+            report: Callable[[dict[str, int]], None] | None = None) -> bool:
+        """Walk every root not yet walked; True when the backfill is complete. `stopped` adds a stop signal to
+        `stop()`'s and `report` receives each progress change (the worker's job row)."""
+        stop_requested = self._stop.is_set if stopped is None else (lambda: self._stop.is_set() or stopped())
         identity = str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
         try:
             roots = [str(root) for root in self._roots()]
@@ -388,15 +419,19 @@ class FolderFileCountBackfill:
             progress = {"roots_done": len(roots) - len(pending), "roots_total": len(roots), "folders_counted": 0}
             with _PROGRESS_LOCK:
                 _PROGRESS[identity] = progress
+            if report is not None:
+                report(dict(progress))
             self._logger.info("Folder file count backfill started roots=%s pending=%s", len(roots), len(pending))
             counted_before = 0
             for root in pending:
                 def on_folder(count: int, base=counted_before) -> None:
                     with _PROGRESS_LOCK:
                         progress["folders_counted"] = base + count
+                    if report is not None:
+                        report(dict(progress))
                 reading = walk_folder(Path(root), self._store.audio_extensions,
-                                      stopped=self._stop.is_set, on_folder=on_folder)
-                if self._stop.is_set():
+                                      stopped=stop_requested, on_folder=on_folder)
+                if stop_requested():
                     return False
                 counted_before += len(reading.counts)
                 if not reading.complete:
@@ -405,6 +440,8 @@ class FolderFileCountBackfill:
                 self._store.write(reading, completed_root=root if reading.complete else None, all_roots=roots)
                 with _PROGRESS_LOCK:
                     progress["roots_done"] += 1
+                if report is not None:
+                    report(dict(progress))
             self._logger.info("Folder file count backfill finished folders=%s", counted_before)
             return self._store.backfill_state(roots) is None
         except Exception:
@@ -413,3 +450,15 @@ class FolderFileCountBackfill:
         finally:
             with _PROGRESS_LOCK:
                 _PROGRESS.pop(identity, None)
+
+
+def run_backfill_job(context) -> None:
+    """The worker's backfill (worker mode): the same walk, its progress on the job row, stopped with the runner.
+    As in process, an unfinished walk resumes at its next unwalked root when web queues it at its next start;
+    the job never repeats a walk on its own."""
+    from music_app.worker.runner import JobStopped
+
+    backfill = FolderFileCountBackfill(context.config, logger=context.logger)
+    backfill.run(stopped=context.stop_requested, report=lambda progress: context.progress(**progress))
+    if context.stop_requested():
+        raise JobStopped()

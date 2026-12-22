@@ -505,7 +505,7 @@ def test_lastfm_scrobble_submit_queues_the_background_pass_for_the_exact_scope(a
     monkeypatch.setattr(routes, "build_listen_history_status_counts", lambda config, *, account_id, library_id: {
         "listen_history_count": 44, "pending_scrobble_count": 2,
     })
-    monkeypatch.setattr(routes, "request_lastfm_submission", lambda scope: queued.append(scope) or "queued")
+    monkeypatch.setattr(routes, "request_lastfm_submission", lambda scope, *, config: queued.append(scope) or "queued")
     asgi_app = _make_asgi_app()
     asgi_app.state.config = app.config
     asgi_app.state.logger = app.logger
@@ -1145,7 +1145,7 @@ def test_asgi_lastfm_settings_authenticates_and_saves_session(app, monkeypatch, 
     monkeypatch.setattr(
         asgi_routes,
         "request_lastfm_reconnect_retry",
-        lambda account_id: retry_calls.append(account_id) or "queued",
+        lambda account_id, *, config: retry_calls.append(account_id) or "queued",
     )
     def fake_authenticate(config, username, password, connected_at, user_timezone, *, account_id):
         auth_calls.append(

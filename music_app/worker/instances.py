@@ -68,8 +68,13 @@ class WorkerInstances:
             ).fetchall()
         return {str(row["code_version"]) for row in rows}
 
-    def live(self) -> list[dict[str, object]]:
-        """Every instance with its heartbeat age; the table holds one row per running process."""
+    def live(self, *, fresh_only: bool = False) -> list[dict[str, object]]:
+        """Instances with their heartbeat age, newest heartbeat first (an index range on `heartbeat_at`).
+
+        A process killed without its graceful stop leaves its row until `prune_stale` removes it a day later:
+        `fresh_only` (every reader that decides whether a worker runs) keeps only rows that heartbeated within
+        `STALE_AFTER_SECONDS`; without it, /status also lists those dead rows, marked stale. Newest first, so dead
+        rows never push a live one past the limit."""
         with self._connect() as connection:
             rows = connection.execute(
                 """
@@ -77,10 +82,10 @@ class WorkerInstances:
                        extract(epoch from now() - heartbeat_at) as heartbeat_age_seconds
                 from ops.worker_instances
                 where heartbeat_at > now() - make_interval(secs => %s)
-                order by started_at
+                order by heartbeat_at desc
                 limit 32
                 """,
-                (PRUNE_AFTER_SECONDS,),
+                (STALE_AFTER_SECONDS if fresh_only else PRUNE_AFTER_SECONDS,),
             ).fetchall()
         return [dict(row) for row in rows]
 

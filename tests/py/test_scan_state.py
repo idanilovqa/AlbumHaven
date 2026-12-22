@@ -1642,10 +1642,15 @@ def test_scan_publishes_finished_album_folders_before_its_final_publication(
     library_state.update({"file_cache": {}, "albums": [], "last_scan": 0.0, "relation_views": {"artists": []}})
     adapter = _install_scan_cache_adapter(monkeypatch)
     adapter.load_inventory_mutation_revision = lambda: 7
+    adapter.load_cover_mutation_revision = lambda: 4
     published = []
     revisions = iter([8, 10] if interleaved else [8, 9])
 
-    def persist_targeted_inventory_mutation(*, root_id, active_file_entries, rebase_under_lock):
+    def persist_targeted_inventory_mutation(
+        *, root_id, active_file_entries, rebase_under_lock, expected_cover_mutation_revision,
+    ):
+        # Covers saved after the scan began win over its batches (P9-CI-033): each batch carries its start.
+        assert expected_cover_mutation_revision == 4
         published.append((root_id, sorted(rebase_under_lock({}))))
         return {"inventory_mutation_revision": next(revisions)}
 
@@ -1704,7 +1709,7 @@ def test_a_failed_progressive_batch_is_published_again_and_a_second_failure_fail
     adapter.load_inventory_mutation_revision = lambda: 7
     attempts = []
 
-    def persist_targeted_inventory_mutation(*, root_id, active_file_entries, rebase_under_lock):
+    def persist_targeted_inventory_mutation(*, root_id, active_file_entries, rebase_under_lock, **_guards):
         attempts.append(sorted(active_file_entries))
         if len(attempts) == 1 or retry_fails:
             raise RuntimeError("permission denied for table local_track_files")
@@ -1758,7 +1763,7 @@ def test_a_quick_scan_publishes_only_what_changed_and_a_full_rescan_publishes_ev
     adapter = _install_scan_cache_adapter(monkeypatch)
     published = []
 
-    def persist_targeted_inventory_mutation(*, root_id, active_file_entries, rebase_under_lock):
+    def persist_targeted_inventory_mutation(*, root_id, active_file_entries, rebase_under_lock, **_guards):
         published.append(sorted(rebase_under_lock({})))
         return {"inventory_mutation_revision": 0}
 

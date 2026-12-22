@@ -169,26 +169,59 @@ function artistDisplayParts(artist) {
   return { name, qualifier: `(${qualifier})`, secondary: [romanizedArtistLabel(name), `(${qualifier})`].filter(Boolean).join(' ') };
 }
 
-function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
+// The tree's leading All artists row, or null when the tree shows none.
+function resolveSidebarAllArtistsRow(view = {}, sidebarArtists = [], options = {}) {
   const showAllArtistsLink = Object.prototype.hasOwnProperty.call(options, 'showAllArtistsOverride')
     && options.showAllArtistsOverride !== null
     ? Boolean(options.showAllArtistsOverride)
     : view.show_all_artists_sidebar_link !== false;
+  if (!showAllArtistsLink) return null;
+  return {
+    count: resolveSidebarArtistCount(view, sidebarArtists),
+    selected: Object.prototype.hasOwnProperty.call(options, 'allArtistsActiveOverride')
+      ? Boolean(options.allArtistsActiveOverride)
+      : !resolveSidebarSelectedArtist(view, options) && isAllArtistsViewShown(view),
+    disabled: !sidebarArtists.length && Boolean(String(view.query || '').trim()),
+  };
+}
+
+function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
+  const allArtists = resolveSidebarAllArtistsRow(view, sidebarArtists, options);
+  return (allArtists ? window.NavigationTree.renderItem({
+    label: 'All artists', href: '/albums', key: 'all-artists', count: allArtists.count,
+    selected: allArtists.selected, attributes: { 'data-nav': '1', 'data-sidebar-all-artists': '1' },
+    disabled: allArtists.disabled,
+  }) + window.NavigationTree.renderSeparator({ label: 'Artists' }) : '') + buildSidebarArtistRowsHtml(view, sidebarArtists, options);
+}
+
+// Puts the tree's markup in `container`. A tree that already leads with All artists keeps that row and its
+// separator, updated in place, and replaces only the rows under them: a window scroll or a newly arrived list
+// never swaps the row out from under a pointer or keyboard on it (FTC-GALLERY-STARTUP-005Q's Home click).
+function renderSidebarListMarkup(container, view = {}, sidebarArtists = [], options = {}) {
+  const allArtists = resolveSidebarAllArtistsRow(view, sidebarArtists, options);
+  const mounted = container.firstElementChild;
+  const separator = mounted?.nextElementSibling;
+  if (!allArtists
+    || !mounted?.matches?.('[data-sidebar-all-artists="1"]')
+    || !separator?.matches?.('.navigation-tree-separator')
+    || (mounted.getAttribute('aria-disabled') === 'true') !== allArtists.disabled) {
+    container.innerHTML = buildSidebarHtml(view, sidebarArtists, options);
+    return;
+  }
+  window.NavigationTree.updateItem(mounted, { count: allArtists.count });
+  window.NavigationTree.setItemSelected(mounted, allArtists.selected);
+  while (separator.nextSibling) separator.nextSibling.remove();
+  separator.insertAdjacentHTML('afterend', buildSidebarArtistRowsHtml(view, sidebarArtists, options));
+}
+
+function buildSidebarArtistRowsHtml(view = {}, sidebarArtists = [], options = {}) {
   const selectedArtist = resolveSidebarSelectedArtist(view, options);
-  const artistCount = resolveSidebarArtistCount(view, sidebarArtists);
-  const allArtistsActive = Object.prototype.hasOwnProperty.call(options, 'allArtistsActiveOverride')
-    ? Boolean(options.allArtistsActiveOverride)
-    : !selectedArtist && isAllArtistsViewShown(view);
   const renderItem = window.NavigationTree.renderItem;
   const virtualWindow = options.virtualWindow?.virtualized
     ? options.virtualWindow
     : { virtualized: false, start: 0, end: sidebarArtists.length, before: 0, after: 0 };
   const visibleArtists = sidebarArtists.slice(virtualWindow.start, virtualWindow.end);
-  let html = showAllArtistsLink ? renderItem({
-    label: 'All artists', href: '/albums', key: 'all-artists', count: artistCount,
-    selected: allArtistsActive, attributes: { 'data-nav': '1', 'data-sidebar-all-artists': '1' },
-    disabled: !sidebarArtists.length && Boolean(String(view.query || '').trim()),
-  }) + window.NavigationTree.renderSeparator({ label: 'Artists' }) : '';
+  let html = '';
   if (!sidebarArtists.length && String(view.query || '').trim()) {
     html += window.NavigationTree.renderEmpty({ text: 'No match found' });
   }
@@ -215,6 +248,7 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
   if (virtualWindow.virtualized && virtualWindow.after > 0) {
     html += `<div class="sidebar-virtual-spacer" data-sidebar-virtual-spacer="after" aria-hidden="true" style="height:${virtualWindow.after}px"></div>`;
   }
+  if (options.treeBuilding) html += window.NavigationTree.renderSkeleton();
   return html;
 }
 
@@ -294,7 +328,7 @@ function buildSidebarStructureSignature(sidebarArtists = [], options = {}) {
   // An empty search answer shows "No match found", so whether a search is on is part of an empty tree's shape.
   const emptySearch = !sidebarArtists.length && String(options.view?.query || '').trim() ? '1' : '0';
   // The dimmed text (romanized names, split qualifiers) arrives apart from the list.
-  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${artistDisplayLabelsVersion}:${excludedLatinLanguages()}:${virtualWindow}:${emptySearch}`;
+  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${artistDisplayLabelsVersion}:${excludedLatinLanguages()}:${virtualWindow}:${emptySearch}:${options.treeBuilding ? '1' : '0'}`;
 }
 
 function applySidebarSelectionMarkup(container, options = {}) {

@@ -289,6 +289,9 @@ class Device:
         self.recover()
         self.shell(f"appops set {PACKAGE} REQUEST_INSTALL_PACKAGES allow")
         self.shell(f"appops set {PACKAGE} SYSTEM_ALERT_WINDOW {'allow' if overlay else 'deny'}")
+        # Unrestricted, so the battery offer never covers the update: it showed on a fresh emulator
+        # once BatteryPromptTest no longer ran before these cases on the same one (Q52's legs).
+        self.shell(f"dumpsys deviceidle whitelist +{PACKAGE}")
 
 
 def wait(what: str, condition, seconds: float = 90):

@@ -371,6 +371,11 @@ class BackgroundRunner:
             states[name] = {"state": lane.state, **({"job": job.id, "kind": job.kind} if job else {})}
         if self.version_skew:
             states["_version_skew"] = self.version_skew
+        # A hosted service with `health()` (the library watcher) shows its state on this row: web's /health and
+        # admin read it from there.
+        services = {service.name: hosted.health() for service, hosted in self.services if hasattr(hosted, "health")}
+        if services:
+            states["_services"] = services
         return states
 
     def _maintain(self) -> None:

@@ -913,3 +913,16 @@ before setting row limits). The hints and the row roll back together with a
 savepoint, so a change undone there still leaves the next change its row. The
 migration changes no rows. Rollback: re-run 0189's `create or replace function
 library.note_change`.
+
+## 0416: Gallery publications are counted
+
+Migration `0416_count_gallery_publications.sql` adds
+`library.gallery_projection_state.publication_revision` and a statement-level
+trigger on `library.gallery_membership_headers` that raises it once per
+statement that inserts headers, that is, each time a scope's gallery is
+published. Keyed patches, catch-ups and edits only update headers or the
+generation and never move it. `/status` reports it as
+`gallery_publication_revision`, and a root artist tree that was answered
+"pending" asks again only when it moves (owner, 2026-12-16), instead of
+retrying on a timer. `patch_gallery_membership` is unchanged. The migration
+changes no rows. Rollback: drop the trigger, the function and the column.

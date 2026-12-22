@@ -87,7 +87,7 @@ def test_live_an_unbound_sheet_beside_one_image_is_reread_into_its_tracks_and_ne
         found, reconcile=lambda request: reconciler.reconcile(request, require_stable_writes=False),
         connect=lambda: isolatedPostgres._connect(fixture.runtime_url), report=print)
 
-    assert totals == {"split": 2, "missing": 0, "not_split": 0}
+    assert totals == {"split": 2, "timed": 0, "missing": 0, "not_split": 0, "not_timed": 0}
     programs, tracks, _albums = _cue_state(fixture)
     for folder in ("Concert", "Untimed"):
         sheet = f"Owner/{folder}/{folder}.cue"
@@ -169,7 +169,7 @@ def test_live_an_image_its_folders_sheet_and_its_tagged_sheet_both_played_keeps_
         found, reconcile=lambda request: reconciler.reconcile(request, require_stable_writes=False),
         connect=lambda: isolatedPostgres._connect(fixture.runtime_url), report=print)
 
-    assert totals == {"split": 1, "missing": 0, "not_split": 0}
+    assert totals == {"split": 1, "timed": 0, "missing": 0, "not_split": 0, "not_timed": 0}
     programs, tracks, _albums = _cue_state(fixture)
     assert (programs["Owner/Symphony/Symphony.cue"]["is_active"],
             programs["Owner/Symphony/Symphony.iso.wv#embedded-cue"]["is_active"]) == (True, False)
@@ -228,7 +228,7 @@ def test_live_a_short_pregap_stored_as_hidden_track_zero_is_reread_into_track_on
         found, reconcile=lambda request: reconciler.reconcile(request, require_stable_writes=False),
         connect=lambda: isolatedPostgres._connect(fixture.runtime_url), report=print)
 
-    assert totals == {"split": 1, "missing": 0, "not_split": 0}
+    assert totals == {"split": 1, "timed": 0, "missing": 0, "not_split": 0, "not_timed": 0}
     assert segments() == [(first, 1, 0, 750), (second, 2, 750, 1_500)], (
         "track 1 starts at frame 0 and ends where it did; tracks 1 and up keep their rows")
     with isolatedPostgres._connect(fixture.runtime_url) as connection:

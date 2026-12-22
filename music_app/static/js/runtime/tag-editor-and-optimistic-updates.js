@@ -1305,6 +1305,10 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
     }
     // Before anything is awaited: a page left during the refresh must not leave the save as pending.
     if (responseIsTerminal && saveFolds?.finish(data.folds)) renderView(renderOptions);
+    // The server holds the save: a tree it sends from now on counts it (FTC-TAGS-052).
+    if (responseIsTerminal && typeof settleArtistTreeEdit === 'function') {
+      settleArtistTreeEdit(artistTreeEdit, { committedRevision: Number(data.inventory_mutation_revision) });
+    }
     const savedOptimisticAlbums = unsavedTracks.length
       ? buildOptimisticUpdatedAlbumsFromEdits(album, savedUpdates)
       : null;
@@ -3087,6 +3091,7 @@ function renderTrackModalRelease(album) {
     if (pictures && typeof keepAlbumDetailsRearPictures === 'function') keepAlbumDetailsRearPictures(pictures, stack);
   });
   settleTrackModalCoverShuffle(album, els.cover, 0, previousCoverStack, coverShuffle);
+  if (typeof rememberDrawnAlbumDetailsCovers === 'function') rememberDrawnAlbumDetailsCovers(els.cover, album);
   // After the stacks keep their pictures: the preload waits for the previews the artboxes show.
   if (typeof preloadAlbumDetailsFullSizeArt === 'function') {
     preloadAlbumDetailsFullSizeArt(els.cover, albumMissing ? null : album);

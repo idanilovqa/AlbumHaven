@@ -22,6 +22,10 @@ function showAppFormDialog(options = {}) {
   const anchoredPanel = anchor ? modal.querySelector('.confirm-modal-dialog') : null;
   const listeners = [];
   let positionObserver = null;
+  // The actions' size: medium, or small beside a surface whose own buttons are small (the Edits Queue's Split).
+  const sizeActions = small => [cancel, submit, get('alternate')].forEach(button => {
+    button?.classList?.toggle?.('ui-button--small', small); button?.classList?.toggle?.('ui-button--medium', !small);
+  });
   const listen = (node, name, handler) => { node.addEventListener(name, handler); listeners.push([node, name, handler]); };
   let resolve; const promise = new Promise(done => { resolve = done; });
   const owner = { promise, anchor }; activeAppFormDialog = owner;
@@ -41,6 +45,7 @@ function showAppFormDialog(options = {}) {
     options.onClose?.(content);
     if (anchoredPanel) { clearTriggerAnchor(anchoredPanel); anchoredPanel.removeAttribute('style'); anchoredPanel.setAttribute('aria-modal', 'true'); modal.classList.remove('app-form-anchored'); }
     modal.classList?.remove('app-form-reading', 'app-form-sheet'); submit.hidden = false;
+    submit.classList?.remove('ui-button--tonal'); submit.classList?.add('ui-button--primary'); sizeActions(false);
     const alternateButton = get('alternate'); if (alternateButton) { alternateButton.hidden = true; alternateButton.textContent = ''; }
     modal.hidden = true; content.innerHTML = ''; activeAppFormDialog = null;
     resolve(value); previousFocus?.focus?.({ preventScroll: true });
@@ -63,7 +68,13 @@ function showAppFormDialog(options = {}) {
   title.textContent = options.title || 'Settings'; content.innerHTML = options.contentHtml || ''; error.textContent = '';
   const description = get('description');
   if (description) { description.textContent = options.description || ''; description.hidden = !options.description; }
-  submit.textContent = options.submitLabel || 'Apply'; syncSubmit(); cancel.textContent = options.cancelLabel || 'Cancel';
+  submit.textContent = options.submitLabel || 'Apply'; syncSubmit();
+  // The submit's weight: primary (default), or tonal for a choice that undoes one (Unapprove beside Cancel).
+  const submitVariant = options.submitVariant === 'tonal' ? 'tonal' : 'primary';
+  submit.classList?.toggle('ui-button--primary', submitVariant === 'primary');
+  submit.classList?.toggle('ui-button--tonal', submitVariant === 'tonal');
+  sizeActions(options.buttonSize === 'small');
+  cancel.textContent = options.cancelLabel || 'Cancel';
   // A reading form closes from the title row's X alone (owner, 11-08: every dialog has our X).
   submit.hidden = options.mode === 'reading'; cancel.hidden = options.mode === 'reading';
   if (alternate) { alternate.textContent = options.alternateLabel; alternate.hidden = false; }

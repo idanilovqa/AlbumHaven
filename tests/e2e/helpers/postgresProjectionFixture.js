@@ -247,3 +247,57 @@ with removed as (
 select count(*) from removed;
 `, options);
 }
+
+// The whole library's root gallery scope (every source) without its published header, under the running app: a
+// database restored without it. No request and no status poll builds a scope; the next Full Rescan publishes it.
+export async function removeWholeLibraryGalleryScope(options = {}) {
+  const removed = Number.parseInt(await runIsolatedSetupStatement(`
+with removed as (
+  delete from library.gallery_membership_headers
+  where view_state ->> 'gallery_scope' = 'all'
+    and jsonb_array_length(view_state -> 'visible_library_categories') = 3
+  returning 1
+)
+select count(*) from removed;
+`, options), 10);
+  if (removed !== 1) throw new Error(`Expected one whole-library gallery header; removed ${removed || 0}.`);
+}
+
+// A database restored from before an artist was published, under the running app: the published gallery lists
+// neither the artist nor its albums, every scope lags the current generation, and the change log holds nothing that
+// old, so the background catch-up publishes them again (FTC-GALLERY-PUBLICATION-002).
+function rewindArtistOutOfGalleryProjectionSql(artistName) {
+  const name = String(artistName).replaceAll("'", "''");
+  return `
+with artist as (
+  select library_id, scope_key, artist_id from library.gallery_membership_artists where artist_name = '${name}'
+), entries as (
+  delete from library.gallery_membership_entries entries using artist
+  where entries.library_id = artist.library_id and entries.scope_key = artist.scope_key
+    and entries.artist_id = artist.artist_id
+  returning 1
+), artists as (
+  delete from library.gallery_membership_artists artists using artist
+  where artists.library_id = artist.library_id and artists.scope_key = artist.scope_key
+    and artists.artist_id = artist.artist_id
+  returning 1
+), headers as (
+  update library.gallery_membership_headers set source_generation = 0 returning 1
+), coverage as (
+  update library.gallery_membership_change_log_state state set covered_from_generation = projection.generation
+  from library.gallery_projection_state projection where projection.library_id = state.library_id returning 1
+), logged as (
+  delete from library.gallery_membership_change_log returning 1
+)
+select (select count(*) from artists) || ' ' || (select count(*) from entries) || ' ' || (select count(*) from headers);
+`;
+}
+
+export async function rewindArtistOutOfGalleryProjection(artistName, options = {}) {
+  const [artists, entries, headers] = (await runIsolatedSetupStatement(
+    rewindArtistOutOfGalleryProjectionSql(artistName), options)).split(/\s+/).map((value) => Number.parseInt(value, 10));
+  if (!(artists > 0) || !(entries > 0) || !(headers > 0)) {
+    throw new Error(`Expected the artist in a published gallery; removed ${artists || 0} artist rows and ${entries || 0} entries of ${headers || 0} headers.`);
+  }
+  return { artists, entries, headers };
+}

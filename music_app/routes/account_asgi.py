@@ -19,7 +19,7 @@ from music_app.routes.auth_asgi import (
     _same_origin,
 )
 from music_app.services.auth_audit_postgres import PostgresSecurityAuditRepository
-from music_app.services.auth_passwords import PasswordPolicyError
+from music_app.services.auth_passwords import PasswordPolicyError, PasswordScreeningUnavailable
 from music_app.services.auth_profile_password_postgres import (
     PostgresProfilePasswordService,
     ProfilePasswordOutcome,
@@ -143,6 +143,9 @@ async def post_account_password(request: Request) -> Response:
             new_password=payload["new_password"],
             request_ref=uuid4().hex,
         )
+    except PasswordScreeningUnavailable:
+        # Screening that could not finish judged nothing: the same password may be submitted again.
+        return await _page(request, status_code=503, error="screening_unavailable")
     except PasswordPolicyError:
         return await _page(request, status_code=400, error="password_policy")
     except Exception:

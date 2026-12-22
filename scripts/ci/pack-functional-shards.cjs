@@ -20,7 +20,7 @@
 // and the shards keep their names. Moving cases is always an explicit, owner-approved request:
 //   node scripts/ci/pack-functional-shards.cjs pack [--base=<git ref>]
 //   node scripts/ci/pack-functional-shards.cjs rebalance --max-moves=<N>
-//   node scripts/ci/pack-functional-shards.cjs pack-full [--shards=N]
+//   node scripts/ci/pack-functional-shards.cjs pack-full [--shards=N] [--exclusive-shards=M]
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -31,7 +31,7 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 const CONTRACT_PATH = path.join(repoRoot, 'tests', 'ci', 'functional-shards.json');
 const WEIGHTS_PATH = path.join(repoRoot, 'tests', 'ci', 'functional-shard-weights.json');
 const MATRIX_PATH = path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json');
-const CASE_FIELDS = ['config', 'project', 'test', 'case', 'area', 'relatedAreas', 'suite', 'appEnvironment'];
+const CASE_FIELDS = ['config', 'project', 'test', 'case', 'area', 'relatedAreas', 'suite', 'appEnvironment', 'runnerExclusive'];
 
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -71,12 +71,15 @@ function readJobs(runDirectory) {
 }
 
 // One run directory: functional-blob-<shard>-<attempt>/ folders of invocation blobs and the
-// run's jobs (for each job's whole duration). Only passing invocations measure a case.
-function measureRun(runDirectory) {
+// run's jobs (for each job's whole duration). Only passing invocations measure a case. A job
+// running shards as lanes (P9-CI-041, laneJobs: shard -> job name) is set up once; its setup is
+// what its longest lane leaves of the job's duration.
+function measureRun(runDirectory, laneJobs = new Map()) {
   const jobs = readJobs(runDirectory);
   const cases = new Map();
   const invocationSeconds = [];
   const jobSeconds = [];
+  const laneSeconds = new Map();
   for (const folder of fs.readdirSync(runDirectory)) {
     const match = folder.match(/^functional-blob-(.+)-\d+$/);
     if (!match) continue;
@@ -90,17 +93,24 @@ function measureRun(runDirectory) {
         cases.set(weightKey({ config: invocation.config, project: invocation.project, test: result.file, case: result.title }), result.seconds);
       }
     }
-    const job = jobs.find((candidate) => candidate.name === `E2E: ${match[1]}`);
-    if (job && invocations.length) {
-      const total = (Date.parse(job.completed_at) - Date.parse(job.started_at)) / 1000;
-      jobSeconds.push(total - invocations.reduce((sum, invocation) => sum + invocation.wallSeconds, 0));
-    }
+    if (!invocations.length) continue;
+    const jobName = laneJobs.get(match[1]) || match[1];
+    const wallSeconds = invocations.reduce((sum, invocation) => sum + invocation.wallSeconds, 0);
+    laneSeconds.set(jobName, Math.max(laneSeconds.get(jobName) || 0, wallSeconds));
+  }
+  for (const [jobName, wallSeconds] of laneSeconds) {
+    const job = jobs.find((candidate) => candidate.name === `E2E: ${jobName}`);
+    if (job) jobSeconds.push((Date.parse(job.completed_at) - Date.parse(job.started_at)) / 1000 - wallSeconds);
   }
   return { cases, invocationSeconds, jobSeconds };
 }
 
-function measureFunctionalWeights(runDirectories, source) {
-  const runs = runDirectories.map(measureRun);
+function laneJobsOf(contract) {
+  return new Map((contract?.jobs || []).flatMap((job) => job.lanes.map((lane) => [lane, job.name])));
+}
+
+function measureFunctionalWeights(runDirectories, source, laneJobs = new Map()) {
+  const runs = runDirectories.map((directory) => measureRun(directory, laneJobs));
   const keys = [...new Set(runs.flatMap((run) => [...run.cases.keys()]))].sort();
   return {
     schemaVersion: 1,
@@ -169,6 +179,9 @@ function assignmentItems(cases, matrixRows, weights) {
         seconds: memberCases.reduce((sum, ownedCase) => sum + caseSeconds(ownedCase), 0)
           + (shared ? 0 : weights.invocationSetupSeconds),
         identity: memberCases.map(weightKey).sort()[0],
+        // P9-CI-041 follow-up (owner, question 27): a case tagged @runner-exclusive measures time or
+        // loads the whole machine, so its invocation runs on a runner no other lane shares.
+        exclusive: memberCases.some((ownedCase) => ownedCase.runnerExclusive === true),
       });
     }
   }
@@ -198,11 +211,13 @@ function place(item, best) {
   best.bin.cases.push(...item.cases);
 }
 
-// Each item onto the bin where it finishes earliest.
+// Each item onto the bin where it finishes earliest: a runner-exclusive item only onto an exclusive
+// bin, any other item only onto a shared one.
 function placeItems(items, bins, weights) {
   for (const item of items) {
     let best = null;
     for (const bin of bins) {
+      if (Boolean(bin.exclusive) !== item.exclusive) continue;
       const candidate = placement(bin, item, weights);
       if (candidate && (!best || candidate.finish < best.finish)) best = candidate;
     }
@@ -251,17 +266,27 @@ function formatShard(name, ownedCases, matrixRows, weights, suitePrerequisites) 
   return { ...shard, predictedSeconds: predictShardSeconds(shard, matrixRows, weights) };
 }
 
-// A full repack from scratch, listed longest first. It moves most cases, so it runs only on an
-// explicit request (`pack-full`), as an assignment the owner approves.
-function packFunctionalShards({ cases, matrixRows, weights, shardCount, suitePrerequisites }) {
+// A full repack from scratch, listed longest first: the shared shards first, then the
+// runner-exclusive ones. It moves most cases, so it runs only on an explicit request (`pack-full`),
+// as an assignment the owner approves.
+function packFunctionalShards({ cases, matrixRows, weights, shardCount, exclusiveShardCount = 0, suitePrerequisites }) {
   const order = new Map(cases.map((ownedCase, index) => [ownedCase, index]));
-  const bins = Array.from({ length: shardCount }, () => emptyBin(weights));
+  const bins = Array.from({ length: shardCount }, (_, index) => ({
+    ...emptyBin(weights),
+    exclusive: index >= shardCount - exclusiveShardCount,
+  }));
   placeItems(assignmentItems(cases, matrixRows, weights), bins, weights);
-  return bins
-    .filter((bin) => bin.cases.length)
+  const formatted = (exclusive) => bins
+    .filter((bin) => bin.exclusive === exclusive && bin.cases.length)
     .map((bin) => formatShard('', bin.cases.sort((left, right) => order.get(left) - order.get(right)), matrixRows, weights, suitePrerequisites))
-    .sort((left, right) => right.predictedSeconds - left.predictedSeconds)
+    .sort((left, right) => right.predictedSeconds - left.predictedSeconds);
+  return [...formatted(false), ...formatted(true)]
     .map((shard, index) => ({ ...shard, name: `functional-${index + 1}` }));
+}
+
+// A shard is runner-exclusive when it owns a case tagged @runner-exclusive.
+function isExclusiveShard(shard) {
+  return (shard.invocations || []).some((invocation) => invocation.cases.some((ownedCase) => ownedCase.runnerExclusive === true));
 }
 
 function assignmentKey(ownedCase) {
@@ -289,7 +314,10 @@ function packIncrementally({ baseShards, cases, matrixRows, weights, suitePrereq
     JSON.stringify(shardKept) === JSON.stringify(shardCases(baseShards[index]))
   ));
   if (unchanged) return baseShards;
-  const bins = kept.map((shardKept) => binOf(shardKept, matrixRows, weights));
+  const bins = kept.map((shardKept, index) => ({
+    ...binOf(shardKept, matrixRows, weights),
+    exclusive: isExclusiveShard(baseShards[index]),
+  }));
   placeItems(assignmentItems(added, matrixRows, weights), bins, weights);
   return baseShards.map((shard, index) => (
     formatShard(shard.name, bins[index].cases, matrixRows, weights, suitePrerequisites)
@@ -330,17 +358,47 @@ function rebalanceShards({ shards, matrixRows, weights, maxMoves, suitePrerequis
   };
 }
 
-function repack(contract, matrixRows, weights, shardCount = contract.assignment.shardCount) {
+// P9-CI-041 (owner-approved 2026-12-19): each CI job runs two shards side by side as lanes. The
+// longest shard shares a job with the shortest, so every job's longer lane finishes near the same time.
+// A runner-exclusive shard (owner, question 27) is a job of its own, after the shared jobs.
+const LANES_PER_JOB = 2;
+function pairShardsIntoJobs(shards) {
+  const longestFirst = [...shards]
+    .filter((shard) => !isExclusiveShard(shard))
+    .sort((left, right) => right.predictedSeconds - left.predictedSeconds);
+  const jobCount = Math.ceil(longestFirst.length / LANES_PER_JOB);
+  const shared = Array.from({ length: jobCount }, (_, index) => (
+    [...new Set([longestFirst[index].name, longestFirst[longestFirst.length - 1 - index].name])]
+  ));
+  const exclusive = shards.filter(isExclusiveShard).map((shard) => [shard.name]);
+  return [...shared, ...exclusive].map((lanes, index) => ({ name: `functional-job-${index + 1}`, lanes }));
+}
+
+function repack(
+  contract,
+  matrixRows,
+  weights,
+  shardCount = contract.assignment.shardCount,
+  exclusiveShardCount = contract.assignment.runnerExclusiveShardCount || 0,
+) {
+  const shards = packFunctionalShards({
+    cases: contractCases(contract),
+    matrixRows,
+    weights,
+    shardCount,
+    exclusiveShardCount,
+    suitePrerequisites: contract.suitePrerequisites,
+  });
   return {
     ...contract,
-    assignment: { ...contract.assignment, shardCount },
-    shards: packFunctionalShards({
-      cases: contractCases(contract),
-      matrixRows,
-      weights,
+    assignment: {
+      ...contract.assignment,
       shardCount,
-      suitePrerequisites: contract.suitePrerequisites,
-    }),
+      runnerExclusiveShardCount: exclusiveShardCount,
+      lanesPerJob: LANES_PER_JOB,
+    },
+    shards,
+    jobs: pairShardsIntoJobs(shards),
   };
 }
 
@@ -370,7 +428,7 @@ function main(argv = process.argv.slice(2)) {
     if (!directories.length) throw new Error('refresh needs at least one run directory');
     const source = rest.find((argument) => argument.startsWith('--source='))?.slice('--source='.length)
       || directories.map((directory) => path.basename(path.resolve(directory))).join(', ');
-    writeJson(WEIGHTS_PATH, measureFunctionalWeights(directories, source));
+    writeJson(WEIGHTS_PATH, measureFunctionalWeights(directories, source, laneJobsOf(readJson(CONTRACT_PATH))));
     return 0;
   }
   const contract = readJson(CONTRACT_PATH);
@@ -403,7 +461,14 @@ function main(argv = process.argv.slice(2)) {
   }
   if (command === 'pack-full') {
     const count = rest.find((argument) => argument.startsWith('--shards='));
-    writeJson(CONTRACT_PATH, repack(contract, matrixRows, weights, count ? Number(count.slice(9)) : undefined));
+    const exclusive = rest.find((argument) => argument.startsWith('--exclusive-shards='));
+    writeJson(CONTRACT_PATH, repack(
+      contract,
+      matrixRows,
+      weights,
+      count ? Number(count.slice('--shards='.length)) : undefined,
+      exclusive ? Number(exclusive.slice('--exclusive-shards='.length)) : undefined,
+    ));
     return 0;
   }
   if (command === 'report') {
@@ -421,13 +486,15 @@ function main(argv = process.argv.slice(2)) {
     }
     return 0;
   }
-  throw new Error('Usage: pack-functional-shards.cjs <refresh <run-dir>...|pack [--base=<ref>]|rebalance --max-moves=N|pack-full [--shards=N]|report [--contract=path]|compare [N...]>');
+  throw new Error('Usage: pack-functional-shards.cjs <refresh <run-dir>...|pack [--base=<ref>]|rebalance --max-moves=N|pack-full [--shards=N] [--exclusive-shards=M]|report [--contract=path]|compare [N...]>');
 }
 
 if (require.main === module) process.exitCode = main();
 
 module.exports = {
+  LANES_PER_JOB,
   contractCases,
+  pairShardsIntoJobs,
   measureFunctionalWeights,
   packFunctionalShards,
   packIncrementally,

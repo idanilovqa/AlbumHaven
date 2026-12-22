@@ -8,13 +8,8 @@ import pytest
 from music_app.services.musicbrainz_album_identity_postgres import MusicBrainzAlbumIdentityPostgresRepository
 from music_app.services.musicbrainz_enrichment_postgres import MusicBrainzEnrichmentPostgresRepository
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_artist_migration_postgres import (
-    _dedicated_database_urls_or_skip,
-    leave_setup_database_migrated,
-)
+from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
 from tests.py.test_musicbrainz_problem_lifecycle_postgres import GERMAN, NOW, TRANCE, _seed_present_artist
-
-pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
 
 ARTISTS = [{"mbid": GERMAN, "canonical_name": "Axxis"}, {"mbid": TRANCE, "canonical_name": "Axxis"}]
 # A third band of the name that no local album has (owner, third band: "Yes, suggest it").
@@ -31,7 +26,7 @@ def _suggestion(album_id, *, favoured=GERMAN, found=(1, 0)):
 def split(monkeypatch):
     """A split name with one undecided album (undecided-album) and one album of no evidence."""
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    library_id, artist_id = _seed_present_artist(setup_url, "undecided")
+    library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "undecided")
     with isolatedPostgres._connect(setup_url) as connection:
         album_id = connection.execute(
             "select id from library.local_albums where album_key = 'undecided-album'").fetchone()["id"]

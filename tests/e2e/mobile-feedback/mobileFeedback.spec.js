@@ -4,7 +4,7 @@ import { GlobalPlayer } from '../poms/globalPlayer.js';
 import { UtilityAppearanceTab } from '../poms/utilityAppearanceTab.js';
 import { UtilityIntegrationsTab } from '../poms/utilityIntegrationsTab.js';
 
-test('Artist Tree album Back keeps the restored mobile gallery position stable', async ({ page, app }, testInfo) => {
+test('FTC-PHONE-FEEDBACK-022 Artist Tree album Back keeps the restored mobile gallery position stable', async ({ page, app }, testInfo) => {
   await app.libraryButton.click();
   await app.artist('Northlight').click();
   await expect(app.galleryContextName).toHaveText('Northlight family');
@@ -43,7 +43,7 @@ test('Artist Tree album Back keeps the restored mobile gallery position stable',
   }
 });
 
-test('mobile touch scrolling moves the gallery monotonically without layout jitter', async ({ page, app }) => {
+test('FTC-PHONE-FEEDBACK-023 mobile touch scrolling moves the gallery monotonically without layout jitter', async ({ page, app }) => {
   await app.libraryButton.click();
   await app.allArtists.click();
   await expect(app.galleryCards.first()).toBeVisible();
@@ -95,7 +95,7 @@ test('mobile touch scrolling moves the gallery monotonically without layout jitt
   expect(Math.max(...anchorCoordinates) - Math.min(...anchorCoordinates)).toBeLessThanOrEqual(1);
 });
 
-test('row-body opens the sixteen-track album; scrolling shows a bar thumbnail; search leaves details', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-024 row-body opens the sixteen-track album; scrolling shows a bar thumbnail; search leaves details', async ({ page, app, snapshot }) => {
   await app.search('Sixteen Horizons');
   await app.openAlbumBody('Sixteen Horizons');
   await expect(app.albumRows).toHaveCount(16);
@@ -122,7 +122,7 @@ test('row-body opens the sixteen-track album; scrolling shows a bar thumbnail; s
   await snapshot('23-search-from-album');
 });
 
-test('single expanding search and zoom support 1/2/3 columns; Rows disappears at desktop width', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-025 single expanding search and zoom support 1/2/3 columns; Rows disappears at desktop width', async ({ page, app, snapshot }) => {
   await expect(app.searchButton).toHaveCount(1);
   await app.searchButton.click();
   await expect(app.searchInput).toBeFocused();
@@ -145,7 +145,7 @@ test('single expanding search and zoom support 1/2/3 columns; Rows disappears at
   await snapshot('25-desktop-gallery');
 });
 
-test('owner Settings drawer exposes real sections; subsections include Library and Scrobbling', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-026 owner Settings drawer exposes real sections; subsections include Library and Scrobbling', async ({ page, app, snapshot }) => {
   await app.openSettings();
   await app.settingsSectionsButton.click();
   await expect(app.settingsDrawer.getByRole('button', { name: 'Rules', exact: true })).toBeVisible();
@@ -170,7 +170,7 @@ test('owner Settings drawer exposes real sections; subsections include Library a
   await snapshot('28-scrobbling-settings');
 });
 
-test('mobile Appearance stays on Mobile, follows saved desktop, uses a page surface and pins player preview', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-027 mobile Appearance stays on Mobile, follows saved desktop, uses a page surface and pins player preview', async ({ page, app, snapshot }) => {
   const appearance = new UtilityAppearanceTab(page);
   await app.openSettings();
   await expect(app.mobileAppearance).toHaveAttribute('aria-pressed', 'true');
@@ -194,7 +194,7 @@ test('mobile Appearance stays on Mobile, follows saved desktop, uses a page surf
   await snapshot('31-mobile-album-options');
 });
 
-test('Cover Look Up has one header, two candidates, pinned action and artwork controls below the image', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-028 Cover Look Up has one header, two candidates, pinned action and artwork controls below the image', async ({ page, app, snapshot }) => {
   const details = new TrackModal(page);
   await app.search('Northlight');
   await app.openAlbumBody('Sixteen Horizons');
@@ -229,7 +229,7 @@ test('Cover Look Up has one header, two candidates, pinned action and artwork co
   await expect(app.fullArtwork, 'a right swipe brings the first cover back').toHaveAttribute('src', firstCover);
 });
 
-test('long related family stays narrow and All Artists follows the top scrolled artist', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-029 long related family stays narrow and All Artists follows the top scrolled artist', async ({ page, app, snapshot }) => {
   await app.libraryButton.click();
   await expect(app.artistHeading).toHaveText('Artists');
   expect((await app.artistRail.boundingBox()).width).toBeLessThanOrEqual(390 * .75 + 1);

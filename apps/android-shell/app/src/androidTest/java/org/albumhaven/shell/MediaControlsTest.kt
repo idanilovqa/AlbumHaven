@@ -30,6 +30,7 @@ import java.time.OffsetDateTime
  * way Android's own controls drive it: media keys, a Bluetooth device's commands, headphones coming
  * out, swiping the app away from Recents, and a media key with no app open.
  */
+@RealServerJob
 @RunWith(AndroidJUnit4::class)
 class MediaControlsTest {
     private val phone = RealServerPhone().start()

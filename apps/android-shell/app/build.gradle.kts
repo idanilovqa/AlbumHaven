@@ -133,7 +133,18 @@ androidComponents {
     onVariants { variant ->
         val certificate = if (variant.buildType == "debug") {
             val debug = android.signingConfigs.getByName("debug")
-            certificateSha256(debug.storeFile, debug.storePassword, debug.keyAlias)
+            certificateSha256(debug.storeFile, debug.storePassword, debug.keyAlias).also { computed ->
+                // A debug build without a certificate has no updater (CI run 50998958598 compiled none
+                // though the debug key existed): say which input was missing.
+                if (computed.isEmpty()) {
+                    val file = debug.storeFile
+                    logger.warn(
+                        "${variant.name} has no update certificate: storeFile=$file isFile=${file?.isFile} " +
+                            "storePassword set=${debug.storePassword != null} keyAlias=${debug.keyAlias} " +
+                            "java=${System.getProperty("java.version")}",
+                    )
+                }
+            }
         } else {
             releaseCertificates.getValue(checkNotNull(variant.flavorName))
         }

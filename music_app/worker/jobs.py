@@ -351,6 +351,22 @@ class JobStore:
             ).fetchone()
         return dict(row) if row else None
 
+    def latest_keyed_job(self, kind: str, key_prefix: str) -> dict[str, object] | None:
+        """One kind's job whose key starts with `key_prefix`: the running one, else a waiting one, else the newest
+        finished one (index 0383; the rows of one prefix are few, since finished rows are pruned)."""
+        pattern = key_prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                select id, state, last_error from ops.background_jobs
+                where kind = %s and dedupe_key like %s
+                order by state = 'running' desc, state in ('queued', 'retry_wait') desc, id desc
+                limit 1
+                """,
+                (kind, pattern),
+            ).fetchone()
+        return dict(row) if row else None
+
     def job_state(self, job_id: int) -> dict[str, object] | None:
         with self._connect() as connection:
             row = connection.execute(

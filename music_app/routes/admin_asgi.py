@@ -149,7 +149,7 @@ async def get_library_watch_recovery(request: Request) -> Response:
             {"detail": "The library watcher setting is temporarily unavailable."},
             status_code=503,
         )
-    return _recovery_settings_response(request, enabled)
+    return await run_in_threadpool(_recovery_settings_response, request, enabled)
 
 
 @router.put("/admin/server/library-watch-recovery")
@@ -171,7 +171,7 @@ async def update_library_watch_recovery(request: Request) -> Response:
             {"detail": "The library watcher setting could not be saved."},
             status_code=503,
         )
-    return _recovery_settings_response(request, enabled)
+    return await run_in_threadpool(_recovery_settings_response, request, enabled)
 
 
 def _recovery_settings_repository(request: Request):
@@ -181,10 +181,19 @@ def _recovery_settings_repository(request: Request):
 
 def _recovery_settings_response(request: Request, enabled: bool) -> JSONResponse:
     supervisor = getattr(request.app.state, "library_watch_supervisor", None)
-    return JSONResponse({
-        "automatic_recovery": enabled,
-        "watcher_status": supervisor.status if supervisor is not None else "not_supervised",
-    })
+    if supervisor is not None:
+        watcher_status = supervisor.status
+    else:
+        from music_app.worker import background_mode
+
+        config = _app_config(request)
+        if background_mode(config) == "worker":
+            from music_app.worker.status import worker_library_watch_status
+
+            watcher_status = worker_library_watch_status(config)  # the worker hosts the watcher (slice 5)
+        else:
+            watcher_status = "not_supervised"
+    return JSONResponse({"automatic_recovery": enabled, "watcher_status": watcher_status})
 
 
 def _can_browse_server_folders(request: Request) -> bool:

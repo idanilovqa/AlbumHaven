@@ -434,7 +434,7 @@ test('FTC-PLAYBACK-TAKEOVER-001 Play on the playing-elsewhere overlay continues 
 // (409, "Playback unavailable", then "Playing in another tab") for 15-30 s: the closed tab's claim
 // waited for its reload. Closing a playing tab and playing elsewhere is an ordinary way to switch.
 test('FTC-PLAYBACK-TAKEOVER-003 after a playing tab closes, one press on a song in another browser plays it within seconds', {
-  tag: '@area:playback',
+  tag: ['@area:playback', '@runner-exclusive'],
 }, async ({ playbackOwnershipSessions, stepLogger }) => {
   const [first, second] = playbackOwnershipSessions;
   const OTHER_TITLE = 'Medium Cold Signal 07';
@@ -490,7 +490,7 @@ test('FTC-PLAYBACK-TAKEOVER-003 after a playing tab closes, one press on a song 
 // and pressing Play on a song gave no audio for 30 s; the next song pressed played at once. The page
 // load left the playing page's claim waiting for a reload for 15 s, and the press was refused.
 test('FTC-PLAYBACK-NAV-001 play, open another artist in a new page load, and one press on a song plays it at once', {
-  tag: '@area:playback',
+  tag: ['@area:playback', '@runner-exclusive'],
 }, async ({ page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, stepLogger, trackModalActions }) => {
   const OTHER_TITLE = 'Medium Cold Signal 07';
   const OTHER_ARTIST = 'Neal Morse';
@@ -714,7 +714,7 @@ test('FTC-PLAYBACK-TAKEOVER-005 while another browser really plays, a press on a
 // Owner-approved wording. Play here is the hand-over between browsers: whatever the other browser was doing a
 // moment before, the song and place go on here, with no overlap and no glitch, on a loaded machine too.
 test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the other browser was sounding, right after a seek, after next, after previous, during a switch and while paused, under full CPU load, with never both browsers sounding at once and without a glitch', {
-  tag: '@area:playback',
+  tag: ['@area:playback', '@runner-exclusive'],
 }, async ({ playbackOwnershipSessions, stepLogger }) => {
   test.setTimeout(10 * 60 * 1000);
   const [first, second] = playbackOwnershipSessions;
@@ -839,7 +839,7 @@ test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the
 // A pause gives the claim back once its listen writes finish; there is no pause hold. A press elsewhere right
 // after it plays at once, and the paused browser's own next Play asks the server before it sounds.
 test('FTC-PLAYBACK-TAKEOVER-007 right after a browser pauses, one press on a song in another browser plays it at once while the paused one stays silent, and Play after Pause asks the server before it sounds', {
-  tag: '@area:playback',
+  tag: ['@area:playback', '@runner-exclusive'],
 }, async ({ playbackOwnershipSessions, stepLogger }) => {
   const [first, second] = playbackOwnershipSessions;
   const OTHER_TITLE = 'Medium Cold Signal 07';
@@ -917,7 +917,7 @@ test('FTC-PLAYBACK-TAKEOVER-007 right after a browser pauses, one press on a son
 
 // A paused tab has given its claim back, so closing it holds nothing.
 test('FTC-PLAYBACK-TAKEOVER-008 a paused tab that closes holds nothing: one press in another browser right after plays within 2 s', {
-  tag: '@area:playback',
+  tag: ['@area:playback', '@runner-exclusive'],
 }, async ({ playbackOwnershipSessions, stepLogger }) => {
   const [first, second] = playbackOwnershipSessions;
   const OTHER_TITLE = 'Medium Cold Signal 07';
@@ -973,7 +973,7 @@ test('FTC-PLAYBACK-TAKEOVER-008 a paused tab that closes holds nothing: one pres
 // was renewed. A holder with no socket is gone once its claim was last granted 3 s ago (the server's socket
 // grace for a client that has just claimed); before that a press is refused, never started and stopped.
 test('FTC-PLAYBACK-TAKEOVER-009 after a playing browser\'s process is killed, a press elsewhere while its claim was granted under 3 s ago sounds nothing and shows it playing elsewhere, and one press once that grant is 3 s old plays at once and never stops', {
-  tag: '@area:playback',
+  tag: ['@area:playback', '@runner-exclusive'],
 }, async ({ crashablePlaybackSession, page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, stepLogger, trackModalActions }) => {
   const crashing = crashablePlaybackSession;
   const second = { page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, trackModalActions };

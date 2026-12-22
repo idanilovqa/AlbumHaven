@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 import threading
 
-from music_app.services.metadata import FIELDS_FILLED_ON_READ, normalize_exception_value
+from music_app.services.metadata import CD_IMAGE_FIELDS, FIELDS_FILLED_ON_READ, normalize_exception_value
 from music_app.services.runtime_shutdown import create_daemon_executor
 
 _CACHE_WRITE_EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-cache")
@@ -79,6 +79,9 @@ def serialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
             serialized[key] = entry[key]
     if "local_album_membership_problem" in entry:
         serialized["local_album_membership_problem"] = entry.get("local_album_membership_problem")
+    for key in CD_IMAGE_FIELDS:
+        if key in entry:
+            serialized[key] = entry[key]
     if "total_tracks" in entry:
         serialized["total_tracks"] = entry.get("total_tracks")
     if "text_corrections" in entry:
@@ -125,6 +128,9 @@ def deserialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
             deserialized[key] = entry[key]
     if "local_album_membership_problem" in entry:
         deserialized["local_album_membership_problem"] = entry.get("local_album_membership_problem")
+    for key in CD_IMAGE_FIELDS:
+        if key in entry:
+            deserialized[key] = entry[key]
     if "total_tracks" in entry:
         deserialized["total_tracks"] = entry.get("total_tracks")
     if entry.get("text_corrections"):

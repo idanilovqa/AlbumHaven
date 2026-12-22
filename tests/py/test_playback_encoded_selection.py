@@ -71,6 +71,15 @@ def test_a_whole_lossless_file_streams_as_flac(source, suffix, codec):
     assert _encoder(started[0]) == ("flac",)
 
 
+def test_a_dsd_stream_file_streams_as_flac_at_the_rate_ffmpeg_decodes_it(source):
+    # FFmpeg decodes DSD64 (2.8224 MHz, one bit) to PCM at an eighth of its rate.
+    started = source("dsd_lsbf_planar", 352_800)
+    stream = _open(Path("album.dsf"), 352_800)
+    assert stream.codec == "flac"
+    assert stream.total_frames == round(SECONDS * 352_800)
+    assert _encoder(started[0]) == ("flac",)
+
+
 def test_a_seek_in_a_whole_lossless_file_is_encoded_from_its_frame(source):
     started = source("ape", 44_100)
     stream = _open(Path("album.ape"), 44_100, start_frame=88_200)

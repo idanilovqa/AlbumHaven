@@ -2,8 +2,8 @@
 
 A run writes the rows applied automatically and the rows approved (or just the picked ones) into the music
 files, one album at a time, through the same Edit Tags pipeline a user's edit runs (reservation, intent, save
-task, History under the run's actor, undo). It waits while a scan runs. An album whose save fails is skipped
-by later runs until its rows change. Once an album's save completes its stored corrections are compared again,
+task, History under the run's actor, undo). It waits while a scan runs. An album whose write fails keeps its rows
+as they were (approved stays approved) and is tried again, once, at the next run. Once an album's save completes its stored corrections are compared again,
 so its written rows leave the queue.
 
 Nothing is written unless the operator turned on ALBUM_HAVEN_MB_FILE_WRITES_ENABLED: the routes refuse, the
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import ntpath
 import os
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -22,9 +23,13 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
 from music_app.services.musicbrainz_corrections import next_auto_submit_at
+from music_app.services.musicbrainz_one_file import CUE_KIND, CUE_REPLACE_FIELD, SPLIT_KIND
 from music_app.services.musicbrainz_corrections_write import (
-    BONUS_DISC_FIELD, AlbumNotWritable, album_folder_moves, album_updates, broken_files, file_renames, folder_moves,
-    row_identity)
+    BONUS_DISC_FIELD, TAG_FIELDS, AlbumNotWritable, album_folder_moves, album_updates, broken_files, file_renames,
+    folder_moves, row_identity)
+from music_app.services.musicbrainz_history import change_text, file_names, move_text, record
+from music_app.services.musicbrainz_history_undo import (
+    album_lock, read_fields, record_tag_write, record_write_rows, ref, tag_write_fields)
 
 _LOGGER = logging.getLogger(__name__)
 _POLL_SECONDS = 60.0
@@ -45,6 +50,35 @@ def _file_steps(config):
     return FileStepsPostgres(config)
 
 
+def _append_combine_tags_history(config, library_id: int, actor_account_id: int, album) -> None:
+    """Log History's entry for one saved album of an edition's Combine: its files' tags, old → new."""
+    from music_app.services.album_folder_combine import combine_tags_history_entry
+    from music_app.services.log_history import HistoryScope, append_log_history
+
+    try:
+        append_log_history(config, combine_tags_history_entry(album), scope=HistoryScope(
+            library_id=int(library_id), account_id=int(actor_account_id), origin_kind="background"))
+    except Exception:
+        _LOGGER.warning("An edition Combine's tag save was not recorded in Log History.")
+
+
+def _write_cue_tracks(config, *, library_id: int, album_key: str, account_id: int,
+                      fields_by_track: dict[int, dict[str, object]], recorded: list[int] | None = None) -> str | None:
+    """Corrections on tracks a CUE sheet plays, saved and written as the CUE editor's Edit Tags save does; the
+    readable reason they were not, or None. Each sheet written is added to ``recorded`` (its Undo)."""
+    from music_app.services.cue_corrections import CueCorrectionError, CueCorrectionService
+
+    try:
+        written = CueCorrectionService(config).apply_track_fields(library_id=library_id, album_key=album_key,
+                                                                  account_id=account_id,
+                                                                  fields_by_track=fields_by_track)
+    except CueCorrectionError as error:
+        return str(error)
+    if recorded is not None:
+        recorded.extend(int(sheet) for sheet in written or ())
+    return None
+
+
 def _repository(config):
     from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 
@@ -56,12 +90,14 @@ class MusicBrainzCorrectionsWriter:
         self._app = app
         self._poll_seconds = poll_seconds
         self._now = now
-        self._failed: dict[str, tuple] = {}
         self._run: dict[str, object] | None = None
         self._requested: tuple | None = None  # (run, actor, picked rows) waiting for the writer's own task.
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._next_auto_run: datetime | None = None
+        # An edition Combine's tag saves (one job at a time), run by this task like a run's saves.
+        self._tag_job: dict[str, object] | None = None
+        self._tag_requested: tuple | None = None
 
     @property
     def _config(self):
@@ -105,11 +141,63 @@ class MusicBrainzCorrectionsWriter:
         self._wake.set()
         return self.progress()
 
+    def start_tag_job(self, *, actor_account_id: int, library_id: int,
+                      albums: list[Mapping[str, object]]) -> dict[str, object] | None:
+        """Ask the writer's own task to save each album's tags ({title, paths, updates}) as ``actor_account_id``,
+        one Edit Tags save after another: an edition Combine's step after its moves. None while a job runs."""
+        if self.tag_job_running():
+            return None
+        self._tag_job = {"id": uuid4().hex, "running": True, "albums": len(albums), "saved": 0, "error": None}
+        self._tag_requested = (self._tag_job, int(actor_account_id), int(library_id), list(albums))
+        self._wake.set()
+        return dict(self._tag_job)
+
+    def tag_job_running(self) -> bool:
+        return self._tag_job is not None and bool(self._tag_job["running"])
+
+    def tag_job(self, job_id: str) -> dict[str, object] | None:
+        """The tag job as its Combine follows it, or None when it is not the latest one."""
+        job = self._tag_job
+        return dict(job) if job is not None and job["id"] == job_id else None
+
     async def write_requested(self) -> None:
-        """Write the run asked for, if any (the writer's own task)."""
+        """Write the run asked for, if any, then the tag job asked for, if any (the writer's own task)."""
         requested, self._requested = self._requested, None
         if requested is not None:
             await self._write(*requested)
+        tag_requested, self._tag_requested = self._tag_requested, None
+        if tag_requested is not None:
+            await self._write_tag_job(*tag_requested)
+
+    async def _write_tag_job(self, job, actor_account_id: int, library_id: int, albums) -> None:
+        """Each album's save under the key its files hold just before it runs (an earlier save can change it);
+        the first that fails ends the job with a reason naming the album, and Combine again writes the rest."""
+        from music_app.services import album_folder_combine
+
+        title = None
+        try:
+            for album in albums:
+                title = str(album.get("title") or "")
+                while self._scan_in_progress():
+                    await asyncio.sleep(_SCAN_WAIT_SECONDS)
+                key = await run_in_threadpool(album_folder_combine.current_album_key, self._config, library_id,
+                                              list(album["paths"]))
+                if not key or not await self._write_tags({"library_id": library_id}, key, dict(album["updates"]), [],
+                                                         actor_account_id):
+                    break
+                job["saved"] += 1
+                title = None
+                await run_in_threadpool(_append_combine_tags_history, self._config, library_id, actor_account_id,
+                                        album)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("An edition's Combine could not write its tags.")
+        finally:
+            if job["saved"] < job["albums"]:
+                job["error"] = (f'The tags of "{title}" were not written. ' if title else
+                                "Not all the tags were written. ") + "Combine again to write the tags that are left."
+            job["running"] = False
 
     async def _write(self, run, actor_account_id: int, picked: list[Mapping[str, object]] | None) -> None:
         try:
@@ -164,23 +252,34 @@ class MusicBrainzCorrectionsWriter:
             after = (page[-1]["sort_title"], page[-1]["album_key"])
 
     async def _write_album(self, album_key: str, picked, actor_account_id: int) -> int | None:
-        """Write one album's rows; how many were written, or None when it failed or waits for its rows to change."""
+        """Write one album's rows; how many were written, or None when it failed (tried again at the next run). An
+        Undo from Log History of the same album waits for it, and it for an Undo."""
+        async with album_lock(album_key):
+            return await self._write_album_rows(album_key, picked, actor_account_id)
+
+    async def _write_album_rows(self, album_key: str, picked, actor_account_id: int) -> int | None:
         repository = _repository(self._config)
         # Picked rows are the user's own choice; otherwise the library's setting, read with the rows, says what is
         # written.
         album = await run_in_threadpool(repository.album_write, album_key=album_key, picked=picked is not None)
-        attempt = tuple(sorted(row_identity(row) for row in album["rows"]))
         if not album["rows"]:
             return 0  # Written or undone since the run listed it.
-        if self._failed.get(album_key) == attempt:
-            return None
+        cue: dict[int, dict[str, object]] = {}
         try:
-            updates, count = album_updates(album, picked)
+            updates, count = album_updates(album, picked, cue=cue)
             renames = await run_in_threadpool(file_renames, album, picked, exists=os.path.lexists)
         except AlbumNotWritable as error:
             _LOGGER.warning("MusicBrainz corrections for one album were not written: %s", error)
-            self._failed[album_key] = attempt
-            return None
+            return self._failed(album, actor_account_id, str(error))
+
+        def log(event: str, *, rows=(), **entry) -> None:
+            """The write's Log History entry, and the rows it wrote under its reference (for its Undo)."""
+            record(self._config, event, library_id=int(album["library_id"]), account_id=actor_account_id,
+                   album=album, **entry)
+            if rows and entry.get("undo_ref"):
+                record_write_rows(self._config, library_id=int(album["library_id"]), undo_ref=entry["undo_ref"],
+                                  rows=rows, album_key=album_key)
+
         broken = broken_files(album, picked)
         relocations = folder_moves(album, picked) + album_folder_moves(album, picked)
         # A found track that moves is named by its move ("07 - Title"), not renamed where it is.
@@ -189,46 +288,123 @@ class MusicBrainzCorrectionsWriter:
         wanted = None if picked is None else {row_identity(row) for row in picked}
         bonus_items = [row for row in album["rows"] if row["field"] == BONUS_DISC_FIELD
                        and (wanted is None or row_identity(row) in wanted)]
-        if not updates and not broken and not bonus_items and not relocations:
+        one_file = [row for row in album["rows"] if row.get("kind") in (CUE_KIND, SPLIT_KIND)
+                    and (wanted is None or row_identity(row) in wanted)]
+        if not updates and not cue and not broken and not bonus_items and not relocations and not one_file:
             return 0
-        if updates and await self._write_tags(album, album_key, updates, renames, actor_account_id) is False:
-            self._failed[album_key] = attempt
-            return None
+        tag_rows = [row for row in album["rows"] if row["field"] in TAG_FIELDS and row.get("kind") != "broken_file"
+                    and (wanted is None or row_identity(row) in wanted)]
+        if updates:
+            # Each written field read before and after the write, for its Undo from Log History.
+            renamed = dict(renames)
+            track_ids = {renamed.get(str(track["path"]), str(track["path"])): int(track["track_id"])
+                         for track in album["tracks"] if track.get("path") and track.get("track_id") is not None}
+            before = await run_in_threadpool(read_fields, updates)
+            renamed_steps: list[int] = []
+            if await self._write_tags(album, album_key, updates, renames, actor_account_id, track_ids=track_ids,
+                                      recorded=renamed_steps) is False:
+                return self._failed(album, actor_account_id, "Its tags or file names were not saved.")
+            after = await run_in_threadpool(read_fields, {renamed.get(path, path): fields
+                                                          for path, fields in updates.items()})
+            tag_ref = await run_in_threadpool(
+                record_tag_write, self._config, library_id=int(album["library_id"]), album_key=album_key,
+                fields=tag_write_fields({renamed.get(path, path): values for path, values in before.items()}, after,
+                                        track_ids))
+            log("musicbrainz_correction", files=updates, message=change_text(tag_rows), count=len(tag_rows),
+                undo_ref=tag_ref, rows=tag_rows)
+            if renames:
+                log("file_rename", files=[target for _source, target in renames], count=len(renames),
+                    message="; ".join(" → ".join(file_names(pair)) for pair in renames),
+                    undo_ref=ref("steps", renamed_steps))
+        # The tracks a CUE sheet plays: their corrections saved as the CUE editor saves them, and the sheet written.
+        if cue:
+            sheets: list[int] = []
+            reason = await run_in_threadpool(_write_cue_tracks, self._config, library_id=int(album["library_id"]),
+                                             album_key=album_key, account_id=actor_account_id, fields_by_track=cue,
+                                             recorded=sheets)
+            if reason:
+                _LOGGER.warning("MusicBrainz corrections for one album were not written into its CUE sheet: %s", reason)
+                return self._failed(album, actor_account_id, reason)
+            log("musicbrainz_correction", message=change_text(tag_rows), count=len(tag_rows),
+                undo_ref=ref("cue_tags", sheets), rows=tag_rows)
         # Approved broken files leave the library once the album's tags are written; one that stays keeps its row
         # waiting, with its reason on its removal step.
-        steps, removed, refused = _file_steps(self._config), 0, False
+        steps, removed, refused = _file_steps(self._config), 0, []
+        gone, moved, moved_steps = [], [], []
         for track in broken:
             reason = await run_in_threadpool(steps.remove_broken, library_id=int(album["library_id"]),
                                              album_key=album_key, track=track)
             if reason:
                 _LOGGER.warning("MusicBrainz corrections could not remove a broken file: %s", reason)
-                refused = True
+                refused.append(reason)
             else:
                 removed += 1
+                gone.append(track["path"])
+        if gone:
+            log("file_remove", files=gone, count=len(gone))
         # Approved found tracks move into the album folder the user named, and an album's files outside its folder
         # into it, after the album's tags are written.
         for move in relocations:
             reason = await run_in_threadpool(steps.relocate, library_id=int(album["library_id"]),
-                                             album_key=album_key, move=move)
+                                             album_key=album_key, move=move, recorded=moved_steps)
             if reason:
                 _LOGGER.warning("MusicBrainz corrections could not move a found track: %s", reason)
-                refused = True
+                refused.append(reason)
             else:
                 removed += 1
+                moved.append((move["source"], move.get("target") or ntpath.join(
+                    str(move.get("parent_path") or ""), str(move.get("folder_name") or ""), str(move.get("file_name") or ""))))
+        if moved:
+            log("file_move", files=[target for _source, target in moved], count=len(moved), message=move_text(moved),
+                undo_ref=ref("steps", moved_steps),
+                rows=[row for row in album["rows"] if row["field"] == "folder"
+                      and (wanted is None or row_identity(row) in wanted)])
+        # An album in one file: split when approved (its CUE sheet then goes with the file), else its CUE sheet written.
+        if one_file:
+            written_sheets: list[int] = []
+            reason = await run_in_threadpool(self._write_one_file, album, album_key, one_file, written_sheets)
+            if reason:
+                _LOGGER.warning("MusicBrainz corrections could not write an album in one file: %s", reason)
+                refused.append(reason)
+            else:
+                removed += len(one_file)
+                row = one_file[0]
+                event = ("file_split" if row["kind"] == SPLIT_KIND
+                         else "cue_sheet_replace" if row["field"] == CUE_REPLACE_FIELD else "cue_sheet_write")
+                # A split's original is gone: it has no Undo.
+                log(event, files=[row["current_value"]], count=int(row["proposed_value"]),
+                    message=f"{row['current_value']} → {row['proposed_value']} "
+                            f"{'files' if row['kind'] == SPLIT_KIND else 'tracks'}",
+                    undo_ref=None if row["kind"] == SPLIT_KIND else ref("cue_sheet", written_sheets))
         applied = 0
         for row in bonus_items:
             if await self._write_bonus_disc(album, album_key, row, actor_account_id):
                 applied += 1
             else:
-                refused = True
+                refused.append("A bonus disc was not added to its album.")
         # Its tags now hold the written values and its removed tracks are gone: compared again, the written rows
         # leave the queue.
         await run_in_threadpool(repository.refresh, album_ids=[int(album["album_id"])])
         if refused:
-            self._failed[album_key] = attempt
-            return None
-        self._failed.pop(album_key, None)
-        return (count if updates else 0) + removed + applied
+            return self._failed(album, actor_account_id, " ".join(dict.fromkeys(refused)))
+        return (count if updates or cue else 0) + removed + applied
+
+    def _failed(self, album, actor_account_id: int, reason: str) -> None:
+        """An album not written: its rows stay as they were, and Log History holds why."""
+        record(self._config, "musicbrainz_write_failed", library_id=int(album["library_id"]),
+               account_id=actor_account_id, album=album, reason=reason)
+        return None
+
+    def _write_one_file(self, album, album_key: str, rows, recorded: list[int] | None = None) -> str | None:
+        from music_app.services.musicbrainz_one_file_steps import OneFileSteps
+
+        plan = _repository(self._config).one_file_plan(library_id=int(album["library_id"]), album_key=album_key)
+        if plan is None:
+            return "The album's file is no longer in the library."
+        steps = OneFileSteps(self._config)
+        if any(row["kind"] == SPLIT_KIND for row in rows):
+            return steps.split(plan)
+        return steps.write_cue(plan, replace=any(row["field"] == CUE_REPLACE_FIELD for row in rows), recorded=recorded)
 
     async def _write_bonus_disc(self, album, album_key: str, row, actor_account_id: int) -> bool:
         """Apply one approved bonus-disc item: the main album's disc tags, then the bonus album's tags with the moves
@@ -252,18 +428,27 @@ class MusicBrainzCorrectionsWriter:
             return False
         if not await self._write_tags(album, album_key, writes["main_updates"], [], actor_account_id):
             return False
+        moved_steps: list[int] = []
         if not await self._write_tags(album, bonus_key, writes["bonus_updates"], writes["moves"], actor_account_id,
-                                      kind="move"):
+                                      kind="move", recorded=moved_steps):
             return False
+        moves_ref = ref("steps", moved_steps)
+        record(self._config, "file_move", library_id=int(album["library_id"]), account_id=actor_account_id,
+               album=album, files=[target for _source, target in writes["moves"]], count=len(writes["moves"]),
+               message=move_text(writes["moves"]), undo_ref=moves_ref)
+        await run_in_threadpool(record_write_rows, self._config, library_id=int(album["library_id"]),
+                                undo_ref=moves_ref, rows=[row], album_key=album_key)
         for folder in writes["bonus_folders"]:
             await run_in_threadpool(remove_if_empty, Path(folder), Path(folder).parent)
         await run_in_threadpool(repository.refresh, album_ids=[int(item["bonus_album_id"])])
         return True
 
     async def _write_tags(self, album, album_key: str, updates, renames, actor_account_id: int, *,
-                          kind: str = "rename") -> bool:
+                          kind: str = "rename", track_ids: Mapping[str, int] | None = None,
+                          recorded: list[int] | None = None) -> bool:
         """Save the album's tag updates as one Edit Tags save, then make its renames (or a bonus disc's moves,
-        ``kind`` "move"); False when either failed."""
+        ``kind`` "move"); False when either failed. The renames' step is added to ``recorded``, each move with its
+        file's track (``track_ids`` by new path) so an Undo finds the file again after a later move."""
         from music_app.routes.api_wave_a_asgi_routes import run_edit_tags_payload
         from music_app.services.log_history import HistoryScope
 
@@ -275,6 +460,9 @@ class MusicBrainzCorrectionsWriter:
             from music_app.services.musicbrainz_file_steps import plan_moves
 
             moves = await run_in_threadpool(plan_moves, renames)
+            for move in moves:
+                if track_ids and track_ids.get(str(move["target"])) is not None:
+                    move["track_id"] = int(track_ids[str(move["target"])])
             payload["client_request_id"] = str(uuid4())
             step = await run_in_threadpool(steps.record, library_id=int(album["library_id"]), album_key=album_key,
                                            kind=kind, moves=moves, request_id=payload["client_request_id"])
@@ -297,7 +485,13 @@ class MusicBrainzCorrectionsWriter:
                 _LOGGER.warning("MusicBrainz corrections for one album were written, but not its file names: %s",
                                 reason)
                 return False
+            if recorded is not None:
+                recorded.append(step)
         return True
+
+    async def put_back_tags(self, album, album_key: str, updates, actor_account_id: int | None) -> bool:
+        """Undo from Log History: the old values saved as one Edit Tags save of the album's files."""
+        return await self._write_tags(album, album_key, updates, [], actor_account_id)
 
     async def _save_completed(self, response: Mapping[str, object]) -> bool:
         from music_app.services.save_tasks import save_task_result

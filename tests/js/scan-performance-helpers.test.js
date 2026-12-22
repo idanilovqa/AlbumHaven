@@ -175,11 +175,24 @@ function sequentialSampler(statuses) {
   const history = [];
   let index = 0;
   return {
+    get snapshotCalls() {
+      return index;
+    },
     async snapshot() {
       history.push(statuses[Math.min(index, statuses.length - 1)]);
       index += 1;
       return { samples: [...history] };
     },
+  };
+}
+
+// A virtual clock: each poll sleep advances time by exactly pollMs, so a
+// waiter's deadline counts poll steps and never depends on scheduler load.
+function virtualPollClock() {
+  let t = 0;
+  return {
+    now: () => t,
+    sleep: async (ms) => { t += ms; },
   };
 }
 
@@ -232,17 +245,20 @@ test('scan status waiters consume only the newest production sample', async () =
     albumCount: 1001,
   };
 
+  const scanStartSampler = sequentialSampler([idle, active]);
   const started = await waitForStatusScanStart(
-    sequentialSampler([idle, active]),
-    { timeoutMs: 100, pollMs: 1 },
+    scanStartSampler,
+    { timeoutMs: 100, pollMs: 1, ...virtualPollClock() },
   );
+  const coverSampler = sequentialSampler([active, cover]);
   const coverStarted = await waitForStatusCoverScan(
-    sequentialSampler([active, cover]),
-    { timeoutMs: 100, pollMs: 1 },
+    coverSampler,
+    { timeoutMs: 100, pollMs: 1, ...virtualPollClock() },
   );
+  const idleSampler = sequentialSampler([active, cover, terminal]);
   const completed = await waitForStatusIdle(
-    sequentialSampler([active, cover, terminal]),
-    { timeoutMs: 100, pollMs: 1, requireScanStart: true },
+    idleSampler,
+    { timeoutMs: 100, pollMs: 1, requireScanStart: true, ...virtualPollClock() },
   );
 
   assert.equal(started.scan_in_progress, true);
@@ -250,6 +266,29 @@ test('scan status waiters consume only the newest production sample', async () =
   assert.equal(coverStarted.covers_in_progress, true);
   assert.equal(completed.scan_in_progress, false);
   assert.equal(completed.album_total, 1001);
+  // Each waiter stops at the first newest sample that matches.
+  assert.equal(scanStartSampler.snapshotCalls, 2);
+  assert.equal(coverSampler.snapshotCalls, 2);
+  assert.equal(idleSampler.snapshotCalls, 3);
+});
+
+test('scan status waiters time out at the deadline without reading past it', async () => {
+  const active = {
+    scanInProgress: true,
+    scanMode: 'background',
+    scanPhase: 'indexing',
+    relationsInProgress: false,
+    coversInProgress: false,
+    albumCount: 1000,
+    lastError: '',
+  };
+  const sampler = sequentialSampler([active]);
+  await assert.rejects(
+    waitForStatusIdle(sampler, { timeoutMs: 100, pollMs: 10, ...virtualPollClock() }),
+    /^Error: Timed out after 100 ms waiting for scan status to return idle\. Last payload: \{"scan_in_progress":true,.*"album_total":1000,/,
+  );
+  // Reads at virtual t = 0, 10, ..., 100; the deadline stops the read at 110.
+  assert.equal(sampler.snapshotCalls, 11);
 });
 
 test('scan start waiter ignores an older completed scan retained in sampler history', async (t) => {

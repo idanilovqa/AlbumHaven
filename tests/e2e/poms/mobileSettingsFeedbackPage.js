@@ -29,17 +29,22 @@ export class MobileSettingsFeedbackPage extends MobileLoopsPage {
   }
 
   async expectReadable(node) {
-    // parity-check: allow-read-only-measurement-evaluate -- inspect rendered ink and its painted ancestor background.
-    const paint = await node.evaluate(element => {
-      const style = getComputedStyle(element);
-      let background = style.backgroundColor, ancestor = element.parentElement;
-      while (background === 'rgba(0, 0, 0, 0)' && ancestor) {
-        background = getComputedStyle(ancestor).backgroundColor;
-        ancestor = ancestor.parentElement;
-      }
-      return { ink: style.color, background };
-    });
-    this.expectContrast([paint]);
+    // The Library panel re-renders after its settings fetch, so a resolved node can be replaced
+    // before it is measured; a detached node reports empty colors. Re-resolve until it is connected.
+    await expect(async () => {
+      // parity-check: allow-read-only-measurement-evaluate -- inspect rendered ink and its painted ancestor background.
+      const paint = await node.evaluate(element => {
+        const style = getComputedStyle(element);
+        let background = style.backgroundColor, ancestor = element.parentElement;
+        while (background === 'rgba(0, 0, 0, 0)' && ancestor) {
+          background = getComputedStyle(ancestor).backgroundColor;
+          ancestor = ancestor.parentElement;
+        }
+        return { connected: element.isConnected, ink: style.color, background };
+      });
+      expect(paint.connected, 'measured node is still attached to the page').toBe(true);
+      this.expectContrast([paint]);
+    }).toPass();
   }
 
   async expectLibraryReadOnly() {

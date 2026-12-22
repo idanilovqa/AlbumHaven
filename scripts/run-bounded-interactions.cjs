@@ -20,12 +20,16 @@
 // --python-evidence <file> runs nothing: it checks that every Python contract
 // was measured by its own test in a pytest run that recorded its evidence to
 // <file>. CI uses it after the full Python suite.
+// --node-evidence <directory> also runs nothing: it applies the --node-only
+// checks to the reports `run-node-tests.cjs --reports=<directory>` wrote, so
+// the complete Node suite need not run its contracts a second time.
 
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { discoverRepository, interactionsForPaths, loadRegistry } = require('./ci/validate-bounded-interactions.cjs');
+const { EVIDENCE_FILE } = require('./ci/run-node-tests.cjs');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const EVIDENCE_ENV = 'BOUNDED_INTERACTION_EVIDENCE';
@@ -66,7 +70,7 @@ function selectedTests(entries, changedPaths) {
   return [...all].filter(selection => !selection.includes('::') || !all.has(fileOf(selection))).sort();
 }
 
-const evidencePath = reportDir => path.join(reportDir, 'bounded-interactions-evidence.jsonl');
+const evidencePath = reportDir => path.join(reportDir, EVIDENCE_FILE);
 
 // Each selected entry's own test must have measured the entry's id, or every id
 // in its explicit `measures` list.
@@ -105,13 +109,30 @@ function readReport(report) {
   }
 }
 
+const skippedNodeTest = test => `node test "${test.name}" was ${test.skipped === 'todo' ? 'marked todo' : 'skipped'}`;
+
 // Node test runs: every selected test must actually run.
 function nodeReportErrors(report) {
   const cases = readReport(report);
   if (!cases) return [`node test report ${report} was not written`];
   if (!cases.length) return ['node test run reported no tests'];
-  return cases.filter(test => test.skipped)
-    .map(test => `node test "${test.name}" was ${test.skipped === 'todo' ? 'marked todo' : 'skipped'}`);
+  return cases.filter(test => test.skipped).map(skippedNodeTest);
+}
+
+// A finished run of the complete Node suite: every selected file ran, none of its
+// tests was skipped, and each entry's own test is in a file the entry's command names.
+function nodeSuiteErrors(reportDir, files, entries) {
+  const reports = fs.existsSync(reportDir)
+    ? fs.readdirSync(reportDir).filter(name => /^node-tests-.*\.xml$/.test(name)).map(name => path.join(reportDir, name)) : [];
+  if (!reports.length) return [`no Node suite report in ${reportDir}`];
+  const cases = reports.flatMap(report => readReport(report) || []);
+  const ran = new Set(cases.map(test => JSON.stringify([test.classname, test.name])));
+  return [
+    ...files.filter(file => !cases.some(test => test.classname === file)).map(file => `${file} did not run`),
+    ...cases.filter(test => test.skipped && files.includes(test.classname)).map(skippedNodeTest),
+    ...entries.filter(entry => !testSelections(entry.command).some(file => ran.has(JSON.stringify([file, entry.testIdentity]))))
+      .map(entry => `${entry.id}: its test "${entry.testIdentity}" did not run in the file its command names`),
+  ];
 }
 
 // Pytest runs: no selected test may be skipped, and each selection (file or
@@ -137,7 +158,7 @@ const isPython = selection => fileOf(selection).endsWith('.py');
 
 function buildCommands({
   registry, changedPaths = null, discovery, python = process.env.PYTHON || 'python', reportDir = os.tmpdir(), nodeOnly = false,
-  pythonEvidence = null,
+  pythonEvidence = null, nodeEvidence = null,
 }) {
   const entries = selectedEntries(registry, changedPaths, discovery);
   if (pythonEvidence) {
@@ -147,6 +168,13 @@ function buildCommands({
   const selections = selectedTests(entries, changedPaths);
   const nodeFiles = [...new Set(selections.filter(selection => !isPython(selection)).map(fileOf))];
   const pythonSelections = selections.filter(isPython);
+  const measuredInNode = entries.filter(entry => testSelections(entry.command).every(selection => !isPython(selection)));
+  if (nodeEvidence) {
+    return [[null, [], () => [
+      ...nodeSuiteErrors(nodeEvidence, nodeFiles, measuredInNode),
+      ...evidenceErrors(measuredInNode, evidencePath(nodeEvidence)),
+    ]]];
+  }
   const commands = nodeOnly ? [] : [[process.execPath, ['scripts/ci/validate-bounded-interactions.cjs']]];
   if (nodeFiles.length) {
     const report = path.join(reportDir, 'bounded-interactions-node.xml');
@@ -163,9 +191,7 @@ function buildCommands({
       () => pytestReportErrors(report, pythonSelections)]);
   }
   // A check-only final stage: every selected contract measured its entry.
-  const measured = nodeOnly
-    ? entries.filter(entry => testSelections(entry.command).every(selection => !isPython(selection)))
-    : entries;
+  const measured = nodeOnly ? measuredInNode : entries;
   if (measured.length) commands.push([null, [], () => evidenceErrors(measured, evidencePath(reportDir))]);
   return commands;
 }
@@ -196,13 +222,15 @@ async function main(argv = process.argv.slice(2)) {
     : null;
   const evidenceIndex = argv.indexOf('--python-evidence');
   const pythonEvidence = evidenceIndex >= 0 ? path.resolve(argv[evidenceIndex + 1]) : null;
+  const nodeEvidenceIndex = argv.indexOf('--node-evidence');
+  const nodeEvidence = nodeEvidenceIndex >= 0 ? path.resolve(argv[nodeEvidenceIndex + 1]) : null;
   const registry = loadRegistry(REPO_ROOT);
   const discovery = changedPaths ? await discoverRepository({ registry }) : undefined;
   const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bounded-interactions-'));
   process.env[EVIDENCE_ENV] = evidencePath(reportDir);
   try {
     return runCommands(buildCommands({
-      registry, changedPaths, discovery, reportDir, nodeOnly: argv.includes('--node-only'), pythonEvidence,
+      registry, changedPaths, discovery, reportDir, nodeOnly: argv.includes('--node-only'), pythonEvidence, nodeEvidence,
     }));
   } finally {
     fs.rmSync(reportDir, { recursive: true, force: true });

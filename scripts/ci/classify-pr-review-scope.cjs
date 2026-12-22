@@ -462,6 +462,11 @@ function runCli(env = process.env) {
     intermediate: areaShards,
     'focused-e2e': areaShards,
   }[pipeline.pipelineMode];
+  // P9-CI-041: the selected shards run as lanes of their contract jobs, each job running only its selected lanes.
+  const functionalJobs = require('./validate-functional-shards.cjs').functionalJobsForShards(
+    require('../../tests/ci/functional-shards.json'),
+    functionalShards,
+  );
   const performanceShards = {
     full: runs('e2e_performance_ci') ? (changeClass === 'shared-fixture' ? impactShards : PERFORMANCE_SHARDS) : [],
     intermediate: runs('e2e_performance_ci') ? impactShards : [],
@@ -495,6 +500,7 @@ function runCli(env = process.env) {
     `focused_performance_targets_json=${JSON.stringify(pipeline.focusedPerformanceTargets)}`,
     `focused_run_cases_json=${JSON.stringify(focusedSelection.selectedCases.map((ownedCase) => ownedCase.case))}`,
     `functional_shards_json=${JSON.stringify(functionalShards)}`,
+    `functional_jobs_json=${JSON.stringify(functionalJobs)}`,
     `performance_shards_json=${JSON.stringify(performanceShards)}`,
     `change_class=${changeClass}`,
     `selected_jobs_json=${JSON.stringify(selectedJobs)}`,

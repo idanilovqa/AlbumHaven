@@ -138,6 +138,10 @@ class MusicBrainzCorrectionService:
             decision=decision, from_states=states[section], rows=rows, section=section if rows is None else None,
             actor_account_id=actor_account_id, observed_at=self._now())
 
+    def clear_applied(self, *, actor_account_id: int | None) -> int:
+        """Clear applied: how many applied, written or undone rows left the Edits Queue."""
+        return self._repository.clear_applied(actor_account_id=actor_account_id, observed_at=self._now())
+
     def save_move_target(self, *, album_key: str, local_track_id: int, parent_path: str, folder_name: str,
                          folder_name_custom: bool, actor_account_id: int | None) -> bool:
         """Save (or with no parent, clear) the folder a user named for a found track; False when the track has no
@@ -145,6 +149,22 @@ class MusicBrainzCorrectionService:
         return self._repository.save_move_target(
             album_key=album_key, local_track_id=local_track_id, parent_path=parent_path, folder_name=folder_name,
             folder_name_custom=folder_name_custom, actor_account_id=actor_account_id, observed_at=self._now())
+
+    def split_plan(self, *, album_key: str) -> dict[str, object] | None:
+        """What the album's one file becomes (its Split dialog), read by the album's key: the files a split makes, or
+        for a file the app does not cut the tracks its CUE sheet plays (``cue``); each part's name and length. None
+        when the album is not one file."""
+        from music_app.services.musicbrainz_one_file import file_name, part_names, split_format
+
+        plan = self._repository.one_file_plan(library_id=None, album_key=album_key)
+        if plan is None:
+            return None
+        how = split_format(str(plan["path"]))
+        tracks = (plan.get("written") or {}).get("tracks") or plan["tracks"]
+        names = part_names(str(plan["path"]), tracks) if how else [str(track.get("title") or "") for track in tracks]
+        return {"file_name": file_name(str(plan["path"])), "cue": how is None, "reencoded": how not in (None, "copy"),
+                "parts": [{"name": name, "length_seconds": round(int(track.get("length_ms") or 0) / 1000)}
+                          for name, track in zip(names, tracks)]}
 
     def save_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None) -> dict[str, object]:
         return self._settings_payload(self._repository.save_settings(

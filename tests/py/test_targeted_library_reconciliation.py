@@ -2105,3 +2105,77 @@ def test_a_root_added_in_settings_publishes_without_waiting_for_stable_writes(tm
 
     assert result.health != "stable_write_unavailable" and len(waits) == waited
     assert set(repository.calls[-1]["active_file_entries"]) == {str(track)}
+
+
+def _stored_entry(path: Path, *, mtime: float | None = None) -> dict[str, object]:
+    from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+
+    stat = path.stat()
+    return {"path": str(path), "mtime": stat.st_mtime if mtime is None else mtime, "size": stat.st_size,
+            "title": path.stem, "album": "Tender Buttons", "album_artist": "Broadcast", "artist": "Broadcast",
+            "artists": ["Broadcast"], "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION, "release_date": None,
+            "compilation_tag": None}
+
+
+def _worker_watch_reconciler(tmp_path, *, stale: str = ""):
+    """An album whose stored rows already hold what is on disk (the app's own save published them), except the
+    file named by `stale`, whose stored mtime is older."""
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    root = tmp_path / "Music"
+    album = root / "Broadcast" / "Tender Buttons"
+    album.mkdir(parents=True)
+    for name in ("01.flac", "02.flac"):
+        (album / name).write_bytes(name.encode())
+
+    class StoredRepository(RecordingRepository):
+        def load_file_entries(self, paths):
+            return {str(path): _stored_entry(Path(path), mtime=1.0 if Path(path).name == stale else None)
+                    for path in paths}
+
+    read_paths: list[Path] = []
+    repository = StoredRepository()
+    reconciler = TargetedLibraryReconciler(
+        {"SUPPORTED_EXTENSIONS": {".flac"}, "IMAGE_EXTENSIONS": set()},
+        repository=repository,
+        root_definitions=[{"id": "main", "path": root, "category": "main_library_roots"}],
+        metadata_reader=lambda path: read_paths.append(path) or _stored_entry(path),
+        wait=lambda _seconds: None,
+    )
+    return reconciler, repository, read_paths, album
+
+
+def test_a_watcher_event_for_an_already_published_write_publishes_nothing(tmp_path):
+    """Background worker slice 5: the worker's watcher cannot see web's in-process save suppression, so an event
+    the app's own save caused finds every file's stored size and mtime already current and publishes nothing."""
+    reconciler, repository, read_paths, album = _worker_watch_reconciler(tmp_path)
+
+    result = reconciler.reconcile(_request(paths=(album / "01.flac",)), reuse_unchanged_entries=True,
+                                  publish_unchanged=False, require_stable_writes=False)
+
+    assert (result.revision, result.affected_album_keys, result.health) == (0, (), "unchanged")
+    assert read_paths == []
+    assert repository.calls == []
+
+
+def test_a_watcher_event_for_a_changed_file_still_reads_and_publishes_it(tmp_path):
+    """A failed save (or a write by another program) leaves the stored row behind the file: that file is read and
+    the album is published as before."""
+    reconciler, repository, read_paths, album = _worker_watch_reconciler(tmp_path, stale="02.flac")
+
+    result = reconciler.reconcile(_request(paths=(album / "02.flac",)), reuse_unchanged_entries=True,
+                                  publish_unchanged=False, require_stable_writes=False)
+
+    assert result.revision == 12
+    assert [path.name for path in read_paths] == ["02.flac"]
+    assert set(repository.calls[0]["active_file_entries"]) == {str(album / "01.flac"), str(album / "02.flac")}
+
+
+def test_a_watcher_deletion_publishes_even_when_every_remaining_file_is_unchanged(tmp_path):
+    reconciler, repository, _read_paths, album = _worker_watch_reconciler(tmp_path)
+
+    result = reconciler.reconcile(_request(paths=(album / "01.flac",), deleted_paths=(album / "03.flac",)),
+                                  reuse_unchanged_entries=True, publish_unchanged=False, require_stable_writes=False)
+
+    assert result.revision == 12
+    assert repository.calls[0]["deleted_paths"] == (str(album / "03.flac"),)

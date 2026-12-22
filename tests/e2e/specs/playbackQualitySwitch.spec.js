@@ -157,7 +157,7 @@ async function readTaskMs(session) {
   return 1000 * metrics.find(({ name }) => name === 'TaskDuration').value;
 }
 
-test('FTC-PLAYER-034 a weakening and recovering connection changes the playing song\'s step without a pause or stall, on a 4x slower processor, while another computer shows it playing elsewhere', { tag: '@area:playback' }, async ({
+test('FTC-PLAYER-034 a weakening and recovering connection changes the playing song\'s step without a pause or stall, on a 4x slower processor, while another computer shows it playing elsewhere', { tag: ['@area:playback', '@runner-exclusive'] }, async ({
   appBarActions,
   context,
   galleryActions,

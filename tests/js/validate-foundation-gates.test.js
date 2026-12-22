@@ -6,23 +6,9 @@ const test = require('node:test');
 const repoRoot = path.resolve(__dirname, '..', '..');
 const workflowPath = path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml');
 const requirementsPath = path.join(repoRoot, 'requirements-runtime.txt');
-const packagePath = path.join(repoRoot, 'package.json');
 const allowedSkipsPath = path.join(repoRoot, 'tests', 'ci', 'pytest-allowed-skips.json');
 const testDataMatrixPath = path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json');
 const validatorPath = path.join(repoRoot, 'scripts', 'ci', 'validate-foundation-gates.cjs');
-
-function recursivelyDiscoverNodeTests(directory) {
-  return fs.readdirSync(directory, { withFileTypes: true })
-    .flatMap((entry) => {
-      const entryPath = path.join(directory, entry.name);
-      if (entry.isDirectory()) {
-        return recursivelyDiscoverNodeTests(entryPath);
-      }
-      return entry.isFile() && entry.name.endsWith('.test.js') ? [entryPath] : [];
-    })
-    .map((entryPath) => path.relative(repoRoot, entryPath).replaceAll('\\', '/'))
-    .sort();
-}
 
 function replaceInJob(workflow, jobName, pattern, replacement) {
   const start = workflow.indexOf(`  ${jobName}:`);
@@ -49,12 +35,18 @@ test('foundation workflow uses a published Chrome pin and matches component snap
     assert.match(job, /chrome-version:\s*["']151\.0\.7922\.138["']/);
     if (jobName === 'test_components') assert.match(job, /runs-on:\s*windows-2025/);
   }
-  for (const jobName of ['test_node_windows', 'test_python', 'e2e_functional']) {
+  for (const jobName of ['test_node_windows', 'test_python']) {
     const start = workflow.indexOf(`  ${jobName}:`);
     const next = workflow.slice(start + 1).match(/\n {2}[A-Za-z_][A-Za-z0-9_]*:\r?\n/);
     const job = workflow.slice(start, next ? start + 1 + next.index : workflow.length);
     assert.match(job, /name:\s*Write .*foundation version manifest[\s\S]*?run:\s*\|\r?\n\s+\$env:PGPASSWORD = \$null/);
   }
+  // Each functional lane writes its own manifest after clearing the inherited admin password (P9-CI-041).
+  const functionalJob = workflow.slice(workflow.indexOf('  e2e_functional:'), workflow.indexOf('\n  e2e_performance_ci:'));
+  assert.match(functionalJob, /run-functional-job\.ps1/);
+  assert.doesNotMatch(functionalJob, /name:\s*Write functional foundation version manifest/);
+  const functionalLane = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'ci', 'run-functional-lane.ps1'), 'utf8');
+  assert.match(functionalLane, /\$env:PGPASSWORD = \$null[\s\S]*?write-foundation-version-manifest\.cjs --profile=windows/);
   const performanceStart = workflow.indexOf('  e2e_performance_ci:');
   const performanceEnd = workflow.indexOf('\n  pr_agent_review:', performanceStart);
   const performanceJob = workflow.slice(performanceStart, performanceEnd);
@@ -103,30 +95,9 @@ test('foundation validator enforces the approved portable and Windows gate contr
   const validator = require(validatorPath);
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   const requirements = fs.readFileSync(requirementsPath, 'utf8');
-  const packageJson = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
 
   assert.deepEqual(validator.validateWorkflowContract(workflow), []);
   assert.deepEqual(validator.validateDependencyContract(requirements), []);
-  assert.equal(
-    packageJson.scripts['test:js:all'],
-    'node scripts/ci/validate-foundation-gates.cjs --run-node-tests',
-    'the complete Node suite must execute the validator\'s recursive discovery result',
-  );
-
-  const expectedNodeTests = recursivelyDiscoverNodeTests(path.join(repoRoot, 'tests', 'js'));
-  assert.ok(expectedNodeTests.length > 0);
-  assert.deepEqual(validator.discoverNodeTestFiles(repoRoot), expectedNodeTests);
-  let nodeInvocation;
-  assert.equal(validator.runNodeTests(repoRoot, {
-    spawnSyncFn(executable, args, options) {
-      nodeInvocation = { executable, args, options };
-      return { status: 0 };
-    },
-  }), 0);
-  assert.equal(nodeInvocation.executable, process.execPath);
-  assert.deepEqual(nodeInvocation.args.slice(0, 2), ['--test', '--test-concurrency=1']);
-  assert.deepEqual(nodeInvocation.args.slice(2), expectedNodeTests);
-  assert.equal(nodeInvocation.options.cwd, repoRoot);
   assert.equal(validator.parsePlaywrightList([
     'Listing tests:',
     '  coverLookupTaskCard.spec.js:30:1 › first component case',
@@ -275,7 +246,7 @@ test('foundation validator enforces the approved portable and Windows gate contr
       /bounded interaction inventory/i,
     ],
     [
-      replaceInJob(workflow, 'test_js', /run: node scripts\/run-bounded-interactions\.cjs --node-only/, 'run: node scripts/run-bounded-interactions.cjs --node-only --changed-paths none.txt'),
+      replaceInJob(workflow, 'test_js', /run: node scripts\/run-bounded-interactions\.cjs --node-evidence/, 'run: node scripts/run-bounded-interactions.cjs --changed-paths none.txt'),
       /skip-free bounded interaction JavaScript contracts/i,
     ],
     [workflow.replaceAll('node-version: "22"', 'node-version: "20"'), /Node(?:\.js)? 22/i],
@@ -311,8 +282,12 @@ test('foundation validator enforces the approved portable and Windows gate contr
       /every verification gate must read the Phase 7 auth suite's own result/,
     ],
     [
-      workflow.replace('e2e_phase7_admin: needs.e2e_phase7.outputs.admin_result || "skipped",', ''),
-      /every verification gate must read the Phase 7 admin suite's own result/,
+      workflow.replace("PHASE7_ADMIN_BOUNDARY_RESULT: ${{ needs.e2e_phase7_boundary.outputs.admin_result || 'skipped' }}", ''),
+      /every verification gate must read the Phase 7 admin suite as both shards' joined result/,
+    ],
+    [
+      replaceInJob(workflow, 'e2e_phase7_boundary', /      admin_result: [^\r\n]*\r?\n/, ''),
+      /Phase 7 capability-boundary job must output its admin shard's own result/,
     ],
     [
       replaceInJob(workflow, 'test_python', /enable-cache:\s*false/, 'enable-cache: true'),
@@ -362,7 +337,7 @@ test('foundation validator rejects every test family losing its review-success d
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   for (const job of [
     'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
-    'e2e_phase7', 'e2e_mobile', 'e2e_functional', 'e2e_performance_ci',
+    'e2e_phase7', 'e2e_mobile', 'e2e_functional', 'e2e_performance_ci', 'e2e_performance_library_image',
   ]) {
     assertWorkflowDrift(validator, workflow,
       replaceInJob(workflow, job, /      - review_prerequisites\r?\n/, ''),
@@ -374,4 +349,61 @@ test('foundation validator rejects every test family losing its review-success d
       replaceInJob(workflow, job, /!cancelled\(\)/, 'always()'),
       /cancellable job condition/);
   }
+});
+
+test('the short jobs start in wave two, after the long jobs have taken the first slots', () => {
+  const validator = require(validatorPath);
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  assert.deepEqual(validator.validateWorkflowContract(workflow), []);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'test_python', /      - start_wave_two\r?\n/, ''),
+    /test_python must start in wave two/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'e2e_mobile', /needs\.start_wave_two\.result == 'success' && /, ''),
+    /e2e_mobile must start in wave two/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'e2e_functional', /      - codex_review\r?\n/, '      - codex_review\n      - start_wave_two\n'),
+    /e2e_functional is a long job and must not wait for start_wave_two/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'start_wave_two', /run: sleep 45/, 'run: npm ci && sleep 45'),
+    /start_wave_two must only wait, on ubuntu-latest/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'start_wave_two', /  start_wave_two:/, '  start_wave_2:'),
+    /must keep the start_wave_two job/);
+});
+
+test('workflow rules find each job by name, so reordering jobs changes no result', () => {
+  const validator = require(validatorPath);
+  const workflow = fs.readFileSync(workflowPath, 'utf8').replace(/\r\n/g, '\n');
+  const header = /^ {2}e2e_functional:\n/m.exec(workflow);
+  const next = /^ {2}[A-Za-z0-9_-]+:\n/m.exec(workflow.slice(header.index + header[0].length));
+  const end = header.index + header[0].length + next.index;
+  const functional = workflow.slice(header.index, end);
+  const without = workflow.slice(0, header.index) + workflow.slice(end);
+  const jobs = without.indexOf('\njobs:\n') + '\njobs:\n'.length;
+  const moved = `${without.slice(0, jobs)}${functional}${without.slice(jobs)}`;
+  assert.notEqual(moved, workflow);
+  assert.deepEqual(validator.validateWorkflowContract(moved), []);
+});
+
+test('the ownership checks run once, in ci_ownership, on Windows, and nothing but the gate waits for them', () => {
+  const validator = require(validatorPath);
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  assert.deepEqual(validator.validateWorkflowContract(workflow), []);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'ci_ownership', /runs-on: windows-2025/, 'runs-on: ubuntu-latest'),
+    /ci_ownership must list the tests on windows-2025/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'ci_ownership', / \|\| needs\.review_scope\.outputs\.run_performance == 'true'/, ''),
+    /ci_ownership must run whenever functional or performance runs/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'e2e_functional', /      - name: Run functional lanes\r?\n/,
+      '      - name: Validate functional shard ownership\n        run: node scripts/ci/validate-functional-shards.cjs --list\n\n      - name: Run functional lanes\n'),
+    /only ci_ownership runs node scripts\/ci\/validate-functional-shards\.cjs --list, once/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'ci_ownership', /      - name: Validate performance matrix ownership\r?\n        run: [^\n]+\n/, ''),
+    /only ci_ownership runs node scripts\/ci\/validate-performance-matrix\.cjs --list, once/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'e2e_functional', /      - codex_review\r?\n/, '      - codex_review\n      - ci_ownership\n'),
+    /no job but the Cloud Verification Gate may wait for ci_ownership/);
 });

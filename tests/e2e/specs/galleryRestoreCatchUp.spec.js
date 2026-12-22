@@ -39,7 +39,7 @@ function heaviestFunctions(profile, count = 12) {
     .map(([name, ms]) => `${ms.toFixed(1).padStart(7)} ms  ${name}`).join('\n');
 }
 
-test('FTC-GALLERY-RESTORE-001 a database restored under the running app catches the open gallery up live, with progress', { tag: '@area:gallery-search' }, async ({
+test('FTC-GALLERY-RESTORE-001 a database restored under the running app catches the open gallery up live, with progress', { tag: ['@area:gallery-search', '@runner-exclusive'] }, async ({
   freshBrowserSession,
   galleryActions,
   managedAppLifecycle,

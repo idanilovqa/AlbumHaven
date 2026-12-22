@@ -273,20 +273,30 @@ def test_a_folder_of_two_identified_albums_and_an_unidentified_file_is_left_out_
 
 
 def test_entries_without_an_id_never_join_a_different_album(tmp_path):
+    # Two files per album: a folder of lone files of unrelated albums holds loose tracks, not albums (below).
     folder = tmp_path / "Unsorted Music"
+    albums = (("Harbor Lights", "Tidal Atlas", 12), ("Copper Fen", "Low Meridian", None), ("Harbor Lights", "Glass Weir", None))
     entries = {
-        str(folder / f"{index}.mp3"): {"album_artist": artist, "album": album, "album_id": album_id}
-        for index, (artist, album, album_id) in enumerate(
-            (("Kansas", "Leftoverture", 12), ("Iona", "Beyond These Shores", None), ("Kansas", "Monolith", None)),
-            start=1,
-        )
+        str(folder / f"{album} {track}.mp3"): {"album_artist": artist, "album": album, "album_id": album_id}
+        for artist, album, album_id in albums for track in (1, 2)
     }
 
     jobs = cover_refresh_planning.build_cover_refresh_jobs(entries)
 
     assert {(job["album"], job["album_id"], len(job["track_paths"])) for job in jobs} == {
-        ("Leftoverture", 12, 1), ("Beyond These Shores", None, 1), ("Monolith", None, 1),
+        ("Tidal Atlas", 12, 2), ("Low Meridian", None, 2), ("Glass Weir", None, 2),
     }
+
+
+def test_lone_files_of_unrelated_albums_in_one_folder_are_loose_tracks_with_no_cover_search(tmp_path):
+    folder = tmp_path / "Unsorted Music"
+    entries = {
+        str(folder / f"{index}.mp3"): {"album_artist": artist, "album": album, "album_id": None}
+        for index, (artist, album) in enumerate(
+            (("Harbor Lights", "Tidal Atlas"), ("Copper Fen", "Low Meridian"), ("Harbor Lights", "Glass Weir")), start=1)
+    }
+
+    assert cover_refresh_planning.build_cover_refresh_jobs(entries) == []
 
 
 def test_build_cover_refresh_jobs_groups_folder_tracks_and_logs_summary(tmp_path: Path):

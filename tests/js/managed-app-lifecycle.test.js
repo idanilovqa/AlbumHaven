@@ -267,11 +267,13 @@ for (const [label, options] of [['the device copy switched off', { appCopy: 'off
   test(`a restart with ${label} asks for exactly that and waits for ready`, async () => {
     const { createManagedAppLifecycle } = await loadManagedAppLifecycle();
     const { root, controlDirectory } = createOwnedDirectories();
+    let currentTime = 0;
     try {
       const lifecycle = createManagedAppLifecycle({
         environment: createValidEnvironment(root, controlDirectory), createNonce: () => 'option-restart',
-        pollIntervalMs: 1, timeoutMs: 100,
-        async sleep() {
+        pollIntervalMs: 1, timeoutMs: 100, now: () => currentTime,
+        async sleep(milliseconds) {
+          currentTime += milliseconds;
           assert.deepEqual(JSON.parse(fs.readFileSync(path.join(controlDirectory, 'restart-request.json'), 'utf8')),
             { nonce: 'option-restart', ...options });
           fs.writeFileSync(path.join(controlDirectory, 'restart-ack.json'), JSON.stringify({ nonce: 'option-restart', status: 'ready' }));

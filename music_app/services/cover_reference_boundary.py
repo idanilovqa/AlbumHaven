@@ -446,6 +446,32 @@ def _with_paths(text: str, library_id: int | None, resolve_covers: ResolveCovers
 
 
 _REWRITTEN_CONTENT_TYPES = ("application/json", "text/html")
+# Decoding and scanning are linear in the body: from this size they run in the threadpool, never on the event
+# loop (#484 run 50491869801: 256 ms in `carries_cover_paths` on a 2.9 MB poll answer).
+_OFF_LOOP_BODY_BYTES = _TIMED_RESPONSE_CHARS
+
+
+def _request_text(body: bytes) -> tuple[str, bool]:
+    """The request body as text, and whether it carries a reference to resolve."""
+    text = body.decode("utf-8", errors="surrogateescape")
+    return text, carries_cover_references(text) or _INBOUND_TRACK.search(text) is not None
+
+
+def _response_text(body: bytes) -> tuple[str, bool]:
+    """The response body as text, and whether it carries anything to publish."""
+    text = body.decode("utf-8", errors="surrogateescape")
+    return text, carries_cover_paths(text) or carries_track_paths(text) or carries_gated_fields(text)
+
+
+async def _scanned(scan: Callable[[bytes], tuple[str, bool]], body: bytes) -> tuple[str, bool]:
+    return await run_in_threadpool(scan, body) if len(body) >= _OFF_LOOP_BODY_BYTES else scan(body)
+
+
+def _encoded(rewrite: Callable[..., str], *args, **kwargs) -> bytes:
+    """A rewrite and its encoding, in one threadpool call."""
+    return rewrite(*args, **kwargs).encode("utf-8", errors="surrogateescape")
+
+
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
@@ -525,13 +551,11 @@ class CoverReferenceBoundary:
                 if not message.get("more_body"):
                     break
             body = b"".join(request_chunks)
-            text = body.decode("utf-8", errors="surrogateescape")
-            if carries_cover_references(text) or _INBOUND_TRACK.search(text):
-                rewritten = await run_in_threadpool(_with_paths, text, await library_id(), resolve_covers, resolve_tracks)
-            else:
-                rewritten = text
-            if rewritten is not text:
-                body = rewritten.encode("utf-8", errors="surrogateescape")
+            text, carries_references = await _scanned(_request_text, body)
+            if carries_references:
+                body = await run_in_threadpool(
+                    _encoded, _with_paths, text, await library_id(), resolve_covers, resolve_tracks,
+                )
                 scope = {**scope, "headers": _with_length(headers, len(body))}
             replayed = False
             client_receive = receive
@@ -564,17 +588,17 @@ class CoverReferenceBoundary:
             if message.get("more_body"):
                 return
             body = b"".join(chunks)
-            text = body.decode("utf-8", errors="surrogateescape")
+            text, publishable = await _scanned(_response_text, body)
             headers = list(start.get("headers") or [])
             status = start.get("status", 200)
-            if carries_cover_paths(text) or carries_track_paths(text) or carries_gated_fields(text):
+            if publishable:
                 html = _header(headers, b"content-type").lower().startswith("text/html")
                 route = scope.get("path", "")
                 owner_surface = route.startswith(OWNER_SURFACE_ROUTES) or route in ALBUM_TRACK_ROUTES
                 naming_started_at = perf_counter()
                 try:
-                    published = await run_in_threadpool(
-                        _with_references, text, await library_id(), name_covers, name_tracks, allowed,
+                    body = await run_in_threadpool(
+                        _encoded, _with_references, text, await library_id(), name_covers, name_tracks, allowed,
                         html=html, owner_surface=owner_surface,
                     )
                     if len(text) >= _TIMED_RESPONSE_CHARS:
@@ -586,10 +610,9 @@ class CoverReferenceBoundary:
                 except Exception as error:
                     # A track path never leaves as itself: without its reference there is no response.
                     _LOGGER.warning("track references: naming failed (%s); the response was refused", type(error).__name__)
-                    status, published = 503, json.dumps({"ok": False, "error": "The library is busy. Try again."})
+                    status, body = 503, json.dumps({"ok": False, "error": "The library is busy. Try again."}).encode()
                     headers = [(key, value) for key, value in headers if key.lower() != b"content-type"]
                     headers.append((b"content-type", b"application/json"))
-                body = published.encode("utf-8", errors="surrogateescape")
                 headers = _with_length(headers, len(body))
             await send({**start, "status": status, "headers": headers})
             await send({"type": "http.response.body", "body": body, "more_body": False})

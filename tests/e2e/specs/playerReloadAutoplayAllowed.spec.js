@@ -13,7 +13,7 @@ const PLAYING_TRACK_ARTIST = 'Playback Start Signals';
 const SUSTAINED_PLAYBACK_SECONDS = 12;
 const LONG_SUSTAINED_PLAYBACK_SECONDS = 60;
 
-test(`${CASE_ID} allowed Chrome policy automatically continues playback after reload`, { tag: '@area:playback' }, async ({
+test(`${CASE_ID} allowed Chrome policy automatically continues playback after reload`, { tag: ['@area:playback', '@runner-exclusive'] }, async ({
   galleryActions,
   globalPlayerActions,
   page,

@@ -44,3 +44,40 @@ def test_a_store_names_new_covers_once_its_runtime_leaves_browse_only():
     named = store.references_for(1, {"/music/Lisbon/cover-existing-1.jpg": "candidate"})
     assert set(named) == {"/music/Lisbon/cover-existing-1.jpg"}
     assert len(inserts) == 1
+
+
+def test_naming_covers_that_have_their_references_never_writes():
+    # FTC-GALLERY-NAV-036 (run 50591244234): a restarted server named stored covers through `on conflict do update`,
+    # which locks each row even when it changes nothing, so a gallery read waited for a commit.
+    stored = {"/music/a.jpg": ("ref-a", "cover"), "/music/b.jpg": ("ref-b", "candidate")}
+    inserted = []
+
+    class Connection:
+        def execute(self, sql, params):
+            if sql.lstrip().startswith("insert"):
+                inserted.append(list(params[1]))
+                for path, kind in zip(params[1], params[2]):
+                    stored[path] = (stored.get(path, (f"ref-{path}", kind))[0], kind)
+                return None
+            rows = [{"private_path": path, "reference": stored[path][0], "kind": stored[path][1]}
+                    for path in params[1] if path in stored]
+            return type("Cursor", (), {"fetchall": lambda _self: rows})()
+
+    @contextmanager
+    def connect(_url, workload=None):
+        yield Connection()
+
+    def restarted():
+        return CoverReferenceStore({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, connect=connect)
+
+    assert restarted().references_for(1, {"/music/a.jpg": "cover", "/music/b.jpg": "candidate"}) == {
+        "/music/a.jpg": "ref-a", "/music/b.jpg": "ref-b"}
+    # A stored cover asked for as a candidate stays a cover, without a write.
+    assert restarted().references_for(1, {"/music/a.jpg": "candidate"}) == {"/music/a.jpg": "ref-a"}
+    assert inserted == []
+
+    # Only a new file and a candidate that becomes a cover are written.
+    named = restarted().references_for(1, {"/music/a.jpg": "cover", "/music/b.jpg": "cover", "/music/c.jpg": "cover"})
+    assert inserted == [["/music/b.jpg", "/music/c.jpg"]]
+    assert named == {"/music/a.jpg": "ref-a", "/music/b.jpg": "ref-b", "/music/c.jpg": "ref-/music/c.jpg"}
+    assert stored["/music/b.jpg"] == ("ref-b", "cover")

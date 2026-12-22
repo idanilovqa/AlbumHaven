@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -217,28 +218,115 @@ def test_backfill_keeps_album_folder_previews_once_previews_live_elsewhere(tmp_p
     assert track.read_bytes() == b"audio"
 
 
-def test_backfill_pauses_for_foreground_activity_then_resumes(tmp_path):
+def _single_cover_backfill(tmp_path, *, generate, quiet_seconds):
     from music_app.services.cover_preview_backfill import CoverPreviewBackfill
 
     source = tmp_path / "Artist" / "Album" / "cover.jpg"
     connection = _Connection([{"cover_path": str(source)}])
-    generated = threading.Event()
-    worker = CoverPreviewBackfill(
+    return CoverPreviewBackfill(
         {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://app@example/library"},
         connect=lambda *_args, **_kwargs: _ConnectionContext(connection),
-        generate=lambda *_args, **_kwargs: generated.set(),
-        quiet_seconds=0.08,
+        generate=generate,
+        quiet_seconds=quiet_seconds,
         throttle_seconds=0,
         rescan_seconds=60,
     )
 
+
+def test_backfill_pauses_for_foreground_activity_then_resumes(tmp_path):
+    """Generation waits the whole quiet period after the foreground activity.
+    Asserted by order on the backfill's own clock, not by a wall-clock window:
+    a slow runner can only make generation later, never earlier."""
+    quiet_seconds = 0.08
+    generated_at: list[float] = []
+    generated = threading.Event()
+
+    def generate(*_args, **_kwargs):
+        generated_at.append(time.monotonic())
+        generated.set()
+
+    worker = _single_cover_backfill(tmp_path, generate=generate, quiet_seconds=quiet_seconds)
+
+    noted_at = time.monotonic()  # At or before the time the backfill records for the note.
     worker.note_foreground_activity()
     worker.start()
     try:
-        assert not generated.wait(timeout=0.03)
-        assert generated.wait(timeout=0.5)
+        assert generated.wait(timeout=5)
     finally:
         worker.stop(timeout_seconds=1)
+
+    assert len(generated_at) == 1
+    assert generated_at[0] - noted_at >= quiet_seconds
+
+
+class _SteppedClock:
+    """The backfill's `time.monotonic`, set by the test. It records each value
+    the backfill's worker thread reads, which is each time the worker checks
+    how long the foreground has been idle (and once when it generates)."""
+
+    def __init__(self, now: float) -> None:
+        self.now = now
+        self._worker_reads: list[float] = []
+        self._changed = threading.Condition()
+        self._test_thread = threading.get_ident()
+
+    def monotonic(self) -> float:
+        now = self.now
+        if threading.get_ident() != self._test_thread:
+            with self._changed:
+                self._worker_reads.append(now)
+                self._changed.notify_all()
+        return now
+
+    def await_worker_reads(self, *, at_least: float, count: int = 1) -> None:
+        with self._changed:
+            assert self._changed.wait_for(
+                lambda: sum(read >= at_least for read in self._worker_reads) >= count, timeout=5
+            ), f"the worker never read the clock at {at_least} {count} time(s): {self._worker_reads}"
+
+
+def test_backfill_pause_extends_from_the_last_foreground_activity(tmp_path, monkeypatch):
+    """A second note during the pause restarts the quiet period: at the end of
+    the first note's quiet period the worker checks again and keeps waiting,
+    and it generates only a full quiet period after the last note. The test
+    sets the backfill's clock and steps on the worker's own reads of it, so no
+    step depends on how fast either thread runs."""
+    from music_app.services import cover_preview_backfill
+
+    quiet_seconds = 0.5  # Also the longest real wait between the worker's checks.
+    clock = _SteppedClock(100.0)
+    monkeypatch.setattr(cover_preview_backfill, "time", SimpleNamespace(monotonic=clock.monotonic))
+    generated_at: list[float] = []
+    generated = threading.Event()
+
+    def generate(*_args, **_kwargs):
+        generated_at.append(clock.monotonic())
+        generated.set()
+
+    worker = _single_cover_backfill(tmp_path, generate=generate, quiet_seconds=quiet_seconds)
+
+    first_note = clock.now
+    worker.note_foreground_activity()
+    worker.start()
+    try:
+        clock.await_worker_reads(at_least=first_note)  # Paused: no time has passed since the note.
+
+        clock.now = last_note = first_note + quiet_seconds / 2
+        worker.note_foreground_activity()
+        clock.await_worker_reads(at_least=last_note)
+
+        clock.now = first_note + quiet_seconds
+        # Two checks at the end of the first note's quiet period: the first of
+        # them chose to wait again, or the worker would have generated instead.
+        clock.await_worker_reads(at_least=clock.now, count=2)
+        assert not generated.is_set()
+
+        clock.now = last_note + quiet_seconds
+        assert generated.wait(timeout=5)
+    finally:
+        worker.stop(timeout_seconds=1)
+
+    assert generated_at == [last_note + quiet_seconds]
 
 
 def test_backfill_stop_interrupts_foreground_pause_without_generation(tmp_path):

@@ -1341,7 +1341,7 @@ test('FTC-PLAYER-017 paused reload restores the current waveform', { tag: '@area
 test.describe('a browser that has just signed in', () => {
   test.use({ authenticateFreshBrowserSession: false });
 
-  test('FTC-PLAYER-025 the first song played right after sign-in draws its own waveform about a second after it starts', { tag: '@area:loops' }, async ({
+  test('FTC-PLAYER-025 the first song played right after sign-in draws its own waveform about a second after it starts', { tag: ['@area:loops', '@runner-exclusive'] }, async ({
     freshBrowserSession,
   }, testInfo) => {
     test.setTimeout(180000);

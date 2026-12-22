@@ -1,6 +1,8 @@
 """Asset versions hash once per process and then only the files that changed."""
 import os
+import sys
 import threading
+from functools import partial
 
 import pytest
 
@@ -285,12 +287,16 @@ def test_replacing_the_watched_root_never_reuses_the_old_digest(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows native change-notification contract")
-def test_a_change_is_visible_to_any_request_thread_while_another_is_still_running(tmp_path, hashed):
+def test_a_change_is_visible_to_any_request_thread_while_another_is_still_running(tmp_path, hashed, request):
     # Request threads poll the watcher in turn and keep running other work afterwards; pool
     # threads also retire. Under a completion-port concurrency limit a thread that dequeued
     # earlier and is still running counts as active, and another thread's zero-timeout poll
     # then misses a queued change (the one-off failure seen 2026-12-15). Hold a thread that
     # has polled in a running (busy, unblocked) state and poll from fresh threads meanwhile.
+    # The busy thread gives the interpreter up only when asked, 5 ms after each request by default: about
+    # 0.13 s of waiting a round. A shorter interval leaves it as busy and only shortens those waits.
+    request.addfinalizer(partial(sys.setswitchinterval, sys.getswitchinterval()))
+    sys.setswitchinterval(0.0002)
     _tree(tmp_path, {"app.js": "a", "js/m.js": "one"})
     cache = RuntimeAssetVersionCache()
     stop = threading.Event()

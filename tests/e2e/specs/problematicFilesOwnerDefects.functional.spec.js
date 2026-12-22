@@ -267,7 +267,7 @@ test('FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with 
   }
 });
 
-test('FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and opens that exact entry from Album Details and Loose Tracks', { tag: '@area:problematic-files' }, async ({
+test('FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and opens that exact entry from Album Details and Loose Tracks', { tag: ['@area:problematic-files', '@runner-exclusive'] }, async ({
   artistPageSettingsActions,
   context,
   galleryActions,

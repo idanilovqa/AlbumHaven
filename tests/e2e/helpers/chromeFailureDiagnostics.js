@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import diagnosticsChannel from 'node:diagnostics_channel';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +12,30 @@ import path from 'node:path';
 const chromeLogFile = path.join(os.tmpdir(), `album-haven-chrome-${process.pid}.log`);
 
 const CHROME_LOG_TAIL_LINES = 200;
+// How each Chrome of this worker started and ended. The exit code tells a crash (0xC0000005 and the like) from a
+// process someone stopped (1) or a Chrome that quit by itself (0): run 50942190901 had no Windows event and no error
+// in Chrome's log, and nothing said which it was.
+const browserProcessLines = [];
+// Node announces every child process it creates, Playwright's Chrome included.
+diagnosticsChannel.subscribe('child_process', ({ process: child }) => {
+  const note = (event) => browserProcessLines.push(`${new Date().toISOString()} ${event}`);
+  child.once('spawn', () => {
+    if (!/chrom/iu.test(path.basename(String(child.spawnfile || '')))) return;
+    note(`<launched> pid=${child.pid}`);
+    child.once('exit', (code, signal) => note(`<exited> pid=${child.pid} exitCode=${code} signal=${signal}`));
+  });
+});
+const BROWSER_EXIT_WAIT_MS = 15000;
+
+// The exit can come after the page saw its browser go; a Chrome with no exit line here was still running.
+export async function browserProcessLog({ browserGone }) {
+  const launches = browserProcessLines.filter((line) => line.includes('<launched>')).length;
+  const exits = () => browserProcessLines.filter((line) => line.includes('<exited>')).length;
+  const deadline = Date.now() + (browserGone ? BROWSER_EXIT_WAIT_MS : 0);
+  while (exits() < launches && Date.now() < deadline) await new Promise((resolve) => { setTimeout(resolve, 50); });
+  return browserProcessLines.join('\n') || 'none logged';
+}
+
 // Application Error (1000), Windows Error Reporting (1001), Application Hang (1002), low memory (2004).
 const WINDOWS_EVENT_IDS = '1000,1001,1002,2004';
 
@@ -66,6 +91,8 @@ function createChromeFailureDiagnostics() {
       const body = [
         `--- page lifecycle (test started ${new Date(startedAt).toISOString()}) ---`,
         JSON.stringify(lifecycle, null, 2),
+        '--- browser processes ---',
+        await browserProcessLog({ browserGone: lifecycle.some(({ event }) => event === 'browser-disconnected') }),
         windowsEvidence(startedAt),
         `--- chrome log tail (${chromeLogFile}) ---`,
         chromeLogTail(),

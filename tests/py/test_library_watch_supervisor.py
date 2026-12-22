@@ -176,7 +176,7 @@ def test_the_thread_runs_the_startup_catch_up_and_stops():
 
 @pytest.mark.parametrize("enabled, runs", [(True, [True]), (False, [])])
 def test_the_app_skips_the_catch_up_only_when_it_is_turned_off(monkeypatch, enabled, runs):
-    import music_app
+    from music_app.services import library_watch_host
     from music_app.services import (
         library_change_catch_up,
         library_watch_recovery_postgres,
@@ -213,7 +213,7 @@ def test_the_app_skips_the_catch_up_only_when_it_is_turned_off(monkeypatch, enab
         library_state={}, logger=None, library_watch_service=None,
     )
 
-    music_app._start_library_watch_supervisor(
+    library_watch_host.start_library_watch_supervisor(
         runtime, targeted_reconciler=None, catch_up_library_roots=None,
         persist_library_watch_problem=None,
     )
@@ -232,7 +232,7 @@ def _no_folder_check_thread(monkeypatch):
 def test_no_watcher_catch_up_path_starts_a_full_scan(monkeypatch, tmp_path, reason):
     """Owner, 2026-12-09: when the journal cannot be trusted, the app's catch-up requests the
     background folder check of that drive's roots; it never starts a library scan."""
-    import music_app
+    from music_app.services import library_watch_host
     from music_app.services import (
         library_change_catch_up,
         library_folder_check_postgres,
@@ -302,7 +302,7 @@ def test_no_watcher_catch_up_path_starts_a_full_scan(monkeypatch, tmp_path, reas
         config={}, library_state={}, logger=LOGGER, library_watch_service=None,
     )
 
-    music_app._start_library_watch_supervisor(
+    library_watch_host.start_library_watch_supervisor(
         runtime, targeted_reconciler=None, catch_up_library_roots=lambda _ids: None,
         persist_library_watch_problem=None,
     )
@@ -319,7 +319,7 @@ def test_the_journal_catch_up_leaves_a_root_with_known_problems_to_its_whole_roo
     reconciliation, which then failed and marked every root failed. That root's whole-root recovery
     (requested at startup) owns it: the journal catch-up asks for it and goes on; a root's real failure
     marks that root alone."""
-    import music_app
+    from music_app.services import library_watch_host
     from music_app.services import (
         library_change_catch_up,
         library_watch_recovery_postgres,
@@ -363,7 +363,7 @@ def test_the_journal_catch_up_leaves_a_root_with_known_problems_to_its_whole_roo
     )
 
     _no_folder_check_thread(monkeypatch)
-    music_app._start_library_watch_supervisor(
+    library_watch_host.start_library_watch_supervisor(
         runtime, targeted_reconciler=Reconciler(), catch_up_library_roots=None,
         persist_library_watch_problem=problems.append, request_root_recovery=recoveries.append,
     )
@@ -384,7 +384,7 @@ def test_the_journal_catch_up_leaves_a_root_with_known_problems_to_its_whole_roo
 
 def _whole_root_catch_up(monkeypatch, catch_up_library_roots):
     """The supervisor's whole-root catch-up, as the journal catch-up calls it."""
-    import music_app
+    from music_app.services import library_watch_host
     from music_app.services import (
         library_change_catch_up,
         library_watch_recovery_postgres,
@@ -407,7 +407,7 @@ def _whole_root_catch_up(monkeypatch, catch_up_library_roots):
     )
     runtime = SimpleNamespace(config={}, library_state={}, logger=LOGGER, library_watch_service=None)
     _no_folder_check_thread(monkeypatch)
-    music_app._start_library_watch_supervisor(
+    library_watch_host.start_library_watch_supervisor(
         runtime, targeted_reconciler=None, catch_up_library_roots=catch_up_library_roots,
         persist_library_watch_problem=None,
     )

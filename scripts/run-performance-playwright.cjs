@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const childProcess = require('node:child_process');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('./playwright-exit-codes.cjs');
+const { isKnownUnsafeBrowserPort } = require('./unsafe-browser-ports.cjs');
 const crypto = require('node:crypto');
 const {
   _private: terminalSummary,
@@ -22,6 +23,7 @@ const { resolveTimingBudget } = require('./performance-times-contract.cjs');
 const { describeQuarantine, listRegisteredCases } = require('./ci/performance-quarantine.cjs');
 const sharedAppBatch = require('./performance-shared-app-batch.cjs');
 const { UNTRUSTED_CI_RUN, isTrustedCiRun } = require('./ci/performance-ci-trust.cjs');
+const { hardCeilingFailures } = require('./ci/flake-report.cjs');
 const {
   _private: { loadDotEnvFile },
 } = require('./run-playwright.cjs');
@@ -97,13 +99,6 @@ const PLAYWRIGHT_LAST_RUN_DIR_BY_CONFIG = Object.freeze({
   'playwright.performance.config.cjs': 'performance',
   'playwright.scan-performance.config.cjs': 'scan-performance',
 });
-const KNOWN_UNSAFE_BROWSER_PORTS = new Set([
-  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95,
-  101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161,
-  179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563,
-  587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061,
-  6000, 6566, 6665, 6666, 6667, 6668, 6669, 6697, 10080,
-]);
 const PERFORMANCE_GROUPS = Object.freeze({
   all: [
     'idle-memory',
@@ -1114,10 +1109,6 @@ function resolveManagedRealAppAttemptPort(basePort, attemptNumber) {
   return normalizedBasePort + (attemptNumber - 1);
 }
 
-function isKnownUnsafeBrowserPort(port) {
-  return Number.isInteger(port) && KNOWN_UNSAFE_BROWSER_PORTS.has(port);
-}
-
 function managedRealAppPortBlockHasUnsafeBrowserPort(basePort, blockSize = DEFAULT_REAL_APP_PORT_BLOCK_SIZE) {
   if (!Number.isInteger(basePort) || basePort <= 0 || !Number.isInteger(blockSize) || blockSize <= 0) {
     return false;
@@ -1402,11 +1393,15 @@ function resolveTargetName(target) {
   return Object.keys(PERFORMANCE_TARGETS).find((name) => PERFORMANCE_TARGETS[name] === target) || null;
 }
 
+function readMeasuredTestTimeouts() {
+  return JSON.parse(fs.readFileSync(measuredTestTimeoutsPath, 'utf8')).targets;
+}
+
 // The performance shard runs every target under the timeout measured for it in
 // tests/ci/performance-test-timeouts.json, so a hung test fails in minutes instead of
 // after the uniform default. A timeout is not a budget; budgets never change here.
 function resolveMeasuredTestTimeoutMs(targets) {
-  const table = JSON.parse(fs.readFileSync(measuredTestTimeoutsPath, 'utf8')).targets;
+  const table = readMeasuredTestTimeouts();
   return Math.max(...targets.map((target) => {
     const timeoutMs = table[resolveTargetName(target)]?.timeoutMs;
     if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) {
@@ -1714,9 +1709,30 @@ function announceQuarantinedCases(target) {
   const lines = listTargetRegisteredCases(target)
     .filter((entry) => entry.quarantine)
     .map((entry) => `[performance-quarantine] ${entry.target} > ${entry.case}: ${describeQuarantine(entry)}`);
+  announceInJobSummary(lines);
+}
+
+function announceInJobSummary(lines) {
   for (const line of lines) console.log(line);
   const summaryPath = String(process.env.GITHUB_STEP_SUMMARY || '').trim();
   if (lines.length && summaryPath) fs.appendFileSync(summaryPath, lines.map((line) => `- ${line}\n`).join(''));
+}
+
+// A new target runs under the default hang limit until enough hosted runs measured it; its budgets already apply.
+function announceUnmeasuredTimeouts(targets) {
+  const table = readMeasuredTestTimeouts();
+  announceInJobSummary(targets.map(resolveTargetName).filter((name) => table[name]?.unmeasured).map((name) => (
+    `[performance-timeout] ${name} unmeasured: default ${table[name].timeoutMs} ms`
+  )));
+}
+
+// Report only (P9-CI-059): the target still passes, but a green job must show the ceiling it broke.
+function announceHardCeilingRecovery(policyResult, attemptRecords) {
+  if (policyResult.finalStatus !== 'passed' || !policyResult.recoveryUsed) return;
+  announceInJobSummary(attemptRecords.slice(0, -1).map((record) => (
+    `[performance-recovery] ${policyResult.target}: attempt ${record.attemptNumber} failed `
+    + `(${hardCeilingFailures(record.validationResults)}); passed on recovery attempt ${policyResult.attemptCount}`
+  )));
 }
 
 function listTargetCasePatterns(target) {
@@ -2857,6 +2873,7 @@ function runTargetWithPolicy(target, options, targetPorts, batchAttempt = null) 
       reportPath: record.reportPath,
     })),
   };
+  announceHardCeilingRecovery(policyResult, attemptRecords);
   if (!forcedAttempts) {
     fs.writeFileSync(
       path.join(resolvePerformanceTargetArtifactRoot(target), 'policy-result.json'),
@@ -3072,6 +3089,7 @@ function runSequentialPerformanceSuite(options) {
   if (targets.length === 0) {
     return 0;
   }
+  if (options.measuredTestTimeouts) announceUnmeasuredTimeouts(targets);
   if (!String(options.targetInput || '').trim()) {
     return runBatchedPerformanceSuite(targets, options);
   }
@@ -3137,6 +3155,7 @@ module.exports = {
     buildScanStatusSamplesEnv,
     cleanupManagedScanStatusSamples,
     resolveAttemptTimeoutMs,
+    announceUnmeasuredTimeouts,
     resolveMeasuredTestTimeoutMs,
     groupTargetsForFullSuite,
     resolveBatchTargetStatus,

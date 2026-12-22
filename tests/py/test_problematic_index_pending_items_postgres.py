@@ -6,6 +6,7 @@ item then carries ``pending`` so the client keeps the save's own answer for that
 """
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 
 import psycopg
@@ -87,3 +88,67 @@ def test_live_the_index_revision_moves_only_when_an_evaluation_writes(index):
     assert after != before, "the evaluation did not move the revision"
     assert index["module"].revision(index["repository"]) == after
     assert page_revision() == after
+
+
+def test_live_a_change_no_pass_took_reaches_the_open_list_through_the_status_poll(index, monkeypatch):
+    """FTC-UTIL-PROBLEMS-014: the watcher's pass found another evaluator holding the lock and ended without
+    evaluating, so its change waited with no pass queued and the revision an open list follows never moved."""
+    module, repository = index["module"], index["repository"]
+    queued = []
+    monkeypatch.setattr(module, "queue_maintenance", queued.append)
+    before = module.revision(repository)
+
+    with _evaluator_holding_the_lock(index):
+        _mark(index, index["albums"]["Album B"])
+        module._maintain(repository)
+    assert queued == [], "the pass that found the lock held queued another"
+
+    with module.library_scan(repository):
+        assert module.revision(repository) == before
+        assert queued == [], "a poll during a scan leaves the marks to the scan's end"
+    assert queued == [repository]
+    queued.clear()
+
+    assert module.revision(repository) == before
+    assert queued == [repository], "the poll did not hand the waiting change to the background pass"
+    module._maintain(queued.pop())
+    assert module.revision(repository) != before
+    assert queued == [], "nothing waits any more"
+
+
+def test_live_the_status_poll_reads_a_few_rows_whatever_the_planner_believes_is_marked(index):
+    """Every open page polls it. Statistics taken while every loose group was marked outlive the pass that
+    evaluated them; the read must not walk the evaluated groups then."""
+    def scanned(node):
+        own = 0
+        if node.get("Relation Name"):
+            own = (node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"]
+        return own + sum(scanned(child) for child in node.get("Plans", []))
+
+    with psycopg.connect(index["setup_url"], autocommit=True) as connection:
+        connection.execute(
+            """insert into library.problematic_loose_groups (library_id, item_key, root_id, folder, marked_xid)
+               select library_id, 'group ' || n, id, 'folder ' || n, pg_current_xact_id()
+               from (select library_id, id from library.library_roots limit 1) root, generate_series(1, 5000) n""")
+        connection.execute("analyze library.problematic_loose_groups")
+        connection.execute("update library.problematic_loose_groups set marked_xid = null")
+        [[plan]] = connection.execute(
+            "explain (analyze, format json) " + index["module"]._REVISION_SQL).fetchone()
+    assert scanned(plan["Plan"]) <= 6
+
+
+def test_live_a_pass_that_evaluated_changes_logs_one_line_with_its_time_and_one_without_any_none(index, caplog):
+    caplog.set_level("INFO")
+
+    def lines():
+        return [json.loads(record.args[0]) for record in caplog.records
+                if record.getMessage().startswith("Problematic Files changes evaluated")]
+
+    for album_id in index["albums"].values():
+        _mark(index, album_id)
+    index["module"]._maintain(index["repository"])
+    [line] = lines()
+    assert (line["changes"], line["waiting"]) == (2, 0)
+    assert line["elapsed_ms"] >= 0 and line["cpu_ms"] >= 0
+    index["module"]._maintain(index["repository"])
+    assert len(lines()) == 1

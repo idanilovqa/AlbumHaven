@@ -3,7 +3,7 @@ import { SurfaceDismissalPage } from '../poms/surfaceDismissalPage.js';
 import { MobileLoopsPage } from '../poms/mobileLoopsPage.js';
 
 for (const palette of ['black', 'parchment-pine']) {
-  test(`touch distinguishes real backdrops from uncovered actions; themed selection in ${palette}`, async ({ page, app, snapshot }) => {
+  test(`FTC-PHONE-FEEDBACK-061 touch distinguishes real backdrops from uncovered actions; themed selection in ${palette}`, async ({ page, app, snapshot }) => {
     const phone = new SurfaceDismissalPage(page);
     await phone.usePalette(palette);
     await phone.browseArtist();
@@ -25,7 +25,7 @@ for (const palette of ['black', 'parchment-pine']) {
   });
 }
 
-test('outside mouse activates uncovered family content but dismisses a real desktop modal backdrop', async ({ page, app }) => {
+test('FTC-PHONE-FEEDBACK-062 outside mouse activates uncovered family content but dismisses a real desktop modal backdrop', async ({ page, app }) => {
   const desktop = new SurfaceDismissalPage(page);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.reload();
@@ -42,7 +42,7 @@ test('outside mouse activates uncovered family content but dismisses a real desk
   await expect(desktop.settingsMenu).toBeVisible();
 });
 
-test('an uncovered loop play button activates on the first tap while a dropdown is open', async ({ page, app }) => {
+test('FTC-PHONE-FEEDBACK-063 an uncovered loop play button activates on the first tap while a dropdown is open', async ({ page, app }) => {
   const loops = new MobileLoopsPage(page);
   await loops.openFourLoopSong();
   await loops.pitch.tap();
@@ -54,7 +54,7 @@ test('an uncovered loop play button activates on the first tap while a dropdown 
   await expect(loops.play).toHaveAttribute('aria-label', 'Play');
 });
 
-test('mobile player taps work outside the Artists scrim and open notification and Settings surfaces', async ({ page, app }) => {
+test('FTC-PHONE-FEEDBACK-064 mobile player taps work outside the Artists scrim and open notification and Settings surfaces', async ({ page, app }) => {
   const phone = new SurfaceDismissalPage(page);
   await phone.browseArtist();
   await phone.galleryAlbums.first().tap();

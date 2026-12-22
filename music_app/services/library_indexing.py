@@ -107,6 +107,9 @@ def _cue_media_paths(
     return tuple(media_paths), replace(program, problems=tuple(dict.fromkeys(problems)))
 
 
+_OVERSIZED = "CUE source exceeds the size limit."
+
+
 def discover_cue_sources(
     root: Path,
     candidate_paths: list[Path] | tuple[Path, ...],
@@ -136,7 +139,8 @@ def discover_cue_sources(
             relative_path = resolved_path.relative_to(resolved_root)
         except ValueError:
             continue
-        sources: list[tuple[str, str, bytes, bool]] = []
+        # (kind, identity, bytes, the problem that stores the source invalid instead of reading it)
+        sources: list[tuple[str, str, bytes, str | None]] = []
         if resolved_path.suffix.casefold() == ".cue" and resolved_path.is_file():
             oversized = resolved_path.stat().st_size > byte_limit
             if oversized:
@@ -145,7 +149,7 @@ def discover_cue_sources(
                 with resolved_path.open("rb") as source:
                     source_bytes = source.read(byte_limit + 1)
                 oversized = len(source_bytes) > byte_limit
-            sources.append(("external", relative_path.as_posix(), source_bytes, oversized))
+            sources.append(("external", relative_path.as_posix(), source_bytes, _OVERSIZED if oversized else None))
         entry = metadata.get(str(path)) or metadata.get(str(resolved_path)) or {}
         embedded = entry.get("embedded_cue") if isinstance(entry, Mapping) else None
         # One image, one track set: an external sheet that plays the image wins over the cuesheet in its tags
@@ -154,13 +158,18 @@ def discover_cue_sources(
             source_bytes = embedded.encode("utf-8")
             sources.append((
                 "embedded", f"{relative_path.as_posix()}#embedded-cue", source_bytes,
-                len(source_bytes) > byte_limit,
+                _OVERSIZED if len(source_bytes) > byte_limit else None,
             ))
-        for source_kind, source_identity, source_bytes, oversized in sources:
-            if oversized:
+        # A CD image that cannot be read (``cd_image``) is its track list's stored problem.
+        image_problem = entry.get("cd_image_problem") if isinstance(entry, Mapping) else None
+        if isinstance(image_problem, str) and image_problem:
+            sources.append(("embedded", f"{relative_path.as_posix()}#embedded-cue", b"",
+                            f"CD image is not readable: {image_problem}"))
+        for source_kind, source_identity, source_bytes, problem in sources:
+            if problem:
                 source_bytes = b""
                 program = parse_cue_program("", source_name=source_identity)
-                program = replace(program, problems=("CUE source exceeds the size limit.",))
+                program = replace(program, problems=(problem,))
                 media_paths: tuple[Path, ...] = ()
             else:
                 program = parse_cue_program(decode_cue_text(source_bytes), source_name=source_identity)

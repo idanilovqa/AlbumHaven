@@ -3,10 +3,11 @@ show a short pregap as its own hidden track.
 
 A CUE sheet always wins: an image with a sheet shows that sheet's tracks, one set. Listed: a sheet whose FILE line
 names a file its folder lacks (it now plays the folder's one audio file), a WavPack disc image stored without a
-duration beside its sheet, and an image both its folder's sheet and the cuesheet in its own tags played (the
-folder's sheet now wins), and an image whose sheet's pregap under ten seconds is still its own "Hidden Track One
-Audio" track (it now plays as the start of track 1). This re-reads exactly those sheets and images, one folder at a
-time, through the watcher's targeted reconciliation, so each image becomes one sheet's tracks.
+duration beside its sheet (or alone, read again for its length), and an image both its folder's sheet and the
+cuesheet in its own tags played (the folder's sheet now wins), and an image whose sheet's pregap under ten seconds
+is still its own "Hidden Track One Audio" track (it now plays as the start of track 1). This re-reads exactly those
+sheets and images, one folder at a time, through the watcher's targeted reconciliation, so each image becomes one
+sheet's tracks.
 
 Order: stop the app (every writer), apply the migrations, run this, then start the app. Use the same
 environment as the app's launcher. Dry run by default: it prints the count and the album ids.
@@ -44,7 +45,8 @@ def main(argv: Sequence[str] | None = None, *, config: dict[str, object] | None 
     connect = connect or (lambda: pooled_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")))
     with connect() as connection:
         found = unbound_cue_reread.candidates(connection)
-    print("Image albums whose CUE sheet never bound to the image, bound twice or keeps a short hidden track:"
+    print("Image albums whose CUE sheet never bound to the image, bound twice or keeps a short hidden track,"
+          " or whose lone WavPack image has no length:"
           f" {len(found)}", flush=True)
     for row in found:
         print(f"album {row['album_id']}", flush=True)
@@ -61,9 +63,9 @@ def main(argv: Sequence[str] | None = None, *, config: dict[str, object] | None 
     totals = unbound_cue_reread.reread(
         found, reconcile=lambda request: reconciler.reconcile(request, require_stable_writes=False),
         connect=connect, report=lambda line: print(line, flush=True))
-    print("Done: {split} split into one CUE track set, {missing} file missing, {not_split} not split.".format(**totals),
-          flush=True)
-    return 1 if totals["not_split"] else 0
+    print("Done: {split} split into one CUE track set, {timed} given their length, {missing} file missing,"
+          " {not_split} not split, {not_timed} still without a length.".format(**totals), flush=True)
+    return 1 if totals["not_split"] or totals["not_timed"] else 0
 
 
 if __name__ == "__main__":

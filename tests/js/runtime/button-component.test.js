@@ -45,6 +45,15 @@ test('shared Button renderer exposes a reusable quiet interaction modifier', () 
   assert.match(html, /class="button ui-button ui-button--secondary ui-button--medium ui-button--quiet"/);
 });
 
+test('a small Button is 26 px on every width: a phone layout never makes it taller', () => {
+  const button = require(componentPath);
+  assert.match(button.renderButton({ label: 'Undo', size: 'small', touch: true }),
+    /class="button ui-button ui-button--secondary ui-button--small"/);
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
+  assert.match(css, /\.ui-button--small \{[^}]*height: 26px;[^}]*min-height: 26px;/);
+  assert.doesNotMatch(css, /ui-button--touch/);
+});
+
 test('shared Button CSS centers content on both axes and EditorFooter composes the renderer', () => {
   const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
   const editor = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'editor-page.js'), 'utf8');

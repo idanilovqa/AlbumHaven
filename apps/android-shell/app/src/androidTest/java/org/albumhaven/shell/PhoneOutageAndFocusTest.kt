@@ -24,6 +24,7 @@ import java.time.OffsetDateTime
  * The phone alone against the real server (see [RealServerPhone]): the emulator's own network goes
  * away mid-song, and a call takes audio focus before the song ends into the next with the screen off.
  */
+@RealServerJob
 @RunWith(AndroidJUnit4::class)
 class PhoneOutageAndFocusTest {
     private val phone = RealServerPhone().start()

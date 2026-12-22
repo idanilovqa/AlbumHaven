@@ -23,7 +23,7 @@ function load(utility = {}) {
   return context;
 }
 
-function album(actions = { 'library.inventory.manage': true, 'library.files.edit_tags': true }) {
+function album(actions = { 'library.files.move': true, 'library.files.edit_tags': true }) {
   const folder = (number, ref, folderPath, titles) => ({ copy_number: number, copy_ref: ref, folder_path: folderPath,
     folder_name: folderPath.split('/').pop(), track_count: titles.length, total_duration_seconds: 60,
     tracks: titles.map((title, index) => ({ title, file_name: `${index + 1}.flac`, track_number: index + 1 })) });
@@ -42,9 +42,10 @@ test('the folders are listed like copies under Album folders, with Combine above
   assert.doesNotMatch(html, /data-delete-duplicate-copy/);
 });
 
-test('Combine needs both the inventory and the tag editing permission, and fewer than two folders show nothing', () => {
+test('Combine needs both the move and the tag editing permission, and fewer than two folders show nothing', () => {
   const c = load();
-  for (const actions of [{ 'library.inventory.manage': true }, { 'library.files.edit_tags': true }]) {
+  for (const actions of [{ 'library.files.move': true }, { 'library.files.edit_tags': true },
+    { 'library.inventory.manage': true, 'library.files.edit_tags': true }]) {
     assert.match(c.buildAlbumFolderReviewHtml(album(actions)), /<button disabled data-album-combine-start="1">/);
   }
   assert.equal(c.buildAlbumFolderReviewHtml({ ...album(), folder_review: album().folder_review.slice(0, 1) }), '');

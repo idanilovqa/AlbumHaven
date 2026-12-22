@@ -305,6 +305,20 @@ jobs:
           sparse-checkout: scripts/ci
           persist-credentials: false
 
+      # An empty or misnamed certificate property builds an app that never offers an update, and the
+      # build accepts it, so the compiled value must be the channel's signing certificate.
+      - name: The release APK trusts the channel certificate for updates
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          CERTIFICATE: ${{ needs.verify.outputs.certificate }}
+        run: |
+          set -euo pipefail
+          config="$GITHUB_WORKSPACE/source/apps/android-shell/app/build/generated/source/buildConfig/$CHANNEL/release/org/albumhaven/shell/BuildConfig.java"
+          # The container wrote this path: read only a regular file in the checkout, never through a link.
+          test "$(realpath -e "$config")" = "$config" && test -f "$config" \
+            || { echo "::error::The build left no regular BuildConfig.java in the checkout"; exit 1; }
+          node tooling/scripts/ci/android-promotion.cjs compiled-certificate "--build-config=$config" "--certificate=$CERTIFICATE"
+
       # Any signed-in GitHub user can download this public repository's workflow artifacts, so the
       # unsigned APK leaves this job only encrypted to the signing environment's key.
       - name: Encrypt the unsigned APK to the signing environment

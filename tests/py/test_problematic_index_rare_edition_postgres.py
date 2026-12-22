@@ -93,7 +93,42 @@ def test_live_an_album_whose_discogs_release_is_unofficial_is_a_rare_edition(lab
     assert not _rare(fixture), "an album that no longer holds the release is no rare edition"
 
 
-ONE_FILE = "Album in one file: split suggested"
+OFFICIAL_GROUP = "8b0f2c3a-0000-4000-8000-00000000e001"
+
+
+def test_live_a_rare_edition_lists_the_releases_the_matcher_suggests_in_its_place(labelled_library):
+    fixture = labelled_library
+    quiet = _album(fixture, "Quiet Album")
+    _release(fixture, [_medium(1, ["Quiet Album"])])
+    _status(fixture, "Bootleg")
+    _decide(fixture, quiet, pairing=[{"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 1,
+                                      "length_delta_s": 0, "joined": None}], unpaired=[])
+    item = _by_name(_page(fixture))["Quiet Album"]
+    assert RARE_EDITION in item["problem_reasons"]
+    assert "musicbrainz_rare_suggestions" not in item, "a rare edition with no suggestion carries its text alone"
+
+    _sql(fixture, "insert into integration.musicbrainz_release_groups (mbid, title, first_release_date, refreshed_at)"
+                  " values (%(group)s, 'Quiet Album (Remastered)', '2004-05-01', now())", {"group": OFFICIAL_GROUP})
+    _clear_marks(fixture)
+    _sql(fixture, "insert into library.local_album_musicbrainz_release_suggestions (library_id, album_key, rank,"
+                  " release_group_mbid, title_agrees, tracks_agree, track_count, matcher_version, observed_at)"
+                  " values (%(library_id)s, %(album_key)s, 1, %(group)s, true, 1, 1, 1, now())",
+         {**quiet, "group": OFFICIAL_GROUP})
+    assert _marked(fixture, quiet), "a stored suggestion marks its album"
+    item = _by_name(_page(fixture))["Quiet Album"]
+    assert item["musicbrainz_rare_suggestions"] == [{
+        "release_group_mbid": OFFICIAL_GROUP, "title": "Quiet Album (Remastered)", "year": 2004,
+        "title_agrees": True, "tracks_agree": 1, "track_count": 1,
+        "musicbrainz_url": f"https://musicbrainz.org/release-group/{OFFICIAL_GROUP}"}]
+    assert "musicbrainz_rare_suggestions" not in _by_name(_page(fixture, owner=False))["Quiet Album"]
+
+    _status(fixture, "Official")
+    item = _by_name(_page(fixture))["Quiet Album"]
+    assert RARE_EDITION not in item["problem_reasons"] and "musicbrainz_rare_suggestions" not in item, \
+        "an album no longer rare lists no replacement"
+
+
+ONE_FILE = "File split suggested"
 
 
 def test_live_an_album_of_one_file_holding_a_whole_release_suggests_splitting_it(labelled_library):

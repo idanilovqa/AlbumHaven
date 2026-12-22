@@ -207,6 +207,11 @@ def test_decide_rows_contract_touches_only_the_picked_rows_or_the_queued_albums_
                                   {"section": "review", "all": True}), **contract)
 
 
+def test_clear_applied_contract_reaches_only_the_applied_sections_albums_at_production_album_count():
+    measure_scale_pair(run=_route("POST", "/api/musicbrainz/corrections/clear-applied"),
+                       **_registered("py:routes/musicbrainz_corrections_asgi.py#clear_applied"))
+
+
 def test_correction_albums_contract_reads_one_page_and_the_stored_total_at_production_album_count():
     measure_scale_pair(run=_route("GET", "/api/musicbrainz/corrections/albums?limit=50"),
                        **_registered("py:routes/musicbrainz_corrections_asgi.py#list_correction_albums"))

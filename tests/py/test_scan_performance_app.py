@@ -520,11 +520,12 @@ def _patch_scenario_guards(module, monkeypatch, events):
         lambda *_args, **_kwargs: events.append("seed"),
     )
     monkeypatch.setattr(module, "analyze_seeded_scan_tables", lambda: events.append("analyze"))
+    monkeypatch.setattr(module, "_publish_baseline_gallery", lambda *_args: events.append("publish-gallery"))
 
 
 @pytest.mark.parametrize(
     ("scenario", "expected_events"),
-    (("cold", ["paths", "postgres"]), ("cached", ["paths", "postgres", "seed", "analyze"])),
+    (("cold", ["paths", "postgres"]), ("cached", ["paths", "postgres", "seed", "analyze", "publish-gallery"])),
 )
 def test_cold_and_cached_scenarios_prepare_only_before_startup(tmp_path, monkeypatch, scenario, expected_events):
     module = _load_module()

@@ -244,49 +244,56 @@ function withKnownUnreachable(init) {
   return { ...init, headers };
 }
 
+// One projection-backed request. No answer at all, or the device copy's worker giving up on the server,
+// rejects with `serverUnreachable` set; so does a gateway's answer once health checks confirm the server
+// is unreachable, and otherwise it rejects as that request's own failure. Any other answer, a pending
+// 503 included, is returned as it is.
+async function fetchProjectionOnce(url, init) {
+  let response;
+  try {
+    response = await fetchGivingUpWhenUnreachable(url, withKnownUnreachable(init));
+  } catch (error) {
+    // fetch rejects with a TypeError when no answer arrives; an abort is the caller's own.
+    if (error?.name === 'TypeError') {
+      error.serverUnreachable = true;
+      noteServerUnreachable();
+    }
+    throw error;
+  }
+  if (isDeviceCopyGiveUp(response)) {
+    noteServerUnreachable();
+    throw Object.assign(new Error('Album Haven could not be reached.'), { status: response.status, serverUnreachable: true });
+  }
+  if (isGatewayFailure(response)) {
+    const unreachable = await confirmServerUnreachable();
+    throw Object.assign(new Error(unreachable
+      ? `Album Haven could not be reached (${response.status}).`
+      : `Album Haven could not finish this request (${response.status}). Try again.`), {
+      status: response.status, serverUnreachable: unreachable,
+    });
+  }
+  // An answer from the device copy is shown as kept data. Only one carrying the worker's verdict
+  // switches the page to the server unavailable (probed until it answers); one given sooner for
+  // data already kept while the server is only silent (instant return) leaves the state as it is.
+  if (isDeviceCopyAnswer(response)) {
+    serverReachability.copyServed = true;
+    if (response.headers?.get?.('X-Album-Haven-Server') === 'unavailable') noteServerUnreachable();
+    return response;
+  }
+  noteServerReachable();
+  return response;
+}
+
 // While the server publishes the library, projection-backed requests answer 503
 // with a pending code. The same request repeats once per second for up to 60 s;
-// aborting init.signal cancels the wait without another request. No answer at all, or the device
-// copy's worker giving up on the server, rejects with `serverUnreachable` set; so does a gateway's
-// answer once health checks confirm the server is unreachable, and otherwise it rejects as that
-// request's own failure.
+// aborting init.signal cancels the wait without another request. A root artist tree never comes
+// here: it waits for the publication instead (fetchArtistTree).
 async function fetchRetryingPendingProjection(url, init) {
   const signal = init?.signal;
   const deadline = Date.now() + 60000;
   while (true) {
-    let response;
-    try {
-      response = await fetchGivingUpWhenUnreachable(url, withKnownUnreachable(init));
-    } catch (error) {
-      // fetch rejects with a TypeError when no answer arrives; an abort is the caller's own.
-      if (error?.name === 'TypeError') {
-        error.serverUnreachable = true;
-        noteServerUnreachable();
-      }
-      throw error;
-    }
-    if (isDeviceCopyGiveUp(response)) {
-      noteServerUnreachable();
-      throw Object.assign(new Error('Album Haven could not be reached.'), { status: response.status, serverUnreachable: true });
-    }
-    if (isGatewayFailure(response)) {
-      const unreachable = await confirmServerUnreachable();
-      throw Object.assign(new Error(unreachable
-        ? `Album Haven could not be reached (${response.status}).`
-        : `Album Haven could not finish this request (${response.status}). Try again.`), {
-        status: response.status, serverUnreachable: unreachable,
-      });
-    }
-    // An answer from the device copy is shown as kept data. Only one carrying the worker's verdict
-    // switches the page to the server unavailable (probed until it answers); one given sooner for
-    // data already kept while the server is only silent (instant return) leaves the state as it is.
-    if (isDeviceCopyAnswer(response)) {
-      serverReachability.copyServed = true;
-      if (response.headers?.get?.('X-Album-Haven-Server') === 'unavailable') noteServerUnreachable();
-      return response;
-    }
-    noteServerReachable();
-    if (response.status !== 503) return response;
+    const response = await fetchProjectionOnce(url, init);
+    if (response.status !== 503 || isDeviceCopyAnswer(response)) return response;
     const pending = await response.clone().json().catch(() => null);
     if (!['search_projection_pending', 'gallery_projection_pending'].includes(pending?.code) || Date.now() >= deadline) return response;
     await new Promise((resolve, reject) => {

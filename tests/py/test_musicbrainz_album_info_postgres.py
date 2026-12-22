@@ -9,13 +9,8 @@ from music_app.services.musicbrainz_album_info import verify_reference
 from music_app.services.musicbrainz_album_info_postgres import MusicBrainzAlbumInfoPostgresRepository
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_album_info import GROUP, LOCAL, RELEASE, BAND, Client, _group, _release
-from tests.py.test_musicbrainz_artist_migration_postgres import (
-    _dedicated_database_urls_or_skip,
-    leave_setup_database_migrated,
-)
+from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
 from tests.py.test_musicbrainz_problem_lifecycle_postgres import NOW, _seed_present_artist
-
-pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
 
 ARTIST = {"mbid": BAND, "canonical_name": "Harbourline", "artist_type": "Group", "disambiguation": "Swedish trio"}
 
@@ -23,7 +18,7 @@ ARTIST = {"mbid": BAND, "canonical_name": "Harbourline", "artist_type": "Group",
 @pytest.fixture
 def album(monkeypatch):
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    library_id, artist_id = _seed_present_artist(setup_url, "info")
+    library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "info")
     with isolatedPostgres._connect(setup_url) as connection:
         album_id = connection.execute(
             "select id from library.local_albums where album_key = 'info-album'").fetchone()["id"]

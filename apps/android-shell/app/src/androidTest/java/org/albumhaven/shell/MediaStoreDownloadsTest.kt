@@ -11,6 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
+@NetworkDownloadsJob
 @RunWith(AndroidJUnit4::class)
 class MediaStoreDownloadsTest {
     private val resolver = ApplicationProvider.getApplicationContext<Context>().contentResolver

@@ -25,6 +25,7 @@ import org.junit.runner.RunWith
  * was already gone. The user leaves the app for each Settings screen it opens and comes back
  * (Android's own battery question, which leaves the app underneath, is in [BatteryPromptTest]).
  */
+@ShellJob
 @RunWith(AndroidJUnit4::class)
 class LeaveForSettingsTest {
     private val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())

@@ -224,12 +224,16 @@ class Updater(
     }
 
     /** Once per process, on a cold launch. A failed passive check stays silent and is retried next launch. */
-    fun passiveCheckIfDue() {
-        if (passiveChecked) return
+    /** Returns what it decided, for the debug build's log. */
+    fun passiveCheckIfDue(): String {
+        if (passiveChecked) return "no passive check: this process already made one"
         passiveChecked = true
-        if (state !is UpdateState.Idle) return
-        if (!UpdateSchedule.passiveCheckDue(ports.nowMs(), store.lastCheckedAtMs)) return
+        if (state !is UpdateState.Idle) return "no passive check: ${state.toJson().getString("state")}"
+        if (!UpdateSchedule.passiveCheckDue(ports.nowMs(), store.lastCheckedAtMs)) {
+            return "no passive check: the last one, at ${store.lastCheckedAtMs}, is not six hours old"
+        }
         runCheck(passive = true, webProtocols = null)
+        return "passive check started"
     }
 
     /** The user asked from Settings. Returns false while another step is running. */

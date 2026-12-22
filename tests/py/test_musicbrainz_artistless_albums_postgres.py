@@ -1,6 +1,6 @@
 """Albums with no local artist on real isolated PostgreSQL: album jobs in the shared queue (0403).
 
-Each test owns a freshly migrated isolated database (schemas dropped and re-applied).
+Each test owns an isolated database reset to the prepared baseline.
 """
 from __future__ import annotations
 
@@ -12,10 +12,7 @@ import pytest
 
 from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumReleaseProcessor
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_artist_migration_postgres import leave_setup_database_migrated  # noqa: F401
 from tests.py.test_musicbrainz_release_identity_postgres import NOW, FakeResolverClient, _seed
-
-pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
 
 GROUP = "00000000-0000-4000-8000-0000000000b7"
 RELEASE = "00000000-0000-4000-8000-0000000000c7"

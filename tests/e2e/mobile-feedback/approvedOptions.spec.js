@@ -2,7 +2,7 @@ import { test, expect } from '../fixtures/mobileFeedbackTest.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { UtilityAppearanceTab } from '../poms/utilityAppearanceTab.js';
 
-test('approved Home A has account identity, disabled News, keyboard tabs and no gallery controls', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-003 approved Home A has account identity, disabled News, keyboard tabs and no gallery controls', async ({ page, app, snapshot }) => {
   await expect(app.galleryContextName).toHaveText('Rendref');
   await expect(app.recentTab).toHaveAttribute('aria-selected', 'true');
   await expect(app.newsTab).toBeDisabled();
@@ -36,7 +36,7 @@ test('approved Home A has account identity, disabled News, keyboard tabs and no 
   await expect(app.recentTab).not.toBeVisible();
 });
 
-test('original large album and both approved small-art choices persist with shared header and scroll identity', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-004 original large album and both approved small-art choices persist with shared header and scroll identity', async ({ page, app, snapshot }) => {
   for (const [index, layout] of ['classic_bar', 'stacked_bar', 'editorial_canvas'].entries()) {
     await app.openSettings();
     await app.selectSubsection('album-page');
@@ -99,7 +99,7 @@ test('original large album and both approved small-art choices persist with shar
   }
 });
 
-test('thin mobile progress uses real playback, seeking and saved UI choice without changing desktop', async ({ page, app, snapshot, mobileBrowserSessions }) => {
+test('FTC-PHONE-FEEDBACK-005 thin mobile progress uses real playback, seeking and saved UI choice without changing desktop', async ({ page, app, snapshot, mobileBrowserSessions }) => {
   await app.search('Sixteen Horizons');
   await app.openAlbumBody('Sixteen Horizons');
   await app.playRow(0);
@@ -163,7 +163,7 @@ test('thin mobile progress uses real playback, seeking and saved UI choice witho
 });
 
 
-test('hamburger menus precede the name in Gallery, Settings and Password headers', async ({ app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-006 hamburger menus precede the name in Gallery, Settings and Password headers', async ({ app, snapshot }) => {
   await app.expectHeaderNavigationBeforeTitle('gallery');
   await app.browseArtist();
   await app.expectHeaderNavigationBeforeTitle('gallery');
@@ -178,7 +178,7 @@ test('hamburger menus precede the name in Gallery, Settings and Password headers
 });
 
 
-test('empty mobile player keeps its centered message beside the disabled transport', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-007 empty mobile player keeps its centered message beside the disabled transport', async ({ page, app, snapshot }) => {
   await app.expectEmptyPlayerComposition();
   await snapshot('49-empty-thin-player');
   await page.setViewportSize({ width: 320, height: 740 });
@@ -193,7 +193,7 @@ test('empty mobile player keeps its centered message beside the disabled transpo
   await snapshot('50-empty-regular-player');
 });
 
-test('relocated album actions retain cover lookup and Back without changing the selected layout', async ({ app }) => {
+test('FTC-PHONE-FEEDBACK-008 relocated album actions retain cover lookup and Back without changing the selected layout', async ({ app }) => {
   for (const [index, layout] of ['stacked_bar', 'editorial_canvas'].entries()) {
     await app.openSettings();
     await app.selectSubsection('album-page');
@@ -212,7 +212,7 @@ test('relocated album actions retain cover lookup and Back without changing the 
 });
 
 
-test('switching through original artwork restores each approved overview without reloading', async ({ app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-009 switching through original artwork restores each approved overview without reloading', async ({ app, snapshot }) => {
   await app.browseArtist();
   await app.openAlbumBody('Sixteen Horizons');
   for (const [index, layout] of ['stacked_bar', 'classic_bar', 'editorial_canvas', 'classic_bar', 'stacked_bar'].entries()) {

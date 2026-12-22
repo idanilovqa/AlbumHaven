@@ -246,57 +246,188 @@ def test_the_backfill_walks_each_root_not_yet_walked_and_reports_its_progress(tm
     assert backfill.run() is True and len(writes.params) == 1
 
 
+def _backfill_contract_run(tmp_path, monkeypatch, album_count: int, *, via_job: bool):
+    """One backfill of ``album_count`` albums (two library folders each, plus the root), counted; through the
+    worker's job when ``via_job``."""
+    from music_app.services import folder_file_counts
+    from tests.py.bounded_interactions import OperationCounts
+    from tests.py.filesystem_operation_counting import count_filesystem_and_media
+
+    root = tmp_path / f"Music-{album_count}-{'job' if via_job else 'thread'}"
+    for index in range(album_count):
+        album = root / f"Artist {index:05d}" / "Album"
+        album.mkdir(parents=True)
+        for name in ("01.flac", "cover.jpg"):
+            (album / name).write_bytes(b"x")
+    counts = OperationCounts()
+    writes = _Writes()
+    states = iter([{str(root): False}, None])
+
+    class Store(FolderFileCountStore):
+        def backfill_state(self, _roots):
+            counts.count("sql_statements")
+            return next(states)
+
+    original_execute = writes.execute
+
+    def execute(query, params):
+        counts.count("sql_statements")
+        return original_execute(query, params)
+
+    writes.execute = execute
+    config = {**_CONFIG, "ALBUM_HAVEN_APP_DATABASE_URL": f"postgresql://contract-{uuid4().hex}"}
+    store = Store(config, connect=writes)
+    with count_filesystem_and_media(monkeypatch, counts):
+        if via_job:
+            with monkeypatch.context() as patched:
+                patched.setattr(folder_file_counts, "FolderFileCountStore", lambda _config: store)
+                patched.setattr(FolderFileCountBackfill, "_configured_roots", lambda self: [root])
+                context = _JobContext(config)
+                folder_file_counts.run_backfill_job(context)
+            assert context.reports[-1]["roots_done"] == 1
+        else:
+            assert FolderFileCountBackfill(config, store=store, roots=lambda: [root]).run() is True
+    counted, scopes = writes.last()
+    assert len(counted) == 2 * album_count + 1 and scopes == [str(root)]
+    assert counted[str(root / "Artist 00000" / "Album")] == (1, 1)
+    assert counts.filesystem_enumerations == 2 * album_count + 1
+    return counts
+
+
 def test_backfill_contract_lists_each_folder_once_and_writes_once_per_root_at_production_library_size(
     tmp_path, monkeypatch,
 ):
     """The one-time backfill is a whole-library walk by design (owner rule 2026-11-19: only a one-time backfill
     with visible progress may read the whole library). It lists each folder exactly once, stats and opens no
     file, and writes each root's counts in one statement: two library folders per album, plus the root."""
-    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
-    from tests.py.filesystem_operation_counting import count_filesystem_and_media
-
-    def run(album_count: int) -> OperationCounts:
-        root = tmp_path / f"Music-{album_count}"
-        for index in range(album_count):
-            album = root / f"Artist {index:05d}" / "Album"
-            album.mkdir(parents=True)
-            for name in ("01.flac", "cover.jpg"):
-                (album / name).write_bytes(b"x")
-        counts = OperationCounts()
-        writes = _Writes()
-        states = iter([{str(root): False}, None])
-
-        class Store(FolderFileCountStore):
-            def backfill_state(self, _roots):
-                counts.count("sql_statements")
-                return next(states)
-
-        original_execute = writes.execute
-
-        def execute(query, params):
-            counts.count("sql_statements")
-            return original_execute(query, params)
-
-        writes.execute = execute
-        config = {**_CONFIG, "ALBUM_HAVEN_APP_DATABASE_URL": f"postgresql://contract-{uuid4().hex}"}
-        backfill = FolderFileCountBackfill(config, store=Store(config, connect=writes), roots=lambda: [root])
-        with count_filesystem_and_media(monkeypatch, counts):
-            assert backfill.run() is True
-        counted, scopes = writes.last()
-        assert len(counted) == 2 * album_count + 1 and scopes == [str(root)]
-        assert counted[str(root / "Artist 00000" / "Album")] == (1, 1)
-        assert counts.filesystem_enumerations == 2 * album_count + 1
-        return counts
+    from tests.py.bounded_interactions import measure_scale_pair
 
     measure_scale_pair(
         interaction_id="py:services/folder_file_counts.py#FolderFileCountBackfill.run",
         small=20,
         large=1_000,
-        run=run,
+        run=lambda album_count: _backfill_contract_run(tmp_path, monkeypatch, album_count, via_job=False),
         budgets={"filesystem_enumerations": 2_001, "stat_calls": 0, "open_calls": 0, "sql_statements": 3},
         growth=("sql_statements", 0),
     )
 
+
+def test_backfill_job_contract_walks_as_the_thread_does_at_production_library_size(tmp_path, monkeypatch):
+    """Worker mode: the scan lane's job is the same one-time walk, with the same budgets, its progress on the job
+    row instead of this process's memory."""
+    from tests.py.bounded_interactions import measure_scale_pair
+
+    measure_scale_pair(
+        interaction_id="py:services/folder_file_counts.py#run_backfill_job",
+        small=20,
+        large=1_000,
+        run=lambda album_count: _backfill_contract_run(tmp_path, monkeypatch, album_count, via_job=True),
+        budgets={"filesystem_enumerations": 2_001, "stat_calls": 0, "open_calls": 0, "sql_statements": 3},
+        growth=("sql_statements", 0),
+    )
+
+# Worker mode (background-work design, slice 2): the walk is a job of the worker's scan lane.
+
+class _JobContext:
+    def __init__(self, config, *, stop_after_reports=None):
+        import logging
+
+        self.config = config
+        self.logger = logging.getLogger("folder-count-job-test")
+        self.reports: list[dict[str, object]] = []
+        self._stop_after_reports = stop_after_reports
+
+    def progress(self, **fields):
+        self.reports.append(dict(fields))
+
+    def stop_requested(self):
+        return self._stop_after_reports is not None and len(self.reports) >= self._stop_after_reports
+
+
+def test_in_worker_mode_web_queues_the_backfill_for_the_worker_and_walks_nothing(tmp_path, monkeypatch):
+    from music_app import worker
+
+    queued = []
+    monkeypatch.setattr(worker, "enqueue", lambda config, kind, **options: queued.append((kind, options)) or 1)
+    config = {**_CONFIG, "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused", "ALBUM_HAVEN_BACKGROUND_MODE": "worker",
+              "ALBUM_HAVEN_FOLDER_FILE_COUNT_BACKFILL_ENABLED": "1"}
+    walked = []
+    backfill = FolderFileCountBackfill(config, store=FolderFileCountStore(config, connect=_Writes()),
+                                       roots=lambda: walked.append(True) or [])
+
+    backfill.start()
+
+    assert queued == [("library.folder-file-counts", {"dedupe_key": "local"})]
+    assert walked == [] and backfill._thread is None
+
+
+def test_the_backfill_job_reports_its_progress_on_the_job_row_and_completes_the_walk(tmp_path, monkeypatch):
+    from music_app.services import folder_file_counts
+
+    root, album = _album(tmp_path)
+    writes = _Writes()
+
+    class Store(FolderFileCountStore):
+        def backfill_state(self, roots):
+            done = {params["completed_root"] for params in writes.params}
+            return None if set(roots) <= done else {root: root in done for root in roots}
+
+    config = {**_CONFIG, "ALBUM_HAVEN_APP_DATABASE_URL": f"postgresql://job-{uuid4().hex}"}
+    monkeypatch.setattr(folder_file_counts, "FolderFileCountStore", lambda config: Store(config, connect=writes))
+    monkeypatch.setattr(FolderFileCountBackfill, "_configured_roots", lambda self: [root])
+    context = _JobContext(config)
+
+    folder_file_counts.run_backfill_job(context)
+
+    assert [params["completed_root"] for params in writes.params] == [str(root)]
+    assert context.reports[0] == {"roots_done": 0, "roots_total": 1, "folders_counted": 0}
+    assert context.reports[-1] == {"roots_done": 1, "roots_total": 1, "folders_counted": 3}
+
+
+def test_a_stopped_backfill_job_writes_nothing_and_resumes_later(tmp_path, monkeypatch):
+    from music_app.services import folder_file_counts
+    from music_app.worker.runner import JobStopped
+
+    root, _album_folder = _album(tmp_path)
+    writes = _Writes()
+
+    class Store(FolderFileCountStore):
+        def backfill_state(self, roots):
+            return {root: False for root in roots}
+
+    config = {**_CONFIG, "ALBUM_HAVEN_APP_DATABASE_URL": f"postgresql://job-{uuid4().hex}"}
+    monkeypatch.setattr(folder_file_counts, "FolderFileCountStore", lambda config: Store(config, connect=writes))
+    monkeypatch.setattr(FolderFileCountBackfill, "_configured_roots", lambda self: [root])
+
+    with pytest.raises(JobStopped):
+        folder_file_counts.run_backfill_job(_JobContext(config, stop_after_reports=1))
+
+    assert writes.params == []
+
+
+def test_in_worker_mode_web_reads_the_backfill_progress_from_the_live_job(monkeypatch):
+    from music_app import worker
+    from music_app.services import folder_file_counts
+
+    asked = []
+
+    class Jobs:
+        def __init__(self, live):
+            self._live = live
+
+        def live_job(self, kind):
+            asked.append(kind)
+            return self._live
+
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused", "ALBUM_HAVEN_BACKGROUND_MODE": "worker"}
+    live = {"id": 7, "state": "running", "progress": {"roots_done": 1, "roots_total": 3, "folders_counted": 40}}
+    monkeypatch.setattr(worker, "job_store", lambda config: Jobs(live))
+    assert folder_file_counts.backfill_progress(config) == {"roots_done": 1, "roots_total": 3, "folders_counted": 40}
+    monkeypatch.setattr(worker, "job_store", lambda config: Jobs({"id": 7, "state": "queued", "progress": {}}))
+    assert folder_file_counts.backfill_progress(config) is None
+    monkeypatch.setattr(worker, "job_store", lambda config: Jobs(None))
+    assert folder_file_counts.backfill_progress(config) is None
+    assert asked == ["library.folder-file-counts"] * 3
 
 # Real PostgreSQL: the stored counts after the watcher adds and removes a cover, read as the Delete dialog reads them.
 

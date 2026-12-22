@@ -3,33 +3,20 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-import pytest
-
 from music_app.services.musicbrainz_discogs_fallback import DiscogsFallbackProcessor
 from music_app.services.musicbrainz_discogs_fallback_postgres import DiscogsFallbackPostgresRepository
 from music_app.services.musicbrainz_enrichment_postgres import _JOB_KIND as ARTIST_JOB_KIND
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_artist_migration_postgres import (
-    _apply_pre_delivery_migrations,
-    _dedicated_database_urls_or_skip,
-    _drop_application_schemas,
-    apply_delivery_migrations,
-    leave_setup_database_migrated,
-)
-
-pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
+from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
 
 NOW = datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)
 HINT = "b5c6e1ad-4f5a-4b1a-9a1e-0123456789ab"
 
 
 def _seed(monkeypatch):
-    setup_url, _runtime = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    _apply_pre_delivery_migrations(setup_url)
-    isolatedPostgres.seed_bootstrap_owner_and_library(setup_url)
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     with isolatedPostgres._connect(setup_url) as connection:
-        apply_delivery_migrations(connection)
         library_id = connection.execute(
             "select library.libraries.id from app.bootstrap_owners join library.libraries"
             " on library.libraries.owner_account_id = app.bootstrap_owners.account_id"
@@ -330,7 +317,8 @@ def test_an_album_musicbrainz_lacks_shows_its_discogs_type_and_genres(monkeypatc
             (albums["crows"],)).fetchone()["album_genres"]
         release = _album_musicbrainz_release(connection, albums["crows"], [])
     assert list(genres) == ["Rock", "Folk Rock"]
-    assert release == {"source": "discogs", "type_label": "Compilation"}
+    # The album key lets Edit Tags ask before a rename of an album matched only on Discogs (Tag Warnings row 11).
+    assert release == {"source": "discogs", "album_key": "dg-crows-album", "type_label": "Compilation"}
 
 
 def test_a_found_discogs_artist_keeps_its_country_and_its_albums_top_genres_for_the_header(monkeypatch):

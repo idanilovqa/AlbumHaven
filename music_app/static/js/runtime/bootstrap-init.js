@@ -231,8 +231,8 @@ updateStatusIndicator({
   ...(Number.isSafeInteger(bootstrap.inventoryMutationRevision)
     ? { inventory_mutation_revision: bootstrap.inventoryMutationRevision }
     : {}),
-  ...(Number.isSafeInteger(bootstrap.galleryPublicationRevision)
-    ? { gallery_publication_revision: bootstrap.galleryPublicationRevision }
+  ...(Number.isSafeInteger(bootstrap.galleryProcessRevision)
+    ? { gallery_process_revision: bootstrap.galleryProcessRevision }
     : {}),
 });
 state.wasPollingBusy = Boolean(bootstrap.scanInProgress || bootstrap.relationsInProgress);
@@ -283,6 +283,18 @@ if (shouldStartImmediateHydration) {
       && !hydrationOriginQuery
       && !hydrationOriginArtist
     );
+    // The start-up tree hydration that does not apply (the user's navigation took the view first, or the gallery
+    // was still being prepared) leaves the first-start preview's few artists in the sidebar: the root tree's first
+    // window is read at once (loadDeferredRootArtistTree waits out a gallery still being prepared), and a failed
+    // read is retried by the status poll, as a paged root page's is.
+    const deferRootTreeUnlessApplied = (applied) => {
+      if (startupHydrationTier !== 'sidebar' || applied === true) return;
+      state.ui.rootArtistTreeDeferred = true;
+      if (typeof loadDeferredRootArtistTree !== 'function') return;
+      void loadDeferredRootArtistTree().catch((error) => {
+        console.error('[AlbumHaven][Gallery] Failed to load the artist tree.', error);
+      });
+    };
     const runHydration = () => {
       if (
         (
@@ -298,13 +310,17 @@ if (shouldStartImmediateHydration) {
         )
       ) {
         state.awaitingInitialDataRefresh = false;
+        deferRootTreeUnlessApplied(false);
         return;
       }
-      fetchAndRender(immediateHydrationEndpoint, false, {
+      void Promise.resolve(fetchAndRender(immediateHydrationEndpoint, false, {
         startupRefresh: true,
         preserveScroll: true,
         startupHydrationTier,
         startupHydrationFollowupEndpoint: resolvedStartupHydrationFollowupEndpoint,
+      })).then(deferRootTreeUnlessApplied, (error) => {
+        deferRootTreeUnlessApplied(false);
+        throw error;
       });
     };
     const scheduleHydration = () => {

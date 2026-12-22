@@ -29,6 +29,8 @@ from music_app.services.musicbrainz_corrections import (
     SECTIONS,
     build_musicbrainz_correction_service,
 )
+from music_app.services.musicbrainz_history_undo import HistoryUndo, parse_ref
+from music_app.services.musicbrainz_one_file import CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD
 from music_app.services.musicbrainz_release_folders import FolderRefused, resolve_parent_folder
 from music_app.services.move_planner import safe_path_name
 from music_app.services.policy_asgi import allowed_actions_for_request
@@ -46,6 +48,8 @@ _PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
 _PICKED_NUMBERS = ("disc_number", "track_number")
 _PICKED_LIMIT = 500
 _REVIEW = "library.metadata_matches.review"
+_MOVE = "library.files.move"
+_WRITE_FILES = "library.files.edit_tags"
 
 
 @router.get("")
@@ -227,8 +231,113 @@ async def decide_rows(action: str, request: Request):
     everything = isinstance(body, Mapping) and set(body) == {"section", "all"} and body["all"] is True
     if action not in ROW_ACTIONS or section not in ROW_ACTIONS[action][1] or (rows is None and not everything):
         raise HTTPException(400, "Invalid data correction request.")
+    # Approving a split (alone, from its dialog) moves files, and a CUE sheet writes one: only where that is allowed.
+    if action == "approve" and rows and any(row["field"] == SPLIT_FIELD for row in rows) \
+            and not allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE):
+        raise HTTPException(403, "Splitting files is not allowed here.")
+    if action == "approve" and rows and any(row["field"] in (CUE_FIELD, CUE_REPLACE_FIELD) for row in rows) \
+            and not allowed_actions_for_request(request, (_WRITE_FILES,)).allows(_WRITE_FILES):
+        raise HTTPException(403, "Writing files is not allowed here.")
     return {"decided": await _call(request, "decide_rows", action=action, section=section, rows=rows,
                                    actor_account_id=actor.account_id)}
+
+
+@router.get("/split-plan")
+async def get_split_plan(album_key: str, request: Request):
+    """The files a split of the album's one file makes ({file_name, parts: [{name, length_seconds}]}), for its Split
+    dialog."""
+    await _require_current_library_owner(request)
+    if not 0 < len(album_key.strip()) <= 1024 or "\x00" in album_key:
+        raise HTTPException(400, "Invalid data correction request.")
+    plan = await _call(request, "split_plan", album_key=album_key)
+    if not isinstance(plan, Mapping):
+        raise HTTPException(404, "This album has no file to split.")
+    return plan
+
+
+@router.post("/clear-applied")
+async def clear_applied(request: Request):
+    """Clear applied: the Edits Queue's applied, written and undone rows leave it; its waiting rows stay. Nothing is
+    deleted: Undo and Log History keep what was written."""
+    actor = await _require_current_library_owner(request)
+    return {"cleared": await _call(request, "clear_applied", actor_account_id=actor.account_id)}
+
+
+@router.post("/written-cue/undo")
+async def undo_written_cue(request: Request):
+    """Undo of a CUE sheet the app wrote ({album_key}): the sheet is removed while it is still as written, and the
+    album is one file again. 409 with the reason it stayed."""
+    actor = await _require_current_library_owner(request)
+    body = await _request_object(request)
+    if not isinstance(body, Mapping) or set(body) != {"album_key"} or not isinstance(body["album_key"], str) \
+            or not 0 < len(body["album_key"].strip()) <= 1024 or "\x00" in body["album_key"]:
+        raise HTTPException(400, "Invalid data correction request.")
+    config = request.app.state.config
+    if not file_writes_enabled(config):
+        raise HTTPException(409, WRITES_OFF)
+    reason = await run_in_threadpool(_undo_written_cue, config, body["album_key"], actor.account_id)
+    if reason:
+        raise HTTPException(409, reason)
+    return {"undone": True}
+
+
+def _history_undo_ref(value: object) -> str:
+    if not isinstance(value, str) or parse_ref(value) is None:
+        raise HTTPException(400, "Invalid data correction request.")
+    return value
+
+
+def _history_undo_refusal(request: Request, undo_ref: str) -> str | None:
+    """Why this server or account cannot undo the write at all: moved files need Move, the rest Edit Tags."""
+    if not file_writes_enabled(request.app.state.config):
+        return WRITES_OFF
+    kind, _ids = parse_ref(undo_ref)
+    if kind == "steps":
+        return None if allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE) else "Moving files is not allowed here."
+    return None if allowed_actions_for_request(request, (_WRITE_FILES,)).allows(_WRITE_FILES) \
+        else "Writing files is not allowed here."
+
+
+@router.get("/history/undo")
+async def get_history_undo(undo_ref: str, request: Request):
+    """Undo of one Log History entry's write as its entry shows it on select ({"state": "ready", "questions"} |
+    {"state": "undone"} | {"state": "refused", "reason"}), read from the write's record by its id."""
+    await _require_current_library_owner(request)
+    undo_ref = _history_undo_ref(undo_ref)
+    shown = await run_in_threadpool(HistoryUndo(request.app.state.config).assess, undo_ref)
+    refusal = _history_undo_refusal(request, undo_ref)
+    if shown.get("state") == "ready" and refusal:
+        return {"state": "refused", "reason": refusal}
+    return shown
+
+
+@router.post("/history/undo")
+async def undo_history_write(request: Request):
+    """Undo one Log History entry's write ({undo_ref, confirm?}): {"undone": true}; {"ask": {questions, token}}
+    while a later change needs the user's answer (sent again as ``confirm``); 409 with the reason it cannot be done."""
+    actor = await _require_current_library_owner(request)
+    body = await _request_object(request)
+    if not isinstance(body, Mapping) or not {"undo_ref"} <= set(body) <= {"undo_ref", "confirm"} \
+            or not (body.get("confirm") is None or (isinstance(body["confirm"], str)
+                                                    and len(body["confirm"]) == 64)):
+        raise HTTPException(400, "Invalid data correction request.")
+    undo_ref = _history_undo_ref(body["undo_ref"])
+    refusal = _history_undo_refusal(request, undo_ref)
+    if refusal:
+        raise HTTPException(409, refusal)
+    writer = corrections_writer(request.app)
+    result = await HistoryUndo(request.app.state.config,
+                               write_tags=writer.put_back_tags if writer is not None else None).undo(
+        undo_ref, actor_account_id=actor.account_id, confirm=body.get("confirm"))
+    if "refused" in result:
+        raise HTTPException(409, result["refused"])
+    return result
+
+
+def _undo_written_cue(config, album_key: str, actor_account_id: int) -> str | None:
+    from music_app.services.musicbrainz_one_file_steps import OneFileSteps
+
+    return OneFileSteps(config).undo_cue(album_key=album_key, actor_account_id=actor_account_id)
 
 
 def _picked_rows(value: object) -> list[dict[str, object]] | None:

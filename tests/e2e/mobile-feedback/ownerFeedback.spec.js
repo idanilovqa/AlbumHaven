@@ -6,7 +6,7 @@ import { TagEditor } from '../poms/tagEditor.js';
 import { TrackModal } from '../poms/trackModal.js';
 
 for (const palette of ['black', 'paper', 'parchment-pine']) {
-  test(`owner feedback: readable mobile controls, ratings, menus and appearance in ${palette}`, async ({ page, app, snapshot }) => {
+  test(`FTC-PHONE-FEEDBACK-047 owner feedback: readable mobile controls, ratings, menus and appearance in ${palette}`, async ({ page, app, snapshot }) => {
     const phone = new MobilePolishPage(page), appearance = new UtilityAppearanceTab(page), covers = new CoverLookup(page);
     await phone.usePalette(palette);
     await phone.expectHeaderActionsAligned();
@@ -70,7 +70,7 @@ for (const palette of ['black', 'paper', 'parchment-pine']) {
   });
 }
 
-test('Home loading replaces the complete page and search expands beside the logo', async ({ page, app }) => {
+test('FTC-PHONE-FEEDBACK-048 Home loading replaces the complete page and search expands beside the logo', async ({ page, app }) => {
   const phone = new MobilePolishPage(page);
   await phone.expectGalleryLoadingOwnsPage();
   await phone.searchButton.click();
@@ -88,7 +88,7 @@ test('Home loading replaces the complete page and search expands beside the logo
   await expect(phone.searchButton).toHaveAttribute('data-indicator', 'dot');
 });
 
-test('cover selection saves before closing, reopens with saved artwork, and backdrop closes full art', async ({ page, app, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-049 cover selection saves before closing, reopens with saved artwork, and backdrop closes full art', async ({ page, app, snapshot }) => {
   const phone = new MobilePolishPage(page), covers = new CoverLookup(page), details = new TrackModal(page);
   await phone.browseArtist();
   await phone.openAlbumBody('After the Rain');
@@ -146,7 +146,7 @@ test('cover selection saves before closing, reopens with saved artwork, and back
 });
 
 
-test('desktop tag fields, Apply and alternating track stripes work in dark and light palettes', async ({ page, app, mobileBrowserSessions, snapshot }) => {
+test('FTC-PHONE-FEEDBACK-050 desktop tag fields, Apply and alternating track stripes work in dark and light palettes', async ({ page, app, mobileBrowserSessions, snapshot }) => {
   const session = await mobileBrowserSessions.create({ baseURL: new URL(page.url()).origin, viewport: { width: 1366, height: 900 }, isMobile: false, hasTouch: false, userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/151.0.0.0 Safari/537.36' });
   try {
     const desktop = session.page;
@@ -183,7 +183,7 @@ test('desktop tag fields, Apply and alternating track stripes work in dark and l
 });
 
 for (const reducedMotion of ['no-preference', 'reduce']) {
-  test(`mobile pinch hint appears once and respects ${reducedMotion} motion`, async ({ page, app }) => {
+  test(`FTC-PHONE-FEEDBACK-051 mobile pinch hint appears once and respects ${reducedMotion} motion`, async ({ page, app }) => {
     const phone = new MobilePolishPage(page);
     await page.emulateMedia({ reducedMotion });
     await phone.browseArtist();

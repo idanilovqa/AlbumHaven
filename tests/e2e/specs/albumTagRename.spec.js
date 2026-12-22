@@ -1405,7 +1405,7 @@ test('FTC-TAGS-071 Edit Tags writes only the files still in the album', { tag: '
   });
 });
 
-test('FTC-TAGS-015 / FTC-UTIL-PROBLEMS-012 keeps one stable destination through five selected-track moves and restores', { tag: '@area:problematic-files' }, async ({
+test('FTC-TAGS-015 / FTC-UTIL-PROBLEMS-012 keeps one stable destination through five selected-track moves and restores', { tag: ['@area:problematic-files', '@runner-exclusive'] }, async ({
   freshBrowserSession,
   galleryActions,
   navigationPanelActions,
@@ -2317,7 +2317,7 @@ test('FTC-TAGS-015 / FTC-UTIL-PROBLEMS-012 keeps one stable destination through 
 // a split, then the merge back, within 2 s of the save's answer, with no reload.
 const LIVE_UPDATE_BUDGET_MS = 2000;
 
-test('FTC-LIVE-UPDATES-001 a split and a merge saved in one browser show in another open browser on the same artist within 2 s, without a reload', { tag: '@area:tag-edit' }, async ({
+test('FTC-LIVE-UPDATES-001 a split and a merge saved in one browser show in another open browser on the same artist within 2 s, without a reload', { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
   freshBrowserSession,
   galleryActions,
   page,

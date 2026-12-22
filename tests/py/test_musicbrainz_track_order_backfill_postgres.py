@@ -1,7 +1,7 @@
 """The one-time track-order backfill (0396): decisions stored before the matcher proposed track
 orders get their proposals, in keyed batches with visible progress, once.
 
-Each test owns a freshly migrated isolated database (schemas dropped and re-applied).
+Each test owns an isolated database reset to the prepared baseline.
 """
 from __future__ import annotations
 
@@ -10,10 +10,7 @@ import json
 import pytest
 
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_artist_migration_postgres import leave_setup_database_migrated  # noqa: F401
 from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, RELEASE, _seed
-
-pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
 
 SWAPPED = [{"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 2},
            {"disc_number": 1, "track_number": 2, "release_disc": 1, "release_position": 1}]

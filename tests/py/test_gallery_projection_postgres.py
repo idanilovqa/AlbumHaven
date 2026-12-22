@@ -416,7 +416,7 @@ def test_refresh_scheduled_during_publication_runs_once_afterward(monkeypatch):
     assert projection._PENDING == {}
 
 
-def test_only_a_run_that_published_advances_the_publication_revision(monkeypatch):
+def test_only_a_run_that_published_advances_the_process_revision(monkeypatch):
     """Open pages reload their tree once per publication; a refresh that found the gallery
     current, or failed, gives them nothing to reload."""
     from music_app.services import cache, gallery_projection_postgres as projection
@@ -429,14 +429,14 @@ def test_only_a_run_that_published_advances_the_publication_revision(monkeypatch
     monkeypatch.setattr(cache, "_CACHE_WRITE_EXECUTOR", Executor())
     monkeypatch.setattr(projection, "_PENDING", {})
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": "owned-test"}
-    before = projection.gallery_publication_revision()
+    before = projection.gallery_process_revision()
     for outcome in ({"built": 0}, RuntimeError("failed"), {"built": 2}, True, False):
         projection._queue(config, "probe", lambda: None)
         if isinstance(outcome, Exception):
             submitted[-1][1].set_exception(outcome)
         else:
             submitted[-1][1].set_result(outcome)
-    assert projection.gallery_publication_revision() == before + 2
+    assert projection.gallery_process_revision() == before + 2
     assert projection._PENDING == {}
 
 
@@ -897,10 +897,11 @@ def test_selected_startup_sidebar_uses_only_current_gallery_projection(monkeypat
         connect=lambda _url: Connection(),
         album_ratings_service=_EmptyAlbumRatingsService(),
     )
+    monkeypatch.setattr(projection, "gallery_projection_context", lambda _connection: {"library_id": 1})
     monkeypatch.setattr(
         projection,
         "load_gallery_projection_sidebar",
-        lambda _connection, _state, **_options: (
+        lambda _connection, _state, **_kwargs: (
             [
                 {"artist": "Broadcast", "artist_display": "Broadcast", "count": 2},
                 {"artist": "Stereolab", "artist_display": "Stereolab", "count": 1},
@@ -1183,11 +1184,12 @@ def test_builder_bump_serves_the_previous_builders_snapshot_from_its_own_scope(m
     assert occurrence_scopes == [previous_scope]
     assert page == [membership("Artist", "album-1")] and sidebar == header["sidebar"]
     assert metadata["projection_stale"] is True
-    # The tree serves the previous builder's sidebar only for the current library generation.
-    assert projection.load_gallery_projection_sidebar(Connection(), {}, context=context, allow_stale=True) is None
+    # The tree serves the previous builder's sidebar for the current library generation, and once an edit has
+    # moved the generation past it only to a caller that allows a stale tree.
+    assert projection.load_gallery_projection_sidebar(Connection(), {}, context=context) is None
+    assert projection.load_gallery_projection_sidebar(Connection(), {}, context=context, allow_stale=True)[2] is True
     current = {**context, "generation": header["source_generation"]}
-    assert projection.load_gallery_projection_sidebar(Connection(), {}, context=current, allow_stale=True)[2] is True
-    assert projection.load_gallery_projection_sidebar(Connection(), {}, context=current) is None
+    assert projection.load_gallery_projection_sidebar(Connection(), {}, context=current)[2] is True
 
 
 def test_builder_bump_serves_the_previous_builders_membership_from_its_own_scope(monkeypatch):
@@ -1251,7 +1253,7 @@ def test_a_refresh_queued_during_a_run_runs_after_it_whether_or_not_the_run_fail
 
     monkeypatch.setattr(cache, "_CACHE_WRITE_EXECUTOR", Executor())
     monkeypatch.setattr(projection, "_PENDING", {})
-    monkeypatch.setattr(projection, "_PUBLICATION_REVISION", 0)
+    monkeypatch.setattr(projection, "_PROCESS_REVISION", 0)
     monkeypatch.setattr(projection, "ensure_gallery_projection_ready",
                         lambda *args, **kwargs: events.append("run") or {"built": 1})
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": "owned-test"}
@@ -1262,10 +1264,10 @@ def test_a_refresh_queued_during_a_run_runs_after_it_whether_or_not_the_run_fail
     submitted[0][0]()
     submitted[0][1].set_exception(RuntimeError("refresh failed"))
     assert len(submitted) == 2, "a failed run still starts the run that includes the later change"
-    assert projection.gallery_publication_revision() == 0
+    assert projection.gallery_process_revision() == 0
     submitted[1][1].set_result(submitted[1][0]())
     assert events == ["run", "run"]
-    assert projection.gallery_publication_revision() == 1
+    assert projection.gallery_process_revision() == 1
     assert not projection._PENDING
 
 

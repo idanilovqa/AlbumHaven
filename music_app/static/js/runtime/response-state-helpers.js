@@ -1006,7 +1006,7 @@ function normalizeViewPayload(payload, fallbackView = null) {
     album_count: normalizeRuntimeNumber(source.album_count, base.album_count),
     // A window of the root tree (0374) counts the whole tree: a view that brings no tree keeps the window it shows
     // and that window's total, never its own gallery's artist count, which would shorten the tree under its held
-    // rows and redraw it at the top (FTC-GALLERY-NAV-038).
+    // rows and redraw it at the top (FTC-GALLERY-NAV-052).
     artist_count: !isPlaylistSurface && !Array.isArray(source.artists_sidebar)
       && Number.isSafeInteger(base.artists_sidebar_start) && Array.isArray(base.artists_sidebar)
       ? normalizeRuntimeNumber(base.artist_count, source.artist_count)

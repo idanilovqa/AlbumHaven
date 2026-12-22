@@ -2490,7 +2490,7 @@ test('artist scroll completion requires all navigation, restoration, presentatio
   assert.equal(target.casePatterns.length, 27);
   assert.equal(new Set(target.casePatterns).size, 27);
   assert.match('FTC-GALLERY-NAV-037', new RegExp(target.grep));
-  assert.match('FTC-GALLERY-NAV-038', new RegExp(target.grep));
+  assert.match('FTC-GALLERY-NAV-052', new RegExp(target.grep));
   assert.equal(target.casePatterns.some((pattern) => pattern.includes('›')), true);
   assert.equal(_private.classifyPerformanceAttempt(record, 'local').outcome, 'passed');
   for (const incomplete of [
@@ -3078,7 +3078,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.equal(calls[12].args.includes('--grep=FTC-SEARCH-NAV-030P'), true);
   assert.equal(calls[13].args.includes('--grep=FTC-GALLERY-STARTUP-005R'), true);
   assert.equal(calls[14].args.includes('--grep=FTC-GALLERY-STARTUP-005S'), true);
-  assert.equal(calls[15].args.includes('--grep=(?:FTC-GALLERY-NAV-03(?:2|3|4|5|7|8)|mobile continuous gallery pinch)'), true);
+  assert.equal(calls[15].args.includes('--grep=(?:FTC-GALLERY-NAV-0(?:3(?:2|3|4|5|7)|52)|mobile continuous gallery pinch)'), true);
   assert.equal(calls[16].args.includes('--grep=FTC-GALLERY-NAV-036'), true);
   assert.equal(calls[17].args.includes('--grep=FTC-GALLERY-STARTUP-005T'), true);
   assert.equal(calls[18].args.includes('--grep=FTC-UTIL-PROBLEMS-010'), true);

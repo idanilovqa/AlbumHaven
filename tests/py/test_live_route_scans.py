@@ -84,4 +84,3 @@ def test_settle_maintenance_vacuums_and_analyzes_outside_a_transaction(monkeypat
     # autovacuum's timer.
     assert connected == [("postgresql://setup@localhost/album_haven_test", {"autocommit": True})]
     assert statements == ["vacuum (analyze)"]
-

@@ -339,4 +339,3 @@ def test_a_publication_that_moves_the_headers_generation_stays_a_hot_update(watc
             where schemaname = 'library' and relname = 'gallery_membership_headers'""").fetchone())
         connection.rollback()
     assert (updated, hot) == (headers, headers)
-

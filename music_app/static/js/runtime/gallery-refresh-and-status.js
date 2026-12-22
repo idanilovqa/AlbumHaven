@@ -1364,7 +1364,7 @@ async function loadDeferredRootArtistTree() {
     return;
   }
   // The tree's first window: an artist selected deeper in the tree arrived with its own window around it
-  // (FTC-GALLERY-NAV-038), which stays shown while the window around that artist is read again at this
+  // (FTC-GALLERY-NAV-052), which stays shown while the window around that artist is read again at this
   // publication; an artist the publication removed answers with the first window.
   const selected = String(state.view?.selected_artist || '').trim();
   const holdsSelected = rows => Array.isArray(rows) && rows.some(item => item?.artist === selected);

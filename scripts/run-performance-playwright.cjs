@@ -442,7 +442,7 @@ const PERFORMANCE_TARGETS = {
     coverageClass: 'real-app-library-browse-load',
     coverageDescription: 'Real local large-library Artist Tree jump alignment, restoration, search/Home anchoring, and root continuation coverage.',
     specPath: 'tests/e2e/syntheticLargeLibrary',
-    grep: '(?:FTC-GALLERY-NAV-03(?:2|3|4|5|7|8)|mobile continuous gallery pinch)',
+    grep: '(?:FTC-GALLERY-NAV-0(?:3(?:2|3|4|5|7)|52)|mobile continuous gallery pinch)',
     aliasNames: ['artist-tree-scroll-navigation', 'artist-tree-scroll', 'gallery-scroll-navigation'],
     casePattern: '(?:FTC-GALLERY-NAV-03(?:2|3|4|5|7)|mobile continuous gallery pinch)',
     casePatterns: [

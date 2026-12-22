@@ -428,7 +428,7 @@
           "config": "playwright.synthetic-large-library.config.cjs",
           "project": "synthetic-large-library",
           "test": "tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js",
-          "case": "FTC-GALLERY-NAV-038 synthetic-large Artist Tree windows › a deep tree scrolls, selects and reloads by window without reading the whole tree"
+          "case": "FTC-GALLERY-NAV-052 synthetic-large Artist Tree windows › a deep tree scrolls, selects and reloads by window without reading the whole tree"
         },
         {
           "config": "playwright.synthetic-large-library.config.cjs",

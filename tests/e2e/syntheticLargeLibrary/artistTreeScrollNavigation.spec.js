@@ -437,7 +437,7 @@ async function expectContiguousViewportRows(navigationPanelActions, names, targe
   return snapshot;
 }
 
-test.describe('FTC-GALLERY-NAV-038 synthetic-large Artist Tree windows', () => {
+test.describe('FTC-GALLERY-NAV-052 synthetic-large Artist Tree windows', () => {
   test('a deep tree scrolls, selects and reloads by window without reading the whole tree', async ({
     galleryActions,
     navigationPanelActions,

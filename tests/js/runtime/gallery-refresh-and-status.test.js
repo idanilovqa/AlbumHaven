@@ -9615,7 +9615,7 @@ test('a published tree window replaces the preview rows an opened artist kept, a
   assert.equal(context.state.view.selected_artist, 'Northlight');
 });
 
-// A publication of the root tree arrives while an artist deep in it is selected (FTC-GALLERY-NAV-038): the
+// A publication of the root tree arrives while an artist deep in it is selected (FTC-GALLERY-NAV-052): the
 // window around that artist stays shown and is read again at the new publication, so a change inside it, an
 // artist added above it, or the selected artist removed all show; the first window never replaces it.
 async function deferredTreeWithDeepSelection(answerWindow) {

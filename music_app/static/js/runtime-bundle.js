@@ -1383,7 +1383,7 @@ function normalizeViewPayload(payload, fallbackView = null) {
     album_count: normalizeRuntimeNumber(source.album_count, base.album_count),
     // A window of the root tree (0374) counts the whole tree: a view that brings no tree keeps the window it shows
     // and that window's total, never its own gallery's artist count, which would shorten the tree under its held
-    // rows and redraw it at the top (FTC-GALLERY-NAV-038).
+    // rows and redraw it at the top (FTC-GALLERY-NAV-052).
     artist_count: !isPlaylistSurface && !Array.isArray(source.artists_sidebar)
       && Number.isSafeInteger(base.artists_sidebar_start) && Array.isArray(base.artists_sidebar)
       ? normalizeRuntimeNumber(base.artist_count, source.artist_count)
@@ -30333,7 +30333,7 @@ async function loadDeferredRootArtistTree() {
     return;
   }
   // The tree's first window: an artist selected deeper in the tree arrived with its own window around it
-  // (FTC-GALLERY-NAV-038), which stays shown while the window around that artist is read again at this
+  // (FTC-GALLERY-NAV-052), which stays shown while the window around that artist is read again at this
   // publication; an artist the publication removed answers with the first window.
   const selected = String(state.view?.selected_artist || '').trim();
   const holdsSelected = rows => Array.isArray(rows) && rows.some(item => item?.artist === selected);

@@ -2871,7 +2871,7 @@ test('a view mount lays the finishing saves once, and a commit of an already lai
   assert.equal(context.state.ui.pendingSidebarRevealArtist, '', 'an artist the tree no longer lists has nothing to reveal');
 }
 
-test('a view that brings no tree keeps the held window of the root tree with its total (FTC-GALLERY-NAV-038)', () => {
+test('a view that brings no tree keeps the held window of the root tree with its total (FTC-GALLERY-NAV-052)', () => {
   // A selected artist's answer counts its own gallery's artists; the root tree it does not carry keeps the tree's
   // total. Taking that count shortened the tree under its held rows, redrew it at the top and lost the selection.
   const { normalizeViewPayload } = loadHelpers();
@@ -2887,4 +2887,3 @@ test('a view that brings no tree keeps the held window of the root tree with its
     .artist_count, 6345);
   assert.equal(normalizeViewPayload({ artist_count: 3 }, { ...held, artists_sidebar_start: null }).artist_count, 3);
 });
-

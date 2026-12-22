@@ -150,7 +150,7 @@ def _split_with_library(fixture):
         return key, library_id
 
 
-def test_live_an_album_rating_stays_on_the_key_when_the_album_separates(watcher_repair_inventory):
+def test_live_an_album_rating_goes_to_every_part_when_the_album_separates(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     key, library_id = _split_with_library(fixture)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
@@ -159,9 +159,9 @@ def test_live_an_album_rating_stays_on_the_key_when_the_album_separates(watcher_
 
     _persist(fixture, _songs(fixture, "Solenium (Polish)", "Polish", 4))
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        assert len(_albums(connection)) == 2
-        assert _ratings(connection, library_id) == [(key, 8)], (
-            "an album-level choice stays with the part that keeps the key; carry-over (16) copies it")
+        (part_key,) = set(_albums(connection)) - {key}
+        assert _ratings(connection, library_id) == sorted([(key, 8), (part_key, 8)]), (
+            "the album's rating goes to every part, and the key's album keeps it")
 
 
 def test_live_a_parts_rating_joins_the_key_on_rejoin_unless_the_key_holds_another(watcher_repair_inventory):

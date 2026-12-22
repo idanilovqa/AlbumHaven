@@ -22,6 +22,7 @@ from psycopg.rows import dict_row
 
 from music_app.services.album_local_membership import physical_album_folder_sql
 from music_app.services.album_separation import folder_separation_parts
+from music_app.services.album_part_carry_over import carry_to_parts
 from music_app.services.empty_local_album_retirement import retire_vacated_local_albums
 
 _FOLDER = physical_album_folder_sql("files.private_path")
@@ -445,6 +446,11 @@ def store_album_separation_parts(connection, library_id: int, rows: Iterable[Map
         changed = {str(row["album_key"]) for row in cursor.execute(
             _WRITE_SQL, {"library_id": int(library_id), "stored_keys": stored_keys, **decided}).fetchall()}
         if moves:
+            targets = sorted({move[1] for move in moves if move[3] is None and "::part::" in move[1]})
+            existing = {str(row["album_key"]) for row in cursor.execute(
+                "select album_key from library.local_albums where library_id = %(library_id)s"
+                " and album_key = any(%(keys)s::text[])", {"library_id": int(library_id), "keys": targets}
+            ).fetchall()} if targets else set()
             # The move queues the albums it changed for MusicBrainz matching again, one job per artist (0429).
             changed.update(str(row["key"]) for row in cursor.execute(
                 "select library.move_album_part_tracks(%(library_id)s, %(track_ids)s::bigint[], %(keys)s::text[]) as key",
@@ -454,6 +460,9 @@ def store_album_separation_parts(connection, library_id: int, rows: Iterable[Map
             # carried to the album its tracks joined when that one holds none. An album that keeps tracks is
             # never touched.
             retire_vacated_local_albums(connection, sorted({(move[2], move[3]) for move in moves}))
+            # A part this move created takes what the album held for the whole album, once (carry-over).
+            carry_to_parts(connection, library_id,
+                           [(key.split("::part::", 1)[0], key) for key in targets if key not in existing])
         if joins:
             keys = sorted(joins)
             cursor.execute(_WRITE_JOINS_SQL, {"library_id": int(library_id), "album_keys": keys,

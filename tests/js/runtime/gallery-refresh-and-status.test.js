@@ -959,6 +959,40 @@ for (const [ending, answer] of [
   }
 }
 
+test('a view revision taken while a request is in flight still ends that request own transition', async () => {
+  // A selection applied locally (a reused or optimistic artist view) takes the view state without a request of its
+  // own; the request it overtook no longer owns the view, but the transition it started must still end with it.
+  const { context, pendingRequests } = createContext();
+  context.scheduleBrowserTimeout = () => {};
+  const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+  const request = context.fetchAndRender('/view-data?surface=albums&artist=Ovderhead', true);
+  request.catch(() => {});
+  await settle();
+  assert.equal(context.state.ui.pendingViewTransition, true);
+  context.state.ui.viewStateRevision = Number(context.state.ui.viewStateRevision || 0) + 1;
+  pendingRequests[0].resolveWith({ selected_artist: 'Ovderhead', query: '', artist_groups: [], payload_tier: 'full' });
+  await settle();
+  assert.equal(context.state.ui.activeViewRequestUrl, '');
+  assert.equal(Boolean(context.state.ui.pendingViewTransition), false, 'no transition waits on nothing');
+});
+
+test('a newer request transition is never ended by the request it replaced', async () => {
+  const { context, pendingRequests } = createContext();
+  context.scheduleBrowserTimeout = () => {};
+  const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+  const first = context.fetchAndRender('/view-data?surface=albums&artist=First', true);
+  first.catch(() => {});
+  await settle();
+  const second = context.fetchAndRender('/view-data?surface=albums&artist=Second', true);
+  second.catch(() => {});
+  await settle();
+  const newer = context.state.ui.pendingViewTransitionRequestId;
+  pendingRequests[0].resolveWith({ selected_artist: 'First', query: '', artist_groups: [], payload_tier: 'full' });
+  await settle();
+  assert.equal(context.state.ui.pendingViewTransition, true);
+  assert.equal(context.state.ui.pendingViewTransitionRequestId, newer);
+});
+
 test('failed retained-sidebar clear cleans request ownership without rerendering mounted family state', async () => {
   const { context, calls, pendingRequests } = createContext();
   const primaryGroups = [{ artist: 'Signal', albums: [{ key: 'signal::primary' }] }];

@@ -31193,6 +31193,11 @@ async function fetchAndRender(url, push = true, options = {}) {
     }
     if (requestOwnsCurrentViewState(requestId, requestViewStateRevision)) {
       finishPendingViewTransition(requestId, { restoreCurrentGallery: true });
+    } else {
+      // A view applied locally meanwhile (a reused or optimistic artist view) took the view without a request of
+      // its own: this request's transition still ends with it, so no transition waits on nothing (FTC-TAGS-026P).
+      // A newer request's transition carries its own id and is left alone.
+      finishPendingViewTransition(requestId);
     }
     if (state.ui.activeViewRequestId === requestId) {
       state.ui.activeViewRequestController = null;

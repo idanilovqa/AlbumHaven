@@ -90,7 +90,10 @@ function installServer() {
       return { ...item, detail_loaded: true, tracks: [], repair_preview_rows: [], track_problem_rows: [], problematic_track_paths: [] };
     }
     if (held.kind === 'query') return { complete: true, has_more: false, items: owned, problem_reason_types: REASONS };
-    return listPage(0, Number(params.get('limit') || 50));
+    const page = listPage(0, Number(params.get('limit') || 50));
+    // A refresh read after the albums went missing can already list them among its rows.
+    if (window.pf.refreshHoldsOwned) page.items = [...page.items.slice(0, page.items.length - owned.length), ...owned];
+    return page;
   };
   // Answers the oldest held request of a kind; with gated, its body waits for window.pf.openGate().
   window.pfRelease = (kind, { gated = false } = {}) => {
@@ -169,7 +172,7 @@ async function quiesce(page) {
 }
 
 const ORDERS = [];
-for (const refreshAnswer of ['before the filter', 'before the answer', 'after the answer']) {
+for (const refreshAnswer of ['before the filter', 'before the answer', 'before the answer, holding the three albums', 'after the answer']) {
   for (const detailAnswer of ['before the answer', 'after the answer']) {
     for (const between of ['nothing', 'a list scroll', 'a window resize']) ORDERS.push({ refreshAnswer, detailAnswer, between });
   }
@@ -180,7 +183,13 @@ for (const order of ORDERS) {
     const errors = await mountProblematicFiles(page);
     await reachFailingState(page, order.refreshAnswer);
     await chooseMissingAlbumsFilter(page);
-    if (order.refreshAnswer === 'before the answer') await page.evaluate(() => window.pfRelease('first-page'));
+    if (order.refreshAnswer.startsWith('before the answer')) {
+      await page.evaluate(holds => { window.pf.refreshHoldsOwned = holds; window.pfRelease('first-page'); }, order.refreshAnswer.includes('holding'));
+      if (order.refreshAnswer.includes('holding')) {
+        await expect.poll(() => page.evaluate(keys => keys.every(key => state.utility.problematicFiles.some(item => item.key === key)), OWNED),
+          'the refreshed list holds the three albums').toBe(true);
+      }
+    }
     if (order.detailAnswer === 'before the answer') await page.evaluate(() => window.pfRelease('detail'));
 
     const answeredAt = await page.evaluate(() => { window.pfRelease('query', { gated: true }); return performance.now(); });

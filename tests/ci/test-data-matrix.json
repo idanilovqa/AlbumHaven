@@ -66392,6 +66392,96 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/problematicFilteredAnswerDraws.spec.js",
+    "case": "a filter answer after 100 scrolled rows, refresh answered before the answer, holding the three albums, detail before the answer, nothing before the draw: the three rows show and paging goes on",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a filter answer after 100 scrolled rows, refresh answered before the answer, holding the three albums, detail before the answer, nothing before the draw: the three rows show and paging goes on"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicFilteredAnswerDraws.spec.js",
+    "case": "a filter answer after 100 scrolled rows, refresh answered before the answer, holding the three albums, detail before the answer, a list scroll before the draw: the three rows show and paging goes on",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a filter answer after 100 scrolled rows, refresh answered before the answer, holding the three albums, detail before the answer, a list scroll before the draw: the three rows show and paging goes on"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicFilteredAnswerDraws.spec.js",
+    "case": "a filter answer after 100 scrolled rows, refresh answered before the answer, holding the three albums, detail before the answer, a window resize before the draw: the three rows show and paging goes on",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a filter answer after 100 scrolled rows, refresh answered before the answer, holding the three albums, detail before the answer, a window resize before the draw: the three rows show and paging goes on"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicFilteredAnswerDraws.spec.js",
+    "case": "a filter answer after 100 scrolled rows, refresh answered before the answer, holding the three albums, detail after the answer, nothing before the draw: the three rows show and paging goes on",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a filter answer after 100 scrolled rows, refresh answered before the answer, holding the three albums, detail after the answer, nothing before the draw: the three rows show and paging goes on"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicFilteredAnswerDraws.spec.js",
+    "case": "a filter answer after 100 scrolled rows, refresh answered before the answer, holding the three albums, detail after the answer, a list scroll before the draw: the three rows show and paging goes on",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a filter answer after 100 scrolled rows, refresh answered before the answer, holding the three albums, detail after the answer, a list scroll before the draw: the three rows show and paging goes on"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicFilteredAnswerDraws.spec.js",
+    "case": "a filter answer after 100 scrolled rows, refresh answered before the answer, holding the three albums, detail after the answer, a window resize before the draw: the three rows show and paging goes on",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a filter answer after 100 scrolled rows, refresh answered before the answer, holding the three albums, detail after the answer, a window resize before the draw: the three rows show and paging goes on"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/problemExclusionRuleOrder.spec.js",
     "case": "a queued and then saved Ignore shows each rule at its reload position",
     "profile": null,

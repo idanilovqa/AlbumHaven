@@ -9,6 +9,12 @@
 - The status poll reads whether the Artists tree lags the gallery from one marker row instead of every published gallery scope, and a gallery builder upgrade removes the previous version's published scopes (migration 0461).
 - Waveforms look up ffmpeg off the request loop, so building or refilling a waveform no longer pauses other requests.
 - Tests: each route's row-count check now gives the same count on every run. Seeds are vacuumed and analyzed before measuring, and the cover lookup checks start from a clean in-memory task list.
+## 0.12.200 - 2026-12-21
+
+- Password screening that can't finish no longer reads as a rejected password. When the breached-password check times out or fails, account invitations, password reset and the account password form now answer 503 with a warning: "Password screening is temporarily unavailable, so the password was not saved. Try the same password again in a moment." The form stays on screen. Before, these pages said to choose a different password, though the password was never judged (FTC-PATH-VIS-002). Each password the policy doesn't accept now logs a WARNING with only a reason code (`length`, `policy-rule`, `breached`, `screening-timeout`, `screening-error`), never the password or its digest. The 3 s screening deadline is unchanged.
+- The cover and track reference boundary no longer decodes and scans large bodies on the event loop. A response or request body of 200 KB or more is decoded, scanned, rewritten and re-encoded in the threadpool; smaller bodies are handled as before. On a 2.9 MB poll answer the scans had held the loop for 256 ms on a loaded runner.
+- A local cover delete that the file system refuses still answers 503, and now logs the error's type, `errno` and Windows error code (32 is a file still open elsewhere), never the cover's path (FTC-COVERS-037).
+- Test harness: a start-up progress sample taken while the page is still being parsed, before the overlay's bar and label exist, now counts as no overlay yet instead of failing the read (FTC-GALLERY-STARTUP-009). No assertion changed.
 
 ## 0.12.199 - 2026-12-21
 

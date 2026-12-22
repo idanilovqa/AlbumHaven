@@ -25,7 +25,7 @@ from music_app.services.auth_invitation_models import (
     InvitationCompletionOutcome,
     IssuedInvitationTransaction,
 )
-from music_app.services.auth_passwords import PasswordPolicyError
+from music_app.services.auth_passwords import PasswordPolicyError, PasswordScreeningUnavailable
 from music_app.services.auth_reset_csrf import issue_reset_csrf
 from music_app.services.auth_preauth_postgres import IssuedPreAuthToken
 from music_app.services.auth_session_csrf import matches_session_csrf
@@ -145,6 +145,8 @@ class FakeResetLifecycle:
 
     def complete_reset(self, raw, *, new_password, request_ref):
         self.completions.append((raw, new_password, request_ref))
+        if getattr(self, "screening_unavailable", False):
+            raise PasswordScreeningUnavailable("private screening detail", reason="screening-timeout")
         return self.outcome
 
 
@@ -173,6 +175,8 @@ class FakeInvitationLifecycle:
         self.completions.append((raw, new_password, request_ref))
         if self.password_policy_error:
             raise PasswordPolicyError("private password policy detail")
+        if getattr(self, "screening_unavailable", False):
+            raise PasswordScreeningUnavailable("private screening detail", reason="screening-timeout")
         return self.outcome
 
 
@@ -2073,3 +2077,52 @@ def test_every_sign_in_asset_carries_the_live_token_and_is_cached_until_the_next
         asset_status, headers, _ = run_asgi_request(asgi_app, "GET", asset.path, query={"v": live})
         assert asset_status == 200, asset.path
         assert headers["cache-control"] == "public, max-age=31536000, immutable", asset.path
+
+
+SCREENING_UNAVAILABLE = "Password screening is temporarily unavailable, so the password was not saved. Try the same password again in a moment."
+
+
+def test_invitation_screening_unavailable_says_so_and_keeps_the_form(auth_asgi):
+    """FTC-PATH-VIS-002: a screening timeout told the user to choose a different password; the password was fine."""
+    app, _, _ = _app(auth_asgi)
+    lifecycle = FakeInvitationLifecycle()
+    lifecycle.screening_unavailable = True
+    app.state.invitation_lifecycle_service = lifecycle
+    csrf = issue_invitation_csrf(INVITATION_TRANSACTION, app.state.auth_policy_config)
+
+    status, headers, body = _request(
+        app, "POST", path="/accept-invitation",
+        headers={"origin": "https://music.test", "cookie": f"{INVITATION_COOKIE}={INVITATION_TRANSACTION}"},
+        form={"new_password": "Phase Seven Recipient Passphrase 2026!",
+              "confirm_password": "Phase Seven Recipient Passphrase 2026!", "csrf_token": csrf},
+    )
+
+    rendered = body.decode()
+    assert status == 503
+    assert SCREENING_UNAVAILABLE in rendered and "Choose a different password" not in rendered
+    assert 'data-on-page-alert="warning"' in rendered
+    assert 'action="/accept-invitation"' in rendered
+    assert "private screening detail" not in rendered
+    assert not any("Max-Age=0" in value for value in _set_cookies(headers))
+    assert dict(headers)["cache-control"] == "no-store, max-age=0"
+
+
+def test_reset_screening_unavailable_says_so_and_keeps_the_form(auth_asgi):
+    app, _, _ = _app(auth_asgi)
+    lifecycle = FakeResetLifecycle()
+    lifecycle.screening_unavailable = True
+    app.state.password_reset_lifecycle_service = lifecycle
+    csrf = issue_reset_csrf(RESET_TRANSACTION, app.state.auth_policy_config)
+
+    status, _headers, body = _request(
+        app, "POST", path="/reset-password",
+        form={"new_password": "a private replacement password",
+              "confirm_password": "a private replacement password", "csrf_token": csrf},
+        headers={"origin": "https://music.test", "cookie": f"__Host-album_haven_reset={RESET_TRANSACTION}"},
+    )
+
+    rendered = body.decode()
+    assert status == 503
+    assert SCREENING_UNAVAILABLE in rendered and "Choose a different password" not in rendered
+    assert 'data-on-page-alert="warning"' in rendered
+    assert 'action="/reset-password"' in rendered

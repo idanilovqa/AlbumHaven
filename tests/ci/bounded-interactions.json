@@ -21156,7 +21156,7 @@
     },
     {
       "id": "py:worker/runner.py#BackgroundRunner._maintain",
-      "action": "Heartbeat the background runner every 15 s; once a minute return expired leases, prune finished jobs and stale instances in bounded batches",
+      "action": "Heartbeat the background runner every 15 s; once a minute mark processes that stopped uncleanly (pid and start time, at most 32 probes), return expired leases, prune finished jobs and stale instances in bounded batches",
       "entrypoints": [
         "py:music_app/worker/runner.py#BackgroundRunner._maintain:worker:lane:thread"
       ],
@@ -21168,7 +21168,22 @@
         "BI-08"
       ],
       "workClass": "background-batch",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 2,
+        "production": 2000
+      },
+      "budgets": {
+        "open_calls": 32,
+        "sql_statements": 8
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_background_worker_bounded_contracts.py::test_one_maintenance_pass_probes_at_most_32_processes_however_many_rows_stopped",
+      "testIdentity": "test_one_maintenance_pass_probes_at_most_32_processes_however_many_rows_stopped",
+      "rollback": "The unclean-stop check reads one page of at most 32 open rows; removing its limit would make open_calls follow the stopped rows and fail this contract. Reverting migration 0460 and the check restores the 60 s lease expiry."
     },
     {
       "id": "py:worker/runner.py#BackgroundRunner._run_loop",
@@ -21220,7 +21235,7 @@
     },
     {
       "id": "py:worker/supervisor.py#WorkerSupervisor._supervise",
-      "action": "Keep the background worker process running beside web: start it, wait for its exit, restart it after 1, 5, 30 then 60 s",
+      "action": "Keep the background worker process running beside web: start it, wait for its exit, restart it after 1, 5, 30 then 60 s; once a minute ask whether its library watcher needs a restart and, after three such checks, restart the worker only (identity checked, 5/15/60 min backoff, 3 per 6 h)",
       "entrypoints": [
         "py:music_app/worker/supervisor.py#WorkerSupervisor._supervise:worker:lane:thread"
       ],
@@ -21232,7 +21247,21 @@
         "BI-08"
       ],
       "workClass": "background-batch",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 3,
+        "production": 1440
+      },
+      "budgets": {
+        "open_calls": 4
+      },
+      "growth": {
+        "metric": "open_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_background_worker_bounded_contracts.py::test_the_worker_supervisor_probes_its_worker_only_per_start_and_restart_however_many_checks_run",
+      "testIdentity": "test_the_worker_supervisor_probes_its_worker_only_per_start_and_restart_however_many_checks_run",
+      "rollback": "Identity probes run per worker start and per watchdog restart; probing on every check, or restarting without the backoff, would make open_calls grow with the checks and fail this contract. Reverting the watchdog leaves the plain restart loop."
     }
   ]
 }
